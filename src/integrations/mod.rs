@@ -19,7 +19,7 @@ pub const DROPBOX: &str = "dropbox";
 pub const GOOGLE: &str = "google";
 pub const LOCALFS: &str = "localfs";
 pub const ICS: &str = "ics";
-const ROOT_FOLDER: &str = "root";
+pub(crate) const ROOT_FOLDER: &str = "root";
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Integration {
@@ -387,7 +387,7 @@ fn http_client(insecure: bool) -> Result<reqwest::Client> {
 }
 
 impl WebDav {
-    fn new(cfg: &IntegrationConfig) -> Result<Self> {
+    pub(crate) fn new(cfg: &IntegrationConfig) -> Result<Self> {
         Ok(WebDav {
             base: cfg.address.trim_end_matches('/').to_string(),
             username: cfg.username.clone(),
@@ -526,10 +526,52 @@ mod ftp {
         (mode, addr, host)
     }
 
+    /// Accepts any certificate: for a server with a self-signed one, when the integration says so.
+    #[derive(Debug)]
+    struct AnyCertificate(Arc<suppaftp::rustls::crypto::CryptoProvider>);
+
+    impl suppaftp::rustls::client::danger::ServerCertVerifier for AnyCertificate {
+        fn verify_server_cert(
+            &self,
+            _end_entity: &suppaftp::rustls::pki_types::CertificateDer<'_>,
+            _intermediates: &[suppaftp::rustls::pki_types::CertificateDer<'_>],
+            _server_name: &suppaftp::rustls::pki_types::ServerName<'_>,
+            _ocsp_response: &[u8],
+            _now: suppaftp::rustls::pki_types::UnixTime,
+        ) -> Result<suppaftp::rustls::client::danger::ServerCertVerified, suppaftp::rustls::Error> {
+            Ok(suppaftp::rustls::client::danger::ServerCertVerified::assertion())
+        }
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &suppaftp::rustls::pki_types::CertificateDer<'_>,
+            dss: &suppaftp::rustls::DigitallySignedStruct,
+        ) -> Result<suppaftp::rustls::client::danger::HandshakeSignatureValid, suppaftp::rustls::Error> {
+            suppaftp::rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        }
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &suppaftp::rustls::pki_types::CertificateDer<'_>,
+            dss: &suppaftp::rustls::DigitallySignedStruct,
+        ) -> Result<suppaftp::rustls::client::danger::HandshakeSignatureValid, suppaftp::rustls::Error> {
+            suppaftp::rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        }
+        fn supported_verify_schemes(&self) -> Vec<suppaftp::rustls::SignatureScheme> {
+            self.0.signature_verification_algorithms.supported_schemes()
+        }
+    }
+
     #[allow(deprecated)]
-    fn tls() -> RustlsConnector {
-        let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        RustlsConnector::from(Arc::new(ClientConfig::builder().with_root_certificates(roots).with_no_client_auth()))
+    fn tls(insecure: bool) -> RustlsConnector {
+        let config = if insecure {
+            let provider = Arc::new(suppaftp::rustls::crypto::ring::default_provider());
+            ClientConfig::builder().dangerous().with_custom_certificate_verifier(Arc::new(AnyCertificate(provider))).with_no_client_auth()
+        } else {
+            let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            ClientConfig::builder().with_root_certificates(roots).with_no_client_auth()
+        };
+        RustlsConnector::from(Arc::new(config))
     }
 
     /// Runs `$body` with a logged in session bound to `$ftp`, whatever the transport is.
@@ -541,6 +583,8 @@ mod ftp {
             match mode {
                 Mode::Plain => {
                     let mut $ftp = FtpStream::connect(&addr)?;
+                    $ftp.get_ref().set_read_timeout(Some(TIMEOUT))?;
+                    $ftp.get_ref().set_write_timeout(Some(TIMEOUT))?;
                     if active {
                         $ftp = $ftp.active_mode(Duration::from_secs(30));
                     }
@@ -552,9 +596,11 @@ mod ftp {
                 }
                 secure => {
                     let mut $ftp = match secure {
-                        Mode::Implicit => RustlsFtpStream::connect_secure_implicit(&addr, tls(), &host)?,
-                        _ => RustlsFtpStream::connect(&addr)?.into_secure(tls(), &host)?,
+                        Mode::Implicit => RustlsFtpStream::connect_secure_implicit(&addr, tls($cfg.insecure), &host)?,
+                        _ => RustlsFtpStream::connect(&addr)?.into_secure(tls($cfg.insecure), &host)?,
                     };
+                    $ftp.get_ref().set_read_timeout(Some(TIMEOUT))?;
+                    $ftp.get_ref().set_write_timeout(Some(TIMEOUT))?;
                     if active {
                         $ftp = $ftp.active_mode(Duration::from_secs(30));
                     }
@@ -568,8 +614,19 @@ mod ftp {
         }};
     }
 
+    /// A server that does not answer within this is given up on.
+    const TIMEOUT: Duration = Duration::from_secs(60);
+
+    /// The path as the server takes it: relative to the folder the login starts in. A server that locks the user
+    /// into their folder takes `/` as that folder, but one that does not (vsftpd's default) would read an absolute
+    /// path from the root of its disk.
+    pub(super) fn rel(path: &str) -> String {
+        super::clean_rooted(path).trim_start_matches('/').to_string()
+    }
+
     pub fn read_dir(cfg: &IntegrationConfig, path: &str) -> Result<Vec<DirEntry>> {
-        let lines: Vec<String> = session!(cfg, ftp, { ftp.list(Some(path))? });
+        let p = rel(path);
+        let lines: Vec<String> = session!(cfg, ftp, { ftp.list(if p.is_empty() { None } else { Some(p.as_str()) })? });
         Ok(lines
             .iter()
             .filter_map(|l| suppaftp::list::File::try_from(l.as_str()).ok())
@@ -579,11 +636,11 @@ mod ftp {
     }
 
     pub fn download(cfg: &IntegrationConfig, path: &str) -> Result<Vec<u8>> {
-        Ok(session!(cfg, ftp, { ftp.retr_as_buffer(path)?.into_inner() }))
+        Ok(session!(cfg, ftp, { ftp.retr_as_buffer(&rel(path))?.into_inner() }))
     }
 
     pub fn upload(cfg: &IntegrationConfig, path: &str, data: Vec<u8>) -> Result<()> {
-        session!(cfg, ftp, { ftp.put_file(path, &mut std::io::Cursor::new(data))? });
+        session!(cfg, ftp, { ftp.put_file(rel(path), &mut std::io::Cursor::new(data))? });
         Ok(())
     }
 }
@@ -604,6 +661,13 @@ pub async fn send_webhook(cfg: &IntegrationConfig, data_json: String, png: Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ftp_paths_are_relative_to_the_login_folder() {
+        assert_eq!(ftp::rel("/"), "");
+        assert_eq!(ftp::rel("/Books/a b.pdf"), "Books/a b.pdf");
+        assert_eq!(ftp::rel("/../../etc/x"), "etc/x");
+    }
 
     #[test]
     fn rooted_paths_never_escape() {

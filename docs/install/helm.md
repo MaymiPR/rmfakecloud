@@ -2,7 +2,7 @@
 
 The chart in [`helm/`](../../helm) runs rmfakecloud on Kubernetes with the image `ghcr.io/maymipr/rmfakecloud-rs`.
 
-> **Note:** the chart comes from the original project and has not been run with this image yet. Reports are welcome.
+The chart is installed on a [kind](https://kind.sigs.k8s.io/) cluster on every change (CI's `helm` job).
 
 ## Install
 
@@ -12,7 +12,9 @@ cd rmfakecloud-rs/helm
 ```
 
 Edit `values.yaml`: at least `rmfakecloud.jwt_secret_key` (make one with `openssl rand -base64 48`) and
-`rmfakecloud.storage_url`, and the storage class under `persistence`. The settings are those of
+`rmfakecloud.storage_url`. The data goes to a volume of the cluster's default storage class; set
+`persistence.storageClassName` for another. `persistence.enabled: false` keeps the data only as long as the pod, for a
+try. The settings are those of
 [CONFIGURATION.md](../CONFIGURATION.md); instead of writing them into `values.yaml`, `existingSecret` can name a secret
 that holds them as environment variables.
 

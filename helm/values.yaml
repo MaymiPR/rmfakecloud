@@ -28,7 +28,9 @@ rmfakecloud:
   storage_url: "http://localhost:3000"
 
 persistence:
-  storageClassName: "longhorn"
+  # empty: the cluster's default storage class
+  storageClassName: ""
+  # off: the data lives as long as the pod, for trying the chart out
   enabled: true
   size: "5Gi"
 

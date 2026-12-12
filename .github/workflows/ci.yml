@@ -1,8 +1,9 @@
 # CI: proves the server. Lints and unit-tests the Rust server, replays one scripted tablet and web session against
-# the Go reference and the Rust server and compares the answers (parity), and runs real clients against a built
-# server: rmapi, the web ui in headless Chrome, and the MQTT signaling of screen share (end to end).
+# the Go reference and the Rust server and compares the answers (parity), runs real clients against a built
+# server: rmapi, the web ui in headless Chrome, and the MQTT signaling of screen share (end to end), runs the
+# server's integrations against real servers (services), and installs the helm chart on a Kubernetes cluster (helm).
 # Trigger: push to main, pull requests, and by hand. Documents and docs/ do not trigger it.
-# Runners: ubuntu-24.04, three jobs.
+# Runners: ubuntu-24.04, five jobs. The services and helm jobs pull public images; they get no secrets.
 # Does not: build or publish the image (release.yml does, after this workflow passed on main), or lint documents
 # (lint.yml does).
 name: CI
@@ -144,3 +145,126 @@ jobs:
 
       - name: Run
         run: tests/e2e/run.sh /tmp/bin/rmapi
+
+  services:
+    name: Integrations against real servers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # test-only credentials of throwaway containers
+      PASS: CHANGE_ME_ci_only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start the servers
+        run: |
+          # a self-signed certificate for the TLS servers; the tests accept it the way a user can choose to
+          mkdir -p /tmp/tls
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/tls/key.pem -out /tmp/tls/cert.pem -days 2 \
+            -subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1
+          chmod 644 /tmp/tls/*.pem
+          docker run -d --name nextcloud -p 8080:80 -e SQLITE_DATABASE=nextcloud -e NEXTCLOUD_ADMIN_USER=tester \
+            -e NEXTCLOUD_ADMIN_PASSWORD="$PASS" -e NEXTCLOUD_TRUSTED_DOMAINS="localhost localhost:8080" nextcloud:stable-apache
+          docker run -d --name ftp -p 2121:21 -p 21000-21010:21000-21010 -e USERS="tester|$PASS" -e ADDRESS=127.0.0.1 \
+            delfer/alpine-ftp-server
+          docker run -d --name ftps -p 2122:21 -p 21100-21110:21100-21110 -e USERS="tester|$PASS" -e ADDRESS=127.0.0.1 \
+            -e MIN_PORT=21100 -e MAX_PORT=21110 -e TLS_CERT=/tls/cert.pem -e TLS_KEY=/tls/key.pem -v /tmp/tls:/tls:ro \
+            delfer/alpine-ftp-server
+          docker run -d --name mail-tls -p 1465:1025 -p 18025:8025 -v /tmp/tls:/tls:ro -e MP_SMTP_TLS_CERT=/tls/cert.pem \
+            -e MP_SMTP_TLS_KEY=/tls/key.pem -e MP_SMTP_REQUIRE_TLS=true -e MP_SMTP_AUTH_ACCEPT_ANY=true axllent/mailpit
+          docker run -d --name mail-starttls -p 1587:1025 -p 28025:8025 -v /tmp/tls:/tls:ro \
+            -e MP_SMTP_TLS_CERT=/tls/cert.pem -e MP_SMTP_TLS_KEY=/tls/key.pem -e MP_SMTP_REQUIRE_STARTTLS=true \
+            -e MP_SMTP_AUTH_ACCEPT_ANY=true axllent/mailpit
+          docker run -d --name nats -p 4222:4222 nats:2-alpine --auth "$PASS"
+          docker run -d --name s3 -p 9000:9000 -e RUSTFS_ACCESS_KEY=tester -e RUSTFS_SECRET_KEY="$PASS" \
+            rustfs/rustfs:latest /data
+
+      - name: Rust stable
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-debug-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build the tests while the servers start
+        run: cargo test --locked --no-run
+
+      - name: Wait for the servers
+        run: |
+          ready() { for _ in $(seq 1 90); do if eval "$2"; then echo "$1 ready"; return 0; fi; sleep 2; done; echo "$1 not ready"; return 1; }
+          ready nextcloud 'curl -fs http://localhost:8080/status.php | grep -q "\"installed\":true"'
+          ready ftp 'bash -c "exec 3<>/dev/tcp/127.0.0.1/2121" 2>/dev/null'
+          ready ftps 'bash -c "exec 3<>/dev/tcp/127.0.0.1/2122" 2>/dev/null'
+          ready mail-tls 'curl -fs http://localhost:18025/livez >/dev/null'
+          ready mail-starttls 'curl -fs http://localhost:28025/livez >/dev/null'
+          ready nats 'bash -c "exec 3<>/dev/tcp/127.0.0.1/4222" 2>/dev/null'
+          ready s3 'curl -s -o /dev/null http://localhost:9000/'
+
+      - name: Run
+        env:
+          RM_REAL_SERVICES: "1"
+          RM_IT_WEBDAV_URL: http://localhost:8080/remote.php/dav/files/tester
+          RM_IT_WEBDAV_USER: tester
+          RM_IT_FTP_ADDR: 127.0.0.1:2121
+          RM_IT_FTPES_ADDR: 127.0.0.1:2122
+          RM_IT_FTP_USER: tester
+          RM_IT_SMTP_TLS: localhost:1465
+          RM_IT_SMTP_TLS_API: http://localhost:18025
+          RM_IT_SMTP_STARTTLS: localhost:1587
+          RM_IT_SMTP_STARTTLS_API: http://localhost:28025
+          RM_IT_S3_ENDPOINT: http://localhost:9000
+          RM_IT_S3_ACCESS_KEY: tester
+        run: |
+          export RM_IT_WEBDAV_PASS="$PASS" RM_IT_FTP_PASS="$PASS" RM_IT_S3_SECRET_KEY="$PASS" RM_IT_NATS_URL="nats://$PASS@127.0.0.1:4222"
+          cargo test --locked real_ -- --ignored --test-threads=1
+
+      - name: Server logs
+        if: failure()
+        run: for c in nextcloud ftp ftps mail-tls mail-starttls nats s3; do echo "== $c"; docker logs --tail 40 "$c" 2>&1; done
+
+  helm:
+    name: Helm chart on a Kubernetes cluster
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint and render
+        run: |
+          # helm, kind and kubectl come with the runner image
+          helm lint --strict helm --set rmfakecloud.jwt_secret_key=ci-only
+          helm template t helm --set persistence.enabled=false | grep -q "emptyDir: {}"
+          helm template t helm --set existingSecret=mine | grep -q "name: mine"
+          helm template t helm --set rmfakecloud.rm_https_cookie=true | grep -q "RM_HTTPS_COOKIE: dHJ1ZQ=="
+
+      - name: A cluster
+        run: kind create cluster --wait 120s
+
+      - name: Install the chart
+        run: |
+          helm install rmfakecloud helm --set rmfakecloud.jwt_secret_key=ci-only-key --set rmfakecloud.rm_https_cookie=true \
+            --wait --timeout 5m
+          helm test rmfakecloud --logs
+          kubectl exec deploy/rmfakecloud -- /rmfakecloud-rs setuser -u tester -p CHANGE_ME_ci_only -a
+          kubectl exec deploy/rmfakecloud -- /rmfakecloud-rs listusers | grep -q tester
+          kubectl get secret rmfakecloud-config -o jsonpath='{.data.RM_HTTPS_COOKIE}' | base64 -d | grep -qx true
+
+      - name: Without a volume
+        run: |
+          helm upgrade rmfakecloud helm --reuse-values --set persistence.enabled=false --wait --timeout 5m
+          helm test rmfakecloud --logs
+
+      - name: What the cluster saw
+        if: failure()
+        run: |
+          kubectl get all,pvc
+          kubectl describe pods
+          kubectl logs deploy/rmfakecloud --tail 60 || true

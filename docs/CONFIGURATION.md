@@ -104,7 +104,7 @@ stops a sync.
 
 | Variable | What it does |
 |---|---|
-| `RM_S3_ENDPOINT` | The storage's address, for example `https://s3.example.com` or `http://minio:9000` |
+| `RM_S3_ENDPOINT` | The storage's address, for example `https://s3.example.com`, or `http://rustfs:9000` for [RustFS](https://docs.rustfs.com/) or [Garage](https://garagehq.deuxfleurs.fr/) on your own machine |
 | `RM_S3_BUCKET` | The bucket |
 | `RM_S3_ACCESS_KEY`, `RM_S3_SECRET_KEY` | The login |
 | `RM_S3_REGION` | The region; default `us-east-1` |

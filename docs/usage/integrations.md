@@ -7,13 +7,14 @@ under **Integrations**; they appear on every reMarkable of the account.
 | Kind | What it connects to |
 |---|---|
 | WebDAV | Any WebDAV server, for example Nextcloud or ownCloud: `https://cloud.example.com/remote.php/dav/files/<user>/` |
-| FTP | An FTP server, with active transfers if the server needs them |
+| FTP | An FTP server: `ftp.example.com:21`, `ftpes://ftp.example.com` for TLS on the same port, `ftps://ftp.example.com` for TLS on port 990. Active transfers if the server needs them |
 | Folder on the server | A folder on the server's machine (see below) |
 | Messaging webhook | Sends a page to an address of yours (see below) |
 | Calendar (ICS) | Shows the events of a calendar feed on the reMarkable |
 | Dropbox | Listed, but does nothing yet |
 
-The WebDAV and FTP code is tested against its parsers, not yet against a real server. Reports are welcome.
+WebDAV is tested against Nextcloud, FTP against vsftpd with and without TLS, on every change. For a server with a
+self-signed certificate (a NAS, often), tick **Accept an invalid TLS certificate**.
 
 ## Folder on the server
 
