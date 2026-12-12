@@ -319,6 +319,8 @@ with sync_playwright() as p:
     page.locator("dialog").get_by_role("button", name="Add integration").click()
     page.wait_for_selector("dialog .notice.error", timeout=15000)
     check(".userprofile" in page.inner_text("dialog .notice.error"), "a refused integration says why, in the dialog")
+    page.locator("dialog select").select_option("ftp")
+    check(page.locator("dialog input[name=insecure]").count() == 1, "an FTP integration can accept a self-signed certificate")
     page.locator("dialog select").select_option("webhook")
     page.locator("dialog input[name=endpoint]").fill("https://hooks.example.com/abc")
     page.locator("dialog").get_by_role("button", name="Add integration").click()

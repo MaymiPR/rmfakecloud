@@ -23,6 +23,13 @@ content. The history of the original project before this fork is in its
   check boxes with the ticked text struck through, and letters of every language these fonts cover (no more `?`).
   The text stays searchable in the PDF.
 
+### Fixed
+
+- **Helm chart:** `rm_https_cookie` reached the server under a misspelt name; turning persistence off left the pod
+  waiting for a volume; the default storage class is the cluster's own instead of Longhorn; the health checks ask
+  `/health`.
+- **FTP over TLS** honours **Accept an invalid TLS certificate**, for servers with a self-signed certificate.
+
 ## 1.0.0 (2026-12-12)
 
 ### Highlights

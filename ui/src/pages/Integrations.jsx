@@ -68,7 +68,7 @@ function IntegrationDialog({ integration, onClose, onSaved }) {
       {p === "ftp" && (
         <label className="check"><input type="checkbox" name="activetransfers" checked={form.activetransfers} onChange={set} />Use active transfers</label>
       )}
-      {(p === "ics" || p === "webdav") && (
+      {(p === "ics" || p === "webdav" || p === "ftp") && (
         <label className="check"><input type="checkbox" name="insecure" checked={form.insecure} onChange={set} />Accept an invalid TLS certificate</label>
       )}
       {p === "localfs" && text("path", "Folder path on the server", { placeholder: "/data/library" })}

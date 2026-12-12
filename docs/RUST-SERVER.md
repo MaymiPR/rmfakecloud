@@ -26,9 +26,12 @@ Run on a device: a reMarkable Paper Pro Move with software 3.29.1 pairs, syncs n
 deletes, unpairs and pairs again, converts handwriting, follows renames, moves, archiving and restoring done in the
 web ui, and its pages render in the web ui.
 
-Not yet run against the real thing: WebDAV and FTP servers (their parsers and paths are unit tested), SMTP with TLS
-and a login, a real NATS server, MinIO or AWS for the S3 backup (the request signing passes AWS's documented example),
-the reMarkable desktop and mobile apps, and the helm chart.
+Run against real servers on every change (CI's `services` and `helm` jobs, tests named `real_` in
+`src/real_services.rs`): Nextcloud over WebDAV, vsftpd over FTP and FTP with TLS, Mailpit over SMTP with TLS and with
+STARTTLS and a login, NATS with a token, RustFS for the S3 backup, and the helm chart installed on a kind cluster.
+
+Not yet run against the real thing: AWS S3 itself (the request signing passes AWS's documented example), and the
+reMarkable desktop and mobile apps.
 
 ## Intended differences from the Go server
 

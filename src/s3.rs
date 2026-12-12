@@ -152,6 +152,16 @@ impl S3 {
         Ok(true)
     }
 
+    /// Makes the bucket (tests against a real server start from none).
+    #[cfg(test)]
+    pub async fn create_bucket(&self) -> Result<()> {
+        let resp = self.request(reqwest::Method::PUT, "", &[]).send().await?;
+        if !resp.status().is_success() {
+            bail!("s3 create bucket: {} {}", resp.status(), resp.text().await.unwrap_or_default());
+        }
+        Ok(())
+    }
+
     /// All keys below the configured prefix.
     pub async fn list(&self) -> Result<Vec<String>> {
         let mut keys = Vec::new();

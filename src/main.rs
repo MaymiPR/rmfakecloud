@@ -14,6 +14,8 @@ mod hwr;
 mod integrations;
 mod logging;
 mod mqtt;
+#[cfg(test)]
+mod real_services;
 mod rm6;
 mod s3;
 mod state;

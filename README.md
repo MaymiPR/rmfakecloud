@@ -138,8 +138,8 @@ original project, which tested sync up to software 3.27.1; this version has not 
 | Integration with Dropbox | ❌ | Listed, but does nothing yet |
 | Integration with Google Drive | ❌ | Not in this fork ([upstream #241](https://github.com/ddvk/rmfakecloud/pull/241)) |
 | Integration with OneDrive | ❌ |  |
-| Integration with WebDAV | ✅ | Nextcloud, ownCloud, ... Not yet run against a real server in this version |
-| Integration with FTP | ✅ | Not yet run against a real server in this version |
+| Integration with WebDAV | ✅ | Nextcloud, ownCloud, ... Tested against Nextcloud |
+| Integration with FTP | ✅ | With or without TLS. Tested against vsftpd |
 | Messaging integrations | ✅ |  |
 | [Messaging integration through webhook](docs/usage/integrations.md#messaging-webhook) | ✅ |  |
 | Calendar integration | ✅ | ICS feeds |

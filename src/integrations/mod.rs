@@ -19,7 +19,7 @@ pub const DROPBOX: &str = "dropbox";
 pub const GOOGLE: &str = "google";
 pub const LOCALFS: &str = "localfs";
 pub const ICS: &str = "ics";
-const ROOT_FOLDER: &str = "root";
+pub(crate) const ROOT_FOLDER: &str = "root";
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Integration {
@@ -387,7 +387,7 @@ fn http_client(insecure: bool) -> Result<reqwest::Client> {
 }
 
 impl WebDav {
-    fn new(cfg: &IntegrationConfig) -> Result<Self> {
+    pub(crate) fn new(cfg: &IntegrationConfig) -> Result<Self> {
         Ok(WebDav {
             base: cfg.address.trim_end_matches('/').to_string(),
             username: cfg.username.clone(),
@@ -526,10 +526,52 @@ mod ftp {
         (mode, addr, host)
     }
 
+    /// Accepts any certificate: for a server with a self-signed one, when the integration says so.
+    #[derive(Debug)]
+    struct AnyCertificate(Arc<suppaftp::rustls::crypto::CryptoProvider>);
+
+    impl suppaftp::rustls::client::danger::ServerCertVerifier for AnyCertificate {
+        fn verify_server_cert(
+            &self,
+            _end_entity: &suppaftp::rustls::pki_types::CertificateDer<'_>,
+            _intermediates: &[suppaftp::rustls::pki_types::CertificateDer<'_>],
+            _server_name: &suppaftp::rustls::pki_types::ServerName<'_>,
+            _ocsp_response: &[u8],
+            _now: suppaftp::rustls::pki_types::UnixTime,
+        ) -> Result<suppaftp::rustls::client::danger::ServerCertVerified, suppaftp::rustls::Error> {
+            Ok(suppaftp::rustls::client::danger::ServerCertVerified::assertion())
+        }
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &suppaftp::rustls::pki_types::CertificateDer<'_>,
+            dss: &suppaftp::rustls::DigitallySignedStruct,
+        ) -> Result<suppaftp::rustls::client::danger::HandshakeSignatureValid, suppaftp::rustls::Error> {
+            suppaftp::rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        }
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &suppaftp::rustls::pki_types::CertificateDer<'_>,
+            dss: &suppaftp::rustls::DigitallySignedStruct,
+        ) -> Result<suppaftp::rustls::client::danger::HandshakeSignatureValid, suppaftp::rustls::Error> {
+            suppaftp::rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        }
+        fn supported_verify_schemes(&self) -> Vec<suppaftp::rustls::SignatureScheme> {
+            self.0.signature_verification_algorithms.supported_schemes()
+        }
+    }
+
     #[allow(deprecated)]
-    fn tls() -> RustlsConnector {
-        let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        RustlsConnector::from(Arc::new(ClientConfig::builder().with_root_certificates(roots).with_no_client_auth()))
+    fn tls(insecure: bool) -> RustlsConnector {
+        let config = if insecure {
+            let provider = Arc::new(suppaftp::rustls::crypto::ring::default_provider());
+            ClientConfig::builder().dangerous().with_custom_certificate_verifier(Arc::new(AnyCertificate(provider))).with_no_client_auth()
+        } else {
+            let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            ClientConfig::builder().with_root_certificates(roots).with_no_client_auth()
+        };
+        RustlsConnector::from(Arc::new(config))
     }
 
     /// Runs `$body` with a logged in session bound to `$ftp`, whatever the transport is.
@@ -552,8 +594,8 @@ mod ftp {
                 }
                 secure => {
                     let mut $ftp = match secure {
-                        Mode::Implicit => RustlsFtpStream::connect_secure_implicit(&addr, tls(), &host)?,
-                        _ => RustlsFtpStream::connect(&addr)?.into_secure(tls(), &host)?,
+                        Mode::Implicit => RustlsFtpStream::connect_secure_implicit(&addr, tls($cfg.insecure), &host)?,
+                        _ => RustlsFtpStream::connect(&addr)?.into_secure(tls($cfg.insecure), &host)?,
                     };
                     if active {
                         $ftp = $ftp.active_mode(Duration::from_secs(30));
