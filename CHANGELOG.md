@@ -7,6 +7,12 @@ content. The history of the original project before this fork is in its
 
 ## Unreleased
 
+### New
+
+- **Press and hold to move:** hold a file or folder in My files (with a finger, a pen or the mouse) and it lifts;
+  drop it on a folder or a breadcrumb. Holding it over a folder opens that folder, the page scrolls at the edges, and
+  Escape or letting go elsewhere puts it back. With a mouse, pressing and moving starts at once.
+
 ## 1.0.0 (2026-12-12)
 
 ### Highlights

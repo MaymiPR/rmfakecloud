@@ -618,24 +618,41 @@ a.name-cell:hover span {
   white-space: nowrap;
 }
 
-/* rows are dragged, not selected as text: nothing in a row is selectable, and the link inside does
-   not start a drag of its own */
-.ruled tbody tr[draggable="true"],
-.ruled tbody tr[draggable="true"] * {
+/* rows are moved by pressing and holding them: nothing in a row is selected as text, a long press opens no
+   menu of the browser's, and the link inside is not dragged by the browser */
+.ruled tbody tr.movable,
+.ruled tbody tr.movable * {
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
-.ruled tbody tr[draggable="true"] a,
-.ruled tbody tr[draggable="true"] svg {
+.ruled tbody tr.movable a,
+.ruled tbody tr.movable svg {
   -webkit-user-drag: none;
 }
 
-/* what follows the pointer while rows are dragged */
+/* the rows that are being moved */
+.ruled tbody tr.carried {
+  opacity: 0.4;
+  transition: opacity 120ms ease-out;
+}
+
+html.moving-rows,
+html.moving-rows * {
+  cursor: grabbing !important;
+}
+
+/* the card that follows the pointer while rows are moved */
 .drag-ghost {
   position: fixed;
-  top: -200px;
+  z-index: 60;
+  top: 0;
   left: 0;
+  pointer-events: none;
+  box-shadow: var(--sheet-shadow);
+  transform-origin: 18px 18px;
+  will-change: transform;
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
@@ -687,8 +704,32 @@ a.name-cell:hover span {
   color: var(--ink-soft);
 }
 
-.ruled tr[draggable="true"] {
-  -webkit-user-drag: element;
+/* lifting: it grows out of the row; dropping: it shrinks into the folder; let go elsewhere: it goes back */
+.drag-ghost.lifting {
+  scale: 0.92;
+  opacity: 0.6;
+}
+
+.drag-ghost {
+  transition: scale 140ms ease-out, opacity 140ms ease-out;
+}
+
+.drag-ghost.dropped {
+  scale: 0.6;
+  opacity: 0;
+}
+
+.drag-ghost.returning {
+  opacity: 0;
+  transition: transform 200ms ease-in, opacity 200ms ease-in;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drag-ghost,
+  .drag-ghost.returning,
+  .ruled tbody tr.carried {
+    transition: none;
+  }
 }
 
 .ruled tr.drop-target,
