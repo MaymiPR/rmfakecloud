@@ -374,10 +374,10 @@ with sync_playwright() as p:
         json.dump({"orientation": "portrait", "constants": [{"pitch": 70}], "items": [{"type": "group",
                    "boundingBox": {"x": 0, "y": 140, "width": "templateWidth", "height": "pitch"}, "repeat": {"rows": "down"},
                    "children": [{"type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0]}]}]}, f)
-    bad = os.path.join(tmp, "Broken.template")
-    with open(bad, "w") as f:
+    broken = os.path.join(tmp, "Broken.template")
+    with open(broken, "w") as f:
         f.write("not a template")
-    page.locator("input[type=file][accept='.template']").set_input_files([good, bad])
+    page.locator("input[type=file][accept='.template']").set_input_files([good, broken])
     page.wait_for_selector("tr:has-text('E2E Lines')", timeout=15000)
     check(True, "an added template is listed")
     page.wait_for_selector("text=Broken.template", timeout=15000)
