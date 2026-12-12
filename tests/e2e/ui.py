@@ -58,6 +58,60 @@ with sync_playwright() as p:
     page.wait_for_selector("text=test", timeout=15000)
     check(True, "admin page lists the user")
 
+    # rename through the dialog, then archive and restore, all with the buttons a person uses
+    page.goto(base + "/documents")
+    page.wait_for_selector("text=paper", timeout=15000)
+    row = page.locator(".filelist-item", has_text="paper").first
+    row.locator("input[type=checkbox]").click()
+    page.get_by_role("button", name="Rename").click()
+    box = page.locator(".modal input[type=text]")
+    box.fill("renamed in the browser")
+    box.press("Enter")
+    page.wait_for_selector("text=renamed in the browser", timeout=15000)
+    check(True, "rename dialog renames the document")
+
+    page.on("dialog", lambda d: d.accept())
+    row = page.locator(".filelist-item", has_text="renamed in the browser").first
+    row.locator("input[type=checkbox]").click()
+    page.get_by_role("button", name="Archive").click()
+    page.wait_for_function("() => !document.body.innerText.includes('renamed in the browser')", timeout=15000)
+    check(True, "archive removes it from the list")
+    page.goto(base + "/archive")
+    page.wait_for_selector("text=renamed in the browser", timeout=15000)
+    if shots:
+        page.screenshot(path=shots + "/archive.png")
+    page.get_by_role("button", name="Restore").click()
+    page.wait_for_selector("text=Nothing archived", timeout=15000)
+    check(True, "archive page lists it and restores it")
+    page.goto(base + "/documents")
+    page.wait_for_selector("text=renamed in the browser", timeout=15000)
+    check(True, "the restored document is back in the list")
+
+    # a change made elsewhere shows up without reloading the page
+    page.evaluate("""async () => {
+        const fd = new FormData();
+        fd.append('parent', 'root');
+        fd.append('file', new File(['%PDF-1.4 live'], 'pushed-live.pdf', {type: 'application/pdf'}));
+        await fetch('/ui/api/documents/upload', {method: 'POST', body: fd});
+    }""")
+    page.wait_for_selector("text=pushed-live", timeout=15000)
+    check(True, "the list updates live when something changes on the server")
+
+    page.goto(base + "/activity")
+    page.wait_for_selector("text=Archived \"renamed in the browser\"", timeout=15000)
+    check(True, "activity page shows the history")
+    page.get_by_role("tab", name="Devices").click()
+    page.get_by_role("button", name="Unpair").first.wait_for(timeout=15000)
+    check(True, "devices tab lists the paired client")
+    if shots:
+        page.screenshot(path=shots + "/activity.png")
+
+    page.goto(base + "/admin")
+    page.wait_for_selector("text=Make admin", timeout=15000)
+    page.get_by_role("button", name="Show").click()
+    page.wait_for_selector("pre", timeout=15000)
+    check("level=" in page.inner_text("pre"), "admin page shows the server log")
+
     page.goto(base + "/integrations")
     page.wait_for_timeout(1000)
     page.goto(base + "/some/deep/link")

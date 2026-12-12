@@ -30,6 +30,9 @@ export default function Folder({ selection, onSelect, onUpdate, entries }) {
   const [newName, setNewName] = useState("");
   const [showMoveModal, setShowMove] = useState(false);
   const [targetId, setTargetId] = useState("");
+  const [showShareModal, setShowShare] = useState(false);
+  const [shareUsers, setShareUsers] = useState([]);
+  const [shareWith, setShareWith] = useState("");
 
   const folder = selection
 
@@ -103,6 +106,41 @@ export default function Folder({ selection, onSelect, onUpdate, entries }) {
     onUpdate();
   }
 
+  // runs `action` on every selected item and reports each result
+  const forSelected = async (action, done, failed) => {
+    for (const id of selectedIds) {
+      const file = folder.children.find(f => f.id === id);
+      const name = file?.data?.name || id;
+      try {
+        await action(id);
+        toast.success(`${done} ${name}`);
+      } catch (e) {
+        toast.error(`${failed} ${name}: ${e?.message || e}`);
+      }
+    }
+    setSelectedIds([]);
+    onUpdate();
+  }
+  const onArchiveClick = async () => {
+    if (selectedIds.length === 0) return;
+    if (!window.confirm("Archive the selected document(s)? They are removed from the tablet and kept on the server until you restore them.")) return;
+    await forSelected((id) => apiservice.archiveDocument(id), "Archived", "Could not archive");
+  }
+  const onShareOpen = async () => {
+    if (selectedIds.length === 0) return;
+    try {
+      const users = await apiservice.shareTargets();
+      setShareUsers(users);
+      setShareWith(users[0] || "");
+      setShowShare(true);
+    } catch (e) {
+      toast.error(`Could not load the users: ${e?.message || e}`);
+    }
+  }
+  const onShareClick = async () => {
+    setShowShare(false);
+    await forSelected((id) => apiservice.shareDocument(id, shareWith), `Shared with ${shareWith}:`, "Could not share");
+  }
   const fileUploaded = () => {
     onUpdate();
   }
@@ -128,6 +166,8 @@ export default function Folder({ selection, onSelect, onUpdate, entries }) {
         <div className={styles.stretch}></div>
         <Button size="sm" onClick={onRenameOpen} disabled={selectedIds.length !== 1}>Rename</Button>
         <Button size="sm" onClick={onMoveOpen} disabled={selectedIds.length === 0}>Move</Button>
+        <Button size="sm" onClick={onShareOpen} disabled={selectedIds.length === 0}>Share</Button>
+        <Button size="sm" onClick={onArchiveClick} disabled={selectedIds.length === 0}>Archive</Button>
         <Button size="sm" onClick={onDeleteClick} disabled={selectedIds.length === 0}>Delete</Button>
         <ToggleButtonGroup value={listStyle} onChange={(v) => setListStyle(v)} name="abc">
           <ToggleButton id="grid" name="grid" size="sm" value="grid" variant="outline">
@@ -180,6 +220,25 @@ export default function Folder({ selection, onSelect, onUpdate, entries }) {
         </Modal.Body>
       </Modal>
 
+      <Modal show={showShareModal} onHide={() => setShowShare(false)}>
+        <Modal.Header closeButton>
+          Share a copy with
+        </Modal.Header>
+        <Modal.Body>
+          {shareUsers.length === 0 && <p>There is no other user on this server to share with.</p>}
+          {shareUsers.length > 0 && (
+            <>
+              <InputGroup className="mb-3">
+                <Form.Select value={shareWith} onChange={(e) => setShareWith(e.currentTarget.value)}>
+                  {shareUsers.map(u => (<option key={u} value={u}>{u}</option>))}
+                </Form.Select>
+                <Button variant="primary" onClick={onShareClick}>Share</Button>
+              </InputGroup>
+              <p className="text-muted">They get their own copy. Changes made afterwards stay with whoever made them.</p>
+            </>
+          )}
+        </Modal.Body>
+      </Modal>
       <Modal show={showMoveModal} onHide={() => setShowMove(false)}>
         <Modal.Header closeButton>
           Move to

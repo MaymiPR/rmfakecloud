@@ -4,12 +4,13 @@ This branch (`rust-rewrite`) replaces the Go server with a Rust one. The web ui 
 and is embedded into the binary. The Go sources are still in the tree as the reference the Rust server is
 tested against; they can be deleted once you no longer want the parity run.
 
-**Stop point reached:** the server is rewritten, the upstream fixes are ported, nothing from the feature
-list (users/sharing ui, database, blob storage, broker, rMObsidian, rMPaprika) has been started.
+**Where it stands:** the server is rewritten, the upstream fixes are ported, a Paper Pro Move on
+3.29.1.0 pairs and syncs with it, and the feature phase described under "Features added" is done.
+Not started: rMObsidian and rMPaprika integration.
 
-**Not done by anyone yet: a sync with a real tablet.** Everything below was verified with a scripted
-tablet session, the rmapi client, mqtt.js and the real web ui in headless Chrome. Run the device checklist
-at the end before trusting it with your documents, on a copy of your data directory.
+**Tested on a real tablet (rewrite phase):** pairing, notebook sync both ways, upload, delete, unpair and
+pair again, handwriting conversion. **Not yet tested on a tablet:** everything in "Features added".
+Run the checklist at the end on a copy of your data directory.
 
 ## Build and run
 
@@ -32,9 +33,9 @@ here** (no Docker daemon in the workspace).
 
 | Check | What it covers | How to run |
 |---|---|---|
-| Unit tests (59) | storage, hash tree, tokens, Go fixtures (token, profile, cache file), pdf export, ics, email, mqtt, cli | `cargo test` |
+| Unit tests (73) | storage, hash tree, tokens, Go fixtures (token, profile, cache file), pdf export, ics, email, mqtt, cli | `cargo test` |
 | Parity (247 steps) | the same tablet + web ui session against the Go binary and the Rust binary, responses compared; then each server on the other's data directory | `tests/parity/run.sh <go binary>` |
-| End to end | rmapi (pair, mkdir, put, mv, get, rm, both directions with the ui), mqtt.js signaling, the real ui in headless Chrome | `tests/e2e/run.sh <rmapi binary>` |
+| End to end (99 checks) | rmapi (pair, mkdir, put, mv, get, rm, both directions with the ui), the added features as two users, mqtt.js signaling, the real ui in headless Chrome | `tests/e2e/run.sh <rmapi binary>` |
 | Lint | `cargo clippy --all-targets -- -D warnings` is clean | |
 
 `.github/workflows/rust.yml` runs all of it on push (jobs `test`, `parity`, `e2e`); all three passed on
@@ -68,6 +69,9 @@ TLS, and sending an email through a local SMTP sink (HELO, From override, Reply-
 | `src/export.rs` | pdf export (`.rm` v3/v5 ink over the pdf) |
 | `src/hub.rs` | notification websocket fan-out |
 | `src/state.rs` | pairing codes, passcode resets, screenshare rooms (all in memory) |
+| `src/db.rs`, `src/events.rs`, `src/s3.rs` | SQLite history, event bus (live stream, NATS), S3 mirror |
+| `src/rm6.rs` | reader for `.rm` v6 pages |
+| `src/api/features.rs` | endpoints of the added features |
 | `src/mqtt.rs` | MQTT 3.1.1/5 broker for screenshare signaling (tcp, tls, websocket) |
 | `src/integrations/` | webdav, ftp, local directory, webhook, ics calendar |
 | `src/email.rs`, `src/hwr.rs` | send-by-email, MyScript proxy |
@@ -77,6 +81,54 @@ TLS, and sending an email through a local SMTP sink (HELO, From override, Reply-
 
 For the feature phase: `Storage` is the only code that touches disk and `Hub` the only event path, so a
 database, a blob backend and an event bus slot in behind those two.
+
+## Features added
+
+All of it is covered by `tests/e2e/features.py` (http api, two users) and `tests/e2e/ui.py` (the real ui
+in headless Chrome); none of it has met a tablet yet.
+
+| Feature | How it works | Where |
+|---|---|---|
+| Rename, move | Rename and Move buttons with a folder picker (upstream #500, #501). A folder can not go into itself. | `api/ui.rs`, `Documents/Folder.jsx` |
+| Folder on upload, drag and drop | Already in the ui: files dropped on a folder's page are uploaded into that folder. | `Documents/Upload.jsx` |
+| Users | Add, delete, change email and password were there; new: make admin / remove admin (an admin can not demote themselves). | `Admin/UserList.jsx` |
+| Preview, v6 ink | Handwriting of current tablets (`.rm` v6) is drawn into the pdf the preview shows; notebooks open. Checked against real v6 sample pages. | `rm6.rs`, `export.rs` |
+| Archive, restore | Archive takes a document off the tablet and keeps it on the server (`users/<uid>/archive/<id>.rmdoc`); Restore puts it back where it was. Documents only, not folders. | `storage/docs15.rs`, `Archive/` |
+| Share between users | "Share a copy": the other user gets their own copy at the top level, and their tablet is told to sync. Later changes are not linked. | `storage/docs15.rs`, `api/features.rs` |
+| Realtime notifications | Server-sent events at `/ui/api/events/stream`. The document list refreshes when the tablet syncs or another tab changes something; notable events show as a toast. | `events.rs`, `LiveEvents.jsx` |
+| Activity, sent emails, shares, devices | Activity page with four tabs. Devices can be unpaired from the web (revokes the token). | `db.rs`, `Activity/` |
+| Pairing code refresh | The Connect page shows a new code once a device used the old one (upstream #479). | `Connect/` |
+| Server log | Admin page shows the newest 500 log lines (upstream #480). | `logging.rs`, `Admin/ServerLog.jsx` |
+| gzip | Pages, scripts and json are compressed; document downloads are not (upstream #477). | `api/mod.rs` |
+
+Infrastructure:
+
+- **Database:** SQLite at `DATADIR/rmfakecloud.db` holds the activity history, sent emails, shares, devices
+  and the archive index. The sync data (blobs, root pointers, profiles) deliberately stays in files in the
+  Go server's layout, so the parity run and the data directory interchange keep holding. Deleting the
+  database loses history only.
+- **Event bus:** in process by default. `RM_NATS_URL=nats://[token@|user:pass@]host[:4222]` also publishes
+  every event to NATS as `rmfakecloud.<user>.<kind>` (kinds: `doc.uploaded`, `doc.changed`, `doc.deleted`,
+  `doc.archived`, `doc.restored`, `doc.shared`, `doc.received`, `folder.created`, `email.sent`,
+  `email.failed`, `device.paired`, `device.unpaired`, `sync`). This is the hook for rMObsidian and
+  rMPaprika to react without polling. Tested against a stand-in server that checks the protocol frames,
+  **not against a real NATS server**.
+- **Blob storage:** local disk stays the working store. With `RM_S3_ENDPOINT`, `RM_S3_BUCKET`,
+  `RM_S3_ACCESS_KEY`, `RM_S3_SECRET_KEY` (optional `RM_S3_REGION`, `RM_S3_PREFIX`) every blob, root pointer,
+  profile and archived document is also copied to an S3 compatible bucket, a blob missing locally is
+  fetched from it, and `rmfakecloud s3push` / `s3pull` catch up or restore a data directory. This is a
+  **mirror, not S3-only storage**: syncing never depends on the bucket. The request signing passes the AWS
+  documentation's example; the rest ran against an in-memory stand-in, **not against MinIO or AWS**.
+
+Limits to know:
+
+- Archive, restore and sharing need a sync 1.5 account (the default); accounts on the old protocol get a clear refusal.
+- v6: strokes are drawn; typed text is not, and strokes anchored to typed text are drawn at their stored position.
+- Sharing is a copy, not a live shared document. The tablet's sync model has no shared documents.
+- The upstream feature stack #465 to #495 is one 20,000-line rework of the Go server and its ui. It was not
+  ported line by line; the features above that overlap it were written for this code base. Not done from
+  it: templates browser (#466), EPUB viewer (#467), admin "su" (#470), theme options (#492).
+- Left out as agreed: OIDC (#386, #454), passkeys (#475, #489), Google Drive (#241), OPDS (#417).
 
 ## Intended differences from the Go server
 
@@ -108,7 +160,6 @@ Kept on purpose, although questionable: user ids lose `-` and other characters o
 
 ## Gaps
 
-- `.rm` v6 (all current tablets, including the Paper Pro Move on 3.29): ink is **not rendered** in pdf export. The Go server has the same gap. This is the renderer discussed for the feature phase.
 - The MQTT broker is new code: QoS 2 is delivered as QoS 1, no retained messages, sessions or wills. Signaling does not use them, but the desktop app was not tried.
 - Not ported: `cmd/history2git15`, `cmd/relinkfile15`, `cmd/testclient`.
 - `LOGFORMAT=json` prints `level`, `msg`, `time` only.
@@ -166,9 +217,14 @@ as today.
 2. Create a notebook on the tablet, write a page. It appears in the web ui within seconds.
 3. Upload a pdf in the web ui. It appears on the tablet without a manual sync.
 4. Rename and move that pdf in the web ui. The tablet follows.
-5. Annotate the pdf on the tablet, sync, download it in the web ui. The pdf opens (ink is missing: v6).
+5. Annotate the pdf on the tablet, sync, open it in the web ui: the ink is there, in the right place and colour. Open a pure notebook too.
 6. Delete a document on the tablet. It disappears from the web ui.
 7. Unpair the tablet (Settings, Account), then pair again with a new code from the web ui.
 8. If you use them: an integration (browse, download, upload), send by email, screenshare from the tablet to the web ui, handwriting conversion.
 9. Run rMObsidian and rMPaprika against it for a day.
-10. Read the server log for `level=error` lines.
+10. Read the server log for `level=error` lines (Admin page, Server log).
+11. Rename and move a document with the buttons in Documents; the tablet follows.
+12. Archive a document: it leaves the tablet. Restore it from the Archive page: it comes back in its folder.
+13. With a second user that has a paired device: Share a document; it appears on their tablet.
+14. Leave Documents open and create a notebook on the tablet: the list updates by itself.
+15. Activity page: the history, the device list (try Unpair on a device you can pair again), sent emails.

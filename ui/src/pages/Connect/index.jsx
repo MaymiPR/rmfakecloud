@@ -1,4 +1,5 @@
-import React, {useState, useLayoutEffect} from "react";
+import React, {useState, useEffect, useLayoutEffect} from "react";
+import { CHANGED_EVENT } from "../../components/LiveEvents";
 import apiservice from "../../services/api.service"
 import Stack from 'react-bootstrap/Stack';
 import Button from 'react-bootstrap/Button';
@@ -20,6 +21,13 @@ export default function CodeGenerator() {
 
   useLayoutEffect(() => {
     newCode()
+  }, [])
+
+  // a code works once: when a device has used it, show the next one (upstream PR #479)
+  useEffect(() => {
+    const h = (e) => { if (e.detail && e.detail.kind === "device.paired") newCode() }
+    window.addEventListener(CHANGED_EVENT, h)
+    return () => window.removeEventListener(CHANGED_EVENT, h)
   }, [])
 
   if (error) {

@@ -17,6 +17,9 @@ import Integrations from "./pages/Integrations";
 import Profile from "./pages/Profile";
 import Admin from "./pages/Admin";
 import ScreenShare from "./pages/ScreenShare";
+import Archive from "./pages/Archive";
+import Activity from "./pages/Activity";
+import LiveEvents from "./components/LiveEvents";
 import NoMatch from "./pages/404";
 
 import "react-toastify/dist/ReactToastify.css";
@@ -42,6 +45,7 @@ export default function App() {
           <div style={{display: "flex", flexDirection: "column", height: "100%"}}>
             <Navigationbar />
             <PasscodeResets />
+            <LiveEvents />
             <div style={{flex: "1 1 auto", minHeight: 0, overflow: "hidden"}}>
               <Switch>
                 <PrivateRoute exact path="/" component={Home} />
@@ -52,6 +56,8 @@ export default function App() {
                 <PrivateRoute path="/integrations" component={Integrations} />
                 <PrivateRoute path="/profile" component={Profile} />
                 <PrivateRoute path="/screenshare" component={ScreenShare} />
+                <PrivateRoute path="/archive" component={Archive} />
+                <PrivateRoute path="/activity" component={Activity} />
                 <PrivateRoute path="/admin" roles={[Role.Admin]} component={Admin} />
 
                 <Route path="/login" component={Login} />

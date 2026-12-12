@@ -64,6 +64,21 @@ export default function UserList() {
     refresh();
   }
 
+  const toggleAdmin = async (e, user) => {
+    e.preventDefault()
+    e.stopPropagation()
+    const make = !user.isAdmin
+    if (!window.confirm(make ? `Make ${user.userid} an admin?` : `Remove the admin role from ${user.userid}?`))
+      return false
+    try{
+      // the email travels along because the server keeps the fields it is sent
+      await apiService.updateuser({ userid: user.userid, email: user.email, isAdmin: make })
+      refresh()
+    } catch(e){
+      toast.error('Error: '+ (e.message || e))
+    }
+  }
+
   const remove = async (e, id) => {
     e.preventDefault()
     e.stopPropagation()
@@ -121,7 +136,10 @@ export default function UserList() {
               <td>{x.Name}</td>
               <td>{x.isAdmin && "admin"}</td>
               <td>{formatDate(x.CreatedAt)}</td>
-              <td><Button variant="danger" onClick={(e) => remove(e,x.userid)}>Delete</Button></td>
+              <td>
+                <Button variant="outline-secondary" onClick={(e) => toggleAdmin(e, x)}>{x.isAdmin ? "Remove admin" : "Make admin"}</Button>{" "}
+                <Button variant="danger" onClick={(e) => remove(e,x.userid)}>Delete</Button>
+              </td>
             </tr>
           ))}
         </tbody>

@@ -63,6 +63,8 @@ say "rmapi deletes"
 grep -qiE 'level=error|panicked' "$WORK/server.log" && fail "server logged errors"
 say "server log is clean"
 
+python3 "$HERE/features.py" $URL || fail "features"
+
 # screenshare signaling with the ui's own mqtt client library
 MQTT_MODULE="$HERE/../../ui/node_modules/mqtt"
 if command -v node >/dev/null && [ -d "$MQTT_MODULE" ]; then

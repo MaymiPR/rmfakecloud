@@ -1,6 +1,6 @@
 import DocumentTree from "./Tree";
 import apiservice from "../../services/api.service"
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useHistory } from "react-router-dom";
 import { Container, Row, Col } from "react-bootstrap";
 import File from "./File";
@@ -14,6 +14,7 @@ import { toast } from "react-toastify";
 import { useAuthState } from "../../common/useAuthContext";
 
 import styles from "./Documents.module.scss";
+import { useLiveReload } from "../../components/LiveEvents";
 
 export default function DocumentList() {
   const [selected, setSelected] = useState(null);
@@ -72,9 +73,11 @@ export default function DocumentList() {
     }
   };
 
-  const onUpdate = () => {
+  const onUpdate = useCallback(() => {
     setCounter(prev => prev+1);
-  };
+  }, []);
+  // the tablet synced, or something changed in another tab: show it without a manual refresh
+  useLiveReload(onUpdate);
 
   useEffect(() => {
     // Only auto-select first item if there's no itemId in URL

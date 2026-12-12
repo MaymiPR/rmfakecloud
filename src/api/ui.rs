@@ -40,7 +40,8 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/profile", post(change_password))
         .route("/ui/api/documents", get(list_documents).put(update_document))
         .route("/ui/api/documents/upload", big(post(create_document)))
-        .route("/ui/api/documents/{docid}", get(get_document).delete(delete_document))
+        .route("/ui/api/documents/{docid}", get(get_document).delete(delete_document).patch(rename_document))
+        .route("/ui/api/documents/{docid}/parent", axum::routing::patch(move_document))
         .route("/ui/api/documents/{docid}/metadata", get(|_: Web| async { Json("TODO") }))
         .route("/ui/api/folders", post(create_folder))
         .route("/ui/api/integrations", get(list_integrations).post(create_integration))
@@ -362,6 +363,70 @@ struct UpdateDoc {
     name: String,
 }
 
+/// Current (name, parent) of a document or folder.
+fn name_and_parent(app: &S, web: &Web, id: &str) -> anyhow::Result<(String, String)> {
+    if web.sync15 {
+        let tree = app.st.cached_tree(&web.uid)?;
+        let d = tree.find_doc(id)?;
+        Ok((d.meta.document_name.clone(), d.meta.parent.clone()))
+    } else {
+        let m = app.st.get_metadata(&web.uid, id)?;
+        Ok((m.vissible_name, m.parent))
+    }
+}
+
+#[derive(Deserialize)]
+struct RenameRequest {
+    #[serde(default)]
+    name: String,
+}
+
+/// Rename, keeping the folder (upstream PR #500).
+async fn rename_document(State(app): State<S>, web: Web, Path(docid): Path<String>, body: Bytes) -> Response {
+    let req: RenameRequest = match parse_json(&body) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let name = req.name.trim().to_string();
+    if name.is_empty() {
+        return bad_req("name is required");
+    }
+    match name_and_parent(&app, &web, &docid) {
+        Ok((_, parent)) => apply_update(&app, &web, UpdateDoc { document_id: docid, parent_id: parent, name }),
+        Err(_) => status(StatusCode::NOT_FOUND),
+    }
+}
+
+#[derive(Deserialize)]
+struct MoveRequest {
+    #[serde(default)]
+    parent: String,
+}
+
+/// Move into a folder (empty = top level), keeping the name (upstream PR #501).
+async fn move_document(State(app): State<S>, web: Web, Path(docid): Path<String>, body: Bytes) -> Response {
+    let req: MoveRequest = match parse_json(&body) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let Ok((name, _)) = name_and_parent(&app, &web, &docid) else { return status(StatusCode::NOT_FOUND) };
+    // a folder can not go into itself or one of its own subfolders, and the target must be a folder
+    if !req.parent.is_empty() && req.parent != "trash" {
+        let mut at = req.parent.clone();
+        for _ in 0..64 {
+            if at == docid {
+                return bad_req("a folder can not be moved into itself");
+            }
+            match name_and_parent(&app, &web, &at) {
+                Ok((_, p)) if p.is_empty() || p == "trash" => break,
+                Ok((_, p)) => at = p,
+                Err(_) => return bad_req("the target folder does not exist"),
+            }
+        }
+    }
+    apply_update(&app, &web, UpdateDoc { document_id: docid, parent_id: req.parent, name })
+}
+
 async fn update_document(State(app): State<S>, web: Web, body: Bytes) -> Response {
     let upd: UpdateDoc = match parse_json(&body) {
         Ok(u) => u,
@@ -370,6 +435,10 @@ async fn update_document(State(app): State<S>, web: Web, body: Bytes) -> Respons
     if upd.document_id.is_empty() {
         return bad_req("documentId is required");
     }
+    apply_update(&app, &web, upd)
+}
+
+fn apply_update(app: &S, web: &Web, upd: UpdateDoc) -> Response {
     let res: anyhow::Result<()> = if web.sync15 {
         app.st.update_blob_document(&web.uid, &upd.document_id, &upd.name, &upd.parent_id).map(|()| {
             app.hub.notify_sync(&web.uid, &web.browser_id);

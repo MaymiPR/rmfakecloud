@@ -145,6 +145,32 @@ class ApiServices {
       body: JSON.stringify({ parent }),
     }).then((r) => handleError(r));
   }
+  // GET helper for the list endpoints below
+  getJson(path) {
+    return fetch(`${constants.ROOT_URL}/${path}`, { headers: this.header() }).then(async (r) => {
+      await handleError(r);
+      return r.json();
+    });
+  }
+  send(method, path, body) {
+    return fetch(`${constants.ROOT_URL}/${path}`, {
+      method,
+      headers: this.header(),
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }).then((r) => handleError(r));
+  }
+  listArchive() { return this.getJson("archive"); }
+  archiveDocument(id) { return this.send("POST", `documents/${id}/archive`); }
+  restoreDocument(id) { return this.send("POST", `archive/${id}/restore`); }
+  deleteArchived(id) { return this.send("DELETE", `archive/${id}`); }
+  shareTargets() { return this.getJson("sharetargets"); }
+  shareDocument(id, userid) { return this.send("POST", `documents/${id}/share`, { userid }); }
+  listShares() { return this.getJson("shares"); }
+  listEvents() { return this.getJson("events"); }
+  listEmails() { return this.getJson("emails"); }
+  listDevices() { return this.getJson("devices"); }
+  removeDevice(id) { return this.send("DELETE", `devices/${encodeURIComponent(id)}`); }
+  serverLog() { return this.getJson("admin/logs"); }
   download(id, exportType) {
     let url = `${constants.ROOT_URL}/documents/${id}`;
     if (exportType) url += `?type=${exportType}`;
