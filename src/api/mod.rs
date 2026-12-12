@@ -206,7 +206,8 @@ impl FromRequestParts<S> for Device {
             return Err(unauthorized());
         }
         let sync15 = claims.scopes.split_whitespace().any(|s| s == auth::SYNC_NEW || s == auth::SYNC_NEW_LIMITED);
-        let uid = sanitize_uid(claims.profile.user_id.trim_start_matches("auth0|"));
+        // the account may have been renamed since the token was signed
+        let uid = app.st.current_uid(&sanitize_uid(claims.profile.user_id.trim_start_matches("auth0|")));
         Ok(Device { uid, device_id: claims.device_id, device_desc: claims.device_desc, sync15 })
     }
 }
@@ -243,7 +244,7 @@ impl FromRequestParts<S> for Web {
             return Err(unauthorized());
         }
         Ok(Web {
-            uid: sanitize_uid(&claims.user_id),
+            uid: app.st.current_uid(&sanitize_uid(&claims.user_id)),
             browser_id: claims.browser_id,
             admin: claims.roles.iter().any(|r| r == auth::ADMIN_ROLE),
             sync15: claims.scopes.split_whitespace().any(|s| s == "sync15"),

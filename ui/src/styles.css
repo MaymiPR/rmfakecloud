@@ -618,10 +618,73 @@ a.name-cell:hover span {
   white-space: nowrap;
 }
 
-/* rows are dragged, not selected as text */
-.ruled tbody tr[draggable="true"] {
+/* rows are dragged, not selected as text: nothing in a row is selectable, and the link inside does
+   not start a drag of its own */
+.ruled tbody tr[draggable="true"],
+.ruled tbody tr[draggable="true"] * {
   user-select: none;
   -webkit-user-select: none;
+}
+
+.ruled tbody tr[draggable="true"] a,
+.ruled tbody tr[draggable="true"] svg {
+  -webkit-user-drag: none;
+}
+
+/* what follows the pointer while rows are dragged */
+.drag-ghost {
+  position: fixed;
+  top: -200px;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 18rem;
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 500 0.875rem/1.3 var(--sans);
+  white-space: nowrap;
+}
+
+.drag-ghost span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drag-ghost b {
+  padding: 0 0.4rem;
+  border-radius: 999px;
+  background: var(--pen);
+  color: var(--on-pen);
+  font-weight: 600;
+}
+
+.choices {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.choices button {
+  display: grid;
+  gap: 0.15rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--paper);
+  text-align: left;
+  cursor: pointer;
+}
+
+.choices button:hover {
+  border-color: var(--pen);
+  background: var(--pen-soft);
+}
+
+.choices button span {
+  color: var(--ink-soft);
 }
 
 .ruled tr[draggable="true"] {

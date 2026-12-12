@@ -87,7 +87,12 @@ pub struct Storage {
     pub mirror: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>,
     /// One lock per user guards the root generation check-and-set.
     root_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Former user names and the account each one belongs to now (`users/.renamed.json`). Tokens are
+    /// signed with the name an account had at the time, so paired tablets keep working after a rename.
+    renamed: std::sync::RwLock<HashMap<String, String>>,
 }
+
+const RENAMED_FILE: &str = ".renamed.json";
 
 pub fn ext_of(name: &str) -> &str {
     let base = name.rsplit('/').next().unwrap_or(name);
@@ -169,10 +174,23 @@ fn mkdir_private(p: &Path) -> Result<()> {
 
 impl Storage {
     pub fn new(cfg: Arc<Config>) -> Result<Storage> {
-        let s = Storage { cfg, mirror: Default::default(), root_locks: Mutex::new(HashMap::new()) };
+        let s = Storage { cfg, mirror: Default::default(), root_locks: Mutex::new(HashMap::new()), renamed: Default::default() };
         let users = s.cfg.data_dir.join(USER_DIR);
         mkdir_private(&users).with_context(|| format!("cannot create the user path {}", users.display()))?;
+        if let Ok(data) = std::fs::read(users.join(RENAMED_FILE)) {
+            *s.renamed.write().unwrap() = serde_json::from_slice(&data).context("users/.renamed.json is damaged")?;
+        }
         Ok(s)
+    }
+
+    /// The account a user name from a token stands for today.
+    pub fn current_uid(&self, uid: &str) -> String {
+        self.renamed.read().unwrap().get(uid).cloned().unwrap_or_else(|| uid.to_string())
+    }
+
+    /// True for a name an account used to have: it stays reserved, or old tokens would open the wrong account.
+    pub fn is_former_name(&self, uid: &str) -> bool {
+        self.renamed.read().unwrap().keys().any(|k| k.eq_ignore_ascii_case(uid))
     }
 
     /// Tells the S3 mirror (when there is one) that a file was written.
@@ -240,6 +258,9 @@ impl Storage {
         if u.id.is_empty() {
             bail!("empty id");
         }
+        if self.is_former_name(&u.id) {
+            bail!("the name {} belonged to an account that was renamed and can not be used again", u.id);
+        }
         mkdir_private(&self.blob_dir(&u.id)?)?;
         let p = self.path_from_user(&u.id, PROFILE_NAME)?;
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&p)?;
@@ -260,18 +281,24 @@ impl Storage {
         Ok(())
     }
 
-    /// Gives an account another name: its folder moves and its profile is rewritten. Tokens handed out
-    /// under the old name (web sessions, paired devices) stop working.
+    /// Gives an account another name: its folder moves and its profile is rewritten. The old name is
+    /// remembered, so sessions and paired devices that were signed with it keep working.
     pub fn rename_user(&self, old: &str, new: &str) -> Result<()> {
         let new = new.trim();
         if new.is_empty() || new.len() > 64 || new.starts_with('.') || sanitize_uid(new) != new {
             bail!("that user name can not be used");
         }
         let mut user = self.get_user(old)?;
-        let (from, to) = (self.user_path(old)?, self.user_path(new)?);
+        let old = user.id.clone();
+        let (from, to) = (self.user_path(&old)?, self.user_path(new)?);
         // a name that differs only in case is the same folder on some file systems
-        if to.exists() || self.get_users()?.iter().any(|u| u.id.eq_ignore_ascii_case(new) && u.id != user.id) {
+        if to.exists() || self.get_users()?.iter().any(|u| u.id.eq_ignore_ascii_case(new) && u.id != old) {
             bail!("a user named {new} already exists");
+        }
+        // going back to a name the same account had before is fine, taking somebody else's old name is not
+        let mut names = self.renamed.read().unwrap().clone();
+        if names.iter().any(|(k, v)| k.eq_ignore_ascii_case(new) && *v != old) {
+            bail!("the name {new} belonged to another account and can not be used again");
         }
         std::fs::rename(&from, &to)?;
         user.id = new.to_string();
@@ -281,6 +308,13 @@ impl Storage {
             let _ = std::fs::rename(&to, &from);
             return Err(e);
         }
+        names.retain(|k, _| !k.eq_ignore_ascii_case(new));
+        names.values_mut().filter(|v| **v == old).for_each(|v| *v = new.to_string());
+        names.insert(old, new.to_string());
+        let file = self.cfg.data_dir.join(USER_DIR).join(RENAMED_FILE);
+        write_atomic(&file, &serde_json::to_vec_pretty(&names)?)?;
+        self.mirrored(&file);
+        *self.renamed.write().unwrap() = names;
         Ok(())
     }
 
@@ -493,6 +527,17 @@ mod tests {
         }
         assert!(st.rename_user("nobody", "somebody").is_err());
         assert_eq!(st.get_users().unwrap().len(), 2);
+        // tokens signed for "ana" find the account under its new name, also after a second rename and a restart
+        assert_eq!(st.current_uid("ana"), "anabel");
+        st.rename_user("anabel", "bella").unwrap();
+        assert_eq!((st.current_uid("ana"), st.current_uid("anabel"), st.current_uid("ben")), ("bella".into(), "bella".into(), "ben".into()));
+        let again = Storage::new(st.cfg.clone()).unwrap();
+        assert_eq!(again.current_uid("ana"), "bella");
+        // a former name is not handed to somebody else, but its owner may take it back
+        assert!(st.register_user(&User::new("ana", "pass1234").unwrap()).is_err());
+        assert!(st.rename_user("ben", "Anabel").is_err());
+        st.rename_user("bella", "ana").unwrap();
+        assert_eq!((st.current_uid("bella"), st.current_uid("ana")), ("ana".into(), "ana".into()));
     }
 
     #[test]

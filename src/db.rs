@@ -168,16 +168,14 @@ impl Db {
         Ok(self.conn.lock().unwrap().execute("DELETE FROM archive WHERE uid = ?1 AND doc_id = ?2", params![uid, doc_id])? > 0)
     }
 
-    /// History follows an account to its new name. Its paired devices are forgotten: their tokens carry
-    /// the old name and have to be paired again.
+    /// History and paired devices follow an account to its new name.
     pub fn rename_user(&self, old: &str, new: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        for table in ["events", "emails", "archive"] {
+        for table in ["events", "emails", "archive", "devices"] {
             conn.execute(&format!("UPDATE {table} SET uid = ?2 WHERE uid = ?1"), params![old, new])?;
         }
         conn.execute("UPDATE shares SET owner = ?2 WHERE owner = ?1", params![old, new])?;
         conn.execute("UPDATE shares SET target = ?2 WHERE target = ?1", params![old, new])?;
-        conn.execute("DELETE FROM devices WHERE uid = ?1", params![old])?;
         Ok(())
     }
 
@@ -253,11 +251,11 @@ mod tests {
         assert!(db.archive_remove("u", "d1").unwrap());
         db.remove_user("u").unwrap();
         assert!(db.emails("u", 10).unwrap().is_empty() && db.devices("u").unwrap().is_empty());
-        // a renamed account keeps its history; its devices have to pair again
+        // a renamed account keeps its history and its devices
         db.add_email("old", &["a@b.c".into()], "kept", &[], None).unwrap();
         db.device_paired("old", "tab", "remarkable").unwrap();
         db.rename_user("old", "new").unwrap();
         assert_eq!(db.emails("new", 10).unwrap().len(), 1);
-        assert!(db.emails("old", 10).unwrap().is_empty() && db.devices("new").unwrap().is_empty() && db.devices("old").unwrap().is_empty());
+        assert!(db.emails("old", 10).unwrap().is_empty() && db.devices("new").unwrap().len() == 1 && db.devices("old").unwrap().is_empty());
     }
 }

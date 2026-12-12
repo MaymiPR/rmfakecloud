@@ -635,10 +635,6 @@ async fn update_user(State(app): State<S>, a: Admin, body: Bytes) -> Response {
     let new_id = req.new_userid.trim();
     let mut userid = req.userid.clone();
     if !new_id.is_empty() && new_id != req.userid {
-        // the admin's own session is under the old name
-        if crate::util::sanitize_uid(&req.userid) == a.0.uid {
-            return bad_req("you can not rename the account you are signed in with");
-        }
         if let Err(e) = app.st.rename_user(&req.userid, new_id) {
             return bad_req(e);
         }
@@ -702,6 +698,7 @@ async fn create_user(State(app): State<S>, _a: Admin, body: Bytes) -> Response {
     match app.st.register_user(&user) {
         Ok(()) => status(StatusCode::CREATED),
         Err(_) if app.st.get_user(&user.id).is_ok() => bad_req("user already exists"),
+        Err(e) if app.st.is_former_name(&user.id) => bad_req(e),
         Err(e) => err500(e),
     }
 }

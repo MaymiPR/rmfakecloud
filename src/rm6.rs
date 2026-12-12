@@ -538,8 +538,10 @@ fn layout(t: &RootText) -> (Vec<TextRun>, Vec<Line>, HashMap<Id, f32>) {
                 let pt = |x, y| Point { x, y, width: 2.5, pressure: 0.5, ..Default::default() };
                 let mark = |points| Line { brush: 17, color: 0, rgb: None, scale: 2.0, points };
                 match kind {
-                    // a filled dot; a ring for indented items
+                    // a filled dot, then a ring
                     Marker::Bullet if depth == 0 => marks.push(mark(vec![Point { x: slot + INDENT * 0.42, y: cy, width: 11.0, pressure: 0.5, ..Default::default() }])),
+                    // the tablet draws the third level and below as a dash
+                    Marker::Bullet if depth >= 2 => marks.push(mark(vec![pt(slot + INDENT * 0.42 - 8.0, cy), pt(slot + INDENT * 0.42 + 8.0, cy)])),
                     Marker::Bullet => {
                         let (cx, r) = (slot + INDENT * 0.42, 5.5);
                         marks.push(mark((0..=12).map(|i| {
@@ -837,6 +839,9 @@ mod tests {
         let line = |word: &str| p.text.iter().find(|r| r.text == word).unwrap_or_else(|| panic!("no {word} in {}", words(&p)));
         // bullets: each depth starts further right
         assert!(line("Fcd").x < line("Gbfg").x && line("Gbfg").x < line("Gvb").x);
+        // the three bullet marks: a dot, a ring, a dash, each on the line of its text
+        let mark_at = |word: &str, points: usize| p.lines.iter().any(|l| l.brush == 17 && l.points.len() == points && (l.points[0].y - (line(word).y - 12.0)).abs() < 8.0 && l.points[0].x < line(word).x);
+        assert!(mark_at("Fcd", 1) && mark_at("Gbfg", 13) && mark_at("Gvb", 2));
         // numbered: 1. then a. then i., each in front of its text
         for (label, text) in [("1.", "Fg"), ("a.", "Fff"), ("i.", "V")] {
             let (l, t) = (line(label), line(text));

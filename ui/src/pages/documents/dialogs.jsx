@@ -81,3 +81,23 @@ export function ShareDialog({ items, onClose, onShare }) {
     </Dialog>
   );
 }
+
+// Asks which kind of file to save. One press picks the format and starts the download.
+export function DownloadDialog({ items, onClose, onPick }) {
+  const docs = items.filter((i) => !i.isFolder);
+  const what = docs.length === 1 ? `"${docs[0].name}"` : `${docs.length} documents`;
+  return (
+    <Dialog title={`Download ${what} as`} onClose={onClose} footer={<Cancel onClose={onClose} />}>
+      <div className="choices">
+        <button type="button" autoFocus onClick={() => onPick("pdf")}>
+          <strong>PDF</strong>
+          <span>With your notes drawn in. Opens anywhere.</span>
+        </button>
+        <button type="button" onClick={() => onPick("rmdoc")}>
+          <strong>reMarkable file</strong>
+          <span>The original with editable notes, to put back on a tablet (.rmdoc).</span>
+        </button>
+      </div>
+    </Dialog>
+  );
+}

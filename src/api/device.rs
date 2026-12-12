@@ -149,8 +149,15 @@ async fn new_device(State(app): State<S>, body: Bytes) -> Response {
 
 fn device_claims(app: &S, headers: &HeaderMap) -> Option<DeviceClaims> {
     let token = auth::bearer(headers).ok()?;
-    let claims: DeviceClaims = auth::parse(&token, &app.cfg.jwt_secret_key).ok()?;
-    (!claims.user_id.is_empty()).then_some(claims)
+    let mut claims: DeviceClaims = auth::parse(&token, &app.cfg.jwt_secret_key).ok()?;
+    // a device paired before its account was renamed carries the old name; user tokens made from
+    // here on carry the new one
+    let (prefix, name) = match claims.user_id.strip_prefix("auth0|") {
+        Some(n) => ("auth0|", n),
+        None => ("", claims.user_id.as_str()),
+    };
+    claims.user_id = format!("{prefix}{}", app.st.current_uid(name));
+    (!claims.user_id.trim_start_matches("auth0|").is_empty()).then_some(claims)
 }
 
 /// Unpairing revokes the device token, so a copy of it can not be used to get new user tokens (upstream #502).
@@ -421,7 +428,8 @@ async fn list_documents(State(app): State<S>, d: Device, Query(q): Query<HashMap
 }
 
 fn storage_claims(app: &S, token: &str) -> Option<StorageClaims> {
-    let c: StorageClaims = auth::parse(token, &app.cfg.jwt_secret_key).ok()?;
+    let mut c: StorageClaims = auth::parse(token, &app.cfg.jwt_secret_key).ok()?;
+    c.user_id = app.st.current_uid(&c.user_id);
     c.aud.contains(auth::STORAGE_USAGE).then_some(c)
 }
 

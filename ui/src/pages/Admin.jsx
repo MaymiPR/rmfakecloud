@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import apiService from "../services/api.service";
 import { useAuthState } from "../common/useAuthContext";
+import { logout } from "../common/actions";
 import Icon from "../ui/Icon";
 import Menu from "../ui/Menu";
 import { Dialog, confirm } from "../ui/Dialog";
@@ -8,6 +9,7 @@ import { toast, reason } from "../ui/toast";
 import { fullDate } from "../ui/time";
 
 function UserDialog({ user, isMe, onClose, onSaved }) {
+  const { dispatch } = useAuthState();
   const editing = !!user;
   const [form, setForm] = useState({ userid: user?.userid || "", email: user?.email || "", newPassword: "" });
   const [error, setError] = useState("");
@@ -18,13 +20,16 @@ function UserDialog({ user, isMe, onClose, onSaved }) {
     const renamed = editing && form.userid.trim() !== user.userid;
     if (renamed && !await confirm({
       title: `Rename ${user.userid} to ${form.userid.trim()}?`,
-      text: "They sign in with the new name from now on, and their tablets have to be paired again. Their documents stay.",
-      action: "Rename user",
+      text: isMe
+        ? "You are signed out and sign in with the new name. Your documents and paired tablets stay as they are."
+        : "They sign in with the new name from now on. Their documents and paired tablets stay as they are.",
+      action: isMe ? "Rename and sign out" : "Rename user",
     })) return;
     try {
       if (editing) await apiService.updateuser({ userid: user.userid, newUserId: renamed ? form.userid.trim() : undefined, email: form.email, newPassword: form.newPassword });
       else await apiService.createuser(form);
       toast.success(editing ? `Saved ${form.userid}` : `Added ${form.userid}`);
+      if (renamed && isMe) return logout(dispatch);
       onSaved();
     } catch (e) {
       setError(reason(e));
@@ -39,13 +44,12 @@ function UserDialog({ user, isMe, onClose, onSaved }) {
       {error && <div className="notice error" role="alert">{error}</div>}
       <label className="field">
         <span>User name</span>
-        <input type="text" name="userid" value={form.userid} onChange={set} disabled={isMe} autoFocus={!editing} autoComplete="off" />
-        {isMe && <small>You can not rename the account you are signed in with. Another admin can.</small>}
-        {editing && !isMe && <small>After a rename their tablets have to be paired again.</small>}
+        <input type="text" name="userid" value={form.userid} onChange={set} autoFocus={!editing} autoComplete="off" />
+        {editing && <small>{isMe ? "This is the name you sign in with." : "This is the name they sign in with."}</small>}
       </label>
       <label className="field">
         <span>Email</span>
-        <input type="email" name="email" value={form.email} onChange={set} autoComplete="off" />
+        <input type="text" inputMode="email" name="email" value={form.email} onChange={set} autoComplete="off" />
         <small>Used as the sender when this person emails documents from the tablet.</small>
       </label>
       <label className="field">

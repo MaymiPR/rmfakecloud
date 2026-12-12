@@ -158,7 +158,7 @@ with sync_playwright() as p:
     got = []
     page.on("download", lambda d: got.append(d.suggested_filename))
     page.locator(".selection").get_by_role("button", name="Download").click()
-    page.wait_for_function("() => true", timeout=1000)
+    page.locator("dialog").get_by_role("button", name="PDF").click()
     for _ in range(40):
         if len(got) >= 2:
             break
@@ -166,11 +166,24 @@ with sync_playwright() as p:
     check(sorted(got) == ["Into-open.pdf", "renamed in the browser.pdf"], "Download saves every ticked document: %s" % got)
     row("Into-open").locator("input[type=checkbox]").uncheck()
     row_action("Into-open", "Download")
+    page.locator("dialog").get_by_role("button", name="reMarkable file").click()
     for _ in range(40):
         if len(got) >= 3:
             break
         page.wait_for_timeout(250)
-    check(len(got) == 3, "Download in the row menu saves the document")
+    check(got[-1:] == ["Into-open.rmdoc"], "Download in the row menu asks for the format and saves it: %s" % got)
+    # what follows the pointer while dragging is the row's icon and name, not a link
+    ghost = page.evaluate("""() => {
+        const row = [...document.querySelectorAll('tbody tr')].find(r => r.innerText.includes('Into-open'));
+        const dt = new DataTransfer();
+        let seen = null;
+        dt.setDragImage = (el) => { seen = {text: el.innerText, icon: !!el.querySelector('svg'), cls: el.className}; };
+        row.dispatchEvent(new DragEvent('dragstart', {bubbles: true, cancelable: true, dataTransfer: dt}));
+        row.dispatchEvent(new DragEvent('dragend', {bubbles: true, dataTransfer: dt}));
+        return seen;
+    }""")
+    check(ghost and ghost["icon"] and "Into-open" in ghost["text"] and ghost["cls"] == "drag-ghost", "a dragged row shows its icon and name: %s" % ghost)
+    check(page.evaluate("() => document.querySelector('tbody tr a.name-cell').draggable") is False, "the link inside a row does not start its own drag")
     check(page.evaluate("() => getComputedStyle(document.querySelector('tbody tr')).userSelect") == "none", "rows are dragged, their text is not selected")
     page.locator(".selection").get_by_role("button", name="Archive").click()
     shot("confirm")
@@ -197,13 +210,18 @@ with sync_playwright() as p:
     page.wait_for_selector("tr:has-text('pushed-live')", timeout=15000)
     check(True, "the list updates live when something changes on the server")
 
-    # delete forever from the trash
+    # delete forever from the trash, one item and then all that is left
     row_action("pushed-live", "Move to trash")
+    row_action("Into-open", "Move to trash")
     page.goto(base + "/trash")
     row_action("pushed-live", "Delete forever")
     page.locator("dialog").get_by_role("button", name="Delete forever").click()
+    page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('pushed-live'))", timeout=15000)
+    check(page.locator("tr", has_text="Into-open").count() == 1, "Delete forever removes one item from the trash")
+    page.get_by_role("button", name="Empty trash").click()
+    page.locator("dialog").get_by_role("button", name="Empty trash").click()
     page.wait_for_selector("text=The trash is empty", timeout=15000)
-    check(True, "Delete forever empties the trash")
+    check(page.get_by_role("button", name="Empty trash").is_disabled(), "Empty trash deletes everything in it")
 
     page.goto(base + "/activity")
     page.wait_for_selector("text=Archived \"renamed in the browser\"", timeout=15000)
@@ -280,9 +298,6 @@ with sync_playwright() as p:
     old = other.post(base + "/ui/api/login", data={"email": "guest", "password": "guestpass"})
     check(r.status == 200 and old.status != 200, "the renamed user signs in with the new name only")
     other.dispose()
-    row_action("test", "Edit")
-    check(page.locator("dialog input[name=userid]").is_disabled(), "your own user name can not be changed")
-    page.locator("dialog").get_by_role("button", name="Cancel").click()
     row_action("visitor", "Delete user")
     page.locator("dialog").get_by_role("button", name="Delete user").click()
     page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('visitor'))", timeout=15000)
@@ -324,9 +339,32 @@ with sync_playwright() as p:
         r = page.request.get(base + path)
         check(r.status == 200 and ctype in r.headers.get("content-type", ""), "%s is served as %s" % (path, ctype))
 
+    # renaming your own account: signed out, the new name signs in, the paired device followed
+    page.goto(base + "/admin")
+    page.wait_for_selector("tr:has-text('test')", timeout=15000)
+    row_action("test", "Edit")
+    page.locator("dialog input[name=userid]").fill("owner")
+    page.locator("dialog").get_by_role("button", name="Save changes").click()
+    page.locator("dialog").get_by_role("button", name="Rename and sign out").click()
+    page.wait_for_selector("input[type=password]", timeout=15000)
+    check(True, "renaming your own account signs you out")
+    page.locator("input").first.fill("test")
+    page.locator("input[type=password]").fill("testpass")
+    page.locator("button[type=submit]").click()
+    page.wait_for_selector("[role=alert]", timeout=15000)
+    page.locator("input").first.fill("owner")
+    page.locator("button[type=submit]").click()
+    page.wait_for_selector("tr:has-text('owner')", timeout=15000)
+    page.goto(base + "/documents")
+    page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
+    check(True, "the new name signs in and the documents are there; the old name does not")
+    page.goto(base + "/devices")
+    page.get_by_role("button", name="Unpair").first.wait_for(timeout=15000)
+    check(page.locator("tr", has_text="Work laptop").count() == 1, "paired devices follow the renamed account")
+
     unexpected = [b for b in bad if "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b]
     check(not unexpected, "no failed requests: %s" % unexpected[:5])
-    errors = [e for e in errors if "status of 403" not in e]
+    errors = [e for e in errors if "status of 403" not in e and "status of 401" not in e]
     check(not errors, "no script errors: %s" % errors[:5])
     browser.close()
 

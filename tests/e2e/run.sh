@@ -79,6 +79,10 @@ fi
 
 if python3 -c 'import playwright' 2>/dev/null; then
     python3 "$HERE/ui.py" $URL "${SHOTS:-}" || fail "web ui"
+    # the browser checks end by renaming the account; rmapi was paired under the old name
+    r ls / | grep -q "renamed in the browser" || fail "rmapi lost its pairing when the account was renamed"
+    r mkdir /AfterRename >/dev/null || fail "rmapi can not write after the account was renamed"
+    say "a paired client keeps working after its account is renamed"
 else
     echo "skip web ui checks (python playwright not installed)"
 fi

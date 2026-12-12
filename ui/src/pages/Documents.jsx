@@ -8,7 +8,7 @@ import { toast, reason } from "../ui/toast";
 import { useLiveReload } from "../ui/live";
 import { ago, fullDate, size } from "../ui/time";
 import Reader from "./documents/Reader";
-import { MoveDialog, NameDialog, ShareDialog } from "./documents/dialogs";
+import { DownloadDialog, MoveDialog, NameDialog, ShareDialog } from "./documents/dialogs";
 
 const ACCEPT = ".pdf,.epub,.zip,.rmdoc";
 const iconOf = (e) => (e.isFolder ? "folder" : e.type === "notebook" ? "notebook" : e.type === "epub" ? "book" : "doc");
@@ -42,19 +42,44 @@ function saveBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
-// Downloads documents as pdf, one after the other. Folders are left out.
-async function downloadAll(items) {
+const formats = {
+  pdf: { type: undefined, ext: "pdf" },
+  rmdoc: { type: "rmdoc", ext: "rmdoc" },
+};
+
+// Downloads documents one after the other in the chosen format. Folders are left out.
+async function downloadAll(items, format) {
+  const { type, ext } = formats[format];
   const docs = items.filter((i) => !i.isFolder);
   if (docs.length < items.length) toast.info("Folders are not downloaded, only documents.");
   for (const d of docs) {
     try {
-      saveBlob(await apiService.download(d.id), `${d.name}.pdf`);
+      saveBlob(await apiService.download(d.id, type), `${d.name}.${ext}`);
       // browsers drop downloads that start in the same instant
       if (docs.length > 1) await new Promise((r) => setTimeout(r, 400));
     } catch (e) {
       toast.error(`Could not download "${d.name}": ${reason(e)}`);
     }
   }
+}
+
+// What is dragged along with the pointer: the icon and name of the row, and how many more come with it.
+function dragGhost(e, row, count) {
+  const ghost = document.createElement("div");
+  ghost.className = "drag-ghost";
+  const icon = row.querySelector(".icon-svg");
+  if (icon) ghost.appendChild(icon.cloneNode(true));
+  const name = document.createElement("span");
+  name.textContent = row.querySelector(".name-cell span")?.textContent || "";
+  ghost.appendChild(name);
+  if (count > 1) {
+    const more = document.createElement("b");
+    more.textContent = `+${count - 1}`;
+    ghost.appendChild(more);
+  }
+  document.body.appendChild(ghost);
+  e.dataTransfer.setDragImage(ghost, 18, 18);
+  setTimeout(() => ghost.remove(), 0);
 }
 
 async function uploadAll(files, folderId) {
@@ -168,6 +193,12 @@ export default function Documents() {
 
   const act = {
     rename: (it) => setDialog({ kind: "rename", items: [it] }),
+    download: (items) => setDialog({ kind: "download", items }),
+    emptyTrash: async () => {
+      const all = tree.Trash || [];
+      const yes = await confirm({ title: "Empty the trash?", text: `${all.length === 1 ? "1 item is" : `${all.length} items are`} deleted forever. This can not be undone.`, action: "Empty trash", danger: true });
+      if (yes) return each(all, (it) => apiService.deleteDocument(it.id), () => "Emptied the trash", "Could not delete");
+    },
     move: (items) => setDialog({ kind: "move", items }),
     share: (items) => setDialog({ kind: "share", items }),
     archive: async (items) => {
@@ -227,6 +258,10 @@ export default function Documents() {
           onMove={(target) => each(dialog.items, (it) => apiService.moveDocument(it.id, target), "Moved", "Could not move")
             .then(() => { if (here && !here.entry.isFolder) history.replace(`/documents/${here.entry.id}`); })} />
       )}
+      {dialog.kind === "download" && (
+        <DownloadDialog items={dialog.items} onClose={() => setDialog(null)}
+          onPick={(format) => { setDialog(null); downloadAll(dialog.items, format); }} />
+      )}
       {dialog.kind === "share" && (
         <ShareDialog items={dialog.items} onClose={() => setDialog(null)}
           onShare={(to) => each(dialog.items, (it) => apiService.shareDocument(it.id, to), `Shared with ${to}:`, "Could not share")} />
@@ -272,6 +307,7 @@ export default function Documents() {
     draggable: true,
     onDragStart: (e) => {
       carried.current = picked.includes(r.id) ? pickedItems : [r];
+      dragGhost(e, e.currentTarget, carried.current.length);
       e.dataTransfer.setData(MOVE, carried.current.map((i) => i.id).join(","));
       e.dataTransfer.effectAllowed = "move";
     },
@@ -330,7 +366,7 @@ export default function Documents() {
       { label: "Delete forever", danger: true, onClick: () => act.erase([r]) },
     ]
     : [
-      !r.isFolder && { label: "Download", onClick: () => downloadAll([r]) },
+      !r.isFolder && { label: "Download", onClick: () => act.download([r]) },
       { label: "Rename", onClick: () => act.rename(r) },
       { label: "Move", onClick: () => act.move([r]) },
       !r.isFolder && { label: "Share a copy", onClick: () => act.share([r]) },
@@ -364,7 +400,7 @@ export default function Documents() {
               </>
             ) : (
               <>
-                {!onlyFolders && <button className="btn" onClick={() => downloadAll(pickedItems)}><Icon name="download" /><span className="hide-small">Download</span></button>}
+                {!onlyFolders && <button className="btn" onClick={() => act.download(pickedItems)}><Icon name="download" /><span className="hide-small">Download</span></button>}
                 <button className="btn" onClick={() => act.move(pickedItems)}>Move</button>
                 {onlyDocs && <button className="btn hide-small" onClick={() => act.share(pickedItems)}>Share a copy</button>}
                 {onlyDocs && <button className="btn" onClick={() => act.archive(pickedItems)}>Archive</button>}
@@ -382,7 +418,11 @@ export default function Documents() {
             <button className="btn" onClick={() => setDialog({ kind: "folder" })}><Icon name="plus" /><span className="hide-small">New folder</span></button>
             <button className="btn primary" onClick={() => fileInput.current.click()} disabled={!!busy}><Icon name="upload" />Upload</button>
           </div>
-        ) : <div className="actions" />}
+        ) : (
+          <div className="actions">
+            <button className="btn danger" disabled={!(tree.Trash || []).length} onClick={act.emptyTrash}><Icon name="trash" />Empty trash</button>
+          </div>
+        )}
         <input ref={fileInput} type="file" multiple hidden accept={ACCEPT}
           onChange={(e) => { upload(Array.from(e.target.files)); e.target.value = ""; }} />
       </div>
@@ -418,7 +458,7 @@ export default function Documents() {
                   {inTrash ? (
                     <span className="name-cell"><Icon name={iconOf(r)} label={kindOf(r)} /><span>{r.name}</span></span>
                   ) : (
-                    <Link className="name-cell" to={`/documents/${r.id}`}><Icon name={iconOf(r)} label={kindOf(r)} /><span>{r.name}</span></Link>
+                    <Link className="name-cell" draggable={false} to={`/documents/${r.id}`}><Icon name={iconOf(r)} label={kindOf(r)} /><span>{r.name}</span></Link>
                   )}
                 </td>
                 <td className="num hide-small">{r.isFolder ? `${(r.children || []).length} ${(r.children || []).length === 1 ? "item" : "items"}` : size(r.size)}</td>
