@@ -1,12 +1,53 @@
-# 0.0.25
+# Changelog
 
-## Features
+User-facing changes per version, newest first. `## Unreleased` collects the next release. Under each version:
+`### Highlights` (optional), then `### New`, `### Improved`, `### Fixed`, `### Known issues`, each only when it has
+content. The history of the original project before this fork is in its
+[CHANGELOG](https://github.com/ddvk/rmfakecloud/blob/master/CHANGELOG.md).
 
-- Software compatibility with 3.20 (cdb45df0b8314e637b5cdb722b10f0b262d74f56)
-- Handle messaging integrations (a88aee6ea5ad846cd8aaab2bcbe2f82d2898e5f4)
-- [Webhook messaging integration](https://ddvk.github.io/rmfakecloud/usage/integrations/#messaging-webhook) (479887ee4b335cd99f8a4cb4afeb7577681a217b)
-- New option: `RMAPI_HWR_LANG_OVERRIDE` to override the language specified in myScript requests (#352)
+## Unreleased
 
-## Internal change
+### Highlights
 
-- Refactor hash function (#365)
+The first release of this fork: the server rewritten in Rust, a new web ui, notebooks rendered in the browser, and a
+ready-made image for amd64 and arm64 at `ghcr.io/maymipr/rmfakecloud`. Data folders and paired reMarkables of the
+original Go server keep working.
+
+### New
+
+- **Notebooks in the browser:** pages of current reMarkables (`.rm` 6) are drawn with their layers, pens, typed text,
+  lists, highlights and page template, on a sheet the size of the reMarkable they were written on.
+- **Web ui:** a new interface, light and dark, that works on a phone: My files with folders, search, sorting and drag
+  and drop, a reader, Trash, Archive, Activity, Devices, Integrations and Users and server.
+- **Files:** rename, move (also by dragging onto a folder), upload into any folder, download as PDF or `.rmdoc`,
+  several at once.
+- **Trash:** deleting moves a document to the trash, as on the reMarkable; put it back or empty the trash.
+- **Archive:** takes a document off the reMarkables and keeps it on the server; restore puts it back in its folder.
+- **Sharing:** gives another account its own copy of a document, which reaches their reMarkable at once.
+- **Live updates:** the web ui follows syncs and changes from other tabs, with a short note for what matters.
+- **Activity:** the history of an account, its sent emails and its shares.
+- **Devices:** the pairing code with its steps, paired devices with a name of your choice, unpairing from the web.
+- **Accounts:** add, edit and delete accounts, make or remove administrators, rename accounts (your own too);
+  reMarkables stay paired through a rename.
+- **Server log** for administrators in the web ui.
+- **Image:** `ghcr.io/maymipr/rmfakecloud`, built for amd64 and arm64 after every test passed.
+- **Optional:** events to NATS for other programs, and a live backup to S3-compatible storage.
+
+### Improved
+
+- **PDF export** keeps every page of a PDF, puts ink on the page it belongs to, turns ink on landscape pages, and
+  skips a page it cannot draw instead of failing.
+- **The reMarkables are told to sync** after a rename, move, delete or new folder in the web ui.
+- **Security:** no password hash in any answer, accounts cannot be overwritten, local folder integrations stay in
+  their folder, unpairing revokes the device's token, request sizes are limited.
+
+### Fixed
+
+- **Upstream fixes ported:** fractional `textScale` (#499), an empty root for new accounts (#512), half a TLS
+  setting (#511), WebDAV listing and uploads (#496, #461), document sizes of 0 (#349).
+
+### Known issues
+
+- **Templates other than lines, margin, checklist, grid and dots** are drawn blank.
+- **Typed text** is set in Helvetica, so a long paragraph can break at another word than on the reMarkable.
+- **Not yet run against the real services:** WebDAV, FTP, SMTP with TLS, NATS and S3 storage; the helm chart.

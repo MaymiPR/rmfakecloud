@@ -1,68 +1,39 @@
-Integration is the [feature added in reMarkable
-2.10](https://support.remarkable.com/hc/en-us/articles/4406214540945)
-that allows to browse, download and upload document from location
-outside of the tablet.
+# Integrations
 
-You can edit your integrations using the Integration tab in the UI.
+Integrations are other storage the reMarkable can browse, open files from and save to (reMarkable software 2.10 and
+later), and, from software 3.17, messaging services that receive a page. Add, edit and remove them in the web ui
+under **Integrations**; they appear on every reMarkable of the account.
 
+| Kind | What it connects to |
+|---|---|
+| WebDAV | Any WebDAV server, for example Nextcloud or ownCloud: `https://cloud.example.com/remote.php/dav/files/<user>/` |
+| FTP | An FTP server, with active transfers if the server needs them |
+| Folder on the server | A folder on the server's machine (see below) |
+| Messaging webhook | Sends a page to an address of yours (see below) |
+| Calendar (ICS) | Shows the events of a calendar feed on the reMarkable |
+| Dropbox | Listed, but does nothing yet |
 
-## WebDAV
+The WebDAV and FTP code is tested against its parsers, not yet against a real server. Reports are welcome.
 
-It can be used with any WebDAV services, for example a Nextcloud/Owncloud instance.
+## Folder on the server
 
-Add this to your [`.userprofile`](userprofile.md):
-
-```yaml
-integrations:
-  - provider: webdav
-    id: [generate some uuid]
-    name: [some name]
-    username: [username]
-    password: [password]
-    address: [webdavaddrss]
-    insecure: [true/false] (to skip certificate checks)
-```
-
-
-For example:
-
-```yaml
-integrations:
-  - provider: webdav
-    id: fLAME8YBm5uFJ89GKRAFkGjk7hJw0heow045kfhc
-    name: Home Nextcloud
-    address: https://home.example.com/remote.php/dav/files/user42/
-    username: user42
-    password: password4242
-```
-
-
-
-## Local File System
-
-!!! warning
-    Experimental and not suited for multiple users yet
-
-You can share a dedicated path on your system. This can be a simple directory or a mount point using FUSE or whatever.
-
-Add this to your [`.userprofile`](userprofile.md):
+For safety, a folder on the server's machine cannot be added or changed from the web ui: a person with access to the
+web ui could otherwise read any folder the server can. Add it to the account's `.userprofile`
+([userprofile.md](userprofile.md)) while the server is stopped:
 
 ```yaml
 integrations:
   - provider: localfs
-    id: [generate some uuid]
-    name: [some name]
-    path: /some/path/with/files
+    id: CHANGE_ME_UNIQUE_ID
+    name: Books
+    path: /data/library
 ```
 
-
+`id` is any text that no other integration of the account uses; `path` is the folder as the server sees it (inside
+the container, so mount it into the container first). The integration cannot reach outside that folder.
 
 ## Messaging webhook
 
-Messaging are a type of integration added in software 3.17.
-
-Originally designed for Slack, this feature allows you to send your current sheet as an attachment to a Slack Canvas. The default behavior uses AI to transcribe the handwritten content on your sheet and posts both the text and the image to Slack.
-
-The Webhook integration extends this capability by sending your sheet to an external automation platform (like [n8n](https://n8n.io/), [Make.com](https://www.make.com/), ...) or custom service. This is especially useful if you want to: use your own AI pipeline or don't want AI to be involved at all, or store and process sheets in a custom backend, ...
-
-The webhook gives you full control: you decide what happens with your data.
+reMarkable built messaging for Slack: a page is sent, its handwriting transcribed, and both posted. A webhook
+integration sends the page to an address of yours instead: an automation platform such as [n8n](https://n8n.io/) or
+[Make](https://www.make.com/), or a service of your own, which then decides what happens to it.

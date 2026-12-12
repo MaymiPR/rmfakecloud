@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Makes docs/screenshots/ from a running server with sample content.
+
+    python3 scripts/make_screenshots.py [server binary]
+
+Starts the server (default target/release/rmfakecloud, built with the web ui) on an empty data directory in a
+temporary folder, fills it through the web ui's api with sample documents and a paired device, and takes the
+screenshots the README and the documents show, in headless Chrome. Needs the Python packages playwright and fpdf2
+and a Chrome on the machine. The notebooks are built from the sample pages in tests/fixtures/rm6 (rmc's test
+suite, MIT); the PDFs are written here. Nothing of a real installation is used.
+"""
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import uuid
+import zipfile
+
+from fpdf import FPDF
+from PIL import Image
+from playwright.sync_api import sync_playwright
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.join(ROOT, "docs", "screenshots")
+FIXTURES = os.path.join(ROOT, "tests", "fixtures", "rm6")
+BIN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "target", "release", "rmfakecloud")
+PORT = 3977
+BASE = f"http://localhost:{PORT}"
+SIZE = {"width": 1280, "height": 760}
+
+
+def notebook(name, page, template):
+    """An .rmdoc holding one page of a sample notebook."""
+    doc, pid = str(uuid.uuid4()), str(uuid.uuid4())
+    content = {
+        "cPages": {"pages": [{"id": pid, "idx": {"timestamp": "1:2", "value": "ba"}, "template": {"timestamp": "1:1", "value": template}}]},
+        "fileType": "notebook", "formatVersion": 2, "orientation": "portrait", "pageCount": 1,
+    }
+    meta = {"visibleName": name, "type": "DocumentType", "parent": "", "lastModified": str(int(time.time() * 1000))}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(f"{doc}.content", json.dumps(content))
+        z.writestr(f"{doc}.metadata", json.dumps(meta))
+        with open(os.path.join(FIXTURES, page), "rb") as f:
+            z.writestr(f"{doc}/{pid}.rm", f.read())
+    return buf.getvalue()
+
+
+def pdf(title, paragraphs, pages=1):
+    """A plain text PDF."""
+    p = FPDF(format="A5")
+    p.set_margins(16, 18)
+    for n in range(pages):
+        p.add_page()
+        p.set_font("Helvetica", "B", 17)
+        p.multi_cell(0, 9, title if n == 0 else f"{title} (continued)")
+        p.ln(3)
+        p.set_font("Helvetica", "", 10.5)
+        for text in paragraphs:
+            p.multi_cell(0, 5.6, text)
+            p.ln(2.5)
+    return bytes(p.output())
+
+
+LOREM = [
+    "A plain sample page. The server keeps the file as it was uploaded and draws the notes written on the tablet "
+    "over it when the document is opened in the browser or downloaded as a PDF.",
+    "Paragraphs, headings and page numbers come from the PDF itself; nothing here is changed by the sync.",
+    "Notes on a page stay on that page, also when pages are added or removed on the tablet.",
+]
+
+
+class Api:
+    def __init__(self):
+        self.cookie = ""
+
+    def call(self, method, path, body=None, raw=None, ctype=None):
+        data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
+        req = urllib.request.Request(BASE + path, data=data, method=method)
+        if self.cookie:
+            req.add_header("Cookie", self.cookie)
+        if data is not None:
+            req.add_header("Content-Type", ctype or "application/json")
+        with urllib.request.urlopen(req) as r:
+            got = r.read()
+            for h in r.headers.get_all("Set-Cookie") or []:
+                self.cookie = h.split(";")[0]
+            return got
+
+    def login(self, user, password):
+        self.call("POST", "/ui/api/login", {"email": user, "password": password})
+
+    def folder(self, name, parent="root"):
+        return json.loads(self.call("POST", "/ui/api/folders", {"name": name, "parentId": parent}))["ID"]
+
+    def upload(self, name, data, parent="root"):
+        boundary = uuid.uuid4().hex
+        ctype = "application/pdf" if name.endswith(".pdf") else "application/zip"
+        body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"parent\"\r\n\r\n{parent}\r\n"
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n"
+                f"Content-Type: {ctype}\r\n\r\n").encode() + data + f"\r\n--{boundary}--\r\n".encode()
+        self.call("POST", "/ui/api/documents/upload", raw=body, ctype=f"multipart/form-data; boundary={boundary}")
+
+    def find(self, name):
+        tree = json.loads(self.call("GET", "/ui/api/documents"))
+        stack = list(tree["Entries"])
+        while stack:
+            e = stack.pop()
+            if e["name"] == name:
+                return e["id"]
+            stack.extend(e.get("children") or [])
+        raise KeyError(name)
+
+
+def fill(api):
+    reading, work = api.folder("Reading"), api.folder("Work")
+    api.folder("Journal")
+    api.upload("Meeting notes.rmdoc", notebook("Meeting notes", "keyboard-checkboxes-and-bullets.rm", "P Lines medium"), work)
+    api.upload("Pen samples.rmdoc", notebook("Pen samples", "writing_tools.rm", "P Lines medium"))
+    api.upload("Sketches.rmdoc", notebook("Sketches", "layers.stroke.rm", "P Grid medium"))
+    api.upload("Field guide.pdf", pdf("Field guide", LOREM, 3), reading)
+    api.upload("Reading list.pdf", pdf("Reading list", LOREM))
+    api.upload("Quarterly report.pdf", pdf("Quarterly report", LOREM, 4))
+    api.upload("Old draft.pdf", pdf("Old draft", LOREM))
+    api.upload("Recipes.pdf", pdf("Recipes", LOREM, 2))
+    # a tablet, paired with a one-time code the way a reMarkable does it, then named in the web ui
+    code = json.loads(api.call("GET", "/ui/api/newcode"))
+    api.call("POST", "/token/json/2/device/new", {"code": code, "deviceDesc": "remarkable", "deviceID": "RM-EXAMPLE-0001"})
+    api.call("PATCH", "/ui/api/devices/RM-EXAMPLE-0001", {"name": "Paper Pro Move"})
+    api.call("POST", f"/ui/api/documents/{api.find('Recipes')}/archive")
+    api.call("PATCH", f"/ui/api/documents/{api.find('Old draft')}/parent", {"parent": "trash"})
+    api.call("POST", "/ui/api/users", {"userid": "alex", "email": "alex@example.com", "newPassword": "example-pass"})
+
+
+def save(page, name):
+    path = os.path.join(OUT, name)
+    page.screenshot(path=path)
+    # fewer colours make a much smaller file; screenshots of a ui lose nothing visible
+    Image.open(path).convert("RGB").quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE).save(path, optimize=True)
+    print(f"{name}: {os.path.getsize(path) // 1024} KB")
+
+
+def shoot(page):
+    def row(name):
+        return page.locator("tr", has_text=name).first
+
+    page.goto(BASE + "/documents")
+    page.wait_for_selector("tr:has-text('Pen samples')")
+    page.wait_for_timeout(400)
+    save(page, "hero.png")
+
+    # files dragged in from the computer onto the Reading folder
+    page.evaluate("""() => {
+        const dt = new DataTransfer();
+        dt.items.add(new File(['%PDF-1.4'], 'Article.pdf', {type: 'application/pdf'}));
+        const row = [...document.querySelectorAll('tbody tr')].find(r => r.innerText.includes('Reading'));
+        for (const t of ['dragenter', 'dragover']) row.dispatchEvent(new DragEvent(t, {bubbles: true, cancelable: true, dataTransfer: dt}));
+    }""")
+    page.wait_for_selector(".drop-hint")
+    page.wait_for_timeout(200)
+    save(page, "upload-to-folder.png")
+    page.reload()
+    page.wait_for_selector("tr:has-text('Pen samples')")
+
+    row("Quarterly report").locator("input[type=checkbox]").check()
+    row("Reading list").locator("input[type=checkbox]").check()
+    page.locator(".selection").get_by_role("button", name="Download").click()
+    page.wait_for_selector("dialog .choices")
+    page.wait_for_timeout(300)
+    save(page, "download.png")
+    page.keyboard.press("Escape")
+    page.reload()
+
+    row("Pen samples").get_by_role("link").click()
+    page.wait_for_selector(".desk canvas")
+    page.wait_for_timeout(1500)
+    save(page, "reader.png")
+
+    page.goto(BASE + "/documents")
+    row("Work").get_by_role("link").click()
+    row("Meeting notes").get_by_role("link").click()
+    page.wait_for_selector(".desk canvas")
+    page.wait_for_timeout(1500)
+    save(page, "reader-text.png")
+
+    page.goto(BASE + "/devices")
+    page.wait_for_selector("tr:has-text('Paper Pro Move')")
+    page.wait_for_function("() => /^[a-z]{8}$/.test(document.querySelector('output')?.innerText || '')")
+    save(page, "devices.png")
+
+    page.goto(BASE + "/activity")
+    page.wait_for_selector("text=Uploaded")
+    save(page, "activity.png")
+
+    page.goto(BASE + "/archive")
+    page.wait_for_selector("tr:has-text('Recipes')")
+    save(page, "archive.png")
+
+    page.goto(BASE + "/admin")
+    page.wait_for_selector("tr:has-text('alex')")
+    save(page, "users.png")
+
+    page.evaluate("() => { localStorage.setItem('theme', 'dark'); }")
+    page.goto(BASE + "/documents")
+    page.wait_for_selector("tr:has-text('Pen samples')")
+    page.wait_for_timeout(400)
+    save(page, "hero-dark.png")
+
+    page.set_viewport_size({"width": 390, "height": 760})
+    page.evaluate("() => { localStorage.setItem('theme', 'light'); }")
+    page.reload()
+    page.wait_for_selector("tr:has-text('Pen samples')")
+    page.wait_for_timeout(300)
+    save(page, "phone.png")
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    with tempfile.TemporaryDirectory() as work:
+        env = dict(os.environ, JWT_SECRET_KEY="screenshots", DATADIR=os.path.join(work, "data"), PORT=str(PORT),
+                   MQTT_PORT=str(PORT + 1000), STORAGE_URL=BASE)
+        server = subprocess.Popen([BIN], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(50):
+                try:
+                    urllib.request.urlopen(BASE + "/health")
+                    break
+                except OSError:
+                    time.sleep(0.2)
+            api = Api()
+            api.login("demo", "example-pass")  # the first sign-in on an empty data directory creates the admin
+            fill(api)
+            with sync_playwright() as p:
+                browser = p.chromium.launch(channel="chrome", headless=True, args=["--no-sandbox"])
+                page = browser.new_page(viewport=SIZE)
+                page.goto(BASE + "/login")
+                page.locator("#username").fill("demo")
+                page.locator("#password").fill("example-pass")
+                page.locator("button[type=submit]").click()
+                page.wait_for_selector("text=My files")
+                shoot(page)
+                browser.close()
+        finally:
+            server.terminate()
+            server.wait()
+    assert not [f for f in os.listdir(OUT) if re.search(r"\s", f)]
+
+
+if __name__ == "__main__":
+    main()

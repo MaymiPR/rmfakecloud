@@ -1,0 +1,16 @@
+# rmfakecloud with Docker Compose. Copy this file to compose.yml and env.example to .env beside it, fill in .env,
+# then run: docker compose up -d. docs/INSTALL.md describes every step.
+services:
+  rmfakecloud:
+    image: ghcr.io/maymipr/rmfakecloud:latest
+    container_name: rmfakecloud
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      # the web ui, the sync api and the notifications; put an HTTPS reverse proxy in front of it
+      - "3000:3000"
+      # MQTT for screen sharing on reMarkable software before 3.27; remove it if you do not use that
+      - "8883:8883"
+    volumes:
+      # everything the server keeps: accounts, documents, history
+      - ./data:/data

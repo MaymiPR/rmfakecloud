@@ -1,3 +1,87 @@
 # Contributing to rmfakecloud
 
-Contributions are welcome.
+How to build, test, change and release. The repository follows the layout, naming and document rules of the
+maintainer's other repositories, described in rMObsidian's
+[STANDARDS.md](https://github.com/MaymiPR/rMObsidian/blob/main/STANDARDS.md); the differences are at the end.
+[CLAUDE.md](CLAUDE.md) is the short form for a session.
+
+## The one rule
+
+A reMarkable's documents are someone's notes. A change to what the server stores, sends to a reMarkable or removes
+runs on a device before it is released; the tests prove the logic, only a reMarkable proves what a reMarkable does.
+
+## Build and test
+
+The tools and commands are in [docs/BUILDING.md](docs/BUILDING.md). In short:
+
+```sh
+scripts/check.sh                       # lint, clippy, unit tests, the web ui build
+scripts/check.sh --e2e /path/to/rmapi  # also the end-to-end run
+```
+
+| Where | Covers |
+|---|---|
+| unit tests in `src/` | storage, hash tree, tokens, files the Go server wrote, PDF export and `.rm` reading, email, MQTT, calendar feeds, the command line |
+| `tests/parity/` | one scripted session against the Go server and the Rust server, every answer compared |
+| `tests/e2e/` | rmapi against the server, the added features as two users (`features.py`), the web ui in headless Chrome (`ui.py`) |
+| `tests/fixtures/` | `.rm` sample pages from rmc's test suite, and files the Go server wrote |
+
+A change to what the server does comes with a test. A change to the web ui comes with a step in `tests/e2e/ui.py`.
+
+## Changing the code
+
+1. Branch `fix/<slug>`, `feature/<slug>` or `chore/<slug>` from `main`.
+2. Make the change, with its test.
+3. `scripts/check.sh` passes.
+4. A change to what a reMarkable sees or loses runs on a device: say in the pull request which model and software.
+5. Squash merge; add the CHANGELOG line under `## Unreleased`.
+
+## Making a release
+
+1. `CHANGELOG.md` holds the version's entries under `## Unreleased`.
+2. Open the checklist as an issue:
+   `gh issue create --title "Release x.y.z checklist" --body-file .github/RELEASE_CHECKLIST.md`, and tick it.
+3. Set the version in `Cargo.toml` (and run `cargo build` so `Cargo.lock` follows), date the CHANGELOG section as
+   `## x.y.z (YYYY-MM-DD)`, commit and push `main`.
+4. On approval, tag the commit with the bare version (`0.2.0`, no `v`) and push the tag. Build and release publishes
+   `ghcr.io/maymipr/rmfakecloud:x.y.z` for amd64 and arm64.
+
+## Repository layout
+
+| Path | Holds |
+|---|---|
+| `src/` | the server ([docs/RUST-SERVER.md](docs/RUST-SERVER.md#where-the-code-is) maps it) |
+| `ui/` | the web ui (React, Vite); built into the server's program |
+| `tests/` | the parity and end-to-end checks and their sample files |
+| `deploy/` | `compose.example.yml` and `env.example`, what a user copies |
+| `docs/` | `INSTALL.md`, `CONFIGURATION.md`, `BUILDING.md`, `TROUBLESHOOTING.md`, `RENDERING.md`, `RUST-SERVER.md`, guides in folders, `branding/`, `screenshots/` |
+| `scripts/` | `check.sh`, `make_screenshots.py`, the browser extension script, the device installer helper |
+| `helm/` | the Kubernetes chart |
+| `cmd/`, `internal/`, `go.mod` | the original Go server, the reference for the parity check |
+| `.github/` | the workflows, issue forms, pull request template, release checklist |
+
+## Frozen identity
+
+These never change without a migration the server performs itself, stated in the CHANGELOG: existing installations
+and paired reMarkables depend on them.
+
+| Item | Value |
+|---|---|
+| Image | `ghcr.io/maymipr/rmfakecloud`; the program at `/rmfakecloud-docker`, data at `/data` |
+| Settings | every environment variable in [docs/CONFIGURATION.md](docs/CONFIGURATION.md), the Go server's names |
+| Data folder | `users/<name>/` with `.userprofile`, `sync/`, `archive/`; `users/.renamed.json`; `rmfakecloud.db` |
+| Tokens | the four kinds of the Go server, signed with `JWT_SECRET_KEY` |
+| Web ui api | `/ui/api/...` |
+| Event subjects | `rmfakecloud.<user>.<kind>` |
+
+## Deviations from the standard
+
+- The repository is a fork with one part, a server, not the server, reMarkable and plugin parts of the standard's
+  kind; STANDARDS.md is therefore linked, not copied.
+- The Go sources of the original project stay in the tree as the reference of the parity check.
+- `latest` is the newest build of `main` that passed CI, not the newest release, so the ready-made image follows the
+  code until releases are made regularly.
+- The CI workflow builds Go and rmapi from source and installs playwright from PyPI, for the parity and end-to-end
+  checks.
+- There is no `scripts/bump_version.py`, `release_notes.py` or `check_repo.py`; the version lives in `Cargo.toml`
+  only.

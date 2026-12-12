@@ -1,0 +1,142 @@
+# Configuration
+
+rmfakecloud is configured with environment variables: in Docker, the `.env` file beside `compose.yml`
+([`deploy/env.example`](../deploy/env.example)). `rmfakecloud --help` prints the same list. A setting that takes yes
+or no is on with `1` or `true`.
+
+## General
+
+| Variable | Default | What it does |
+|---|---|---|
+| `JWT_SECRET_KEY` | a new random key at every start | Signs every login and every paired device. Set it: without it, a restart signs everybody out and every reMarkable has to be paired again. Make one with `openssl rand -base64 48` |
+| `STORAGE_URL` | `https://local.appspot.com` | The address the reMarkable reaches the server at, as the reMarkable sees it: your HTTPS address. Software 3.15 and later accept only `https://` without a port |
+| `PORT` | `3000` | The port the server listens on |
+| `DATADIR` | `data` in the working folder; `/data` in the image | Where accounts, documents and history are kept |
+| `LOGLEVEL` | `info` | `debug` logs every request, `warn` and `error` log less |
+| `LOGFORMAT` | text | `json` writes one JSON object per line |
+| `RM_LOGFILE` | | Also writes the log to this file |
+| `RM_HTTPS_COOKIE` | off | Sends the sign-in cookie over HTTPS only. Turn it on behind an HTTPS reverse proxy; the server warns at start while it is off |
+| `RM_TRUST_PROXY` | off | Takes the client's address from `X-Forwarded-For` and `X-Real-IP`. Turn it on only behind a reverse proxy |
+| `TLS_CERT`, `TLS_KEY` | | A certificate and its key: the server then speaks HTTPS itself. Set both or neither |
+| `HASH_SCHEMA_VERSION` | `3` | The hash tree format of sync 1.5: `3` or `4` |
+| `OPEN_REGISTRATION` | off | Accepts new accounts at `/ui/api/register`, from the server's own machine only. The web ui has no page for it; administrators add accounts under **Users and server** |
+
+## Notebooks in the web ui
+
+| Variable | Default | What it does |
+|---|---|---|
+| `RM_PAGE_SIZE` | `1404x1872` | The paper assumed for notebook pages that do not say their size, in the tablet's units: `954x1696` for a Paper Pro Move, `1620x2160` for a Paper Pro. Current software writes the size into each page, so this is rarely needed |
+
+[RENDERING.md](RENDERING.md) describes how pages are drawn.
+
+## Sending documents by email
+
+Fill these to let the reMarkable send documents by email. Without `RM_SMTP_SERVER` the reMarkable does not offer it.
+
+| Variable | What it does |
+|---|---|
+| `RM_SMTP_SERVER` | The SMTP server as `host:port`. TLS from the first byte, as on port 465, unless one of the next two says otherwise |
+| `RM_SMTP_STARTTLS` | Starts TLS with the STARTTLS command, as on port 587 |
+| `RM_SMTP_NOTLS` | No TLS at all; for a server on the same machine |
+| `RM_SMTP_INSECURE_TLS` | Accepts any certificate. Not recommended |
+| `RM_SMTP_USERNAME`, `RM_SMTP_PASSWORD` | The login; an application password works |
+| `RM_SMTP_FROM` | The `From:` of every email, for example `rmfakecloud <rmfakecloud@example.com>`. The sender's own address then goes into `Reply-To` |
+| `RM_SMTP_HELO` | The name the server gives in `HELO`, if your provider needs one |
+
+Every email sent, and every one refused, is listed under **Activity**, **Sent emails**.
+
+## Handwriting recognition
+
+Converting handwriting to text goes to [MyScript](https://developer.myscript.com/). An account there gives an
+application key and its HMAC key.
+
+| Variable | What it does |
+|---|---|
+| `RMAPI_HWR_APPLICATIONKEY` | The application key |
+| `RMAPI_HWR_HMAC` | The HMAC key |
+| `RMAPI_HWR_LANG_OVERRIDE` | Recognises every request in this language instead of the one the reMarkable asks for, for example `zh_CN` |
+| `RMAPI_HWR_HOST` | Another MyScript host; default `https://cloud.myscript.com` |
+
+## Screen sharing
+
+The reMarkable shows its screen in the web ui's **Screen share** page, over WebRTC.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `ICE_SERVERS` | Google's public STUN server | WebRTC servers as JSON: `[{"urls":["stun:stun.l.google.com:19302"]}]`, or with TURN, `[{"urls":["turn:turn.example.com:3478"],"username":"CHANGE_ME","credential":"CHANGE_ME"}]`. A TURN server is needed when the reMarkable and the browser are on different networks |
+| `MQTT_PORT` | `8883` | The MQTT port, for software before 3.27 |
+
+- **Software 3.27 and later** start a session over the normal HTTPS connection. Nothing to set up.
+- **Software before 3.27** uses MQTT, which needs `TLS_CERT` and `TLS_KEY`, the port in `MQTT_PORT` reachable from
+  the reMarkable, and `vernemq-prod.cloud.remarkable.engineering` pointed at the server. A reverse proxy has to pass
+  it as TCP, not HTTP:
+
+  ```nginx
+  stream {
+      server {
+          listen 443;
+          proxy_pass rmfakecloud:8883;
+      }
+  }
+  ```
+
+- **Firefox over USB:** Firefox hides the reMarkable's USB network from WebRTC until the site may use the
+  microphone. The **Screen share** page shows **Enable Firefox USB access**, which asks for that permission and
+  stops the microphone at once; nothing is recorded or sent.
+
+## Events for other programs
+
+| Variable | What it does |
+|---|---|
+| `RM_NATS_URL` | Also sends every event of every account to a NATS server, as `rmfakecloud.<user>.<kind>`: `nats://host:4222`, with `user:password@` or `token@` before the host when it needs a login |
+
+The web ui gets the same events without any setting; this is for other programs that should act when something
+changes, without asking the server again and again. The kinds are `doc.uploaded`, `doc.changed`, `doc.deleted`,
+`doc.archived`, `doc.restored`, `doc.archive_deleted`, `doc.shared`, `doc.received`, `folder.created`, `email.sent`,
+`email.failed`, `device.paired`, `device.unpaired` and `sync` (a reMarkable synced).
+
+## Backup to S3-compatible storage
+
+With these set, the server copies every file it writes to a bucket as well, and fetches a file from the bucket when
+its local copy is missing. The local folder stays the one the server works from, so a slow or missing bucket never
+stops a sync.
+
+| Variable | What it does |
+|---|---|
+| `RM_S3_ENDPOINT` | The storage's address, for example `https://s3.example.com` or `http://minio:9000` |
+| `RM_S3_BUCKET` | The bucket |
+| `RM_S3_ACCESS_KEY`, `RM_S3_SECRET_KEY` | The login |
+| `RM_S3_REGION` | The region; default `us-east-1` |
+| `RM_S3_PREFIX` | A folder inside the bucket |
+
+`rmfakecloud s3push` copies whatever the bucket is missing (after turning the backup on for a server that already
+has data); `rmfakecloud s3pull` fills an empty data folder from the bucket. In Docker:
+`docker exec rmfakecloud /rmfakecloud-docker s3push`.
+
+## Accounts from the command line
+
+The server's program also manages accounts. In Docker, run it inside the container:
+`docker exec rmfakecloud /rmfakecloud-docker <command>`.
+
+| Command | What it does |
+|---|---|
+| `listusers` | Lists the accounts, administrators marked |
+| `setuser -u NAME -p PASSWORD -a` | Creates the account as an administrator, or sets its password. Without `-p`, a new account gets a random password, printed once, and an existing one keeps its own |
+| `setuser -u NAME -s=false` | Switches the account to the old sync (1.0); `-s` switches it back. New accounts use sync 1.5 |
+
+`setuser` sets the administrator role every time it runs, as the Go server's did: without `-a` the account is not an
+administrator afterwards.
+
+The same is in the web ui under **Users and server**, and each person changes their own password under **Account**.
+
+## The data folder
+
+| Path in `DATADIR` | Holds |
+|---|---|
+| `users/<name>/.userprofile` | The account: password hash, email, administrator, integrations ([usage/userprofile.md](usage/userprofile.md)) |
+| `users/<name>/sync/` | The documents, as the reMarkable syncs them (sync 1.5) |
+| `users/<name>/archive/` | Documents archived from the web ui |
+| `users/.renamed.json` | Former account names, so tablets paired before a rename keep working |
+| `rmfakecloud.db` | History, sent emails, shares, device names, the archive list. Deleting it loses those lists, never a document |
+
+The folder layout is the original Go server's, so either server can run on the same folder.

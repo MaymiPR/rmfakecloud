@@ -1,34 +1,32 @@
+# Installing with Helm
 
-## Install with Helm
+The chart in [`helm/`](../../helm) runs rmfakecloud on Kubernetes with the image `ghcr.io/maymipr/rmfakecloud`.
 
-You will need to clone the repo : 
+> **Note:** the chart comes from the original project and has not been run with this image yet. Reports are welcome.
+
+## Install
+
 ```sh
-git clone https://github.com/ddvk/rmfakecloud && cd rmfakecloud/helm
-
-Modify your variables just like a simple docker-compose
-```sh
-vim values.yml
+git clone https://github.com/MaymiPR/rmfakecloud
+cd rmfakecloud/helm
 ```
 
-You can either provide the configuration values with the helm values, or provide a secret containing the env vars yourself (`existingSecret` in the helm values, see [configuration](configuration.md)).
+Edit `values.yaml`: at least `rmfakecloud.jwt_secret_key` (make one with `openssl rand -base64 48`) and
+`rmfakecloud.storage_url`, and the storage class under `persistence`. The settings are those of
+[CONFIGURATION.md](../CONFIGURATION.md); instead of writing them into `values.yaml`, `existingSecret` can name a secret
+that holds them as environment variables.
 
-Install the helm chart
 ```sh
-helm install myrmfakecloud .
+helm install rmfakecloud .
 ```
 
-## Create first user
+## The first account
 
-Create your first user using kubectl exec:
-```sh
-export POD_NAME=$(kubectl get pods --namespace {{ .Release.Namespace }} -l "app.kubernetes.io/name={{ include "rmfakecloud.name" . }},app.kubernetes.io/instance={{ .Release.Name }}" -o jsonpath="{.items[0].metadata.name}")
-kubectl exec $POD_NAME -- /rmfakecloud-docker setuser -u ddvk -a
-```
-(You may need to restart the pod)
+The first sign-in in the web ui creates its account as an administrator. From the command line instead:
 
-You can reset a password with : 
 ```sh
-export POD_NAME=$(kubectl get pods --namespace {{ .Release.Namespace }} -l "app.kubernetes.io/name={{ include "rmfakecloud.name" . }},app.kubernetes.io/instance={{ .Release.Name }}" -o jsonpath="{.items[0].metadata.name}")
-kubectl exec $POD_NAME -- /rmfakecloud-docker setuser -u ddvk -p "${NEWPASSWD}"
+POD=$(kubectl get pods -l app.kubernetes.io/name=rmfakecloud -o jsonpath='{.items[0].metadata.name}')
+kubectl exec "$POD" -- /rmfakecloud-docker setuser -u NAME -a
 ```
 
+Without `-p` it prints a random password once. `setuser -u NAME -p PASSWORD -a` sets one.

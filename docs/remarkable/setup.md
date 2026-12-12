@@ -1,146 +1,94 @@
-# Device Setup
+# Pointing a reMarkable at your server
 
-There are several ways to make it work, choose whatever works for you
+The reMarkable talks to reMarkable's cloud. To make it talk to rmfakecloud, its traffic for reMarkable's cloud
+addresses has to reach your server, over HTTPS, with a certificate the reMarkable trusts. There are three ways; the
+first is the one [INSTALL.md](../INSTALL.md) uses.
 
-!!! important
-    Whenever the tablet receives a system update, the cloud
-    connection will break, and [will have to be
-    reenabled](#reenabling-after-a-system-update).
+> **Important:** a reMarkable software update replaces the system, and with it every change below. After an update,
+> set it up again and pair the reMarkable again.
 
-## Automatic
+## A proxy on the reMarkable (recommended)
 
-### toltec
+[rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy) runs on the reMarkable. It points reMarkable's cloud
+addresses at itself in `/etc/hosts`, presents a certificate from its own certificate authority, which it installs on
+the reMarkable, and passes everything on to your server's address.
 
-Install using [toltec](https://toltec-dev.org/).
+### With the installer
 
-```commandline
+Download the installer for your model from the
+[releases](https://github.com/ddvk/rmfakecloud-proxy/releases) and run it on the reMarkable, from the `[computer]`:
+
+```sh
+# reMarkable Paper Pro and Paper Pro Move
+scp installer-rmpro.sh root@10.11.99.1:
+ssh root@10.11.99.1 'chmod +x ./installer-rmpro.sh && ./installer-rmpro.sh install'
+
+# reMarkable 1 and 2
+scp installer-rm12.sh root@10.11.99.1:
+ssh root@10.11.99.1 'chmod +x ./installer-rm12.sh && ./installer-rm12.sh install'
+```
+
+The installer asks for the server's address: give it the same value as `STORAGE_URL`.
+
+### With toltec
+
+On a reMarkable with [toltec](https://toltec-dev.org/):
+
+```sh
 opkg install rmfakecloud-proxy
-rmfakecloudctl set-upstream <URL>
+rmfakecloudctl set-upstream https://rmfakecloud.example.com
 rmfakecloudctl enable
 ```
 
-The `<URL>` above has to be the same as in the `STORAGE_URL` server configuration.
+The address is the same as `STORAGE_URL`.
 
-### rmfakecloud-proxy script
+### What the installer does
 
-Get the installer from: [rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy/releases)
-scp to the device and run it
+For reference, or to do it by hand:
 
-**reMarkable 1 & reMarkable 2**
-```shell
-scp installer-rm12.sh root@10.11.99.1:
-ssh root@10.11.99.1
-chmod +x ./installer-rm12.sh
-./installer-rm12.sh install
-```
+1. Makes a certificate authority and a certificate for `*.appspot.com` and the other names below.
+2. Copies the authority to `/usr/local/share/ca-certificates` and runs `update-ca-certificates`.
+3. Adds these entries to `/etc/hosts`:
 
-reMarkable Paper Pro & Paper Pro Move
-```shell
-scp installer-rmpro.sh root@10.11.99.1:
-ssh root@10.11.99.1
-chmod +x ./installer-rmpro.sh
-./installer-rmpro.sh install
-```
+   ```text
+   127.0.0.1 hwr-production-dot-remarkable-production.appspot.com
+   127.0.0.1 service-manager-production-dot-remarkable-production.appspot.com
+   127.0.0.1 local.appspot.com
+   127.0.0.1 my.remarkable.com
+   127.0.0.1 ping.remarkable.com
+   127.0.0.1 internal.cloud.remarkable.com
+   127.0.0.1 eu.tectonic.remarkable.com
+   127.0.0.1 backtrace-proxy.cloud.remarkable.engineering
+   127.0.0.1 dev.ping.remarkable.com
+   127.0.0.1 dev.tectonic.remarkable.com
+   127.0.0.1 dev.internal.cloud.remarkable.com
+   127.0.0.1 eu.internal.tctn.cloud.remarkable.com
+   ```
 
-## Manual
+4. Runs a small HTTPS proxy as the service `proxy`, which passes everything on to your server's address.
+5. Restarts the reMarkable's interface: `systemctl restart xochitl`.
 
-### Installing a proxy on devices
+## The reMarkable's hosts file, without a proxy
 
-A reverse proxy [rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy/releases) has to be installed
-run rmfakecloud on whichever port you want, you can use either HTTP (not recommended) or HTTPS, generate a new cert for the url you chose e.g with Let's Encrypt
+The reMarkable talks to the server directly, which then has to speak HTTPS itself on port 443:
 
-Steps (done by the automagic scripts):
+1. Make the certificate authority and the certificate as above, and install the authority on the reMarkable.
+2. Run the server with the certificate: `TLS_CERT`, `TLS_KEY`, `PORT=443` and `STORAGE_URL=https://local.appspot.com`.
+3. Add the entries above to the reMarkable's `/etc/hosts`, with the server's address instead of `127.0.0.1`.
 
-- generate a CA and host certificate for `*.appspot.com`
-- create the CA folder: `mkdir -p /usr/local/share/ca-certificates`
-- copy the CA.crt file to `/usr/local/share/ca-certificates` and run `update-ca-certificates`
-- modify the hosts file `/etc/hosts`
-- Run a reverse https proxy on the rm tablet as a service, e.g. [secure](https://github.com/yi-jiayu/secure),
-- stop xochitl `systemctl stop xochitl`
-- add the following entries to `/etc/hosts`
+The desktop apps can then use the server too, once their machine trusts the authority and has the same entries
+([desktop-client.md](desktop-client.md)). The server has to answer on port 443.
 
-```
-127.0.0.1 hwr-production-dot-remarkable-production.appspot.com
-127.0.0.1 service-manager-production-dot-remarkable-production.appspot.com
-127.0.0.1 local.appspot.com
-127.0.0.1 my.remarkable.com
-127.0.0.1 ping.remarkable.com
-127.0.0.1 internal.cloud.remarkable.com
-127.0.0.1 eu.tectonic.remarkable.com
-127.0.0.1 backtrace-proxy.cloud.remarkable.engineering
-127.0.0.1 dev.ping.remarkable.com
-127.0.0.1 dev.tectonic.remarkable.com
-127.0.0.1 dev.internal.cloud.remarkable.com
-127.0.0.1 eu.internal.tctn.cloud.remarkable.com
-```
+## A DNS entry on your router
 
-- set the address of your api host:port in the reverse proxy
-    `secure -cert proxy.crt -key proxy.key http(s)://host_where_the_api_is_running:someport`
-    or use the provided systemd unit file and put the config in proxycfg
-- set the `STORAGE_URL` to point to this address (this thing the device can resolve/see e.g the reverse proxy, public dns etc)
-- run the host
-- run `fixsync.sh` on the device to mark all files as new (not to be deleted from the device)
-- start xochitl `systemctl start xochitl`
+As the hosts file, but the names point at the server in your router's DNS (Hosts in OpenWRT), so no reMarkable or
+computer on the network needs its own entries. Every device that should use the server must still trust the
+certificate authority, and no device on that network can reach reMarkable's cloud any more.
 
-Windows/Mac Desktop Client:
+## Pairing
 
-- modify the hosts file (`\system32\drivers\etc\hosts`) add the same entries as on the tablet
-- run a reverse proxy on the host or somewhere else pointing it to rmfakecloud with the same certs
-- profit
+1. In the web ui, open **Devices**. It shows a one-time code of eight letters.
+2. On the reMarkable, open **Settings**, then **Account** (on older software: **General**, then **Account**), choose
+   to pair or connect, and type the code.
 
-**PROS**: easy setup, you can use whichever port you want, you can get a real trusted ca cert from let's encrypt, if running in a trusted network you may chose to use HTTP  
-**CONS**: you have to configure HTTPS on the host yourself, additional Desktop config
-
-### Modify device /etc/hosts
-
-Connect to the host directly, without a reverse proxy, with HTTPS on :443
-
-Steps:
-
-- generate the certs from Variant 1, you get them (proxy.crt, proxy.key, ca.crt) and trust the ca.crt
-- run rmfakecloud with:
-
-```
-TLS_KEY=proxy.key
-TLS_CERT=proxy.crt
-STORAGE_URL=https://local.appspot.com
-```
-
-- modify `/etc/hosts` but use the rmfakecloud's ip instead of 127.0.0.1
-
-Windows/Mac Desktop Client:
-
-- trust the `ca.crt`  (add it to Trusted Root CA, use cert.msc)
-- modify the hosts file (`\system32\drivers\etc\hosts`) add the same entries as on the tablet
-- profit
-
-**PROS**: you can use the Windows/Mac clients, no need for a proxy on the device  
-**CONS**: a bit harder to setup, each host has to trust the ca and modify the hosts file, you have to use port 443
-
-### Edit router DNS entries
-
-Same as [the previous method](#modify-device-etchosts), but instead of modifying any hosts file, make the changes on your DNS/router:
-
-- add the host entries directly on your router (Hosts in OpenWRT)
-- trust the ca.crt
-- profit
-
-**PROS**: a bit easier, you can you even the mobile apps if you manage to install the root ca  
-**CONS**: you can't use the official cloud anymore due to the mangled DNS
-
-## Reenabling after a system update
-
-After a system update, you'll need to go through the steps to setup your device again, as any changes you made to it's configuration will have been lost.
-
-# Login
-
-After you installed the proxy, you will need to login to your account on your device.
-
-1. Click `Menu > General > Account`.
-2. Click on `Setup Account`.
-3. On your main computer:
-    1. Login to the rmfakecloud Web UI (if no proxy used, the same as the `STORAGE_URL` value in the server configuration).
-    2. Press the `Code` link in the menu.
-    3. Press the `Generate Code` button.
-4. Enter the shown code on your device.
-5. To check that sync is working correctly. Go to `Menu > Storage` and press `Check Sync`.
+**Check:** **Devices** lists the reMarkable, and the reMarkable's sync status shows no error.

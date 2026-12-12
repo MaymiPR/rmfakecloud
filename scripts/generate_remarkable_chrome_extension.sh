@@ -18,11 +18,11 @@ MY_DOMAIN="$1" # E.g. 'rmfakecloud.my.domain'. Do not include 'http(s)://' nor a
 [[ ! "$MY_DOMAIN" =~ ^[^*/?#]*$ ]] && echo "Error: your domain name must not contain any of these characters: */?#" 2>&1 && exit 2
 echo "Using domain name: '$MY_DOMAIN'" 2>&1
 
-# Make directories
-[ -d 'src' ]       || mkdir src
-[ -d 'artefacts' ] || mkdir artefacts
+# a work folder of its own, so the script can run anywhere, also in this repository
+WORK="extension-build"
+mkdir -p "$WORK" artefacts
 
-cd src
+cd "$WORK" || exit 1
 
 # Download extension from Chrome store and extract
 echo "Downloading official extension..." 2>&1
@@ -31,18 +31,18 @@ echo "Unzipping extension..." 2>&1
 echo "Any complaint about 'extra bytes at beginning or within zipfile' can probably be ignored..." 2>&1
 unzip -q "$CRX_NAME" -d "$EXT_ID/"
 
-cd "$EXT_ID/"
+cd "$EXT_ID/" || exit 1
 # Substitute reMarkable domains with custom domain
 echo "Substituting these domain names for '$MY_DOMAIN':" 2>&1
 printf "%s " "${replace_domains[@]}" 2>&1 && echo
 regex_match_domain_group="$(printf "%s|" "${replace_domains[@]}" | sed 's/\./\\./g')"
 regex_match_domain_group="(${regex_match_domain_group::-1})" # Remove trailing '|' and wrap in parentheses
-find ./ -type f -exec sed -E -i "s~(https?://)$regex_match_domain_group~\1$MY_DOMAIN~g" {} \; 
+find ./ -type f -exec sed -E -i "s~(https?://)$regex_match_domain_group~\1$MY_DOMAIN~g" {} \;
 
 echo "Cleaning up..." 2>&1
-cd ..
-rm "$CRX_NAME"
-cd ..
-mv "src/$EXT_ID" "artefacts/$EXT_ID"
+cd ../.. || exit 1
+rm "$WORK/$CRX_NAME"
+mv "$WORK/$EXT_ID" "artefacts/$EXT_ID"
+rmdir "$WORK"
 echo "Modified extension located at 'artefacts/$EXT_ID'. You can install this into Chrome with 'Load unpacked > ...' in the extensions menu."
 

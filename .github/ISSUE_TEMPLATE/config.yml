@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Install steps and their checks
+    url: https://github.com/MaymiPR/rmfakecloud/blob/main/docs/INSTALL.md
+    about: Every step of the install ends with a check. See which one fails before reporting.
+  - name: Troubleshooting a reMarkable that does not sync
+    url: https://github.com/MaymiPR/rmfakecloud/blob/main/docs/TROUBLESHOOTING.md
+    about: The connection from the reMarkable to the server, one link at a time.

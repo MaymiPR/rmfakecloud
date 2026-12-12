@@ -1,0 +1,140 @@
+# Installing rmfakecloud
+
+Every step to a working installation: the server, HTTPS in front of it, the first account, and a reMarkable that
+syncs with it. Each step names the machine it runs on and ends with a check. Updating, backups and moving from the
+original Go server are at the end.
+
+## What you need
+
+| | Needed | Where it is described |
+|---|---|---|
+| A server machine | Any machine that is always on, with Docker and its Compose plugin. A Raspberry Pi 4 or 5 is enough | [Docker Engine](https://docs.docker.com/engine/install/) |
+| An HTTPS address | A host name the reMarkable can reach, with a certificate, in front of the server's port 3000 | your reverse proxy, for example [Caddy](https://caddyserver.com/docs/quick-starts/reverse-proxy) |
+| SSH access to the reMarkable | To install the proxy that sends its cloud traffic to your server. A Paper Pro and a Paper Pro Move need developer mode for it, and turning it on resets the tablet: sync first. A reMarkable 1 and 2 need no developer mode | [Developer mode](https://developer.remarkable.com/documentation/developer-mode) |
+
+The machines are named `[server]` (the machine that runs Docker), `[computer]` (where you sit, with a browser) and
+`[reMarkable]` (a shell on the reMarkable, over SSH).
+
+## Step 1 `[server]` The folder and its settings
+
+```sh
+mkdir -p ~/rmfakecloud && cd ~/rmfakecloud
+curl -fsSLo compose.yml https://raw.githubusercontent.com/MaymiPR/rmfakecloud/main/deploy/compose.example.yml
+curl -fsSLo .env https://raw.githubusercontent.com/MaymiPR/rmfakecloud/main/deploy/env.example
+chmod 600 .env
+openssl rand -base64 48
+```
+
+- The two downloads are [`deploy/compose.example.yml`](../deploy/compose.example.yml) and
+  [`deploy/env.example`](../deploy/env.example): the service and its settings.
+- [`chmod 600`](https://www.gnu.org/software/coreutils/chmod) makes `.env`
+  readable by you only: it holds the key that signs every login.
+- [`openssl rand`](https://docs.openssl.org/3.5/man1/openssl-rand/) prints a random key.
+
+Open `.env` and set:
+
+- `JWT_SECRET_KEY` to the key `openssl rand` printed. Keep it: a new key signs everybody out and every reMarkable has
+  to be paired again.
+- `STORAGE_URL` to your HTTPS address, without a port, for example `https://rmfakecloud.example.com`.
+
+**Check:** `grep -c CHANGE_ME .env` prints `0`.
+
+## Step 2 `[server]` Start the server
+
+```sh
+docker compose up -d
+```
+
+[`docker compose up -d`](https://docs.docker.com/reference/cli/docker/compose/up/) downloads the image
+`ghcr.io/maymipr/rmfakecloud` (amd64 and arm64) and starts it in the background. It restarts with the machine.
+
+**Check:** `curl -s http://localhost:3000/health` prints `Working, 0 clients`.
+
+## Step 3 `[server]` HTTPS in front of it
+
+The reMarkable talks to the server over HTTPS only, and the sign-in cookie is set to HTTPS only. With
+[Caddy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy), which gets the certificate by itself, the
+whole site is:
+
+```caddyfile
+rmfakecloud.example.com {
+    reverse_proxy localhost:3000
+}
+```
+
+Caddy passes the live connections the server uses (WebSocket and server-sent events) as they are. Examples for
+[nginx](install/reverse-proxy/nginx.md) and [Apache](install/reverse-proxy/apache.md) are in this folder, and
+[external-access.md](install/external-access.md) shows a way to reach the server from outside your home network.
+
+**Check:** `https://rmfakecloud.example.com` opens the sign-in page in a browser on the `[computer]`.
+
+## Step 4 `[computer]` The first account
+
+Sign in with the user name and password you want. On an empty server, the first sign-in creates that account, as an
+administrator. Every other account is added under **Users and server**.
+
+**Check:** the sidebar shows **Users and server**.
+
+## Step 5 `[reMarkable]` Send the cloud traffic to your server
+
+The reMarkable talks to reMarkable's cloud by default. [rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy)
+runs on the reMarkable and sends that traffic to your server instead. Download the installer for your model from its
+[releases](https://github.com/ddvk/rmfakecloud-proxy/releases), then from the `[computer]`:
+
+```sh
+scp installer-rmpro.sh root@10.11.99.1:
+ssh root@10.11.99.1
+chmod +x ./installer-rmpro.sh
+./installer-rmpro.sh install
+```
+
+- Use `installer-rmpro.sh` on a Paper Pro and a Paper Pro Move, `installer-rm12.sh` on a reMarkable 1 and 2.
+- `10.11.99.1` is the reMarkable's address over USB.
+- The installer asks for the server's address: give it the same address as `STORAGE_URL`.
+- Downloading the installer is not enough: it has to run with `install` on the reMarkable.
+
+[remarkable/setup.md](remarkable/setup.md) describes the other ways (toltec, a DNS entry instead of a proxy) and what
+the installer changes.
+
+**Check:** `systemctl status proxy` on the `[reMarkable]` shows `active (running)`.
+
+## Step 6 `[reMarkable]` Pair the reMarkable
+
+1. In the web ui on the `[computer]`, open **Devices**. It shows a one-time code of eight letters.
+2. On the reMarkable, open **Settings**, then **Account** (on older software: **General**, then **Account**), choose
+   to pair or connect, and type the code.
+
+**Check:** **Devices** lists the reMarkable, and the sidebar says **Synced just now** under its name.
+
+## Updating
+
+```sh
+cd ~/rmfakecloud
+docker compose pull && docker compose up -d
+```
+
+[`docker compose pull`](https://docs.docker.com/reference/cli/docker/compose/pull/) fetches the newest image; `up -d`
+restarts the server with it. `latest` is the newest build of `main` that passed every test. To stay on a release,
+replace `latest` in `compose.yml` with its version.
+
+## Backups
+
+Everything the server keeps is in `~/rmfakecloud/data`. Copy that folder and `.env` while the server is stopped
+(`docker compose stop`), or let the server copy every change to an S3-compatible bucket as it happens:
+[CONFIGURATION.md](CONFIGURATION.md#backup-to-s3-compatible-storage).
+
+## Moving from the original Go server
+
+The data folder, the settings and the tokens are the same, so paired reMarkables keep working:
+
+1. Stop the old server.
+2. In its compose file, replace the image `ddvk/rmfakecloud` with `ghcr.io/maymipr/rmfakecloud:latest`. Keep the
+   volume and the same `JWT_SECRET_KEY`.
+3. `docker compose up -d`.
+
+**Check:** the documents are in the web ui, and the reMarkable syncs without pairing again.
+
+## When a check fails
+
+[TROUBLESHOOTING.md](TROUBLESHOOTING.md) goes through the connection from the reMarkable to the server one link at a
+time.

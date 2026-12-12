@@ -1,28 +1,15 @@
-# Passcode (PIN) Reset
+# Passcode reset
 
-If you forget the passcode on your tablet, the reMarkable lockscreen offers a
-**Forgot PIN** flow that asks the cloud to approve the reset. rmfakecloud
-implements the same flow so you can recover a locked device without needing
-the official cloud.
+A reMarkable 1 or 2 with a forgotten passcode asks the cloud to approve a reset. rmfakecloud answers that request,
+so a locked reMarkable is recovered without reMarkable's cloud. Later models use a recovery code or a factory reset
+instead.
 
-!!! note "Device support"
-    This flow only exists on **reMarkable 1** and **reMarkable 2**. Later devices use a recovery code or a factory reset.
+1. After several wrong passcodes, the reMarkable offers **swipe to unlock** at the bottom of the screen. Swipe it,
+   then choose **Reset passcode**.
+2. Sign in to the web ui. A bar at the top of every page names the reMarkable that asks.
+3. Choose **Approve reset**. The reMarkable lets you set a new passcode.
 
-## How it works
+If you did not ask for the reset, choose **Dismiss**: the request is removed and the reMarkable cannot complete it.
 
-1. After several incorrect passcode attempts, an option that says **swipe
-   to unlock** will appear at the bottom of your screen. Swipe this and
-   then press **Reset passcode**.
-2. Follow the instructions on your device, and go to your rmfakecloud web
-   UI on your computer and log in to your account.
-3. A banner appears at the top of every page showing the pending reset
-   request for your device — click **Approve**.
-4. Your old passcode has been reset. Enter a new passcode on your reMarkable.
-
-If the request wasn't initiated by you, click **Dismiss** instead — the
-request is removed from rmfakecloud and the tablet will no longer be able to
-complete the reset for that attempt.
-
-Pending requests are kept in memory only and expire after 24 hours. If the
-rmfakecloud container restarts before you approve, just tap **Forgot PIN**
-again on the tablet to create a fresh request.
+Requests are kept in memory only and expire after 24 hours. If the server restarts before you approve, start the
+reset on the reMarkable again.

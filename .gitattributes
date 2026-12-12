@@ -1,1 +1,10 @@
-*.pdf -text -diff
+# Text files are stored and checked out with LF line endings on every platform.
+* text=auto eol=lf
+
+# Binary data
+*.png binary
+*.ico binary
+*.pdf binary
+*.rm binary
+*.rmdoc binary
+*.woff2 binary

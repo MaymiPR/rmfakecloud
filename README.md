@@ -1,12 +1,113 @@
-> **`main` is the Rust rewrite; `master` mirrors the original Go project (ddvk/rmfakecloud).** The server in `src/` replaces the Go one; the web ui is unchanged.
-> Status, verification, differences from the Go server and the device checklist are in
-> [RUST_REWRITE.md](RUST_REWRITE.md). It has not been synced with a real tablet yet.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/branding/rmfakecloud-banner-dark.svg">
+    <img src="docs/branding/rmfakecloud-banner-light.svg" alt="rmfakecloud: your own cloud for your reMarkable" width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://github.com/MaymiPR/rmfakecloud/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/MaymiPR/rmfakecloud/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/MaymiPR/rmfakecloud/pkgs/container/rmfakecloud"><img alt="Image: ghcr.io/maymipr/rmfakecloud" src="https://img.shields.io/badge/image-ghcr.io%2Fmaymipr%2Frmfakecloud-2447B8"></a>
+  <img alt="Tested on: Paper Pro Move, software 3.29" src="https://img.shields.io/badge/tested%20on-Paper%20Pro%20Move%2C%203.29-1d2333">
+  <a href="LICENSE"><img alt="License: AGPL v3" src="https://img.shields.io/badge/license-AGPL--3.0-2447B8"></a>
+  <a href="https://claude.com/claude-code"><img alt="Built with Claude Code" src="https://img.shields.io/badge/built%20with-Claude%20Code-D97757?logo=claude&logoColor=white"></a>
+</p>
 
 # rmfakecloud
 
-This is a replacement of the cloud, in case you want to sync/backup your files and have full control of the hosting environment.
+Your own cloud for your reMarkable. It syncs your reMarkables like reMarkable's cloud does, on a server you run, and
+shows your notebooks and documents in a web app.
 
-See the [project documentation](https://ddvk.github.io/rmfakecloud/) for setup and configuration.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hero-dark.png">
+    <img src="docs/screenshots/hero.png" alt="The web app: My files with folders, notebooks and PDFs, and the paired reMarkable in the sidebar" width="100%">
+  </picture>
+</p>
+
+This is a fork of [rmfakecloud by ddvk](https://github.com/ddvk/rmfakecloud) and its contributors, who worked out how a
+reMarkable talks to its cloud and built the original server. Here the server is rewritten in Rust and the web app is
+new; data folders and paired reMarkables of the original server keep working.
+
+> rmfakecloud is an independent project. It is not affiliated with, endorsed by or sponsored by reMarkable AS.
+> reMarkable is their name and only says which tablets the project works with. Pointing a reMarkable at your own
+> server changes its system, at your own risk.
+
+## How it was built
+
+This fork is made with Claude (Anthropic's AI): the Rust server, the web app, the tests and this documentation. The
+original Go server stays in the repository as the reference: every change is checked against it answer by answer
+([docs/RUST-SERVER.md](docs/RUST-SERVER.md)), and releases run on the maintainer's own reMarkable first.
+
+## Features
+
+- **Sync for every reMarkable.** Both sync protocols, notifications to every paired device, sending by email,
+  handwriting conversion, screen sharing, storage and messaging integrations, passcode reset.
+- **Your notebooks in the browser.** Pages are drawn with their layers, each pen's texture, typed text, lists and page
+  template, on a sheet the size of the reMarkable they were written on ([how](docs/RENDERING.md)).
+- **Files as on a computer.** Folders, search, sorting, rename and move; drag documents onto a folder, or drop files
+  from your computer onto one; download as PDF with your notes or as a reMarkable file, one or many at once.
+- **Nothing lost by accident.** Deleted documents go to a trash; archived ones leave the reMarkables but stay on the
+  server until you restore them.
+- **More than one person.** Accounts with administrators, a copy of a document shared with someone else's reMarkable,
+  each person's history and sent emails.
+- **Live.** The page follows every sync as it happens.
+
+<p align="center">
+  <img src="docs/screenshots/reader.png" alt="A notebook open in the web app: one line written with each of the reMarkable's pens" width="49%">
+  <img src="docs/screenshots/upload-to-folder.png" alt="A file dragged from the computer onto the Reading folder, with a note saying it will be uploaded there" width="49%">
+</p>
+
+## Quick start
+
+You need a machine with Docker that is always on, an HTTPS address for it, and SSH access to your reMarkable.
+[docs/INSTALL.md](docs/INSTALL.md) has every step with its check; in short:
+
+1. **Start the server** on the machine:
+
+   ```sh
+   mkdir -p ~/rmfakecloud && cd ~/rmfakecloud
+   curl -fsSLo compose.yml https://raw.githubusercontent.com/MaymiPR/rmfakecloud/main/deploy/compose.example.yml
+   curl -fsSLo .env https://raw.githubusercontent.com/MaymiPR/rmfakecloud/main/deploy/env.example
+   chmod 600 .env
+   # set JWT_SECRET_KEY (openssl rand -base64 48) and STORAGE_URL in .env, then:
+   docker compose up -d
+   ```
+
+2. **Put HTTPS in front of it**, for example with Caddy: `reverse_proxy localhost:3000` for your host name.
+3. **Sign in** at your address. The first sign-in creates your account, as an administrator.
+4. **Point the reMarkable at it** with [rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy) and pair it with
+   the code under **Devices**.
+
+The image `ghcr.io/maymipr/rmfakecloud` runs on amd64 and arm64, a Raspberry Pi included. Coming from the original
+server: change the image name and keep your data folder and `JWT_SECRET_KEY`.
+
+## Usage
+
+Everything is in the web app. The sidebar holds your files, the trash, the archive, the history, your devices, screen
+sharing and integrations; administrators also see the accounts and the server log.
+
+| To | Do |
+|---|---|
+| Upload | **Upload**, or drop files on the page (into the open folder) or on a folder |
+| Move | Drag documents onto a folder or onto a part of the path at the top, or **Move** in a document's menu |
+| Download | **Download** in a document's menu, or tick several and **Download**; choose PDF or reMarkable file |
+| Delete | **Move to trash**; **Trash** puts it back or deletes it for good |
+| Keep a document off the reMarkables | **Archive**; **Archive** in the sidebar restores it |
+| Give someone a copy | **Share a copy** and choose the account |
+| Pair a reMarkable or an app | **Devices** shows a one-time code; rename or unpair devices there too |
+
+<p align="center">
+  <img src="docs/screenshots/download.png" alt="Two documents ticked and the download dialog asking for PDF or reMarkable file" width="49%">
+  <img src="docs/screenshots/devices.png" alt="Devices: the pairing code with its steps, and a paired Paper Pro Move" width="49%">
+</p>
+
+Accounts can also be managed from the command line, inside the container:
+
+```sh
+docker exec rmfakecloud /rmfakecloud-docker listusers
+docker exec rmfakecloud /rmfakecloud-docker setuser -u NAME -p PASSWORD -a
+```
 
 ## Supported Devices
 
@@ -18,10 +119,10 @@ See the [project documentation](https://ddvk.github.io/rmfakecloud/) for setup a
 | reMarkable Paper Pro Move | ✅           |
 | reMarkable Paper Pure| ✅           |
 
-The current release of rmfakecloud supports file synchronization up to **reMarkable software 3.27.1**. Newer releases have not been tested yet.
+This fork has run on a **reMarkable Paper Pro Move with software 3.29.1**. The other models are supported as in the
+original project, which tested sync up to software 3.27.1; this version has not been run on them yet.
 
-See the [documentation](https://ddvk.github.io/rmfakecloud/remarkable/setup/) for how to setup your device to use rmfakecloud.
-
+[docs/remarkable/setup.md](docs/remarkable/setup.md) describes how to set up a reMarkable to use rmfakecloud.
 
 ## Feature Parity With Official Cloud
 
@@ -29,81 +130,72 @@ See the [documentation](https://ddvk.github.io/rmfakecloud/remarkable/setup/) fo
 | -------- | --------- | ----- |
 | File synchronization (1.0) | ✅ |  |
 | File synchronization (1.5, 2, 3, 4) | ✅ |  |
-| [Send document by email](https://ddvk.github.io/rmfakecloud/install/configuration/#email-settings) | ✅ |  |
-| [Handwriting recognition](https://ddvk.github.io/rmfakecloud/install/configuration/#handwriting-recognition) | ✅ |  |
+| [Send document by email](docs/CONFIGURATION.md#sending-documents-by-email) | ✅ |  |
+| [Handwriting recognition](docs/CONFIGURATION.md#handwriting-recognition) | ✅ |  |
 | Handwriting search | ❌ |  |
-| [Screen sharing](https://ddvk.github.io/rmfakecloud/install/configuration/#screen-sharing) | ✅ |  |
-| [Storage integrations](https://ddvk.github.io/rmfakecloud/usage/integrations/) | ✅ |  |
-| Integration with Dropbox | 🟡 | [WIP](https://github.com/ddvk/rmfakecloud/blob/master/internal/integrations/dropbox.go) |
-| Integration with Google Drive | 🟡 | [WIP](https://github.com/ddvk/rmfakecloud/pull/241) |
+| [Screen sharing](docs/CONFIGURATION.md#screen-sharing) | ✅ |  |
+| [Storage integrations](docs/usage/integrations.md) | ✅ |  |
+| Integration with Dropbox | ❌ | Listed, but does nothing yet |
+| Integration with Google Drive | ❌ | Not in this fork ([upstream #241](https://github.com/ddvk/rmfakecloud/pull/241)) |
 | Integration with OneDrive | ❌ |  |
-| Integration with WebDAV | ✅ | Nextcloud, Owncloud, ... |
-| Integration with FTP | ✅ |  |
+| Integration with WebDAV | ✅ | Nextcloud, ownCloud, ... Not yet run against a real server in this version |
+| Integration with FTP | ✅ | Not yet run against a real server in this version |
 | Messaging integrations | ✅ |  |
-| [Messaging integration through webhook](https://ddvk.github.io/rmfakecloud/usage/integrations/#messaging-webhook) | ✅ |  |
-| Calendar integration | ✅ | ICS currently supported
-| Messaging integration to Slack | 🟡 | Not directly, use a webhook with zapier/make/n8n |
-| Archive document to cloud | 🟡 | It works but the information is not saved |
-| [Passcode (PIN) reset](https://ddvk.github.io/rmfakecloud/usage/passcode-reset/) | ✅ | reMarkable 1 / reMarkable 2 only |
-| Document rendering in web interface | ❌ | [WIP](https://github.com/ddvk/rmfakecloud/issues/255) |
+| [Messaging integration through webhook](docs/usage/integrations.md#messaging-webhook) | ✅ |  |
+| Calendar integration | ✅ | ICS feeds |
+| Messaging integration to Slack | 🟡 | Not directly; use a webhook with Zapier, Make or n8n |
+| Archive document to cloud | 🟡 | From the reMarkable it works, but the information is not saved. The web app's **Archive** keeps documents on the server |
+| [Passcode (PIN) reset](docs/usage/passcode-reset.md) | ✅ | reMarkable 1 and 2 only |
+| [Document rendering in web interface](docs/RENDERING.md) | ✅ | PDFs with their notes, and notebooks |
 
+## Configuration
 
-## Breaking Changes
+Settings are environment variables, in `.env` beside `compose.yml`. The ones every installation sets:
 
-- For SW >= 3.15 `STORAGE_URL` should not be set (or only https://some.ho.st without a port should be used)
-- after v0.0.3 the files in `/data` will have to be manually moved to the user that will be created
-- with v0.0.5 the new diff sync15 is added as an option, in order to use it modify the user with `setuser -u user -s`
-  or modify the profile and add `sync15:true`
-  a full resync will be needed (the tablet will do it), the old files are kept as they were and everything is put in a new directory
+| Variable | What it does |
+|---|---|
+| `JWT_SECRET_KEY` | Signs logins and paired devices. Keep it: a new one means pairing every reMarkable again |
+| `STORAGE_URL` | Your HTTPS address, as the reMarkable reaches it, without a port |
+| `RM_HTTPS_COOKIE` | `1` behind an HTTPS reverse proxy |
+| `RM_TRUST_PROXY` | `1` behind a reverse proxy, so the log shows real addresses |
 
-## Development
+Email, handwriting conversion, screen sharing, events for other programs and a live backup to S3-compatible storage
+are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
-run `./dev.sh` which should start the UI and backend
+## Documentation
 
-### Caveats/ WARNING
+| Document | For |
+|---|---|
+| [INSTALL.md](docs/INSTALL.md) | Every install step with its check, updating, backups, moving from the original server |
+| [CONFIGURATION.md](docs/CONFIGURATION.md) | Every setting, the command line, the data folder |
+| [remarkable/setup.md](docs/remarkable/setup.md), [desktop-client.md](docs/remarkable/desktop-client.md) | Pointing a reMarkable or the desktop app at the server |
+| [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | A reMarkable that does not sync, one link at a time |
+| [install/](docs/install) | nginx, Apache, fail2ban, Helm, access from outside your network |
+| [usage/](docs/usage) | Accounts and their files, integrations, sync 1.5, passcode reset, the browser extension |
+| [RENDERING.md](docs/RENDERING.md), [RUST-SERVER.md](docs/RUST-SERVER.md) | How notebooks are drawn; the Rust server and its differences from the original |
 
-- (applies when you don't have security, version <= 0.0.3) connecting to the api will delete all your files, unless you mark them as not synced `synced:false` prior to syncing (advisable just to disconnect, reconnect the cloud)
-- **if you delete files from the users directory** on the host, on the next sync those will be deleted from the device
-- if you delete the whole user directory (by mistake) on the host, you should disconnect the cloud from the device and reconnect it
-- after an official update, the proxy and hosts file changes will be removed, the tablet will automatically disconnect from the cloud (by sending an invalid token to the official cloud and getting 403)
-  just reinstall the proxy and reconnect to your cloud
+## Building from source
 
-## Troubleshooting
-- check the connectivity between the tablet and the host:
-    ping my.remarkable.com (should be localhost)
-    ping local.remarkable.com (should be localhost)
-    ping thehostpc
-    wget -qO- http://host:3000 (or relevant ports, should get Working...)
-    wget -qO- https://local.appspot.com (should get Working...)
+Rust and Node with pnpm; Docker for the image. The commands, the development server and the checks are in
+[docs/BUILDING.md](docs/BUILDING.md).
 
-- check that the proxy is running and certs are installed:
-    ```
-    echo Q | openssl s_client -connect localhost:443  -verify_hostname local.appspot.com -CAfile /etc/ssl/certs/ca-certificates.crt 2>&1 | grep Verify
-    ```
-    You should see: *Verify return code: 0 (ok)*
+## Contributing
 
-- if both (host and tablet) are on a wifi make sure "Client Isolation" is not activated on the AP
+Found a bug? Open an [issue](https://github.com/MaymiPR/rmfakecloud/issues/new/choose) with the server's version and
+your reMarkable's model and software. To change the code, read [CONTRIBUTING.md](CONTRIBUTING.md) for the tests, the
+local check and the release steps. Changes per version are in [CHANGELOG.md](CHANGELOG.md).
 
-- check if the proxy is configured correctly
-    ```
-    systemctl status proxy
+## Security
 
-    #or
+The server holds your documents and the key to every login. A way to reach another account's documents or a file
+outside the data folder is a security bug: please report it privately, as [SECURITY.md](SECURITY.md) describes, not
+in a public issue.
 
-    journalctl -u proxy
-    ```
-- check whether the CA cert was installed correctly
-    when doing `update-ca-certificates` there should have been `1 added`
-    check the logs
+## License
 
-- check xochitls's logs, stop the service, start manually with more logging
-    ```
-    systemctl stop xochitl
-    QT_LOGGING_RULES=rm.network.*=true xochitl | grep -A3 QUrl
-
-    ```
-    if you see *SSL Handshake failed* then something is wrong with the certs
-- check sync logs
-   ```
-   journalctl -u rm-sync
-   ```
+rmfakecloud is free software under the [GNU Affero General Public License v3](LICENSE), as the original project is.
+It builds on the work of [ddvk](https://github.com/ddvk) and the contributors of
+[ddvk/rmfakecloud](https://github.com/ddvk/rmfakecloud/graphs/contributors), and the reMarkable proxy of
+[ddvk/rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy). Notebook rendering follows the format work of
+[rmscene](https://github.com/ricklupton/rmscene) and [rmc](https://github.com/ricklupton/rmc) (MIT), whose sample
+pages are in the tests. [`.provenance`](.provenance) names every file with an origin outside this repository.

@@ -1,19 +1,10 @@
-#!/bin/bash
-set -e
-
-# This starts the webpack devserver and proxies the api requests to the backend
-echo "to test SMTP run:" 
-echo "     python -m smtpd -n -c DebuggingServer localhost:2525"
-echo 
-cd $(dirname $0)
-export RM_SMTP_SERVER=localhost:2525
-export RM_SMTP_NOTLS=1
-export RM_SMTP_NOAUTH=1
-export JWT_SECRET_KEY=dev
-export LOGLEVEL=${1:-DEBUG}
-#export STORAGE_URL=http://$(hostname):3000
-#export STORAGE_URL=http://pc.lan:3000
-make runui &
-PID=$!
-trap "kill $PID ||:" EXIT 
-find . -path ui -prune -false -o -iname "*.go" | entr -r make run
+#!/bin/sh
+# Development: the server on port 3000 with debug logging, and the web ui's development server on port 3001, which
+# reloads on every save and sends /ui/api to the server. Open http://localhost:3001.
+set -eu
+cd "$(dirname "$0")"
+export JWT_SECRET_KEY="${JWT_SECRET_KEY:-dev}" DATADIR="${DATADIR:-./data}" LOGLEVEL="${LOGLEVEL:-debug}"
+(cd ui && pnpm install && pnpm dev) &
+UI=$!
+trap 'kill "$UI" 2>/dev/null || true' EXIT INT TERM
+cargo run

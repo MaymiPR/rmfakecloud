@@ -1,0 +1,18 @@
+# Provenance: what this repository holds that has an origin outside it. Every such file is named here with its
+# origin and its licence; a file that is not ours and is not named here does not belong in the tree.
+#
+# from: <path>  <origin, licence>
+from: cmd/, internal/, go.mod, go.sum, ui/assets.go  the original Go server of rmfakecloud (github.com/ddvk/rmfakecloud), AGPL-3.0; kept unchanged as the reference of the parity check
+from: src/  written for this fork after the behaviour of the original Go server (github.com/ddvk/rmfakecloud), AGPL-3.0
+from: ui/  begun as the web ui of the original project (github.com/ddvk/rmfakecloud), AGPL-3.0, and rewritten for this fork; ui/src/pages/ScreenShare.jsx and firefoxUsb.js keep the original's screen share logic
+from: helm/, scripts/generate_remarkable_chrome_extension.sh, scripts/device/automagic.sh  the original project, AGPL-3.0
+from: docs/install/, docs/remarkable/, docs/usage/  begun as the documentation of the original project, AGPL-3.0, and rewritten for this fork; external-access.md and desktop-client.md keep the original's text
+from: tests/fixtures/rm6/  sample pages from the test suite of rmc (github.com/ricklupton/rmc), MIT, except move_lists.rm, written for this repository on the maintainer's own reMarkable
+from: tests/fixtures/go_*  files written by the original Go server, for compatibility tests
+from: docs/screenshots/  made by scripts/make_screenshots.py from a server of this repository; the notebooks in them are rmc's sample pages
+from: CODE_OF_CONDUCT.md  Contributor Covenant 2.1 (contributor-covenant.org), CC BY 4.0
+from: LICENSE  GNU Affero General Public License v3, verbatim
+#
+# Not in the tree, built into the image and the program under their own licences: the Rust crates in Cargo.lock,
+# the npm packages in ui/pnpm-lock.yaml, and the fonts IBM Plex Sans and Source Serif 4 (SIL Open Font License 1.1),
+# bundled into the web ui from npm. Nothing of reMarkable's is in the tree or the image.
