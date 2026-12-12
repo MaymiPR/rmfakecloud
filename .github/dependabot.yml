@@ -1,0 +1,41 @@
+# Dependabot opens a pull request when a dependency has a new version; CI tests it like any other change.
+# Minor and patch updates of one ecosystem arrive together in one pull request, major updates one by one.
+# Options: https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference
+# The Go sources are the frozen reference for the parity check and are not updated.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      cargo:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm # the web ui uses pnpm, which Dependabot handles as npm
+    directory: /ui
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      web-ui:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      images:
+        update-types: [minor, patch]

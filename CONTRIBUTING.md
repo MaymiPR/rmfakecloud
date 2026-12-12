@@ -36,6 +36,8 @@ A change to what the server does comes with a test. A change to the web ui comes
 4. A change to what a reMarkable sees or loses runs on a device: say in the pull request which model and software.
 5. Open a pull request into `main`; CI runs on it. Squash merge when it passes, with the CHANGELOG line under
    `## Unreleased`. The merge publishes the image `latest`.
+6. [Dependabot](.github/dependabot.yml) opens pull requests for new versions of crates, web ui packages, Actions
+   and base images every week. They pass the same CI; merge them like any other change.
 
 ## Making a release
 
@@ -59,7 +61,7 @@ A change to what the server does comes with a test. A change to the web ui comes
 | `scripts/` | `check.sh`, `make_screenshots.py`, the browser extension script, the device installer helper |
 | `helm/` | the Kubernetes chart |
 | `cmd/`, `internal/`, `go.mod` | the original Go server, the reference for the parity check |
-| `.github/` | the workflows, issue forms, pull request template, release checklist |
+| `.github/` | the workflows, Dependabot's settings, issue forms, pull request template, release checklist |
 
 ## Frozen identity
 
