@@ -60,17 +60,21 @@ application key and its HMAC key.
 
 ## Searching handwriting
 
-Search in the web app looks at the names of documents and at the typed text in notebooks. With these set, it looks
-at handwriting too: after a reMarkable syncs, the pages that changed are sent to MyScript (with the keys of
-[Handwriting recognition](#handwriting-recognition)) and the text it reads is kept in `rmfakecloud.db`.
+Search in the web app looks at the names of documents and at the typed text in notebooks. When the server has the
+MyScript keys of [Handwriting recognition](#handwriting-recognition), it looks at handwriting too, with nothing more
+to set: after a reMarkable syncs, the pages that changed are sent to MyScript and the text it reads is kept in
+`rmfakecloud.db`. Each page is read once per change.
+
+MyScript counts every page as one recognition against the account, and its free tier is 2,000 a month, which the
+reMarkable's own **Convert to text** uses as well. So search reads at most 1,000 pages a month (counted in the
+database, across restarts) and at most 100 an hour; a large library is read over days, and what is left waits for the
+next month.
 
 | Variable | Default | What it does |
 |---|---|---|
-| `RM_HANDWRITING_SEARCH` | off | `1` reads the handwriting of every page, once per change |
-| `RM_HANDWRITING_SEARCH_PAGES` | `200` | Pages sent to MyScript per hour at most; a large library is read over several hours |
+| `RM_HANDWRITING_SEARCH_PAGES` | `1000` | Pages search may send to MyScript per month. `0` turns handwriting search off |
 
-Pages are read in `RMAPI_HWR_LANG_OVERRIDE`'s language, or English. Each page counts as one recognition against the
-MyScript account; its free tier is 2,000 a month.
+Pages are read in `RMAPI_HWR_LANG_OVERRIDE`'s language, or English.
 
 ## Dropbox, Google Drive and OneDrive
 

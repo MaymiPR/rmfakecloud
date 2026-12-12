@@ -151,7 +151,30 @@ function ServerLog() {
   );
 }
 
-const COPY_COMMAND = "mkdir -p rm-templates && scp 'root@10.11.99.1:/usr/share/remarkable/templates/*.template' rm-templates/ && zip -j rm-templates.zip rm-templates/*.template";
+const COPY_COMMAND = "scp 'root@10.11.99.1:/usr/share/remarkable/templates/*.template' .";
+
+// The files of a drop: every .template file in the folders dropped (at any depth), or the files themselves.
+async function filesFromDrop(dataTransfer) {
+  // the entries must be taken while the drop event runs
+  const entries = [...(dataTransfer.items || [])].map((i) => (i.webkitGetAsEntry ? i.webkitGetAsEntry() : null)).filter(Boolean);
+  if (!entries.length) return [...dataTransfer.files];
+  const out = [];
+  const walk = async (entry) => {
+    if (entry.isFile) {
+      if (entry.name.endsWith(".template")) out.push(await new Promise((ok, fail) => entry.file(ok, fail)));
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      // a folder is read in batches until an empty one
+      for (;;) {
+        const batch = await new Promise((ok, fail) => reader.readEntries(ok, fail));
+        if (!batch.length) break;
+        for (const b of batch) await walk(b);
+      }
+    }
+  };
+  for (const e of entries) await walk(e);
+  return out;
+}
 
 // The tablet's page templates, which notebook pages are drawn over. The tablet does not sync them, so they are
 // copied from it once and added here.
@@ -181,20 +204,28 @@ function Templates() {
     apiService.deleteTemplate(name).then(() => { toast.success("Removed"); load(); }).catch((e) => toast.error(`Could not remove it: ${reason(e)}`));
   };
   const list = data?.templates || [];
+  const [over, setOver] = useState(false);
+  const drop = async (e) => {
+    e.preventDefault();
+    setOver(false);
+    const files = await filesFromDrop(e.dataTransfer);
+    if (!files.length) return toast.error("There are no .template files in what was dropped.");
+    add(files);
+  };
   return (
-    <>
+    <div className={`template-drop ${over ? "over" : ""}`} onDragOver={(e) => { e.preventDefault(); setOver(true); }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(false); }} onDrop={drop}>
       <div className="actions" style={{ margin: "0.75rem 0" }}>
         <p className="muted" style={{ margin: 0, marginRight: "auto", maxWidth: "46rem" }}>
           Notebook pages are drawn over the template they use: lines, grids, planners and the rest. The reMarkable does
           not sync its templates, so copy them from it once, with the reMarkable connected by USB and developer mode on:
         </p>
         <button className="btn primary" onClick={() => input.current.click()} disabled={busy}><Icon name="upload" />Add templates</button>
-        <input ref={input} type="file" accept=".template,.zip" multiple hidden onChange={(e) => { add(Array.from(e.target.files)); e.target.value = ""; }} />
+        <input ref={input} type="file" accept=".template" multiple hidden onChange={(e) => { add(Array.from(e.target.files)); e.target.value = ""; }} />
       </div>
       <pre className="log" style={{ minHeight: 0 }}>{COPY_COMMAND}</pre>
-      <p className="muted">It copies them into a folder and zips them into <code>rm-templates.zip</code>. Then choose <b>Add templates</b> and
-        pick that zip (or the <code>.template</code> files themselves). Lines, grids, dots, margins, checklists and hexagons are drawn
-        without them.</p>
+      <p className="muted">Then drag the folder you copied them into onto this page, or choose <b>Add templates</b> and pick the
+        <code>.template</code> files. Lines, grids, dots, margins, checklists and hexagons are drawn without them.</p>
       {data && (list.length === 0
         ? <div className="empty"><strong>No templates added yet</strong>Pages that use other templates are drawn on blank paper.</div>
         : (
@@ -211,7 +242,8 @@ function Templates() {
             </tbody>
           </table>
         ))}
-    </>
+      {over && <div className="drop-hint" role="status">Drop to add the templates in it</div>}
+    </div>
   );
 }
 

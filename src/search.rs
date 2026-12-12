@@ -1,11 +1,12 @@
 //! Searching the text in notebooks: typed text always, handwriting when it is turned on.
 //!
-//! After a tablet syncs, the pages that changed are read again: their typed text is taken from the page, and, with
-//! `RM_HANDWRITING_SEARCH=1` and MyScript keys set, their ink is sent to MyScript's handwriting recognition (the same
-//! service "Convert to text" on the tablet uses) and the text it reads is kept. Each page is recognised once per
-//! change, and at most `RM_HANDWRITING_SEARCH_PAGES` pages (default 200) an hour, so a large library does not use up
-//! the free MyScript allowance in one go; the rest follows in later hours. The text lives in the database, next to the
-//! documents it came from.
+//! After a tablet syncs, the pages that changed are read again: their typed text is taken from the page, and, when
+//! MyScript keys are set, their ink is sent to MyScript's handwriting recognition (the same service "Convert to text"
+//! on the tablet uses) and the text it reads is kept. Each page is recognised once per change. MyScript counts every
+//! page against the account's allowance (2,000 a month free), so search uses at most `RM_HANDWRITING_SEARCH_PAGES`
+//! pages a month (default 1,000, leaving the rest to the tablet's own conversions; 0 turns it off), and at most 100
+//! an hour, so a large library is read over days instead of using the month up at once. The count is kept in the
+//! database. The text lives there too, next to the documents it came from.
 
 use crate::config::Config;
 use crate::db::Db;
@@ -22,13 +23,21 @@ const DEFAULT_LANG: &str = "en_US";
 /// How long after the last change of an account its documents are read again.
 const SETTLE: Duration = Duration::from_secs(20);
 
-/// The page budget of handwriting recognition per hour.
-fn hourly_pages() -> usize {
-    std::env::var("RM_HANDWRITING_SEARCH_PAGES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(200)
+/// Pages sent to MyScript for search per month at most: `RM_HANDWRITING_SEARCH_PAGES`, default 1,000.
+fn monthly_pages() -> usize {
+    std::env::var("RM_HANDWRITING_SEARCH_PAGES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1000)
 }
 
+/// Pages per hour at most, so a library is read over time.
+const HOURLY_PAGES: usize = 100;
+
+fn this_month() -> String {
+    chrono::Utc::now().format("%Y-%m").to_string()
+}
+
+/// Handwriting is read when the server has MyScript keys and the monthly limit is not 0.
 pub fn handwriting_enabled(cfg: &Config) -> bool {
-    std::env::var("RM_HANDWRITING_SEARCH").is_ok_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "True")) && !cfg.hwr_application_key.is_empty() && !cfg.hwr_hmac.is_empty()
+    !cfg.hwr_application_key.is_empty() && !cfg.hwr_hmac.is_empty() && monthly_pages() > 0
 }
 
 /// The MyScript request for a page's ink: one group of strokes, in the tablet's units.
@@ -164,7 +173,7 @@ pub async fn index_user(st: &Storage, db: &Db, cfg: &Config, uid: &str, budget: 
 pub fn start(st: Arc<Storage>, db: Arc<Db>, cfg: Arc<Config>, events: &crate::events::Events) {
     let mut rx = events.subscribe();
     if handwriting_enabled(&cfg) {
-        tracing::info!("handwriting search is on: up to {} pages an hour are sent to MyScript", hourly_pages());
+        tracing::info!("handwriting search is on: up to {} pages a month ({} an hour) are sent to MyScript", monthly_pages(), HOURLY_PAGES);
     }
     tokio::spawn(async move {
         let mut due: HashMap<String, Instant> = HashMap::new();
@@ -172,7 +181,7 @@ pub fn start(st: Arc<Storage>, db: Arc<Db>, cfg: Arc<Config>, events: &crate::ev
         for u in st.get_users().unwrap_or_default() {
             due.insert(u.id, Instant::now());
         }
-        let mut budget = hourly_pages();
+        let mut hourly = HOURLY_PAGES;
         let mut hour = Instant::now();
         let mut tick = tokio::time::interval(Duration::from_secs(2));
         loop {
@@ -192,7 +201,7 @@ pub fn start(st: Arc<Storage>, db: Arc<Db>, cfg: Arc<Config>, events: &crate::ev
                 },
                 _ = tick.tick() => {
                     if hour.elapsed() >= Duration::from_secs(3600) {
-                        budget = hourly_pages();
+                        hourly = HOURLY_PAGES;
                         hour = Instant::now();
                         // what the budget left over is due again
                         for u in st.get_users().unwrap_or_default() {
@@ -202,8 +211,20 @@ pub fn start(st: Arc<Storage>, db: Arc<Db>, cfg: Arc<Config>, events: &crate::ev
                     let ready: Vec<String> = due.iter().filter(|(_, at)| **at <= Instant::now()).map(|(u, _)| u.clone()).collect();
                     for uid in ready {
                         due.remove(&uid);
+                        let month = this_month();
+                        let left = monthly_pages().saturating_sub(db.recognition_used(&month).unwrap_or(0).max(0) as usize);
+                        let mut budget = hourly.min(left);
+                        let before = budget;
                         if let Err(e) = index_user(&st, &db, &cfg, &uid, &mut budget).await {
                             tracing::warn!("search index of {uid}: {e}");
+                        }
+                        let sent = before - budget;
+                        hourly -= sent;
+                        if sent > 0 {
+                            let _ = db.add_recognition_use(&month, sent as i64);
+                            if left == sent {
+                                tracing::info!("handwriting search: this month's {} pages are used; the rest is read next month", monthly_pages());
+                            }
                         }
                     }
                 }
@@ -296,6 +317,16 @@ mod tests {
         assert_eq!(db.page_hashes("u", "d1").unwrap().len(), 1);
         db.drop_docs_except("u", &HashSet::from(["d1".to_string()])).unwrap();
         assert!(search(&db, "u", "prices").unwrap().is_empty());
+    }
+
+    #[test]
+    fn recognition_is_counted_per_month() {
+        let db = Db::memory();
+        assert_eq!(db.recognition_used("2026-12").unwrap(), 0);
+        db.add_recognition_use("2026-12", 3).unwrap();
+        db.add_recognition_use("2026-12", 4).unwrap();
+        db.add_recognition_use("2027-01", 1).unwrap();
+        assert_eq!((db.recognition_used("2026-12").unwrap(), db.recognition_used("2027-01").unwrap()), (7, 1));
     }
 
     #[test]

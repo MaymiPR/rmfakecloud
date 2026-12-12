@@ -31,6 +31,8 @@ const MIGRATIONS: &[&str] = &[
     // the text of every page, for search: typed text, and the handwriting MyScript read (NULL: not read)
     "CREATE TABLE page_text (uid TEXT NOT NULL, doc_id TEXT NOT NULL, page_id TEXT NOT NULL, page_no INTEGER NOT NULL, hash TEXT NOT NULL, typed TEXT NOT NULL, handwriting TEXT, PRIMARY KEY (uid, doc_id, page_id));
      CREATE TABLE doc_index (uid TEXT NOT NULL, doc_id TEXT NOT NULL, mark TEXT NOT NULL, PRIMARY KEY (uid, doc_id));",
+    // pages sent to MyScript for search, per month ("2026-12")
+    "CREATE TABLE recognition_use (month TEXT PRIMARY KEY, pages INTEGER NOT NULL)",
 ];
 
 fn now() -> String {
@@ -243,6 +245,25 @@ impl Db {
         )?;
         let rows = stmt.query_map(params![uid, pattern], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Pages sent to MyScript for search in `month` ("2026-12").
+    pub fn recognition_used(&self, month: &str) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT pages FROM recognition_use WHERE month = ?1")?;
+        let mut rows = stmt.query(params![month])?;
+        Ok(match rows.next()? {
+            Some(r) => r.get(0)?,
+            None => 0,
+        })
+    }
+
+    pub fn add_recognition_use(&self, month: &str, pages: i64) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO recognition_use (month, pages) VALUES (?1, ?2) ON CONFLICT(month) DO UPDATE SET pages = pages + ?2",
+            params![month, pages],
+        )?;
+        Ok(())
     }
 
     /// History and paired devices follow an account to its new name.

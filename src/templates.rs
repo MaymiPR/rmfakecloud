@@ -79,27 +79,6 @@ pub fn validate(data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The `.template` files in a zip (at any depth; other files are skipped), each at most `max` bytes, at most 2,000.
-pub fn from_zip(data: &[u8], max: usize) -> Result<Vec<(String, Vec<u8>)>> {
-    use std::io::Read;
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|e| anyhow!("not a zip file: {e}"))?;
-    let mut out = Vec::new();
-    for i in 0..zip.len() {
-        let mut entry = zip.by_index(i)?;
-        let name = crate::util::base_name(&entry.name().replace('\\', "/"));
-        if entry.is_dir() || !name.ends_with(".template") || name.starts_with("._") {
-            continue;
-        }
-        if out.len() == 2000 {
-            bail!("more than 2,000 templates in the zip");
-        }
-        let mut buf = Vec::new();
-        entry.by_ref().take(max as u64 + 1).read_to_end(&mut buf)?;
-        out.push((name, buf));
-    }
-    Ok(out)
-}
-
 /// The names of the templates in the folder, sorted.
 pub fn list() -> Vec<(String, u64)> {
     let mut out: Vec<(String, u64)> = std::fs::read_dir(dir())
@@ -689,15 +668,6 @@ mod tests {
         assert!(known("P Hexagon medium"));
         let hex = render("P Hexagon medium", 1404.0, 1872.0, 1872.0).unwrap();
         assert!(hex.shapes.len() > 100 && hex.shapes.iter().all(|s| s.segs.len() == 7));
-        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        let opts = zip::write::SimpleFileOptions::default();
-        for (n, d) in [("templates/P Lines medium.template", "{\"items\": []}"), ("templates/readme.txt", "x"), ("__MACOSX/._x.template", "junk")] {
-            zip.start_file(n, opts).unwrap();
-            std::io::Write::write_all(&mut zip, d.as_bytes()).unwrap();
-        }
-        let got = from_zip(&zip.finish().unwrap().into_inner(), 100).unwrap();
-        assert_eq!(got, [("P Lines medium.template".to_string(), b"{\"items\": []}".to_vec())]);
-        assert!(from_zip(b"not a zip", 100).is_err());
         assert!(validate(br#"{"items": []}"#).is_ok());
         assert!(validate(br#"{"name": "x"}"#).is_err());
         assert!(validate(b"not json").is_err());
