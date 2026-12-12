@@ -1,21 +1,35 @@
 import { useCallback, useEffect, useState } from "react";
+import { useHistory, useLocation } from "react-router-dom";
 import apiService from "../services/api.service";
 import Icon from "../ui/Icon";
 import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
 
 const providers = {
-  localfs: "Folder on the server",
   webdav: "WebDAV",
   ftp: "FTP",
   dropbox: "Dropbox",
+  google: "Google Drive",
+  onedrive: "OneDrive",
+  localfs: "Folder on the server",
+  slack: "Slack",
   webhook: "Messaging webhook",
   ics: "Calendar (ICS)",
 };
 
-function IntegrationDialog({ integration, onClose, onSaved }) {
+// connected by signing in at the provider, not with fields
+const cloud = ["dropbox", "google", "onedrive"];
+const cloudEnv = {
+  dropbox: ["RM_DROPBOX_APP_KEY", "RM_DROPBOX_APP_SECRET"],
+  google: ["RM_GOOGLE_CLIENT_ID", "RM_GOOGLE_CLIENT_SECRET"],
+  onedrive: ["RM_ONEDRIVE_CLIENT_ID", "RM_ONEDRIVE_CLIENT_SECRET"],
+};
+const callbackAddress = () => `${window.location.origin}/ui/api/integrations/oauth/callback`;
+
+function IntegrationDialog({ integration, ready, onClose, onSaved }) {
   const editing = !!integration;
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
   const [form, setForm] = useState(() => ({
     name: integration?.Name || "",
     provider: integration?.Provider || "webdav",
@@ -27,6 +41,7 @@ function IntegrationDialog({ integration, onClose, onSaved }) {
     accesstoken: integration?.Accesstoken || "",
     path: integration?.Path || "",
     endpoint: integration?.Endpoint || "",
+    channel: integration?.Channel || "",
   }));
   const set = (e) => setForm({ ...form, [e.target.name]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
   const text = (name, label, extra = {}) => (
@@ -47,17 +62,34 @@ function IntegrationDialog({ integration, onClose, onSaved }) {
     }
   };
   const p = form.provider;
+  const isCloud = cloud.includes(p);
+  // off to the provider's sign-in; it sends the browser back to the integrations page
+  const connect = async () => {
+    if (!form.name.trim()) return setError("Give the integration a name. It is shown on the tablet.");
+    setBusy(true);
+    try {
+      const { url } = await apiService.startOAuth(p, { name: form.name.trim(), origin: window.location.origin, integration: editing ? integration.ID : "" });
+      window.location.assign(url);
+    } catch (e) {
+      setError(reason(e));
+      setBusy(false);
+    }
+  };
+  const onSubmit = isCloud && !editing ? connect : save;
   return (
-    <Dialog title={editing ? `Edit "${integration.Name}"` : "Add an integration"} onClose={onClose} onSubmit={save}
+    <Dialog title={editing ? `Edit "${integration.Name}"` : "Add an integration"} onClose={onClose} onSubmit={onSubmit}
       footer={<>
         <button type="button" className="btn" onClick={onClose}>Cancel</button>
-        <button type="submit" className="btn primary">{editing ? "Save changes" : "Add integration"}</button>
+        {isCloud && editing && <button type="button" className="btn" onClick={connect} disabled={busy || !ready[p]}>Connect again</button>}
+        {isCloud && !editing
+          ? <button type="submit" className="btn primary" disabled={busy || !ready[p]}>Connect {providers[p]}</button>
+          : <button type="submit" className="btn primary">{editing ? "Save changes" : "Add integration"}</button>}
       </>}>
       {error && <div className="notice error" role="alert">{error}</div>}
       {text("name", "Name", { autoFocus: !editing })}
       <label className="field">
         <span>Kind</span>
-        <select name="provider" value={p} onChange={set}>
+        <select name="provider" value={p} onChange={set} disabled={editing && isCloud}>
           {Object.entries(providers).map(([id, label]) => (<option key={id} value={id}>{label}</option>))}
         </select>
       </label>
@@ -72,7 +104,20 @@ function IntegrationDialog({ integration, onClose, onSaved }) {
         <label className="check"><input type="checkbox" name="insecure" checked={form.insecure} onChange={set} />Accept an invalid TLS certificate</label>
       )}
       {p === "localfs" && text("path", "Folder path on the server", { placeholder: "/data/library" })}
-      {p === "dropbox" && text("accesstoken", "Access token")}
+      {isCloud && editing && (
+        <p className="muted">{integration.Connected ? `Connected. ${providers[p]} files show on the tablet under this name.` : "Not connected: choose Connect again."}</p>
+      )}
+      {isCloud && !editing && ready[p] && (
+        <p className="muted">You sign in at {providers[p]} and allow access; then {providers[p]} sends you back here.</p>
+      )}
+      {isCloud && !ready[p] && (
+        <div className="notice" role="note">
+          <p>To connect {providers[p]}, an administrator registers an app with {providers[p]} and sets <code>{cloudEnv[p][0]}</code> and <code>{cloudEnv[p][1]}</code> on the server. The app's redirect address is:</p>
+          <pre className="log" style={{ minHeight: 0 }}>{callbackAddress()}</pre>
+        </div>
+      )}
+      {p === "slack" && text("accesstoken", "Bot token", { type: "password", autoComplete: "off", placeholder: "xoxb-..." })}
+      {p === "slack" && text("channel", "Channel ID", { placeholder: "C0123456789" })}
       {p === "webhook" && text("endpoint", "Webhook address", { placeholder: "https://automation.example.com/webhook/123" })}
     </Dialog>
   );
@@ -81,10 +126,23 @@ function IntegrationDialog({ integration, onClose, onSaved }) {
 export default function Integrations() {
   const [list, setList] = useState(null);
   const [dialog, setDialog] = useState(null);
+  const [ready, setReady] = useState({});
+  const location = useLocation();
+  const history = useHistory();
   const load = useCallback(() => {
     apiService.listintegration().then((l) => setList(l || [])).catch((e) => toast.error(`Could not load the integrations: ${reason(e)}`));
   }, []);
   useEffect(load, [load]);
+  useEffect(() => {
+    apiService.oauthProviders().then((r) => setReady(r.providers || {})).catch(() => setReady({}));
+  }, []);
+  // back from a provider's sign-in
+  useEffect(() => {
+    const q = new URLSearchParams(location.search);
+    if (q.get("connected")) toast.success(`Connected "${q.get("connected")}"`);
+    if (q.get("oauth_error")) toast.error(`Could not connect: ${q.get("oauth_error")}`);
+    if (q.get("connected") || q.get("oauth_error")) history.replace("/integrations");
+  }, [location.search, history]);
 
   const remove = async (i) => {
     if (!await confirm({ title: `Remove "${i.Name}"?`, text: "It disappears from the tablet. Files at the other end are not touched.", action: "Remove", danger: true })) return;
@@ -99,7 +157,7 @@ export default function Integrations() {
       <div className="page-head">
         <div>
           <h1>Integrations</h1>
-          <p>Other storage your tablet can browse and save to, such as a WebDAV server or a folder on this server.</p>
+          <p>Storage your tablet can browse and save to (WebDAV, FTP, Dropbox, Google Drive, OneDrive), Slack and webhooks it can send a page to, and calendars it shows.</p>
         </div>
         <div className="actions">
           <button className="btn primary" onClick={() => setDialog({})}><Icon name="plus" />Add integration</button>
@@ -115,7 +173,7 @@ export default function Integrations() {
             {list.map((i) => (
               <tr key={i.ID}>
                 <td><span className="name-cell"><Icon name="plug" /><span>{i.Name}</span></span></td>
-                <td className="num">{providers[i.Provider] || i.Provider}</td>
+                <td className="num">{providers[i.Provider] || i.Provider}{cloud.includes(i.Provider) && !i.Connected ? " (not connected)" : ""}</td>
                 <td className="row-actions">
                   <button className="btn small" onClick={() => setDialog({ integration: i })}>Edit</button>
                   <button className="btn small danger" onClick={() => remove(i)}>Remove</button>
@@ -125,7 +183,7 @@ export default function Integrations() {
           </tbody>
         </table>
       )}
-      {dialog && <IntegrationDialog integration={dialog.integration} onClose={() => setDialog(null)} onSaved={() => { setDialog(null); load(); }} />}
+      {dialog && <IntegrationDialog integration={dialog.integration} ready={ready} onClose={() => setDialog(null)} onSaved={() => { setDialog(null); load(); }} />}
     </div>
   );
 }

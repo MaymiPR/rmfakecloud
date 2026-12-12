@@ -78,16 +78,33 @@ pub struct IntegrationConfig {
     pub path: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub endpoint: String,
+    /// Dropbox, Google Drive and OneDrive: the long-lived token the provider gave when the account was connected
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub refreshtoken: String,
+    /// Slack: the channel pages are posted to
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub channel: String,
 }
 
 impl IntegrationConfig {
     /// JSON as the web ui expects it (the Go struct has no json tags, so the field names are capitalized).
     pub fn to_ui_json(&self) -> Value {
-        json!({
+        // the tokens of a connected account stay on the server
+        let cloud = crate::integrations::cloud::Kind::of(&self.provider).is_some();
+        let mut v = json!({
             "ID": self.id, "Provider": self.provider, "Name": self.name, "Username": self.username,
             "Password": self.password, "Address": self.address, "ActiveTransfers": self.active_transfers,
-            "Insecure": self.insecure, "Accesstoken": self.accesstoken, "Path": self.path, "Endpoint": self.endpoint,
-        })
+            "Insecure": self.insecure, "Accesstoken": if cloud { "" } else { self.accesstoken.as_str() }, "Path": self.path,
+            "Endpoint": self.endpoint,
+        });
+        // the fields of the kinds the Go server does not have, only for them (its answers stay the same for the others)
+        if cloud {
+            v["Connected"] = (!self.refreshtoken.is_empty() || !self.accesstoken.is_empty()).into();
+        }
+        if self.provider == crate::integrations::SLACK {
+            v["Channel"] = self.channel.clone().into();
+        }
+        v
     }
 
     /// The ui posts lower case keys, Go matched them case-insensitively.

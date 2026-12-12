@@ -45,8 +45,8 @@ original Go server stays in the repository as the reference: every change is che
   handwriting conversion, screen sharing, storage and messaging integrations, passcode reset.
 - **Your notebooks in the browser.** Pages are drawn with their layers, each pen's texture, typed text, lists and page
   template, on a sheet the size of the reMarkable they were written on ([how](docs/RENDERING.md)).
-- **Files as on a computer.** Folders, search, sorting, rename and move; drag documents onto a folder, or drop files
-  from your computer onto one; download as PDF with your notes or as a reMarkable file, one or many at once.
+- **Files as on a computer.** Folders, search in names and in the text of notebooks, sorting, rename and move; hold a
+  document to drag it onto a folder, or drop files from your computer onto one; download as PDF with your notes or as a reMarkable file, one or many at once.
 - **Nothing lost by accident.** Deleted documents go to a trash; archived ones leave the reMarkables but stay on the
   server until you restore them.
 - **More than one person.** Accounts with administrators, a copy of a document shared with someone else's reMarkable,
@@ -132,19 +132,19 @@ original project, which tested sync up to software 3.27.1; this version has not 
 | File synchronization (1.5, 2, 3, 4) | ✅ |  |
 | [Send document by email](docs/CONFIGURATION.md#sending-documents-by-email) | ✅ |  |
 | [Handwriting recognition](docs/CONFIGURATION.md#handwriting-recognition) | ✅ |  |
-| Handwriting search | ❌ |  |
+| Handwriting search | ✅ | Typed text always; handwriting with your [MyScript keys](docs/CONFIGURATION.md#searching-handwriting) |
 | [Screen sharing](docs/CONFIGURATION.md#screen-sharing) | ✅ |  |
 | [Storage integrations](docs/usage/integrations.md) | ✅ |  |
-| Integration with Dropbox | ❌ | Listed, but does nothing yet |
-| Integration with Google Drive | ❌ | Not in this fork ([upstream #241](https://github.com/ddvk/rmfakecloud/pull/241)) |
-| Integration with OneDrive | ❌ |  |
+| [Integration with Dropbox](docs/usage/integrations.md#dropbox-google-drive-and-onedrive) | ✅ | With a Dropbox app of your own |
+| [Integration with Google Drive](docs/usage/integrations.md#dropbox-google-drive-and-onedrive) | ✅ | With a Google OAuth client of your own; Google Docs as PDF |
+| [Integration with OneDrive](docs/usage/integrations.md#dropbox-google-drive-and-onedrive) | ✅ | With a Microsoft app registration of your own |
 | Integration with WebDAV | ✅ | Nextcloud, ownCloud, ... Tested against Nextcloud |
 | Integration with FTP | ✅ | With or without TLS. Tested against vsftpd |
 | Messaging integrations | ✅ |  |
 | [Messaging integration through webhook](docs/usage/integrations.md#messaging-webhook) | ✅ |  |
 | Calendar integration | ✅ | ICS feeds |
-| Messaging integration to Slack | 🟡 | Not directly; use a webhook with Zapier, Make or n8n |
-| Archive document to cloud | 🟡 | From the reMarkable it works, but the information is not saved. The web app's **Archive** keeps documents on the server |
+| [Messaging integration to Slack](docs/usage/integrations.md#slack) | ✅ | Posts the page with a Slack app of your own; no transcription |
+| Archive document to cloud | ✅ | Archiving on the reMarkable keeps the document here; every file and field the reMarkable syncs is kept as it sent it, and a field this server does not know is logged. The web app's **Archive** keeps documents on the server too |
 | [Passcode (PIN) reset](docs/usage/passcode-reset.md) | ✅ | reMarkable 1 and 2 only |
 | [Document rendering in web interface](docs/RENDERING.md) | ✅ | PDFs with their notes, and notebooks |
 

@@ -111,5 +111,5 @@ The pull requests of the original repository that change what the server does ar
 | #500, #501, #490, #491, #492, #469, #493, #479, #477, #480, #495 | Rename, move, upload by drag and drop, user administration, device list, pairing code refresh, gzip, log view, sorting | written for this web ui and server |
 | #465, #471, #473, #478, #488, #392, #403, #441, #464 | Preview and `.rm` 6 rendering | written for this server ([RENDERING.md](RENDERING.md)) |
 
-Not in this server: OIDC (#386, #454), passkeys (#475, #489), Google Drive (#241), OPDS (#417), the templates browser
+Not in this server: OIDC (#386, #454), passkeys (#475, #489), OPDS (#417), the templates browser
 (#466; the server draws the reMarkable's templates instead, [RENDERING.md](RENDERING.md)), the EPUB viewer (#467) and switching to another user as an admin (#470).

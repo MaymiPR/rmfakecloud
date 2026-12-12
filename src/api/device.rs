@@ -1034,7 +1034,7 @@ async fn integration_message(State(app): State<S>, d: Device, Path(integration):
     let Some(data) = data else { return bad_req("missing data") };
     // normalize to the shape the Go server forwarded: {"destinations": [...]}
     let destinations = serde_json::from_str::<Value>(&data).ok().and_then(|v| v.get("destinations").cloned()).unwrap_or(Value::Null);
-    match integrations::send_webhook(&cfg, json!({ "destinations": destinations }).to_string(), png).await {
+    match integrations::send_message(&cfg, json!({ "destinations": destinations }).to_string(), png).await {
         Ok(id) => Json(json!({ "id": id })).into_response(),
         Err(e) => {
             tracing::error!("{e}");

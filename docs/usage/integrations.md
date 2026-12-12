@@ -11,7 +11,8 @@ under **Integrations**; they appear on every reMarkable of the account.
 | Folder on the server | A folder on the server's machine (see below) |
 | Messaging webhook | Sends a page to an address of yours (see below) |
 | Calendar (ICS) | Shows the events of a calendar feed on the reMarkable |
-| Dropbox | Listed, but does nothing yet |
+| Dropbox, Google Drive, OneDrive | Your account there, connected by signing in (see below) |
+| Slack | Posts a page to a channel of your workspace (see below) |
 
 WebDAV is tested against Nextcloud, FTP against vsftpd with and without TLS, on every change. For a server with a
 self-signed certificate (a NAS, often), tick **Accept an invalid TLS certificate**.
@@ -32,6 +33,41 @@ integrations:
 
 `id` is any text that no other integration of the account uses; `path` is the folder as the server sees it (inside
 the container, so mount it into the container first). The integration cannot reach outside that folder.
+
+## Dropbox, Google Drive and OneDrive
+
+Each person connects their own account: **Add integration**, choose the kind, give it a name, then **Connect**. The
+provider asks you to sign in and allow access, and sends you back to the web app. The reMarkable then browses that
+account's PDF and EPUB files and saves to it. Google Docs, Sheets and Slides are offered as PDF.
+
+The server needs an app of its own at each provider, registered once by its administrator. Every app takes the same
+redirect address, the web app's address followed by `/ui/api/integrations/oauth/callback`, for example
+`https://rmfakecloud.example.com/ui/api/integrations/oauth/callback`. The **Add integration** dialog shows it for your
+server. Providers accept a redirect address on HTTPS only.
+
+| Provider | Register the app | Then set |
+|---|---|---|
+| Dropbox | In the [App Console](https://www.dropbox.com/developers/apps), create an app with **Scoped access** and **Full Dropbox**. On **Permissions**, tick `files.metadata.read`, `files.content.read` and `files.content.write`. On **Settings**, add the redirect address. [Dropbox's OAuth guide](https://developers.dropbox.com/oauth-guide) | `RM_DROPBOX_APP_KEY`, `RM_DROPBOX_APP_SECRET`: the app key and secret |
+| Google Drive | In the [Google Cloud console](https://console.cloud.google.com/), make a project, enable the **Google Drive API**, set up the consent screen (external, then **Publish app**: an app left in testing loses its access after 7 days), and create an **OAuth client ID** of type **Web application** with the redirect address. [Google's guide](https://developers.google.com/identity/protocols/oauth2/web-server) | `RM_GOOGLE_CLIENT_ID`, `RM_GOOGLE_CLIENT_SECRET` |
+| OneDrive | In the [Microsoft Entra admin center](https://entra.microsoft.com/), **App registrations**, **New registration**: accounts in any organizational directory and personal Microsoft accounts, a **Web** redirect address. Under **Certificates & secrets**, a new client secret. Under **API permissions**, the delegated Microsoft Graph permissions `Files.ReadWrite` and `offline_access`. [Microsoft's guide](https://learn.microsoft.com/en-us/onedrive/developer/rest-api/getting-started/graph-oauth) | `RM_ONEDRIVE_CLIENT_ID` (the application id), `RM_ONEDRIVE_CLIENT_SECRET` (the secret's value). For an app limited to personal accounts, `RM_ONEDRIVE_TENANT=consumers` |
+
+The refresh tokens stay on the server, in each person's profile; the web app never sees them. Removing the integration
+forgets them; to take the access back at the provider as well, remove the app in your account's settings there.
+Microsoft's client secrets expire (after 24 months at most): renew it in time and restart the server with the new one.
+
+## Slack
+
+Pages the reMarkable shares go to one channel, posted by a Slack app of your own:
+
+1. At [api.slack.com/apps](https://api.slack.com/apps), **Create New App**, **From scratch**, in your workspace.
+2. Under **OAuth & Permissions**, add the bot token scope `files:write`, then **Install to Workspace**. Copy the **Bot
+   User OAuth Token** (`xoxb-...`).
+3. In Slack, invite the app to the channel (`/invite @your-app`), and copy the channel's id from its details.
+4. In the web app, **Add integration**, **Slack**: the token and the channel id.
+
+The page is uploaded with Slack's [file upload methods](https://docs.slack.dev/reference/methods/files.getUploadURLExternal)
+and posted with the comment "A page from the reMarkable". The handwriting is not transcribed; reMarkable's own Slack
+integration does that with its own service.
 
 ## Messaging webhook
 

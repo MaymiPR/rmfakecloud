@@ -80,6 +80,30 @@ pub struct MetadataFile {
     pub metadata_modified: bool,
 }
 
+/// Fields of a document's metadata this server has seen documented. The tablet keeps the whole file as it sent it;
+/// a field not in this list is logged once (with its value), so a behaviour of a new software version, such as how
+/// a document archived on the tablet is marked, shows in the log of a device test before the server acts on it.
+const KNOWN_METADATA: [&str; 17] = [
+    "visibleName", "type", "parent", "createdTime", "lastModified", "lastOpened", "lastOpenedPage", "version", "pinned",
+    "synced", "modified", "deleted", "metadatamodified", "new", "source", "tags", "deletedTime",
+];
+
+fn note_new_fields(content: &[u8]) {
+    use std::sync::{Mutex, OnceLock};
+    static SEEN: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(content) else { return };
+    let seen = SEEN.get_or_init(Default::default);
+    for (k, v) in map {
+        if KNOWN_METADATA.contains(&k.as_str()) {
+            continue;
+        }
+        if seen.lock().map(|mut s| s.insert(k.clone())).unwrap_or(false) {
+            let shown: String = v.to_string().chars().take(80).collect();
+            tracing::info!("document metadata has a field this server does not know: {k} = {shown}");
+        }
+    }
+}
+
 /// Milliseconds since the epoch as a string, the tablet's timestamp format.
 pub fn now_millis() -> String {
     chrono::Utc::now().timestamp_millis().to_string()
@@ -234,6 +258,7 @@ impl HashDoc {
     fn read_metadata(&mut self, e: &HashEntry, r: &UserBlobs) -> Result<()> {
         if e.is_metadata() {
             let content = r.read(&e.hash)?;
+            note_new_fields(&content);
             self.meta = serde_json::from_slice(&content).unwrap_or_else(|err| {
                 tracing::warn!("cannot read metadata {} {err}", e.hash);
                 MetadataFile::default()

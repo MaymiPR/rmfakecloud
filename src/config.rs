@@ -317,6 +317,34 @@ myScript hwr (needs a developer account):
 }
 
 #[cfg(test)]
+impl Config {
+    /// Settings for tests: nothing configured, a fixed key.
+    pub fn for_tests() -> Config {
+        Config {
+            port: "3000".into(),
+            storage_url: String::new(),
+            cloud_host: String::new(),
+            data_dir: std::env::temp_dir(),
+            registration_open: false,
+            jwt_secret_key: vec![7; 32],
+            jwt_random: None,
+            tls_cert: None,
+            tls_key: None,
+            smtp: None,
+            hwr_application_key: String::new(),
+            hwr_hmac: String::new(),
+            hwr_lang_override: String::new(),
+            hwr_host: String::new(),
+            https_cookie: false,
+            trust_proxy: false,
+            mqtt_port: String::new(),
+            ice_servers: Vec::new(),
+            hash_schema_version: "3".into(),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

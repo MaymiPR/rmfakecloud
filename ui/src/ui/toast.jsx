@@ -28,6 +28,8 @@ export function Toasts() {
   const [list, setList] = useState(items);
   useEffect(() => {
     listeners.push(setList);
+    // a message raised while the page was first drawn came before this listened
+    setList(items);
     return () => { listeners = listeners.filter((l) => l !== setList); };
   }, []);
   return (

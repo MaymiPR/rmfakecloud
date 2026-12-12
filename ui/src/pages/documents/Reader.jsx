@@ -19,8 +19,8 @@ function save(blob, filename) {
 }
 
 // One document: its pages as sheets on a desk, with the ink and typed text from the tablet.
-export default function Reader({ doc, backTo, actions, version }) {
-  const [page, setPage] = useState(1);
+export default function Reader({ doc, backTo, actions, version, startPage = 1 }) {
+  const [page, setPage] = useState(startPage);
   const [pages, setPages] = useState(0);
   const [failed, setFailed] = useState("");
   const [box, setBox] = useState({ w: 0, h: 0 });
@@ -29,7 +29,7 @@ export default function Reader({ doc, backTo, actions, version }) {
   // `version` changes when the tablet synced, which reloads the pages
   const file = useMemo(() => `${constants.ROOT_URL}/documents/${doc.id}?v=${version}`, [doc.id, version]);
 
-  useEffect(() => { setPage(1); setPages(0); setFailed(""); }, [doc.id]);
+  useEffect(() => { setPage(startPage); setPages(0); setFailed(""); }, [doc.id, startPage]);
   useEffect(() => {
     const el = desk.current;
     if (!el) return;

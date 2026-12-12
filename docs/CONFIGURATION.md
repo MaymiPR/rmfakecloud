@@ -58,6 +58,32 @@ application key and its HMAC key.
 | `RMAPI_HWR_LANG_OVERRIDE` | Recognises every request in this language instead of the one the reMarkable asks for, for example `zh_CN` |
 | `RMAPI_HWR_HOST` | Another MyScript host; default `https://cloud.myscript.com` |
 
+## Searching handwriting
+
+Search in the web app looks at the names of documents and at the typed text in notebooks. With these set, it looks
+at handwriting too: after a reMarkable syncs, the pages that changed are sent to MyScript (with the keys of
+[Handwriting recognition](#handwriting-recognition)) and the text it reads is kept in `rmfakecloud.db`.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `RM_HANDWRITING_SEARCH` | off | `1` reads the handwriting of every page, once per change |
+| `RM_HANDWRITING_SEARCH_PAGES` | `200` | Pages sent to MyScript per hour at most; a large library is read over several hours |
+
+Pages are read in `RMAPI_HWR_LANG_OVERRIDE`'s language, or English. Each page counts as one recognition against the
+MyScript account; its free tier is 2,000 a month.
+
+## Dropbox, Google Drive and OneDrive
+
+Each provider needs an app registered by the administrator; [usage/integrations.md](usage/integrations.md#dropbox-google-drive-and-onedrive)
+has the steps. Without these, the web app says which are missing.
+
+| Variable | What it does |
+|---|---|
+| `RM_DROPBOX_APP_KEY`, `RM_DROPBOX_APP_SECRET` | The Dropbox app |
+| `RM_GOOGLE_CLIENT_ID`, `RM_GOOGLE_CLIENT_SECRET` | The Google OAuth client |
+| `RM_ONEDRIVE_CLIENT_ID`, `RM_ONEDRIVE_CLIENT_SECRET` | The Microsoft app registration |
+| `RM_ONEDRIVE_TENANT` | Which Microsoft accounts sign in: `common` (default), `consumers` for an app limited to personal accounts, `organizations`, or a tenant id |
+
 ## Screen sharing
 
 The reMarkable shows its screen in the web ui's **Screen share** page, over WebRTC.
@@ -138,7 +164,7 @@ The same is in the web ui under **Users and server**, and each person changes th
 | `users/<name>/sync/` | The documents, as the reMarkable syncs them (sync 1.5) |
 | `users/<name>/archive/` | Documents archived from the web ui |
 | `users/.renamed.json` | Former account names, so tablets paired before a rename keep working |
-| `rmfakecloud.db` | History, sent emails, shares, device names, the archive list. Deleting it loses those lists, never a document |
+| `rmfakecloud.db` | History, sent emails, shares, device names, the archive list, the text of pages for search. Deleting it loses those lists (the text is read again), never a document |
 | `templates/` | The reMarkable's page templates, copied from it. Only this server reads them |
 
 The folder layout is the original Go server's, so either server can run on the same folder.

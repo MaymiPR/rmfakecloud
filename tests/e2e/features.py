@@ -5,7 +5,7 @@
 
 Expects the admin `test` / `testpass` to exist. Standard library only.
 """
-import gzip, http.client, io, json, sys, threading, time, urllib.parse, zipfile
+import gzip, http.client, io, json, os, sys, threading, time, urllib.parse, zipfile
 
 base = urllib.parse.urlparse(sys.argv[1])
 problems = []
@@ -194,6 +194,64 @@ for path in ("/ui/api/events", "/ui/api/archive", "/ui/api/devices", "/ui/api/em
     if call("GET", path)[0] != 401:
         check(False, "%s needs a login" % path)
 check(True, "the new endpoints all need a login")
+
+# ---- search in the text of notebooks: a notebook with typed text is found by a word in it
+nb = "5e5e5e5e-0000-4000-8000-00000000e2e5"
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, "w") as z:
+    z.writestr(nb + ".metadata", json.dumps({"visibleName": "Typed notes", "type": "DocumentType", "parent": "", "lastModified": "1700000000000"}))
+    z.writestr(nb + ".content", json.dumps({"fileType": "notebook", "formatVersion": 2, "cPages": {"pages": [{"id": "p1"}]}}))
+    with open(os.path.join(os.path.dirname(__file__), "..", "fixtures", "rm6", "Bold_Heading_Bullet_Normal.rm"), "rb") as f:
+        z.writestr(nb + "/p1.rm", f.read())
+b2 = "----feat"
+body = ("--%s\r\nContent-Disposition: form-data; name=\"parent\"\r\n\r\nroot\r\n--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"Typed notes.rmdoc\"\r\nContent-Type: application/zip\r\n\r\n" % (b2, b2)).encode() + buf.getvalue() + ("\r\n--%s--\r\n" % b2).encode()
+st, up, _ = call("POST", "/ui/api/documents/upload", admin, body, {"Content-Type": "multipart/form-data; boundary=" + b2})
+check(st == 200, "a notebook with typed text is uploaded: %s" % st)
+typed_id = up[0]["ID"] if st == 200 else ""
+found = []
+for _ in range(30):
+    st, res, _ = call("GET", "/ui/api/search?q=" + urllib.parse.quote("letter of the ALPHABET"), admin)
+    found = [d for d in res.get("documents", [])] if st == 200 else []
+    if found:
+        break
+    time.sleep(0.5)
+check(len(found) == 1 and found[0]["id"] == typed_id and found[0]["pages"][0]["page"] == 1 and found[0]["pages"][0]["from"] == "typed"
+      and "alphabet" in found[0]["pages"][0]["snippet"], "search finds the words in a notebook's typed text: %s" % found)
+check(res.get("handwriting") is False, "handwriting is not read without the setting and MyScript keys")
+check(call("GET", "/ui/api/search?q=" + urllib.parse.quote("alphabet"), friend)[1]["documents"] == [], "search sees one's own documents only")
+check(call("GET", "/ui/api/search?q=a", admin)[0] == 400, "search needs two letters")
+check(call("GET", "/ui/api/search?q=alphabet")[0] == 401, "search needs a login")
+call("DELETE", "/ui/api/documents/" + typed_id, admin)
+
+# ---- connecting a cloud account: the round trip through the provider's sign-in
+host = "%s:%d" % (base.hostname, base.port)
+origin = "http://" + host
+st, prov, _ = call("GET", "/ui/api/integrations/oauth", admin)
+check(st == 200 and prov["providers"] == {"dropbox": True, "google": False, "onedrive": False}, "the providers with an app are named: %s" % prov)
+st, err, _ = call("POST", "/ui/api/integrations/oauth/google/start", admin, {"name": "Drive", "origin": origin})
+check(st == 400 and "RM_GOOGLE_CLIENT_ID" in err["error"], "a provider without an app says which settings it needs")
+st, err, _ = call("POST", "/ui/api/integrations/oauth/dropbox/start", admin, {"name": "Box", "origin": "https://evil.example.com"})
+check(st == 400, "the sign-in only returns to this server")
+st, started, hdr = call("POST", "/ui/api/integrations/oauth/dropbox/start", admin, {"name": "Box", "origin": origin}, {"Host": host})
+cookie = hdr.get("set-cookie", "")
+check(st == 200 and started["url"].startswith("https://www.dropbox.com/oauth2/authorize?client_id=e2e-dropbox-key")
+      and "redirect_uri=" + urllib.parse.quote(origin + "/ui/api/integrations/oauth/callback", safe="") in started["url"], "start gives the provider's sign-in address: %s" % started)
+check("rm_oauth=" in cookie and "SameSite=Lax" in cookie and "HttpOnly" in cookie, "start sets the browser's half of the check: %s" % cookie)
+state = urllib.parse.parse_qs(urllib.parse.urlparse(started["url"]).query)["state"][0]
+nonce = cookie.split("rm_oauth=")[1].split(";")[0]
+cb = "/ui/api/integrations/oauth/callback?code=x&state=" + urllib.parse.quote(state)
+st, _, hdr = call("GET", cb)
+check(st == 303 and "oauth_error=" in hdr["location"] and "another%20browser" in hdr["location"], "a callback from another browser is refused: %s" % hdr.get("location"))
+st, _, hdr = call("GET", cb + "&error=access_denied", headers={"Cookie": "rm_oauth=" + nonce})
+check(st == 303 and "access_denied" in urllib.parse.unquote(hdr["location"]), "a refusal at the provider comes back as a message")
+st, _, hdr = call("GET", cb, headers={"Cookie": "rm_oauth=" + nonce})
+check(st == 303 and "used%20already" in hdr["location"], "a sign-in works once")
+st, ints, _ = call("GET", "/ui/api/integrations", admin)
+check(not any(i["Provider"] == "dropbox" for i in ints), "nothing is connected by a refused sign-in")
+st, err, _ = call("POST", "/ui/api/integrations", admin, {"name": "Sneaky", "provider": "onedrive", "accesstoken": "x"})
+check(st == 400, "a cloud account is only added by connecting it")
+st, _, _ = call("GET", "/ui/api/integrations/oauth")
+check(st == 401, "the providers list needs a login")
 
 # cleanup so the other checks see the account they expect
 call("DELETE", "/ui/api/documents/" + doc, admin)
