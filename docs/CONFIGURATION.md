@@ -111,12 +111,12 @@ stops a sync.
 
 `rmfakecloud s3push` copies whatever the bucket is missing (after turning the backup on for a server that already
 has data); `rmfakecloud s3pull` fills an empty data folder from the bucket. In Docker:
-`docker exec rmfakecloud /rmfakecloud-docker s3push`.
+`docker exec rmfakecloud /rmfakecloud-rs s3push`.
 
 ## Accounts from the command line
 
 The server's program also manages accounts. In Docker, run it inside the container:
-`docker exec rmfakecloud /rmfakecloud-docker <command>`.
+`docker exec rmfakecloud /rmfakecloud-rs <command>`.
 
 | Command | What it does |
 |---|---|

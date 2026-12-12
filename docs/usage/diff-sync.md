@@ -7,7 +7,7 @@ An account still on sync 1.0 switches with the command line (keep `-a` if it is 
 [CONFIGURATION.md](../CONFIGURATION.md#accounts-from-the-command-line)):
 
 ```sh
-docker exec rmfakecloud /rmfakecloud-docker setuser -u NAME -a -s
+docker exec rmfakecloud /rmfakecloud-rs setuser -u NAME -a -s
 ```
 
 Pair the reMarkable again afterwards; it then uploads everything. The sync 1.0 files stay where they were.

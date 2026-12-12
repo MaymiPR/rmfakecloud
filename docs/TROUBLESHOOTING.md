@@ -75,6 +75,6 @@ These apply only to data folders from the original server's early versions:
 - Data folders from before version 0.0.3 kept files directly in `/data`. Move them into the user's folder,
   `/data/users/<name>/`.
 - Accounts from before version 0.0.5 used sync 1.0. Switch one to sync 1.5 with
-  `docker exec rmfakecloud /rmfakecloud-docker setuser -u <name> -s`; the reMarkable then uploads everything again,
+  `docker exec rmfakecloud /rmfakecloud-rs setuser -u <name> -s`; the reMarkable then uploads everything again,
   and the old files stay where they were. [usage/diff-sync.md](usage/diff-sync.md) describes the two.
 - From software 3.15 on, `STORAGE_URL` takes an `https://` address without a port.

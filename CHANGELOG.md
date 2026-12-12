@@ -12,7 +12,8 @@ content. The history of the original project before this fork is in its
 The first release of this fork: the server rewritten in Rust, a new web ui, notebooks rendered in the browser, and a
 ready-made image for amd64 and arm64 at `ghcr.io/maymipr/rmfakecloud-rs`. Data folders and paired reMarkables of the
 original Go server keep working. The repository is `MaymiPR/rmfakecloud-rs` and the image
-`ghcr.io/maymipr/rmfakecloud-rs`.
+`ghcr.io/maymipr/rmfakecloud-rs`; the program in it is `/rmfakecloud-rs`, where the original image has
+`/rmfakecloud-docker`.
 
 ### New
 
