@@ -29,6 +29,8 @@ content. The history of the original project before this fork is in its
   waiting for a volume; the default storage class is the cluster's own instead of Longhorn; the health checks ask
   `/health`.
 - **FTP over TLS** honours **Accept an invalid TLS certificate**, for servers with a self-signed certificate.
+- **FTP** works with servers that do not lock a user into their folder (vsftpd's default): paths are given
+  relative to the login folder. A server that stops answering is given up on after a minute.
 
 ## 1.0.0 (2026-12-12)
 

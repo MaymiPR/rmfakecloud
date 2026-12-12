@@ -583,6 +583,8 @@ mod ftp {
             match mode {
                 Mode::Plain => {
                     let mut $ftp = FtpStream::connect(&addr)?;
+                    $ftp.get_ref().set_read_timeout(Some(TIMEOUT))?;
+                    $ftp.get_ref().set_write_timeout(Some(TIMEOUT))?;
                     if active {
                         $ftp = $ftp.active_mode(Duration::from_secs(30));
                     }
@@ -597,6 +599,8 @@ mod ftp {
                         Mode::Implicit => RustlsFtpStream::connect_secure_implicit(&addr, tls($cfg.insecure), &host)?,
                         _ => RustlsFtpStream::connect(&addr)?.into_secure(tls($cfg.insecure), &host)?,
                     };
+                    $ftp.get_ref().set_read_timeout(Some(TIMEOUT))?;
+                    $ftp.get_ref().set_write_timeout(Some(TIMEOUT))?;
                     if active {
                         $ftp = $ftp.active_mode(Duration::from_secs(30));
                     }
@@ -610,8 +614,19 @@ mod ftp {
         }};
     }
 
+    /// A server that does not answer within this is given up on.
+    const TIMEOUT: Duration = Duration::from_secs(60);
+
+    /// The path as the server takes it: relative to the folder the login starts in. A server that locks the user
+    /// into their folder takes `/` as that folder, but one that does not (vsftpd's default) would read an absolute
+    /// path from the root of its disk.
+    pub(super) fn rel(path: &str) -> String {
+        super::clean_rooted(path).trim_start_matches('/').to_string()
+    }
+
     pub fn read_dir(cfg: &IntegrationConfig, path: &str) -> Result<Vec<DirEntry>> {
-        let lines: Vec<String> = session!(cfg, ftp, { ftp.list(Some(path))? });
+        let p = rel(path);
+        let lines: Vec<String> = session!(cfg, ftp, { ftp.list(if p.is_empty() { None } else { Some(p.as_str()) })? });
         Ok(lines
             .iter()
             .filter_map(|l| suppaftp::list::File::try_from(l.as_str()).ok())
@@ -621,11 +636,11 @@ mod ftp {
     }
 
     pub fn download(cfg: &IntegrationConfig, path: &str) -> Result<Vec<u8>> {
-        Ok(session!(cfg, ftp, { ftp.retr_as_buffer(path)?.into_inner() }))
+        Ok(session!(cfg, ftp, { ftp.retr_as_buffer(&rel(path))?.into_inner() }))
     }
 
     pub fn upload(cfg: &IntegrationConfig, path: &str, data: Vec<u8>) -> Result<()> {
-        session!(cfg, ftp, { ftp.put_file(path, &mut std::io::Cursor::new(data))? });
+        session!(cfg, ftp, { ftp.put_file(rel(path), &mut std::io::Cursor::new(data))? });
         Ok(())
     }
 }
@@ -646,6 +661,13 @@ pub async fn send_webhook(cfg: &IntegrationConfig, data_json: String, png: Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ftp_paths_are_relative_to_the_login_folder() {
+        assert_eq!(ftp::rel("/"), "");
+        assert_eq!(ftp::rel("/Books/a b.pdf"), "Books/a b.pdf");
+        assert_eq!(ftp::rel("/../../etc/x"), "etc/x");
+    }
 
     #[test]
     fn rooted_paths_never_escape() {
