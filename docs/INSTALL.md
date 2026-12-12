@@ -106,6 +106,25 @@ the installer changes.
 
 **Check:** **Devices** lists the reMarkable, and the sidebar says **Synced just now** under its name.
 
+## Page templates
+
+Notebook pages are drawn over the template they use. Lines, grids, dots, margins, checklists and hexagons are drawn
+without help; for every other template (planners, music paper, perspective grids and the rest) the server needs the
+reMarkable's own template files, which the reMarkable does not sync. Copy them once, with the reMarkable connected by
+USB and developer mode on (Step 5):
+
+```sh
+mkdir rm-templates && cd rm-templates
+scp 'root@10.11.99.1:/usr/share/remarkable/templates/*.template' .
+```
+
+[`scp`](https://man.openbsd.org/scp) copies the files over SSH; `10.11.99.1` is the reMarkable's address over USB.
+Then, in the web ui, open **Users and server**, **Page templates**, choose **Add templates** and pick every file it
+copied. They are kept in the `templates` folder of the data folder, and they are reMarkable's: keep them to yourself.
+
+**Check:** **Page templates** lists them, and a notebook written on a planner template shows the planner in the web
+ui.
+
 ## Updating
 
 ```sh

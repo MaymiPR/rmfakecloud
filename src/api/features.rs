@@ -31,6 +31,8 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/shares", get(shares))
         .route("/ui/api/sharetargets", get(share_targets))
         .route("/ui/api/admin/logs", get(logs))
+        .route("/ui/api/templates", get(templates_list).post(templates_upload).layer(axum::extract::DefaultBodyLimit::max(TEMPLATES_BODY)))
+        .route("/ui/api/templates/{name}", delete(templates_delete))
 }
 
 fn db_list(r: anyhow::Result<Vec<serde_json::Value>>) -> Response {
@@ -225,4 +227,71 @@ async fn share_targets(State(app): State<S>, web: Web) -> Response {
 
 async fn logs(_a: Admin) -> Response {
     Json(crate::logging::recent()).into_response()
+}
+
+// ---------------------------------------------------------------- page templates
+
+/// A whole template folder of a tablet fits easily.
+const TEMPLATES_BODY: usize = 64 << 20;
+/// One template file: the tablet's largest are well under this.
+const TEMPLATE_MAX: usize = 4 << 20;
+
+/// The templates the server draws pages over, and where they are kept.
+async fn templates_list(_w: Web) -> Response {
+    let list: Vec<_> = crate::templates::list().into_iter().map(|(name, size)| json!({"name": name, "size": size})).collect();
+    Json(json!({"folder": crate::templates::dir().display().to_string(), "templates": list})).into_response()
+}
+
+/// Adds `.template` files (the field `file`, any number). Each is checked; one that is not a template is refused
+/// and the others are still saved. A file with the same name is replaced.
+async fn templates_upload(_a: Admin, mut form: axum::extract::Multipart) -> Response {
+    let dir = crate::templates::dir();
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return err500(e);
+    }
+    let (mut saved, mut refused) = (Vec::new(), Vec::new());
+    loop {
+        let field = match form.next_field().await {
+            Ok(Some(f)) => f,
+            Ok(None) => break,
+            Err(e) => return bad_req(format!("cannot read the upload: {e}")),
+        };
+        if field.name() != Some("file") {
+            continue;
+        }
+        let file = crate::util::base_name(field.file_name().unwrap_or(""));
+        let data = match field.bytes().await {
+            Ok(d) => d,
+            Err(e) => return bad_req(format!("cannot read {file}: {e}")),
+        };
+        let Some(name) = file.strip_suffix(".template").filter(|n| crate::templates::valid_name(n)) else {
+            refused.push(json!({"file": file, "reason": "not a .template file"}));
+            continue;
+        };
+        if data.len() > TEMPLATE_MAX {
+            refused.push(json!({"file": file, "reason": "larger than 4 MB"}));
+            continue;
+        }
+        if let Err(e) = crate::templates::validate(&data) {
+            refused.push(json!({"file": file, "reason": e.to_string()}));
+            continue;
+        }
+        if let Err(e) = crate::storage::write_atomic(&dir.join(&file), &data) {
+            return err500(e);
+        }
+        saved.push(name.to_string());
+    }
+    tracing::info!("page templates added: {}", saved.len());
+    Json(json!({"saved": saved, "refused": refused})).into_response()
+}
+
+async fn templates_delete(_a: Admin, Path(name): Path<String>) -> Response {
+    if !crate::templates::valid_name(&name) {
+        return bad_req("not a template name");
+    }
+    match std::fs::remove_file(crate::templates::dir().join(format!("{name}.template"))) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => status(StatusCode::NOT_FOUND),
+        Err(e) => err500(e),
+    }
 }

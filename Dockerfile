@@ -14,6 +14,7 @@ FROM rust:1-bookworm AS builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
+COPY assets ./assets
 # the web ui is embedded into the program at compile time
 COPY --from=uibuilder /src/dist ./ui/dist
 # the crates and the build folder are kept between builds on the same machine

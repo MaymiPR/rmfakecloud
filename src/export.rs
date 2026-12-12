@@ -103,13 +103,14 @@ pub struct Rect {
     pub color: i32,
 }
 
-/// A piece of typed text on one line; `y` is the baseline. Font bits: 1 bold, 2 italic.
+/// A piece of typed text on one line, in one face; `y` is the baseline. Its letters follow each other by their
+/// advance in that face (see `fonts`).
 #[derive(Debug, PartialEq)]
 pub struct TextRun {
     pub x: f32,
     pub y: f32,
     pub size: f32,
-    pub font: u8,
+    pub face: crate::fonts::Face,
     pub text: String,
 }
 
@@ -121,6 +122,8 @@ pub struct Page {
     pub lines: Vec<Line>,
     pub rects: Vec<Rect>,
     pub text: Vec<TextRun>,
+    /// marks of typed text: bullets, check boxes, the line through a ticked item
+    pub shapes: Vec<crate::templates::Shape>,
 }
 
 impl Page {
@@ -568,7 +571,6 @@ fn win_ansi(text: &str) -> String {
 
 /// Content stream operators drawing a page's highlights, typed text and ink.
 fn draw_ops(page: &Page, m: &Map) -> String {
-    let scale = m.scale;
     let mut s = String::from("q 1 J 1 j\n");
     for r in &page.rects {
         let line = Line { brush: 5, color: r.color, rgb: None, scale: 0.0, points: vec![] };
@@ -581,14 +583,11 @@ fn draw_ops(page: &Page, m: &Map) -> String {
         }
         s.push_str("f\n");
     }
+    if !page.shapes.is_empty() {
+        s.push_str(&shape_ops(&page.shapes, m));
+    }
     if !page.text.is_empty() {
-        s.push_str("/RmInk gs 0 0 0 rg BT\n");
-        for t in &page.text {
-            let (x, y) = m.at(t.x as f64, t.y as f64);
-            let matrix = if m.turned { "0 -1 1 0" } else { "1 0 0 1" };
-            s.push_str(&format!("/RmF{} {:.2} Tf {matrix} {x:.2} {y:.2} Tm {} Tj\n", t.font & 3, t.size as f64 * scale, win_ansi(&t.text)));
-        }
-        s.push_str("ET\n");
+        s.push_str(&text_ops(&page.text, m));
     }
     for line in &page.lines {
         stroke_ops(line, m, &mut s);
@@ -597,10 +596,71 @@ fn draw_ops(page: &Page, m: &Map) -> String {
     s
 }
 
-/// The background of a notebook page, drawn from the template's name. `height` is the page's height in
-/// device units. The names are the tablet's ("P Lines medium", "P Grid small", "LS Dots S" ...); the
-/// families ruled here are lines, margin, checklist, grid and dots. Anything else stays blank.
-fn template_ops(name: &str, width: f64, height: f64, scale: f64, page_h: f64) -> String {
+/// How dark a template's black is on the sheet: templates are a quiet background, as on the tablet.
+const TEMPLATE_INK: f64 = 0.3;
+
+/// A template drawn from the tablet's own `.template` file (see `templates`).
+fn template_file_ops(d: &crate::templates::Drawn, scale: f64, page_h: f64) -> String {
+    use crate::templates::Seg;
+    let soft = |(r, g, b): (f64, f64, f64)| {
+        let f = |c: f64| 1.0 - TEMPLATE_INK * (1.0 - c);
+        (f(r), f(g), f(b))
+    };
+    let pt = |x: f64, y: f64| (x * scale, page_h - y * scale);
+    let mut s = String::from("q 1 J 1 j\n");
+    for shape in &d.shapes {
+        if let Some(c) = shape.stroke {
+            let (r, g, b) = soft(c);
+            s.push_str(&format!("{r:.3} {g:.3} {b:.3} RG {:.2} w\n", (shape.width * scale).max(0.25)));
+        }
+        if let Some(c) = shape.fill {
+            let (r, g, b) = soft(c);
+            s.push_str(&format!("{r:.3} {g:.3} {b:.3} rg\n"));
+        }
+        for seg in &shape.segs {
+            match *seg {
+                Seg::M(x, y) => {
+                    let (x, y) = pt(x, y);
+                    s.push_str(&format!("{x:.2} {y:.2} m\n"));
+                }
+                Seg::L(x, y) => {
+                    let (x, y) = pt(x, y);
+                    s.push_str(&format!("{x:.2} {y:.2} l\n"));
+                }
+                Seg::C(a, b, c, d, e, f) => {
+                    let ((a, b), (c, d), (e, f)) = (pt(a, b), pt(c, d), pt(e, f));
+                    s.push_str(&format!("{a:.2} {b:.2} {c:.2} {d:.2} {e:.2} {f:.2} c\n"));
+                }
+                Seg::Z => s.push_str("h\n"),
+            }
+        }
+        s.push_str(match (shape.stroke.is_some(), shape.fill.is_some()) {
+            (true, true) => "B\n",
+            (false, true) => "f\n",
+            _ => "S\n",
+        });
+    }
+    if !d.labels.is_empty() {
+        let g = 1.0 - TEMPLATE_INK;
+        s.push_str(&format!("{g:.3} {g:.3} {g:.3} rg BT\n"));
+        for l in &d.labels {
+            let (x, y) = pt(l.x, l.y);
+            s.push_str(&format!("/RmF0 {:.2} Tf 1 0 0 1 {x:.2} {y:.2} Tm {} Tj\n", l.size * scale, win_ansi(&l.text)));
+        }
+        s.push_str("ET\n");
+    }
+    s.push_str("Q\n");
+    s
+}
+
+/// The background of a notebook page. A template file of the tablet's is used when there is one (see
+/// `templates`); otherwise the families lines, margin, checklist, grid and dots are ruled from the name
+/// ("P Lines medium", "P Grid small", "LS Dots S" ...), and anything else stays blank. `height` is the page's
+/// height in device units, `screen_h` the screen's.
+fn template_ops(name: &str, width: f64, screen_h: f64, height: f64, scale: f64, page_h: f64) -> String {
+    if let Some(d) = crate::templates::render(name, width, screen_h, height) {
+        return template_file_ops(&d, scale, page_h);
+    }
     let n = name.to_lowercase();
     let size = |small: f64, medium: f64, large: f64| {
         if n.contains("small") || n.ends_with(" s") {
@@ -658,7 +718,7 @@ fn template_ops(name: &str, width: f64, height: f64, scale: f64, page_h: f64) ->
         }
     } else {
         if !n.is_empty() && n != "blank" {
-            tracing::info!("page template {name:?} is not one this server can draw, the page stays blank");
+            tracing::info!("page template {name:?} is not in the templates folder ({}), the page stays blank", crate::templates::dir().display());
         }
         return String::new();
     }
@@ -666,13 +726,95 @@ fn template_ops(name: &str, width: f64, height: f64, scale: f64, page_h: f64) ->
     s
 }
 
+/// Shapes in device units (y down), in their own colours.
+fn shape_ops(shapes: &[crate::templates::Shape], m: &Map) -> String {
+    use crate::templates::Seg;
+    let mut s = String::from("q 1 J 1 j\n");
+    for shape in shapes {
+        if let Some((r, g, b)) = shape.stroke {
+            s.push_str(&format!("{r:.3} {g:.3} {b:.3} RG {:.2} w\n", (shape.width * m.scale).max(0.25)));
+        }
+        if let Some((r, g, b)) = shape.fill {
+            s.push_str(&format!("{r:.3} {g:.3} {b:.3} rg\n"));
+        }
+        for seg in &shape.segs {
+            let at = |x: f64, y: f64| m.at(x, y);
+            match *seg {
+                Seg::M(x, y) => {
+                    let (x, y) = at(x, y);
+                    s.push_str(&format!("{x:.2} {y:.2} m\n"));
+                }
+                Seg::L(x, y) => {
+                    let (x, y) = at(x, y);
+                    s.push_str(&format!("{x:.2} {y:.2} l\n"));
+                }
+                Seg::C(a, b, c, d, e, f) => {
+                    let ((a, b), (c, d), (e, f)) = (at(a, b), at(c, d), at(e, f));
+                    s.push_str(&format!("{a:.2} {b:.2} {c:.2} {d:.2} {e:.2} {f:.2} c\n"));
+                }
+                Seg::Z => s.push_str("h\n"),
+            }
+        }
+        s.push_str(match (shape.stroke.is_some(), shape.fill.is_some()) {
+            (true, true) => "B\n",
+            (false, true) => "f\n",
+            _ => "S\n",
+        });
+    }
+    s.push_str("Q\n");
+    s
+}
+
+/// Typed text: every letter drawn as its outline, and the same text invisible on top, so a viewer can search and
+/// select it (in the standard font, where letters outside Western European ones are `?`).
+fn text_ops(runs: &[TextRun], m: &Map) -> String {
+    let mut s = String::from("q /RmInk gs 0.122 0.122 0.122 rg\n");
+    for t in runs {
+        let mut x = t.x;
+        for c in t.text.chars() {
+            if !c.is_whitespace() {
+                let (path, upm) = crate::fonts::outline(t.face, c);
+                if !path.is_empty() {
+                    let (px, py) = m.at(x as f64, t.y as f64);
+                    let k = t.size as f64 / upm as f64 * m.scale;
+                    let matrix = if m.turned { format!("0 {:.5} {:.5} 0", -k, k) } else { format!("{k:.5} 0 0 {k:.5}") };
+                    s.push_str(&format!("q {matrix} {px:.2} {py:.2} cm\n{path}f\nQ\n"));
+                }
+            }
+            x += crate::fonts::advance(t.face, c, t.size);
+        }
+    }
+    // the invisible copy, each run stretched to the width it is drawn at
+    s.push_str("BT 3 Tr\n");
+    for t in runs {
+        let (x, y) = m.at(t.x as f64, t.y as f64);
+        let size = t.size as f64 * m.scale;
+        let drawn = crate::fonts::width(t.face, &t.text, t.size) as f64 * m.scale;
+        let standard: f64 = t.text.chars().map(|c| helvetica_width(c) as f64).sum::<f64>() / 1000.0 * size;
+        let stretch = if standard > 0.0 { (drawn / standard * 100.0).clamp(10.0, 1000.0) } else { 100.0 };
+        let matrix = if m.turned { "0 -1 1 0" } else { "1 0 0 1" };
+        s.push_str(&format!("/RmF0 {size:.2} Tf {stretch:.1} Tz {matrix} {x:.2} {y:.2} Tm {} Tj\n", win_ansi(&t.text)));
+    }
+    s.push_str("ET\nQ\n");
+    s
+}
+
+/// Helvetica advance widths for the printable ascii characters, in 1/1000 of the font size.
+const HELVETICA: [u16; 95] = [
+    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556,
+    556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778,
+    722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222,
+    500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+];
+
+fn helvetica_width(c: char) -> u16 {
+    if (' '..='~').contains(&c) { HELVETICA[c as usize - 32] } else { 556 }
+}
+
 fn fonts() -> Dictionary {
     let font = |base: &str| dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => base, "Encoding" => "WinAnsiEncoding" };
     dictionary! {
         "RmF0" => font("Helvetica"),
-        "RmF1" => font("Helvetica-Bold"),
-        "RmF2" => font("Helvetica-Oblique"),
-        "RmF3" => font("Helvetica-BoldOblique"),
     }
 }
 
@@ -824,7 +966,7 @@ fn notebook_pdf(pages: Vec<(String, Paper, Option<Page>)>, landscape: bool) -> R
             let bottom = drawn.as_ref().map(|p| p.bottom()).unwrap_or(0.0);
             let height = if bottom > paper.h + 1.0 { (bottom + 60.0).min(paper.h * 20.0) } else { paper.h };
             h = height * scale;
-            ops = template_ops(&template, paper.w, height, scale, h);
+            ops = template_ops(&template, paper.w, paper.h, height, scale, h);
             if let Some(p) = &drawn {
                 ops.push_str(&draw_ops(p, &Map { ox: 0.0, oy: 0.0, h, scale, turned: false, paper_h: paper.h }));
             }
@@ -1042,7 +1184,9 @@ pub(crate) mod tests {
     #[test]
     fn typed_text_and_templates_reach_the_pdf() {
         let (plain, h) = first_page(&render_pdf(&v6_notebook("Bold_Heading_Bullet_Normal", "Blank")).unwrap());
-        assert!(plain.contains("BT") && plain.contains("/RmF1 ") && plain.contains("/RmF0 "), "{plain}");
+        // letters as outlines (curves, filled), and the text again, invisible, for search
+        assert!(plain.matches(" cm\n").count() > 20 && plain.contains(" c\n") && plain.contains("BT 3 Tr"), "{plain}");
+        assert!(plain.contains("<6e6577206c696e65>"), "the invisible copy holds the words: {plain}");
         assert!(!plain.contains("0.78 0.78 0.78 RG"));
         assert!((595.0..598.0).contains(&h), "{h}");
         let count = |t: &str| first_page(&render_pdf(&v6_notebook("dot.stroke", t)).unwrap()).0.matches(" l S\n").count();
@@ -1052,6 +1196,17 @@ pub(crate) mod tests {
         assert!(grid > 50 && grid > count("P Grid large"));
         assert!(first_page(&render_pdf(&v6_notebook("dot.stroke", "P Dots S")).unwrap()).0.contains(" re f"));
         assert_eq!(count("Some planner nobody knows"), 0);
+    }
+
+    #[test]
+    fn a_template_file_is_drawn_under_the_page() {
+        crate::templates::test_folder();
+        let (ops, _) = first_page(&render_pdf(&v6_notebook("Normal_A_stroke_2_layers", "Test lines")).unwrap());
+        // the template's lines, its grey softened, with the colour set before each path
+        assert!(ops.matches(" l\n").count() >= 26 && ops.contains("0.851 0.851 0.851 RG 0.64 w\n0.00 551.79 m"), "{}", &ops[..ops.len().min(400)]);
+        // a name that is not there falls back to the ruled families, then to blank paper
+        let (lined, _) = first_page(&render_pdf(&v6_notebook("Normal_A_stroke_2_layers", "P Lines medium")).unwrap());
+        assert!(lined.contains("0.78 0.78 0.78 RG"));
     }
 
     #[test]

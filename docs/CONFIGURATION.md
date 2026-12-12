@@ -26,6 +26,7 @@ or no is on with `1` or `true`.
 | Variable | Default | What it does |
 |---|---|---|
 | `RM_PAGE_SIZE` | `1404x1872` | The paper assumed for notebook pages that do not say their size, in the tablet's units: `954x1696` for a Paper Pro Move, `1620x2160` for a Paper Pro. Current software writes the size into each page, so this is rarely needed |
+| `RM_TEMPLATES_DIR` | `templates` in `DATADIR` | The folder of the reMarkable's `.template` files that pages are drawn over. Administrators add them under **Users and server**, **Page templates** ([INSTALL.md](INSTALL.md#page-templates)) |
 
 [RENDERING.md](RENDERING.md) describes how pages are drawn.
 
@@ -138,5 +139,6 @@ The same is in the web ui under **Users and server**, and each person changes th
 | `users/<name>/archive/` | Documents archived from the web ui |
 | `users/.renamed.json` | Former account names, so tablets paired before a rename keep working |
 | `rmfakecloud.db` | History, sent emails, shares, device names, the archive list. Deleting it loses those lists, never a document |
+| `templates/` | The reMarkable's page templates, copied from it. Only this server reads them |
 
 The folder layout is the original Go server's, so either server can run on the same folder.

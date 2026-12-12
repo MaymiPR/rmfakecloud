@@ -12,6 +12,16 @@ content. The history of the original project before this fork is in its
 - **Press and hold to move:** hold a file or folder in My files (with a finger, a pen or the mouse) and it lifts;
   drop it on a folder or a breadcrumb. Holding it over a folder opens that folder, the page scrolls at the edges, and
   Escape or letting go elsewhere puts it back. With a mouse, pressing and moving starts at once.
+- **Page templates:** notebook pages are drawn over the reMarkable's own templates (planners, music paper and every
+  other one), once they are copied from it and added under **Users and server**, **Page templates**. Hexagon
+  templates are drawn without them.
+
+### Improved
+
+- **Typed text** is laid out like the reMarkable lays it out, with open fonts of nearly the same widths as its own, so
+  lines break where they break on the reMarkable: titles in a serif, the reMarkable's sizes and line distances, filled
+  check boxes with the ticked text struck through, and letters of every language these fonts cover (no more `?`).
+  The text stays searchable in the PDF.
 
 ## 1.0.0 (2026-12-12)
 
