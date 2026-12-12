@@ -1,0 +1,58 @@
+[package]
+name = "rmfakecloud"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Rust rewrite of rmfakecloud, a self-hosted cloud for the reMarkable tablet"
+
+[[bin]]
+name = "rmfakecloud"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+argon2 = "0.5"
+axum = { version = "0.8", features = ["ws", "multipart", "macros"] }
+axum-server = { version = "0.7", features = ["tls-rustls"] }
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+crc32c = "0.6"
+futures = "0.3"
+hex = "0.4"
+hmac = "0.12"
+image = { version = "0.25", default-features = false, features = ["png"] }
+jsonwebtoken = "9"
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1-rustls-tls", "builder"] }
+lopdf = "0.34"
+mqttbytes = "0.6"
+pbkdf2 = "0.12"
+quick-xml = "0.37"
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "multipart", "stream", "json"] }
+rrule = "0.13"
+rust-embed = { version = "8", features = ["include-exclude"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+serde_yaml = "0.9"
+sha2 = "0.10"
+suppaftp = { version = "6", features = ["rustls", "deprecated"] }
+webpki-roots = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
+urlencoding = "2"
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 2
+strip = true

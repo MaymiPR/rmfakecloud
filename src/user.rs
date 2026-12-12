@@ -1,0 +1,222 @@
+//! User model. Profiles are YAML files (`users/<id>/.userprofile`) in the same layout the Go server writes.
+
+use anyhow::{anyhow, bail, Result};
+use argon2::{Algorithm, Argon2, Params, Version};
+use base64::Engine;
+use chrono::{DateTime, FixedOffset, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+const ARGON_TIME: u32 = 5;
+const ARGON_MEMORY: u32 = 3 * 1024;
+const ARGON_THREADS: u32 = 4;
+const ARGON_KEYLEN: usize = 32;
+
+fn zero_time() -> DateTime<FixedOffset> {
+    DateTime::parse_from_rfc3339("0001-01-01T00:00:00Z").unwrap()
+}
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct User {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(rename = "emailverified", default)]
+    pub email_verified: bool,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub nickname: String,
+    #[serde(rename = "givenname", default)]
+    pub given_name: String,
+    #[serde(rename = "familyname", default)]
+    pub family_name: String,
+    #[serde(rename = "createdat", default = "zero_time")]
+    pub created_at: DateTime<FixedOffset>,
+    #[serde(rename = "updatedat", default = "zero_time")]
+    pub updated_at: DateTime<FixedOffset>,
+    #[serde(rename = "isadmin", default)]
+    pub is_admin: bool,
+    #[serde(default)]
+    pub sync15: bool,
+    #[serde(rename = "additionalscopes", default, deserialize_with = "crate::util::null_default")]
+    pub additional_scopes: Vec<String>,
+    #[serde(default, deserialize_with = "crate::util::null_default")]
+    pub integrations: Vec<IntegrationConfig>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct IntegrationConfig {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub username: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub password: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address: String,
+    #[serde(rename = "activetransfers", default, skip_serializing_if = "is_false")]
+    pub active_transfers: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub insecure: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub accesstoken: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub endpoint: String,
+}
+
+impl IntegrationConfig {
+    /// JSON as the web ui expects it (the Go struct has no json tags, so the field names are capitalized).
+    pub fn to_ui_json(&self) -> Value {
+        json!({
+            "ID": self.id, "Provider": self.provider, "Name": self.name, "Username": self.username,
+            "Password": self.password, "Address": self.address, "ActiveTransfers": self.active_transfers,
+            "Insecure": self.insecure, "Accesstoken": self.accesstoken, "Path": self.path, "Endpoint": self.endpoint,
+        })
+    }
+
+    /// The ui posts lower case keys, Go matched them case-insensitively.
+    pub fn from_ui_json(v: Value) -> Result<Self> {
+        Ok(serde_json::from_value(crate::util::lowercase_keys(v))?)
+    }
+}
+
+pub fn gen_password() -> String {
+    const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUV";
+    (0..16).map(|_| ALPHABET[(rand::random::<u8>() & 31) as usize] as char).collect()
+}
+
+fn argon(raw: &str, salt: &[u8], memory: u32, time: u32, threads: u32, keylen: usize) -> Result<Vec<u8>> {
+    let params = Params::new(memory, time, threads, Some(keylen)).map_err(|e| anyhow!("argon2 params: {e}"))?;
+    let mut out = vec![0u8; keylen];
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(raw.as_bytes(), salt, &mut out)
+        .map_err(|e| anyhow!("argon2: {e}"))?;
+    Ok(out)
+}
+
+pub fn hash_password(raw: &str) -> Result<String> {
+    let salt: [u8; 16] = rand::random();
+    let hash = argon(raw, &salt, ARGON_MEMORY, ARGON_TIME, ARGON_THREADS, ARGON_KEYLEN)?;
+    let e = base64::engine::general_purpose::STANDARD_NO_PAD;
+    Ok(format!("$argon2id$v=19$m={ARGON_MEMORY},t={ARGON_TIME},p={ARGON_THREADS}${}${}", e.encode(salt), e.encode(hash)))
+}
+
+fn sanitize_email(email: &str) -> String {
+    // Go: regexp "[^a-zA-Z0-9.@-_]+" (the range @-_ also lets through A-Z [ \ ] ^)
+    email.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.' || ('@'..='_').contains(c)).collect()
+}
+
+impl User {
+    pub fn new(user_id: &str, raw_password: &str) -> Result<User> {
+        let id = sanitize_email(user_id);
+        let now = Utc::now().fixed_offset();
+        Ok(User {
+            id: id.clone(),
+            email: id,
+            email_verified: true,
+            password: hash_password(raw_password)?,
+            name: String::new(),
+            nickname: String::new(),
+            given_name: String::new(),
+            family_name: String::new(),
+            created_at: now,
+            updated_at: now,
+            is_admin: false,
+            sync15: true,
+            additional_scopes: vec![],
+            integrations: vec![],
+        })
+    }
+
+    pub fn set_password(&mut self, raw: &str) -> Result<()> {
+        self.password = hash_password(raw)?;
+        Ok(())
+    }
+
+    pub fn check_password(&self, raw: &str) -> Result<bool> {
+        let parts: Vec<&str> = self.password.split('$').collect();
+        if parts.len() < 6 {
+            bail!("invalid password format");
+        }
+        let (mut memory, mut time, mut threads) = (0u32, 0u32, 0u32);
+        for kv in parts[3].split(',') {
+            match kv.split_once('=') {
+                Some(("m", v)) => memory = v.parse()?,
+                Some(("t", v)) => time = v.parse()?,
+                Some(("p", v)) => threads = v.parse()?,
+                _ => bail!("invalid password parameters"),
+            }
+        }
+        let e = base64::engine::general_purpose::STANDARD_NO_PAD;
+        let salt = e.decode(parts[4])?;
+        let expected = e.decode(parts[5])?;
+        let got = argon(raw, &salt, memory, time, threads, expected.len())?;
+        // constant time comparison
+        Ok(got.len() == expected.len() && got.iter().zip(&expected).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0)
+    }
+
+    pub fn serialize(&self) -> Result<String> {
+        Ok(serde_yaml::to_string(self)?)
+    }
+
+    pub fn deserialize(b: &str) -> Result<User> {
+        Ok(serde_yaml::from_str(b)?)
+    }
+
+    /// JSON of the user for the web ui. Unlike the Go server the password hash is left out.
+    pub fn to_ui_json(&self) -> Value {
+        json!({
+            "ID": self.id, "Email": self.email, "EmailVerified": self.email_verified, "Name": self.name,
+            "Nickname": self.nickname, "GivenName": self.given_name, "FamilyName": self.family_name,
+            "CreatedAt": self.created_at.to_rfc3339(), "UpdatedAt": self.updated_at.to_rfc3339(),
+            "IsAdmin": self.is_admin, "Sync15": self.sync15, "AdditionalScopes": self.additional_scopes,
+            "Integrations": self.integrations.iter().map(|i| i.to_ui_json()).collect::<Vec<_>>(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_go_profile_and_checks_go_password() {
+        let u = User::deserialize(include_str!("../tests/fixtures/go_userprofile.yaml")).unwrap();
+        assert_eq!(u.id, "test");
+        assert!(u.is_admin && u.sync15);
+        assert_eq!(u.created_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true), "2026-12-11T23:46:57.821487001Z");
+        assert!(u.check_password("testpass").unwrap());
+        assert!(!u.check_password("wrong").unwrap());
+    }
+
+    #[test]
+    fn roundtrip() {
+        let mut u = User::new("me@example.com", "pw").unwrap();
+        u.integrations.push(IntegrationConfig { id: "1".into(), provider: "webdav".into(), name: "n".into(), address: "http://x".into(), ..Default::default() });
+        let y = u.serialize().unwrap();
+        assert!(y.contains("emailverified: true") && y.contains("additionalscopes: []"));
+        assert!(!y.contains("endpoint"));
+        let back = User::deserialize(&y).unwrap();
+        assert_eq!(back.integrations[0].address, "http://x");
+        assert!(back.check_password("pw").unwrap());
+    }
+
+    #[test]
+    fn ids_are_sanitized() {
+        assert_eq!(sanitize_email("a b/c@d.e"), "abc@d.e");
+        assert_eq!(gen_password().len(), 16);
+    }
+}

@@ -1,0 +1,643 @@
+//! A small MQTT broker (3.1.1 and 5) for screenshare signaling. The tablet and the desktop apps connect
+//! over TCP/TLS on MQTT_PORT, the web ui over the `/mqtt` websocket.
+//!
+//! Scope: authenticated clients, per-user topic ACL, QoS 0/1 delivery (QoS 2 is acknowledged and delivered
+//! once), wildcard subscriptions. No retained messages, sessions or wills; signaling does not use them.
+
+use crate::state::RoomManager;
+use anyhow::{anyhow, bail, Result};
+use bytes::{Buf, BytesMut};
+use mqttbytes::{v4, v5, QoS};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::mpsc;
+
+const MAX_PACKET: usize = 1 << 20;
+const OUT_QUEUE: usize = 256;
+
+type Validator = dyn Fn(&str) -> Option<String> + Send + Sync;
+
+struct Client {
+    client_id: String,
+    user_id: String,
+    subs: Vec<String>,
+    tx: mpsc::Sender<(String, Vec<u8>, QoS)>,
+}
+
+pub struct Broker {
+    clients: Mutex<HashMap<u64, Client>>,
+    next: AtomicU64,
+    validate: Box<Validator>,
+    rooms: Arc<RoomManager>,
+    ice_servers: Vec<Value>,
+}
+
+/// Where the bytes of a connection come from.
+pub enum Transport {
+    Stream(Box<dyn Duplex>),
+    Ws(axum::extract::ws::WebSocket),
+}
+
+pub trait Duplex: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Duplex for T {}
+
+impl Transport {
+    /// Appends more bytes to `buf`; Ok(false) on a clean end.
+    async fn read(&mut self, buf: &mut BytesMut) -> Result<bool> {
+        match self {
+            Transport::Stream(s) => Ok(s.read_buf(buf).await? > 0),
+            Transport::Ws(ws) => loop {
+                match ws.recv().await {
+                    Some(Ok(axum::extract::ws::Message::Binary(b))) => {
+                        buf.extend_from_slice(&b);
+                        return Ok(true);
+                    }
+                    Some(Ok(axum::extract::ws::Message::Close(_))) | None => return Ok(false),
+                    Some(Ok(axum::extract::ws::Message::Text(_))) => bail!("message type not binary"),
+                    Some(Ok(_)) => continue,
+                    Some(Err(e)) => return Err(e.into()),
+                }
+            },
+        }
+    }
+
+    async fn write(&mut self, data: BytesMut) -> Result<()> {
+        match self {
+            Transport::Stream(s) => {
+                s.write_all(&data).await?;
+                s.flush().await?;
+            }
+            Transport::Ws(ws) => ws.send(axum::extract::ws::Message::Binary(data.freeze())).await?,
+        }
+        Ok(())
+    }
+}
+
+/// Packets the broker reacts to, independent of the protocol version.
+enum In {
+    Publish { topic: String, payload: Vec<u8>, qos: QoS, pkid: u16 },
+    Subscribe { pkid: u16, filters: Vec<(String, QoS)> },
+    Unsubscribe { pkid: u16, filters: Vec<String> },
+    PubRel(u16),
+    Ping,
+    Disconnect,
+    Other,
+}
+
+struct Connect {
+    v5: bool,
+    client_id: String,
+    username: String,
+    password: String,
+    keep_alive: u16,
+}
+
+/// The protocol level byte of a CONNECT packet, once enough of it arrived.
+fn connect_level(buf: &[u8]) -> Option<Result<u8>> {
+    if buf.is_empty() {
+        return None;
+    }
+    if buf[0] >> 4 != 1 {
+        return Some(Err(anyhow!("first packet is not CONNECT")));
+    }
+    // skip the remaining-length varint
+    let mut i = 1;
+    loop {
+        let b = *buf.get(i)?;
+        i += 1;
+        if b & 0x80 == 0 {
+            break;
+        }
+        if i > 5 {
+            return Some(Err(anyhow!("malformed remaining length")));
+        }
+    }
+    let name_len = u16::from_be_bytes([*buf.get(i)?, *buf.get(i + 1)?]) as usize;
+    Some(Ok(*buf.get(i + 2 + name_len)?))
+}
+
+fn read_packet(buf: &mut BytesMut, is_v5: bool) -> Result<Option<In>> {
+    macro_rules! decode {
+        ($m:ident, $unsub:ident) => {
+            match $m::read(buf, MAX_PACKET) {
+                Ok($m::Packet::Publish(p)) => In::Publish { topic: p.topic, payload: p.payload.to_vec(), qos: p.qos, pkid: p.pkid },
+                Ok($m::Packet::Subscribe(s)) => In::Subscribe { pkid: s.pkid, filters: s.filters.into_iter().map(|f| (f.path, f.qos)).collect() },
+                Ok($m::Packet::Unsubscribe(u)) => In::Unsubscribe { pkid: u.pkid, filters: u.$unsub },
+                Ok($m::Packet::PubRel(p)) => In::PubRel(p.pkid),
+                Ok($m::Packet::PingReq) => In::Ping,
+                Ok(_) => In::Other,
+                Err(mqttbytes::Error::InsufficientBytes(_)) => return Ok(None),
+                Err(e) => bail!("mqtt: {e:?}"),
+            }
+        };
+    }
+    // v5 DISCONNECT may carry a reason, both versions end the session
+    if !buf.is_empty() && buf[0] >> 4 == 14 {
+        buf.clear();
+        return Ok(Some(In::Disconnect));
+    }
+    Ok(Some(if is_v5 { decode!(v5, filters) } else { decode!(v4, topics) }))
+}
+
+fn encode<F: FnOnce(&mut BytesMut) -> std::result::Result<usize, mqttbytes::Error>>(f: F) -> Result<BytesMut> {
+    let mut b = BytesMut::new();
+    f(&mut b).map_err(|e| anyhow!("mqtt encode: {e:?}"))?;
+    Ok(b)
+}
+
+fn connack(is_v5: bool, ok: bool) -> Result<BytesMut> {
+    if is_v5 {
+        // encoded by hand: the codec leaves out the mandatory (empty) property list
+        let reason = if ok { 0x00 } else { 0x86 };
+        Ok(BytesMut::from(&[0x20u8, 0x03, 0x00, reason, 0x00][..]))
+    } else {
+        let code = if ok { v4::ConnectReturnCode::Success } else { v4::ConnectReturnCode::BadUserNamePassword };
+        encode(|b| v4::ConnAck::new(code, false).write(b))
+    }
+}
+
+/// MQTT 5 UNSUBACK: packet id, empty properties and one "success" reason per filter.
+fn unsuback_v5(pkid: u16, filters: usize) -> BytesMut {
+    let n = filters.min(100);
+    let mut b = BytesMut::from(&[0xB0u8, (3 + n) as u8][..]);
+    b.extend_from_slice(&pkid.to_be_bytes());
+    b.extend_from_slice(&[0x00]);
+    b.extend(std::iter::repeat_n(0x00u8, n));
+    b
+}
+
+fn publish(is_v5: bool, topic: &str, payload: &[u8], qos: QoS, pkid: u16) -> Result<BytesMut> {
+    if is_v5 {
+        let mut p = v5::Publish::new(topic, qos, payload.to_vec());
+        p.pkid = pkid;
+        encode(|b| p.write(b))
+    } else {
+        let mut p = v4::Publish::new(topic, qos, payload.to_vec());
+        p.pkid = pkid;
+        encode(|b| p.write(b))
+    }
+}
+
+/// A user may only touch their own topics.
+pub fn acl_allows(user_id: &str, topic: &str, write: bool) -> bool {
+    if user_id.is_empty() {
+        return false;
+    }
+    topic.starts_with(&format!("user/{user_id}/"))
+        || topic.starts_with(&format!("remarkable/screenshare/signaling/user/{user_id}/"))
+        || (!write && topic == "remarkable/screenshare/signaling")
+}
+
+impl Broker {
+    pub fn new(validate: Box<Validator>, rooms: Arc<RoomManager>, ice_servers: Vec<Value>) -> Arc<Broker> {
+        Arc::new(Broker { clients: Mutex::new(HashMap::new()), next: AtomicU64::new(1), validate, rooms, ice_servers })
+    }
+
+    /// Delivers a message to every subscription that matches and that the subscriber may read.
+    pub fn publish(&self, topic: &str, payload: &[u8], qos: QoS) {
+        for c in self.clients.lock().unwrap().values() {
+            if c.subs.iter().any(|f| mqttbytes::matches(topic, f)) && acl_allows(&c.user_id, topic, false) && c.tx.try_send((topic.to_string(), payload.to_vec(), qos)).is_err() {
+                tracing::warn!("MQTT: dropping message for slow client {}", c.client_id);
+            }
+        }
+    }
+
+    pub fn publish_signaling(&self, user_id: &str, client_id: &str, payload: &[u8]) {
+        self.publish(&format!("user/{user_id}/client/{client_id}/signaling/screenshare"), payload, QoS::AtLeastOnce);
+    }
+
+    pub fn has_connected_client(&self, user_id: &str) -> bool {
+        let prefix = format!("{user_id}-");
+        self.clients.lock().unwrap().values().any(|c| c.user_id == user_id || c.client_id.starts_with(&prefix))
+    }
+
+    /// Listens for raw MQTT on `port`, with TLS when a config is given.
+    pub async fn listen(self: Arc<Self>, port: &str, tls: Option<Arc<rustls::ServerConfig>>) -> Result<()> {
+        let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
+        tracing::info!("MQTT TCP listener ({}) on port {port}", if tls.is_some() { "TLS" } else { "plain" });
+        let acceptor = tls.map(tokio_rustls::TlsAcceptor::from);
+        tokio::spawn(async move {
+            loop {
+                let Ok((sock, peer)) = listener.accept().await else { continue };
+                let (broker, acceptor) = (self.clone(), acceptor.clone());
+                tokio::spawn(async move {
+                    let transport = match acceptor {
+                        Some(a) => match tokio::time::timeout(Duration::from_secs(15), a.accept(sock)).await {
+                            Ok(Ok(s)) => Transport::Stream(Box::new(s)),
+                            _ => return,
+                        },
+                        None => Transport::Stream(Box::new(sock)),
+                    };
+                    if let Err(e) = broker.serve(transport).await {
+                        tracing::debug!("MQTT: connection from {peer} ended: {e}");
+                    }
+                });
+            }
+        });
+        Ok(())
+    }
+
+    async fn read_connect(&self, t: &mut Transport, buf: &mut BytesMut) -> Result<Connect> {
+        loop {
+            if let Some(level) = connect_level(buf) {
+                let is_v5 = level? == 5;
+                let packet = if is_v5 {
+                    match v5::read(buf, MAX_PACKET) {
+                        Ok(v5::Packet::Connect(c)) => Some((c.client_id, c.login.map(|l| (l.username, l.password)), c.keep_alive)),
+                        Err(mqttbytes::Error::InsufficientBytes(_)) => None,
+                        other => bail!("expected CONNECT, got {other:?}"),
+                    }
+                } else {
+                    match v4::read(buf, MAX_PACKET) {
+                        Ok(v4::Packet::Connect(c)) => Some((c.client_id, c.login.map(|l| (l.username, l.password)), c.keep_alive)),
+                        Err(mqttbytes::Error::InsufficientBytes(_)) => None,
+                        other => bail!("expected CONNECT, got {other:?}"),
+                    }
+                };
+                if let Some((client_id, login, keep_alive)) = packet {
+                    let (username, password) = login.unwrap_or_default();
+                    return Ok(Connect { v5: is_v5, client_id, username, password, keep_alive });
+                }
+            }
+            if buf.len() > MAX_PACKET || !t.read(buf).await? {
+                bail!("closed before CONNECT");
+            }
+        }
+    }
+
+    /// Runs one client connection to its end.
+    pub async fn serve(self: Arc<Self>, mut t: Transport) -> Result<()> {
+        let mut buf = BytesMut::with_capacity(4096);
+        let c = tokio::time::timeout(Duration::from_secs(15), self.read_connect(&mut t, &mut buf)).await.map_err(|_| anyhow!("CONNECT timeout"))??;
+        // the token travels as the password (tablet) or as the username (web ui)
+        let token = if c.password.is_empty() { &c.username } else { &c.password };
+        let Some(user_id) = (self.validate)(token).filter(|u| !u.is_empty()) else {
+            tracing::warn!("MQTT: authentication failed client_id={}", c.client_id);
+            t.write(connack(c.v5, false)?).await?;
+            return Ok(());
+        };
+        let client_id = if c.client_id.is_empty() { format!("auto-{}", uuid::Uuid::new_v4()) } else { c.client_id.clone() };
+        t.write(connack(c.v5, true)?).await?;
+        tracing::info!("MQTT: client connected client_id={client_id} user_id={user_id}");
+
+        let (tx, mut rx) = mpsc::channel(OUT_QUEUE);
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.clients.lock().unwrap().insert(id, Client { client_id: client_id.clone(), user_id: user_id.clone(), subs: vec![], tx });
+        let res = self.session(&mut t, &mut buf, &mut rx, id, &c, &client_id, &user_id).await;
+        self.clients.lock().unwrap().remove(&id);
+        self.rooms.remove_participant(&client_id);
+        tracing::info!("MQTT: client disconnected client_id={client_id} user_id={user_id}");
+        res
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn session(&self, t: &mut Transport, buf: &mut BytesMut, rx: &mut mpsc::Receiver<(String, Vec<u8>, QoS)>, id: u64, c: &Connect, client_id: &str, user_id: &str) -> Result<()> {
+        let idle = if c.keep_alive == 0 { Duration::from_secs(3600) } else { Duration::from_secs(c.keep_alive as u64 * 3 / 2 + 5) };
+        let mut next_pkid: u16 = 0;
+        loop {
+            // handle everything already buffered
+            while let Some(p) = read_packet(buf, c.v5)? {
+                match p {
+                    In::Ping => {
+                        if let Some(room) = self.rooms.find_active_room(user_id) {
+                            self.rooms.keepalive(&room);
+                        }
+                        t.write(if c.v5 { encode(|b| v5::PingResp.write(b))? } else { encode(|b| v4::PingResp.write(b))? }).await?;
+                    }
+                    In::Subscribe { pkid, filters } => {
+                        let mut v4codes = Vec::new();
+                        let mut v5codes = Vec::new();
+                        for (f, qos) in filters {
+                            let granted = qos.min_at_least_once();
+                            if mqttbytes::valid_filter(&f) && filter_allowed(user_id, &f) {
+                                self.clients.lock().unwrap().get_mut(&id).map(|cl| cl.subs.push(f));
+                                v4codes.push(v4::SubscribeReasonCode::Success(granted));
+                                v5codes.push(match granted {
+                                    QoS::AtMostOnce => v5::SubscribeReasonCode::QoS0,
+                                    _ => v5::SubscribeReasonCode::QoS1,
+                                });
+                            } else {
+                                tracing::warn!("MQTT ACL: DENY client_id={client_id} user_id={user_id} action=READ topic={f}");
+                                v4codes.push(v4::SubscribeReasonCode::Failure);
+                                v5codes.push(v5::SubscribeReasonCode::NotAuthorized);
+                            }
+                        }
+                        t.write(if c.v5 { encode(|b| v5::SubAck::new(pkid, v5codes).write(b))? } else { encode(|b| v4::SubAck::new(pkid, v4codes).write(b))? }).await?;
+                    }
+                    In::Unsubscribe { pkid, filters } => {
+                        if let Some(cl) = self.clients.lock().unwrap().get_mut(&id) {
+                            cl.subs.retain(|s| !filters.contains(s));
+                        }
+                        t.write(if c.v5 { unsuback_v5(pkid, filters.len()) } else { encode(|b| v4::UnsubAck::new(pkid).write(b))? }).await?;
+                    }
+                    In::Publish { topic, payload, qos, pkid } => {
+                        match qos {
+                            QoS::AtLeastOnce => t.write(if c.v5 { encode(|b| v5::PubAck::new(pkid).write(b))? } else { encode(|b| v4::PubAck::new(pkid).write(b))? }).await?,
+                            QoS::ExactlyOnce => t.write(if c.v5 { encode(|b| v5::PubRec::new(pkid).write(b))? } else { encode(|b| v4::PubRec::new(pkid).write(b))? }).await?,
+                            QoS::AtMostOnce => {}
+                        }
+                        if mqttbytes::valid_topic(&topic) && acl_allows(user_id, &topic, true) {
+                            self.on_publish(client_id, user_id, &topic, &payload, qos);
+                            self.publish(&topic, &payload, qos);
+                        } else {
+                            tracing::warn!("MQTT ACL: DENY client_id={client_id} user_id={user_id} action=WRITE topic={topic}");
+                        }
+                    }
+                    In::PubRel(pkid) => t.write(if c.v5 { encode(|b| v5::PubComp::new(pkid).write(b))? } else { encode(|b| v4::PubComp::new(pkid).write(b))? }).await?,
+                    In::Disconnect => return Ok(()),
+                    In::Other => {}
+                }
+            }
+            if buf.len() > MAX_PACKET {
+                bail!("packet too large");
+            }
+            tokio::select! {
+                more = tokio::time::timeout(idle, t.read(buf)) => match more {
+                    Ok(Ok(true)) => {}
+                    Ok(Ok(false)) => return Ok(()),
+                    Ok(Err(e)) => return Err(e),
+                    Err(_) => bail!("keep alive timeout"),
+                },
+                out = rx.recv() => {
+                    let Some((topic, payload, qos)) = out else { return Ok(()) };
+                    let qos = qos.min_at_least_once();
+                    let pkid = if qos == QoS::AtMostOnce { 0 } else { next_pkid = next_pkid.checked_add(1).unwrap_or(1); next_pkid };
+                    t.write(publish(c.v5, &topic, &payload, qos, pkid)?).await?;
+                }
+            }
+        }
+    }
+
+    fn send_json(&self, topic: &str, v: &Value, qos: QoS) {
+        self.publish(topic, v.to_string().as_bytes(), qos);
+    }
+
+    /// Screenshare signaling: rooms are created/joined over well-known topics.
+    fn on_publish(&self, client_id: &str, user_id: &str, topic: &str, payload: &[u8], qos: QoS) {
+        if let Some(room) = self.rooms.find_active_room(user_id) {
+            self.rooms.keepalive(&room);
+        }
+        let Ok(msg) = serde_json::from_slice::<Value>(payload) else { return };
+        let s = |k: &str| msg.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let typ = s("type");
+        let msg_payload = msg.get("payload").cloned().unwrap_or(Value::Null);
+
+        if topic.starts_with("remarkable/screenshare/signaling/user/") {
+            let parts: Vec<&str> = topic.split('/').collect();
+            if parts.len() < 7 {
+                return;
+            }
+            // the ACL already tied parts[4] to this user
+            let sender = parts[6];
+            let active = || self.rooms.find_active_room(user_id);
+            match typ.as_str() {
+                "create-room" => {
+                    let room_id = match active() {
+                        Some(existing) => {
+                            self.rooms.add_participant(&existing, sender, user_id);
+                            existing
+                        }
+                        None => self.rooms.create_room(user_id, sender).0,
+                    };
+                    self.send_json(&format!("user/{user_id}/signaling"), &json!({"type": "room-created", "room": s("room"), "roomId": room_id}), qos);
+                }
+                "join-auth-room" | "join-active-room" => {
+                    let room_id = Some(s("roomId")).filter(|r| !r.is_empty()).or_else(active).filter(|r| self.rooms.room_owner(r).as_deref() == Some(user_id));
+                    match room_id {
+                        None => self.send_json(&format!("user/{user_id}/client/{sender}/signaling/"), &json!({"type": "room-not-found"}), qos),
+                        Some(room_id) => {
+                            self.rooms.add_participant(&room_id, sender, user_id);
+                            let resp = json!({"type": "room-joined", "roomId": room_id, "iceServers": {"ice_servers": self.ice_servers}});
+                            self.send_json(&format!("user/{user_id}/client/{sender}/signaling/room/{room_id}"), &resp, qos);
+                        }
+                    }
+                }
+                "broadcast" => {
+                    let Some(room_id) = Some(s("roomId")).filter(|r| !r.is_empty()).or_else(active).filter(|r| self.rooms.room_owner(r).as_deref() == Some(user_id)) else { return };
+                    let out = json!({"type": "broadcast", "clientId": sender, "payload": msg_payload});
+                    for peer in self.rooms.clients(&room_id).into_iter().filter(|p| p.client_id != sender) {
+                        self.send_json(&format!("user/{}/client/{}/signaling/{room_id}", peer.user_id, peer.client_id), &out, qos);
+                    }
+                    self.rooms.add_broadcast(&room_id, sender, msg_payload);
+                }
+                "direct" => {
+                    let target = s("clientId");
+                    if target.is_empty() {
+                        return;
+                    }
+                    let room_id = Some(s("roomId")).filter(|r| !r.is_empty()).or_else(active).filter(|r| self.rooms.room_owner(r).as_deref() == Some(user_id)).unwrap_or_default();
+                    let out = json!({"type": "direct", "clientId": sender, "payload": msg_payload});
+                    self.send_json(&format!("user/{user_id}/client/{target}/signaling/{room_id}"), &out, qos);
+                    if !room_id.is_empty() {
+                        self.rooms.add_direct(&room_id, sender, &target, msg_payload);
+                    }
+                }
+                other => tracing::warn!("MQTT: unknown signaling message type={other} from client_id={sender}"),
+            }
+        } else if topic.starts_with("user/") && topic.contains("/signaling") && (typ == "direct" || typ == "broadcast") {
+            // signaling a client published straight to a peer topic is mirrored into the room for the web ui
+            let Some(room_id) = self.rooms.find_active_room(user_id) else { return };
+            let sender = Some(s("clientId")).filter(|c| !c.is_empty()).unwrap_or_else(|| client_id.to_string());
+            if typ == "direct" {
+                let target = topic.split('/').nth(3).unwrap_or("").to_string();
+                self.rooms.add_direct(&room_id, &sender, &target, msg_payload);
+            } else {
+                self.rooms.add_broadcast(&room_id, &sender, msg_payload);
+            }
+        }
+    }
+}
+
+/// A subscription filter is allowed when everything it can match is readable by the user.
+fn filter_allowed(user_id: &str, filter: &str) -> bool {
+    // the fixed prefix up to the first wildcard decides; wildcards may only appear below the user's own prefix
+    let fixed: String = filter.split('/').take_while(|l| *l != "+" && *l != "#").collect::<Vec<_>>().join("/");
+    let probe = if fixed.len() == filter.len() { fixed } else { format!("{fixed}/") };
+    acl_allows(user_id, &probe, false)
+}
+
+trait QosExt {
+    fn min_at_least_once(self) -> QoS;
+}
+impl QosExt for QoS {
+    /// The broker delivers at most QoS 1.
+    fn min_at_least_once(self) -> QoS {
+        match self {
+            QoS::AtMostOnce => QoS::AtMostOnce,
+            _ => QoS::AtLeastOnce,
+        }
+    }
+}
+
+// keep `Buf` in scope for BytesMut::advance used by the codec
+#[allow(unused)]
+fn _buf_marker(b: &mut BytesMut) {
+    b.advance(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn broker() -> Arc<Broker> {
+        Broker::new(Box::new(|t: &str| t.strip_prefix("token-").map(String::from)), RoomManager::new(), vec![json!({"url": "stun:x"})])
+    }
+
+    async fn connect(b: &Arc<Broker>, client_id: &str, token: &str, v5proto: bool) -> tokio::io::DuplexStream {
+        let (mut client, server) = tokio::io::duplex(1 << 16);
+        let b = b.clone();
+        tokio::spawn(async move { b.serve(Transport::Stream(Box::new(server))).await });
+        let mut out = BytesMut::new();
+        if v5proto {
+            let mut c = v5::Connect::new(client_id);
+            c.login = Some(v5::Login::new("", token));
+            c.write(&mut out).unwrap();
+        } else {
+            let mut c = v4::Connect::new(client_id);
+            c.login = Some(v4::Login::new(token, ""));
+            c.write(&mut out).unwrap();
+        }
+        client.write_all(&out).await.unwrap();
+        client
+    }
+
+    async fn next_v4(c: &mut tokio::io::DuplexStream, buf: &mut BytesMut) -> v4::Packet {
+        loop {
+            match v4::read(buf, MAX_PACKET) {
+                Ok(p) => return p,
+                Err(mqttbytes::Error::InsufficientBytes(_)) => {
+                    let n = tokio::time::timeout(Duration::from_secs(5), c.read_buf(buf)).await.expect("timeout").unwrap();
+                    assert!(n > 0, "connection closed");
+                }
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+    }
+
+    async fn send(c: &mut tokio::io::DuplexStream, f: impl FnOnce(&mut BytesMut)) {
+        let mut out = BytesMut::new();
+        f(&mut out);
+        c.write_all(&out).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn auth_subscribe_publish_and_acl() {
+        let b = broker();
+        let mut bad = connect(&b, "x", "wrong", false).await;
+        let mut buf = BytesMut::new();
+        assert!(matches!(next_v4(&mut bad, &mut buf).await, v4::Packet::ConnAck(a) if a.code == v4::ConnectReturnCode::BadUserNamePassword));
+
+        let mut alice = connect(&b, "alice-web", "token-alice", false).await;
+        let mut abuf = BytesMut::new();
+        assert!(matches!(next_v4(&mut alice, &mut abuf).await, v4::Packet::ConnAck(a) if a.code == v4::ConnectReturnCode::Success));
+        send(&mut alice, |o| {
+            v4::Subscribe::new_many(vec![v4::SubscribeFilter::new("user/alice/#".into(), QoS::AtLeastOnce), v4::SubscribeFilter::new("user/bob/#".into(), QoS::AtMostOnce), v4::SubscribeFilter::new("#".into(), QoS::AtMostOnce)]).write(o).unwrap();
+        })
+        .await;
+        let v4::Packet::SubAck(ack) = next_v4(&mut alice, &mut abuf).await else { panic!() };
+        assert_eq!(ack.return_codes, vec![v4::SubscribeReasonCode::Success(QoS::AtLeastOnce), v4::SubscribeReasonCode::Failure, v4::SubscribeReasonCode::Failure]);
+        assert!(b.has_connected_client("alice") && !b.has_connected_client("bob"));
+
+        // bob (protocol 5) can not publish into alice's topics, alice's tablet can
+        let mut bob = connect(&b, "bob-tablet", "token-bob", true).await;
+        let mut bbuf = BytesMut::new();
+        loop {
+            match v5::read(&mut bbuf, MAX_PACKET) {
+                Ok(v5::Packet::ConnAck(a)) => {
+                    assert_eq!(a.code, v5::ConnectReturnCode::Success);
+                    assert_eq!(connack(true, true).unwrap()[..], [0x20, 0x03, 0x00, 0x00, 0x00]);
+                    assert_eq!(unsuback_v5(7, 2)[..], [0xB0, 0x05, 0x00, 0x07, 0x00, 0x00, 0x00]);
+                    break;
+                }
+                Err(mqttbytes::Error::InsufficientBytes(_)) => assert!(bob.read_buf(&mut bbuf).await.unwrap() > 0, "closed"),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        send(&mut bob, |o| {
+            v5::Publish::new("user/alice/signaling", QoS::AtMostOnce, "evil").write(o).unwrap();
+        })
+        .await;
+        let mut tablet = connect(&b, "alice-tablet", "token-alice", false).await;
+        let mut tbuf = BytesMut::new();
+        next_v4(&mut tablet, &mut tbuf).await;
+        send(&mut tablet, |o| {
+            let mut p = v4::Publish::new("user/alice/client/alice-web/signaling/x", QoS::AtLeastOnce, "hello");
+            p.pkid = 7;
+            p.write(o).unwrap();
+        })
+        .await;
+        assert!(matches!(next_v4(&mut tablet, &mut tbuf).await, v4::Packet::PubAck(a) if a.pkid == 7));
+        let v4::Packet::Publish(got) = next_v4(&mut alice, &mut abuf).await else { panic!() };
+        assert_eq!((got.topic.as_str(), &got.payload[..], got.qos), ("user/alice/client/alice-web/signaling/x", b"hello".as_slice(), QoS::AtLeastOnce));
+
+        b.publish_signaling("alice", "alice-web", b"{}");
+        let v4::Packet::Publish(got) = next_v4(&mut alice, &mut abuf).await else { panic!() };
+        assert_eq!(got.topic, "user/alice/client/alice-web/signaling/screenshare");
+
+        send(&mut alice, |o| {
+            v4::PingReq.write(o).unwrap();
+        })
+        .await;
+        assert!(matches!(next_v4(&mut alice, &mut abuf).await, v4::Packet::PingResp));
+    }
+
+    #[tokio::test]
+    async fn screenshare_room_flow() {
+        let b = broker();
+        let mut web = connect(&b, "web", "token-u", false).await;
+        let mut wbuf = BytesMut::new();
+        next_v4(&mut web, &mut wbuf).await;
+        send(&mut web, |o| {
+            v4::Subscribe::new("user/u/#", QoS::AtMostOnce).write(o).unwrap();
+        })
+        .await;
+        next_v4(&mut web, &mut wbuf).await;
+
+        let mut tablet = connect(&b, "tablet", "token-u", false).await;
+        let mut tbuf = BytesMut::new();
+        next_v4(&mut tablet, &mut tbuf).await;
+        send(&mut tablet, |o| {
+            v4::Publish::new("remarkable/screenshare/signaling/user/u/client/tablet", QoS::AtMostOnce, r#"{"type":"create-room","room":"r"}"#).write(o).unwrap();
+        })
+        .await;
+        let v4::Packet::Publish(created) = next_v4(&mut web, &mut wbuf).await else { panic!() };
+        let created: Value = serde_json::from_slice(&created.payload).unwrap();
+        assert_eq!(created["type"], "room-created");
+        let room = created["roomId"].as_str().unwrap().to_string();
+        assert_eq!(b.rooms.find_active_room("u").as_deref(), Some(room.as_str()));
+
+        send(&mut web, |o| {
+            v4::Publish::new("remarkable/screenshare/signaling/user/u/client/web", QoS::AtMostOnce, r#"{"type":"join-active-room"}"#).write(o).unwrap();
+        })
+        .await;
+        let v4::Packet::Publish(joined) = next_v4(&mut web, &mut wbuf).await else { panic!() };
+        assert_eq!(joined.topic, format!("user/u/client/web/signaling/room/{room}"));
+        let joined: Value = serde_json::from_slice(&joined.payload).unwrap();
+        assert_eq!(joined["iceServers"]["ice_servers"][0]["url"], "stun:x");
+        assert_eq!(b.rooms.clients(&room).len(), 2);
+
+        drop(tablet);
+        drop(web);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!b.rooms.room_exists(&room), "room goes away with its last participant");
+    }
+
+    #[test]
+    fn acl_and_filters() {
+        assert!(acl_allows("u", "user/u/x", true));
+        assert!(!acl_allows("u", "user/u2/x", false));
+        assert!(!acl_allows("u", "user/uu/x", false));
+        assert!(acl_allows("u", "remarkable/screenshare/signaling", false));
+        assert!(!acl_allows("u", "remarkable/screenshare/signaling", true));
+        assert!(!acl_allows("", "user//x", true));
+        assert!(filter_allowed("u", "user/u/#"));
+        assert!(filter_allowed("u", "user/u/client/+/signaling"));
+        assert!(!filter_allowed("u", "user/+/signaling"));
+        assert!(!filter_allowed("u", "#"));
+        assert!(filter_allowed("u", "remarkable/screenshare/signaling"));
+    }
+}

@@ -1,0 +1,302 @@
+//! HTTP layer: router, shared state, authentication extractors and the embedded web ui.
+
+mod device;
+mod ui;
+
+use crate::auth::{self, UserClaims, WebUserClaims};
+use crate::config::Config;
+use crate::hub::Hub;
+use crate::mqtt::Broker;
+use crate::state::{CodeConnector, PasscodeStore, RoomManager};
+use crate::storage::Storage;
+use crate::util::sanitize_uid;
+use axum::body::Body;
+use axum::extract::{DefaultBodyLimit, FromRequestParts, State};
+use axum::http::request::Parts;
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use futures::StreamExt;
+use serde_json::json;
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use tokio::io::AsyncWriteExt;
+
+pub const MAX_REQUEST_SIZE: usize = 7_000_000_000;
+const COOKIE_NAME: &str = ".Authrmfakecloud";
+
+pub struct App {
+    pub cfg: Arc<Config>,
+    pub st: Arc<Storage>,
+    pub hub: Arc<Hub>,
+    pub codes: CodeConnector,
+    pub passcodes: PasscodeStore,
+    pub rooms: Arc<RoomManager>,
+    pub mqtt: Arc<Broker>,
+    /// With no users at all, the first login creates the admin.
+    pub create_first_user: AtomicBool,
+}
+
+pub type S = Arc<App>;
+
+impl App {
+    pub fn new(cfg: Arc<Config>) -> anyhow::Result<S> {
+        let st = Arc::new(Storage::new(cfg.clone())?);
+        let no_users = st.get_users().map(|u| u.is_empty()).unwrap_or(true);
+        if no_users {
+            tracing::warn!("No users found, the first login will create a user");
+        }
+        let rooms = RoomManager::new();
+        let key = cfg.jwt_secret_key.clone();
+        let mqtt = Broker::new(Box::new(move |token| validate_mqtt_token(token, &key)), rooms.clone(), cfg.ice_servers.clone());
+        Ok(Arc::new(App {
+            cfg,
+            st,
+            hub: Hub::new(),
+            codes: CodeConnector::default(),
+            passcodes: PasscodeStore::default(),
+            rooms,
+            mqtt,
+            create_first_user: AtomicBool::new(no_users),
+        }))
+    }
+}
+
+/// MQTT clients authenticate with either a device user token or the web ui token.
+fn validate_mqtt_token(token: &str, key: &[u8]) -> Option<String> {
+    if token.is_empty() {
+        return None;
+    }
+    if let Ok(c) = auth::parse::<UserClaims>(token, key) {
+        if !c.profile.user_id.is_empty() && c.version == auth::TOKEN_VERSION {
+            return Some(sanitize_uid(c.profile.user_id.trim_start_matches("auth0|")));
+        }
+    }
+    match auth::parse::<WebUserClaims>(token, key) {
+        Ok(c) if !c.user_id.is_empty() && c.aud.contains(auth::WEB_USAGE) => Some(sanitize_uid(&c.user_id)),
+        _ => None,
+    }
+}
+
+// ---- responses
+
+pub fn status(code: StatusCode) -> Response {
+    code.into_response()
+}
+
+pub fn bad_req(msg: impl std::fmt::Display) -> Response {
+    (StatusCode::BAD_REQUEST, Json(json!({ "error": msg.to_string() }))).into_response()
+}
+
+pub fn err500(e: impl std::fmt::Display) -> Response {
+    tracing::error!("{e}");
+    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+}
+
+/// Json body parsing with the Go server's failure mode: 400 and an error message.
+pub fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Response> {
+    serde_json::from_slice(body).map_err(|e| {
+        tracing::warn!("bad request body: {e}");
+        bad_req(e)
+    })
+}
+
+pub fn file_response(path: &Path, size: Option<u64>, content_type: &str) -> Response {
+    let file = match std::fs::File::open(path) {
+        Ok(f) => tokio::fs::File::from_std(f),
+        Err(e) => return err500(e),
+    };
+    let mut resp = Response::new(Body::from_stream(tokio_util::io::ReaderStream::with_capacity(file, 1 << 16)));
+    if let Ok(v) = HeaderValue::from_str(content_type) {
+        resp.headers_mut().insert(header::CONTENT_TYPE, v);
+    }
+    if let Some(s) = size {
+        resp.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(s));
+    }
+    resp
+}
+
+pub fn bytes_response(data: Vec<u8>, content_type: &str) -> Response {
+    ([(header::CONTENT_TYPE, content_type.to_string())], data).into_response()
+}
+
+/// Streams a request body into `path`; the partial file is removed on failure.
+pub async fn body_to_file(body: Body, path: &Path) -> anyhow::Result<u64> {
+    stream_to_file(body.into_data_stream(), path).await
+}
+
+/// Writes a stream of chunks (request body, multipart field) into `path`.
+pub async fn stream_to_file<St, E>(stream: St, path: &Path) -> anyhow::Result<u64>
+where
+    St: futures::Stream<Item = Result<axum::body::Bytes, E>>,
+    E: std::fmt::Display,
+{
+    let res: anyhow::Result<u64> = async {
+        let mut f = tokio::fs::File::create(path).await?;
+        futures::pin_mut!(stream);
+        let mut n = 0u64;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| anyhow::anyhow!("{e}"))?;
+            n += chunk.len() as u64;
+            f.write_all(&chunk).await?;
+        }
+        f.flush().await?;
+        Ok(n)
+    }
+    .await;
+    if res.is_err() {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    res
+}
+
+// ---- authentication
+
+/// A tablet / app authenticated with a user token.
+pub struct Device {
+    pub uid: String,
+    pub device_id: String,
+    pub device_desc: String,
+    pub sync15: bool,
+}
+
+impl FromRequestParts<S> for Device {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, app: &S) -> Result<Self, Response> {
+        let unauthorized = || (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+        let token = auth::bearer(&parts.headers).map_err(|_| unauthorized())?;
+        let claims: UserClaims = auth::parse(&token, &app.cfg.jwt_secret_key).map_err(|e| {
+            tracing::warn!("[auth-middleware] token parsing: {e}");
+            unauthorized()
+        })?;
+        if claims.profile.user_id.is_empty() || claims.version != auth::TOKEN_VERSION {
+            return Err(unauthorized());
+        }
+        let sync15 = claims.scopes.split_whitespace().any(|s| s == auth::SYNC_NEW || s == auth::SYNC_NEW_LIMITED);
+        let uid = sanitize_uid(claims.profile.user_id.trim_start_matches("auth0|"));
+        Ok(Device { uid, device_id: claims.device_id, device_desc: claims.device_desc, sync15 })
+    }
+}
+
+/// A browser session of the web ui.
+pub struct Web {
+    pub uid: String,
+    pub browser_id: String,
+    pub admin: bool,
+    pub sync15: bool,
+}
+
+fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|kv| {
+        let (k, v) = kv.trim().split_once('=')?;
+        (k == name).then(|| v.to_string())
+    })
+}
+
+impl FromRequestParts<S> for Web {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, app: &S) -> Result<Self, Response> {
+        let unauthorized = || (StatusCode::UNAUTHORIZED, Json(json!({"error": "missing or incorrect token"}))).into_response();
+        let token = match cookie(&parts.headers, COOKIE_NAME) {
+            Some(t) => t,
+            None => auth::bearer(&parts.headers).map_err(|_| unauthorized())?,
+        };
+        let claims: WebUserClaims = auth::parse(&token, &app.cfg.jwt_secret_key).map_err(|e| {
+            tracing::warn!("[ui-authmiddleware] token verification, {e}");
+            unauthorized()
+        })?;
+        if !claims.aud.contains(auth::WEB_USAGE) {
+            return Err(unauthorized());
+        }
+        Ok(Web {
+            uid: sanitize_uid(&claims.user_id),
+            browser_id: claims.browser_id,
+            admin: claims.roles.iter().any(|r| r == auth::ADMIN_ROLE),
+            sync15: claims.scopes.split_whitespace().any(|s| s == "sync15"),
+        })
+    }
+}
+
+/// A web session with the admin role.
+pub struct Admin(pub Web);
+
+impl FromRequestParts<S> for Admin {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, app: &S) -> Result<Self, Response> {
+        let web = Web::from_request_parts(parts, app).await?;
+        if !web.admin {
+            return Err(status(StatusCode::FORBIDDEN));
+        }
+        Ok(Admin(web))
+    }
+}
+
+// ---- embedded web ui
+
+#[derive(rust_embed::RustEmbed)]
+#[folder = "ui/dist/"]
+#[allow_missing = true]
+struct UiAssets;
+
+fn asset(path: &str) -> Response {
+    match UiAssets::get(path) {
+        Some(f) => {
+            let mime = match path.rsplit('.').next().unwrap_or("") {
+                "html" => "text/html; charset=utf-8",
+                "js" | "mjs" => "text/javascript; charset=utf-8",
+                "css" => "text/css; charset=utf-8",
+                "json" | "map" => "application/json",
+                "svg" => "image/svg+xml",
+                "png" => "image/png",
+                "ico" => "image/x-icon",
+                "jpg" | "jpeg" => "image/jpeg",
+                "woff" => "font/woff",
+                "woff2" => "font/woff2",
+                "ttf" => "font/ttf",
+                "wasm" => "application/wasm",
+                "txt" => "text/plain; charset=utf-8",
+                _ => "application/octet-stream",
+            };
+            // vite fingerprints everything below /assets, the entry page must always be fresh
+            let cache = if path.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+            ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache)], f.data.into_owned()).into_response()
+        }
+        None => status(StatusCode::NOT_FOUND),
+    }
+}
+
+async fn fallback(method: Method, uri: Uri) -> Response {
+    let path = uri.path();
+    if method != Method::GET || path.starts_with("/api") || path.starts_with("/ui/api") {
+        return status(StatusCode::NOT_FOUND);
+    }
+    if let Some(p) = path.strip_prefix("/assets/") {
+        return asset(&format!("assets/{p}"));
+    }
+    match path {
+        "/favicon.ico" | "/robots.txt" => asset(&path[1..]),
+        // the react router owns every other path
+        _ => match UiAssets::get("index.html") {
+            Some(_) => asset("index.html"),
+            None => (StatusCode::OK, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], "<html><body>rmfakecloud: the web ui was not built into this binary (run `pnpm build` in ui/)</body></html>").into_response(),
+        },
+    }
+}
+
+async fn health(State(app): State<S>) -> String {
+    format!("Working, {} clients", app.hub.client_count())
+}
+
+pub fn router(app: S) -> axum::Router {
+    axum::Router::new()
+        .route("/health", axum::routing::get(health))
+        .merge(device::routes())
+        .merge(ui::routes())
+        .fallback(fallback)
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_SIZE))
+        .with_state(app)
+}

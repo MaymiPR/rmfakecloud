@@ -1,0 +1,466 @@
+//! Sync 1.5 hash tree: the root index lists documents, every document index lists its files.
+//! Index line: `hash:type:name:subfiles:size`. Schema "3" has only entry lines, schema "4" adds a summary line.
+
+use super::blob::UserBlobs;
+use crate::util::{lenient_bool, lenient_i64, lenient_string, null_default};
+use anyhow::{anyhow, bail, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+pub const SCHEMA_V3: &str = "3";
+pub const SCHEMA_V4: &str = "4";
+const DOC_TYPE: &str = "80000000";
+const FILE_TYPE: &str = "0";
+
+pub const DOCUMENT_TYPE: &str = "DocumentType";
+pub const COLLECTION_TYPE: &str = "CollectionType";
+
+pub const METADATA_EXT: &str = ".metadata";
+pub const CONTENT_EXT: &str = ".content";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct HashEntry {
+    #[serde(rename = "Hash", default)]
+    pub hash: String,
+    #[serde(rename = "Type", default)]
+    pub typ: String,
+    #[serde(rename = "EntryName", default)]
+    pub entry_name: String,
+    #[serde(rename = "Subfiles", default)]
+    pub subfiles: i64,
+    #[serde(rename = "Size", default)]
+    pub size: i64,
+}
+
+impl HashEntry {
+    pub fn new(hash: &str, name: &str, size: i64) -> Self {
+        HashEntry { hash: hash.into(), typ: FILE_TYPE.into(), entry_name: name.into(), subfiles: 0, size }
+    }
+    pub fn is_metadata(&self) -> bool {
+        self.entry_name.ends_with(METADATA_EXT)
+    }
+    pub fn is_content(&self) -> bool {
+        self.entry_name.ends_with(CONTENT_EXT)
+    }
+    pub fn line(&self) -> String {
+        format!("{}:{}:{}:0:{}", self.hash, FILE_TYPE, self.entry_name, self.size)
+    }
+}
+
+/// The `.metadata` file of a document.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct MetadataFile {
+    #[serde(rename = "visibleName", default, deserialize_with = "lenient_string")]
+    pub document_name: String,
+    #[serde(rename = "type", default, deserialize_with = "lenient_string")]
+    pub collection_type: String,
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub parent: String,
+    #[serde(rename = "createdTime", default, deserialize_with = "lenient_string")]
+    pub created_time: String,
+    #[serde(rename = "lastModified", default, deserialize_with = "lenient_string")]
+    pub last_modified: String,
+    #[serde(rename = "lastOpened", default, deserialize_with = "lenient_string")]
+    pub last_opened: String,
+    #[serde(rename = "lastOpenedPage", default, deserialize_with = "lenient_i64")]
+    pub last_opened_page: i64,
+    #[serde(default, deserialize_with = "lenient_i64")]
+    pub version: i64,
+    #[serde(default, deserialize_with = "lenient_bool")]
+    pub pinned: bool,
+    #[serde(default, deserialize_with = "lenient_bool")]
+    pub synced: bool,
+    #[serde(default, deserialize_with = "lenient_bool")]
+    pub modified: bool,
+    #[serde(default, deserialize_with = "lenient_bool")]
+    pub deleted: bool,
+    #[serde(rename = "metadatamodified", default, deserialize_with = "lenient_bool")]
+    pub metadata_modified: bool,
+}
+
+/// Milliseconds since the epoch as a string, the tablet's timestamp format.
+pub fn now_millis() -> String {
+    chrono::Utc::now().timestamp_millis().to_string()
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct HashDoc {
+    #[serde(rename = "Files", default, deserialize_with = "null_default")]
+    pub files: Vec<HashEntry>,
+    #[serde(flatten)]
+    pub entry: HashEntry,
+    #[serde(flatten)]
+    pub meta: MetadataFile,
+    #[serde(rename = "PayloadType", default)]
+    pub payload_type: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct HashTree {
+    #[serde(rename = "Hash", default)]
+    pub hash: String,
+    #[serde(rename = "Generation", default)]
+    pub generation: i64,
+    #[serde(rename = "Docs", default, deserialize_with = "null_default")]
+    pub docs: Vec<HashDoc>,
+    #[serde(rename = "SchemaVersion", default)]
+    pub schema_version: String,
+}
+
+#[derive(Debug)]
+pub struct DocumentExists {
+    pub doc_id: String,
+    pub name: String,
+}
+impl std::fmt::Display for DocumentExists {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "document {:?} already exists (id: {})", self.name, self.doc_id)
+    }
+}
+impl std::error::Error for DocumentExists {}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    hex::encode(Sha256::digest(data))
+}
+
+/// Hash of an index: sha256 over the raw entry hashes, ordered by entry name.
+pub fn hash_entries<'a>(entries: impl Iterator<Item = &'a HashEntry>) -> Result<String> {
+    let mut v: Vec<&HashEntry> = entries.collect();
+    v.sort_by(|a, b| a.entry_name.cmp(&b.entry_name));
+    let mut h = Sha256::new();
+    for e in v {
+        h.update(hex::decode(&e.hash).map_err(|e| anyhow!("bad hash in index: {e}"))?);
+    }
+    Ok(hex::encode(h.finalize()))
+}
+
+fn fields(line: &str) -> Vec<&str> {
+    line.split(':').filter(|f| !f.is_empty()).collect()
+}
+
+fn parse_entry(line: &str) -> Result<HashEntry> {
+    let f = fields(line);
+    if f.len() != 5 {
+        bail!("parseEntry: wrong number of fields {}", f.len());
+    }
+    Ok(HashEntry {
+        hash: f[0].into(),
+        typ: f[1].into(),
+        entry_name: f[2].into(),
+        subfiles: f[3].parse().map_err(|e| anyhow!("cannot read subfiles {line} {e}"))?,
+        size: f[4].parse().map_err(|e| anyhow!("cannot read size {line} {e}"))?,
+    })
+}
+
+pub fn parse_index(data: &[u8]) -> Result<Vec<HashEntry>> {
+    let text = String::from_utf8_lossy(data);
+    let mut lines = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
+    let schema = lines.next().unwrap_or("");
+    let mut expected = None;
+    match schema {
+        SCHEMA_V4 => {
+            let summary = lines.next().ok_or_else(|| anyhow!("expecting v4 summary line after schema version"))?;
+            let f = fields(summary);
+            if f.len() != 4 {
+                bail!("invalid v4 summary line, expected 4 fields, got {}", f.len());
+            }
+            expected = Some(f[2].parse::<usize>().map_err(|e| anyhow!("cannot parse entry count: {e}"))?);
+            f[3].parse::<i64>().map_err(|e| anyhow!("cannot parse total size: {e}"))?;
+        }
+        SCHEMA_V3 => {}
+        other => bail!("parseIndex unknown schema: {other}"),
+    }
+    let mut entries = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        entries.push(parse_entry(line).map_err(|e| anyhow!("cant parse line '{line}', {e}"))?);
+    }
+    if let Some(n) = expected {
+        if n != entries.len() {
+            bail!("v4 index entry count mismatch: expected {n}, got {}", entries.len());
+        }
+    }
+    Ok(entries)
+}
+
+impl HashDoc {
+    pub fn with_meta(document_id: &str, meta: MetadataFile) -> Self {
+        HashDoc { meta, entry: HashEntry { entry_name: document_id.into(), ..Default::default() }, ..Default::default() }
+    }
+
+    pub fn rehash(&mut self) -> Result<()> {
+        self.files.sort_by(|a, b| a.entry_name.cmp(&b.entry_name));
+        self.entry.hash = hash_entries(self.files.iter())?;
+        Ok(())
+    }
+
+    pub fn add_file(&mut self, e: HashEntry) -> Result<()> {
+        self.files.push(e);
+        self.entry.size = self.files.iter().map(|f| f.size).sum();
+        self.rehash()
+    }
+
+    /// The document's index file (always schema 3).
+    pub fn index(&self) -> Result<Vec<u8>> {
+        if self.files.is_empty() {
+            bail!("no files");
+        }
+        let mut s = String::from(SCHEMA_V3);
+        s.push('\n');
+        for f in &self.files {
+            s.push_str(&f.line());
+            s.push('\n');
+        }
+        Ok(s.into_bytes())
+    }
+
+    pub fn line(&self) -> String {
+        format!("{}:{}:{}:{}:{}", self.entry.hash, DOC_TYPE, self.entry.entry_name, self.files.len(), self.entry.size)
+    }
+
+    /// Size shown to users: the index size, or the sum of the files when the tablet wrote 0 (upstream issue #349).
+    pub fn display_size(&self) -> i64 {
+        if self.entry.size > 0 {
+            self.entry.size
+        } else {
+            self.files.iter().map(|f| f.size).sum()
+        }
+    }
+
+    fn read_metadata(&mut self, e: &HashEntry, r: &UserBlobs) -> Result<()> {
+        if e.is_metadata() {
+            let content = r.read(&e.hash)?;
+            self.meta = serde_json::from_slice(&content).unwrap_or_else(|err| {
+                tracing::warn!("cannot read metadata {} {err}", e.hash);
+                MetadataFile::default()
+            });
+        } else if e.is_content() {
+            let content = r.read(&e.hash)?;
+            let v: serde_json::Value = serde_json::from_slice(&content).unwrap_or_else(|err| {
+                tracing::warn!("cannot read content {} {err}", e.hash);
+                serde_json::Value::Null
+            });
+            self.payload_type = v.get("fileType").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            match v.get("sizeInBytes") {
+                Some(serde_json::Value::String(s)) if !s.is_empty() => match s.parse::<i64>() {
+                    Ok(n) => self.entry.size = n,
+                    Err(err) => tracing::warn!("invalid SizeInBytes: {s} {err}"),
+                },
+                Some(serde_json::Value::Number(n)) => self.entry.size = n.as_i64().unwrap_or(self.entry.size),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Brings this document in line with the root index entry `e`.
+    pub fn mirror(&mut self, e: &HashEntry, r: &UserBlobs) -> Result<()> {
+        self.entry = e.clone();
+        let entries = parse_index(&r.read(&e.hash)?)?;
+        let new: HashMap<&str, &HashEntry> = entries.iter().map(|e| (e.entry_name.as_str(), e)).collect();
+        let mut head: Vec<HashEntry> = Vec::new();
+        let mut current: HashSet<String> = HashSet::new();
+        for mut cur in std::mem::take(&mut self.files) {
+            if let Some(ne) = new.get(cur.entry_name.as_str()) {
+                if ne.hash != cur.hash {
+                    self.read_metadata(ne, r)?;
+                    cur.hash = ne.hash.clone();
+                    cur.size = ne.size;
+                }
+                current.insert(cur.entry_name.clone());
+                head.push(cur);
+            }
+        }
+        for ne in &entries {
+            if !current.contains(&ne.entry_name) {
+                self.read_metadata(ne, r)?;
+                head.push(ne.clone());
+            }
+        }
+        head.sort_by(|a, b| a.entry_name.cmp(&b.entry_name));
+        self.files = head;
+        Ok(())
+    }
+}
+
+impl HashTree {
+    pub fn load(cache_file: &Path) -> HashTree {
+        match std::fs::read(cache_file) {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| {
+                tracing::warn!("cached tree corrupt, returning empty tree");
+                HashTree::default()
+            }),
+            Err(_) => HashTree::default(),
+        }
+    }
+
+    pub fn save(&self, cache_file: &Path) -> Result<()> {
+        let tmp = cache_file.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(&tmp, cache_file)?;
+        Ok(())
+    }
+
+    pub fn find_doc(&self, id: &str) -> Result<&HashDoc> {
+        self.docs.iter().find(|d| d.entry.entry_name == id).ok_or_else(|| anyhow!("treedoc '{id}' not found"))
+    }
+
+    pub fn find_doc_mut(&mut self, id: &str) -> Result<&mut HashDoc> {
+        self.docs.iter_mut().find(|d| d.entry.entry_name == id).ok_or_else(|| anyhow!("treedoc '{id}' not found"))
+    }
+
+    pub fn rehash(&mut self) -> Result<()> {
+        self.hash = hash_entries(self.docs.iter().map(|d| &d.entry))?;
+        Ok(())
+    }
+
+    pub fn add(&mut self, d: HashDoc) -> Result<()> {
+        if d.files.is_empty() {
+            bail!("no files");
+        }
+        if let Ok(existing) = self.find_doc(&d.entry.entry_name) {
+            return Err(DocumentExists { doc_id: existing.entry.entry_name.clone(), name: existing.meta.document_name.clone() }.into());
+        }
+        self.docs.push(d);
+        self.rehash()
+    }
+
+    pub fn remove(&mut self, id: &str) -> Result<()> {
+        let i = self.docs.iter().position(|d| d.entry.entry_name == id).ok_or_else(|| anyhow!("{id} not found"))?;
+        self.docs.swap_remove(i);
+        self.rehash()
+    }
+
+    /// The root index file in the configured schema version.
+    pub fn root_index(&self) -> Vec<u8> {
+        let version = if self.schema_version.is_empty() { SCHEMA_V4 } else { &self.schema_version };
+        let mut s = format!("{version}\n");
+        if version == SCHEMA_V4 {
+            let total: i64 = self.docs.iter().map(|d| d.entry.size).sum();
+            s.push_str(&format!("{FILE_TYPE}:.:{}:{total}\n", self.docs.len()));
+        }
+        for d in &self.docs {
+            s.push_str(&d.line());
+            s.push('\n');
+        }
+        s.into_bytes()
+    }
+
+    /// Updates the cached tree from what the devices uploaded. Returns true when something changed.
+    pub fn mirror(&mut self, r: &UserBlobs) -> Result<bool> {
+        let (root_hash, gen) = r.root_index()?;
+        if root_hash.is_empty() {
+            tracing::debug!("empty root hash, empty cloud?");
+            self.docs.clear();
+            self.generation = gen;
+            return Ok(false);
+        }
+        if root_hash == self.hash {
+            if gen != self.generation {
+                self.generation = gen;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        let entries = parse_index(&r.read(&root_hash)?)?;
+        let new: HashMap<&str, &HashEntry> = entries.iter().map(|e| (e.entry_name.as_str(), e)).collect();
+        let mut head: Vec<HashDoc> = Vec::new();
+        let mut current: HashSet<String> = HashSet::new();
+        for mut doc in std::mem::take(&mut self.docs) {
+            if let Some(e) = new.get(doc.entry.entry_name.as_str()) {
+                if e.hash != doc.entry.hash {
+                    if let Err(err) = doc.mirror(e, r) {
+                        tracing::warn!("cannot mirror doc {}: {err}", doc.entry.entry_name);
+                    }
+                }
+                current.insert(doc.entry.entry_name.clone());
+                if !doc.meta.deleted {
+                    head.push(doc);
+                }
+            }
+        }
+        for e in &entries {
+            if !current.contains(&e.entry_name) {
+                let mut doc = HashDoc::default();
+                if let Err(err) = doc.mirror(e, r) {
+                    tracing::warn!("cannot mirror new doc {}: {err}", e.entry_name);
+                }
+                if !doc.meta.deleted {
+                    head.push(doc);
+                }
+            }
+        }
+        head.sort_by(|a, b| a.entry.entry_name.cmp(&b.entry.entry_name));
+        self.docs = head;
+        self.generation = gen;
+        self.hash = root_hash;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn index_v3_and_v4() {
+        let h = "a".repeat(64);
+        let v3 = format!("3\n{h}:80000000:doc1:2:10\n");
+        let e = parse_index(v3.as_bytes()).unwrap();
+        assert_eq!(e.len(), 1);
+        assert_eq!((e[0].entry_name.as_str(), e[0].subfiles, e[0].size), ("doc1", 2, 10));
+        let v4 = format!("4\n0:.:1:10\n{h}:80000000:doc1:2:10\n");
+        assert_eq!(parse_index(v4.as_bytes()).unwrap(), e);
+        assert!(parse_index(format!("4\n0:.:2:10\n{h}:0:x:0:1\n").as_bytes()).is_err());
+        assert!(parse_index(b"5\n").is_err());
+    }
+
+    #[test]
+    fn root_index_schemas() {
+        let mut d = HashDoc::with_meta("doc", MetadataFile::default());
+        d.add_file(HashEntry::new(&"b".repeat(64), "doc.metadata", 7)).unwrap();
+        let mut t = HashTree { schema_version: "3".into(), ..Default::default() };
+        t.add(d.clone()).unwrap();
+        let text = String::from_utf8(t.root_index()).unwrap();
+        assert_eq!(text, format!("3\n{}:80000000:doc:1:7\n", d.entry.hash));
+        t.schema_version = "4".into();
+        assert!(String::from_utf8(t.root_index()).unwrap().starts_with("4\n0:.:1:7\n"));
+        assert!(t.add(d).unwrap_err().downcast_ref::<DocumentExists>().is_some());
+    }
+
+    #[test]
+    fn hash_is_order_independent_and_matches_go() {
+        // sha256 of the two raw hashes concatenated in entry-name order
+        let a = HashEntry::new(&"00".repeat(32), "a", 0);
+        let b = HashEntry::new(&"ff".repeat(32), "b", 0);
+        let h1 = hash_entries([&a, &b].into_iter()).unwrap();
+        let h2 = hash_entries([&b, &a].into_iter()).unwrap();
+        assert_eq!(h1, h2);
+        let mut raw = vec![0u8; 32];
+        raw.extend(vec![0xffu8; 32]);
+        assert_eq!(h1, sha256_hex(&raw));
+    }
+
+    #[test]
+    fn lenient_metadata() {
+        let m: MetadataFile = serde_json::from_str(r#"{"visibleName":"x","type":"DocumentType","version":"3","lastOpenedPage":1.0,"deleted":false,"extra":{"a":1}}"#).unwrap();
+        assert_eq!((m.document_name.as_str(), m.version, m.last_opened_page), ("x", 3, 1));
+    }
+
+    #[test]
+    fn cache_file_is_go_compatible() {
+        let go = r#"{"Hash":"h","Generation":3,"Docs":[{"Files":[{"Hash":"f","Type":"0","EntryName":"d.metadata","Subfiles":0,"Size":5}],"Hash":"dh","Type":"80000000","EntryName":"d","Subfiles":1,"Size":5,"visibleName":"Name","type":"DocumentType","parent":"","createdTime":"1","lastModified":"2","lastOpened":"","lastOpenedPage":0,"version":1,"pinned":false,"synced":true,"modified":false,"deleted":false,"metadatamodified":false,"PayloadType":"pdf"}],"SchemaVersion":"3"}"#;
+        let t: HashTree = serde_json::from_str(go).unwrap();
+        assert_eq!(t.docs[0].entry.typ, "80000000");
+        assert_eq!(t.docs[0].meta.collection_type, "DocumentType");
+        assert_eq!(t.docs[0].files[0].entry_name, "d.metadata");
+        let back: serde_json::Value = serde_json::to_value(&t).unwrap();
+        assert_eq!(back, serde_json::from_str::<serde_json::Value>(go).unwrap());
+        let empty: HashTree = serde_json::from_str(r#"{"Hash":"","Generation":0,"Docs":null,"SchemaVersion":""}"#).unwrap();
+        assert!(empty.docs.is_empty());
+    }
+}

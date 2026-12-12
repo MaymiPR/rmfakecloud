@@ -1,0 +1,14 @@
+id: test
+email: test
+emailverified: true
+password: $argon2id$v=19$m=3072,t=5,p=4$RTYiUrlwKjxvkShsg1wQMQ$JidN4mPCsYx/9BNBcbvbaR1WIgnq4rFVCIjpQmOXdRY
+name: ""
+nickname: ""
+givenname: ""
+familyname: ""
+createdat: 2026-12-11T23:46:57.821487001Z
+updatedat: 2026-12-11T23:46:57.821487149Z
+isadmin: true
+sync15: true
+additionalscopes: []
+integrations: []

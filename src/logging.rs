@@ -1,0 +1,116 @@
+//! Logging in the logrus text layout (`time="…" level=info msg="…"`) so existing log filters
+//! (e.g. the documented fail2ban rules) keep matching. `LOGFORMAT=json` switches to one JSON object per line.
+
+use crate::config::{ENV_LOG_FILE, ENV_LOG_FORMAT, ENV_LOG_LEVEL};
+use std::fmt::Write as _;
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+use tracing::field::{Field, Visit};
+use tracing::{Event, Level, Subscriber};
+use tracing_subscriber::fmt::format::Writer;
+use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, MakeWriter};
+use tracing_subscriber::registry::LookupSpan;
+
+struct Logrus {
+    json: bool,
+}
+
+#[derive(Default)]
+struct MessageVisitor {
+    message: String,
+    extra: String,
+}
+
+impl Visit for MessageVisitor {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            let _ = write!(self.message, "{value:?}");
+        } else if !field.name().starts_with("log.") {
+            let _ = write!(self.extra, " {}={:?}", field.name(), value);
+        }
+    }
+}
+
+fn level_name(l: &Level) -> &'static str {
+    match *l {
+        Level::ERROR => "error",
+        Level::WARN => "warning",
+        Level::INFO => "info",
+        Level::DEBUG => "debug",
+        Level::TRACE => "trace",
+    }
+}
+
+impl<S, N> FormatEvent<S, N> for Logrus
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+    N: for<'a> FormatFields<'a> + 'static,
+{
+    fn format_event(&self, _ctx: &FmtContext<'_, S, N>, mut w: Writer<'_>, event: &Event<'_>) -> std::fmt::Result {
+        let mut v = MessageVisitor::default();
+        event.record(&mut v);
+        let time = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
+        let level = level_name(event.metadata().level());
+        let msg = format!("{}{}", v.message, v.extra);
+        if self.json {
+            writeln!(w, "{}", serde_json::json!({"level": level, "msg": msg, "time": time.to_string()}))
+        } else {
+            // serde_json quoting equals Go's %q for everything a log line contains
+            writeln!(w, "time=\"{time}\" level={level} msg={}", serde_json::Value::String(msg))
+        }
+    }
+}
+
+/// Writes to stderr and, when configured, appends to the log file.
+#[derive(Clone)]
+struct Tee {
+    file: Option<Arc<Mutex<std::fs::File>>>,
+}
+
+impl Write for Tee {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let _ = std::io::stderr().write_all(buf);
+        if let Some(f) = &self.file {
+            let _ = f.lock().unwrap().write_all(buf);
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> MakeWriter<'a> for Tee {
+    type Writer = Tee;
+    fn make_writer(&'a self) -> Tee {
+        self.clone()
+    }
+}
+
+pub fn init() {
+    let level = match std::env::var(ENV_LOG_LEVEL).unwrap_or_default().to_lowercase().as_str() {
+        "trace" => Level::TRACE,
+        "debug" => Level::DEBUG,
+        "warn" | "warning" => Level::WARN,
+        "error" | "fatal" | "panic" => Level::ERROR,
+        _ => Level::INFO,
+    };
+    let file = match std::env::var(ENV_LOG_FILE) {
+        Ok(name) if !name.is_empty() => match std::fs::OpenOptions::new().create(true).append(true).open(&name) {
+            Ok(f) => Some(Arc::new(Mutex::new(f))),
+            Err(_) => {
+                eprintln!("cannot open log file '{name}' for writing");
+                None
+            }
+        },
+        _ => None,
+    };
+    let json = std::env::var(ENV_LOG_FORMAT).map(|f| f == "json").unwrap_or(false);
+    // our own events at the chosen level, dependencies only when they have something to complain about
+    let filter = tracing_subscriber::filter::Targets::new().with_target("rmfakecloud", level).with_default(Level::WARN);
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    let _ = tracing_subscriber::registry().with(tracing_subscriber::fmt::layer().event_format(Logrus { json }).with_writer(Tee { file }).with_filter(filter)).try_init();
+}
+
+use tracing_subscriber::Layer;

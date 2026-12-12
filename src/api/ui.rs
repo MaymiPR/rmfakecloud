@@ -1,0 +1,841 @@
+//! Backend of the web ui (`/ui/api`): login, documents, users, integrations, pairing codes, screenshare.
+
+use super::device::{download_response, DirectMessage};
+use super::{bad_req, bytes_response, err500, file_response, parse_json, status, Admin, Web, COOKIE_NAME, S};
+use crate::auth::{self, Audience, WebUserClaims};
+use crate::hub::{DocumentNotification, DOC_ADDED, DOC_DELETED};
+use crate::integrations;
+use crate::storage::tree::{self, DocumentExists, HashTree};
+use crate::storage::Document;
+use crate::user::{IntegrationConfig, User};
+use crate::util::{rfc3339nano, sanitize};
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, Multipart, Path, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, head, post, put};
+use axum::{Json, Router};
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+const WEB_DEVICE: &str = "web";
+const TRASH_ID: &str = "trash";
+
+pub fn routes() -> Router<S> {
+    Router::new()
+        .route("/ui/api/register", post(register))
+        .route("/ui/api/login", post(login))
+        .route("/ui/api/logout", get(logout))
+        .route("/ui/api/", head(|_: Web| async { StatusCode::OK }))
+        .route("/ui/api/sync", get(sync))
+        .route("/ui/api/newcode", get(new_code))
+        .route("/ui/api/passcode/resets", get(list_passcode_resets))
+        .route("/ui/api/passcode/resets/{uuid}/approve", post(approve_passcode_reset))
+        .route("/ui/api/passcode/resets/{uuid}", delete(dismiss_passcode_reset))
+        .route("/ui/api/profile", post(change_password))
+        .route("/ui/api/documents", get(list_documents).put(update_document))
+        .route("/ui/api/documents/upload", post(create_document))
+        .route("/ui/api/documents/{docid}", get(get_document).delete(delete_document))
+        .route("/ui/api/documents/{docid}/metadata", get(|_: Web| async { Json("TODO") }))
+        .route("/ui/api/folders", post(create_folder))
+        .route("/ui/api/integrations", get(list_integrations).post(create_integration))
+        .route("/ui/api/integrations/{intid}", get(get_integration).put(update_integration).delete(delete_integration))
+        .route("/ui/api/integrations/{intid}/explore/{*path}", get(explore_integration))
+        .route("/ui/api/integrations/{intid}/metadata/{*path}", get(metadata_integration))
+        .route("/ui/api/integrations/{intid}/download/{*path}", get(download_integration))
+        .route("/ui/api/screenshare/room", get(screenshare_join_active))
+        .route("/ui/api/screenshare/room/{room}", get(screenshare_get_room).delete(screenshare_delete_room))
+        .route("/ui/api/screenshare/offer", get(screenshare_get_offer))
+        .route("/ui/api/screenshare/room/{room}/answer", post(screenshare_send_answer))
+        .route("/ui/api/users", get(get_users).put(update_user).post(create_user))
+        .route("/ui/api/users/{userid}", get(get_user).delete(delete_user))
+}
+
+fn err_json(code: StatusCode, msg: impl std::fmt::Display) -> Response {
+    (code, Json(json!({ "error": msg.to_string() }))).into_response()
+}
+
+fn client_ip(app: &S, addr: &SocketAddr, headers: &HeaderMap) -> String {
+    if app.cfg.trust_proxy {
+        let h = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).map(|v| v.split(',').next().unwrap_or("").trim().to_string()).filter(|v| !v.is_empty());
+        if let Some(ip) = h("x-forwarded-for").or_else(|| h("x-real-ip")) {
+            return ip;
+        }
+    }
+    addr.ip().to_canonical().to_string()
+}
+
+// ---- accounts
+
+#[derive(Deserialize)]
+struct LoginForm {
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    password: String,
+}
+
+async fn register(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
+    if !app.cfg.registration_open {
+        return status(StatusCode::BAD_REQUEST);
+    }
+    let ip = client_ip(&app, &addr, &headers);
+    if ip != "::1" && ip != "127.0.0.1" {
+        return err_json(StatusCode::FORBIDDEN, "Registrations are closed");
+    }
+    let Ok(form) = serde_json::from_slice::<LoginForm>(&body) else { return status(StatusCode::BAD_REQUEST) };
+    if app.st.get_user(&form.email).is_ok() {
+        return bad_req("already taken");
+    }
+    let user = match User::new(&form.email, &form.password) {
+        Ok(u) if !u.id.is_empty() => u,
+        _ => return status(StatusCode::BAD_REQUEST),
+    };
+    match app.st.register_user(&user) {
+        Ok(()) => Json(user.to_ui_json()).into_response(),
+        Err(e) => err500(e),
+    }
+}
+
+async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
+    let Ok(form) = serde_json::from_slice::<LoginForm>(&body) else { return status(StatusCode::BAD_REQUEST) };
+    let ip = client_ip(&app, &addr, &headers);
+    // with an empty user directory the first login becomes the admin account
+    if app.create_first_user.compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        tracing::info!("Creating an admin user");
+        let created = User::new(&form.email, &form.password).and_then(|mut u| {
+            u.is_admin = true;
+            app.st.register_user(&u)
+        });
+        if let Err(e) = created {
+            app.create_first_user.store(true, Ordering::SeqCst);
+            return err500(format!("[login] Register {e}"));
+        }
+    }
+    let user = match app.st.get_user(&form.email) {
+        Ok(u) => u,
+        Err(e) => {
+            tracing::error!("[ui] {e} cannot load user, login failed ip: {ip}");
+            return status(StatusCode::UNAUTHORIZED);
+        }
+    };
+    // argon2 is deliberately slow, keep it off the async workers
+    let (u, pw) = (user.clone(), form.password.clone());
+    let ok = tokio::task::spawn_blocking(move || u.check_password(&pw)).await.ok().and_then(|r| r.ok()).unwrap_or(false);
+    if !ok {
+        tracing::warn!("[ui] wrong password for: {}, login failed ip: {ip}", form.email);
+        return status(StatusCode::UNAUTHORIZED);
+    }
+    let lifetime = chrono::Duration::hours(24);
+    let claims = WebUserClaims {
+        user_id: user.id.clone(),
+        browser_id: uuid::Uuid::new_v4().to_string(),
+        email: user.email.clone(),
+        scopes: if user.sync15 { "sync15".into() } else { String::new() },
+        roles: vec![if user.is_admin { auth::ADMIN_ROLE.to_string() } else { "User".to_string() }],
+        iss: "rmFake WEB".into(),
+        aud: Audience::Many(vec![auth::WEB_USAGE.into()]),
+        exp: (Utc::now() + lifetime).timestamp(),
+    };
+    let token = match auth::sign(&claims, &app.cfg.jwt_secret_key) {
+        Ok(t) => t,
+        Err(e) => return err500(e),
+    };
+    let secure = if app.cfg.https_cookie { "; Secure" } else { "" };
+    let cookie = format!("{COOKIE_NAME}={token}; Path=/; Max-Age={}; HttpOnly{secure}; SameSite=Strict", lifetime.num_seconds());
+    ([(header::SET_COOKIE, cookie)], token).into_response()
+}
+
+async fn logout(State(app): State<S>) -> Response {
+    let secure = if app.cfg.https_cookie { "; Secure" } else { "" };
+    ([(header::SET_COOKIE, format!("{COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly{secure}; SameSite=Strict"))], StatusCode::OK).into_response()
+}
+
+#[derive(Deserialize)]
+struct ResetPasswordForm {
+    #[serde(default)]
+    userid: String,
+    #[serde(rename = "currentPassword", default)]
+    current_password: String,
+    #[serde(rename = "newPassword", default)]
+    new_password: String,
+}
+
+async fn change_password(State(app): State<S>, web: Web, body: Bytes) -> Response {
+    let req: ResetPasswordForm = match parse_json(&body) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let Ok(mut user) = app.st.get_user(&req.userid) else { return status(StatusCode::BAD_REQUEST) };
+    if user.id != web.uid {
+        return bad_req("cant do that");
+    }
+    if !user.check_password(&req.current_password).unwrap_or(false) {
+        return bad_req("Invalid email or password");
+    }
+    if !req.new_password.is_empty() && user.set_password(&req.new_password).is_err() {
+        return status(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    user.updated_at = Utc::now().fixed_offset();
+    match app.st.update_user(&user) {
+        Ok(()) => Json(user.to_ui_json()).into_response(),
+        Err(e) => err500(e),
+    }
+}
+
+async fn new_code(State(app): State<S>, web: Web) -> Response {
+    match app.st.get_user(&web.uid) {
+        Ok(user) => Json(app.codes.new_code(&user.id)).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn sync(State(app): State<S>, web: Web) -> StatusCode {
+    app.hub.notify_sync(&web.uid, &web.browser_id);
+    StatusCode::OK
+}
+
+// ---- passcode reset approval
+
+async fn list_passcode_resets(State(app): State<S>, web: Web) -> Response {
+    Json(app.passcodes.list_for_user(&web.uid)).into_response()
+}
+
+async fn dismiss_passcode_reset(State(app): State<S>, web: Web, Path(uuid): Path<String>) -> StatusCode {
+    if app.passcodes.delete(&web.uid, &uuid) {
+        StatusCode::OK
+    } else {
+        StatusCode::NOT_FOUND
+    }
+}
+
+async fn approve_passcode_reset(State(app): State<S>, web: Web, Path(uuid): Path<String>) -> StatusCode {
+    match app.passcodes.approve(&web.uid, &uuid) {
+        Some(reset) => {
+            app.hub.notify_passcode_reset(&web.uid, &reset.device_id, &reset.device_name, &reset.request_id);
+            tracing::info!("[ui-passcode] approved reset request {} for device {}", reset.request_id, reset.device_id);
+            StatusCode::OK
+        }
+        None => StatusCode::NOT_FOUND,
+    }
+}
+
+// ---- documents
+
+struct InternalDoc {
+    id: String,
+    last_modified: String,
+    typ: String,
+    file_type: String,
+    name: String,
+    parent: String,
+    size: i64,
+}
+
+fn zero_time() -> String {
+    "0001-01-01T00:00:00Z".into()
+}
+
+/// The tablet stores timestamps as milliseconds since the epoch.
+fn millis_to_time(ms: &str) -> String {
+    ms.parse::<i64>().ok().and_then(DateTime::<Utc>::from_timestamp_millis).filter(|t| chrono::Datelike::year(t) <= 9999).map(rfc3339nano).unwrap_or_else(zero_time)
+}
+
+/// Builds the nested tree the ui renders: folders first, then by name; orphans go to the root.
+fn document_tree(mut docs: Vec<InternalDoc>) -> Value {
+    docs.sort_by(|a, b| (a.typ != tree::COLLECTION_TYPE).cmp(&(b.typ != tree::COLLECTION_TYPE)).then_with(|| a.name.cmp(&b.name)));
+    let folders: std::collections::HashSet<&str> = docs.iter().filter(|d| d.typ == tree::COLLECTION_TYPE).map(|d| d.id.as_str()).collect();
+    let mut children: HashMap<&str, Vec<usize>> = HashMap::new();
+    let (mut root, mut trash) = (Vec::new(), Vec::new());
+    for (i, d) in docs.iter().enumerate() {
+        match d.parent.as_str() {
+            TRASH_ID => trash.push(i),
+            "" => root.push(i),
+            p if folders.contains(p) && p != d.id => children.entry(p).or_default().push(i),
+            _ => root.push(i),
+        }
+    }
+    fn build(i: usize, docs: &[InternalDoc], children: &HashMap<&str, Vec<usize>>, depth: usize) -> Value {
+        let d = &docs[i];
+        if d.typ == tree::COLLECTION_TYPE {
+            // the depth limit only guards against parent cycles in corrupt metadata
+            let kids: Vec<Value> = if depth > 64 { vec![] } else { children.get(d.id.as_str()).map(|c| c.iter().map(|k| build(*k, docs, children, depth + 1)).collect()).unwrap_or_default() };
+            json!({"id": d.id, "name": d.name, "children": kids, "lastModified": d.last_modified, "isFolder": true})
+        } else {
+            json!({"id": d.id, "name": d.name, "type": d.file_type, "lastModified": d.last_modified, "size": d.size})
+        }
+    }
+    let list = |ids: &[usize]| -> Vec<Value> { ids.iter().map(|i| build(*i, &docs, &children, 0)).collect() };
+    json!({"Entries": list(&root), "Trash": list(&trash)})
+}
+
+fn tree_from_hash_tree(t: &HashTree) -> Value {
+    document_tree(
+        t.docs
+            .iter()
+            .filter(|d| !d.meta.deleted)
+            .map(|d| InternalDoc {
+                id: d.entry.entry_name.clone(),
+                parent: d.meta.parent.clone(),
+                name: d.meta.document_name.clone(),
+                typ: d.meta.collection_type.clone(),
+                last_modified: millis_to_time(&d.meta.last_modified),
+                file_type: d.payload_type.clone(),
+                size: d.display_size(),
+            })
+            .collect(),
+    )
+}
+
+async fn list_documents(State(app): State<S>, web: Web) -> Response {
+    let tree = if web.sync15 {
+        app.st.cached_tree(&web.uid).map(|t| tree_from_hash_tree(&t))
+    } else {
+        app.st.get_all_metadata(&web.uid).map(|docs| {
+            document_tree(
+                docs.into_iter()
+                    .map(|d| InternalDoc {
+                        last_modified: DateTime::parse_from_rfc3339(&d.modified_client).map(|t| rfc3339nano(t.to_utc())).unwrap_or_else(|_| zero_time()),
+                        id: d.id,
+                        parent: d.parent,
+                        name: d.vissible_name,
+                        typ: d.typ,
+                        file_type: "TODO".into(),
+                        size: 0,
+                    })
+                    .collect(),
+            )
+        })
+    };
+    match tree {
+        Ok(t) => Json(t).into_response(),
+        Err(e) => err500(e),
+    }
+}
+
+async fn get_document(State(app): State<S>, web: Web, Path(docid): Path<String>, Query(q): Query<HashMap<String, String>>) -> Response {
+    let docid = sanitize(&docid);
+    let export_type = q.get("type").map(|s| s.as_str()).unwrap_or("pdf");
+    tracing::info!("exporting {docid} as {export_type}");
+    if !web.sync15 {
+        if export_type != "pdf" {
+            return err500("only pdf export is supported for sync 1.0 documents");
+        }
+        let st = app.st.clone();
+        let uid = web.uid.clone();
+        return match tokio::task::spawn_blocking(move || st.export_document(&uid, &docid)).await {
+            Ok(Ok(path)) => file_response(&path, None, "application/octet-stream"),
+            Ok(Err(e)) => err500(e),
+            Err(e) => err500(e),
+        };
+    }
+    let st = app.st.clone();
+    let (uid, id, rmdoc) = (web.uid.clone(), docid.clone(), export_type == "rmdoc");
+    let result = tokio::task::spawn_blocking(move || if rmdoc { st.export_rmdoc(&uid, &id) } else { st.export_blob_pdf(&uid, &id) }).await;
+    match result {
+        Ok(Ok(data)) => {
+            let mut resp = bytes_response(data, "application/octet-stream");
+            if rmdoc {
+                if let Ok(v) = format!("attachment; filename=\"{docid}.rmdoc\"").parse() {
+                    resp.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+                }
+            }
+            resp
+        }
+        Ok(Err(e)) => err500(e),
+        Err(e) => err500(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct UpdateDoc {
+    #[serde(rename = "documentId", default)]
+    document_id: String,
+    #[serde(rename = "parentId", default)]
+    parent_id: String,
+    #[serde(default)]
+    name: String,
+}
+
+async fn update_document(State(app): State<S>, web: Web, body: Bytes) -> Response {
+    let upd: UpdateDoc = match parse_json(&body) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    if upd.document_id.is_empty() {
+        return bad_req("documentId is required");
+    }
+    let res: anyhow::Result<()> = if web.sync15 {
+        app.st.update_blob_document(&web.uid, &upd.document_id, &upd.name, &upd.parent_id).map(|()| {
+            app.hub.notify_sync(&web.uid, &web.browser_id);
+        })
+    } else {
+        app.st.get_metadata(&web.uid, &upd.document_id).and_then(|mut m| {
+            m.vissible_name = upd.name.clone();
+            m.parent = upd.parent_id.clone();
+            m.version += 1;
+            app.st.update_metadata(&web.uid, &m)?;
+            let ntf = DocumentNotification { id: m.id, typ: m.typ, version: m.version, parent: m.parent, name: m.vissible_name };
+            app.hub.notify(&web.uid, WEB_DEVICE, &ntf, DOC_ADDED);
+            Ok(())
+        })
+    };
+    match res {
+        Ok(()) => status(StatusCode::OK),
+        Err(e) => bad_req(e),
+    }
+}
+
+async fn delete_document(State(app): State<S>, web: Web, Path(docid): Path<String>) -> Response {
+    let res = if web.sync15 {
+        app.st.delete_blob_document(&web.uid, &docid).map(|()| {
+            app.hub.notify_sync(&web.uid, &web.browser_id);
+        })
+    } else {
+        app.st.remove_document(&web.uid, &docid).map(|()| {
+            app.hub.notify(&web.uid, WEB_DEVICE, &DocumentNotification { id: docid.clone(), ..Default::default() }, DOC_DELETED);
+        })
+    };
+    match res {
+        Ok(()) => status(StatusCode::OK),
+        Err(e) => bad_req(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct NewFolder {
+    #[serde(rename = "parentId", default)]
+    parent_id: String,
+    #[serde(default)]
+    name: String,
+}
+
+async fn create_folder(State(app): State<S>, web: Web, body: Bytes) -> Response {
+    let req: NewFolder = match parse_json(&body) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let res = if web.sync15 {
+        app.st.create_blob_folder(&web.uid, &req.name, &req.parent_id).inspect(|_| {
+            app.hub.notify_sync(&web.uid, &web.browser_id);
+        })
+    } else {
+        app.st.create_folder(&web.uid, &req.name, &req.parent_id).inspect(|doc| {
+            let ntf = DocumentNotification { id: doc.id.clone(), typ: tree::COLLECTION_TYPE.into(), version: 1, parent: req.parent_id.clone(), name: doc.name.clone() };
+            app.hub.notify(&web.uid, WEB_DEVICE, &ntf, DOC_ADDED);
+        })
+    };
+    match res {
+        Ok(doc) => Json(doc).into_response(),
+        Err(e) => err500(e),
+    }
+}
+
+async fn create_document(State(app): State<S>, web: Web, mut form: Multipart) -> Response {
+    let mut parent = String::new();
+    let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
+    let cleanup = |files: &[(String, std::path::PathBuf)]| {
+        for (_, p) in files {
+            let _ = std::fs::remove_file(p);
+        }
+    };
+    loop {
+        let field = match form.next_field().await {
+            Ok(Some(f)) => f,
+            Ok(None) => break,
+            Err(_) => {
+                cleanup(&files);
+                return bad_req("not multiform");
+            }
+        };
+        match field.name().unwrap_or("") {
+            "parent" => {
+                let p = field.text().await.unwrap_or_default();
+                if p != "root" {
+                    parent = p;
+                }
+            }
+            "file" => {
+                let name = crate::util::base_name(field.file_name().unwrap_or(""));
+                let tmp = match app.st.temp_path(&web.uid) {
+                    Ok(p) => p,
+                    Err(e) => return err500(e),
+                };
+                if super::stream_to_file(field, &tmp).await.is_err() {
+                    cleanup(&files);
+                    return bad_req("cant open attachment");
+                }
+                files.push((name, tmp));
+            }
+            _ => {}
+        }
+    }
+    let mut docs: Vec<Document> = Vec::new();
+    for (i, (name, tmp)) in files.iter().enumerate() {
+        tracing::info!("[ui] Uploading {name}");
+        let st = app.st.clone();
+        let (uid, n, par, path, sync15) = (web.uid.clone(), name.clone(), parent.clone(), tmp.clone(), web.sync15);
+        let res = tokio::task::spawn_blocking(move || {
+            if sync15 {
+                st.create_blob_document(&uid, &n, &par, &path)
+            } else {
+                let r = st.create_document(&uid, &n, &par, &path);
+                let _ = std::fs::remove_file(&path);
+                r
+            }
+        })
+        .await
+        .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+        match res {
+            Ok(doc) => {
+                if !web.sync15 {
+                    let ntf = DocumentNotification { id: doc.id.clone(), typ: tree::DOCUMENT_TYPE.into(), version: 1, parent: parent.clone(), name: doc.name.clone() };
+                    app.hub.notify(&web.uid, WEB_DEVICE, &ntf, DOC_ADDED);
+                }
+                docs.push(doc);
+            }
+            Err(e) => {
+                cleanup(&files[i..]);
+                if !docs.is_empty() && web.sync15 {
+                    app.hub.notify_sync(&web.uid, &uuid::Uuid::new_v4().to_string());
+                }
+                return match e.downcast_ref::<DocumentExists>() {
+                    Some(exists) => (StatusCode::CONFLICT, Json(json!({"error": e.to_string(), "docId": exists.doc_id}))).into_response(),
+                    None => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
+                };
+            }
+        }
+    }
+    if web.sync15 {
+        app.hub.notify_sync(&web.uid, &uuid::Uuid::new_v4().to_string());
+    }
+    Json(docs).into_response()
+}
+
+// ---- users (admin)
+
+fn vm_user(u: &User, with_integrations: bool) -> Value {
+    let mut v = json!({"userid": u.id, "email": u.email, "name": u.name, "isAdmin": u.is_admin, "CreatedAt": u.created_at.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)});
+    if with_integrations && !u.integrations.is_empty() {
+        v["integrations"] = json!(u.integrations.iter().map(|i| i.name.clone()).collect::<Vec<_>>());
+    }
+    v
+}
+
+async fn get_users(State(app): State<S>, _a: Admin) -> Response {
+    match app.st.get_users() {
+        Ok(users) => Json(users.iter().map(|u| vm_user(u, false)).collect::<Vec<_>>()).into_response(),
+        Err(_) => err_json(StatusCode::INTERNAL_SERVER_ERROR, "Unable to get users."),
+    }
+}
+
+async fn get_user(State(app): State<S>, _a: Admin, Path(uid): Path<String>) -> Response {
+    match app.st.get_user(&uid) {
+        Ok(u) => Json(vm_user(&u, true)).into_response(),
+        Err(e) => bad_req(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct VmUser {
+    #[serde(default)]
+    userid: String,
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    newpassword: String,
+}
+
+async fn update_user(State(app): State<S>, _a: Admin, body: Bytes) -> Response {
+    let Ok(req) = serde_json::from_slice::<VmUser>(&body) else { return status(StatusCode::BAD_REQUEST) };
+    let Ok(mut user) = app.st.get_user(&req.userid) else { return status(StatusCode::INTERNAL_SERVER_ERROR) };
+    if !req.newpassword.is_empty() && user.set_password(&req.newpassword).is_err() {
+        return status(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    if !req.email.is_empty() {
+        user.email = req.email;
+    }
+    user.updated_at = Utc::now().fixed_offset();
+    match app.st.update_user(&user) {
+        Ok(()) => status(StatusCode::ACCEPTED),
+        Err(e) => err500(e),
+    }
+}
+
+async fn delete_user(State(app): State<S>, a: Admin, Path(uid): Path<String>) -> Response {
+    if crate::util::sanitize_uid(&uid) == a.0.uid {
+        return bad_req("can't remove current user");
+    }
+    match app.st.remove_user(&uid) {
+        Ok(()) => status(StatusCode::ACCEPTED),
+        Err(e) => err500(e),
+    }
+}
+
+async fn create_user(State(app): State<S>, _a: Admin, body: Bytes) -> Response {
+    let req: VmUser = match parse_json(&body) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    if req.userid.is_empty() || req.newpassword.is_empty() {
+        return bad_req("userid and newpassword are required");
+    }
+    if crate::email::parse_address(&req.email).is_err() {
+        return bad_req("email is not a valid address");
+    }
+    let mut user = match User::new(&req.userid, &req.newpassword) {
+        Ok(u) if !u.id.is_empty() => u,
+        _ => return bad_req("invalid userid"),
+    };
+    user.email = req.email;
+    // never overwrite an existing account
+    match app.st.register_user(&user) {
+        Ok(()) => status(StatusCode::CREATED),
+        Err(_) if app.st.get_user(&user.id).is_ok() => bad_req("user already exists"),
+        Err(e) => err500(e),
+    }
+}
+
+// ---- integrations
+
+fn load_user(app: &S, web: &Web) -> Result<User, Response> {
+    app.st.get_user(&web.uid).map_err(|_| status(StatusCode::UNAUTHORIZED))
+}
+
+async fn list_integrations(State(app): State<S>, web: Web) -> Response {
+    match load_user(&app, &web) {
+        Ok(u) => Json(u.integrations.iter().map(|i| i.to_ui_json()).collect::<Vec<_>>()).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// A local directory integration reads the server's disk, so it can only be set up in the profile file.
+fn warn_localfs(int: &IntegrationConfig) -> Response {
+    let yaml = serde_yaml::to_string(&json!({"integrations": [int]})).unwrap_or_default();
+    err_json(StatusCode::FORBIDDEN, format!("To avoid security issues with local directory integration, you have to manually edit your .userprofile file:\n\n{yaml}"))
+}
+
+async fn create_integration(State(app): State<S>, web: Web, body: Bytes) -> Response {
+    let mut int = match parse_json::<Value>(&body).and_then(|v| IntegrationConfig::from_ui_json(v).map_err(bad_req)) {
+        Ok(i) => i,
+        Err(r) => return r,
+    };
+    int.id = uuid::Uuid::new_v4().to_string();
+    if int.provider == integrations::LOCALFS {
+        return warn_localfs(&int);
+    }
+    let mut user = match load_user(&app, &web) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    user.integrations.push(int.clone());
+    match app.st.update_user(&user) {
+        Ok(()) => Json(int.to_ui_json()).into_response(),
+        Err(e) => err500(e),
+    }
+}
+
+async fn get_integration(State(app): State<S>, web: Web, Path(intid): Path<String>) -> Response {
+    let user = match load_user(&app, &web) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    match user.integrations.iter().find(|i| i.id == sanitize(&intid)) {
+        Some(i) => Json(i.to_ui_json()).into_response(),
+        None => status(StatusCode::NOT_FOUND),
+    }
+}
+
+async fn update_integration(State(app): State<S>, web: Web, Path(intid): Path<String>, body: Bytes) -> Response {
+    let mut int = match parse_json::<Value>(&body).and_then(|v| IntegrationConfig::from_ui_json(v).map_err(bad_req)) {
+        Ok(i) => i,
+        Err(r) => return r,
+    };
+    if int.provider == integrations::LOCALFS {
+        return warn_localfs(&int);
+    }
+    let mut user = match load_user(&app, &web) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let intid = sanitize(&intid);
+    let Some(slot) = user.integrations.iter_mut().find(|i| i.id == intid) else { return status(StatusCode::NOT_FOUND) };
+    // an existing local directory integration can not be repointed from the ui either
+    if slot.provider == integrations::LOCALFS {
+        return warn_localfs(&int);
+    }
+    int.id = slot.id.clone();
+    *slot = int.clone();
+    match app.st.update_user(&user) {
+        Ok(()) => Json(int.to_ui_json()).into_response(),
+        Err(e) => err500(e),
+    }
+}
+
+async fn delete_integration(State(app): State<S>, web: Web, Path(intid): Path<String>) -> Response {
+    let mut user = match load_user(&app, &web) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let intid = sanitize(&intid);
+    let before = user.integrations.len();
+    user.integrations.retain(|i| i.id != intid);
+    if user.integrations.len() == before {
+        return status(StatusCode::NOT_FOUND);
+    }
+    match app.st.update_user(&user) {
+        Ok(()) => status(StatusCode::ACCEPTED),
+        Err(e) => err500(e),
+    }
+}
+
+fn provider_for(app: &S, web: &Web, intid: &str) -> Result<integrations::StorageProvider, Response> {
+    let user = app.st.get_user(&web.uid).map_err(err500)?;
+    integrations::storage_provider(&user, &sanitize(intid)).map_err(err500)
+}
+
+async fn explore_integration(State(app): State<S>, web: Web, Path((intid, path)): Path<(String, String)>) -> Response {
+    let provider = match provider_for(&app, &web, &intid) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let folder = match sanitize(&path) {
+        f if f.is_empty() => "root".to_string(),
+        f => f,
+    };
+    match provider.list(&folder, 2).await {
+        Ok(f) => Json(f).into_response(),
+        Err(e) => err500(e),
+    }
+}
+
+async fn metadata_integration(State(app): State<S>, web: Web, Path((intid, path)): Path<(String, String)>) -> Response {
+    match provider_for(&app, &web, &intid).and_then(|p| p.metadata(&sanitize(&path)).map_err(err500)) {
+        Ok(m) => Json(m).into_response(),
+        Err(r) => r,
+    }
+}
+
+async fn download_integration(State(app): State<S>, web: Web, Path((intid, path)): Path<(String, String)>) -> Response {
+    let provider = match provider_for(&app, &web, &intid) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match provider.download(&sanitize(&path)).await {
+        Ok(dl) => download_response(dl, "application/octet-stream"),
+        Err(e) => err500(e),
+    }
+}
+
+// ---- screenshare viewer
+
+async fn screenshare_join_active(State(app): State<S>, web: Web) -> Response {
+    match app.rooms.find_active_room(&web.uid) {
+        Some(room_id) => Json(json!({"roomId": room_id, "clients": app.rooms.clients(&room_id), "iceServers": app.cfg.ice_servers})).into_response(),
+        None => err_json(StatusCode::NOT_FOUND, "no active room"),
+    }
+}
+
+async fn screenshare_get_room(State(app): State<S>, web: Web, Path(room): Path<String>) -> Response {
+    match app.rooms.room_info(&room) {
+        Some((created, clients)) if app.rooms.room_owner(&room).as_deref() == Some(web.uid.as_str()) => Json(json!({"roomId": room, "createdAt": rfc3339nano(created), "clients": clients})).into_response(),
+        _ => err_json(StatusCode::NOT_FOUND, "room not found"),
+    }
+}
+
+/// Asks the tablet for a webrtc offer and waits (long poll) until it and its ice candidates arrived.
+async fn screenshare_get_offer(State(app): State<S>, web: Web) -> Response {
+    let client_id = web.browser_id.clone();
+    let Some(room_id) = app.rooms.find_active_room(&web.uid) else { return err_json(StatusCode::NOT_FOUND, "no active room") };
+    let request = json!({"type": "request-offer", "clientId": client_id});
+    app.rooms.add_broadcast(&room_id, &client_id, request.clone());
+    app.hub.notify_screenshare(&web.uid, &client_id, &json!({"type": "request-offer", "clientId": client_id, "sourceDeviceID": client_id}));
+    // tablets on 3.27+ listen on mqtt instead of the notification socket
+    if app.mqtt.has_connected_client(&web.uid) {
+        if let Some(owner) = app.rooms.clients(&room_id).into_iter().find(|c| c.is_owner) {
+            let msg = json!({"type": "broadcast", "clientId": client_id, "payload": request});
+            app.mqtt.publish_signaling(&web.uid, &owner.client_id, msg.to_string().as_bytes());
+        }
+    }
+    match app.rooms.wait_for_offer(&room_id, 1, Duration::from_secs(30)).await {
+        Some(msgs) => Json(json!({"roomId": room_id, "messages": msgs, "iceServers": app.cfg.ice_servers})).into_response(),
+        None => err_json(StatusCode::GATEWAY_TIMEOUT, "timeout waiting for offer"),
+    }
+}
+
+async fn screenshare_send_answer(State(app): State<S>, web: Web, Path(room): Path<String>, body: Bytes) -> Response {
+    if app.rooms.room_owner(&room).as_deref() != Some(web.uid.as_str()) {
+        return err_json(StatusCode::NOT_FOUND, "room not found");
+    }
+    let Ok(msg) = serde_json::from_slice::<DirectMessage>(&body) else { return bad_req("invalid body") };
+    if !msg.payload.is_object() {
+        return bad_req("invalid payload");
+    }
+    let client_id = web.browser_id.clone();
+    app.rooms.add_direct(&room, &client_id, &msg.target_client_id, msg.payload.clone());
+    let mut inner = msg.payload.clone();
+    inner["sourceDeviceID"] = json!(client_id);
+    app.hub.notify_screenshare(&web.uid, &client_id, &inner);
+    if app.mqtt.has_connected_client(&web.uid) {
+        let out = json!({"type": "direct", "clientId": client_id, "payload": msg.payload});
+        app.mqtt.publish_signaling(&web.uid, &msg.target_client_id, out.to_string().as_bytes());
+    }
+    status(StatusCode::ACCEPTED)
+}
+
+async fn screenshare_delete_room(State(app): State<S>, web: Web, Path(_room): Path<String>) -> StatusCode {
+    app.rooms.delete_all_for_user(&web.uid);
+    StatusCode::NO_CONTENT
+}
+
+// keep `put` referenced for routers that only use it through method chaining
+#[allow(unused)]
+fn _routing_marker() -> axum::routing::MethodRouter<S> {
+    put(|| async {})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(id: &str, name: &str, typ: &str, parent: &str) -> InternalDoc {
+        InternalDoc { id: id.into(), last_modified: zero_time(), typ: typ.into(), file_type: "pdf".into(), name: name.into(), parent: parent.into(), size: 1 }
+    }
+
+    #[test]
+    fn tree_layout() {
+        let c = tree::COLLECTION_TYPE;
+        let d = tree::DOCUMENT_TYPE;
+        let t = document_tree(vec![
+            doc("1", "zeta", d, ""),
+            doc("f1", "Folder", c, ""),
+            doc("2", "inner", d, "f1"),
+            doc("f2", "Sub", c, "f1"),
+            doc("3", "deep", d, "f2"),
+            doc("4", "gone", d, "trash"),
+            doc("5", "orphan", d, "missing-folder"),
+            doc("loop", "Loop", c, "loop"),
+        ]);
+        let names = |v: &Value| v.as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(names(&t["Entries"]), ["Folder", "Loop", "orphan", "zeta"]);
+        assert_eq!(names(&t["Trash"]), ["gone"]);
+        let folder = &t["Entries"][0];
+        assert_eq!(folder["isFolder"], true);
+        assert_eq!(names(&folder["children"]), ["Sub", "inner"]);
+        assert_eq!(folder["children"][0]["children"][0]["name"], "deep");
+        assert_eq!(t["Entries"][3]["type"], "pdf");
+        assert_eq!(t["Entries"][3]["size"], 1);
+    }
+
+    #[test]
+    fn tablet_timestamps() {
+        assert_eq!(millis_to_time("1700000000123"), "2023-11-14T22:13:20.123Z");
+        assert_eq!(millis_to_time(""), "0001-01-01T00:00:00Z");
+        assert_eq!(millis_to_time("99999999999999999"), "0001-01-01T00:00:00Z");
+    }
+}

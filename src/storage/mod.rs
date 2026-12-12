@@ -1,0 +1,457 @@
+//! Filesystem storage. The on-disk layout is the Go server's, so an existing DATADIR can be reused:
+//!
+//! ```text
+//! DATADIR/users/<uid>/.userprofile        yaml profile
+//!                     <id>.metadata|.zip  sync 1.0 documents
+//!                     .trash/ .cache/
+//!                     .tree               cached sync 1.5 tree
+//!                     sync/<hash>         sync 1.5 blobs, `root` and `.root.history`
+//! ```
+
+pub mod blob;
+pub mod docs15;
+pub mod tree;
+
+use crate::auth::{self, Audience, StorageClaims};
+use crate::config::{Config, STORAGE_EXPIRATION_MINUTES};
+use crate::user::User;
+use crate::util::{base_name, is_safe_component, lenient_bool, lenient_i64, lenient_string, now_rfc3339nano, sanitize, sanitize_uid};
+use anyhow::{anyhow, bail, Context, Result};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+pub const USER_DIR: &str = "users";
+pub const PROFILE_NAME: &str = ".userprofile";
+pub const TRASH_DIR: &str = ".trash";
+pub const CACHE_DIR: &str = ".cache";
+pub const SYNC_FOLDER: &str = "sync";
+
+pub const ZIP_EXT: &str = ".zip";
+pub const PDF_EXT: &str = ".pdf";
+pub const EPUB_EXT: &str = ".epub";
+pub const RMDOC_EXT: &str = ".rmdoc";
+pub const PAGE_EXT: &str = ".pagedata";
+pub const RM_EXT: &str = ".rm";
+
+/// A document as the legacy (sync 1.0) api sees it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RawMetadata {
+    #[serde(rename = "ID", default, deserialize_with = "lenient_string")]
+    pub id: String,
+    #[serde(rename = "Version", default, deserialize_with = "lenient_i64")]
+    pub version: i64,
+    #[serde(rename = "Message", default, deserialize_with = "lenient_string")]
+    pub message: String,
+    #[serde(rename = "Success", default, deserialize_with = "lenient_bool")]
+    pub success: bool,
+    #[serde(rename = "BlobURLGet", default, deserialize_with = "lenient_string")]
+    pub blob_url_get: String,
+    #[serde(rename = "BlobURLGetExpires", default, deserialize_with = "lenient_string")]
+    pub blob_url_get_expires: String,
+    #[serde(rename = "ModifiedClient", default, deserialize_with = "lenient_string")]
+    pub modified_client: String,
+    #[serde(rename = "Type", default, deserialize_with = "lenient_string")]
+    pub typ: String,
+    #[serde(rename = "VissibleName", default, deserialize_with = "lenient_string")]
+    pub vissible_name: String,
+    #[serde(rename = "CurrentPage", default, deserialize_with = "lenient_i64")]
+    pub current_page: i64,
+    #[serde(rename = "Bookmarked", default, deserialize_with = "lenient_bool")]
+    pub bookmarked: bool,
+    #[serde(rename = "Parent", default, deserialize_with = "lenient_string")]
+    pub parent: String,
+}
+
+/// What document creation hands back to the api layer.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Document {
+    #[serde(rename = "ID")]
+    pub id: String,
+    #[serde(rename = "Type")]
+    pub typ: String,
+    #[serde(rename = "Parent")]
+    pub parent: String,
+    #[serde(rename = "Name")]
+    pub name: String,
+    #[serde(rename = "Version")]
+    pub version: i64,
+}
+
+pub struct Storage {
+    pub cfg: Arc<Config>,
+    /// One lock per user guards the root generation check-and-set.
+    root_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+pub fn ext_of(name: &str) -> &str {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    base.rfind('.').map(|i| &base[i..]).unwrap_or("")
+}
+
+pub fn create_content(ext: &str) -> String {
+    let file_type = ext.trim_start_matches('.');
+    format!(
+        r#"
+{{
+	"dummyDocument": false,
+	"extraMetadata": {{
+		"LastPen": "Finelinerv2",
+		"LastTool": "Finelinerv2",
+		"ThicknessScale": "",
+		"LastFinelinerv2Size": "1"
+	}},
+	"fileType": "{file_type}",
+	"fontName": "",
+	"lastOpenedPage": 0,
+	"lineHeight": -1,
+	"margins": 180,
+	"orientation": "portrait",
+	"pageCount": 0,
+	"pages": [],
+	"textScale": 1,
+	"transform": {{
+		"m11": 1,
+		"m12": 0,
+		"m13": 0,
+		"m21": 0,
+		"m22": 1,
+		"m23": 0,
+		"m31": 0,
+		"m32": 0,
+		"m33": 1
+	}}
+}}
+"#
+    )
+}
+
+/// Writes atomically: temp file in the same directory, then rename.
+pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
+    let dir = path.parent().ok_or_else(|| anyhow!("no parent"))?;
+    let tmp = dir.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
+    let res = (|| -> Result<()> {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        set_private(&f);
+        f.write_all(data)?;
+        f.sync_data().ok();
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+#[cfg(unix)]
+fn set_private(f: &std::fs::File) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+}
+#[cfg(not(unix))]
+fn set_private(_f: &std::fs::File) {}
+
+fn mkdir_private(p: &Path) -> Result<()> {
+    std::fs::create_dir_all(p)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+impl Storage {
+    pub fn new(cfg: Arc<Config>) -> Result<Storage> {
+        let s = Storage { cfg, root_locks: Mutex::new(HashMap::new()) };
+        let users = s.cfg.data_dir.join(USER_DIR);
+        mkdir_private(&users).with_context(|| format!("cannot create the user path {}", users.display()))?;
+        Ok(s)
+    }
+
+    pub(crate) fn root_lock(&self, uid: &str) -> Arc<Mutex<()>> {
+        self.root_locks.lock().unwrap().entry(uid.to_string()).or_default().clone()
+    }
+
+    pub fn user_path(&self, uid: &str) -> Result<PathBuf> {
+        let uid = sanitize_uid(uid);
+        if !is_safe_component(&uid) {
+            bail!("invalid user id");
+        }
+        Ok(self.cfg.data_dir.join(USER_DIR).join(uid))
+    }
+
+    pub fn blob_dir(&self, uid: &str) -> Result<PathBuf> {
+        Ok(self.user_path(uid)?.join(SYNC_FOLDER))
+    }
+
+    pub fn path_from_user(&self, uid: &str, name: &str) -> Result<PathBuf> {
+        let name = base_name(name);
+        if !is_safe_component(&name) {
+            bail!("invalid file name");
+        }
+        Ok(self.user_path(uid)?.join(name))
+    }
+
+    // ---- users
+
+    pub fn get_user(&self, uid: &str) -> Result<User> {
+        if uid.is_empty() {
+            bail!("empty user");
+        }
+        let p = self.path_from_user(uid, PROFILE_NAME)?;
+        let content = std::fs::read_to_string(&p).with_context(|| format!("cannot read profile: {}", p.display()))?;
+        User::deserialize(&content).with_context(|| format!("cannot parse profile: {}", p.display()))
+    }
+
+    pub fn get_users(&self) -> Result<Vec<User>> {
+        let mut users = Vec::new();
+        for entry in std::fs::read_dir(self.cfg.data_dir.join(USER_DIR))? {
+            let entry = entry?;
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                if let Ok(u) = self.get_user(&entry.file_name().to_string_lossy()) {
+                    users.push(u);
+                }
+            }
+        }
+        users.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(users)
+    }
+
+    /// Creates a new profile, fails when the user exists.
+    pub fn register_user(&self, u: &User) -> Result<()> {
+        if u.id.is_empty() {
+            bail!("empty id");
+        }
+        mkdir_private(&self.blob_dir(&u.id)?)?;
+        let p = self.path_from_user(&u.id, PROFILE_NAME)?;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&p)?;
+        set_private(&f);
+        f.write_all(u.serialize()?.as_bytes())?;
+        Ok(())
+    }
+
+    pub fn update_user(&self, u: &User) -> Result<()> {
+        if u.id.is_empty() {
+            bail!("empty id");
+        }
+        mkdir_private(&self.blob_dir(&u.id)?)?;
+        write_atomic(&self.path_from_user(&u.id, PROFILE_NAME)?, u.serialize()?.as_bytes())
+    }
+
+    pub fn remove_user(&self, uid: &str) -> Result<()> {
+        if uid.is_empty() {
+            bail!("empty id");
+        }
+        let p = self.user_path(uid)?;
+        if p.exists() {
+            std::fs::remove_dir_all(p)?;
+        }
+        Ok(())
+    }
+
+    // ---- sync 1.0 metadata
+
+    pub fn get_all_metadata(&self, uid: &str) -> Result<Vec<RawMetadata>> {
+        let mut result = Vec::new();
+        let Ok(rd) = std::fs::read_dir(self.user_path(uid)?) else { return Ok(result) };
+        let mut names: Vec<String> = rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        for name in names {
+            if let Some(id) = name.strip_suffix(tree::METADATA_EXT) {
+                match self.get_metadata(uid, id) {
+                    Ok(d) => result.push(d),
+                    Err(e) => tracing::error!("{e}"),
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn get_metadata(&self, uid: &str, id: &str) -> Result<RawMetadata> {
+        let p = self.path_from_user(uid, &format!("{id}{}", tree::METADATA_EXT))?;
+        Ok(serde_json::from_slice(&std::fs::read(p)?)?)
+    }
+
+    pub fn update_metadata(&self, uid: &str, r: &RawMetadata) -> Result<()> {
+        let p = self.path_from_user(uid, &format!("{}{}", r.id, tree::METADATA_EXT))?;
+        write_atomic(&p, &serde_json::to_vec(r)?)
+    }
+
+    // ---- sync 1.0 documents
+
+    pub fn document_path(&self, uid: &str, id: &str) -> Result<PathBuf> {
+        self.path_from_user(uid, &format!("{id}{ZIP_EXT}"))
+    }
+
+    /// Moves an uploaded temp file in place as the document zip.
+    pub fn store_document_file(&self, uid: &str, id: &str, tmp: &Path) -> Result<()> {
+        std::fs::rename(tmp, self.document_path(uid, id)?)?;
+        Ok(())
+    }
+
+    pub fn remove_document(&self, uid: &str, id: &str) -> Result<()> {
+        let trash = self.path_from_user(uid, TRASH_DIR)?;
+        mkdir_private(&trash)?;
+        for ext in [tree::METADATA_EXT, ZIP_EXT] {
+            let name = base_name(&format!("{id}{ext}"));
+            std::fs::rename(self.path_from_user(uid, &name)?, trash.join(&name))?;
+        }
+        Ok(())
+    }
+
+    pub fn storage_url(&self, uid: &str, id: &str) -> Result<(String, DateTime<Utc>)> {
+        let exp = Utc::now() + chrono::Duration::minutes(STORAGE_EXPIRATION_MINUTES);
+        let claims = StorageClaims {
+            document_id: id.to_string(),
+            user_id: uid.to_string(),
+            aud: Audience::Many(vec![auth::STORAGE_USAGE.into()]),
+            exp: exp.timestamp(),
+        };
+        let token = auth::sign(&claims, &self.cfg.jwt_secret_key)?;
+        Ok((format!("{}/storage/{}", self.cfg.storage_url, urlencoding::encode(&token)), exp))
+    }
+
+    fn raw_metadata(id: &str, name: &str, parent: &str, typ: &str) -> RawMetadata {
+        RawMetadata {
+            id: id.into(),
+            vissible_name: name.into(),
+            version: 1,
+            modified_client: now_rfc3339nano(),
+            typ: typ.into(),
+            parent: parent.into(),
+            ..Default::default()
+        }
+    }
+
+    pub fn create_folder(&self, uid: &str, name: &str, parent: &str) -> Result<Document> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let meta = Self::raw_metadata(&id, name, parent, tree::COLLECTION_TYPE);
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut buf);
+            w.start_file(format!("{id}{}", tree::CONTENT_EXT), zip::write::SimpleFileOptions::default())?;
+            w.write_all(br#"{"tags":[]}"#)?;
+            w.finish()?;
+        }
+        write_atomic(&self.document_path(uid, &id)?, buf.get_ref())?;
+        self.update_metadata(uid, &meta)?;
+        Ok(Document { id, typ: meta.typ, parent: String::new(), name: name.into(), version: 1 })
+    }
+
+    /// Wraps an uploaded pdf/epub (at `payload`) into a sync 1.0 document zip.
+    pub fn create_document(&self, uid: &str, filename: &str, parent: &str, payload: &Path) -> Result<Document> {
+        let ext = ext_of(filename).to_string();
+        if ext != PDF_EXT && ext != EPUB_EXT {
+            bail!("unsupported extension: {ext}");
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let zip_path = self.document_path(uid, &id)?;
+        let tmp = zip_path.with_extension("tmp");
+        let res = (|| -> Result<()> {
+            let mut w = zip::ZipWriter::new(std::fs::File::create(&tmp)?);
+            let opts = zip::write::SimpleFileOptions::default().large_file(true);
+            w.start_file(format!("{id}{ext}"), opts)?;
+            std::io::copy(&mut std::fs::File::open(payload)?, &mut w)?;
+            w.start_file(format!("{id}{PAGE_EXT}"), opts)?;
+            w.start_file(format!("{id}{}", tree::CONTENT_EXT), opts)?;
+            w.write_all(create_content(&ext).as_bytes())?;
+            w.finish()?;
+            std::fs::rename(&tmp, &zip_path)?;
+            Ok(())
+        })();
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        res?;
+        let name = filename.strip_suffix(&ext).unwrap_or(filename);
+        let meta = Self::raw_metadata(&id, name, parent, tree::DOCUMENT_TYPE);
+        self.update_metadata(uid, &meta)?;
+        Ok(Document { id, typ: meta.typ, parent: String::new(), name: name.into(), version: 1 })
+    }
+
+    /// Sync 1.0 pdf export with a cache next to the user's files.
+    pub fn export_document(&self, uid: &str, id: &str) -> Result<PathBuf> {
+        let cache = self.path_from_user(uid, CACHE_DIR)?;
+        mkdir_private(&cache)?;
+        let id = sanitize(id);
+        let zip_path = self.document_path(uid, &id)?;
+        let raw = std::fs::metadata(&zip_path).map_err(|e| anyhow!("cant find raw document {e}"))?;
+        let out = cache.join(format!("{id}-annotated.pdf"));
+        if let (Ok(o), Ok(r)) = (std::fs::metadata(&out).and_then(|m| m.modified()), raw.modified()) {
+            if r <= o {
+                return Ok(out);
+            }
+        }
+        let archive = crate::export::Archive::from_zip(&zip_path)?;
+        write_atomic(&out, &crate::export::render_pdf(&archive)?)?;
+        Ok(out)
+    }
+
+    /// A fresh temp file path inside the user's blob directory (same filesystem, so renames are atomic).
+    pub fn temp_path(&self, uid: &str) -> Result<PathBuf> {
+        let dir = self.blob_dir(uid)?;
+        mkdir_private(&dir)?;
+        Ok(dir.join(format!(".tmp-{}", uuid::Uuid::new_v4())))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testutil {
+    use super::*;
+
+    pub fn storage() -> (tempfile::TempDir, Storage) {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("JWT_SECRET_KEY", "secret");
+        let mut cfg = Config::from_env().unwrap();
+        cfg.data_dir = dir.path().to_path_buf();
+        cfg.storage_url = "http://localhost".into();
+        (dir, Storage::new(Arc::new(cfg)).unwrap())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testutil::storage;
+    use super::*;
+
+    #[test]
+    fn users_crud() {
+        let (_d, s) = storage();
+        let u = User::new("alice", "pw").unwrap();
+        s.register_user(&u).unwrap();
+        assert!(s.register_user(&u).is_err(), "register must not overwrite");
+        assert_eq!(s.get_users().unwrap().len(), 1);
+        assert!(s.get_user("alice").unwrap().check_password("pw").unwrap());
+        assert!(s.get_user("../alice").is_ok(), "only the last path element counts");
+        assert!(s.get_user("..").is_err());
+        assert!(s.user_path("..").is_err());
+        s.remove_user("alice").unwrap();
+        assert!(s.get_user("alice").is_err());
+    }
+
+    #[test]
+    fn sync10_documents() {
+        let (d, s) = storage();
+        s.register_user(&User::new("bob", "pw").unwrap()).unwrap();
+        let payload = d.path().join("in.pdf");
+        std::fs::write(&payload, b"%PDF-1.4 fake").unwrap();
+        let doc = s.create_document("bob", "My File.pdf", "", &payload).unwrap();
+        assert_eq!(doc.name, "My File");
+        let folder = s.create_folder("bob", "Folder", "").unwrap();
+        let all = s.get_all_metadata("bob").unwrap();
+        assert_eq!(all.len(), 2);
+        let mut z = zip::ZipArchive::new(std::fs::File::open(s.document_path("bob", &doc.id).unwrap()).unwrap()).unwrap();
+        assert!(z.by_name(&format!("{}.pdf", doc.id)).is_ok());
+        assert!(z.by_name(&format!("{}.content", doc.id)).is_ok());
+        s.remove_document("bob", &folder.id).unwrap();
+        assert_eq!(s.get_all_metadata("bob").unwrap().len(), 1);
+        assert!(s.create_document("bob", "x.txt", "", &payload).is_err());
+        let (url, _) = s.storage_url("bob", &doc.id).unwrap();
+        assert!(url.starts_with("http://localhost/storage/"));
+    }
+}

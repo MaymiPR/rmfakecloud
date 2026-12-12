@@ -1,0 +1,673 @@
+//! Third party integrations a user configures in the profile: storage (webdav, ftp, local directory,
+//! dropbox), messaging (webhook) and calendar (ics).
+
+pub mod ics;
+
+use crate::user::{IntegrationConfig, User};
+use anyhow::{anyhow, bail, Result};
+use base64::Engine;
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub const WEBHOOK: &str = "webhook";
+pub const SLACK: &str = "slack";
+pub const FTP: &str = "ftp";
+pub const WEBDAV: &str = "webdav";
+pub const DROPBOX: &str = "dropbox";
+pub const GOOGLE: &str = "google";
+pub const LOCALFS: &str = "localfs";
+pub const ICS: &str = "ics";
+const ROOT_FOLDER: &str = "root";
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Integration {
+    pub added: DateTime<Utc>,
+    pub id: String,
+    pub issues: String,
+    pub name: String,
+    pub provider: String,
+    #[serde(rename = "providerType")]
+    pub provider_type: String,
+    #[serde(rename = "userID")]
+    pub user_id: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct IntegrationFile {
+    #[serde(rename = "dateChanged")]
+    pub date_changed: DateTime<Utc>,
+    #[serde(rename = "fileExtension")]
+    pub file_extension: String,
+    #[serde(rename = "fileID")]
+    pub file_id: String,
+    #[serde(rename = "fileType")]
+    pub file_type: String,
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "providedFileType")]
+    pub provided_file_type: String,
+    #[serde(rename = "supportedFileTypes")]
+    pub supported_file_types: Vec<String>,
+    pub size: i64,
+    #[serde(rename = "sourceFileType")]
+    pub source_file_type: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct IntegrationFolder {
+    #[serde(rename = "folderID")]
+    pub folder_id: String,
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub files: Vec<IntegrationFile>,
+    #[serde(rename = "subFolders")]
+    pub sub_folders: Vec<IntegrationFolder>,
+}
+
+impl IntegrationFolder {
+    pub fn new(id: &str, name: &str) -> Self {
+        IntegrationFolder { folder_id: id.into(), id: id.into(), name: name.into(), path: String::new(), files: vec![], sub_folders: vec![] }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct IntegrationMetadata {
+    pub id: String,
+    pub name: String,
+    /// base64 of a png (always empty for now)
+    pub thumbnail: String,
+    #[serde(rename = "sourceFileType")]
+    pub source_file_type: String,
+    #[serde(rename = "providedFileType")]
+    pub provided_file_type: String,
+    #[serde(rename = "fileType")]
+    pub file_type: String,
+}
+
+/// The tablet only knows the official providers, so ours are reported under their names.
+fn tablet_provider_name(n: &str) -> &str {
+    match n {
+        WEBHOOK | SLACK => "Slack",
+        FTP | DROPBOX => "Dropbox",
+        GOOGLE | LOCALFS | WEBDAV => "GoogleDrive",
+        ICS => "IcsCalendar",
+        other => other,
+    }
+}
+
+pub fn provider_type(n: &str) -> &str {
+    match n {
+        WEBHOOK | SLACK => "Messaging",
+        FTP | DROPBOX | LOCALFS | WEBDAV | GOOGLE => "Storage",
+        ICS => "Calendar",
+        other => other,
+    }
+}
+
+pub fn list(user: &User) -> Vec<Integration> {
+    user.integrations
+        .iter()
+        .map(|i| Integration {
+            added: zero_time(),
+            id: i.id.clone(),
+            issues: String::new(),
+            name: i.name.clone(),
+            provider: tablet_provider_name(&i.provider).into(),
+            provider_type: provider_type(&i.provider).into(),
+            user_id: user.id.clone(),
+        })
+        .collect()
+}
+
+fn zero_time() -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339("0001-01-01T00:00:00Z").unwrap().to_utc()
+}
+
+pub fn find<'a>(user: &'a User, id: &str) -> Result<&'a IntegrationConfig> {
+    user.integrations.iter().find(|i| i.id == id).ok_or_else(|| anyhow!("integration not found or no implementation {id}"))
+}
+
+pub fn encode_name(n: &str) -> String {
+    base64::engine::general_purpose::URL_SAFE.encode(n)
+}
+
+pub fn decode_name(n: &str) -> Result<String> {
+    Ok(String::from_utf8(base64::engine::general_purpose::URL_SAFE.decode(n)?)?)
+}
+
+fn content_type_from_ext(ext: &str) -> &'static str {
+    match ext {
+        ".pdf" => "application/pdf",
+        ".epub" => "application/epub+zip",
+        _ => "",
+    }
+}
+
+fn ext(name: &str) -> &str {
+    crate::storage::ext_of(name)
+}
+
+fn base(p: &str) -> String {
+    crate::util::base_name(p)
+}
+
+/// Lexically cleans a path below a virtual root: `..` never climbs above it. Returns it with a leading `/`.
+pub fn clean_rooted(p: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for c in p.split(['/', '\\']) {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            c => parts.push(c),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+fn join(folder: &str, name: &str) -> String {
+    clean_rooted(&format!("{folder}/{name}"))
+}
+
+fn file_metadata(file_id: &str) -> Result<IntegrationMetadata> {
+    let decoded = decode_name(file_id)?;
+    let e = ext(&decoded);
+    let ct = content_type_from_ext(e);
+    Ok(IntegrationMetadata {
+        id: file_id.into(),
+        name: base(&decoded),
+        thumbnail: String::new(),
+        source_file_type: ct.into(),
+        provided_file_type: ct.into(),
+        file_type: e.trim_start_matches('.').into(),
+    })
+}
+
+/// A directory entry as the providers report it.
+pub struct DirEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: i64,
+    pub modified: DateTime<Utc>,
+}
+
+fn add_entries(folder: &mut IntegrationFolder, current: &str, entries: Vec<DirEntry>) -> Vec<(usize, String)> {
+    let mut subdirs = Vec::new();
+    for d in entries {
+        let entry_path = join(current, &d.name);
+        let encoded = encode_name(&entry_path);
+        if d.is_dir {
+            subdirs.push((folder.sub_folders.len(), entry_path));
+            folder.sub_folders.push(IntegrationFolder::new(&encoded, &d.name));
+        } else {
+            let e = ext(&d.name);
+            let ct = content_type_from_ext(e);
+            if ct.is_empty() {
+                continue;
+            }
+            let extension = e.trim_start_matches('.').to_string();
+            folder.files.push(IntegrationFile {
+                provided_file_type: ct.into(),
+                supported_file_types: vec![ct.into()],
+                date_changed: d.modified,
+                file_extension: extension.clone(),
+                file_type: extension,
+                id: encoded.clone(),
+                file_id: encoded,
+                name: d.name.strip_suffix(e).unwrap_or(&d.name).to_string(),
+                size: d.size,
+                source_file_type: ct.into(),
+            });
+        }
+    }
+    subdirs
+}
+
+pub enum Download {
+    File(PathBuf, u64),
+    Bytes(Vec<u8>),
+    Response(reqwest::Response, Option<u64>),
+}
+
+pub enum StorageProvider {
+    LocalFs { root: PathBuf },
+    WebDav(WebDav),
+    Ftp(IntegrationConfig),
+    Dropbox,
+}
+
+pub fn storage_provider(user: &User, id: &str) -> Result<StorageProvider> {
+    let cfg = find(user, id)?;
+    Ok(match cfg.provider.as_str() {
+        LOCALFS => StorageProvider::LocalFs { root: PathBuf::from(&cfg.path) },
+        WEBDAV => StorageProvider::WebDav(WebDav::new(cfg)?),
+        FTP => StorageProvider::Ftp(cfg.clone()),
+        DROPBOX => StorageProvider::Dropbox,
+        _ => bail!("provider {id:?} is not a storage provider"),
+    })
+}
+
+fn folder_and_name(folder_id: &str, root_name: &str) -> Result<(String, IntegrationFolder)> {
+    let mut response = IntegrationFolder::new(folder_id, "");
+    let folder = if folder_id == ROOT_FOLDER {
+        response.name = root_name.into();
+        "/".to_string()
+    } else {
+        let decoded = clean_rooted(&decode_name(folder_id)?);
+        response.name = base(&decoded);
+        decoded
+    };
+    Ok((folder, response))
+}
+
+fn upload_target(folder_id: &str, name: &str, file_type: &str) -> Result<String> {
+    let folder = if folder_id == ROOT_FOLDER { "/".to_string() } else { decode_name(folder_id)? };
+    // the name comes from the tablet user, keep it a single path element
+    let file = format!("{}.{}", name.replace(['/', '\\'], "_"), file_type.replace(['/', '\\'], "_"));
+    Ok(join(&folder, &file))
+}
+
+impl StorageProvider {
+    pub fn metadata(&self, file_id: &str) -> Result<IntegrationMetadata> {
+        match self {
+            StorageProvider::Dropbox => bail!("dropbox is not implemented"),
+            _ => file_metadata(file_id),
+        }
+    }
+
+    async fn read_dir(&self, path: &str) -> Result<Vec<DirEntry>> {
+        match self {
+            StorageProvider::LocalFs { root } => local_read_dir(&local_path(root, path)),
+            StorageProvider::WebDav(w) => w.read_dir(path).await,
+            StorageProvider::Ftp(cfg) => {
+                let (cfg, path) = (cfg.clone(), path.to_string());
+                tokio::task::spawn_blocking(move || ftp::read_dir(&cfg, &path)).await?
+            }
+            StorageProvider::Dropbox => Ok(vec![]),
+        }
+    }
+
+    pub async fn list(&self, folder_id: &str, depth: i64) -> Result<IntegrationFolder> {
+        let root_name = match self {
+            StorageProvider::LocalFs { .. } => "LocalFS root",
+            StorageProvider::WebDav(_) => "WebDav root",
+            StorageProvider::Ftp(_) => "FTP root",
+            StorageProvider::Dropbox => return Ok(IntegrationFolder::new(ROOT_FOLDER, "DropBox Root")),
+        };
+        let (start, mut response) = folder_and_name(folder_id, root_name)?;
+        // breadth first, `depth` levels deep
+        let mut level: Vec<(Vec<usize>, String)> = vec![(vec![], start)];
+        for _ in 0..depth.clamp(0, 8) {
+            let mut next = Vec::new();
+            for (at, path) in level {
+                let entries = self.read_dir(&path).await?;
+                let mut folder = &mut response;
+                for i in &at {
+                    folder = &mut folder.sub_folders[*i];
+                }
+                for (i, sub) in add_entries(folder, &path, entries) {
+                    let mut at = at.clone();
+                    at.push(i);
+                    next.push((at, sub));
+                }
+            }
+            level = next;
+        }
+        Ok(response)
+    }
+
+    pub async fn download(&self, file_id: &str) -> Result<Download> {
+        let path = clean_rooted(&decode_name(file_id)?);
+        match self {
+            StorageProvider::LocalFs { root } => {
+                let p = local_path(root, &path);
+                let size = std::fs::metadata(&p)?.len();
+                Ok(Download::File(p, size))
+            }
+            StorageProvider::WebDav(w) => w.download(&path).await,
+            StorageProvider::Ftp(cfg) => {
+                let cfg = cfg.clone();
+                Ok(Download::Bytes(tokio::task::spawn_blocking(move || ftp::download(&cfg, &path)).await??))
+            }
+            StorageProvider::Dropbox => bail!("dropbox is not implemented"),
+        }
+    }
+
+    pub async fn upload(&self, folder_id: &str, name: &str, file_type: &str, data: Vec<u8>) -> Result<String> {
+        let target = upload_target(folder_id, name, file_type)?;
+        match self {
+            StorageProvider::LocalFs { root } => crate::storage::write_atomic(&local_path(root, &target), &data)?,
+            StorageProvider::WebDav(w) => w.upload(&target, data).await?,
+            StorageProvider::Ftp(cfg) => {
+                let (cfg, t) = (cfg.clone(), target.clone());
+                tokio::task::spawn_blocking(move || ftp::upload(&cfg, &t, data)).await??
+            }
+            StorageProvider::Dropbox => bail!("dropbox is not implemented"),
+        }
+        Ok(encode_name(&target))
+    }
+}
+
+fn local_path(root: &Path, rooted: &str) -> PathBuf {
+    root.join(clean_rooted(rooted).trim_start_matches('/'))
+}
+
+fn local_read_dir(p: &Path) -> Result<Vec<DirEntry>> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(p)? {
+        let e = e?;
+        // follow symlinks like the Go server did, but skip what can not be read
+        let Ok(m) = std::fs::metadata(e.path()) else { continue };
+        out.push(DirEntry {
+            name: e.file_name().to_string_lossy().into_owned(),
+            is_dir: m.is_dir(),
+            size: m.len() as i64,
+            modified: m.modified().map(DateTime::<Utc>::from).unwrap_or(zero_time()),
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+// ---- webdav
+
+pub struct WebDav {
+    base: String,
+    username: String,
+    password: String,
+    client: reqwest::Client,
+}
+
+fn http_client(insecure: bool) -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder().danger_accept_invalid_certs(insecure).connect_timeout(Duration::from_secs(15)).build()?)
+}
+
+impl WebDav {
+    fn new(cfg: &IntegrationConfig) -> Result<Self> {
+        Ok(WebDav {
+            base: cfg.address.trim_end_matches('/').to_string(),
+            username: cfg.username.clone(),
+            password: cfg.password.clone(),
+            client: http_client(cfg.insecure)?,
+        })
+    }
+
+    fn url(&self, path: &str) -> String {
+        let encoded: Vec<String> = path.split('/').filter(|s| !s.is_empty()).map(|s| urlencoding::encode(s).into_owned()).collect();
+        format!("{}/{}", self.base, encoded.join("/"))
+    }
+
+    fn req(&self, method: &str, path: &str) -> reqwest::RequestBuilder {
+        let r = self.client.request(reqwest::Method::from_bytes(method.as_bytes()).unwrap(), self.url(path));
+        if self.username.is_empty() {
+            r
+        } else {
+            r.basic_auth(&self.username, Some(&self.password))
+        }
+    }
+
+    async fn read_dir(&self, path: &str) -> Result<Vec<DirEntry>> {
+        let mut url_path = path.to_string();
+        if !url_path.ends_with('/') {
+            url_path.push('/');
+        }
+        const BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>"#;
+        // Depth is always 1; some servers reject anything else (upstream #496)
+        let resp = self.req("PROPFIND", &url_path).header("Depth", "1").header("Content-Type", "application/xml; charset=utf-8").body(BODY).send().await?;
+        if !resp.status().is_success() {
+            bail!("webdav PROPFIND {}: {}", path, resp.status());
+        }
+        let text = resp.text().await?;
+        let self_path = url_path_of(&self.url(&url_path));
+        Ok(parse_multistatus(&text)?.into_iter().filter(|(href, _)| trim_slash(href) != trim_slash(&self_path)).map(|(_, e)| e).collect())
+    }
+
+    async fn download(&self, path: &str) -> Result<Download> {
+        let resp = self.req("GET", path).send().await?;
+        if !resp.status().is_success() {
+            bail!("webdav GET {}: {}", path, resp.status());
+        }
+        let len = resp.content_length();
+        Ok(Download::Response(resp, len))
+    }
+
+    async fn upload(&self, path: &str, data: Vec<u8>) -> Result<()> {
+        // a plain PUT with a Content-Length; chunked uploads and lock probing break some servers (upstream #461)
+        let resp = self.req("PUT", path).header("Content-Type", "application/octet-stream").body(data).send().await?;
+        if !resp.status().is_success() {
+            bail!("webdav PUT {}: {}", path, resp.status());
+        }
+        Ok(())
+    }
+}
+
+fn trim_slash(s: &str) -> &str {
+    s.trim_end_matches('/')
+}
+
+/// The decoded path part of a url or href.
+fn url_path_of(u: &str) -> String {
+    let p = match u.find("://") {
+        Some(i) => u[i + 3..].find('/').map(|j| &u[i + 3 + j..]).unwrap_or("/"),
+        None => u,
+    };
+    urlencoding::decode(p).map(|c| c.into_owned()).unwrap_or_else(|_| p.to_string())
+}
+
+/// Parses a PROPFIND multistatus into (href path, entry).
+pub fn parse_multistatus(xml: &str) -> Result<Vec<(String, DirEntry)>> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut out = Vec::new();
+    let mut tag = String::new();
+    let (mut href, mut is_dir, mut size, mut modified) = (String::new(), false, 0i64, zero_time());
+    loop {
+        match reader.read_event()? {
+            Event::Start(e) | Event::Empty(e) => {
+                tag = String::from_utf8_lossy(e.local_name().as_ref()).to_lowercase();
+                match tag.as_str() {
+                    "response" => (href, is_dir, size, modified) = (String::new(), false, 0, zero_time()),
+                    "collection" => is_dir = true,
+                    _ => {}
+                }
+            }
+            Event::Text(t) => {
+                let text = t.unescape().map(|c| c.into_owned()).unwrap_or_default();
+                let text = text.trim();
+                match tag.as_str() {
+                    "href" if href.is_empty() => href = url_path_of(text),
+                    "getcontentlength" => size = text.parse().unwrap_or(0),
+                    "getlastmodified" => modified = DateTime::parse_from_rfc2822(text).map(|d| d.to_utc()).unwrap_or(modified),
+                    _ => {}
+                }
+            }
+            Event::End(e) => {
+                if e.local_name().as_ref().eq_ignore_ascii_case(b"response") && !href.is_empty() {
+                    out.push((href.clone(), DirEntry { name: base(trim_slash(&href)), is_dir, size, modified }));
+                }
+                tag.clear();
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+// ---- ftp
+
+mod ftp {
+    use super::*;
+    use std::sync::Arc;
+    use suppaftp::rustls::{ClientConfig, RootCertStore};
+    use suppaftp::{FtpStream, RustlsConnector, RustlsFtpStream};
+
+    enum Mode {
+        Plain,
+        Explicit,
+        Implicit,
+    }
+
+    fn target(cfg: &IntegrationConfig) -> (Mode, String, String) {
+        let (mode, rest) = if let Some(r) = cfg.address.strip_prefix("ftps://") {
+            (Mode::Implicit, r)
+        } else if let Some(r) = cfg.address.strip_prefix("ftpes://") {
+            (Mode::Explicit, r)
+        } else {
+            (Mode::Plain, cfg.address.strip_prefix("ftp://").unwrap_or(&cfg.address))
+        };
+        let rest = rest.trim_end_matches('/');
+        let host = rest.rsplit_once(':').map(|x| x.0).unwrap_or(rest).to_string();
+        let addr = if rest.contains(':') { rest.to_string() } else { format!("{rest}:{}", if matches!(mode, Mode::Implicit) { 990 } else { 21 }) };
+        (mode, addr, host)
+    }
+
+    fn tls() -> RustlsConnector {
+        let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        RustlsConnector::from(Arc::new(ClientConfig::builder().with_root_certificates(roots).with_no_client_auth()))
+    }
+
+    /// Runs `$body` with a logged in session bound to `$ftp`, whatever the transport is.
+    macro_rules! session {
+        ($cfg:expr, $ftp:ident, $body:block) => {{
+            let (mode, addr, host) = target($cfg);
+            let (user, pass) = if $cfg.username.is_empty() { ("anonymous", "anonymous") } else { ($cfg.username.as_str(), $cfg.password.as_str()) };
+            let active = $cfg.active_transfers;
+            match mode {
+                Mode::Plain => {
+                    let mut $ftp = FtpStream::connect(&addr)?;
+                    if active {
+                        $ftp = $ftp.active_mode(Duration::from_secs(30));
+                    }
+                    $ftp.login(user, pass)?;
+                    $ftp.transfer_type(suppaftp::types::FileType::Binary)?;
+                    let r = $body;
+                    let _ = $ftp.quit();
+                    r
+                }
+                secure => {
+                    let mut $ftp = match secure {
+                        Mode::Implicit => RustlsFtpStream::connect_secure_implicit(&addr, tls(), &host)?,
+                        _ => RustlsFtpStream::connect(&addr)?.into_secure(tls(), &host)?,
+                    };
+                    if active {
+                        $ftp = $ftp.active_mode(Duration::from_secs(30));
+                    }
+                    $ftp.login(user, pass)?;
+                    $ftp.transfer_type(suppaftp::types::FileType::Binary)?;
+                    let r = $body;
+                    let _ = $ftp.quit();
+                    r
+                }
+            }
+        }};
+    }
+
+    pub fn read_dir(cfg: &IntegrationConfig, path: &str) -> Result<Vec<DirEntry>> {
+        let lines: Vec<String> = session!(cfg, ftp, { ftp.list(Some(path))? });
+        Ok(lines
+            .iter()
+            .filter_map(|l| suppaftp::list::File::try_from(l.as_str()).ok())
+            .filter(|f| f.name() != "." && f.name() != "..")
+            .map(|f| DirEntry { name: f.name().to_string(), is_dir: f.is_directory(), size: f.size() as i64, modified: DateTime::<Utc>::from(f.modified()) })
+            .collect())
+    }
+
+    pub fn download(cfg: &IntegrationConfig, path: &str) -> Result<Vec<u8>> {
+        Ok(session!(cfg, ftp, { ftp.retr_as_buffer(path)?.into_inner() }))
+    }
+
+    pub fn upload(cfg: &IntegrationConfig, path: &str, data: Vec<u8>) -> Result<()> {
+        session!(cfg, ftp, { ftp.put_file(path, &mut std::io::Cursor::new(data))? });
+        Ok(())
+    }
+}
+
+// ---- webhook (messaging)
+
+/// Posts the tablet's screenshot and message data to the configured endpoint; returns the response body.
+pub async fn send_webhook(cfg: &IntegrationConfig, data_json: String, png: Vec<u8>) -> Result<String> {
+    if cfg.provider != WEBHOOK {
+        bail!("provider {:?} is not a messaging provider", cfg.id);
+    }
+    let part = reqwest::multipart::Part::bytes(png).file_name("reMarkable.png").mime_str("application/octet-stream")?;
+    let form = reqwest::multipart::Form::new().text("data", data_json).part("attachment", part);
+    let resp = http_client(false)?.post(&cfg.endpoint).multipart(form).timeout(Duration::from_secs(60)).send().await?;
+    Ok(resp.text().await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rooted_paths_never_escape() {
+        assert_eq!(clean_rooted("../../etc/passwd"), "/etc/passwd");
+        assert_eq!(clean_rooted("/a/./b/../c/"), "/a/c");
+        assert_eq!(clean_rooted(""), "/");
+        assert_eq!(local_path(Path::new("/srv/books"), "/../../etc/passwd"), PathBuf::from("/srv/books/etc/passwd"));
+        assert_eq!(upload_target("root", "../evil", "pdf").unwrap(), "/.._evil.pdf");
+    }
+
+    #[tokio::test]
+    async fn localfs_list_download_upload() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("sub/deeper")).unwrap();
+        std::fs::write(dir.path().join("a.pdf"), b"pdf").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), b"skip me").unwrap();
+        std::fs::write(dir.path().join("sub/b.epub"), b"epub").unwrap();
+        std::fs::write(dir.path().join("sub/deeper/c.pdf"), b"deep").unwrap();
+        let p = StorageProvider::LocalFs { root: dir.path().to_path_buf() };
+
+        let root = p.list("root", 2).await.unwrap();
+        assert_eq!(root.name, "LocalFS root");
+        assert_eq!(root.files.len(), 1);
+        assert_eq!((root.files[0].name.as_str(), root.files[0].file_type.as_str(), root.files[0].size), ("a", "pdf", 3));
+        assert_eq!(root.sub_folders[0].files[0].name, "b");
+        assert_eq!(root.sub_folders[0].sub_folders.len(), 1);
+        assert!(root.sub_folders[0].sub_folders[0].files.is_empty(), "depth 2 stops here");
+
+        let sub = p.list(&root.sub_folders[0].id, 1).await.unwrap();
+        assert_eq!(sub.name, "sub");
+        let Download::File(path, size) = p.download(&sub.files[0].id).await.unwrap() else { panic!() };
+        assert_eq!((std::fs::read(path).unwrap().as_slice(), size), (b"epub".as_slice(), 4));
+
+        let id = p.upload(&root.sub_folders[0].id, "new", "pdf", b"x".to_vec()).await.unwrap();
+        assert_eq!(decode_name(&id).unwrap(), "/sub/new.pdf");
+        assert!(dir.path().join("sub/new.pdf").exists());
+        let m = p.metadata(&id).unwrap();
+        assert_eq!((m.name.as_str(), m.file_type.as_str(), m.source_file_type.as_str()), ("new.pdf", "pdf", "application/pdf"));
+        // an escaping id resolves inside the root
+        assert!(p.download(&encode_name("../../../etc/hostname")).await.is_err());
+    }
+
+    #[test]
+    fn multistatus_parsing() {
+        let xml = r#"<?xml version="1.0"?><D:multistatus xmlns:D="DAV:">
+<D:response><D:href>/dav/books/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+<D:response><D:href>/dav/books/My%20Book.pdf</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>1234</D:getcontentlength><D:getlastmodified>Mon, 12 Jan 2026 10:00:00 GMT</D:getlastmodified></D:prop></D:propstat></D:response>
+<D:response><D:href>/dav/books/sub/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+</D:multistatus>"#;
+        let e = parse_multistatus(xml).unwrap();
+        assert_eq!(e.len(), 3);
+        assert_eq!((e[1].1.name.as_str(), e[1].1.is_dir, e[1].1.size), ("My Book.pdf", false, 1234));
+        assert_eq!(e[1].1.modified.to_rfc3339(), "2026-01-12T10:00:00+00:00");
+        assert!(e[2].1.is_dir && e[2].1.name == "sub");
+    }
+
+    #[test]
+    fn provider_names_for_the_tablet() {
+        let mut u = User::new("u", "p").unwrap();
+        for (i, p) in [WEBDAV, FTP, LOCALFS, WEBHOOK, ICS].iter().enumerate() {
+            u.integrations.push(IntegrationConfig { id: i.to_string(), provider: p.to_string(), name: p.to_string(), ..Default::default() });
+        }
+        let l = list(&u);
+        let got: Vec<(&str, &str)> = l.iter().map(|i| (i.provider.as_str(), i.provider_type.as_str())).collect();
+        assert_eq!(got, [("GoogleDrive", "Storage"), ("Dropbox", "Storage"), ("GoogleDrive", "Storage"), ("Slack", "Messaging"), ("IcsCalendar", "Calendar")]);
+        assert_eq!(serde_json::to_value(&l[0]).unwrap()["added"], "0001-01-01T00:00:00Z");
+    }
+}

@@ -1,0 +1,131 @@
+//! rmfakecloud: a self-hosted cloud for the reMarkable tablet (Rust rewrite of ddvk/rmfakecloud).
+
+mod api;
+mod auth;
+mod cli;
+mod config;
+mod email;
+mod export;
+mod hub;
+mod hwr;
+mod integrations;
+mod logging;
+mod mqtt;
+mod state;
+mod storage;
+mod user;
+mod util;
+
+use anyhow::{Context, Result};
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn usage() {
+    println!("Version: {VERSION}");
+    println!("{}", cli::USAGE);
+    println!("{}", config::env_vars_help());
+}
+
+fn load_tls(cert: &std::path::Path, key: &std::path::Path) -> Result<Arc<rustls::ServerConfig>> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert).context("unable to load certificate")?.collect::<Result<_, _>>().context("unable to load certificate")?;
+    let key = PrivateKeyDer::from_pem_file(key).context("unable to load certificate key")?;
+    let mut cfg = rustls::ServerConfig::builder().with_no_client_auth().with_single_cert(certs, key).context("unable to load certificate")?;
+    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(Arc::new(cfg))
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            s.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! { _ = ctrl_c => {}, _ = term => {} }
+    tracing::info!("Stopping the service...");
+}
+
+async fn run(cfg: Arc<config::Config>) -> Result<()> {
+    cfg.verify();
+    tracing::info!("Version: {VERSION}");
+    if cfg.cloud_host != config::DEFAULT_HOST {
+        tracing::info!("STORAGE_URL (Cloud URL): {}", cfg.storage_url);
+        tracing::info!("(Cloud HOST): {}", cfg.cloud_host);
+    }
+    tracing::info!("Data: {}", cfg.data_dir.display());
+
+    let tls = match (&cfg.tls_cert, &cfg.tls_key) {
+        (Some(c), Some(k)) => Some(load_tls(c, k)?),
+        _ => None,
+    };
+    let app = api::App::new(cfg.clone())?;
+
+    // mqtt speaks no http, so its TLS config must not offer ALPN
+    let mqtt_tls = tls.as_ref().map(|t| {
+        let mut m = (**t).clone();
+        m.alpn_protocols.clear();
+        Arc::new(m)
+    });
+    if let Err(e) = app.mqtt.clone().listen(&cfg.mqtt_port, mqtt_tls).await {
+        tracing::error!("Failed to start MQTT broker: {e}");
+    }
+
+    let router = api::router(app).into_make_service_with_connect_info::<SocketAddr>();
+    let port: u16 = cfg.port.parse().with_context(|| format!("invalid PORT {:?}", cfg.port))?;
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    tracing::info!("HTTP listening on port: {port}");
+    match tls {
+        Some(tls) => {
+            tracing::info!("Starting HTTPS server");
+            let handle = axum_server::Handle::new();
+            let h = handle.clone();
+            tokio::spawn(async move {
+                shutdown_signal().await;
+                h.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
+            });
+            axum_server::bind_rustls(addr, axum_server::tls_rustls::RustlsConfig::from_config(tls)).handle(handle).serve(router).await?;
+        }
+        None => {
+            tracing::info!("Starting HTTP server (plain)");
+            let listener = tokio::net::TcpListener::bind(addr).await.with_context(|| format!("cannot listen on {addr}"))?;
+            axum::serve(listener, router).with_graceful_shutdown(shutdown_signal()).await?;
+        }
+    }
+    tracing::info!("Stopped");
+    Ok(())
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().skip(1).any(|a| matches!(a.as_str(), "-h" | "--help" | "-help")) {
+        usage();
+        return;
+    }
+    logging::init();
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let cfg = match config::Config::from_env() {
+        Ok(c) => Arc::new(c),
+        Err(e) => {
+            tracing::error!("{e:#}");
+            std::process::exit(1);
+        }
+    };
+    if args.len() > 1 {
+        std::process::exit(cli::handle(&cfg, &args[1..]));
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
+    if let Err(e) = rt.block_on(run(cfg)) {
+        tracing::error!("{e:#}");
+        std::process::exit(1);
+    }
+}

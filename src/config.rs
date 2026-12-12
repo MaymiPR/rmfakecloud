@@ -1,0 +1,325 @@
+//! Configuration from environment variables. Mirrors the Go `internal/config`.
+
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Map, Value};
+use sha2::Sha256;
+use std::path::PathBuf;
+
+pub const DEFAULT_PORT: &str = "3000";
+pub const DEFAULT_DATA_DIR: &str = "data";
+pub const STORAGE_EXPIRATION_MINUTES: i64 = 5;
+pub const DEFAULT_HOST: &str = "local.appspot.com";
+
+pub const ENV_LOG_LEVEL: &str = "LOGLEVEL";
+pub const ENV_LOG_FORMAT: &str = "LOGFORMAT";
+pub const ENV_LOG_FILE: &str = "RM_LOGFILE";
+pub const ENV_STORAGE_URL: &str = "STORAGE_URL";
+
+#[derive(Clone, Debug)]
+pub struct SmtpConfig {
+    pub server: String,
+    pub username: String,
+    pub password: String,
+    pub from_override: Option<String>,
+    pub helo: String,
+    pub insecure_tls: bool,
+    pub no_tls: bool,
+    pub start_tls: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub port: String,
+    pub storage_url: String,
+    pub cloud_host: String,
+    pub data_dir: PathBuf,
+    pub registration_open: bool,
+    pub jwt_secret_key: Vec<u8>,
+    pub jwt_random: Option<Vec<u8>>,
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
+    pub smtp: Option<SmtpConfig>,
+    pub hwr_application_key: String,
+    pub hwr_hmac: String,
+    pub hwr_lang_override: String,
+    pub hwr_host: String,
+    pub https_cookie: bool,
+    pub trust_proxy: bool,
+    pub mqtt_port: String,
+    pub ice_servers: Vec<Value>,
+    pub hash_schema_version: String,
+}
+
+fn env(name: &str) -> String {
+    std::env::var(name).unwrap_or_default()
+}
+
+/// Same truthiness as Go's strconv.ParseBool, errors count as false.
+fn env_bool(name: &str) -> bool {
+    matches!(env(name).as_str(), "1" | "t" | "T" | "TRUE" | "true" | "True")
+}
+
+pub fn derive_key(secret: &[u8]) -> Vec<u8> {
+    let mut dk = [0u8; 32];
+    pbkdf2::pbkdf2_hmac::<Sha256>(secret, b"todo some salt", 10000, &mut dk);
+    dk.to_vec()
+}
+
+/// Returns (cloud host) parsed out of a storage url, validating scheme and host.
+fn parse_storage_url(u: &str) -> Result<(String, bool, bool)> {
+    let (scheme, rest) = u.split_once("://").context("missing scheme (http|https)")?;
+    if scheme != "http" && scheme != "https" {
+        bail!("missing scheme (http|https)");
+    }
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit_once('@').map(|x| x.1).unwrap_or(host);
+    if host.is_empty() {
+        bail!("missing host");
+    }
+    let has_port = match host.rfind(':') {
+        Some(i) => !host.ends_with(']') && host[i + 1..].chars().all(|c| c.is_ascii_digit()) && i + 1 < host.len(),
+        None => false,
+    };
+    Ok((host.to_string(), has_port, scheme == "https"))
+}
+
+impl Config {
+    pub fn from_env() -> Result<Config> {
+        let data_dir = match env("DATADIR") {
+            d if !d.is_empty() => PathBuf::from(d),
+            _ => std::env::current_dir()?.join(DEFAULT_DATA_DIR),
+        };
+        let port = match env("PORT") {
+            p if !p.is_empty() => p,
+            _ => DEFAULT_PORT.to_string(),
+        };
+
+        let mut secret = env("JWT_SECRET_KEY").into_bytes();
+        let mut jwt_random = None;
+        if secret.is_empty() {
+            secret = (0..32).map(|_| rand::random::<u8>()).collect();
+            jwt_random = Some(secret.clone());
+        }
+        let jwt_secret_key = derive_key(&secret);
+
+        let cert = env("TLS_CERT");
+        let key = env("TLS_KEY");
+        // upstream PR #511: refuse to start half-configured, it silently served plain http before
+        if cert.is_empty() != key.is_empty() {
+            bail!("TLS_CERT and TLS_KEY must both be set (or both unset) to enable HTTPS");
+        }
+        let (tls_cert, tls_key) = if cert.is_empty() {
+            (None, None)
+        } else {
+            (Some(PathBuf::from(cert)), Some(PathBuf::from(key)))
+        };
+
+        let mut cloud_host = DEFAULT_HOST.to_string();
+        let mut storage_url = env(ENV_STORAGE_URL);
+        if storage_url.is_empty() {
+            storage_url = format!("https://{DEFAULT_HOST}");
+        } else {
+            let (host, has_port, https) = parse_storage_url(&storage_url)
+                .with_context(|| format!("{ENV_STORAGE_URL} '{storage_url}' cannot be parsed"))?;
+            if has_port {
+                tracing::warn!("{ENV_STORAGE_URL} >= 3.15 doesnt support :port, only https, sync will fail!");
+            }
+            if !https {
+                tracing::warn!("{ENV_STORAGE_URL} >= 3.15 only https is supported, sync will fail!");
+            }
+            cloud_host = host;
+        }
+
+        let server = env("RM_SMTP_SERVER");
+        let smtp = if server.is_empty() {
+            None
+        } else {
+            let from = env("RM_SMTP_FROM");
+            Some(SmtpConfig {
+                server,
+                username: env("RM_SMTP_USERNAME"),
+                password: env("RM_SMTP_PASSWORD"),
+                helo: env("RM_SMTP_HELO"),
+                no_tls: env_bool("RM_SMTP_NOTLS"),
+                start_tls: env_bool("RM_SMTP_STARTTLS"),
+                insecure_tls: env_bool("RM_SMTP_INSECURE_TLS"),
+                from_override: if from.is_empty() { None } else { Some(from) },
+            })
+        };
+
+        let mqtt_port = match env("MQTT_PORT") {
+            p if !p.is_empty() => p,
+            _ => "8883".to_string(),
+        };
+
+        let mut ice_servers: Vec<Value> = Vec::new();
+        let ice_json = env("ICE_SERVERS");
+        if !ice_json.is_empty() {
+            match serde_json::from_str::<Vec<Value>>(&ice_json) {
+                Ok(v) => ice_servers = v,
+                Err(e) => tracing::warn!("Failed to parse ICE_SERVERS: {e}"),
+            }
+        }
+        if ice_servers.is_empty() {
+            ice_servers = vec![json!({"url": "stun:stun.l.google.com:19302", "username": "", "credential": ""})];
+        }
+        let ice_servers = normalize_ice_servers(ice_servers);
+
+        let hash_schema_version = match env("HASH_SCHEMA_VERSION").as_str() {
+            "" | "3" => "3".to_string(),
+            "4" => "4".to_string(),
+            other => bail!("HASH_SCHEMA_VERSION must be either '3' or '4', got: {other}"),
+        };
+
+        Ok(Config {
+            port,
+            storage_url,
+            cloud_host,
+            data_dir,
+            registration_open: env_bool("OPEN_REGISTRATION"),
+            jwt_secret_key,
+            jwt_random,
+            tls_cert,
+            tls_key,
+            smtp,
+            hwr_application_key: env("RMAPI_HWR_APPLICATIONKEY"),
+            hwr_hmac: env("RMAPI_HWR_HMAC"),
+            hwr_lang_override: env("RMAPI_HWR_LANG_OVERRIDE"),
+            hwr_host: env("RMAPI_HWR_HOST"),
+            https_cookie: env_bool("RM_HTTPS_COOKIE"),
+            trust_proxy: env_bool("RM_TRUST_PROXY"),
+            mqtt_port,
+            ice_servers,
+            hash_schema_version,
+        })
+    }
+
+    pub fn verify(&self) {
+        if let Some(k) = &self.jwt_random {
+            tracing::warn!("The authentication will fail the next time you start the server!");
+            tracing::warn!("JWT_SECRET_KEY was not set! The following was autogenerated");
+            tracing::warn!("JWT_SECRET_KEY={}", hex::encode_upper(k));
+        }
+        if !self.https_cookie {
+            tracing::warn!("RM_HTTPS_COOKIE is not set, use only when not using https!");
+        }
+        if self.smtp.is_none() {
+            tracing::warn!("smtp not configured, no emails will be sent");
+        }
+        if self.hwr_application_key.is_empty() {
+            tracing::info!("if you want HWR, provide the myScript applicationKey in: RMAPI_HWR_APPLICATIONKEY");
+        }
+        if self.hwr_hmac.is_empty() {
+            tracing::info!("provide the myScript hmac in: RMAPI_HWR_HMAC");
+        }
+        if self.tls_cert.is_none() {
+            tracing::info!("For HTTPS, provide TLS_CERT and TLS_KEY");
+        } else {
+            tracing::info!("MQTT will use provided TLS certificate");
+        }
+        tracing::info!("WebRTC configured with {} ICE server(s)", self.ice_servers.len());
+    }
+}
+
+/// The tablet wants every ICE server as a single `url`; RTCIceServer `urls` (string or array) is split up.
+pub fn normalize_ice_servers(servers: Vec<Value>) -> Vec<Value> {
+    let mut out = Vec::with_capacity(servers.len());
+    for s in servers {
+        let Some(m) = s.as_object() else {
+            out.push(s);
+            continue;
+        };
+        let has_key = m.contains_key("url") || m.contains_key("urls");
+        let mut urls: Vec<String> = Vec::new();
+        for k in ["url", "urls"] {
+            match m.get(k) {
+                Some(Value::String(u)) if !u.is_empty() => urls.push(u.clone()),
+                Some(Value::Array(a)) => urls.extend(a.iter().filter_map(|x| x.as_str()).filter(|x| !x.is_empty()).map(String::from)),
+                _ => {}
+            }
+        }
+        if urls.is_empty() {
+            if !has_key {
+                out.push(s.clone());
+            }
+            continue;
+        }
+        for u in urls {
+            let mut entry = Map::new();
+            entry.insert("url".into(), Value::String(u));
+            for (k, v) in m {
+                if k != "url" && k != "urls" {
+                    entry.insert(k.clone(), v.clone());
+                }
+            }
+            out.push(Value::Object(entry));
+        }
+    }
+    out
+}
+
+pub fn env_vars_help() -> String {
+    format!(
+        r#"
+Environment Variables:
+
+General:
+	JWT_SECRET_KEY	Secret for signing JWT tokens
+	STORAGE_URL	Url the tablet can resolve (default: {DEFAULT_HOST})
+			needs to be set to the hostname or proxy if behind a proxy
+			especially if you want other tools to work (eg rmapi)
+	LOGLEVEL	Log verbosity level (debug, info, warn) (default: info)
+	LOGFORMAT	Log format: json (default: text)
+	PORT		Port (default: {DEFAULT_PORT})
+	DATADIR		Local storage folder (default: {DEFAULT_DATA_DIR})
+	TLS_CERT	Path to the server certificate.
+	TLS_KEY		Path to the server certificate key.
+	RM_LOGFILE	Write logs to file
+	RM_HTTPS_COOKIE Send auth cookie only via https
+	RM_TRUST_PROXY	Trust the proxy for X-Forwarded-For/X-Real-IP (set only if behind a proxy)
+	HASH_SCHEMA_VERSION	Hash tree schema version: "3" or "4" (default: 3)
+	OPEN_REGISTRATION	Allow registration (from localhost only)
+
+MQTT (for screenshare):
+	MQTT_PORT	MQTT TCP port (default: 8883)
+	ICE_SERVERS	ICE servers for WebRTC (JSON array format)
+			Example: [{{"urls":["stun:stun.l.google.com:19302"]}}]
+			With auth: [{{"urls":["turn:server:port"],"username":"user","credential":"pass"}}]
+
+Emails, smtp:
+	RM_SMTP_SERVER
+	RM_SMTP_USERNAME
+	RM_SMTP_PASSWORD
+	RM_SMTP_NOTLS	no tls/plaintext, for testing or something
+	RM_SMTP_STARTTLS	use STARTTLS
+	RM_SMTP_INSECURE_TLS	don't check the server certificate (not recommended)
+	RM_SMTP_HELO	custom HELO (if your email server needs it)
+	RM_SMTP_FROM	override the email's From:
+
+myScript hwr (needs a developer account):
+	RMAPI_HWR_APPLICATIONKEY
+	RMAPI_HWR_HMAC
+	RMAPI_HWR_LANG_OVERRIDE      override the language specified in myScript requests
+	RMAPI_HWR_HOST      custom myScript host URL (default: https://cloud.myscript.com)
+"#
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ice_urls_are_split() {
+        let out = normalize_ice_servers(vec![json!({"urls": ["stun:a", "turn:b"], "username": "u"}), json!({"url": "stun:c"})]);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[1], json!({"url": "turn:b", "username": "u"}));
+    }
+
+    #[test]
+    fn storage_url_parsing() {
+        assert_eq!(parse_storage_url("https://my.host").unwrap(), ("my.host".into(), false, true));
+        assert_eq!(parse_storage_url("http://my.host:3000/x").unwrap(), ("my.host:3000".into(), true, false));
+        assert!(parse_storage_url("my.host").is_err());
+    }
+}
