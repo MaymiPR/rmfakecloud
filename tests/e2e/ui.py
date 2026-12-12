@@ -112,6 +112,34 @@ with sync_playwright() as p:
     page.get_by_label("Search all documents").fill("chos")
     page.wait_for_selector("tr:has-text('Chosen')", timeout=15000)
     check(page.locator("tbody tr").count() == 1, "search finds documents in other folders")
+    # search looks in the text of notebooks too, and a match opens the notebook at its page
+    import io, os, zipfile
+    nb = "5e5e5e5e-0000-4000-8000-00000000e2e6"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(nb + ".metadata", '{"visibleName": "Typed in the browser", "type": "DocumentType", "parent": ""}')
+        z.writestr(nb + ".content", '{"fileType": "notebook", "formatVersion": 2, "cPages": {"pages": [{"id": "p1"}]}}')
+        with open(os.path.join(os.path.dirname(__file__), "..", "fixtures", "rm6", "Bold_Heading_Bullet_Normal.rm"), "rb") as f:
+            z.writestr(nb + "/p1.rm", f.read())
+    page.request.post(base + "/ui/api/documents/upload", multipart={"parent": "root", "file": {"name": "Typed in the browser.rmdoc", "mimeType": "application/zip", "buffer": buf.getvalue()}})
+    page.wait_for_timeout(1500)
+    page.get_by_label("Search all documents").fill("alphabet")
+    page.wait_for_selector(".text-hits", timeout=15000)
+    check("In the text of 1 document" in page.inner_text(".text-hits") and "Page 1" in page.inner_text(".text-hits"), "search lists the notebook whose text holds the word")
+    check(page.locator(".text-hits .hit-text b").first.inner_text().lower() == "alphabet", "the match is marked in its line")
+    page.locator(".text-hits .hit").first.click()
+    page.wait_for_selector(".reader, .page-reader, canvas", timeout=15000)
+    check("?page=1" in page.url, "a match opens the notebook at its page")
+    page.goto(base + "/documents")
+    page.wait_for_selector("tr:has-text('Typed in the browser')", timeout=15000)
+    row_action("Typed in the browser", "Move to trash")
+    page.wait_for_function("() => ![...document.querySelectorAll('tbody tr')].some(r => r.innerText.includes('Typed in the browser'))", timeout=15000)
+    page.goto(base + "/trash")
+    row_action("Typed in the browser", "Delete forever")
+    page.locator("dialog").get_by_role("button", name="Delete forever").click()
+    page.wait_for_selector("text=The trash is empty", timeout=15000)
+    page.goto(base + "/documents")
+    page.wait_for_selector("tbody tr", timeout=15000)
     page.get_by_label("Search all documents").fill("")
 
     # the reader

@@ -1,6 +1,7 @@
 //! Third party integrations a user configures in the profile: storage (webdav, ftp, local directory,
 //! dropbox), messaging (webhook) and calendar (ics).
 
+pub mod cloud;
 pub mod ics;
 
 use crate::user::{IntegrationConfig, User};
@@ -17,6 +18,7 @@ pub const FTP: &str = "ftp";
 pub const WEBDAV: &str = "webdav";
 pub const DROPBOX: &str = "dropbox";
 pub const GOOGLE: &str = "google";
+pub const ONEDRIVE: &str = "onedrive";
 pub const LOCALFS: &str = "localfs";
 pub const ICS: &str = "ics";
 pub(crate) const ROOT_FOLDER: &str = "root";
@@ -93,6 +95,7 @@ fn tablet_provider_name(n: &str) -> &str {
         WEBHOOK | SLACK => "Slack",
         FTP | DROPBOX => "Dropbox",
         GOOGLE | LOCALFS | WEBDAV => "GoogleDrive",
+        ONEDRIVE => "OneDrive",
         ICS => "IcsCalendar",
         other => other,
     }
@@ -101,7 +104,7 @@ fn tablet_provider_name(n: &str) -> &str {
 pub fn provider_type(n: &str) -> &str {
     match n {
         WEBHOOK | SLACK => "Messaging",
-        FTP | DROPBOX | LOCALFS | WEBDAV | GOOGLE => "Storage",
+        FTP | DROPBOX | LOCALFS | WEBDAV | GOOGLE | ONEDRIVE => "Storage",
         ICS => "Calendar",
         other => other,
     }
@@ -188,17 +191,23 @@ fn file_metadata(file_id: &str) -> Result<IntegrationMetadata> {
 }
 
 /// A directory entry as the providers report it.
+#[derive(Debug)]
 pub struct DirEntry {
     pub name: String,
     pub is_dir: bool,
     pub size: i64,
     pub modified: DateTime<Utc>,
+    /// for providers that address files by id (Google Drive): the entry's path is `/<key>/<name>`
+    pub key: Option<String>,
 }
 
 fn add_entries(folder: &mut IntegrationFolder, current: &str, entries: Vec<DirEntry>) -> Vec<(usize, String)> {
     let mut subdirs = Vec::new();
     for d in entries {
-        let entry_path = join(current, &d.name);
+        let entry_path = match &d.key {
+            Some(k) => clean_rooted(&format!("/{k}/{}", d.name)),
+            None => join(current, &d.name),
+        };
         let encoded = encode_name(&entry_path);
         if d.is_dir {
             subdirs.push((folder.sub_folders.len(), entry_path));
@@ -237,7 +246,7 @@ pub enum StorageProvider {
     LocalFs { root: PathBuf },
     WebDav(WebDav),
     Ftp(IntegrationConfig),
-    Dropbox,
+    Cloud(cloud::CloudDrive),
 }
 
 pub fn storage_provider(user: &User, id: &str) -> Result<StorageProvider> {
@@ -246,7 +255,13 @@ pub fn storage_provider(user: &User, id: &str) -> Result<StorageProvider> {
         LOCALFS => StorageProvider::LocalFs { root: PathBuf::from(&cfg.path) },
         WEBDAV => StorageProvider::WebDav(WebDav::new(cfg)?),
         FTP => StorageProvider::Ftp(cfg.clone()),
-        DROPBOX => StorageProvider::Dropbox,
+        DROPBOX | GOOGLE | ONEDRIVE => StorageProvider::Cloud(cloud::CloudDrive {
+            kind: cloud::Kind::of(&cfg.provider).expect("a cloud provider"),
+            uid: user.id.clone(),
+            integration_id: cfg.id.clone(),
+            refresh: cfg.refreshtoken.clone(),
+            fixed_access: cfg.accesstoken.clone(),
+        }),
         _ => bail!("provider {id:?} is not a storage provider"),
     })
 }
@@ -273,10 +288,7 @@ fn upload_target(folder_id: &str, name: &str, file_type: &str) -> Result<String>
 
 impl StorageProvider {
     pub fn metadata(&self, file_id: &str) -> Result<IntegrationMetadata> {
-        match self {
-            StorageProvider::Dropbox => bail!("dropbox is not implemented"),
-            _ => file_metadata(file_id),
-        }
+        file_metadata(file_id)
     }
 
     async fn read_dir(&self, path: &str) -> Result<Vec<DirEntry>> {
@@ -287,7 +299,7 @@ impl StorageProvider {
                 let (cfg, path) = (cfg.clone(), path.to_string());
                 tokio::task::spawn_blocking(move || ftp::read_dir(&cfg, &path)).await?
             }
-            StorageProvider::Dropbox => Ok(vec![]),
+            StorageProvider::Cloud(c) => c.read_dir(path).await,
         }
     }
 
@@ -296,7 +308,11 @@ impl StorageProvider {
             StorageProvider::LocalFs { .. } => "LocalFS root",
             StorageProvider::WebDav(_) => "WebDav root",
             StorageProvider::Ftp(_) => "FTP root",
-            StorageProvider::Dropbox => return Ok(IntegrationFolder::new(ROOT_FOLDER, "DropBox Root")),
+            StorageProvider::Cloud(c) => match c.kind {
+                cloud::Kind::Dropbox => "Dropbox",
+                cloud::Kind::Google => "Google Drive",
+                cloud::Kind::OneDrive => "OneDrive",
+            },
         };
         let (start, mut response) = folder_and_name(folder_id, root_name)?;
         // breadth first, `depth` levels deep
@@ -333,11 +349,17 @@ impl StorageProvider {
                 let cfg = cfg.clone();
                 Ok(Download::Bytes(tokio::task::spawn_blocking(move || ftp::download(&cfg, &path)).await??))
             }
-            StorageProvider::Dropbox => bail!("dropbox is not implemented"),
+            StorageProvider::Cloud(c) => c.download(&path).await,
         }
     }
 
     pub async fn upload(&self, folder_id: &str, name: &str, file_type: &str, data: Vec<u8>) -> Result<String> {
+        if let StorageProvider::Cloud(c) = self {
+            // the provider may pick another name (or, Google, another path) when one is taken
+            let folder = if folder_id == ROOT_FOLDER { "/".to_string() } else { clean_rooted(&decode_name(folder_id)?) };
+            let file = format!("{}.{}", name.replace(['/', '\\'], "_"), file_type.replace(['/', '\\'], "_"));
+            return Ok(encode_name(&c.upload(&folder, &file, data).await?));
+        }
         let target = upload_target(folder_id, name, file_type)?;
         match self {
             StorageProvider::LocalFs { root } => crate::storage::write_atomic(&local_path(root, &target), &data)?,
@@ -346,7 +368,7 @@ impl StorageProvider {
                 let (cfg, t) = (cfg.clone(), target.clone());
                 tokio::task::spawn_blocking(move || ftp::upload(&cfg, &t, data)).await??
             }
-            StorageProvider::Dropbox => bail!("dropbox is not implemented"),
+            StorageProvider::Cloud(_) => unreachable!("handled above"),
         }
         Ok(encode_name(&target))
     }
@@ -367,6 +389,7 @@ fn local_read_dir(p: &Path) -> Result<Vec<DirEntry>> {
             is_dir: m.is_dir(),
             size: m.len() as i64,
             modified: m.modified().map(DateTime::<Utc>::from).unwrap_or(zero_time()),
+            key: None,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -487,7 +510,7 @@ pub fn parse_multistatus(xml: &str) -> Result<Vec<(String, DirEntry)>> {
             }
             Event::End(e) => {
                 if e.local_name().as_ref().eq_ignore_ascii_case(b"response") && !href.is_empty() {
-                    out.push((href.clone(), DirEntry { name: base(trim_slash(&href)), is_dir, size, modified }));
+                    out.push((href.clone(), DirEntry { name: base(trim_slash(&href)), is_dir, size, modified, key: None }));
                 }
                 tag.clear();
             }
@@ -631,7 +654,7 @@ mod ftp {
             .iter()
             .filter_map(|l| suppaftp::list::File::try_from(l.as_str()).ok())
             .filter(|f| f.name() != "." && f.name() != "..")
-            .map(|f| DirEntry { name: f.name().to_string(), is_dir: f.is_directory(), size: f.size() as i64, modified: DateTime::<Utc>::from(f.modified()) })
+            .map(|f| DirEntry { name: f.name().to_string(), is_dir: f.is_directory(), size: f.size() as i64, modified: DateTime::<Utc>::from(f.modified()), key: None })
             .collect())
     }
 
@@ -647,6 +670,66 @@ mod ftp {
 
 // ---- webhook (messaging)
 
+/// Sends a page the tablet shared to a messaging integration; returns what the tablet is told (an id).
+pub async fn send_message(cfg: &IntegrationConfig, data_json: String, png: Vec<u8>) -> Result<String> {
+    match cfg.provider.as_str() {
+        WEBHOOK => send_webhook(cfg, data_json, png).await,
+        SLACK => slack::post(cfg, png, &slack::api()).await,
+        _ => bail!("provider {:?} is not a messaging provider", cfg.id),
+    }
+}
+
+/// Slack: the page is posted to a channel by a bot of your workspace, with Slack's upload api
+/// (files.getUploadURLExternal, the upload, files.completeUploadExternal).
+pub mod slack {
+    use super::*;
+    use serde_json::{json, Value};
+
+    pub fn api() -> String {
+        #[cfg(test)]
+        if let Some(u) = TEST_API.get() {
+            return u.clone();
+        }
+        "https://slack.com/api".into()
+    }
+
+    #[cfg(test)]
+    pub static TEST_API: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+    async fn ok(resp: reqwest::Response, what: &str) -> Result<Value> {
+        let v: Value = resp.json().await.map_err(|e| anyhow!("slack {what}: {e}"))?;
+        if v["ok"].as_bool() != Some(true) {
+            bail!("slack {what}: {}", v["error"].as_str().unwrap_or("refused"));
+        }
+        Ok(v)
+    }
+
+    pub async fn post(cfg: &IntegrationConfig, png: Vec<u8>, api: &str) -> Result<String> {
+        if cfg.accesstoken.is_empty() || cfg.channel.is_empty() {
+            bail!("the Slack integration needs a bot token and a channel");
+        }
+        let http = http_client(false)?;
+        let len = png.len().to_string();
+        let start = ok(
+            http.post(format!("{api}/files.getUploadURLExternal")).bearer_auth(&cfg.accesstoken).form(&[("filename", "reMarkable.png"), ("length", len.as_str())]).send().await?,
+            "upload address",
+        )
+        .await?;
+        let (Some(url), Some(id)) = (start["upload_url"].as_str(), start["file_id"].as_str()) else { bail!("slack: no upload address in the answer") };
+        let sent = http.post(url).header("Content-Type", "image/png").body(png).timeout(Duration::from_secs(120)).send().await?;
+        if !sent.status().is_success() {
+            bail!("slack upload: {}", sent.status());
+        }
+        let body = json!({
+            "files": [{"id": id, "title": "Page from the reMarkable"}],
+            "channel_id": cfg.channel,
+            "initial_comment": "A page from the reMarkable",
+        });
+        ok(http.post(format!("{api}/files.completeUploadExternal")).bearer_auth(&cfg.accesstoken).json(&body).send().await?, "posting").await?;
+        Ok(id.to_string())
+    }
+}
+
 /// Posts the tablet's screenshot and message data to the configured endpoint; returns the response body.
 pub async fn send_webhook(cfg: &IntegrationConfig, data_json: String, png: Vec<u8>) -> Result<String> {
     if cfg.provider != WEBHOOK {
@@ -656,6 +739,47 @@ pub async fn send_webhook(cfg: &IntegrationConfig, data_json: String, png: Vec<u
     let form = reqwest::multipart::Form::new().text("data", data_json).part("attachment", part);
     let resp = http_client(false)?.post(&cfg.endpoint).multipart(form).timeout(Duration::from_secs(60)).send().await?;
     Ok(resp.text().await?)
+}
+
+#[cfg(test)]
+mod slack_tests {
+    use super::*;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use serde_json::{json, Value};
+    use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn a_page_reaches_a_slack_channel() {
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (s1, s2, s3) = (seen.clone(), seen.clone(), seen.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let upload = format!("{base}/upload/abc");
+        let app = Router::new()
+            .route("/files.getUploadURLExternal", post(move |h: axum::http::HeaderMap, body: String| async move {
+                s1.lock().unwrap().push(format!("start {} {body}", h["authorization"].to_str().unwrap()));
+                Json(json!({"ok": true, "upload_url": upload, "file_id": "F123"}))
+            }))
+            .route("/upload/abc", post(move |body: axum::body::Bytes| async move {
+                s2.lock().unwrap().push(format!("bytes {}", body.len()));
+                "OK"
+            }))
+            .route("/files.completeUploadExternal", post(move |Json(v): Json<Value>| async move {
+                s3.lock().unwrap().push(format!("done {} {}", v["channel_id"], v["files"][0]["id"]));
+                if v["channel_id"] == "C-bad" { Json(json!({"ok": false, "error": "channel_not_found"})) } else { Json(json!({"ok": true})) }
+            }));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let cfg = IntegrationConfig { provider: SLACK.into(), accesstoken: "xoxb-CHANGE_ME".into(), channel: "C1".into(), ..Default::default() };
+        assert_eq!(slack::post(&cfg, vec![1, 2, 3], &base).await.unwrap(), "F123");
+        let log = seen.lock().unwrap().clone();
+        assert_eq!(log[0], "start Bearer xoxb-CHANGE_ME filename=reMarkable.png&length=3");
+        assert_eq!(&log[1..], ["bytes 3", "done \"C1\" \"F123\""]);
+        let bad = IntegrationConfig { channel: "C-bad".into(), ..cfg.clone() };
+        assert!(slack::post(&bad, vec![1], &base).await.unwrap_err().to_string().contains("channel_not_found"));
+        let empty = IntegrationConfig { channel: String::new(), ..cfg };
+        assert!(slack::post(&empty, vec![1], &base).await.is_err());
+    }
 }
 
 #[cfg(test)]

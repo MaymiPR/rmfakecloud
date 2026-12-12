@@ -731,6 +731,9 @@ async fn create_integration(State(app): State<S>, web: Web, body: Bytes) -> Resp
     if int.provider == integrations::LOCALFS {
         return warn_localfs(&int);
     }
+    if integrations::cloud::Kind::of(&int.provider).is_some() {
+        return bad_req("this kind is added by connecting your account: choose Connect");
+    }
     let mut user = match load_user(&app, &web) {
         Ok(u) => u,
         Err(r) => return r,
@@ -772,6 +775,13 @@ async fn update_integration(State(app): State<S>, web: Web, Path(intid): Path<St
         return warn_localfs(&int);
     }
     int.id = slot.id.clone();
+    // a connected account keeps its tokens: the web ui never sees them
+    if integrations::cloud::Kind::of(&slot.provider).is_some() {
+        int.provider = slot.provider.clone();
+        int.refreshtoken = std::mem::take(&mut slot.refreshtoken);
+        int.accesstoken = std::mem::take(&mut slot.accesstoken);
+        integrations::cloud::forget(&web.uid, &int.id);
+    }
     *slot = int.clone();
     match app.st.update_user(&user) {
         Ok(()) => Json(int.to_ui_json()).into_response(),
@@ -790,6 +800,7 @@ async fn delete_integration(State(app): State<S>, web: Web, Path(intid): Path<St
     if user.integrations.len() == before {
         return status(StatusCode::NOT_FOUND);
     }
+    integrations::cloud::forget(&web.uid, &intid);
     match app.st.update_user(&user) {
         Ok(()) => status(StatusCode::ACCEPTED),
         Err(e) => err500(e),

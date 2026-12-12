@@ -250,7 +250,7 @@ impl Archive {
         }
     }
 
-    fn add_file(&mut self, name: &str, data: Vec<u8>) {
+    pub(crate) fn add_file(&mut self, name: &str, data: Vec<u8>) {
         if name.ends_with(CONTENT_EXT) {
             self.read_content(&data);
         } else if name.ends_with(PDF_EXT) || name.ends_with(EPUB_EXT) {
@@ -412,6 +412,11 @@ enum Tool {
     Calligraphy,
     Shader,
     Eraser,
+}
+
+/// Whether a stroke of this pen is writing (not a highlighter, a shader or the eraser).
+pub fn is_writing(brush: i32) -> bool {
+    !matches!(tool(brush), Tool::Highlighter | Tool::Shader | Tool::Eraser)
 }
 
 fn tool(brush: i32) -> Tool {

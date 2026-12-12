@@ -31,6 +31,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/shares", get(shares))
         .route("/ui/api/sharetargets", get(share_targets))
         .route("/ui/api/admin/logs", get(logs))
+        .route("/ui/api/search", get(search_text))
         .route("/ui/api/templates", get(templates_list).post(templates_upload).layer(axum::extract::DefaultBodyLimit::max(TEMPLATES_BODY)))
         .route("/ui/api/templates/{name}", delete(templates_delete))
 }
@@ -293,5 +294,18 @@ async fn templates_delete(_a: Admin, Path(name): Path<String>) -> Response {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => status(StatusCode::NOT_FOUND),
         Err(e) => err500(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+}
+
+/// Documents whose typed text, or handwriting when that is read, holds the words searched for.
+async fn search_text(State(app): State<S>, web: Web, axum::extract::Query(q): axum::extract::Query<SearchQuery>) -> Response {
+    match crate::search::search(&app.db, &web.uid, &q.q) {
+        Ok(found) => Json(json!({"handwriting": crate::search::handwriting_enabled(&app.cfg), "documents": found})).into_response(),
+        Err(e) => bad_req(e),
     }
 }

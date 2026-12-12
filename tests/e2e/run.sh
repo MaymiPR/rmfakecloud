@@ -13,6 +13,8 @@ trap 'kill $PID 2>/dev/null || true; rm -rf "$WORK"' EXIT
 PORT=3931
 URL=http://localhost:$PORT
 export JWT_SECRET_KEY=e2e DATADIR="$WORK/data" PORT MQTT_PORT=18931 STORAGE_URL=$URL
+# a Dropbox app that does not exist: the sign-in round trip is checked up to the provider
+export RM_DROPBOX_APP_KEY=e2e-dropbox-key RM_DROPBOX_APP_SECRET=CHANGE_ME
 "$BIN" >"$WORK/server.log" 2>&1 &
 PID=$!
 i=0

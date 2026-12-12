@@ -1155,3 +1155,51 @@ dialog.sheet .sheet-text {
     animation-duration: 3s;
   }
 }
+
+/* search: pages whose text holds the words */
+.text-hits {
+  margin-top: 1.5rem;
+}
+
+.text-hits h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.text-hits ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--rule);
+}
+
+.text-hits li {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.6rem 0.25rem;
+  border-bottom: 1px solid var(--rule);
+}
+
+.text-hits .hit {
+  display: flex;
+  gap: 0.75rem;
+  padding-left: 2rem;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.text-hits .hit:hover .hit-text {
+  text-decoration: underline;
+}
+
+.text-hits .hit-page {
+  flex: none;
+  min-width: 9rem;
+  color: var(--ink-soft);
+}
+
+.text-hits .hit-text b {
+  background: var(--pen-soft);
+  font-weight: 600;
+}

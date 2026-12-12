@@ -173,6 +173,12 @@ class ApiServices {
   removeDevice(id) { return this.send("DELETE", `devices/${encodeURIComponent(id)}`); }
   serverLog() { return this.getJson("admin/logs"); }
   listTemplates() { return this.getJson("templates"); }
+  oauthProviders() { return this.getJson("integrations/oauth"); }
+  searchText(q) { return this.getJson(`search?q=${encodeURIComponent(q)}`); }
+  startOAuth(provider, body) {
+    return fetch(`${constants.ROOT_URL}/integrations/oauth/${provider}/start`, { method: "POST", headers: this.header(), body: JSON.stringify(body) })
+      .then(async (r) => { await handleError(r); return r.json(); });
+  }
   deleteTemplate(name) { return this.send("DELETE", `templates/${encodeURIComponent(name)}`); }
   uploadTemplates(files) {
     const formData = new FormData();

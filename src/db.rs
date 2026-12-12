@@ -10,6 +10,9 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Mutex;
 
+/// A page found by search: document, page number, typed text, handwriting.
+pub type FoundPage = (String, i64, String, Option<String>);
+
 pub struct Db {
     conn: Mutex<Connection>,
 }
@@ -25,6 +28,9 @@ const MIGRATIONS: &[&str] = &[
      CREATE TABLE archive (uid TEXT NOT NULL, doc_id TEXT NOT NULL, name TEXT NOT NULL, doc_type TEXT NOT NULL, archived_at TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (uid, doc_id));",
     // a name the owner gives a device; what the device calls itself stays in `description`
     "ALTER TABLE devices ADD COLUMN name TEXT NOT NULL DEFAULT ''",
+    // the text of every page, for search: typed text, and the handwriting MyScript read (NULL: not read)
+    "CREATE TABLE page_text (uid TEXT NOT NULL, doc_id TEXT NOT NULL, page_id TEXT NOT NULL, page_no INTEGER NOT NULL, hash TEXT NOT NULL, typed TEXT NOT NULL, handwriting TEXT, PRIMARY KEY (uid, doc_id, page_id));
+     CREATE TABLE doc_index (uid TEXT NOT NULL, doc_id TEXT NOT NULL, mark TEXT NOT NULL, PRIMARY KEY (uid, doc_id));",
 ];
 
 fn now() -> String {
@@ -168,10 +174,81 @@ impl Db {
         Ok(self.conn.lock().unwrap().execute("DELETE FROM archive WHERE uid = ?1 AND doc_id = ?2", params![uid, doc_id])? > 0)
     }
 
+    // ---- the text of pages, for search
+
+    /// What a document's pages were last read from (see `search`).
+    pub fn doc_indexed(&self, uid: &str, doc_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT mark FROM doc_index WHERE uid = ?1 AND doc_id = ?2")?;
+        let mut rows = stmt.query(params![uid, doc_id])?;
+        Ok(match rows.next()? {
+            Some(r) => Some(r.get(0)?),
+            None => None,
+        })
+    }
+
+    pub fn set_doc_indexed(&self, uid: &str, doc_id: &str, mark: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute("INSERT OR REPLACE INTO doc_index (uid, doc_id, mark) VALUES (?1, ?2, ?3)", params![uid, doc_id, mark])?;
+        Ok(())
+    }
+
+    /// page id -> (hash of the page it was read from, the handwriting read from it)
+    pub fn page_hashes(&self, uid: &str, doc_id: &str) -> Result<std::collections::HashMap<String, (String, Option<String>)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT page_id, hash, handwriting FROM page_text WHERE uid = ?1 AND doc_id = ?2")?;
+        let rows = stmt.query_map(params![uid, doc_id], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_page_text(&self, uid: &str, doc_id: &str, page_id: &str, page_no: i64, hash: &str, typed: &str, handwriting: Option<&str>) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT OR REPLACE INTO page_text (uid, doc_id, page_id, page_no, hash, typed, handwriting) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![uid, doc_id, page_id, page_no, hash, typed, handwriting],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets the pages of a document that are not in `keep`.
+    pub fn drop_pages_except(&self, uid: &str, doc_id: &str, keep: &std::collections::HashSet<String>) -> Result<()> {
+        let have: Vec<String> = self.page_hashes(uid, doc_id)?.into_keys().collect();
+        let conn = self.conn.lock().unwrap();
+        for p in have.iter().filter(|p| !keep.contains(*p)) {
+            conn.execute("DELETE FROM page_text WHERE uid = ?1 AND doc_id = ?2 AND page_id = ?3", params![uid, doc_id, p])?;
+        }
+        Ok(())
+    }
+
+    /// Forgets the text of documents that are gone.
+    pub fn drop_docs_except(&self, uid: &str, keep: &std::collections::HashSet<String>) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let docs: Vec<String> = {
+            let mut stmt = conn.prepare("SELECT DISTINCT doc_id FROM page_text WHERE uid = ?1 UNION SELECT doc_id FROM doc_index WHERE uid = ?1")?;
+            let rows = stmt.query_map(params![uid], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for d in docs.iter().filter(|d| !keep.contains(*d)) {
+            conn.execute("DELETE FROM page_text WHERE uid = ?1 AND doc_id = ?2", params![uid, d])?;
+            conn.execute("DELETE FROM doc_index WHERE uid = ?1 AND doc_id = ?2", params![uid, d])?;
+        }
+        Ok(())
+    }
+
+    /// Pages whose text holds `needle` (lower case).
+    pub fn find_text(&self, uid: &str, needle: &str) -> Result<Vec<FoundPage>> {
+        let pattern = format!("%{}%", needle.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT doc_id, page_no, typed, handwriting FROM page_text WHERE uid = ?1 AND (lower(typed) LIKE ?2 ESCAPE '\\' OR lower(handwriting) LIKE ?2 ESCAPE '\\') ORDER BY doc_id, page_no LIMIT 500",
+        )?;
+        let rows = stmt.query_map(params![uid, pattern], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// History and paired devices follow an account to its new name.
     pub fn rename_user(&self, old: &str, new: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        for table in ["events", "emails", "archive", "devices"] {
+        for table in ["events", "emails", "archive", "devices", "page_text", "doc_index"] {
             conn.execute(&format!("UPDATE {table} SET uid = ?2 WHERE uid = ?1"), params![old, new])?;
         }
         conn.execute("UPDATE shares SET owner = ?2 WHERE owner = ?1", params![old, new])?;
@@ -182,7 +259,7 @@ impl Db {
     /// Everything stored about a user goes with the user.
     pub fn remove_user(&self, uid: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        for table in ["events", "emails", "devices", "archive"] {
+        for table in ["events", "emails", "devices", "archive", "page_text", "doc_index"] {
             conn.execute(&format!("DELETE FROM {table} WHERE uid = ?1"), params![uid])?;
         }
         Ok(())

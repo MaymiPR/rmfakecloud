@@ -2,6 +2,7 @@
 
 mod device;
 mod features;
+mod oauth;
 mod ui;
 
 use crate::auth::{self, UserClaims, WebUserClaims};
@@ -75,6 +76,24 @@ impl App {
             }
             None => None,
         };
+        // a provider that replaces refresh tokens as they are used (Microsoft): keep the newest in the profile
+        let saver = st.clone();
+        crate::integrations::cloud::on_new_refresh_token(move |uid, id, token| {
+            let saved = saver.get_user(uid).and_then(|mut u| {
+                if let Some(i) = u.integrations.iter_mut().find(|i| i.id == id) {
+                    i.refreshtoken = token.to_string();
+                }
+                saver.update_user(&u)
+            });
+            if let Err(e) = saved {
+                tracing::error!("cannot keep the new refresh token of {uid}: {e}");
+            }
+        });
+        for kind in crate::integrations::cloud::Kind::all() {
+            if crate::integrations::cloud::app(kind).is_some() {
+                tracing::info!("{} accounts can be connected", kind.provider());
+            }
+        }
         let rooms = RoomManager::new();
         let key = cfg.jwt_secret_key.clone();
         let mqtt = Broker::new(Box::new(move |token| validate_mqtt_token(token, &key)), rooms.clone(), cfg.ice_servers.clone());
@@ -351,6 +370,7 @@ pub fn router(app: S) -> axum::Router {
         .merge(device::routes())
         .merge(ui::routes())
         .merge(features::routes())
+        .merge(oauth::routes())
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(SMALL_BODY))
         // gzip for pages, scripts and json; document and blob downloads (octet-stream) and event streams are left alone

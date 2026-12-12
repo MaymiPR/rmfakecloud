@@ -117,6 +117,15 @@ export default function Documents() {
   // the tablet synced, or something changed in another tab: show it without a manual refresh
   useLiveReload(load);
   useEffect(() => { setPicked([]); setQuery(""); }, [itemId, inTrash]);
+  // pages whose text holds what is searched for (typed text; handwriting when the server reads it)
+  const [hits, setHits] = useState(null);
+  useEffect(() => {
+    const q = query.trim();
+    if (inTrash || q.length < 2) { setHits(null); return undefined; }
+    const t = setTimeout(() => apiService.searchText(q).then(setHits).catch(() => setHits(null)), 300);
+    return () => clearTimeout(t);
+  }, [query, inTrash, version]);
+  const startPage = Number(new URLSearchParams(useLocation().search).get("page")) || 1;
 
   const index = useMemo(() => indexTree(tree?.Entries, null, new Map()), [tree]);
   const here = itemId ? index.get(itemId) : null;
@@ -260,7 +269,7 @@ export default function Documents() {
     const leave = (run) => async () => { if (await run([doc])) history.push(parentPath(doc)); };
     return (
       <>
-        <Reader doc={doc} version={version} backTo={parentPath(doc)} actions={[
+        <Reader doc={doc} version={version} startPage={startPage} backTo={parentPath(doc)} actions={[
           { label: "Rename", onClick: () => act.rename(doc) },
           { label: "Move", onClick: () => act.move([doc]) },
           { label: "Share a copy", onClick: () => act.share([doc]) },
@@ -285,6 +294,13 @@ export default function Documents() {
   const onlyFolders = pickedItems.every((r) => r.isFolder);
   const toggle = (id) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   const allPicked = rows.length > 0 && pickedItems.length === rows.length;
+  const textDocs = searching ? (hits?.documents || []).filter((d) => index.get(d.id)) : [];
+  // the match in a snippet, in bold
+  const mark = (text) => {
+    const at = text.toLowerCase().indexOf(needle);
+    if (at < 0) return text;
+    return <>{text.slice(0, at)}<b>{text.slice(at, at + needle.length)}</b>{text.slice(at + needle.length)}</>;
+  };
 
   const parentOf = (id) => index.get(id)?.parent?.id || "";
   // whether the folder `id` is `ancestor` or somewhere inside it
@@ -417,10 +433,10 @@ export default function Documents() {
 
       {busy && <div className="notice"><span className="spinner" /> {busy}</div>}
 
-      {rows.length === 0 ? (
+      {rows.length === 0 && textDocs.length > 0 ? null : rows.length === 0 ? (
         <div className="empty">
           {inTrash ? <><strong>The trash is empty</strong>Deleted documents wait here.</>
-            : searching ? <><strong>Nothing is called "{query.trim()}"</strong>Search looks at the names of all your documents and folders.</>
+            : searching ? <><strong>Nothing is called "{query.trim()}"</strong>Search looks at the names of all your documents and folders, and at the text in them.</>
               : <><strong>{folder ? "This folder is empty" : "No documents yet"}</strong>Drop PDF or EPUB files here, or press Upload. They appear on your tablet at its next sync.</>}
         </div>
       ) : (
@@ -456,6 +472,28 @@ export default function Documents() {
             ))}
           </tbody>
         </table>
+      )}
+
+      {textDocs.length > 0 && (
+        <section className="text-hits" aria-label="Found in the text">
+          <h2>In the text of {textDocs.length} {textDocs.length === 1 ? "document" : "documents"}</h2>
+          <ul>
+            {textDocs.map((d) => (
+              <li key={d.id}>
+                <Link className="name-cell" to={`/documents/${d.id}?page=${d.pages[0].page}`}><Icon name={iconOf(index.get(d.id).entry)} /><span>{index.get(d.id).entry.name}</span></Link>
+                {d.pages.slice(0, 5).map((p) => (
+                  <Link key={`${p.page}-${p.from}`} className="hit" to={`/documents/${d.id}?page=${p.page}`}>
+                    <span className="hit-page">Page {p.page}{p.from === "handwriting" ? ", handwriting" : ""}</span>
+                    <span className="hit-text">{mark(p.snippet)}</span>
+                  </Link>
+                ))}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {searching && hits && !hits.handwriting && (
+        <p className="muted">Typed text is searched. Handwriting is searched too when the server's administrator turns it on.</p>
       )}
 
       {moving && (
