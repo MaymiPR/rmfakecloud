@@ -77,6 +77,26 @@ with sync_playwright() as p:
     page.wait_for_selector("tr:has-text('Chosen')", timeout=15000)
     check(True, "the Upload button uploads into the open folder")
 
+    # files dragged in from the computer: onto a folder row they go into that folder, elsewhere into the open one
+    drop_file = """([selector, name]) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File(['%PDF-1.4 dropped'], name, {type: 'application/pdf'}));
+        const el = selector ? [...document.querySelectorAll('tr')].find(r => r.innerText.includes(selector)) : document.querySelector('.page');
+        for (const type of ['dragenter', 'dragover', 'drop'])
+            el.dispatchEvent(new DragEvent(type, {bubbles: true, cancelable: true, dataTransfer: dt}));
+    }"""
+    page.evaluate(drop_file, ["Books", "Into-folder.pdf"])
+    page.wait_for_selector("text=Uploaded 1 document to \"Books\"", timeout=15000)
+    check(page.locator("tr", has_text="Into-folder").count() == 0, "a file dropped on a folder row is not put in the open folder")
+    page.evaluate(drop_file, ["", "Into-open.pdf"])
+    page.wait_for_selector("tr:has-text('Into-open')", timeout=15000)
+    check(True, "a file dropped elsewhere goes into the open folder")
+    row("Books").get_by_role("link").click()
+    page.wait_for_selector("tr:has-text('Into-folder')", timeout=15000)
+    check(True, "a file dropped on a folder row goes into that folder")
+    page.locator(".crumbs").get_by_role("link", name="My files").click()
+    page.wait_for_selector("tr:has-text('paper')", timeout=15000)
+
     # rename, move, search
     row_action("paper", "Rename")
     box = page.locator("dialog input[type=text]")

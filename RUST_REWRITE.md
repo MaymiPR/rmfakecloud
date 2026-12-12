@@ -35,7 +35,7 @@ here** (no Docker daemon in the workspace).
 |---|---|---|
 | Unit tests (88) | storage, hash tree, tokens, Go fixtures (token, profile, cache file), pdf export, ics, email, mqtt, cli | `cargo test` |
 | Parity (247 steps) | the same tablet + web ui session against the Go binary and the Rust binary, responses compared; then each server on the other's data directory | `tests/parity/run.sh <go binary>` |
-| End to end (127 checks) | rmapi (pair, mkdir, put, mv, get, rm, both directions with the ui), the added features as two users, mqtt.js signaling, the real ui in headless Chrome | `tests/e2e/run.sh <rmapi binary>` |
+| End to end (130 checks) | rmapi (pair, mkdir, put, mv, get, rm, both directions with the ui), the added features as two users, mqtt.js signaling, the real ui in headless Chrome | `tests/e2e/run.sh <rmapi binary>` |
 | Lint | `cargo clippy --all-targets -- -D warnings` is clean | |
 
 `.github/workflows/rust.yml` runs all of it on push (jobs `test`, `parity`, `e2e`); all three passed on
@@ -176,7 +176,7 @@ button next to the user name overrides it.
 
 | Where | What |
 |---|---|
-| My files | One list per folder, breadcrumb on top, search over all names, sorting by column, Upload button and drag and drop into the open folder. Rows can be dragged onto a folder or a breadcrumb to move them (ticked rows travel together). Each row has a menu (rename, move, share a copy, archive, move to trash); ticking rows shows the same actions in a bar that floats over the bottom of the list. |
+| My files | One list per folder, breadcrumb on top, search over all names, sorting by column, Upload button, and files dragged in from the computer: dropped on a folder row or a breadcrumb they go there, anywhere else into the open folder (a small note at the bottom says where). Rows can be dragged onto a folder or a breadcrumb to move them (ticked rows travel together). Each row has a menu (rename, move, share a copy, archive, move to trash); ticking rows shows the same actions in a bar that floats over the bottom of the list. |
 | Reader | A document opens as a sheet with page controls (arrow keys work), download as pdf or `.rmdoc`, and the same actions. It reloads when the tablet syncs. |
 | Trash | What was deleted here or on the tablet. Put back, or delete forever. **Change:** deleting in My files now moves to the trash (as the tablet does) instead of deleting at once. |
 | Archive, Activity | As before; the device list moved to Devices. |

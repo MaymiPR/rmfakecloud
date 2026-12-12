@@ -645,23 +645,24 @@ a.name-cell:hover span {
   text-decoration: underline;
 }
 
-.drop {
+/* shown while files are dragged in from the computer; says where they will land */
+.drop-hint {
   position: fixed;
-  inset: 0;
   z-index: 40;
-  display: grid;
-  place-items: center;
-  background: color-mix(in srgb, var(--pen) 12%, transparent);
-  border: 3px dashed var(--pen);
+  bottom: 1.25rem;
+  left: calc(15rem + (100vw - 15rem) / 2);
+  transform: translateX(-50%);
+  padding: 0.6rem 1rem;
+  border-radius: 10px;
+  background: var(--ink);
+  color: var(--paper);
+  box-shadow: var(--sheet-shadow);
   pointer-events: none;
+  white-space: nowrap;
 }
 
-.drop div {
-  padding: 1rem 1.5rem;
-  border-radius: var(--radius);
-  background: var(--paper);
-  box-shadow: var(--sheet-shadow);
-  font-weight: 500;
+.drop-hint b {
+  font-weight: 600;
 }
 
 /* the reader: a sheet on a desk */
@@ -1027,6 +1028,13 @@ dialog.sheet .sheet-text {
 
   .hide-small {
     display: none;
+  }
+
+  .drop-hint {
+    left: 50%;
+    white-space: normal;
+    width: max-content;
+    max-width: calc(100vw - 2rem);
   }
 
   .selection {

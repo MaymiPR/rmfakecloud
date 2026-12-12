@@ -113,12 +113,12 @@ export default function Documents() {
     };
   });
 
-  const upload = async (files) => {
+  const upload = async (files, into = folderId, intoName) => {
     if (!files.length) return;
-    setBusy(`Uploading ${files.length === 1 ? `"${files[0].name}"` : `${files.length} files`}`);
-    const done = await uploadAll(files, folderId);
+    setBusy(`Uploading ${files.length === 1 ? `"${files[0].name}"` : `${files.length} files`}${intoName ? ` to "${intoName}"` : ""}`);
+    const done = await uploadAll(files, into);
     setBusy("");
-    if (done) toast.success(done === 1 ? "Uploaded 1 document" : `Uploaded ${done} documents`);
+    if (done) toast.success(`Uploaded ${done === 1 ? "1 document" : `${done} documents`}${intoName ? ` to "${intoName}"` : ""}`);
     load();
   };
 
@@ -251,13 +251,30 @@ export default function Documents() {
     onDragEnd: () => { carried.current = []; setDropOn(null); },
   });
   // `id` is a folder id, or "" for My files
-  const dropInto = (id) => {
-    const takes = (e) => e.dataTransfer.types.includes(MOVE) && !carried.current.some((i) => i.id === id);
+  // `id` is a folder id, or "" for My files. Takes rows being moved, and files dragged in from the computer.
+  const dropInto = (id, name) => {
+    const moving = (e) => e.dataTransfer.types.includes(MOVE) && !carried.current.some((i) => i.id === id);
+    const files = (e) => e.dataTransfer.types.includes("Files");
     return {
-      onDragOver: (e) => { if (takes(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; if (dropOn !== id) setDropOn(id); } },
+      onDragOver: (e) => {
+        if (!moving(e) && !files(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = files(e) ? "copy" : "move";
+        if (dropOn !== id) setDropOn(id);
+      },
       onDragLeave: () => setDropOn((d) => (d === id ? null : d)),
       onDrop: (e) => {
-        if (!takes(e)) return;
+        if (files(e)) {
+          // handled here: the page-wide drop (into the open folder) must not run as well
+          e.preventDefault();
+          e.stopPropagation();
+          dragDepth.current = 0;
+          setDragging(false);
+          setDropOn(null);
+          upload(Array.from(e.dataTransfer.files), id || "root", name);
+          return;
+        }
+        if (!moving(e)) return;
         e.preventDefault();
         const items = carried.current;
         carried.current = [];
@@ -300,9 +317,9 @@ export default function Documents() {
         <div>
           {inTrash ? <h1>Trash</h1> : (
             <div className="crumbs" role="heading" aria-level="1">
-              {crumbs.length === 0 ? "My files" : <Link to="/documents" className={dropClass("")} {...dropInto("")}>My files</Link>}
+              {crumbs.length === 0 ? "My files" : <Link to="/documents" className={dropClass("")} {...dropInto("", "My files")}>My files</Link>}
               {crumbs.map((c, i) => (
-                <span key={c.id}><i>/</i> {i === crumbs.length - 1 ? c.name : <Link to={`/documents/${c.id}`} className={dropClass(c.id)} {...dropInto(c.id)}>{c.name}</Link>}</span>
+                <span key={c.id}><i>/</i> {i === crumbs.length - 1 ? c.name : <Link to={`/documents/${c.id}`} className={dropClass(c.id)} {...dropInto(c.id, c.name)}>{c.name}</Link>}</span>
               ))}
             </div>
           )}
@@ -365,7 +382,7 @@ export default function Documents() {
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.id} className={`${picked.includes(r.id) ? "picked" : ""} ${dropClass(r.id)}`} {...dragRow(r)} {...(r.isFolder && !inTrash ? dropInto(r.id) : {})}>
+              <tr key={r.id} className={`${picked.includes(r.id) ? "picked" : ""} ${dropClass(r.id)}`} {...dragRow(r)} {...(r.isFolder && !inTrash ? dropInto(r.id, r.name) : {})}>
                 <td className="tight">
                   <input type="checkbox" aria-label={`Select ${r.name}`} checked={picked.includes(r.id)} onChange={() => toggle(r.id)} />
                 </td>
@@ -385,7 +402,14 @@ export default function Documents() {
         </table>
       )}
 
-      {dragging && <div className="drop"><div>Drop to upload to {folder ? `"${folder.name}"` : "My files"}</div></div>}
+      {dragging && (
+        <div className="drop-hint" role="status">
+          {dropOn !== null && index.get(dropOn)?.entry.isFolder
+            ? <>Drop to upload to <b>{index.get(dropOn).entry.name}</b></>
+            : dropOn === "" ? <>Drop to upload to <b>My files</b></>
+              : <>Drop on a folder to upload there, or anywhere else for <b>{folder ? folder.name : "My files"}</b></>}
+        </div>
+      )}
       {dialogs}
     </div>
   );
