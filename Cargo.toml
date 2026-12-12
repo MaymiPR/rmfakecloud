@@ -3,7 +3,8 @@ name = "rmfakecloud"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
-description = "Rust rewrite of rmfakecloud, a self-hosted cloud for the reMarkable tablet"
+description = "Self-hosted sync cloud for reMarkable tablets, with a web ui"
+repository = "https://github.com/MaymiPR/rmfakecloud"
 
 [[bin]]
 name = "rmfakecloud"

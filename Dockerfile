@@ -1,6 +1,4 @@
-# rmfakecloud (Rust). The Go build this replaces is kept as Dockerfile.go for reference.
-ARG VERSION=0.0.0
-
+# rmfakecloud: the web ui is built with Node, the server with Rust, and the result runs on distroless.
 FROM --platform=$BUILDPLATFORM node:26 AS uibuilder
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
@@ -14,6 +12,7 @@ WORKDIR /src
 # dependencies first, so they are cached between source changes
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --release --locked && rm -rf src
+COPY build.rs ./
 COPY src ./src
 COPY tests/fixtures ./tests/fixtures
 # the web ui is embedded into the binary at compile time

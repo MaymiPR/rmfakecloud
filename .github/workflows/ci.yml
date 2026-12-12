@@ -1,0 +1,146 @@
+# CI: proves the server. Lints and unit-tests the Rust server, replays one scripted tablet and web session against
+# the Go reference and the Rust server and compares the answers (parity), and runs real clients against a built
+# server: rmapi, the web ui in headless Chrome, and the MQTT signaling of screen share (end to end).
+# Trigger: push to main, pull requests, and by hand. Documents and docs/ do not trigger it.
+# Runners: ubuntu-24.04, three jobs.
+# Does not: build or publish the image (release.yml does, after this workflow passed on main), or lint documents
+# (lint.yml does).
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: never
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    name: Lint and unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust stable with clippy
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-test-${{ hashFiles('Cargo.lock') }}
+
+      - name: Clippy, zero warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --locked
+
+  parity:
+    name: Parity with the Go server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust stable
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-debug-${{ hashFiles('Cargo.lock') }}
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5   # v7.1.0
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - name: Build the Go reference
+        run: |
+          # the Go server embeds ui/dist; a placeholder is enough for the api it is compared on
+          mkdir -p ui/dist/assets
+          echo '<html></html>' > ui/dist/index.html
+          echo x > ui/dist/assets/placeholder.txt
+          go build -o /tmp/rmfakecloud-go ./cmd/rmfakecloud
+          rm -rf ui/dist
+
+      - name: Build the Rust server
+        run: cargo build --locked
+
+      - name: Compare
+        run: tests/parity/run.sh /tmp/rmfakecloud-go
+
+  e2e:
+    name: End to end with real clients
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust stable
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-release-${{ hashFiles('Cargo.lock') }}
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5   # v7.1.0
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce   # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Build the web ui
+        run: |
+          npm install --global pnpm@10.28.0
+          cd ui && pnpm install --frozen-lockfile && pnpm build
+
+      - name: Build the server
+        run: cargo build --release --locked
+
+      - name: Install the clients
+        run: |
+          # rmapi's go.mod names another module path and has a replace, so `go install …@latest` refuses it
+          git clone --depth 1 https://github.com/ddvk/rmapi /tmp/rmapi-src
+          (cd /tmp/rmapi-src && go build -o /tmp/bin/rmapi .)
+          # the runner's own Chrome is used, only the python package is needed
+          pip install --user --break-system-packages playwright==1.66.0
+
+      - name: Run
+        run: tests/e2e/run.sh /tmp/bin/rmapi
