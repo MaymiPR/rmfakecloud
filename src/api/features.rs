@@ -243,8 +243,8 @@ async fn templates_list(_w: Web) -> Response {
     Json(json!({"folder": crate::templates::dir().display().to_string(), "templates": list})).into_response()
 }
 
-/// Adds `.template` files (the field `file`, any number). Each is checked; one that is not a template is refused
-/// and the others are still saved. A file with the same name is replaced.
+/// Adds `.template` files, or zips of them (the field `file`, any number). Each is checked; one that is not a template
+/// is refused and the others are still saved. A file with the same name is replaced.
 async fn templates_upload(_a: Admin, mut form: axum::extract::Multipart) -> Response {
     let dir = crate::templates::dir();
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -262,28 +262,44 @@ async fn templates_upload(_a: Admin, mut form: axum::extract::Multipart) -> Resp
         }
         let file = crate::util::base_name(field.file_name().unwrap_or(""));
         let data = match field.bytes().await {
-            Ok(d) => d,
+            Ok(d) => d.to_vec(),
             Err(e) => return bad_req(format!("cannot read {file}: {e}")),
         };
-        let Some(name) = file.strip_suffix(".template").filter(|n| crate::templates::valid_name(n)) else {
-            refused.push(json!({"file": file, "reason": "not a .template file"}));
-            continue;
+        // a zip of templates: each .template file in it, as if added one by one
+        let files = if file.to_lowercase().ends_with(".zip") {
+            match crate::templates::from_zip(&data, TEMPLATE_MAX) {
+                Ok(f) => f,
+                Err(e) => {
+                    refused.push(json!({"file": file, "reason": e.to_string()}));
+                    continue;
+                }
+            }
+        } else {
+            vec![(file, data)]
         };
-        if data.len() > TEMPLATE_MAX {
-            refused.push(json!({"file": file, "reason": "larger than 4 MB"}));
-            continue;
+        for (file, data) in files {
+            match save_template(&dir, &file, &data) {
+                Ok(name) => saved.push(name),
+                Err(Ok(reason)) => refused.push(json!({"file": file, "reason": reason})),
+                Err(Err(e)) => return err500(e),
+            }
         }
-        if let Err(e) = crate::templates::validate(&data) {
-            refused.push(json!({"file": file, "reason": e.to_string()}));
-            continue;
-        }
-        if let Err(e) = crate::storage::write_atomic(&dir.join(&file), &data) {
-            return err500(e);
-        }
-        saved.push(name.to_string());
     }
     tracing::info!("page templates added: {}", saved.len());
     Json(json!({"saved": saved, "refused": refused})).into_response()
+}
+
+/// Checks and keeps one template file; its name, or why it was refused (Ok), or a failure of the server (Err).
+fn save_template(dir: &std::path::Path, file: &str, data: &[u8]) -> Result<String, Result<String, std::io::Error>> {
+    let Some(name) = file.strip_suffix(".template").filter(|n| crate::templates::valid_name(n)) else {
+        return Err(Ok("not a .template file".into()));
+    };
+    if data.len() > TEMPLATE_MAX {
+        return Err(Ok("larger than 4 MB".into()));
+    }
+    crate::templates::validate(data).map_err(|e| Ok(e.to_string()))?;
+    crate::storage::write_atomic(&dir.join(file), data).map_err(|e| Err(std::io::Error::other(e.to_string())))?;
+    Ok(name.to_string())
 }
 
 async fn templates_delete(_a: Admin, Path(name): Path<String>) -> Response {

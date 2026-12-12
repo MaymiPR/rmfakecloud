@@ -114,13 +114,13 @@ reMarkable's own template files, which the reMarkable does not sync. Copy them o
 USB and developer mode on (Step 5):
 
 ```sh
-mkdir rm-templates && cd rm-templates
-scp 'root@10.11.99.1:/usr/share/remarkable/templates/*.template' .
+mkdir -p rm-templates && scp 'root@10.11.99.1:/usr/share/remarkable/templates/*.template' rm-templates/ && zip -j rm-templates.zip rm-templates/*.template
 ```
 
-[`scp`](https://man.openbsd.org/scp) copies the files over SSH; `10.11.99.1` is the reMarkable's address over USB.
-Then, in the web ui, open **Users and server**, **Page templates**, choose **Add templates** and pick every file it
-copied. They are kept in the `templates` folder of the data folder, and they are reMarkable's: keep them to yourself.
+[`scp`](https://man.openbsd.org/scp) copies the files over SSH into `rm-templates`; `10.11.99.1` is the reMarkable's
+address over USB. [`zip -j`](https://linux.die.net/man/1/zip) puts them into one file, `rm-templates.zip`, without
+the folder. Then, in the web ui, open **Users and server**, **Page templates**, choose **Add templates** and pick
+`rm-templates.zip`; the server unpacks it. They are kept in the `templates` folder of the data folder, and they are reMarkable's: keep them to yourself.
 
 **Check:** **Page templates** lists them, and a notebook written on a planner template shows the planner in the web
 ui.

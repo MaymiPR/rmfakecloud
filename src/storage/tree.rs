@@ -88,6 +88,13 @@ const KNOWN_METADATA: [&str; 17] = [
     "synced", "modified", "deleted", "metadatamodified", "new", "source", "tags", "deletedTime",
 ];
 
+/// What changed between two versions of a document's metadata, as "field: old -> new" (for the debug log: how the
+/// tablet marks what it does to a document, such as archiving it, shows there).
+fn metadata_changes(old: &MetadataFile, new: &MetadataFile) -> Vec<String> {
+    let (Ok(serde_json::Value::Object(a)), Ok(serde_json::Value::Object(b))) = (serde_json::to_value(old), serde_json::to_value(new)) else { return vec![] };
+    b.iter().filter(|(k, v)| a.get(*k) != Some(*v)).map(|(k, v)| format!("{k}: {} -> {v}", a.get(k).unwrap_or(&serde_json::Value::Null))).collect()
+}
+
 fn note_new_fields(content: &[u8]) {
     use std::sync::{Mutex, OnceLock};
     static SEEN: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
@@ -259,10 +266,17 @@ impl HashDoc {
         if e.is_metadata() {
             let content = r.read(&e.hash)?;
             note_new_fields(&content);
-            self.meta = serde_json::from_slice(&content).unwrap_or_else(|err| {
+            let new: MetadataFile = serde_json::from_slice(&content).unwrap_or_else(|err| {
                 tracing::warn!("cannot read metadata {} {err}", e.hash);
                 MetadataFile::default()
             });
+            if !self.meta.document_name.is_empty() {
+                let changes = metadata_changes(&self.meta, &new);
+                if !changes.is_empty() {
+                    tracing::debug!("metadata of {:?} changed: {}", new.document_name, changes.join(", "));
+                }
+            }
+            self.meta = new;
         } else if e.is_content() {
             let content = r.read(&e.hash)?;
             let v: serde_json::Value = serde_json::from_slice(&content).unwrap_or_else(|err| {
@@ -473,6 +487,11 @@ mod tests {
     #[test]
     fn lenient_metadata() {
         let m: MetadataFile = serde_json::from_str(r#"{"visibleName":"x","type":"DocumentType","version":"3","lastOpenedPage":1.0,"deleted":false,"extra":{"a":1}}"#).unwrap();
+        let mut moved = m.clone();
+        moved.parent = "cloud".into();
+        moved.synced = true;
+        assert_eq!(metadata_changes(&m, &moved), ["parent: \"\" -> \"cloud\"", "synced: false -> true"]);
+        assert!(metadata_changes(&m, &m).is_empty());
         assert_eq!((m.document_name.as_str(), m.version, m.last_opened_page), ("x", 3, 1));
     }
 

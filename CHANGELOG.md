@@ -19,6 +19,9 @@ content. The history of the original project before this fork is in its
   browses it, opens its PDF and EPUB files (Google documents as PDF) and saves to it. The administrator registers an
   app with each provider once.
 - **Slack:** pages the reMarkable shares are posted to a channel by a Slack app of your own.
+- **Templates in one file:** the copy command zips the reMarkable's templates into `rm-templates.zip`, and **Add
+  templates** takes the zip; the server unpacks it.
+- **Copy all** in the server log puts every line shown on the clipboard.
 - **Search in the text:** search in My files finds notebooks by their typed text, and by their handwriting when
   `RM_HANDWRITING_SEARCH` is on, and opens them at the page.
 

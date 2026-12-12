@@ -132,12 +132,17 @@ function ServerLog() {
   }, []);
   useEffect(load, [load]);
   const shown = (lines || []).filter((l) => !problemsOnly || /level=(warning|error)/.test(l));
+  // every line shown, to paste into a message or an issue
+  const copy = () => navigator.clipboard.writeText(shown.join("\n"))
+    .then(() => toast.success(`Copied ${shown.length} ${shown.length === 1 ? "line" : "lines"}`))
+    .catch(() => toast.error("The browser did not allow copying. Select the log and copy it instead."));
   return (
     <>
       <div className="actions" style={{ margin: "0.75rem 0" }}>
         <label className="check" style={{ margin: 0, marginRight: "auto" }}>
           <input type="checkbox" checked={problemsOnly} onChange={(e) => setProblemsOnly(e.target.checked)} />Warnings and errors only
         </label>
+        <button className="btn" onClick={copy} disabled={!shown.length}>Copy all</button>
         <button className="btn" onClick={load}><Icon name="refresh" />Refresh</button>
       </div>
       {lines && <pre className="log">{shown.length ? shown.join("\n") : problemsOnly ? "No warnings or errors since the server started." : "The log is empty."}</pre>}
@@ -146,7 +151,7 @@ function ServerLog() {
   );
 }
 
-const COPY_COMMAND = "scp 'root@10.11.99.1:/usr/share/remarkable/templates/*.template' .";
+const COPY_COMMAND = "mkdir -p rm-templates && scp 'root@10.11.99.1:/usr/share/remarkable/templates/*.template' rm-templates/ && zip -j rm-templates.zip rm-templates/*.template";
 
 // The tablet's page templates, which notebook pages are drawn over. The tablet does not sync them, so they are
 // copied from it once and added here.
@@ -184,11 +189,12 @@ function Templates() {
           not sync its templates, so copy them from it once, with the reMarkable connected by USB and developer mode on:
         </p>
         <button className="btn primary" onClick={() => input.current.click()} disabled={busy}><Icon name="upload" />Add templates</button>
-        <input ref={input} type="file" accept=".template" multiple hidden onChange={(e) => { add(Array.from(e.target.files)); e.target.value = ""; }} />
+        <input ref={input} type="file" accept=".template,.zip" multiple hidden onChange={(e) => { add(Array.from(e.target.files)); e.target.value = ""; }} />
       </div>
       <pre className="log" style={{ minHeight: 0 }}>{COPY_COMMAND}</pre>
-      <p className="muted">Then choose <b>Add templates</b> and pick every <code>.template</code> file it copied. Lines, grids,
-        dots, margins, checklists and hexagons are drawn without them.</p>
+      <p className="muted">It copies them into a folder and zips them into <code>rm-templates.zip</code>. Then choose <b>Add templates</b> and
+        pick that zip (or the <code>.template</code> files themselves). Lines, grids, dots, margins, checklists and hexagons are drawn
+        without them.</p>
       {data && (list.length === 0
         ? <div className="empty"><strong>No templates added yet</strong>Pages that use other templates are drawn on blank paper.</div>
         : (
