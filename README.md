@@ -1,19 +1,19 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/branding/rmfakecloud-banner-dark.svg">
-    <img src="docs/branding/rmfakecloud-banner-light.svg" alt="rmfakecloud: your own cloud for your reMarkable" width="100%">
+    <img src="docs/branding/rmfakecloud-banner-light.svg" alt="rmfakecloud-rs: your own cloud for your reMarkable" width="100%">
   </picture>
 </p>
 
 <p align="center">
-  <a href="https://github.com/MaymiPR/rmfakecloud/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/MaymiPR/rmfakecloud/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/MaymiPR/rmfakecloud/pkgs/container/rmfakecloud"><img alt="Image: ghcr.io/maymipr/rmfakecloud" src="https://img.shields.io/badge/image-ghcr.io%2Fmaymipr%2Frmfakecloud-2447B8"></a>
+  <a href="https://github.com/MaymiPR/rmfakecloud-rs/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/MaymiPR/rmfakecloud-rs/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/MaymiPR/rmfakecloud-rs/pkgs/container/rmfakecloud-rs"><img alt="Image: ghcr.io/maymipr/rmfakecloud-rs" src="https://img.shields.io/badge/image-ghcr.io%2Fmaymipr%2Frmfakecloud--rs-2447B8"></a>
   <img alt="Tested on: Paper Pro Move, software 3.29" src="https://img.shields.io/badge/tested%20on-Paper%20Pro%20Move%2C%203.29-1d2333">
   <a href="LICENSE"><img alt="License: AGPL v3" src="https://img.shields.io/badge/license-AGPL--3.0-2447B8"></a>
   <a href="https://claude.com/claude-code"><img alt="Built with Claude Code" src="https://img.shields.io/badge/built%20with-Claude%20Code-D97757?logo=claude&logoColor=white"></a>
 </p>
 
-# rmfakecloud
+# rmfakecloud-rs
 
 Your own cloud for your reMarkable. It syncs your reMarkables like reMarkable's cloud does, on a server you run, and
 shows your notebooks and documents in a web app.
@@ -25,11 +25,11 @@ shows your notebooks and documents in a web app.
   </picture>
 </p>
 
-This is a fork of [rmfakecloud by ddvk](https://github.com/ddvk/rmfakecloud) and its contributors, who worked out how a
-reMarkable talks to its cloud and built the original server. Here the server is rewritten in Rust and the web app is
-new; data folders and paired reMarkables of the original server keep working.
+rmfakecloud-rs is a fork of [rmfakecloud by ddvk](https://github.com/ddvk/rmfakecloud) and its contributors, who
+worked out how a reMarkable talks to its cloud and built the original server. Here the server is rewritten in Rust
+(hence the `-rs`) and the web app is new; data folders and paired reMarkables of the original server keep working.
 
-> rmfakecloud is an independent project. It is not affiliated with, endorsed by or sponsored by reMarkable AS.
+> rmfakecloud-rs is an independent project. It is not affiliated with, endorsed by or sponsored by reMarkable AS.
 > reMarkable is their name and only says which tablets the project works with. Pointing a reMarkable at your own
 > server changes its system, at your own risk.
 
@@ -67,8 +67,8 @@ You need a machine with Docker that is always on, an HTTPS address for it, and S
 
    ```sh
    mkdir -p ~/rmfakecloud && cd ~/rmfakecloud
-   curl -fsSLo compose.yml https://raw.githubusercontent.com/MaymiPR/rmfakecloud/main/deploy/compose.example.yml
-   curl -fsSLo .env https://raw.githubusercontent.com/MaymiPR/rmfakecloud/main/deploy/env.example
+   curl -fsSLo compose.yml https://raw.githubusercontent.com/MaymiPR/rmfakecloud-rs/main/deploy/compose.example.yml
+   curl -fsSLo .env https://raw.githubusercontent.com/MaymiPR/rmfakecloud-rs/main/deploy/env.example
    chmod 600 .env
    # set JWT_SECRET_KEY (openssl rand -base64 48) and STORAGE_URL in .env, then:
    docker compose up -d
@@ -79,7 +79,7 @@ You need a machine with Docker that is always on, an HTTPS address for it, and S
 4. **Point the reMarkable at it** with [rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy) and pair it with
    the code under **Devices**.
 
-The image `ghcr.io/maymipr/rmfakecloud` runs on amd64 and arm64, a Raspberry Pi included. Coming from the original
+The image `ghcr.io/maymipr/rmfakecloud-rs` runs on amd64 and arm64, a Raspberry Pi included. Coming from the original
 server: change the image name and keep your data folder and `JWT_SECRET_KEY`.
 
 ## Usage
@@ -181,7 +181,7 @@ Rust and Node with pnpm; Docker for the image. The commands, the development ser
 
 ## Contributing
 
-Found a bug? Open an [issue](https://github.com/MaymiPR/rmfakecloud/issues/new/choose) with the server's version and
+Found a bug? Open an [issue](https://github.com/MaymiPR/rmfakecloud-rs/issues/new/choose) with the server's version and
 your reMarkable's model and software. To change the code, read [CONTRIBUTING.md](CONTRIBUTING.md) for the tests, the
 local check and the release steps. Changes per version are in [CHANGELOG.md](CHANGELOG.md).
 
@@ -193,7 +193,7 @@ in a public issue.
 
 ## License
 
-rmfakecloud is free software under the [GNU Affero General Public License v3](LICENSE), as the original project is.
+rmfakecloud-rs is free software under the [GNU Affero General Public License v3](LICENSE), as the original project is.
 It builds on the work of [ddvk](https://github.com/ddvk) and the contributors of
 [ddvk/rmfakecloud](https://github.com/ddvk/rmfakecloud/graphs/contributors), and the reMarkable proxy of
 [ddvk/rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy). Notebook rendering follows the format work of

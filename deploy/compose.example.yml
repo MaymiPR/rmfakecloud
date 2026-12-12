@@ -2,7 +2,7 @@
 # then run: docker compose up -d. docs/INSTALL.md describes every step.
 services:
   rmfakecloud:
-    image: ghcr.io/maymipr/rmfakecloud:latest
+    image: ghcr.io/maymipr/rmfakecloud-rs:latest
     container_name: rmfakecloud
     restart: unless-stopped
     env_file: .env

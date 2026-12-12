@@ -1,7 +1,7 @@
-# CLAUDE.md: instructions for working in rmfakecloud
+# CLAUDE.md: instructions for working in rmfakecloud-rs
 
-rmfakecloud is a self-hosted sync cloud for reMarkable tablets (AGPL-3.0): a server in Rust (`src/`) with a web ui
-(`ui/`, React) built into it, published as the image `ghcr.io/maymipr/rmfakecloud`. It is a fork of ddvk/rmfakecloud,
+rmfakecloud-rs is a self-hosted sync cloud for reMarkable tablets (AGPL-3.0): a server in Rust (`src/`) with a web ui
+(`ui/`, React) built into it, published as the image `ghcr.io/maymipr/rmfakecloud-rs`. It is a fork of ddvk/rmfakecloud,
 whose Go server stays in `cmd/` and `internal/` as the reference. Read this page first, then
 [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/RUST-SERVER.md](docs/RUST-SERVER.md).
 
@@ -19,7 +19,9 @@ before every commit that is handed over and every push.
 ## Rules for a change
 
 - `main` is the only long-lived branch besides `master`, which mirrors the original project and is never changed
-  here. Work on `feature/<slug>`, `fix/<slug>` or `chore/<slug>`.
+  here. Work on `feature/<slug>`, `fix/<slug>` or `chore/<slug>`, and merge into `main` once CI passes on it:
+  every push to `main` that passes CI publishes the image `latest`. The program inside the image keeps the original's
+  name and path (`/rmfakecloud-docker`).
 - A commit has one imperative subject line of at most 72 characters and an optional body with what and why.
 - A change to what the server does has a test; a change to the web ui has a step in `tests/e2e/ui.py`. A change to
   what a reMarkable sees or loses runs on a device before a release.
