@@ -7,6 +7,8 @@ content. The history of the original project before this fork is in its
 
 ## Unreleased
 
+## 1.0.0 (2026-12-12)
+
 ### Highlights
 
 The first release of this fork: the server rewritten in Rust, a new web ui, notebooks rendered in the browser, and a
