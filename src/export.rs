@@ -1,12 +1,14 @@
 //! PDF export: draws the handwriting (`.rm` lines, format v3/v5) on top of the document's pdf,
 //! or on blank pages for notebooks.
 //!
-//! `.rm` v6 pages (software 3.x) are read by `crate::rm6`: strokes are drawn, typed text is not yet.
+//! `.rm` v6 pages (software 3.x) are read by `crate::rm6`: layers, strokes, highlights and typed text.
+//! Notebook pages get the page template (lines, grid, dots ...) drawn from its name; the tablet's own
+//! template images are not part of what it syncs.
 //! A page in a format this exporter does not know is skipped and the rest of the document is exported.
 
 use crate::storage::blob::UserBlobs;
 use crate::storage::tree::{HashDoc, CONTENT_EXT};
-use crate::storage::{EPUB_EXT, PDF_EXT, RM_EXT};
+use crate::storage::{EPUB_EXT, PAGE_EXT, PDF_EXT, RM_EXT};
 use anyhow::{anyhow, bail, Result};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use serde_json::Value;
@@ -28,6 +30,10 @@ pub struct Archive {
     /// page id -> raw `.rm` file
     pub rm: HashMap<String, Vec<u8>>,
     pub landscape: bool,
+    /// page id -> template name ("P Lines medium", "Blank" ...)
+    pub templates: HashMap<String, String>,
+    /// old documents: one template name per page, in page order
+    pagedata: Vec<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -41,12 +47,51 @@ pub struct Point {
 pub struct Line {
     pub brush: i32,
     pub color: i32,
+    /// exact colour, stored by the colour tablets for some pens
+    pub rgb: Option<[u8; 3]>,
     pub points: Vec<Point>,
+}
+
+/// A highlighted area (marked text of a pdf).
+#[derive(Debug, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub color: i32,
+}
+
+/// A piece of typed text on one line; `y` is the baseline. Font bits: 1 bold, 2 italic.
+#[derive(Debug, PartialEq)]
+pub struct TextRun {
+    pub x: f32,
+    pub y: f32,
+    pub size: f32,
+    pub font: u8,
+    pub text: String,
+}
+
+/// What is drawn on a page, in device units (1404 wide, y down), bottom layer first.
+#[derive(Debug, PartialEq, Default)]
+pub struct Page {
+    pub lines: Vec<Line>,
+    pub rects: Vec<Rect>,
+    pub text: Vec<TextRun>,
+}
+
+impl Page {
+    /// The lowest point drawn: pages of software 3.x can be scrolled beyond the screen.
+    fn bottom(&self) -> f64 {
+        let ink = self.lines.iter().flat_map(|l| l.points.iter().map(|p| p.y));
+        let text = self.text.iter().map(|t| t.y + t.size * 0.3);
+        ink.chain(text).fold(0.0f32, f32::max) as f64
+    }
 }
 
 #[derive(Debug, PartialEq)]
 pub enum RmPage {
-    Lines(Vec<Line>),
+    Lines(Page),
     /// A format this exporter can not draw yet (v6).
     Unsupported(u8),
 }
@@ -120,10 +165,10 @@ pub fn parse_rm(data: &[u8]) -> Result<RmPage> {
                 let _pressure = c.f32()?;
                 points.push(Point { x, y, width });
             }
-            lines.push(Line { brush, color, points });
+            lines.push(Line { brush, color, rgb: None, points });
         }
     }
-    Ok(RmPage::Lines(lines))
+    Ok(RmPage::Lines(Page { lines, ..Default::default() }))
 }
 
 fn stem(name: &str) -> &str {
@@ -142,6 +187,9 @@ impl Archive {
                     continue;
                 }
                 if let Some(id) = p.get("id").and_then(|i| i.as_str()) {
+                    if let Some(t) = p.pointer("/template/value").and_then(|t| t.as_str()) {
+                        self.templates.insert(id.to_string(), t.to_string());
+                    }
                     let redir = p.pointer("/redir/value").and_then(|r| r.as_u64()).map(|r| r as usize);
                     self.pages.push((id.to_string(), redir));
                 }
@@ -165,14 +213,21 @@ impl Archive {
             self.payload = Some(data);
         } else if name.ends_with(RM_EXT) {
             self.rm.insert(stem(name).to_string(), data);
+        } else if name.ends_with(PAGE_EXT) {
+            self.pagedata = String::from_utf8_lossy(&data).lines().map(|l| l.trim().to_string()).collect();
         }
+    }
+
+    /// Template of the page at `index`.
+    fn template(&self, index: usize, id: &str) -> &str {
+        self.templates.get(id).or_else(|| self.pagedata.get(index)).map(|s| s.as_str()).unwrap_or("")
     }
 
     pub fn from_hash_doc(doc: &HashDoc, blobs: &UserBlobs) -> Result<Archive> {
         let mut a = Archive::default();
         for f in &doc.files {
             let n = &f.entry_name;
-            if n.ends_with(CONTENT_EXT) || n.ends_with(PDF_EXT) || n.ends_with(EPUB_EXT) || n.ends_with(RM_EXT) {
+            if [CONTENT_EXT, PDF_EXT, EPUB_EXT, RM_EXT, PAGE_EXT].iter().any(|e| n.ends_with(e)) {
                 a.add_file(n, blobs.read(&f.hash)?);
             }
         }
@@ -234,61 +289,207 @@ fn media_box(doc: &Document, page: ObjectId) -> (f64, f64, f64, f64) {
     (0.0, 0.0, 612.0, 792.0)
 }
 
-/// Content stream operators drawing the lines on a page of `w` x `h` points with origin (`ox`, `oy`).
+/// How device units land on a page of `w` x `h` points with origin (`ox`, `oy`).
 ///
 /// A landscape page does not fit the portrait screen the right way up, so the tablet turns it a quarter
 /// turn and the ink is written turned with it (upstream PR #483, issue #286).
-fn draw_ops(lines: &[Line], ox: f64, oy: f64, w: f64, h: f64) -> String {
-    let turned = w > h;
-    let scale = if turned {
-        w / DEVICE_HEIGHT
-    } else if h / w < 1.33 {
-        w / DEVICE_WIDTH
-    } else {
-        h / DEVICE_HEIGHT
-    };
-    let map = |p: &Point| -> (f64, f64) {
-        if turned {
-            (ox + (DEVICE_HEIGHT - p.y as f64) * scale, oy + h - p.x as f64 * scale)
+struct Map {
+    ox: f64,
+    oy: f64,
+    h: f64,
+    scale: f64,
+    turned: bool,
+}
+
+impl Map {
+    fn new(ox: f64, oy: f64, w: f64, h: f64) -> Map {
+        let turned = w > h;
+        let scale = if turned {
+            w / DEVICE_HEIGHT
+        } else if h / w < 1.33 {
+            w / DEVICE_WIDTH
         } else {
-            (ox + p.x as f64 * scale, oy + h - p.y as f64 * scale)
+            h / DEVICE_HEIGHT
+        };
+        Map { ox, oy, h, scale, turned }
+    }
+    fn at(&self, x: f64, y: f64) -> (f64, f64) {
+        if self.turned {
+            (self.ox + (DEVICE_HEIGHT - y) * self.scale, self.oy + self.h - x * self.scale)
+        } else {
+            (self.ox + x * self.scale, self.oy + self.h - y * self.scale)
         }
-    };
+    }
+}
+
+fn pen_rgb(line: &Line, highlighter: bool) -> String {
+    if let Some([r, g, b]) = line.rgb {
+        return format!("{:.3} {:.3} {:.3}", r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
+    }
+    // pen colors of the colour tablets; 0-2 are the classic black, grey, white
+    match line.color {
+        1 | 8 => "0.5 0.5 0.5",
+        2 => "1 1 1",
+        3 | 9 | 13 => "0.98 0.9 0.2",
+        4 | 10 => "0.3 0.7 0.35",
+        5 | 12 => "0.93 0.45 0.65",
+        6 => "0.2 0.4 0.85",
+        7 => "0.85 0.2 0.2",
+        11 => "0.25 0.75 0.8",
+        _ if highlighter => "0.98 0.9 0.2",
+        _ => "0 0 0",
+    }
+    .to_string()
+}
+
+/// Text for a pdf string in WinAnsi encoding; characters outside it become `?`.
+fn win_ansi(text: &str) -> String {
+    let mut out = String::from("<");
+    for c in text.chars() {
+        let b = match c {
+            ' '..='~' | '\u{a0}'..='\u{ff}' => c as u32 as u8,
+            '€' => 0x80,
+            '…' => 0x85,
+            '‘' => 0x91,
+            '’' => 0x92,
+            '“' => 0x93,
+            '”' => 0x94,
+            '•' => 0x95,
+            '–' => 0x96,
+            '—' => 0x97,
+            '\t' => b' ',
+            _ => b'?',
+        };
+        out.push_str(&format!("{b:02x}"));
+    }
+    out.push('>');
+    out
+}
+
+/// Content stream operators drawing a page's highlights, typed text and ink.
+fn draw_ops(page: &Page, m: &Map) -> String {
+    let scale = m.scale;
     let mut s = String::from("q 1 J 1 j\n");
-    for line in lines {
+    for r in &page.rects {
+        let line = Line { brush: BRUSH_HIGHLIGHTER, color: r.color, rgb: None, points: vec![] };
+        s.push_str(&format!("/RmHighlight gs {} rg\n", pen_rgb(&line, true)));
+        let corners = [(r.x, r.y), (r.x + r.w, r.y), (r.x + r.w, r.y + r.h), (r.x, r.y + r.h)];
+        for (i, (x, y)) in corners.iter().enumerate() {
+            let (x, y) = m.at(*x as f64, *y as f64);
+            s.push_str(&format!("{x:.2} {y:.2} {}\n", if i == 0 { "m" } else { "l" }));
+        }
+        s.push_str("f\n");
+    }
+    if !page.text.is_empty() {
+        s.push_str("/RmInk gs 0 0 0 rg BT\n");
+        for t in &page.text {
+            let (x, y) = m.at(t.x as f64, t.y as f64);
+            let matrix = if m.turned { "0 -1 1 0" } else { "1 0 0 1" };
+            s.push_str(&format!("/RmF{} {:.2} Tf {matrix} {x:.2} {y:.2} Tm {} Tj\n", t.font & 3, t.size as f64 * scale, win_ansi(&t.text)));
+        }
+        s.push_str("ET\n");
+    }
+    for line in &page.lines {
         if line.points.is_empty() || line.brush == BRUSH_ERASER || line.brush == BRUSH_ERASE_AREA {
             continue;
         }
         let highlighter = matches!(line.brush, BRUSH_HIGHLIGHTER | BRUSH_HIGHLIGHTER_V5 | BRUSH_SHADER);
         let mean = line.points.iter().map(|p| p.width as f64).sum::<f64>() / line.points.len() as f64;
         let width = if highlighter { mean.max(20.0) * scale } else { (mean * scale).clamp(0.3, 20.0) };
-        // pen colors of the colour tablets; 0-2 are the classic black, grey, white
-        let color = match line.color {
-            1 | 8 => "0.5 0.5 0.5",
-            2 => "1 1 1",
-            3 | 9 | 13 => "0.98 0.9 0.2",
-            4 | 10 => "0.3 0.7 0.35",
-            5 | 12 => "0.93 0.45 0.65",
-            6 => "0.2 0.4 0.85",
-            7 => "0.85 0.2 0.2",
-            11 => "0.25 0.75 0.8",
-            _ if highlighter => "0.98 0.9 0.2",
-            _ => "0 0 0",
-        };
+        let color = pen_rgb(line, highlighter);
         let gs = if highlighter { "RmHighlight" } else { "RmInk" };
         s.push_str(&format!("/{gs} gs {color} RG {width:.2} w\n"));
         for (i, p) in line.points.iter().enumerate() {
-            let (x, y) = map(p);
+            let (x, y) = m.at(p.x as f64, p.y as f64);
             s.push_str(&format!("{x:.2} {y:.2} {}\n", if i == 0 { "m" } else { "l" }));
         }
         if line.points.len() == 1 {
-            let (x, y) = map(&line.points[0]);
+            let (x, y) = m.at(line.points[0].x as f64, line.points[0].y as f64);
             s.push_str(&format!("{x:.2} {y:.2} l\n"));
         }
         s.push_str("S\n");
     }
     s.push_str("Q\n");
     s
+}
+
+/// The background of a notebook page, drawn from the template's name. `height` is the page's height in
+/// device units. The names are the tablet's ("P Lines medium", "P Grid small", "LS Dots S" ...); the
+/// families ruled here are lines, margin, checklist, grid and dots. Anything else stays blank.
+fn template_ops(name: &str, height: f64, scale: f64, page_h: f64) -> String {
+    let n = name.to_lowercase();
+    let size = |small: f64, medium: f64, large: f64| {
+        if n.contains("small") || n.ends_with(" s") {
+            small
+        } else if n.contains("large") || n.ends_with(" l") {
+            large
+        } else {
+            medium
+        }
+    };
+    let pt = |x: f64, y: f64| (x * scale, page_h - y * scale);
+    let mut s = String::from("q 0.78 0.78 0.78 RG 0.78 0.78 0.78 rg 0.5 w\n");
+    let hline = |s: &mut String, y: f64, x0: f64, x1: f64| {
+        let (a, b) = (pt(x0, y), pt(x1, y));
+        s.push_str(&format!("{:.2} {:.2} m {:.2} {:.2} l S\n", a.0, a.1, b.0, b.1));
+    };
+    let vline = |s: &mut String, x: f64| {
+        let (a, b) = (pt(x, 0.0), pt(x, height));
+        s.push_str(&format!("{:.2} {:.2} m {:.2} {:.2} l S\n", a.0, a.1, b.0, b.1));
+    };
+    let steps = |first: f64, pitch: f64, end: f64| (0..).map(move |i| first + i as f64 * pitch).take_while(move |v| *v < end);
+    if n.contains("grid") {
+        let pitch = size(39.0, 52.0, 78.0);
+        for y in steps(pitch, pitch, height) {
+            hline(&mut s, y, 0.0, DEVICE_WIDTH);
+        }
+        for x in steps(pitch, pitch, DEVICE_WIDTH) {
+            vline(&mut s, x);
+        }
+    } else if n.contains("dots") {
+        let pitch = size(39.0, 52.0, 78.0);
+        let r = 1.6 * scale;
+        for y in steps(pitch, pitch, height) {
+            for x in steps(pitch, pitch, DEVICE_WIDTH) {
+                let (px, py) = pt(x, y);
+                s.push_str(&format!("{:.2} {:.2} {:.2} {:.2} re f\n", px - r / 2.0, py - r / 2.0, r, r));
+            }
+        }
+    } else if n.contains("checklist") {
+        let pitch = 94.0;
+        for y in steps(234.0, pitch, height - 60.0) {
+            hline(&mut s, y, 190.0, DEVICE_WIDTH - 100.0);
+            let b = 40.0;
+            let (x, top) = (110.0, y - b - 8.0);
+            let (p0, p1) = (pt(x, top + b), pt(x + b, top));
+            s.push_str(&format!("{:.2} {:.2} {:.2} {:.2} re S\n", p0.0, p0.1, p1.0 - p0.0, p1.1 - p0.1));
+        }
+    } else if n.contains("lines") || n.contains("lined") || n.contains("margin") {
+        let pitch = size(52.0, 70.0, 94.0);
+        for y in steps(164.0, pitch, height - 30.0) {
+            hline(&mut s, y, 0.0, DEVICE_WIDTH);
+        }
+        if n.contains("margin") {
+            vline(&mut s, size(160.0, 220.0, 300.0));
+        }
+    } else {
+        if !n.is_empty() && n != "blank" {
+            tracing::info!("page template {name:?} is not one this server can draw, the page stays blank");
+        }
+        return String::new();
+    }
+    s.push_str("Q\n");
+    s
+}
+
+fn fonts() -> Dictionary {
+    let font = |base: &str| dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => base, "Encoding" => "WinAnsiEncoding" };
+    dictionary! {
+        "RmF0" => font("Helvetica"),
+        "RmF1" => font("Helvetica-Bold"),
+        "RmF2" => font("Helvetica-Oblique"),
+        "RmF3" => font("Helvetica-BoldOblique"),
+    }
 }
 
 fn ext_gstates() -> Dictionary {
@@ -298,7 +499,7 @@ fn ext_gstates() -> Dictionary {
     }
 }
 
-/// Makes the two graphics states available on a page, leaving shared (inherited) resources untouched.
+/// Makes the graphics states and fonts available on a page, leaving shared (inherited) resources untouched.
 fn add_gstates(doc: &mut Document, page: ObjectId) -> Result<()> {
     // resolve the effective resources (own or inherited) into a private copy
     let mut res: Dictionary = {
@@ -324,15 +525,17 @@ fn add_gstates(doc: &mut Document, page: ObjectId) -> Result<()> {
         }
         found.unwrap_or_default()
     };
-    let mut gs: Dictionary = match res.get(b"ExtGState") {
-        Ok(Object::Dictionary(d)) => d.clone(),
-        Ok(Object::Reference(r)) => doc.get_dictionary(*r).ok().cloned().unwrap_or_default(),
-        _ => Dictionary::new(),
-    };
-    for (k, v) in ext_gstates().iter() {
-        gs.set(k.clone(), v.clone());
+    for (key, ours) in [("ExtGState", ext_gstates()), ("Font", fonts())] {
+        let mut d: Dictionary = match res.get(key.as_bytes()) {
+            Ok(Object::Dictionary(d)) => d.clone(),
+            Ok(Object::Reference(r)) => doc.get_dictionary(*r).ok().cloned().unwrap_or_default(),
+            _ => Dictionary::new(),
+        };
+        for (k, v) in ours.iter() {
+            d.set(k.clone(), v.clone());
+        }
+        res.set(key, Object::Dictionary(d));
     }
-    res.set("ExtGState", Object::Dictionary(gs));
     doc.get_dictionary_mut(page)?.set("Resources", Object::Dictionary(res));
     Ok(())
 }
@@ -363,19 +566,35 @@ fn save(mut doc: Document) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn notebook_pdf(pages: Vec<Option<Vec<Line>>>, landscape: bool) -> Result<Vec<u8>> {
+/// A notebook: one page per entry, each with its template and what was drawn (None: an empty page).
+fn notebook_pdf(pages: Vec<(String, Option<Page>)>, landscape: bool) -> Result<Vec<u8>> {
     let mut doc = Document::with_version("1.5");
     let pages_id = doc.new_object_id();
-    let (w, h) = if landscape { (NOTEBOOK_PAGE.1, NOTEBOOK_PAGE.0) } else { NOTEBOOK_PAGE };
     let mut kids = Vec::new();
-    for lines in pages {
-        let ops = lines.map(|l| draw_ops(&l, 0.0, 0.0, w, h)).unwrap_or_default();
+    for (template, drawn) in pages {
+        let (mut w, mut h) = if landscape { (NOTEBOOK_PAGE.1, NOTEBOOK_PAGE.0) } else { NOTEBOOK_PAGE };
+        let mut ops = String::new();
+        if landscape {
+            if let Some(p) = &drawn {
+                ops = draw_ops(p, &Map::new(0.0, 0.0, w, h));
+            }
+        } else {
+            // a page that was scrolled further down than the screen gets a longer sheet
+            let scale = w / DEVICE_WIDTH;
+            let height = drawn.as_ref().map(|p| p.bottom() + 60.0).unwrap_or(0.0).clamp(DEVICE_HEIGHT, DEVICE_HEIGHT * 20.0);
+            h = height * scale;
+            w = DEVICE_WIDTH * scale;
+            ops = template_ops(&template, height, scale, h);
+            if let Some(p) = &drawn {
+                ops.push_str(&draw_ops(p, &Map { ox: 0.0, oy: 0.0, h, scale, turned: false }));
+            }
+        }
         let content = doc.add_object(Stream::new(Dictionary::new(), ops.into_bytes()));
         let page = doc.add_object(dictionary! {
             "Type" => "Page",
             "Parent" => pages_id,
             "MediaBox" => vec![0.into(), 0.into(), Object::Real(w as f32), Object::Real(h as f32)],
-            "Resources" => dictionary! { "ExtGState" => ext_gstates() },
+            "Resources" => dictionary! { "ExtGState" => ext_gstates(), "Font" => fonts() },
             "Contents" => content,
         });
         kids.push(Object::Reference(page));
@@ -395,10 +614,10 @@ pub fn render_pdf(a: &Archive) -> Result<Vec<u8>> {
         return a.payload.clone().ok_or_else(|| anyhow!("the document has no pages"));
     }
     let mut unsupported = 0;
-    let mut parsed: Vec<(usize, Option<usize>, Option<Vec<Line>>)> = Vec::new();
+    let mut parsed: Vec<(String, Option<usize>, Option<Page>)> = Vec::new();
     for (i, (id, target)) in a.pages.iter().enumerate() {
-        let lines = match a.rm.get(id).map(|d| parse_rm(d)) {
-            Some(Ok(RmPage::Lines(l))) => Some(l),
+        let page = match a.rm.get(id).map(|d| parse_rm(d)) {
+            Some(Ok(RmPage::Lines(p))) => Some(p),
             Some(Ok(RmPage::Unsupported(_))) => {
                 unsupported += 1;
                 None
@@ -409,7 +628,7 @@ pub fn render_pdf(a: &Archive) -> Result<Vec<u8>> {
             }
             None => None,
         };
-        parsed.push((i, *target, lines));
+        parsed.push((a.template(i, id).to_string(), *target, page));
     }
     if unsupported > 0 {
         tracing::warn!("{unsupported} page(s) use an unknown .rm format and are exported without ink");
@@ -421,12 +640,12 @@ pub fn render_pdf(a: &Archive) -> Result<Vec<u8>> {
         }
         let mut doc = Document::load_mem(payload).map_err(|e| anyhow!("cannot read the pdf: {e}"))?;
         let page_ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
-        for (_, target, lines) in parsed {
-            let (Some(target), Some(lines)) = (target, lines) else { continue };
+        for (_, target, drawn) in parsed {
+            let (Some(target), Some(drawn)) = (target, drawn) else { continue };
             // every pdf page is kept; ink lands on the page it was drawn on (upstream #228, #236)
             let Some(page) = page_ids.get(target).copied() else { continue };
             let (ox, oy, w, h) = media_box(&doc, page);
-            overlay(&mut doc, page, draw_ops(&lines, ox, oy, w, h))?;
+            overlay(&mut doc, page, draw_ops(&drawn, &Map::new(ox, oy, w, h)))?;
         }
         return save(doc);
     }
@@ -436,7 +655,7 @@ pub fn render_pdf(a: &Archive) -> Result<Vec<u8>> {
         }
         bail!("the document has no pages");
     }
-    notebook_pdf(parsed.into_iter().map(|p| p.2).collect(), a.landscape)
+    notebook_pdf(parsed.into_iter().map(|p| (p.0, p.2)).collect(), a.landscape)
 }
 
 #[cfg(test)]
@@ -485,13 +704,13 @@ pub(crate) mod tests {
     #[test]
     fn parses_v5_and_flags_v6() {
         let d = rm_v5(&[(17, &[(1.0, 2.0), (3.0, 4.0)]), (6, &[(0.0, 0.0)])]);
-        let RmPage::Lines(l) = parse_rm(&d).unwrap() else { panic!() };
+        let RmPage::Lines(Page { lines: l, .. }) = parse_rm(&d).unwrap() else { panic!() };
         assert_eq!(l.len(), 2);
         assert_eq!(l[0].points[1], Point { x: 3.0, y: 4.0, width: 2.0 });
         let v7 = format!("{:<43}", "reMarkable .lines file, version=7").into_bytes();
         assert_eq!(parse_rm(&v7).unwrap(), RmPage::Unsupported(b'7'));
         let v6 = format!("{:<43}", "reMarkable .lines file, version=6").into_bytes();
-        assert_eq!(parse_rm(&v6).unwrap(), RmPage::Lines(vec![]));
+        assert_eq!(parse_rm(&v6).unwrap(), RmPage::Lines(Page::default()));
         assert!(parse_rm(b"garbage").is_err());
         // truncated and absurd counts are errors, not panics or huge allocations
         assert!(parse_rm(&d[..d.len() - 5]).is_err());
@@ -542,11 +761,67 @@ pub(crate) mod tests {
 
     #[test]
     fn landscape_pages_turn_the_ink() {
-        let line = vec![Line { brush: 17, color: 0, points: vec![Point { x: 0.0, y: 0.0, width: 2.0 }] }];
+        let line = Page { lines: vec![Line { brush: 17, color: 0, rgb: None, points: vec![Point { x: 0.0, y: 0.0, width: 2.0 }] }], ..Default::default() };
         // portrait: the device's top left is the page's top left
-        assert!(draw_ops(&line, 0.0, 0.0, 445.0, 594.0).contains("0.00 594.00 m"));
+        assert!(draw_ops(&line, &Map::new(0.0, 0.0, 445.0, 594.0)).contains("0.00 594.00 m"));
         // landscape: the device's top left is the page's top right
-        assert!(draw_ops(&line, 0.0, 0.0, 792.0, 612.0).contains("792.00 612.00 m"));
+        assert!(draw_ops(&line, &Map::new(0.0, 0.0, 792.0, 612.0)).contains("792.00 612.00 m"));
+    }
+
+    fn v6_notebook(fixture: &str, template: &str) -> Archive {
+        let mut a = Archive { pages: vec![("p".into(), Some(0))], ..Default::default() };
+        a.rm.insert("p".into(), std::fs::read(format!("{}/tests/fixtures/rm6/{fixture}.rm", env!("CARGO_MANIFEST_DIR"))).unwrap());
+        a.templates.insert("p".into(), template.into());
+        a
+    }
+
+    fn first_page(pdf: &[u8]) -> (String, f32) {
+        let doc = Document::load_mem(pdf).unwrap();
+        let page = *doc.get_pages().values().next().unwrap();
+        let h = match doc.get_dictionary(page).unwrap().get(b"MediaBox").unwrap() {
+            Object::Array(a) => a[3].as_float().unwrap(),
+            _ => panic!(),
+        };
+        (String::from_utf8_lossy(&doc.get_page_content(page).unwrap()).into_owned(), h)
+    }
+
+    #[test]
+    fn typed_text_and_templates_reach_the_pdf() {
+        let (plain, h) = first_page(&render_pdf(&v6_notebook("Bold_Heading_Bullet_Normal", "Blank")).unwrap());
+        assert!(plain.contains("BT") && plain.contains("/RmF1 ") && plain.contains("/RmF0 "), "{plain}");
+        assert!(!plain.contains("0.78 0.78 0.78 RG"));
+        assert!((593.0..595.0).contains(&h));
+        let count = |t: &str| first_page(&render_pdf(&v6_notebook("dot.stroke", t)).unwrap()).0.matches(" l S\n").count();
+        assert_eq!(count("Blank"), 0);
+        let (lines, grid) = (count("P Lines medium"), count("P Grid medium"));
+        assert!((20..30).contains(&lines), "{lines} ruled lines");
+        assert!(grid > 50 && grid > count("P Grid large"));
+        assert!(first_page(&render_pdf(&v6_notebook("dot.stroke", "P Dots S")).unwrap()).0.contains(" re f"));
+        assert_eq!(count("Some planner nobody knows"), 0);
+    }
+
+    #[test]
+    fn templates_come_from_content_or_pagedata() {
+        let mut a = Archive::default();
+        a.read_content(br#"{"cPages":{"pages":[{"id":"a","template":{"value":"P Grid small"}},{"id":"b"}]}}"#);
+        a.add_file("x.pagedata", b"Blank\nP Lines medium\n".to_vec());
+        assert_eq!(a.template(0, "a"), "P Grid small");
+        assert_eq!(a.template(1, "b"), "P Lines medium");
+        assert_eq!(a.template(5, "zz"), "");
+    }
+
+    #[test]
+    fn text_is_encoded_for_the_standard_fonts() {
+        assert_eq!(win_ansi("Año"), "<41f16f>");
+        assert_eq!(win_ansi("a\u{4e2d}"), "<613f>");
+    }
+
+    #[test]
+    fn long_pages_get_a_longer_sheet() {
+        let tall = Page { lines: vec![Line { brush: 17, color: 0, rgb: None, points: vec![Point { x: 10.0, y: 3000.0, width: 2.0 }] }], ..Default::default() };
+        let (content, h) = first_page(&notebook_pdf(vec![("P Lines medium".into(), Some(tall))], false).unwrap());
+        assert!(h > 900.0, "{h}");
+        assert!(content.matches(" l S\n").count() > 35);
     }
 
     #[test]
@@ -569,9 +844,14 @@ mod visual {
     #[ignore]
     fn write_samples() {
         let out = std::env::var("RM_VISUAL_OUT").unwrap();
-        for name in ["writing_tools", "page_limits", "Lines_v2"] {
+        let dir = format!("{}/tests/fixtures/rm6", env!("CARGO_MANIFEST_DIR"));
+        let templates = ["P Lines medium", "P Grid medium", "P Dots S", "P Checklist", "P Margin medium", "Blank"];
+        for (n, entry) in std::fs::read_dir(&dir).unwrap().flatten().enumerate() {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let Some(name) = file.strip_suffix(".rm") else { continue };
             let mut a = Archive { pages: vec![("p".into(), Some(0))], ..Default::default() };
-            a.rm.insert("p".into(), std::fs::read(format!("{}/tests/fixtures/rm6/{name}.rm", env!("CARGO_MANIFEST_DIR"))).unwrap());
+            a.templates.insert("p".into(), templates[n % templates.len()].into());
+            a.rm.insert("p".into(), std::fs::read(entry.path()).unwrap());
             std::fs::write(format!("{out}/{name}.pdf"), render_pdf(&a).unwrap()).unwrap();
         }
     }
