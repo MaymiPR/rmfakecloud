@@ -68,7 +68,7 @@ and paired reMarkables depend on them.
 
 | Item | Value |
 |---|---|
-| Image | `ghcr.io/maymipr/rmfakecloud-rs`; the program at `/rmfakecloud-docker`, data at `/data` |
+| Image | `ghcr.io/maymipr/rmfakecloud-rs`; the program at `/rmfakecloud-rs`, data at `/data` |
 | Settings | every environment variable in [docs/CONFIGURATION.md](docs/CONFIGURATION.md), the Go server's names |
 | Data folder | `users/<name>/` with `.userprofile`, `sync/`, `archive/`; `users/.renamed.json`; `rmfakecloud.db` |
 | Tokens | the four kinds of the Go server, signed with `JWT_SECRET_KEY` |

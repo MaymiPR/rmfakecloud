@@ -20,8 +20,8 @@ before every commit that is handed over and every push.
 
 - `main` is the only long-lived branch besides `master`, which mirrors the original project and is never changed
   here. Work on `feature/<slug>`, `fix/<slug>` or `chore/<slug>`, and merge into `main` once CI passes on it:
-  every push to `main` that passes CI publishes the image `latest`. The program inside the image keeps the original's
-  name and path (`/rmfakecloud-docker`).
+  every push to `main` that passes CI publishes the image `latest`. The program in the image is
+  `/rmfakecloud-rs`.
 - A commit has one imperative subject line of at most 72 characters and an optional body with what and why.
 - A change to what the server does has a test; a change to the web ui has a step in `tests/e2e/ui.py`. A change to
   what a reMarkable sees or loses runs on a device before a release.

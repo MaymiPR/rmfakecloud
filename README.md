@@ -105,8 +105,8 @@ sharing and integrations; administrators also see the accounts and the server lo
 Accounts can also be managed from the command line, inside the container:
 
 ```sh
-docker exec rmfakecloud /rmfakecloud-docker listusers
-docker exec rmfakecloud /rmfakecloud-docker setuser -u NAME -p PASSWORD -a
+docker exec rmfakecloud /rmfakecloud-rs listusers
+docker exec rmfakecloud /rmfakecloud-rs setuser -u NAME -p PASSWORD -a
 ```
 
 ## Supported Devices

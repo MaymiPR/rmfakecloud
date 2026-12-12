@@ -48,7 +48,7 @@ docker build --pull -t rmfakecloud:local .
 
 [`docker build`](https://docs.docker.com/reference/cli/docker/buildx/build/) runs the [`Dockerfile`](../Dockerfile):
 the web ui is built with Node, the server with Rust, and the result is a distroless image with the program at
-`/rmfakecloud-docker`. To run your build, replace the `image:` line in `compose.yml` with `image: rmfakecloud:local`.
+`/rmfakecloud-rs`. To run your build, replace the `image:` line in `compose.yml` with `image: rmfakecloud:local`.
 
 ## The checks
 

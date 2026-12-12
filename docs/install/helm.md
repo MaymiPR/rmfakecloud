@@ -26,7 +26,7 @@ The first sign-in in the web ui creates its account as an administrator. From th
 
 ```sh
 POD=$(kubectl get pods -l app.kubernetes.io/name=rmfakecloud -o jsonpath='{.items[0].metadata.name}')
-kubectl exec "$POD" -- /rmfakecloud-docker setuser -u NAME -a
+kubectl exec "$POD" -- /rmfakecloud-rs setuser -u NAME -a
 ```
 
 Without `-p` it prints a random password once. `setuser -u NAME -p PASSWORD -a` sets one.

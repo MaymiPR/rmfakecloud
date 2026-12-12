@@ -131,6 +131,8 @@ The data folder, the settings and the tokens are the same, so paired reMarkables
 2. In its compose file, replace the image `ddvk/rmfakecloud` with `ghcr.io/maymipr/rmfakecloud-rs:latest`. Keep the
    volume and the same `JWT_SECRET_KEY`.
 3. `docker compose up -d`.
+4. In your own scripts and notes, replace `/rmfakecloud-docker` with `/rmfakecloud-rs`: commands such as
+   `docker exec rmfakecloud /rmfakecloud-rs listusers` use the program's new name.
 
 **Check:** the documents are in the web ui, and the reMarkable syncs without pairing again.
 

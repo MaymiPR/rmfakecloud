@@ -26,6 +26,5 @@ FROM gcr.io/distroless/cc-debian12
 EXPOSE 3000 8883
 ENV DATADIR=/data
 VOLUME /data
-# the path of the original image, so `docker exec rmfakecloud /rmfakecloud-docker setuser` keeps working
-COPY --from=builder /rmfakecloud /rmfakecloud-docker
-ENTRYPOINT ["/rmfakecloud-docker"]
+COPY --from=builder /rmfakecloud /rmfakecloud-rs
+ENTRYPOINT ["/rmfakecloud-rs"]

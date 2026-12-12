@@ -118,8 +118,8 @@ jobs:
           for _ in $(seq 1 30); do curl -fs http://localhost:3000/health >/dev/null && break; sleep 1; done
           curl -fs http://localhost:3000/health
           curl -fs http://localhost:3000/ | grep -q '<div id="root">'
-          docker exec smoke /rmfakecloud-docker setuser -u smoke -p smoke-pass -a
-          docker exec smoke /rmfakecloud-docker listusers | grep -q smoke
+          docker exec smoke /rmfakecloud-rs setuser -u smoke -p smoke-pass -a
+          docker exec smoke /rmfakecloud-rs listusers | grep -q smoke
           docker logs smoke 2>&1 | grep -qiE 'level=error|panicked' && { docker logs smoke; exit 1; }
           docker rm -f smoke
 
