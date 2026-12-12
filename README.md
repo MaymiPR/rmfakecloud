@@ -1,4 +1,4 @@
-> **This branch is the Rust rewrite.** The server in `src/` replaces the Go one; the web ui is unchanged.
+> **`main` is the Rust rewrite; `master` mirrors the original Go project (ddvk/rmfakecloud).** The server in `src/` replaces the Go one; the web ui is unchanged.
 > Status, verification, differences from the Go server and the device checklist are in
 > [RUST_REWRITE.md](RUST_REWRITE.md). It has not been synced with a real tablet yet.
 
