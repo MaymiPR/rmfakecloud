@@ -43,6 +43,8 @@ original Go server keep working.
 
 ### Fixed
 
+- **The reader** reads PDFs in a background worker again; its address was not resolved when the web ui was
+  built, so large documents were read on the page itself.
 - **Upstream fixes ported:** fractional `textScale` (#499), an empty root for new accounts (#512), half a TLS
   setting (#511), WebDAV listing and uploads (#496, #461), document sizes of 0 (#349).
 

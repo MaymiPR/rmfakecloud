@@ -1,6 +1,8 @@
 import { useEffect } from "react";
 import { BrowserRouter as Router, Redirect, Route, Switch } from "react-router-dom";
 import { pdfjs } from "react-pdf";
+// the worker that reads PDFs off the main thread, bundled as a file of its own
+import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
 import apiService from "./services/api.service";
 import { AuthProvider, useAuthState } from "./common/useAuthContext";
@@ -21,7 +23,7 @@ import Account from "./pages/Account";
 import Admin from "./pages/Admin";
 import ScreenShare from "./pages/ScreenShare";
 
-pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).toString();
+pdfjs.GlobalWorkerOptions.workerSrc = pdfWorker;
 
 // Pages for signed-in people; `roles` narrows a page to admins.
 function Private({ component: Component, roles, ...rest }) {

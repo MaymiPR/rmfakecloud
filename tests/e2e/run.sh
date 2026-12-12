@@ -20,7 +20,7 @@ until curl -fs -m 2 $URL/health >/dev/null 2>&1; do
     i=$((i + 1)); [ $i -lt 50 ] || { cat "$WORK/server.log"; exit 1; }
     sleep 0.2
 done
-fail() { echo "FAIL: $*"; cat "$WORK/server.log" | tail -20; exit 1; }
+fail() { echo "FAIL: $*"; tail -20 "$WORK/server.log"; exit 1; }
 say() { echo "ok   $*"; }
 
 # the first login on an empty data directory creates the admin

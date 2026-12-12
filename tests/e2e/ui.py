@@ -115,9 +115,14 @@ with sync_playwright() as p:
     page.get_by_label("Search all documents").fill("")
 
     # the reader
+    workers = []
+    page.on("request", lambda r: workers.append(r.url) if "pdf.worker" in r.url else None)
     row("renamed in the browser").get_by_role("link").click()
     page.wait_for_selector(".desk canvas", timeout=20000)
     check(True, "a document opens in the reader")
+    w = page.request.get(workers[0]) if workers else None
+    check(w is not None and w.status == 200 and "javascript" in w.headers.get("content-type", ""),
+          "the reader loads pdf.js's worker from a bundled file: %s" % workers[:1])
     shot("reader")
     page.get_by_role("link", name="Back to the folder").click()
     page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
