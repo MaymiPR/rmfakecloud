@@ -1,14 +1,14 @@
 # Installing with Helm
 
-The chart in [`helm/`](../../helm) runs rmfakecloud on Kubernetes with the image `ghcr.io/maymipr/rmfakecloud`.
+The chart in [`helm/`](../../helm) runs rmfakecloud on Kubernetes with the image `ghcr.io/maymipr/rmfakecloud-rs`.
 
 > **Note:** the chart comes from the original project and has not been run with this image yet. Reports are welcome.
 
 ## Install
 
 ```sh
-git clone https://github.com/MaymiPR/rmfakecloud
-cd rmfakecloud/helm
+git clone https://github.com/MaymiPR/rmfakecloud-rs
+cd rmfakecloud-rs/helm
 ```
 
 Edit `values.yaml`: at least `rmfakecloud.jwt_secret_key` (make one with `openssl rand -base64 48`) and

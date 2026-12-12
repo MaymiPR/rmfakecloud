@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 description = "Self-hosted sync cloud for reMarkable tablets, with a web ui"
-repository = "https://github.com/MaymiPR/rmfakecloud"
+repository = "https://github.com/MaymiPR/rmfakecloud-rs"
 
 [[bin]]
 name = "rmfakecloud"

@@ -19,8 +19,8 @@ The machines are named `[server]` (the machine that runs Docker), `[computer]` (
 
 ```sh
 mkdir -p ~/rmfakecloud && cd ~/rmfakecloud
-curl -fsSLo compose.yml https://raw.githubusercontent.com/MaymiPR/rmfakecloud/main/deploy/compose.example.yml
-curl -fsSLo .env https://raw.githubusercontent.com/MaymiPR/rmfakecloud/main/deploy/env.example
+curl -fsSLo compose.yml https://raw.githubusercontent.com/MaymiPR/rmfakecloud-rs/main/deploy/compose.example.yml
+curl -fsSLo .env https://raw.githubusercontent.com/MaymiPR/rmfakecloud-rs/main/deploy/env.example
 chmod 600 .env
 openssl rand -base64 48
 ```
@@ -46,7 +46,7 @@ docker compose up -d
 ```
 
 [`docker compose up -d`](https://docs.docker.com/reference/cli/docker/compose/up/) downloads the image
-`ghcr.io/maymipr/rmfakecloud` (amd64 and arm64) and starts it in the background. It restarts with the machine.
+`ghcr.io/maymipr/rmfakecloud-rs` (amd64 and arm64) and starts it in the background. It restarts with the machine.
 
 **Check:** `curl -s http://localhost:3000/health` prints `Working, 0 clients`.
 
@@ -128,7 +128,7 @@ Everything the server keeps is in `~/rmfakecloud/data`. Copy that folder and `.e
 The data folder, the settings and the tokens are the same, so paired reMarkables keep working:
 
 1. Stop the old server.
-2. In its compose file, replace the image `ddvk/rmfakecloud` with `ghcr.io/maymipr/rmfakecloud:latest`. Keep the
+2. In its compose file, replace the image `ddvk/rmfakecloud` with `ghcr.io/maymipr/rmfakecloud-rs:latest`. Keep the
    volume and the same `JWT_SECRET_KEY`.
 3. `docker compose up -d`.
 

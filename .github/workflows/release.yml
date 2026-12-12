@@ -1,4 +1,4 @@
-# Build and release: builds the image ghcr.io/maymipr/rmfakecloud for amd64 and arm64, checks that each one starts
+# Build and release: builds the image ghcr.io/maymipr/rmfakecloud-rs for amd64 and arm64, checks that each one starts
 # and answers, and publishes it with a build provenance attestation.
 # Trigger: CI finishing green on main (publishes latest and sha-<commit>), a pushed tag that is a bare version
 # (publishes that version, for example 0.2.0), and by hand (builds and checks, publishes nothing).
@@ -30,7 +30,7 @@ defaults:
     shell: bash
 
 env:
-  IMAGE: ghcr.io/maymipr/rmfakecloud
+  IMAGE: ghcr.io/maymipr/rmfakecloud-rs
 
 jobs:
   plan:

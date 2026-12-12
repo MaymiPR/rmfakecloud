@@ -1,4 +1,4 @@
-# Contributing to rmfakecloud
+# Contributing to rmfakecloud-rs
 
 How to build, test, change and release. The repository follows the layout, naming and document rules of the
 maintainer's other repositories, described in rMObsidian's
@@ -34,7 +34,8 @@ A change to what the server does comes with a test. A change to the web ui comes
 2. Make the change, with its test.
 3. `scripts/check.sh` passes.
 4. A change to what a reMarkable sees or loses runs on a device: say in the pull request which model and software.
-5. Squash merge; add the CHANGELOG line under `## Unreleased`.
+5. Open a pull request into `main`; CI runs on it. Squash merge when it passes, with the CHANGELOG line under
+   `## Unreleased`. The merge publishes the image `latest`.
 
 ## Making a release
 
@@ -44,7 +45,7 @@ A change to what the server does comes with a test. A change to the web ui comes
 3. Set the version in `Cargo.toml` (and run `cargo build` so `Cargo.lock` follows), date the CHANGELOG section as
    `## x.y.z (YYYY-MM-DD)`, commit and push `main`.
 4. On approval, tag the commit with the bare version (`0.2.0`, no `v`) and push the tag. Build and release publishes
-   `ghcr.io/maymipr/rmfakecloud:x.y.z` for amd64 and arm64.
+   `ghcr.io/maymipr/rmfakecloud-rs:x.y.z` for amd64 and arm64.
 
 ## Repository layout
 
@@ -67,7 +68,7 @@ and paired reMarkables depend on them.
 
 | Item | Value |
 |---|---|
-| Image | `ghcr.io/maymipr/rmfakecloud`; the program at `/rmfakecloud-docker`, data at `/data` |
+| Image | `ghcr.io/maymipr/rmfakecloud-rs`; the program at `/rmfakecloud-docker`, data at `/data` |
 | Settings | every environment variable in [docs/CONFIGURATION.md](docs/CONFIGURATION.md), the Go server's names |
 | Data folder | `users/<name>/` with `.userprofile`, `sync/`, `archive/`; `users/.renamed.json`; `rmfakecloud.db` |
 | Tokens | the four kinds of the Go server, signed with `JWT_SECRET_KEY` |

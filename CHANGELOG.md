@@ -10,8 +10,9 @@ content. The history of the original project before this fork is in its
 ### Highlights
 
 The first release of this fork: the server rewritten in Rust, a new web ui, notebooks rendered in the browser, and a
-ready-made image for amd64 and arm64 at `ghcr.io/maymipr/rmfakecloud`. Data folders and paired reMarkables of the
-original Go server keep working.
+ready-made image for amd64 and arm64 at `ghcr.io/maymipr/rmfakecloud-rs`. Data folders and paired reMarkables of the
+original Go server keep working. The repository is `MaymiPR/rmfakecloud-rs` and the image
+`ghcr.io/maymipr/rmfakecloud-rs`.
 
 ### New
 
@@ -30,7 +31,7 @@ original Go server keep working.
 - **Accounts:** add, edit and delete accounts, make or remove administrators, rename accounts (your own too);
   reMarkables stay paired through a rename.
 - **Server log** for administrators in the web ui.
-- **Image:** `ghcr.io/maymipr/rmfakecloud`, built for amd64 and arm64 after every test passed.
+- **Image:** `ghcr.io/maymipr/rmfakecloud-rs`, built for amd64 and arm64 after every test passed.
 - **Optional:** events to NATS for other programs, and a live backup to S3-compatible storage.
 
 ### Improved
