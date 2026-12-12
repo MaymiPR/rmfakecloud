@@ -90,14 +90,21 @@ impl IntegrationConfig {
     /// JSON as the web ui expects it (the Go struct has no json tags, so the field names are capitalized).
     pub fn to_ui_json(&self) -> Value {
         // the tokens of a connected account stay on the server
-        let connected = crate::integrations::cloud::Kind::of(&self.provider).is_some();
-        json!({
+        let cloud = crate::integrations::cloud::Kind::of(&self.provider).is_some();
+        let mut v = json!({
             "ID": self.id, "Provider": self.provider, "Name": self.name, "Username": self.username,
             "Password": self.password, "Address": self.address, "ActiveTransfers": self.active_transfers,
-            "Insecure": self.insecure, "Accesstoken": if connected { "" } else { self.accesstoken.as_str() }, "Path": self.path,
-            "Endpoint": self.endpoint, "Channel": self.channel,
-            "Connected": connected && (!self.refreshtoken.is_empty() || !self.accesstoken.is_empty()),
-        })
+            "Insecure": self.insecure, "Accesstoken": if cloud { "" } else { self.accesstoken.as_str() }, "Path": self.path,
+            "Endpoint": self.endpoint,
+        });
+        // the fields of the kinds the Go server does not have, only for them (its answers stay the same for the others)
+        if cloud {
+            v["Connected"] = (!self.refreshtoken.is_empty() || !self.accesstoken.is_empty()).into();
+        }
+        if self.provider == crate::integrations::SLACK {
+            v["Channel"] = self.channel.clone().into();
+        }
+        v
     }
 
     /// The ui posts lower case keys, Go matched them case-insensitively.
