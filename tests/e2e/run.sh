@@ -1,0 +1,83 @@
+#!/bin/sh
+# End to end checks of a built server with real clients:
+#   - rmapi (github.com/ddvk/rmapi), the sync 1.5 client many tools build on
+#   - the embedded web ui in headless Chrome (needs python playwright)
+#
+#   tests/e2e/run.sh path/to/rmapi [server binary]
+set -eu
+RMAPI=${1:?usage: run.sh <rmapi binary> [server binary]}
+BIN=${2:-target/release/rmfakecloud}
+HERE=$(cd "$(dirname "$0")" && pwd)
+WORK=$(mktemp -d)
+trap 'kill $PID 2>/dev/null || true; rm -rf "$WORK"' EXIT
+PORT=3931
+URL=http://localhost:$PORT
+export JWT_SECRET_KEY=e2e DATADIR="$WORK/data" PORT MQTT_PORT=18931 STORAGE_URL=$URL
+"$BIN" >"$WORK/server.log" 2>&1 &
+PID=$!
+i=0
+until curl -fs -m 2 $URL/health >/dev/null 2>&1; do
+    i=$((i + 1)); [ $i -lt 50 ] || { cat "$WORK/server.log"; exit 1; }
+    sleep 0.2
+done
+fail() { echo "FAIL: $*"; cat "$WORK/server.log" | tail -20; exit 1; }
+say() { echo "ok   $*"; }
+
+# the first login on an empty data directory creates the admin
+TOK=$(curl -fs -X POST $URL/ui/api/login -H 'content-type: application/json' -d '{"email":"test","password":"testpass"}') || fail "first login"
+say "first login creates the admin account"
+AUTH="Authorization: Bearer $TOK"
+CODE=$(curl -fs $URL/ui/api/newcode -H "$AUTH" | tr -d '"')
+
+export RMAPI_HOST=$URL RMAPI_CONFIG="$WORK/rmapi.conf"
+cd "$WORK"
+printf '%%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>endobj\ntrailer<</Root 1 0 R>>\n%%%%EOF\n' >paper.pdf
+r() { timeout 60 "$RMAPI" "$@" 2>&1; }
+
+echo "$CODE" | r ls >/dev/null || fail "rmapi pairing"
+say "rmapi pairs with a one-time code"
+r mkdir /Books >/dev/null || fail "rmapi mkdir"
+r put paper.pdf /Books | grep -q OK || fail "rmapi put"
+r ls /Books | grep -q "paper" || fail "rmapi ls after put"
+say "rmapi creates a folder and uploads into it"
+r mv /Books/paper /Books/renamed >/dev/null || fail "rmapi mv"
+r ls /Books | grep -q "renamed" || fail "rmapi ls after mv"
+say "rmapi renames"
+
+TREE=$(curl -fs $URL/ui/api/documents -H "$AUTH")
+echo "$TREE" | grep -q '"name":"Books"' || fail "ui tree misses the folder"
+ID=$(echo "$TREE" | grep -oE '"children":\[\{"id":"[^"]+' | cut -d'"' -f6)
+say "the web ui sees what rmapi synced"
+curl -fs -o /dev/null -X PUT $URL/ui/api/documents -H "$AUTH" -H 'content-type: application/json' -d "{\"documentId\":\"$ID\",\"name\":\"from-ui\",\"parentId\":\"\"}" || fail "ui rename"
+curl -fs -o /dev/null -X POST $URL/ui/api/documents/upload -H "$AUTH" -F parent=root -F "file=@paper.pdf;filename=paper.pdf;type=application/pdf" || fail "ui upload"
+LS=$(r ls /)
+echo "$LS" | grep -q "from-ui" || fail "rmapi does not see the ui rename"
+echo "$LS" | grep -q "paper" || fail "rmapi does not see the ui upload"
+say "rmapi sees ui rename, move and upload"
+r get /from-ui >/dev/null || fail "rmapi get"
+unzip -p from-ui.rmdoc '*.pdf' | cmp -s - paper.pdf || fail "downloaded payload differs"
+say "rmapi downloads the document, payload intact"
+r rm /from-ui >/dev/null || fail "rmapi rm"
+r ls / | grep -q "from-ui" && fail "document still listed after rm"
+say "rmapi deletes"
+grep -qiE 'level=error|panicked' "$WORK/server.log" && fail "server logged errors"
+say "server log is clean"
+
+# screenshare signaling with the ui's own mqtt client library
+MQTT_MODULE="$HERE/../../ui/node_modules/mqtt"
+if command -v node >/dev/null && [ -d "$MQTT_MODULE" ]; then
+    CODE=$(curl -fs $URL/ui/api/newcode -H "$AUTH" | tr -d '"')
+    DEV=$(curl -fs -X POST $URL/token/json/2/device/new -d "{\"code\":\"$CODE\",\"deviceDesc\":\"remarkable\",\"deviceID\":\"tab1\"}")
+    USR=$(curl -fs -X POST $URL/token/json/2/user/new -H "Authorization: Bearer $DEV")
+    MQTT_MODULE="$MQTT_MODULE" WS_URL="ws://localhost:$PORT/mqtt" TCP_URL="mqtt://localhost:$MQTT_PORT" WEB_TOKEN="$TOK" USER_TOKEN="$USR" USER_ID=test \
+        node "$HERE/mqtt.cjs" || fail "mqtt signaling"
+else
+    echo "skip mqtt checks (node or ui/node_modules missing; run pnpm install in ui/)"
+fi
+
+if python3 -c 'import playwright' 2>/dev/null; then
+    python3 "$HERE/ui.py" $URL "${SHOTS:-}" || fail "web ui"
+else
+    echo "skip web ui checks (python playwright not installed)"
+fi
+echo "end to end: all good"

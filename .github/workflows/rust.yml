@@ -1,0 +1,63 @@
+name: Rust
+
+on:
+  push:
+    branches: [master, rust-rewrite]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  # Plays the same scripted tablet + web ui session against the Go reference and the Rust server.
+  parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Build the Go reference
+        run: |
+          mkdir -p ui/dist/assets
+          echo '<html></html>' > ui/dist/index.html
+          echo x > ui/dist/assets/placeholder.txt
+          go build -o /tmp/rmfakecloud-go ./cmd/rmfakecloud
+          rm -rf ui/dist
+      - run: cargo build --locked
+      - run: tests/parity/run.sh /tmp/rmfakecloud-go
+
+  # Real clients: rmapi and the embedded web ui in headless Chrome.
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the web ui
+        run: cd ui && pnpm install --frozen-lockfile && pnpm build
+      - run: cargo build --release --locked
+      - name: Install the clients
+        run: |
+          GOBIN=/tmp/bin go install github.com/ddvk/rmapi@latest
+          pip install playwright
+      - run: tests/e2e/run.sh /tmp/bin/rmapi

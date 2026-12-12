@@ -506,8 +506,7 @@ pub(crate) mod tests {
 
     #[test]
     fn notebook_and_passthrough() {
-        let mut a = Archive::default();
-        a.pages = vec![("p1".into(), Some(0)), ("p2".into(), Some(1))];
+        let mut a = Archive { pages: vec![("p1".into(), Some(0)), ("p2".into(), Some(1))], ..Default::default() };
         a.rm.insert("p1".into(), rm_v5(&[(17, &[(1.0, 1.0)])]));
         let doc = Document::load_mem(&render_pdf(&a).unwrap()).unwrap();
         assert_eq!(doc.get_pages().len(), 2);

@@ -116,8 +116,11 @@ impl Storage {
 
     /// Imports an `.rmdoc` archive (a zip of the document's files, as exported by the tablet or this server).
     fn create_from_rmdoc(&self, uid: &str, parent: &str, data: &[u8]) -> Result<Document> {
+        // unpacked size allowed for an imported archive (guards against decompression bombs)
+        const MAX_UNPACKED: u64 = 4 << 30;
         let mut zr = zip::ZipArchive::new(std::io::Cursor::new(data))?;
         let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut total = 0u64;
         for i in 0..zr.len() {
             let mut f = zr.by_index(i)?;
             if f.is_dir() {
@@ -129,7 +132,11 @@ impl Storage {
                 bail!("rmdoc: invalid entry name {name:?}");
             }
             let mut buf = Vec::new();
-            f.read_to_end(&mut buf)?;
+            (&mut f).take(MAX_UNPACKED - total + 1).read_to_end(&mut buf)?;
+            total += buf.len() as u64;
+            if total > MAX_UNPACKED {
+                bail!("rmdoc: archive too large");
+            }
             files.push((name, buf));
         }
         let (meta_name, meta_bytes) = files

@@ -258,6 +258,7 @@ impl RoomManager {
         self.room_info(room_id).map(|r| r.1).unwrap_or_default()
     }
 
+    #[cfg(test)]
     pub fn room_exists(&self, room_id: &str) -> bool {
         self.rooms.lock().unwrap().contains_key(room_id)
     }

@@ -6,7 +6,7 @@
 
 use crate::state::RoomManager;
 use anyhow::{anyhow, bail, Result};
-use bytes::{Buf, BytesMut};
+use bytes::BytesMut;
 use mqttbytes::{v4, v5, QoS};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -39,7 +39,7 @@ pub struct Broker {
 /// Where the bytes of a connection come from.
 pub enum Transport {
     Stream(Box<dyn Duplex>),
-    Ws(axum::extract::ws::WebSocket),
+    Ws(Box<axum::extract::ws::WebSocket>),
 }
 
 pub trait Duplex: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -62,6 +62,18 @@ impl Transport {
                     Some(Err(e)) => return Err(e.into()),
                 }
             },
+        }
+    }
+
+    /// Ends the connection politely (TLS close_notify / websocket close frame).
+    async fn close(&mut self) {
+        match self {
+            Transport::Stream(s) => {
+                let _ = s.shutdown().await;
+            }
+            Transport::Ws(ws) => {
+                let _ = ws.send(axum::extract::ws::Message::Close(None)).await;
+            }
         }
     }
 
@@ -278,6 +290,7 @@ impl Broker {
         let Some(user_id) = (self.validate)(token).filter(|u| !u.is_empty()) else {
             tracing::warn!("MQTT: authentication failed client_id={}", c.client_id);
             t.write(connack(c.v5, false)?).await?;
+            t.close().await;
             return Ok(());
         };
         let client_id = if c.client_id.is_empty() { format!("auto-{}", uuid::Uuid::new_v4()) } else { c.client_id.clone() };
@@ -288,6 +301,7 @@ impl Broker {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         self.clients.lock().unwrap().insert(id, Client { client_id: client_id.clone(), user_id: user_id.clone(), subs: vec![], tx });
         let res = self.session(&mut t, &mut buf, &mut rx, id, &c, &client_id, &user_id).await;
+        t.close().await;
         self.clients.lock().unwrap().remove(&id);
         self.rooms.remove_participant(&client_id);
         tracing::info!("MQTT: client disconnected client_id={client_id} user_id={user_id}");
@@ -314,7 +328,9 @@ impl Broker {
                         for (f, qos) in filters {
                             let granted = qos.min_at_least_once();
                             if mqttbytes::valid_filter(&f) && filter_allowed(user_id, &f) {
-                                self.clients.lock().unwrap().get_mut(&id).map(|cl| cl.subs.push(f));
+                                if let Some(cl) = self.clients.lock().unwrap().get_mut(&id) {
+                                    cl.subs.push(f);
+                                }
                                 v4codes.push(v4::SubscribeReasonCode::Success(granted));
                                 v5codes.push(match granted {
                                     QoS::AtMostOnce => v5::SubscribeReasonCode::QoS0,
@@ -471,12 +487,6 @@ impl QosExt for QoS {
             _ => QoS::AtLeastOnce,
         }
     }
-}
-
-// keep `Buf` in scope for BytesMut::advance used by the codec
-#[allow(unused)]
-fn _buf_marker(b: &mut BytesMut) {
-    b.advance(0);
 }
 
 #[cfg(test)]

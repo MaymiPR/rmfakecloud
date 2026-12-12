@@ -28,6 +28,7 @@ fn usage() {
     println!("{}", config::env_vars_help());
 }
 
+#[allow(deprecated)]
 fn load_tls(cert: &std::path::Path, key: &std::path::Path) -> Result<Arc<rustls::ServerConfig>> {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};

@@ -1,7 +1,7 @@
 //! The api the tablet and the desktop/mobile apps talk to: pairing, sync 1.0 and 1.5, storage,
 //! notifications, integrations, screenshare, email and handwriting recognition.
 
-use super::{bad_req, body_to_file, bytes_response, err500, file_response, parse_json, status, Device, S};
+use super::{bad_req, big, body_to_file, bytes_response, err500, file_response, parse_json, status, Device, S};
 use crate::auth::{self, Audience, Auth0Profile, DeviceClaims, StorageClaims, UserClaims};
 use crate::config::DEFAULT_HOST;
 use crate::hub::{DocumentNotification, DOC_ADDED, DOC_DELETED};
@@ -67,21 +67,21 @@ pub fn routes() -> Router<S> {
         .route("/document-storage/json/2/upload/update-status", put(update_status))
         .route("/document-storage/json/2/delete", put(delete_document))
         .route("/document-storage/json/2/docs", get(list_documents))
-        .route("/api/v2/document", post(send_email))
-        .route("/share/v1/email", post(send_email))
+        .route("/api/v2/document", big(post(send_email)))
+        .route("/share/v1/email", big(post(send_email)))
         .route("/api/v1/page", post(handle_hwr))
         .route("/convert/v1/handwriting", post(handle_hwr))
-        .route("/doc/v1/files", post(upload_doc).options(upload_preflight))
+        .route("/doc/v1/files", big(post(upload_doc).options(upload_preflight)))
         .route("/doc/v2/files", post(upload_doc_v2).options(upload_preflight))
         .route("/integrations/v1/", get(integrations_list))
         .route("/integrations/v1/{integration}/folders/{folder}", get(integration_folder))
         .route("/integrations/v1/{integration}/files/{file}/metadata", get(integration_metadata))
-        .route("/integrations/v1/{integration}/files/{file}", get(integration_file).post(integration_upload))
+        .route("/integrations/v1/{integration}/files/{file}", big(get(integration_file).post(integration_upload)))
         .route("/integrations/v2/instances", get(integrations_list))
         .route("/integrations/v2/storage/{integration}/folders/{folder}", get(integration_folder))
         .route("/integrations/v2/storage/{integration}/files/{file}/metadata", get(integration_metadata))
-        .route("/integrations/v2/storage/{integration}/files/{file}", get(integration_file).post(integration_upload))
-        .route("/integrations/v2/messaging/{integration}/message", post(integration_message))
+        .route("/integrations/v2/storage/{integration}/files/{file}", big(get(integration_file).post(integration_upload)))
+        .route("/integrations/v2/messaging/{integration}/message", big(post(integration_message)))
         .route("/integrations/v2/calendars/{integration}/events", get(integration_calendar))
         .route("/api/v1/signed-urls/downloads", post(blob_url_download))
         .route("/api/v1/signed-urls/uploads", post(blob_url_upload))
@@ -231,7 +231,7 @@ async fn new_user_token(State(app): State<S>, headers: HeaderMap) -> Response {
 
 async fn mqtt_ws(State(app): State<S>, ws: WebSocketUpgrade) -> Response {
     ws.protocols(["mqtt"]).on_upgrade(move |socket| async move {
-        if let Err(e) = app.mqtt.clone().serve(crate::mqtt::Transport::Ws(socket)).await {
+        if let Err(e) = app.mqtt.clone().serve(crate::mqtt::Transport::Ws(Box::new(socket))).await {
             tracing::debug!("MQTT WebSocket connection ended: {e}");
         }
     })

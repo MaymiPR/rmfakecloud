@@ -23,7 +23,18 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
 
+/// Largest upload the tablet is told it may send.
 pub const MAX_REQUEST_SIZE: usize = 7_000_000_000;
+/// Limit for ordinary (json) request bodies, which are held in memory.
+const SMALL_BODY: usize = 4 << 20;
+
+/// Lifts the body limit for a route that takes documents or attachments.
+pub fn big<T>(r: axum::routing::MethodRouter<T>) -> axum::routing::MethodRouter<T>
+where
+    T: Clone + Send + Sync + 'static,
+{
+    r.layer(DefaultBodyLimit::max(MAX_REQUEST_SIZE))
+}
 const COOKIE_NAME: &str = ".Authrmfakecloud";
 
 pub struct App {
@@ -278,7 +289,8 @@ async fn fallback(method: Method, uri: Uri) -> Response {
         return asset(&format!("assets/{p}"));
     }
     match path {
-        "/favicon.ico" | "/robots.txt" => asset(&path[1..]),
+        // files next to index.html (favicon, robots.txt, the pdf worker)
+        p if p.len() > 1 && !p.ends_with(".html") && UiAssets::get(&p[1..]).is_some() => asset(&p[1..]),
         // the react router owns every other path
         _ => match UiAssets::get("index.html") {
             Some(_) => asset("index.html"),
@@ -297,6 +309,6 @@ pub fn router(app: S) -> axum::Router {
         .merge(device::routes())
         .merge(ui::routes())
         .fallback(fallback)
-        .layer(DefaultBodyLimit::max(MAX_REQUEST_SIZE))
+        .layer(DefaultBodyLimit::max(SMALL_BODY))
         .with_state(app)
 }

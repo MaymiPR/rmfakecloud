@@ -50,8 +50,11 @@ pub struct CalendarEventsResponse {
 const CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 const MAX_FEED_BYTES: usize = 32 << 20;
 
-fn cache() -> &'static Mutex<HashMap<String, (Vec<u8>, Instant)>> {
-    static C: OnceLock<Mutex<HashMap<String, (Vec<u8>, Instant)>>> = OnceLock::new();
+/// url -> (feed, fetched at)
+type FeedCache = Mutex<HashMap<String, (Vec<u8>, Instant)>>;
+
+fn cache() -> &'static FeedCache {
+    static C: OnceLock<FeedCache> = OnceLock::new();
     C.get_or_init(Default::default)
 }
 

@@ -1,27 +1,30 @@
+# rmfakecloud (Rust). The Go build this replaces is kept as Dockerfile.go for reference.
 ARG VERSION=0.0.0
+
 FROM --platform=$BUILDPLATFORM node:26 AS uibuilder
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
 RUN npm install -g corepack@latest && corepack enable pnpm && corepack install -g pnpm@latest-9
-
 WORKDIR /src
-#COPY ui/package.json ui/pnpm-lock.yaml /src
-#RUN pnpm fetch 
-
 COPY ui .
-RUN pnpm install && pnpm build
+RUN pnpm install --frozen-lockfile && pnpm build
 
-FROM golang:bookworm AS gobuilder
-ARG VERSION
+FROM rust:1-bookworm AS builder
 WORKDIR /src
-COPY . .
+# dependencies first, so they are cached between source changes
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --release --locked && rm -rf src
+COPY src ./src
+COPY tests/fixtures ./tests/fixtures
+# the web ui is embedded into the binary at compile time
 COPY --from=uibuilder /src/dist ./ui/dist
-#RUN apk add git
-RUN go generate ./... && CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=${VERSION}" -o rmfakecloud-docker ./cmd/rmfakecloud/
+RUN touch src/main.rs && cargo build --release --locked
 
-FROM scratch
-EXPOSE 3000
-ADD ./docker/rootfs.tar /
-COPY --from=gobuilder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
-COPY --from=gobuilder /src/rmfakecloud-docker /
+# glibc, libgcc and CA certificates, nothing else
+FROM gcr.io/distroless/cc-debian12
+EXPOSE 3000 8883
+ENV DATADIR=/data
+VOLUME /data
+# same path as in the Go image, so `docker exec … /rmfakecloud-docker setuser` and compose overrides keep working
+COPY --from=builder /src/target/release/rmfakecloud /rmfakecloud-docker
 ENTRYPOINT ["/rmfakecloud-docker"]

@@ -526,6 +526,7 @@ mod ftp {
         (mode, addr, host)
     }
 
+    #[allow(deprecated)]
     fn tls() -> RustlsConnector {
         let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         RustlsConnector::from(Arc::new(ClientConfig::builder().with_root_certificates(roots).with_no_client_auth()))

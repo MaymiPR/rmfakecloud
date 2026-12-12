@@ -1,7 +1,7 @@
 //! Backend of the web ui (`/ui/api`): login, documents, users, integrations, pairing codes, screenshare.
 
 use super::device::{download_response, DirectMessage};
-use super::{bad_req, bytes_response, err500, file_response, parse_json, status, Admin, Web, COOKIE_NAME, S};
+use super::{bad_req, big, bytes_response, err500, file_response, parse_json, status, Admin, Web, COOKIE_NAME, S};
 use crate::auth::{self, Audience, WebUserClaims};
 use crate::hub::{DocumentNotification, DOC_ADDED, DOC_DELETED};
 use crate::integrations;
@@ -13,7 +13,7 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Multipart, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, head, post, put};
+use axum::routing::{delete, get, head, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -39,7 +39,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/passcode/resets/{uuid}", delete(dismiss_passcode_reset))
         .route("/ui/api/profile", post(change_password))
         .route("/ui/api/documents", get(list_documents).put(update_document))
-        .route("/ui/api/documents/upload", post(create_document))
+        .route("/ui/api/documents/upload", big(post(create_document)))
         .route("/ui/api/documents/{docid}", get(get_document).delete(delete_document))
         .route("/ui/api/documents/{docid}/metadata", get(|_: Web| async { Json("TODO") }))
         .route("/ui/api/folders", post(create_folder))
@@ -791,12 +791,6 @@ async fn screenshare_send_answer(State(app): State<S>, web: Web, Path(room): Pat
 async fn screenshare_delete_room(State(app): State<S>, web: Web, Path(_room): Path<String>) -> StatusCode {
     app.rooms.delete_all_for_user(&web.uid);
     StatusCode::NO_CONTENT
-}
-
-// keep `put` referenced for routers that only use it through method chaining
-#[allow(unused)]
-fn _routing_marker() -> axum::routing::MethodRouter<S> {
-    put(|| async {})
 }
 
 #[cfg(test)]

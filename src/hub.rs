@@ -11,6 +11,7 @@ use tokio::sync::mpsc;
 /// Messages queued per device before notifications are dropped (a stuck socket must not block the others).
 const CLIENT_BUFFER: usize = 64;
 
+#[allow(clippy::ptr_arg)]
 fn empty(s: &String) -> bool {
     s.is_empty()
 }
