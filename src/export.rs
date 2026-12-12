@@ -231,16 +231,23 @@ fn media_box(doc: &Document, page: ObjectId) -> (f64, f64, f64, f64) {
 }
 
 /// Content stream operators drawing the lines on a page of `w` x `h` points with origin (`ox`, `oy`).
-fn draw_ops(lines: &[Line], ox: f64, oy: f64, w: f64, h: f64, landscape: bool) -> String {
-    // the tablet shows a landscape document turned a quarter; ink coordinates stay in the portrait frame
-    let (dw, dh) = if landscape { (h, w) } else { (w, h) };
-    let scale = if dh / dw < 1.33 { dw / DEVICE_WIDTH } else { dh / DEVICE_HEIGHT };
+///
+/// A landscape page does not fit the portrait screen the right way up, so the tablet turns it a quarter
+/// turn and the ink is written turned with it (upstream PR #483, issue #286).
+fn draw_ops(lines: &[Line], ox: f64, oy: f64, w: f64, h: f64) -> String {
+    let turned = w > h;
+    let scale = if turned {
+        w / DEVICE_HEIGHT
+    } else if h / w < 1.33 {
+        w / DEVICE_WIDTH
+    } else {
+        h / DEVICE_HEIGHT
+    };
     let map = |p: &Point| -> (f64, f64) {
-        let (x, y) = (p.x as f64 * scale, p.y as f64 * scale);
-        if landscape {
-            (ox + y, oy + x)
+        if turned {
+            (ox + (DEVICE_HEIGHT - p.y as f64) * scale, oy + h - p.x as f64 * scale)
         } else {
-            (ox + x, oy + h - y)
+            (ox + p.x as f64 * scale, oy + h - p.y as f64 * scale)
         }
     };
     let mut s = String::from("q 1 J 1 j\n");
@@ -353,7 +360,7 @@ fn notebook_pdf(pages: Vec<Option<Vec<Line>>>, landscape: bool) -> Result<Vec<u8
     let (w, h) = if landscape { (NOTEBOOK_PAGE.1, NOTEBOOK_PAGE.0) } else { NOTEBOOK_PAGE };
     let mut kids = Vec::new();
     for lines in pages {
-        let ops = lines.map(|l| draw_ops(&l, 0.0, 0.0, w, h, landscape)).unwrap_or_default();
+        let ops = lines.map(|l| draw_ops(&l, 0.0, 0.0, w, h)).unwrap_or_default();
         let content = doc.add_object(Stream::new(Dictionary::new(), ops.into_bytes()));
         let page = doc.add_object(dictionary! {
             "Type" => "Page",
@@ -410,7 +417,7 @@ pub fn render_pdf(a: &Archive) -> Result<Vec<u8>> {
             // every pdf page is kept; ink lands on the page it was drawn on (upstream #228, #236)
             let Some(page) = page_ids.get(target).copied() else { continue };
             let (ox, oy, w, h) = media_box(&doc, page);
-            overlay(&mut doc, page, draw_ops(&lines, ox, oy, w, h, a.landscape))?;
+            overlay(&mut doc, page, draw_ops(&lines, ox, oy, w, h))?;
         }
         return save(doc);
     }
@@ -514,6 +521,15 @@ pub(crate) mod tests {
         v6.pages = vec![("p".into(), Some(0))];
         v6.rm.insert("p".into(), format!("{:<43}", "reMarkable .lines file, version=6").into_bytes());
         assert_eq!(render_pdf(&v6).unwrap(), v6.payload.clone().unwrap());
+    }
+
+    #[test]
+    fn landscape_pages_turn_the_ink() {
+        let line = vec![Line { brush: 17, color: 0, points: vec![Point { x: 0.0, y: 0.0, width: 2.0 }] }];
+        // portrait: the device's top left is the page's top left
+        assert!(draw_ops(&line, 0.0, 0.0, 445.0, 594.0).contains("0.00 594.00 m"));
+        // landscape: the device's top left is the page's top right
+        assert!(draw_ops(&line, 0.0, 0.0, 792.0, 612.0).contains("792.00 612.00 m"));
     }
 
     #[test]

@@ -49,6 +49,9 @@ pub struct User {
     pub additional_scopes: Vec<String>,
     #[serde(default, deserialize_with = "crate::util::null_default")]
     pub integrations: Vec<IntegrationConfig>,
+    /// Device id -> when it was unpaired. Device tokens issued up to then are rejected (upstream PR #517).
+    #[serde(rename = "revokeddevices", default, deserialize_with = "crate::util::null_default", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub revoked_devices: std::collections::BTreeMap<String, DateTime<FixedOffset>>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -138,6 +141,7 @@ impl User {
             sync15: true,
             additional_scopes: vec![],
             integrations: vec![],
+            revoked_devices: Default::default(),
         })
     }
 
@@ -166,6 +170,21 @@ impl User {
         let got = argon(raw, &salt, memory, time, threads, expected.len())?;
         // constant time comparison
         Ok(got.len() == expected.len() && got.iter().zip(&expected).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0)
+    }
+
+    pub fn revoke_device(&mut self, device_id: &str) {
+        self.revoked_devices.insert(device_id.to_string(), Utc::now().fixed_offset());
+    }
+
+    /// Tokens without an issue time (paired before revocation existed) count as issued at 0.
+    pub fn is_device_token_revoked(&self, device_id: &str, issued_at: i64) -> bool {
+        self.revoked_devices.get(device_id).map(|t| issued_at <= t.timestamp()).unwrap_or(false)
+    }
+
+    /// The issue time for a new device token: now, but always after an earlier revocation of that device.
+    pub fn device_token_iat(&self, device_id: &str) -> i64 {
+        let now = Utc::now().timestamp();
+        self.revoked_devices.get(device_id).map(|t| now.max(t.timestamp() + 1)).unwrap_or(now)
     }
 
     pub fn serialize(&self) -> Result<String> {
@@ -212,6 +231,21 @@ mod tests {
         let back = User::deserialize(&y).unwrap();
         assert_eq!(back.integrations[0].address, "http://x");
         assert!(back.check_password("pw").unwrap());
+    }
+
+    #[test]
+    fn device_revocation() {
+        let mut u = User::new("u", "p").unwrap();
+        assert!(!u.serialize().unwrap().contains("revokeddevices"));
+        let paired = u.device_token_iat("dev");
+        assert!(!u.is_device_token_revoked("dev", paired));
+        u.revoke_device("dev");
+        assert!(u.is_device_token_revoked("dev", paired));
+        assert!(u.is_device_token_revoked("dev", 0), "tokens from before iat existed are revoked too");
+        assert!(!u.is_device_token_revoked("other", paired));
+        assert!(!u.is_device_token_revoked("dev", u.device_token_iat("dev")), "pairing again works at once");
+        let back = User::deserialize(&u.serialize().unwrap()).unwrap();
+        assert!(back.is_device_token_revoked("dev", paired));
     }
 
     #[test]

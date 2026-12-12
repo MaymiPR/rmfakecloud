@@ -71,8 +71,8 @@ pub fn routes() -> Router<S> {
         .route("/share/v1/email", post(send_email))
         .route("/api/v1/page", post(handle_hwr))
         .route("/convert/v1/handwriting", post(handle_hwr))
-        .route("/doc/v1/files", post(upload_doc))
-        .route("/doc/v2/files", post(upload_doc_v2).options(|_: Device| async { StatusCode::OK }))
+        .route("/doc/v1/files", post(upload_doc).options(upload_preflight))
+        .route("/doc/v2/files", post(upload_doc_v2).options(upload_preflight))
         .route("/integrations/v1/", get(integrations_list))
         .route("/integrations/v1/{integration}/folders/{folder}", get(integration_folder))
         .route("/integrations/v1/{integration}/files/{file}/metadata", get(integration_metadata))
@@ -135,7 +135,8 @@ async fn new_device(State(app): State<S>, body: Bytes) -> Response {
         return status(StatusCode::BAD_REQUEST);
     };
     tracing::info!("pairing device {} ({}) for {uid}", req.device_id, req.device_desc);
-    let claims = DeviceClaims { user_id: uid, device_desc: req.device_desc, device_id: req.device_id, aud: Audience::One(auth::API_USAGE.into()), ..Default::default() };
+    let iat = app.st.get_user(&uid).map(|u| u.device_token_iat(&req.device_id)).unwrap_or_else(|_| Utc::now().timestamp());
+    let claims = DeviceClaims { user_id: uid, device_desc: req.device_desc, device_id: req.device_id, aud: Audience::One(auth::API_USAGE.into()), iat, ..Default::default() };
     match auth::sign(&claims, &app.cfg.jwt_secret_key) {
         Ok(t) => t.into_response(),
         Err(e) => err500(e),
@@ -148,14 +149,21 @@ fn device_claims(app: &S, headers: &HeaderMap) -> Option<DeviceClaims> {
     (!claims.user_id.is_empty()).then_some(claims)
 }
 
+/// Unpairing revokes the device token, so a copy of it can not be used to get new user tokens (upstream #502).
 async fn delete_device(State(app): State<S>, headers: HeaderMap) -> StatusCode {
-    match device_claims(&app, &headers) {
-        Some(c) => {
-            tracing::info!("Logging out: {}", c.user_id);
-            StatusCode::NO_CONTENT
-        }
-        None => StatusCode::UNAUTHORIZED,
+    let Some(c) = device_claims(&app, &headers) else { return StatusCode::UNAUTHORIZED };
+    let uid = c.user_id.trim_start_matches("auth0|");
+    let Ok(mut user) = app.st.get_user(uid) else { return StatusCode::INTERNAL_SERVER_ERROR };
+    if user.is_device_token_revoked(&c.device_id, c.iat) {
+        return StatusCode::UNAUTHORIZED;
     }
+    user.revoke_device(&c.device_id);
+    if let Err(e) = app.st.update_user(&user) {
+        tracing::error!("device delete: cannot save user {uid}: {e}");
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    }
+    tracing::info!("Logging out: {}, revoked device token for device: {}", c.user_id, c.device_id);
+    StatusCode::NO_CONTENT
 }
 
 /// The device token is exchanged for a 3 hour user token carrying the profile and the scopes.
@@ -169,6 +177,10 @@ async fn new_user_token(State(app): State<S>, headers: HeaderMap) -> Response {
             return status(StatusCode::UNAUTHORIZED);
         }
     };
+    if user.is_device_token_revoked(&device.device_id, device.iat) {
+        tracing::warn!("device token revoked for device {}", device.device_id);
+        return status(StatusCode::UNAUTHORIZED);
+    }
     let mut scopes: Vec<String> = vec!["intgr".into(), "screenshare".into(), "docedit".into()];
     if !app.cfg.hwr_application_key.is_empty() && !app.cfg.hwr_hmac.is_empty() {
         scopes.extend(["hwcmail:-1".to_string(), "hwc".to_string()]);
@@ -537,7 +549,14 @@ async fn sync_get_root_v4(State(app): State<S>, d: Device) -> Response {
     let body = match load_root(&app, &d.uid) {
         Ok(Some((hash, generation))) if !hash.is_empty() => json!({"generation": generation, "hash": hash, "schemaVersion": SCHEMA_VERSION}),
         Ok(Some((_, generation))) => json!({"generation": generation, "schemaVersion": SCHEMA_VERSION}),
-        Ok(None) => json!({"generation": 0, "schemaVersion": SCHEMA_VERSION}),
+        Ok(None) => {
+            // a new account gets a real (empty) root, so the tablet starts from a hash and a generation > 0
+            match app.st.create_empty_root(&d.uid).and_then(|()| load_root(&app, &d.uid)) {
+                Ok(Some((hash, generation))) => json!({"generation": generation, "hash": hash, "schemaVersion": SCHEMA_VERSION}),
+                Ok(None) => json!({"generation": 0, "schemaVersion": SCHEMA_VERSION}),
+                Err(e) => return err500(e),
+            }
+        }
         Err(e) => return err500(e),
     };
     let bytes = body.to_string().into_bytes();
@@ -679,13 +698,30 @@ fn save_upload(app: &S, d: &Device, file_name: &str, tmp: &std::path::Path) -> a
 
 fn finish_upload(app: &S, d: &Device, file_name: &str, tmp: &std::path::Path) -> Response {
     match save_upload(app, d, file_name, tmp) {
-        Ok(()) => status(StatusCode::OK),
+        Ok(()) => with_cors(status(StatusCode::OK)),
         Err(e) => {
             let _ = std::fs::remove_file(tmp);
             tracing::error!("[handler] {e}");
             bad_req("can't upload")
         }
     }
+}
+
+/// CORS preflight of the "read on remarkable" browser extension. A preflight never carries the token,
+/// so it must be answered without authentication (upstream #384). The upload itself still needs the
+/// bearer token, which a foreign page does not have, so any origin may ask.
+async fn upload_preflight(headers: HeaderMap) -> Response {
+    let allow = headers.get("access-control-request-headers").and_then(|v| v.to_str().ok()).unwrap_or("authorization, content-type, rm-meta, rm-source").to_string();
+    (
+        StatusCode::OK,
+        [("access-control-allow-origin", "*".to_string()), ("access-control-allow-methods", "POST, OPTIONS".to_string()), ("access-control-allow-headers", allow), ("access-control-max-age", "600".to_string())],
+    )
+        .into_response()
+}
+
+fn with_cors(mut resp: Response) -> Response {
+    resp.headers_mut().insert("access-control-allow-origin", HeaderValue::from_static("*"));
+    resp
 }
 
 #[derive(Deserialize)]

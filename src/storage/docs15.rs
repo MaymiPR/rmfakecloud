@@ -59,6 +59,22 @@ fn update_tree(tree: &mut HashTree, blobs: &UserBlobs, mut mutation: impl FnMut(
 }
 
 impl Storage {
+    /// Gives a new account an empty but valid root index. A root created concurrently is kept.
+    pub fn create_empty_root(&self, uid: &str) -> Result<()> {
+        let mut tree = HashTree { schema_version: self.cfg.hash_schema_version.clone(), ..Default::default() };
+        tree.rehash()?;
+        let blobs = self.blobs(uid);
+        blobs.write(&tree.hash, &tree.root_index())?;
+        match blobs.write_root_index(0, &tree.hash) {
+            Ok(gen) => {
+                tree.generation = gen;
+                self.save_cached_tree(uid, &tree)
+            }
+            Err(e) if matches!(e.downcast_ref::<BlobError>(), Some(BlobError::WrongGeneration(_))) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Creates a document from an uploaded pdf, epub or rmdoc (at `payload`, which is consumed).
     pub fn create_blob_document(&self, uid: &str, filename: &str, parent: &str, payload: &Path) -> Result<Document> {
         let ext = ext_of(filename).to_string();
@@ -328,6 +344,20 @@ mod tests {
         assert_eq!(meta["tags"][0], "x");
         assert_eq!(meta["source"], "com.remarkable.x");
         verify_account(&s);
+    }
+
+    #[test]
+    fn empty_root_for_new_accounts() {
+        let (_d, s) = storage();
+        s.create_empty_root("u").unwrap();
+        let (hash, gen) = s.blobs("u").root_index().unwrap();
+        assert_eq!((hash.as_str(), gen), ("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", 1));
+        assert_eq!(s.blobs("u").read(&hash).unwrap(), b"3\n");
+        // an existing root is never replaced
+        let doc = upload(&s, "a.pdf", b"a");
+        s.create_empty_root("u").unwrap();
+        assert!(s.cached_tree("u").unwrap().find_doc(&doc.id).is_ok());
+        assert_eq!(s.root_generation("u").unwrap(), 2);
     }
 
     #[test]

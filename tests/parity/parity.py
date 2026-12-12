@@ -249,7 +249,8 @@ def scenario(base, log):
     s.req("pair bad code", "POST", "/token/json/2/device/new", body={"code": "zzzzzzzz", "deviceDesc": "remarkable", "deviceID": "dev1"})
     st, h, data = s.req("pair", "POST", "/token/json/2/device/new", body={"code": code.upper(), "deviceDesc": "remarkable", "deviceID": "dev1"})
     dev = data.decode()
-    s.note("device claims", jwt_payload(dev))
+    s.note("device claims", {k: v for k, v in jwt_payload(dev).items() if k != "iat"})
+    s.note("device token has iat", "iat" in jwt_payload(dev))
     s.req("pair code reuse", "POST", "/token/json/2/device/new", body={"code": code, "deviceDesc": "remarkable", "deviceID": "dev1"})
     s.req("user token without device token", "POST", "/token/json/2/user/new")
     s.req("user token with web token", "POST", "/token/json/2/user/new", headers=WB)
@@ -265,6 +266,7 @@ def scenario(base, log):
     s.req("user token as web token", "GET", "/ui/api/documents", headers=A)
     s.req("device delete", "POST", "/token/json/2/device/delete", headers={"Authorization": "Bearer " + dev})
     s.req("device delete v3 no token", "POST", "/token/json/3/device/delete")
+    s.req("user token after unpair", "POST", "/token/json/2/user/new", headers={"Authorization": "Bearer " + dev}, mode="status")
 
     # ---- notifications socket of a second device
     st, h, data = s.req("newcode 2", "GET", "/ui/api/newcode", headers=W, mode="status")
@@ -295,7 +297,14 @@ def scenario(base, log):
 
     # ---- sync 1.5 as the tablet
     s.req("root v3 new account", "GET", "/sync/v3/root", headers=A)
-    s.req("root v4 new account", "GET", "/sync/v4/root", headers=A)
+    st, h, data = s.req("root v4 new account", "GET", "/sync/v4/root", headers=A)
+    # like a tablet, continue from the generation the server reported (0, or 1 with an empty root)
+    g0 = json.loads(data).get("generation", 0)
+
+    def rel(name, data):
+        """Generations are compared relative to the starting one."""
+        v = json.loads(data)
+        s.note(name + " (relative)", {k: (x - g0 if k == "generation" else norm_json(x)) for k, x in v.items()})
     s.req("missing blob", "GET", "/sync/v3/files/" + "ab" * 32, headers=A)
     doc_id = "11111111-2222-3333-4444-555555555555"
     meta = json.dumps({"visibleName": "Tablet Notes", "type": "DocumentType", "parent": "", "lastModified": "1700000000000", "version": 1, "deleted": False, "pinned": False, "synced": True, "tags": ["keep-me"]}).encode()
@@ -311,13 +320,17 @@ def scenario(base, log):
     st, h, data = s.req("get blob", "GET", "/sync/v3/files/" + sha(meta), headers=A)
     s.note("blob crc matches", h.get("x-goog-hash") == "crc32c=" + crc32c(meta) and data == meta)
     s.req("put root garbage", "PUT", "/sync/v3/root", body="{", headers=A)
-    s.req("put root gen 0", "PUT", "/sync/v3/root", body={"generation": 0, "hash": root_hash, "broadcast": True}, headers=A)
+    st, h, data = s.req("put root gen 0", "PUT", "/sync/v3/root", body={"generation": g0, "hash": root_hash, "broadcast": True}, headers=A, mode="shape")
+    rel("put root gen 0", data)
     ws_event("after root broadcast")
-    s.req("put root stale", "PUT", "/sync/v3/root", body={"generation": 0, "hash": root_hash, "broadcast": False}, headers=A)
-    s.req("put root gen 1", "PUT", "/sync/v3/root", body={"generation": 1, "hash": root_hash, "broadcast": False}, headers=A)
+    s.req("put root stale", "PUT", "/sync/v3/root", body={"generation": g0, "hash": root_hash, "broadcast": False}, headers=A)
+    st, h, data = s.req("put root gen 1", "PUT", "/sync/v3/root", body={"generation": g0 + 1, "hash": root_hash, "broadcast": False}, headers=A, mode="shape")
+    rel("put root gen 1", data)
     ws_event("no broadcast")
-    s.req("root v3", "GET", "/sync/v3/root", headers=A)
-    st, h, data = s.req("root v4", "GET", "/sync/v4/root", headers=A)
+    st, h, data = s.req("root v3", "GET", "/sync/v3/root", headers=A, mode="shape")
+    rel("root v3", data)
+    st, h, data = s.req("root v4", "GET", "/sync/v4/root", headers=A, mode="shape", keep=())
+    rel("root v4", data)
     s.note("root v4 crc header matches body", h.get("x-goog-hash") == "crc32c=" + crc32c(data))
     s.req("check files", "POST", "/sync/v3/check-files", body={"filename": "x", "files": [sha(meta), "ab" * 32], "reason": "t"}, headers=A)
     s.req("missing", "GET", "/sync/v3/missing", headers=A)
@@ -332,7 +345,8 @@ def scenario(base, log):
     st, h, data = s.req("signed download url", "POST", "/sync/v2/signed-urls/downloads", body={"http_method": "GET", "relative_path": "root"}, headers=A)
     url = json.loads(data)["url"]
     s.note("signed url params", sorted(urllib.parse.parse_qs(urllib.parse.urlparse(url).query).keys()))
-    st, h, data = s.req("signed download root", "GET", url[url.index("/blobstorage"):])
+    st, h, data = s.req("signed download root", "GET", url[url.index("/blobstorage"):], keep=("x-goog-hash",))
+    s.note("signed download root generation (relative)", int(h.get("x-goog-generation", "-99")) - g0)
     st, h, data = s.req("signed upload url", "POST", "/api/v1/signed-urls/uploads", body={"http_method": "PUT", "relative_path": "cd" * 32, "initial_sync": True}, headers=A)
     up = json.loads(data)["url"]
     s.req("signed upload blob", "PUT", up[up.index("/blobstorage"):], body=b"blob via signed url")
@@ -341,8 +355,9 @@ def scenario(base, log):
     st, h, data = s.req("signed upload url root", "POST", "/sync/v2/signed-urls/uploads", body={"http_method": "PUT", "relative_path": "root"}, headers=A)
     rooturl = json.loads(data)["url"]
     rootpath = rooturl[rooturl.index("/blobstorage"):]
-    s.req("signed root stale generation", "PUT", rootpath, body=root_hash, headers={"x-goog-if-generation-match": "1"})
-    s.req("signed root right generation", "PUT", rootpath, body=root_hash, headers={"x-goog-if-generation-match": "2"})
+    s.req("signed root stale generation", "PUT", rootpath, body=root_hash, headers={"x-goog-if-generation-match": str(g0 + 1)})
+    st, h, data = s.req("signed root right generation", "PUT", rootpath, body=root_hash, headers={"x-goog-if-generation-match": str(g0 + 2)}, keep=())
+    s.note("signed root new generation (relative)", int(h.get("x-goog-generation", "-99")) - g0)
     s.req("tampered url", "GET", url[url.index("/blobstorage"):].replace("blobid=root", "blobid=other"))
 
     # ---- the web ui sees what the tablet synced
@@ -377,7 +392,7 @@ def scenario(base, log):
     # the tablet reads the result back and verifies every hash
     st, h, data = s.req("root after edits", "GET", "/sync/v3/root", headers=A, mode="shape")
     root = json.loads(data)
-    s.note("generation after edits", root["generation"])
+    s.note("generation after edits (relative)", root["generation"] - g0)
     st, h, data = s.req("root index after edits", "GET", "/sync/v3/files/" + root["hash"], headers=A, mode="status")
     lines = data.decode().split("\n")
     s.note("root index schema", lines[0])
@@ -561,6 +576,10 @@ KNOWN = {
     "tree after edits": "Go reports the file name as the document type of ui uploads",
     "tree after extension": "Go reports the file name as the document type of ui uploads",
     "account after edits": "Go leaves a stale .metadata size in the index after a rename",
+    "device token has iat": "device tokens carry an issue time, needed to revoke them (upstream PR #517)",
+    "user token after unpair": "unpairing revokes the device token (upstream PR #517, issue #502)",
+    "root v4 new account": "a new account gets a real empty root (upstream PR #512)",
+    "doc v2 options": "the CORS preflight is answered without a token (upstream issue #384)",
 }
 
 

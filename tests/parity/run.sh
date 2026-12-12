@@ -46,8 +46,10 @@ python3 "$HERE/parity.py" --snapshot http://localhost:3911 >"$WORK/go.on-rs-data
 python3 "$HERE/parity.py" --snapshot http://localhost:3912 >"$WORK/rs.on-go-data"
 rc=0
 # the document type of ui uploads is a known difference (see KNOWN in parity.py), compare without it
-strip() { sed -E 's/"(Uploaded|From Extension|From Extension v1|pdf|epub)",$/"<type>",/' "$1"; }
-strip "$WORK/rs.on-go-data" | diff - "$WORK/go.before.s" >/dev/null 2>&1 || { strip "$WORK/go.before" >"$WORK/go.before.s"; strip "$WORK/rs.on-go-data" | diff "$WORK/go.before.s" - || { echo "FAIL: Rust reads the Go data directory differently"; rc=1; }; }
+# so is the generation (the Rust server starts new accounts with an empty root, one generation ahead)
+strip() { sed -E 's/"(Uploaded|From Extension|From Extension v1|pdf|epub)",$/"<type>",/; s/"generation": [0-9]+/"generation": N/' "$1"; }
+strip "$WORK/go.before" >"$WORK/go.before.s"
+strip "$WORK/rs.on-go-data" | diff "$WORK/go.before.s" - || { echo "FAIL: Rust reads the Go data directory differently"; rc=1; }
 strip "$WORK/rs.before" >"$WORK/rs.before.s"
 strip "$WORK/go.on-rs-data" | diff "$WORK/rs.before.s" - || { echo "FAIL: Go reads the Rust data directory differently"; rc=1; }
 [ $rc -eq 0 ] && echo "data directories are interchangeable"
