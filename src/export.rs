@@ -36,11 +36,17 @@ pub struct Archive {
     pagedata: Vec<String>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Default)]
 pub struct Point {
     pub x: f32,
     pub y: f32,
     pub width: f32,
+    /// how fast the pen moved, in the unit the pen models expect
+    pub speed: f32,
+    /// tilt of the pen in radians
+    pub tilt: f32,
+    /// 0 to 1
+    pub pressure: f32,
 }
 
 #[derive(Debug, PartialEq)]
@@ -49,6 +55,8 @@ pub struct Line {
     pub color: i32,
     /// exact colour, stored by the colour tablets for some pens
     pub rgb: Option<[u8; 3]>,
+    /// the thickness setting of the pen
+    pub scale: f32,
     pub points: Vec<Point>,
 }
 
@@ -96,11 +104,6 @@ pub enum RmPage {
     Unsupported(u8),
 }
 
-const BRUSH_HIGHLIGHTER: i32 = 5;
-const BRUSH_ERASER: i32 = 6;
-const BRUSH_ERASE_AREA: i32 = 8;
-const BRUSH_HIGHLIGHTER_V5: i32 = 18;
-const BRUSH_SHADER: i32 = 23;
 
 struct Cursor<'a> {
     d: &'a [u8],
@@ -150,7 +153,7 @@ pub fn parse_rm(data: &[u8]) -> Result<RmPage> {
             let brush = c.i32()?;
             let color = c.i32()?;
             let _padding = c.i32()?;
-            let _brush_size = c.f32()?;
+            let scale = c.f32()?;
             if version == b'5' {
                 let _unknown = c.f32()?;
             }
@@ -159,13 +162,13 @@ pub fn parse_rm(data: &[u8]) -> Result<RmPage> {
             for _ in 0..npoints {
                 let x = c.f32()?;
                 let y = c.f32()?;
-                let _speed = c.f32()?;
-                let _direction = c.f32()?;
+                let speed = c.f32()?;
+                let tilt = c.f32()?;
                 let width = c.f32()?;
-                let _pressure = c.f32()?;
-                points.push(Point { x, y, width });
+                let pressure = c.f32()?;
+                points.push(Point { x, y, width, speed, tilt, pressure });
             }
-            lines.push(Line { brush, color, rgb: None, points });
+            lines.push(Line { brush, color, rgb: None, scale, points });
         }
     }
     Ok(RmPage::Lines(Page { lines, ..Default::default() }))
@@ -322,24 +325,163 @@ impl Map {
     }
 }
 
-fn pen_rgb(line: &Line, highlighter: bool) -> String {
-    if let Some([r, g, b]) = line.rgb {
-        return format!("{:.3} {:.3} {:.3}", r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
+type Rgb = (f64, f64, f64);
+
+/// The colour a stroke is drawn in: the stored one, or the tablet's palette.
+fn pen_rgb(line: &Line, highlighter: bool) -> Rgb {
+    let c = match (line.rgb, line.color) {
+        (Some(c), _) => c,
+        (_, 0 | 9) if highlighter => [251, 247, 25],
+        (_, 1) => [144, 144, 144],
+        (_, 2) => [255, 255, 255],
+        (_, 3) => [251, 247, 25],
+        (_, 4) => [0, 255, 0],
+        (_, 5) => [255, 192, 203],
+        (_, 6) => [78, 105, 201],
+        (_, 7) => [179, 62, 57],
+        (_, 8) => [125, 125, 125],
+        (_, 10) => [161, 216, 125],
+        (_, 11) => [139, 208, 229],
+        (_, 12) => [183, 130, 205],
+        (_, 13) => [247, 232, 81],
+        _ => [0, 0, 0],
+    };
+    (c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0)
+}
+
+/// Mixes a colour towards white: `ink` 1 keeps it, 0 leaves `least` of it.
+fn thin(c: Rgb, ink: f64, least: f64) -> Rgb {
+    let k = (1.0 - ink.clamp(0.0, 1.0)) * (1.0 - least);
+    (c.0 + (1.0 - c.0) * k, c.1 + (1.0 - c.1) * k, c.2 + (1.0 - c.2) * k)
+}
+
+/// The writing tools, by the numbers the tablets store (two generations of ids each).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Tool {
+    Brush,
+    Pencil,
+    Ballpoint,
+    Marker,
+    Fineliner,
+    Highlighter,
+    MechanicalPencil,
+    Calligraphy,
+    Shader,
+    Eraser,
+}
+
+fn tool(brush: i32) -> Tool {
+    match brush {
+        0 | 12 => Tool::Brush,
+        1 | 14 => Tool::Pencil,
+        2 | 15 => Tool::Ballpoint,
+        3 | 16 => Tool::Marker,
+        5 | 18 => Tool::Highlighter,
+        6 | 8 => Tool::Eraser,
+        7 | 13 => Tool::MechanicalPencil,
+        21 => Tool::Calligraphy,
+        23 => Tool::Shader,
+        _ => Tool::Fineliner,
     }
-    // pen colors of the colour tablets; 0-2 are the classic black, grey, white
-    match line.color {
-        1 | 8 => "0.5 0.5 0.5",
-        2 => "1 1 1",
-        3 | 9 | 13 => "0.98 0.9 0.2",
-        4 | 10 => "0.3 0.7 0.35",
-        5 | 12 => "0.93 0.45 0.65",
-        6 => "0.2 0.4 0.85",
-        7 => "0.85 0.2 0.2",
-        11 => "0.25 0.75 0.8",
-        _ if highlighter => "0.98 0.9 0.2",
-        _ => "0 0 0",
+}
+
+/// How a piece of a stroke is painted.
+struct Paint {
+    width: f64,
+    color: Rgb,
+    /// graphite grain: 0 light, 1 medium, 2 heavy
+    grain: Option<usize>,
+}
+
+/// The character of each tool, after the pen models of rmc (and maxio before it): a ballpoint gets
+/// thicker and darker with pressure, a marker and a calligraphy pen follow the tilt, a paintbrush
+/// thins out when it moves fast, and pencils leave graphite grain instead of a solid line.
+fn paint(t: Tool, line: &Line, p: &Point, last_width: f64, base: Rgb) -> Paint {
+    let (w, pressure, tilt, speed) = (p.width as f64, p.pressure.clamp(0.0, 1.0) as f64, p.tilt as f64, p.speed as f64);
+    let scale = if line.scale > 0.0 { line.scale as f64 } else { 2.0 };
+    let solid = |width: f64, color: Rgb| Paint { width, color, grain: None };
+    match t {
+        Tool::Ballpoint => {
+            let ink = -0.1 * speed / 35.0 + 1.2 * pressure + 0.5;
+            solid(0.5 + pressure + w - 0.5 * speed / 50.0, thin(base, ink, 0.76))
+        }
+        Tool::Marker => solid(0.9 * (w - 0.4 * tilt) + 0.1 * last_width, base),
+        Tool::Calligraphy => solid(0.9 * ((1.0 + pressure) * w - 0.3 * tilt) + 0.1 * last_width, base),
+        Tool::Brush => {
+            let ink = (pressure.powf(1.5) - 0.2 * speed / 50.0) * 1.5;
+            // the stored width already carries most of the pressure: never much wider than that
+            solid((0.7 * ((1.0 + 1.4 * pressure) * w - 0.5 * tilt - speed / 50.0)).min(w * 1.15), thin(base, ink, 0.25))
+        }
+        Tool::Pencil => {
+            let width = 0.7 * ((0.8 * scale + 0.5 * pressure) * w - 0.25 * tilt.max(0.0).powf(1.8) - 0.6 * speed / 50.0);
+            let dark = (-0.1 * speed / 35.0 + pressure).clamp(0.0, 1.0) - 0.1;
+            let grain = if dark < 0.35 { 0 } else if dark < 0.65 { 1 } else { 2 };
+            Paint { width: width.min(scale * 10.0), color: base, grain: Some(grain) }
+        }
+        Tool::MechanicalPencil => Paint { width: w.max(1.2), color: base, grain: Some(2) },
+        _ => solid(w, base),
     }
-    .to_string()
+}
+
+/// Points painted with one setting, per tool: short runs follow pressure and tilt closely.
+fn run_length(t: Tool) -> usize {
+    match t {
+        Tool::Ballpoint => 5,
+        Tool::Marker => 3,
+        Tool::Pencil | Tool::Brush | Tool::Calligraphy => 2,
+        _ => usize::MAX,
+    }
+}
+
+fn stroke_ops(line: &Line, m: &Map, s: &mut String) {
+    let t = tool(line.brush);
+    if line.points.is_empty() || t == Tool::Eraser {
+        return;
+    }
+    let scale = m.scale;
+    let path = |s: &mut String, pts: &[Point]| {
+        for (i, p) in pts.iter().enumerate() {
+            let (x, y) = m.at(p.x as f64, p.y as f64);
+            s.push_str(&format!("{x:.2} {y:.2} {}\n", if i == 0 { "m" } else { "l" }));
+        }
+        if pts.len() == 1 {
+            let (x, y) = m.at(pts[0].x as f64, pts[0].y as f64);
+            s.push_str(&format!("{x:.2} {y:.2} l\n"));
+        }
+        s.push_str("S\n");
+    };
+    if matches!(t, Tool::Highlighter | Tool::Shader) {
+        // see-through tools are one path: pieces would show darker where they overlap
+        let (r, g, b) = pen_rgb(line, true);
+        let mean = line.points.iter().map(|p| p.width as f64).sum::<f64>() / line.points.len() as f64;
+        let (gs, cap) = if t == Tool::Shader { ("RmShade", 1) } else { ("RmHighlight", 0) };
+        s.push_str(&format!("/{gs} gs {cap} J {r:.3} {g:.3} {b:.3} RG {:.2} w\n", mean.max(20.0) * scale));
+        path(s, &line.points);
+        s.push_str("1 J\n");
+        return;
+    }
+    let base = pen_rgb(line, false);
+    let step = run_length(t);
+    let mut last_width = 0.0;
+    let mut from = 0;
+    s.push_str("/RmInk gs\n");
+    while from < line.points.len() {
+        // each run starts on the last point of the one before, so the stroke has no gaps
+        let to = from.saturating_add(step).saturating_add(1).min(line.points.len());
+        let ink = paint(t, line, &line.points[from], last_width, base);
+        last_width = ink.width;
+        let width = (ink.width * scale).clamp(0.25, 30.0);
+        let (r, g, b) = ink.color;
+        match ink.grain {
+            Some(level) => s.push_str(&format!("/RmPcs CS {r:.3} {g:.3} {b:.3} /RmG{level} SCN {width:.2} w\n")),
+            None => s.push_str(&format!("/DeviceRGB CS {r:.3} {g:.3} {b:.3} SC {width:.2} w\n")),
+        }
+        path(s, &line.points[from..to]);
+        if to == line.points.len() {
+            break;
+        }
+        from = to - 1;
+    }
 }
 
 /// Text for a pdf string in WinAnsi encoding; characters outside it become `?`.
@@ -371,8 +513,9 @@ fn draw_ops(page: &Page, m: &Map) -> String {
     let scale = m.scale;
     let mut s = String::from("q 1 J 1 j\n");
     for r in &page.rects {
-        let line = Line { brush: BRUSH_HIGHLIGHTER, color: r.color, rgb: None, points: vec![] };
-        s.push_str(&format!("/RmHighlight gs {} rg\n", pen_rgb(&line, true)));
+        let line = Line { brush: 5, color: r.color, rgb: None, scale: 0.0, points: vec![] };
+        let (cr, cg, cb) = pen_rgb(&line, true);
+        s.push_str(&format!("/RmHighlight gs {cr:.3} {cg:.3} {cb:.3} rg\n"));
         let corners = [(r.x, r.y), (r.x + r.w, r.y), (r.x + r.w, r.y + r.h), (r.x, r.y + r.h)];
         for (i, (x, y)) in corners.iter().enumerate() {
             let (x, y) = m.at(*x as f64, *y as f64);
@@ -390,24 +533,7 @@ fn draw_ops(page: &Page, m: &Map) -> String {
         s.push_str("ET\n");
     }
     for line in &page.lines {
-        if line.points.is_empty() || line.brush == BRUSH_ERASER || line.brush == BRUSH_ERASE_AREA {
-            continue;
-        }
-        let highlighter = matches!(line.brush, BRUSH_HIGHLIGHTER | BRUSH_HIGHLIGHTER_V5 | BRUSH_SHADER);
-        let mean = line.points.iter().map(|p| p.width as f64).sum::<f64>() / line.points.len() as f64;
-        let width = if highlighter { mean.max(20.0) * scale } else { (mean * scale).clamp(0.3, 20.0) };
-        let color = pen_rgb(line, highlighter);
-        let gs = if highlighter { "RmHighlight" } else { "RmInk" };
-        s.push_str(&format!("/{gs} gs {color} RG {width:.2} w\n"));
-        for (i, p) in line.points.iter().enumerate() {
-            let (x, y) = m.at(p.x as f64, p.y as f64);
-            s.push_str(&format!("{x:.2} {y:.2} {}\n", if i == 0 { "m" } else { "l" }));
-        }
-        if line.points.len() == 1 {
-            let (x, y) = m.at(line.points[0].x as f64, line.points[0].y as f64);
-            s.push_str(&format!("{x:.2} {y:.2} l\n"));
-        }
-        s.push_str("S\n");
+        stroke_ops(line, m, &mut s);
     }
     s.push_str("Q\n");
     s
@@ -496,11 +622,61 @@ fn ext_gstates() -> Dictionary {
     dictionary! {
         "RmInk" => dictionary! { "Type" => "ExtGState", "CA" => 1.0, "ca" => 1.0 },
         "RmHighlight" => dictionary! { "Type" => "ExtGState", "CA" => 0.4, "ca" => 0.4 },
+        "RmShade" => dictionary! { "Type" => "ExtGState", "CA" => 0.25, "ca" => 0.25 },
     }
 }
 
-/// Makes the graphics states and fonts available on a page, leaving shared (inherited) resources untouched.
-fn add_gstates(doc: &mut Document, page: ObjectId) -> Result<()> {
+const GRAIN_TILE: i64 = 24;
+const GRAIN_CELLS: usize = 64;
+
+/// Graphite grain: a tile of random specks used as the "colour" of pencil strokes. It is a stencil,
+/// so one tile serves every pencil colour. `cover` is the share of the tile that takes graphite.
+fn grain_pattern(cover: f64, seed: u64) -> Stream {
+    let mut state = seed;
+    let mut hex = String::with_capacity(GRAIN_CELLS * GRAIN_CELLS / 4 + 1);
+    for _ in 0..GRAIN_CELLS * GRAIN_CELLS / 4 {
+        let mut nibble = 0u8;
+        for _ in 0..4 {
+            // xorshift; in an image mask a 0 bit is painted
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let painted = (state % 1000) as f64 / 1000.0 < cover;
+            nibble = nibble << 1 | u8::from(!painted);
+        }
+        hex.push(char::from_digit(nibble as u32, 16).unwrap());
+    }
+    let content = format!("q {GRAIN_TILE} 0 0 {GRAIN_TILE} 0 0 cm\nBI /IM true /W {GRAIN_CELLS} /H {GRAIN_CELLS} /BPC 1 /F /AHx ID\n{hex}>\nEI\nQ\n");
+    Stream::new(
+        dictionary! {
+            "Type" => "Pattern", "PatternType" => 1, "PaintType" => 2, "TilingType" => 1,
+            "BBox" => vec![0.into(), 0.into(), GRAIN_TILE.into(), GRAIN_TILE.into()],
+            "XStep" => GRAIN_TILE, "YStep" => GRAIN_TILE,
+            "Resources" => Dictionary::new(),
+        },
+        content.into_bytes(),
+    )
+}
+
+/// Everything the drawing operators refer to by name. The grain tiles are added to the document once.
+fn drawing_resources(doc: &mut Document) -> Vec<(&'static str, Dictionary)> {
+    let mut patterns = Dictionary::new();
+    for (i, cover) in [0.3, 0.5, 0.72].into_iter().enumerate() {
+        let id = doc.add_object(grain_pattern(cover, 0x9E37_79B9_7F4A_7C15 ^ ((i as u64 + 1) * 7919)));
+        patterns.set(format!("RmG{i}"), Object::Reference(id));
+    }
+    let pattern_space: Vec<Object> = vec![Object::Name(b"Pattern".to_vec()), Object::Name(b"DeviceRGB".to_vec())];
+    vec![
+        ("ExtGState", ext_gstates()),
+        ("Font", fonts()),
+        ("Pattern", patterns),
+        ("ColorSpace", dictionary! { "RmPcs" => pattern_space }),
+    ]
+}
+
+/// Makes the graphics states, fonts and grain available on a page, leaving shared (inherited)
+/// resources untouched.
+fn add_resources(doc: &mut Document, page: ObjectId, ours: &[(&'static str, Dictionary)]) -> Result<()> {
     // resolve the effective resources (own or inherited) into a private copy
     let mut res: Dictionary = {
         let mut id = page;
@@ -525,7 +701,7 @@ fn add_gstates(doc: &mut Document, page: ObjectId) -> Result<()> {
         }
         found.unwrap_or_default()
     };
-    for (key, ours) in [("ExtGState", ext_gstates()), ("Font", fonts())] {
+    for (key, ours) in ours {
         let mut d: Dictionary = match res.get(key.as_bytes()) {
             Ok(Object::Dictionary(d)) => d.clone(),
             Ok(Object::Reference(r)) => doc.get_dictionary(*r).ok().cloned().unwrap_or_default(),
@@ -534,14 +710,14 @@ fn add_gstates(doc: &mut Document, page: ObjectId) -> Result<()> {
         for (k, v) in ours.iter() {
             d.set(k.clone(), v.clone());
         }
-        res.set(key, Object::Dictionary(d));
+        res.set(*key, Object::Dictionary(d));
     }
     doc.get_dictionary_mut(page)?.set("Resources", Object::Dictionary(res));
     Ok(())
 }
 
-fn overlay(doc: &mut Document, page: ObjectId, ops: String) -> Result<()> {
-    add_gstates(doc, page)?;
+fn overlay(doc: &mut Document, page: ObjectId, ops: String, resources: &[(&'static str, Dictionary)]) -> Result<()> {
+    add_resources(doc, page, resources)?;
     let existing: Vec<Object> = match doc.get_dictionary(page)?.get(b"Contents") {
         Ok(Object::Reference(r)) => match doc.get_object(*r) {
             Ok(Object::Array(a)) => a.clone(),
@@ -570,6 +746,10 @@ fn save(mut doc: Document) -> Result<Vec<u8>> {
 fn notebook_pdf(pages: Vec<(String, Option<Page>)>, landscape: bool) -> Result<Vec<u8>> {
     let mut doc = Document::with_version("1.5");
     let pages_id = doc.new_object_id();
+    let mut resources = Dictionary::new();
+    for (key, d) in drawing_resources(&mut doc) {
+        resources.set(key, Object::Dictionary(d));
+    }
     let mut kids = Vec::new();
     for (template, drawn) in pages {
         let (mut w, mut h) = if landscape { (NOTEBOOK_PAGE.1, NOTEBOOK_PAGE.0) } else { NOTEBOOK_PAGE };
@@ -594,7 +774,7 @@ fn notebook_pdf(pages: Vec<(String, Option<Page>)>, landscape: bool) -> Result<V
             "Type" => "Page",
             "Parent" => pages_id,
             "MediaBox" => vec![0.into(), 0.into(), Object::Real(w as f32), Object::Real(h as f32)],
-            "Resources" => dictionary! { "ExtGState" => ext_gstates(), "Font" => fonts() },
+            "Resources" => resources.clone(),
             "Contents" => content,
         });
         kids.push(Object::Reference(page));
@@ -640,12 +820,13 @@ pub fn render_pdf(a: &Archive) -> Result<Vec<u8>> {
         }
         let mut doc = Document::load_mem(payload).map_err(|e| anyhow!("cannot read the pdf: {e}"))?;
         let page_ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
+        let resources = drawing_resources(&mut doc);
         for (_, target, drawn) in parsed {
             let (Some(target), Some(drawn)) = (target, drawn) else { continue };
             // every pdf page is kept; ink lands on the page it was drawn on (upstream #228, #236)
             let Some(page) = page_ids.get(target).copied() else { continue };
             let (ox, oy, w, h) = media_box(&doc, page);
-            overlay(&mut doc, page, draw_ops(&drawn, &Map::new(ox, oy, w, h)))?;
+            overlay(&mut doc, page, draw_ops(&drawn, &Map::new(ox, oy, w, h)), &resources)?;
         }
         return save(doc);
     }
@@ -706,7 +887,7 @@ pub(crate) mod tests {
         let d = rm_v5(&[(17, &[(1.0, 2.0), (3.0, 4.0)]), (6, &[(0.0, 0.0)])]);
         let RmPage::Lines(Page { lines: l, .. }) = parse_rm(&d).unwrap() else { panic!() };
         assert_eq!(l.len(), 2);
-        assert_eq!(l[0].points[1], Point { x: 3.0, y: 4.0, width: 2.0 });
+        assert_eq!(l[0].points[1], Point { x: 3.0, y: 4.0, width: 2.0, pressure: 0.5, ..Default::default() });
         let v7 = format!("{:<43}", "reMarkable .lines file, version=7").into_bytes();
         assert_eq!(parse_rm(&v7).unwrap(), RmPage::Unsupported(b'7'));
         let v6 = format!("{:<43}", "reMarkable .lines file, version=6").into_bytes();
@@ -761,7 +942,7 @@ pub(crate) mod tests {
 
     #[test]
     fn landscape_pages_turn_the_ink() {
-        let line = Page { lines: vec![Line { brush: 17, color: 0, rgb: None, points: vec![Point { x: 0.0, y: 0.0, width: 2.0 }] }], ..Default::default() };
+        let line = Page { lines: vec![Line { brush: 17, color: 0, rgb: None, scale: 2.0, points: vec![Point { x: 0.0, y: 0.0, width: 2.0, ..Default::default() }] }], ..Default::default() };
         // portrait: the device's top left is the page's top left
         assert!(draw_ops(&line, &Map::new(0.0, 0.0, 445.0, 594.0)).contains("0.00 594.00 m"));
         // landscape: the device's top left is the page's top right
@@ -817,8 +998,58 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn tools_have_their_character() {
+        let pt = |x: f32, pressure: f32| Point { x, y: 100.0, width: 2.0, pressure, ..Default::default() };
+        let stroke = |brush: i32| {
+            let line = Line { brush, color: 0, rgb: None, scale: 2.0, points: (0..12).map(|i| pt(i as f32 * 10.0, i as f32 / 12.0)).collect() };
+            let mut s = String::new();
+            stroke_ops(&line, &Map::new(0.0, 0.0, 445.0, 594.0), &mut s);
+            s
+        };
+        let widths = |s: &str| s.lines().filter(|l| l.ends_with(" w")).map(|l| l.rsplit(' ').nth(1).unwrap().to_string()).collect::<std::collections::BTreeSet<_>>();
+        // a fineliner is one even line; a ballpoint swells with pressure and gets darker
+        assert_eq!(stroke(17).matches("S\n").count(), 1);
+        let ball = stroke(15);
+        assert!(widths(&ball).len() > 1, "{ball}");
+        assert!(ball.contains("0.000 0.000 0.000 SC") && !ball.lines().next_back().unwrap().is_empty());
+        assert!(ball.lines().any(|l| l.contains(" SC ") && !l.contains("0.000 0.000 0.000")), "light where the pen barely touched");
+        // pencils are painted with grain, lighter grain for a light touch
+        let pencil = stroke(14);
+        assert!(pencil.contains("/RmPcs CS") && pencil.contains("/RmG0 SCN") && pencil.contains("/RmG2 SCN"), "{pencil}");
+        assert!(stroke(13).contains("/RmG2 SCN"));
+        // see-through tools stay one path so they do not darken where pieces meet
+        assert_eq!(stroke(18).matches("S\n").count(), 1);
+        assert!(stroke(23).contains("/RmShade gs"));
+        assert!(stroke(6).is_empty() && stroke(8).is_empty());
+        // consecutive runs share a point: no gaps in the line
+        let runs: Vec<&str> = ball.split("S\n").collect();
+        let end = runs[0].lines().rev().find(|l| l.ends_with(" l")).unwrap().trim_end_matches(" l").to_string();
+        assert!(runs[1].contains(&format!("{end} m")), "{end}");
+    }
+
+    #[test]
+    fn grain_is_a_stencil_tile_with_the_asked_cover() {
+        let g = grain_pattern(0.3, 42);
+        assert_eq!(g.dict.get(b"PaintType").unwrap().as_i64().unwrap(), 2);
+        let text = String::from_utf8(g.content.clone()).unwrap();
+        let hex = text.split("ID\n").nth(1).unwrap().split('>').next().unwrap();
+        assert_eq!(hex.len(), 64 * 64 / 4);
+        let painted: u32 = hex.chars().map(|c| 4 - c.to_digit(16).unwrap().count_ones()).sum();
+        let share = painted as f64 / (64.0 * 64.0);
+        assert!((0.25..0.35).contains(&share), "{share}");
+        // every page that gets ink can name the grain
+        let mut a = Archive { payload: Some(tiny_pdf(1)), payload_ext: PDF_EXT.into(), pages: vec![("p".into(), Some(0))], ..Default::default() };
+        a.rm.insert("p".into(), rm_v5(&[(14, &[(100.0, 100.0), (200.0, 200.0)])]));
+        let doc = Document::load_mem(&render_pdf(&a).unwrap()).unwrap();
+        let page = *doc.get_pages().values().next().unwrap();
+        let res = doc.get_dictionary(page).unwrap().get(b"Resources").unwrap().as_dict().unwrap();
+        assert!(res.get(b"Pattern").unwrap().as_dict().unwrap().has(b"RmG1"));
+        assert!(res.get(b"ColorSpace").unwrap().as_dict().unwrap().has(b"RmPcs"));
+    }
+
+    #[test]
     fn long_pages_get_a_longer_sheet() {
-        let tall = Page { lines: vec![Line { brush: 17, color: 0, rgb: None, points: vec![Point { x: 10.0, y: 3000.0, width: 2.0 }] }], ..Default::default() };
+        let tall = Page { lines: vec![Line { brush: 17, color: 0, rgb: None, scale: 2.0, points: vec![Point { x: 10.0, y: 3000.0, width: 2.0, ..Default::default() }] }], ..Default::default() };
         let (content, h) = first_page(&notebook_pdf(vec![("P Lines medium".into(), Some(tall))], false).unwrap());
         assert!(h > 900.0, "{h}");
         assert!(content.matches(" l S\n").count() > 35);

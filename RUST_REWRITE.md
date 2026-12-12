@@ -33,9 +33,9 @@ here** (no Docker daemon in the workspace).
 
 | Check | What it covers | How to run |
 |---|---|---|
-| Unit tests (73) | storage, hash tree, tokens, Go fixtures (token, profile, cache file), pdf export, ics, email, mqtt, cli | `cargo test` |
+| Unit tests (84) | storage, hash tree, tokens, Go fixtures (token, profile, cache file), pdf export, ics, email, mqtt, cli | `cargo test` |
 | Parity (247 steps) | the same tablet + web ui session against the Go binary and the Rust binary, responses compared; then each server on the other's data directory | `tests/parity/run.sh <go binary>` |
-| End to end (99 checks) | rmapi (pair, mkdir, put, mv, get, rm, both directions with the ui), the added features as two users, mqtt.js signaling, the real ui in headless Chrome | `tests/e2e/run.sh <rmapi binary>` |
+| End to end (123 checks) | rmapi (pair, mkdir, put, mv, get, rm, both directions with the ui), the added features as two users, mqtt.js signaling, the real ui in headless Chrome | `tests/e2e/run.sh <rmapi binary>` |
 | Lint | `cargo clippy --all-targets -- -D warnings` is clean | |
 
 `.github/workflows/rust.yml` runs all of it on push (jobs `test`, `parity`, `e2e`); all three passed on
@@ -92,7 +92,7 @@ in headless Chrome); none of it has met a tablet yet.
 | Rename, move | Rename and Move buttons with a folder picker (upstream #500, #501). A folder can not go into itself. | `api/ui.rs`, `Documents/Folder.jsx` |
 | Folder on upload, drag and drop | Already in the ui: files dropped on a folder's page are uploaded into that folder. | `Documents/Upload.jsx` |
 | Users | Add, delete, change email and password were there; new: make admin / remove admin (an admin can not demote themselves). | `Admin/UserList.jsx` |
-| Preview, v6 ink | Handwriting of current tablets (`.rm` v6) is drawn into the pdf the preview shows; notebooks open. Checked against real v6 sample pages. | `rm6.rs`, `export.rs` |
+| Preview, v6 pages | Pages of current tablets (`.rm` v6) are drawn into the pdf the preview shows: layers in their order with hidden layers left out, typed text with its styles (heading, bold, bullets, check boxes), highlights, the page template, and each writing tool with its character. See "How v6 pages are drawn". | `rm6.rs`, `export.rs` |
 | Archive, restore | Archive takes a document off the tablet and keeps it on the server (`users/<uid>/archive/<id>.rmdoc`); Restore puts it back where it was. Documents only, not folders. | `storage/docs15.rs`, `Archive/` |
 | Share between users | "Share a copy": the other user gets their own copy at the top level, and their tablet is told to sync. Later changes are not linked. | `storage/docs15.rs`, `api/features.rs` |
 | Realtime notifications | Server-sent events at `/ui/api/events/stream`. The document list refreshes when the tablet syncs or another tab changes something; notable events show as a toast. | `events.rs`, `LiveEvents.jsx` |
@@ -123,12 +123,59 @@ Infrastructure:
 Limits to know:
 
 - Archive, restore and sharing need a sync 1.5 account (the default); accounts on the old protocol get a clear refusal.
-- v6: strokes are drawn; typed text is not, and strokes anchored to typed text are drawn at their stored position.
+- v6 rendering is a reconstruction, not the tablet's own renderer; see the limits under "How v6 pages are drawn".
 - Sharing is a copy, not a live shared document. The tablet's sync model has no shared documents.
 - The upstream feature stack #465 to #495 is one 20,000-line rework of the Go server and its ui. It was not
   ported line by line; the features above that overlap it were written for this code base. Not done from
   it: templates browser (#466), EPUB viewer (#467), admin "su" (#470), theme options (#492).
 - Left out as agreed: OIDC (#386, #454), passkeys (#475, #489), Google Drive (#241), OPDS (#417).
+
+## How v6 pages are drawn
+
+Checked against the sample pages of rmc (`tests/fixtures/rm6`, MIT) by rendering them and looking at them;
+`RM_VISUAL_OUT=/tmp/out cargo test visual -- --ignored` writes them as pdf. **Not yet compared with a real
+Paper Pro Move page side by side.**
+
+- **Layers:** the scene tree is read, groups are drawn in their sequence order (bottom layer first) and a
+  layer hidden on the tablet is left out, as in the tablet's own export.
+- **Typed text:** read in its true order (it is stored as a CRDT), with paragraph styles and inline bold and
+  italic. It is set in the pdf's built-in Helvetica, because the tablet's font can not be shipped. Line
+  breaks are computed with Helvetica's widths, so a long paragraph can break at a different word than on
+  the tablet. Characters outside Western European (WinAnsi) show as `?`.
+- **Ink next to text** is stored relative to the text line it belongs to and is moved there. The line
+  pitch (70 units, headings 150) comes from rmc's measurements.
+- **Templates:** the tablet does not sync its template images, so backgrounds are drawn from the template's
+  name: lines, margin, checklist, grid and dots, in small, medium and large. Other templates (planners,
+  music, perspective ...) stay blank and the server log names them (`page template "..." is not one this
+  server can draw`), which is the list to extend.
+- **Tools:** after rmc's pen models. Ballpoint: thicker and darker with pressure. Marker and calligraphy
+  pen: width follows the tilt. Paintbrush: thins out when moved fast. Pencil and mechanical pencil: painted
+  with a graphite grain tile (three densities by pressure) instead of a solid colour. Highlighter and
+  shader: see-through, drawn as one path. Colours are the tablet's palette, or the exact colour when the
+  page stores one.
+- **Long pages:** a page scrolled beyond the screen gets a longer sheet.
+- Not drawn: pasted images, and the eraser's effect on older (v3/v5) files beyond what the tablet already
+  removed.
+
+## The web ui
+
+Rewritten without Bootstrap: plain css with a small set of own components (`ui/src/ui`), React and
+react-router as before, fonts bundled (no request leaves the server). Light and dark follow the device, the
+button next to the user name overrides it.
+
+| Where | What |
+|---|---|
+| My files | One list per folder, breadcrumb on top, search over all names, sorting by column, Upload button and drag and drop into the open folder. Each row has a menu (rename, move, share a copy, archive, move to trash); ticking rows shows the same actions for all of them. |
+| Reader | A document opens as a sheet with page controls (arrow keys work), download as pdf or `.rmdoc`, and the same actions. It reloads when the tablet syncs. |
+| Trash | What was deleted here or on the tablet. Put back, or delete forever. **Change:** deleting in My files now moves to the trash (as the tablet does) instead of deleting at once. |
+| Archive, Activity | As before; the device list moved to Devices. |
+| Devices | Pairing code with the steps, and the paired devices with Unpair. The sidebar shows the device that synced last. |
+| Integrations, Users and server, Account | Lists with dialogs. |
+
+`tests/e2e/ui.py` walks all of it in headless Chrome, including dark theme and a phone-sized window.
+
+Fixed on the way: adding a user and setting a user's password from the web page did not work in the Rust
+server (the page sends `newPassword`, the server only took `newpassword`; Go matched either).
 
 ## Intended differences from the Go server
 
@@ -217,7 +264,7 @@ as today.
 2. Create a notebook on the tablet, write a page. It appears in the web ui within seconds.
 3. Upload a pdf in the web ui. It appears on the tablet without a manual sync.
 4. Rename and move that pdf in the web ui. The tablet follows.
-5. Annotate the pdf on the tablet, sync, open it in the web ui: the ink is there, in the right place and colour. Open a pure notebook too.
+5. Annotate the pdf on the tablet, sync, open it in the web ui: the ink is there, in the right place and colour. Open a pure notebook too: template, typed text, layers, and a line with each tool (the pencil is grainy).
 6. Delete a document on the tablet. It disappears from the web ui.
 7. Unpair the tablet (Settings, Account), then pair again with a new code from the web ui.
 8. If you use them: an integration (browse, download, upload), send by email, screenshare from the tablet to the web ui, handwriting conversion.
@@ -227,4 +274,6 @@ as today.
 12. Archive a document: it leaves the tablet. Restore it from the Archive page: it comes back in its folder.
 13. With a second user that has a paired device: Share a document; it appears on their tablet.
 14. Leave Documents open and create a notebook on the tablet: the list updates by itself.
-15. Activity page: the history, the device list (try Unpair on a device you can pair again), sent emails.
+15. Activity page: the history and sent emails. Devices page: the list (try Unpair on a device you can pair again).
+16. Move a document to the trash in My files: it goes to the tablet's trash. Put it back from Trash.
+17. Users and server: add a user, sign in as that user in a private window.

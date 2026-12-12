@@ -23,68 +23,113 @@ def check(cond, what):
 
 with sync_playwright() as p:
     browser = p.chromium.launch(channel="chrome", headless=True, args=["--no-sandbox"])
-    page = browser.new_page()
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
     bad = []
     page.on("response", lambda r: bad.append("%d %s" % (r.status, r.url)) if r.status >= 400 else None)
 
+    def shot(name):
+        if shots:
+            page.wait_for_timeout(300)
+            page.screenshot(path="%s/%s.png" % (shots, name))
+
+    def row(name):
+        return page.locator("tr", has_text=name).first
+
+    def row_action(name, action):
+        row(name).get_by_role("button", name="Actions for " + name).click()
+        page.get_by_role("menuitem", name=action, exact=True).click()
+
     page.goto(base + "/")
     page.wait_for_selector("input[type=password]", timeout=15000)
-    check(True, "unauthenticated visit lands on the login form")
+    check(True, "unauthenticated visit lands on the sign-in form")
+    shot("login")
     page.locator("input").first.fill("test")
     page.locator("input[type=password]").fill("testpass")
     page.locator("button[type=submit]").click()
-    page.wait_for_function("() => !document.querySelector('input[type=password]')", timeout=15000)
-    check(page.evaluate("() => !!localStorage.getItem('authToken')"), "login stores the session")
-    if shots:
-        page.screenshot(path=shots + "/home.png")
+    page.wait_for_selector("text=My files", timeout=15000)
+    check(page.evaluate("() => !!localStorage.getItem('authToken')"), "sign-in stores the session")
+    check("/documents" in page.url, "sign-in lands on the documents")
 
-    page.goto(base + "/documents")
-    page.wait_for_selector("text=paper", timeout=15000)
+    page.wait_for_selector("tr:has-text('paper')", timeout=15000)
     check(True, "document list shows the uploaded document")
-    check(page.locator("text=Books").count() > 0, "document list shows the folder")
-    if shots:
-        page.screenshot(path=shots + "/documents.png")
+    check(page.locator("tr", has_text="Books").count() > 0, "document list shows the folder")
+    check(page.locator(".tablet").count() == 1, "the sidebar shows the paired device")
+    shot("documents")
 
-    page.goto(base + "/connect")
-    page.wait_for_timeout(1500)
-    body = page.inner_text("body")
-    import re
-    check(bool(re.search(r"\b[a-z]{8}\b", body)), "connect page shows a pairing code")
+    # folders open by link, the breadcrumb leads back
+    row("Books").get_by_role("link").click()
+    page.wait_for_selector("text=This folder is empty", timeout=15000)
+    page.get_by_role("button", name="New folder").click()
+    page.locator("dialog input[type=text]").fill("Inner")
+    page.get_by_role("button", name="Create folder").click()
+    page.wait_for_selector("tr:has-text('Inner')", timeout=15000)
+    check(True, "a folder is created inside the open folder")
+    page.locator(".crumbs").get_by_role("link", name="My files").click()
+    page.wait_for_selector("tr:has-text('paper')", timeout=15000)
 
-    page.goto(base + "/admin")
-    page.wait_for_selector("text=test", timeout=15000)
-    check(True, "admin page lists the user")
+    # upload through the file chooser into the open folder
+    with page.expect_file_chooser() as chooser:
+        page.get_by_role("button", name="Upload").click()
+    chooser.value.set_files({"name": "Chosen.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.4 chosen"})
+    page.wait_for_selector("tr:has-text('Chosen')", timeout=15000)
+    check(True, "the Upload button uploads into the open folder")
 
-    # rename through the dialog, then archive and restore, all with the buttons a person uses
-    page.goto(base + "/documents")
-    page.wait_for_selector("text=paper", timeout=15000)
-    row = page.locator(".filelist-item", has_text="paper").first
-    row.locator("input[type=checkbox]").click()
-    page.get_by_role("button", name="Rename").click()
-    box = page.locator(".modal input[type=text]")
+    # rename, move, search
+    row_action("paper", "Rename")
+    box = page.locator("dialog input[type=text]")
     box.fill("renamed in the browser")
     box.press("Enter")
-    page.wait_for_selector("text=renamed in the browser", timeout=15000)
+    page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
     check(True, "rename dialog renames the document")
+    row_action("Chosen", "Move")
+    page.locator("dialog label", has_text="Books").first.click()
+    page.get_by_role("button", name="Move here").click()
+    page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('Chosen'))", timeout=15000)
+    check(True, "move dialog moves the document out of the list")
+    page.get_by_label("Search all documents").fill("chos")
+    page.wait_for_selector("tr:has-text('Chosen')", timeout=15000)
+    check(page.locator("tbody tr").count() == 1, "search finds documents in other folders")
+    page.get_by_label("Search all documents").fill("")
 
-    page.on("dialog", lambda d: d.accept())
-    row = page.locator(".filelist-item", has_text="renamed in the browser").first
-    row.locator("input[type=checkbox]").click()
-    page.get_by_role("button", name="Archive").click()
-    page.wait_for_function("() => !document.body.innerText.includes('renamed in the browser')", timeout=15000)
+    # the reader
+    row("renamed in the browser").get_by_role("link").click()
+    page.wait_for_selector(".desk canvas", timeout=20000)
+    check(True, "a document opens in the reader")
+    shot("reader")
+    page.get_by_role("link", name="Back to the folder").click()
+    page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
+
+    # trash and back
+    row_action("renamed in the browser", "Move to trash")
+    page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('renamed in the browser'))", timeout=15000)
+    page.locator(".side").get_by_role("link", name="Trash").click()
+    page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
+    check(True, "a deleted document waits in the trash")
+    shot("trash")
+    row_action("renamed in the browser", "Put back")
+    page.wait_for_selector("text=The trash is empty", timeout=15000)
+    page.locator(".side").get_by_role("link", name="My files").click()
+    page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
+    check(True, "Put back returns it to My files")
+
+    # archive with the selection bar, restore from the archive page
+    row("renamed in the browser").locator("input[type=checkbox]").check()
+    page.locator(".selection").get_by_role("button", name="Archive").click()
+    shot("confirm")
+    page.locator("dialog").get_by_role("button", name="Archive").click()
+    page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('renamed in the browser'))", timeout=15000)
     check(True, "archive removes it from the list")
-    page.goto(base + "/archive")
-    page.wait_for_selector("text=renamed in the browser", timeout=15000)
-    if shots:
-        page.screenshot(path=shots + "/archive.png")
+    page.locator(".side").get_by_role("link", name="Archive").click()
+    page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
+    shot("archive")
     page.get_by_role("button", name="Restore").click()
-    page.wait_for_selector("text=Nothing archived", timeout=15000)
+    page.wait_for_selector("text=Nothing is archived", timeout=15000)
     check(True, "archive page lists it and restores it")
     page.goto(base + "/documents")
-    page.wait_for_selector("text=renamed in the browser", timeout=15000)
+    page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
     check(True, "the restored document is back in the list")
 
     # a change made elsewhere shows up without reloading the page
@@ -94,26 +139,112 @@ with sync_playwright() as p:
         fd.append('file', new File(['%PDF-1.4 live'], 'pushed-live.pdf', {type: 'application/pdf'}));
         await fetch('/ui/api/documents/upload', {method: 'POST', body: fd});
     }""")
-    page.wait_for_selector("text=pushed-live", timeout=15000)
+    page.wait_for_selector("tr:has-text('pushed-live')", timeout=15000)
     check(True, "the list updates live when something changes on the server")
+
+    # delete forever from the trash
+    row_action("pushed-live", "Move to trash")
+    page.goto(base + "/trash")
+    row_action("pushed-live", "Delete forever")
+    page.locator("dialog").get_by_role("button", name="Delete forever").click()
+    page.wait_for_selector("text=The trash is empty", timeout=15000)
+    check(True, "Delete forever empties the trash")
 
     page.goto(base + "/activity")
     page.wait_for_selector("text=Archived \"renamed in the browser\"", timeout=15000)
     check(True, "activity page shows the history")
-    page.get_by_role("tab", name="Devices").click()
+    shot("activity")
+    page.get_by_role("tab", name="Sent emails").click()
+    page.wait_for_selector("text=No emails sent yet", timeout=15000)
+
+    import re
+    page.goto(base + "/devices")
+    page.wait_for_function("() => /^[a-z]{8}$/.test(document.querySelector('output')?.innerText || '')", timeout=15000)
+    check(True, "devices page shows a pairing code")
     page.get_by_role("button", name="Unpair").first.wait_for(timeout=15000)
-    check(True, "devices tab lists the paired client")
-    if shots:
-        page.screenshot(path=shots + "/activity.png")
+    check(True, "devices page lists the paired client")
+    shot("devices")
+    first = page.inner_text("output")
+    page.get_by_role("button", name="New code").click()
+    page.wait_for_function("(old) => { const t = document.querySelector('output').innerText; return t && t !== old; }", arg=first, timeout=15000)
+    check(True, "New code replaces the pairing code")
+    page.goto(base + "/connect")
+    page.wait_for_url("**/devices", timeout=15000)
+    check(True, "the old /connect address still works")
+
+    page.goto(base + "/integrations")
+    page.get_by_role("button", name="Add integration").click()
+    page.locator("dialog input[name=name]").fill("Shelf")
+    page.locator("dialog select").select_option("localfs")
+    page.locator("dialog input[name=path]").fill("/tmp")
+    page.locator("dialog").get_by_role("button", name="Add integration").click()
+    page.wait_for_selector("dialog .notice.error", timeout=15000)
+    check(".userprofile" in page.inner_text("dialog .notice.error"), "a refused integration says why, in the dialog")
+    page.locator("dialog select").select_option("webhook")
+    page.locator("dialog input[name=endpoint]").fill("https://hooks.example.com/abc")
+    page.locator("dialog").get_by_role("button", name="Add integration").click()
+    page.wait_for_selector("tr:has-text('Shelf')", timeout=15000)
+    check("Messaging webhook" in row("Shelf").inner_text(), "an integration is added and listed")
+    shot("integrations")
+    row("Shelf").get_by_role("button", name="Edit").click()
+    check(page.locator("dialog input[name=endpoint]").input_value() == "https://hooks.example.com/abc", "the edit dialog shows the saved settings")
+    page.locator("dialog").get_by_role("button", name="Cancel").click()
+    row("Shelf").get_by_role("button", name="Remove").click()
+    page.locator("dialog").get_by_role("button", name="Remove").click()
+    page.wait_for_selector("text=No integrations yet", timeout=15000)
+    check(True, "an integration is removed")
 
     page.goto(base + "/admin")
-    page.wait_for_selector("text=Make admin", timeout=15000)
-    page.get_by_role("button", name="Show").click()
+    page.wait_for_selector("tr:has-text('test')", timeout=15000)
+    check(True, "admin page lists the user")
+    page.get_by_role("button", name="Add user").click()
+    page.locator("dialog input[name=userid]").fill("guest")
+    page.locator("dialog input[name=email]").fill("guest@example.com")
+    page.locator("dialog input[name=newPassword]").fill("guestpass")
+    page.locator("dialog").get_by_role("button", name="Add user").click()
+    page.wait_for_selector("tr:has-text('guest')", timeout=15000)
+    row_action("guest", "Make admin")
+    page.locator("dialog").get_by_role("button", name="Make admin").click()
+    page.wait_for_function("() => [...document.querySelectorAll('tr')].some(r => r.innerText.includes('guest') && r.innerText.includes('Admin'))", timeout=15000)
+    check(True, "a user is added and made admin")
+    shot("admin")
+    # the new account can sign in: its password arrived
+    other = p.request.new_context()
+    r = other.post(base + "/ui/api/login", data={"email": "guest", "password": "guestpass"})
+    check(r.status == 200, "the added user can sign in")
+    other.dispose()
+    row_action("guest", "Delete user")
+    page.locator("dialog").get_by_role("button", name="Delete user").click()
+    page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('guest'))", timeout=15000)
+    check(True, "a user is deleted")
+    page.get_by_role("tab", name="Server log").click()
     page.wait_for_selector("pre", timeout=15000)
     check("level=" in page.inner_text("pre"), "admin page shows the server log")
 
-    page.goto(base + "/integrations")
-    page.wait_for_timeout(1000)
+    page.goto(base + "/screenshare")
+    page.wait_for_selector("h1:has-text('Screen share')", timeout=15000)
+    check(True, "screen share page opens")
+    page.goto(base + "/account")
+    page.wait_for_selector("text=Change password", timeout=15000)
+    check(True, "account page opens")
+
+    # dark theme and a phone-sized window
+    page.get_by_role("button", name=re.compile("^Theme")).click()
+    page.get_by_role("button", name=re.compile("^Theme")).click()
+    check(page.evaluate("() => document.documentElement.dataset.theme") == "dark", "the theme button switches to dark")
+    page.goto(base + "/documents")
+    page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
+    shot("documents-dark")
+    page.set_viewport_size({"width": 390, "height": 780})
+    page.wait_for_timeout(300)
+    check(page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth"), "the page fits a phone screen without sideways scrolling")
+    shot("documents-phone")
+    page.get_by_role("button", name="Open the menu").click()
+    page.locator(".side.open").get_by_role("link", name="Activity").wait_for(timeout=5000)
+    check(True, "the menu opens on a phone")
+    shot("menu-phone")
+    page.set_viewport_size({"width": 1280, "height": 720})
+
     page.goto(base + "/some/deep/link")
     page.wait_for_timeout(500)
     check(page.evaluate("() => !!document.querySelector('#root')"), "deep links are served the app")
@@ -123,8 +254,9 @@ with sync_playwright() as p:
         r = page.request.get(base + path)
         check(r.status == 200 and ctype in r.headers.get("content-type", ""), "%s is served as %s" % (path, ctype))
 
-    unexpected = [b for b in bad if "/ui/api/screenshare" not in b]
+    unexpected = [b for b in bad if "/ui/api/screenshare" not in b and "403 " + base + "/ui/api/integrations" not in b]
     check(not unexpected, "no failed requests: %s" % unexpected[:5])
+    errors = [e for e in errors if "status of 403" not in e]
     check(not errors, "no script errors: %s" % errors[:5])
     browser.close()
 

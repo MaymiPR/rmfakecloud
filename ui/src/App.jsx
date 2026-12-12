@@ -1,73 +1,81 @@
-import {useEffect} from "react";
-import { BrowserRouter as Router, Route, Switch } from "react-router-dom";
-import { ToastContainer } from 'react-toastify';
+import { useEffect } from "react";
+import { BrowserRouter as Router, Redirect, Route, Switch } from "react-router-dom";
+import { pdfjs } from "react-pdf";
 
 import apiService from "./services/api.service";
-import { AuthProvider } from "./common/useAuthContext";
+import { AuthProvider, useAuthState } from "./common/useAuthContext";
+import { logout } from "./common/actions";
 import Role from "./common/Role";
-import { PrivateRoute } from "./components/PrivateRoute";
-import Navigationbar from "./components/Navigation";
-import PasscodeResets from "./components/PasscodeResets";
+import Shell from "./ui/Shell";
+import LiveEvents from "./ui/live";
+import { Toasts } from "./ui/toast";
+import { ConfirmHost } from "./ui/Dialog";
 
 import Login from "./pages/Login";
-import Home from "./pages/Home";
-import Connect from "./pages/Connect";
 import Documents from "./pages/Documents";
-import Integrations from "./pages/Integrations";
-import Profile from "./pages/Profile";
-import Admin from "./pages/Admin";
-import ScreenShare from "./pages/ScreenShare";
 import Archive from "./pages/Archive";
 import Activity from "./pages/Activity";
-import LiveEvents from "./components/LiveEvents";
-import NoMatch from "./pages/404";
+import Devices from "./pages/Devices";
+import Integrations from "./pages/Integrations";
+import Account from "./pages/Account";
+import Admin from "./pages/Admin";
+import ScreenShare from "./pages/ScreenShare";
 
-import "react-toastify/dist/ReactToastify.css";
+pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).toString();
 
-import "./App.scss"
+// Pages for signed-in people; `roles` narrows a page to admins.
+function Private({ component: Component, roles, ...rest }) {
+  const { state: { user }, dispatch } = useAuthState();
+  return (
+    <Route {...rest} render={(props) => {
+      if (!user) return <Redirect to={{ pathname: "/login", state: { from: props.location } }} />;
+      if (roles && user.Roles && roles.indexOf(user.Roles[0]) === -1) {
+        logout(dispatch);
+        return <Redirect to="/login" />;
+      }
+      return <Shell><Component {...props} /></Shell>;
+    }} />
+  );
+}
 
-import { pdfjs } from "react-pdf";
-pdfjs.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.min.mjs',
-  import.meta.url,
-).toString(); 
+function NotFound() {
+  return (
+    <div className="page narrow">
+      <h1>There is nothing at this address</h1>
+      <p className="muted" style={{ margin: "0.5rem 0 1rem" }}>The link may be old, or the document was deleted.</p>
+      <a className="btn primary" href="/documents">Go to My files</a>
+    </div>
+  );
+}
 
 export default function App() {
-
   useEffect(() => {
-    apiService.checkLogin()
-  }, [])
-
+    apiService.checkLogin();
+  }, []);
   return (
-    <>
-      <AuthProvider>
-        <Router>
-          <div style={{display: "flex", flexDirection: "column", height: "100%"}}>
-            <Navigationbar />
-            <PasscodeResets />
-            <LiveEvents />
-            <div style={{flex: "1 1 auto", minHeight: 0, overflow: "hidden"}}>
-              <Switch>
-                <PrivateRoute exact path="/" component={Home} />
-                <PrivateRoute path="/documents/:itemId?" component={Documents} />
-                <PrivateRoute path="/connect" component={Connect} />
-                <PrivateRoute path="/pair/app" component={Connect} />
-                <PrivateRoute path="/pair" component={Connect} />
-                <PrivateRoute path="/integrations" component={Integrations} />
-                <PrivateRoute path="/profile" component={Profile} />
-                <PrivateRoute path="/screenshare" component={ScreenShare} />
-                <PrivateRoute path="/archive" component={Archive} />
-                <PrivateRoute path="/activity" component={Activity} />
-                <PrivateRoute path="/admin" roles={[Role.Admin]} component={Admin} />
-
-                <Route path="/login" component={Login} />
-                <Route component={NoMatch} />
-              </Switch>
-            </div>
-          </div>
-        </Router>
-      </AuthProvider>
-      <ToastContainer autoClose={2000} />
-    </>
+    <AuthProvider>
+      <Router>
+        <LiveEvents />
+        <Switch>
+          <Redirect exact from="/" to="/documents" />
+          <Private path="/documents/:itemId?" component={Documents} />
+          <Private path="/trash" component={Documents} />
+          <Private path="/archive" component={Archive} />
+          <Private path="/activity" component={Activity} />
+          <Private path="/devices" component={Devices} />
+          <Redirect from="/connect" to="/devices" />
+          <Redirect from="/pair" to="/devices" />
+          <Private path="/screenshare" component={ScreenShare} />
+          <Private path="/integrations" component={Integrations} />
+          <Private path="/account" component={Account} />
+          <Redirect from="/profile" to="/account" />
+          <Private path="/admin" roles={[Role.Admin]} component={Admin} />
+          <Route path="/login" component={Login} />
+          <Private component={NotFound} />
+        </Switch>
+      </Router>
+      <Toasts />
+      <ConfirmHost />
+    </AuthProvider>
   );
 }

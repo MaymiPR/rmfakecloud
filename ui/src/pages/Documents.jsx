@@ -1,0 +1,361 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useHistory, useLocation, useParams } from "react-router-dom";
+import apiService from "../services/api.service";
+import Icon from "../ui/Icon";
+import Menu from "../ui/Menu";
+import { confirm } from "../ui/Dialog";
+import { toast, reason } from "../ui/toast";
+import { useLiveReload } from "../ui/live";
+import { ago, fullDate, size } from "../ui/time";
+import Reader from "./documents/Reader";
+import { MoveDialog, NameDialog, ShareDialog } from "./documents/dialogs";
+
+const ACCEPT = ".pdf,.epub,.zip,.rmdoc";
+const iconOf = (e) => (e.isFolder ? "folder" : e.type === "notebook" ? "notebook" : e.type === "epub" ? "book" : "doc");
+const kindOf = (e) => (e.isFolder ? "Folder" : e.type === "notebook" ? "Notebook" : (e.type || "document").toUpperCase());
+
+// id -> { entry, parent } for the whole tree
+function indexTree(entries, parent, into) {
+  for (const e of entries || []) {
+    into.set(e.id, { entry: e, parent });
+    if (e.isFolder) indexTree(e.children, e, into);
+  }
+  return into;
+}
+
+const everything = (entries) => (entries || []).flatMap((e) => [e, ...everything(e.children)]);
+
+const sorters = {
+  name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }),
+  size: (a, b) => (a.size || 0) - (b.size || 0),
+  modified: (a, b) => new Date(a.lastModified || 0) - new Date(b.lastModified || 0),
+};
+
+async function uploadAll(files, folderId) {
+  const allowed = files.filter((f) => /\.(pdf|epub|zip|rmdoc)$/i.test(f.name));
+  if (allowed.length < files.length) toast.error("Only PDF, EPUB and reMarkable files can be uploaded.");
+  let done = 0;
+  for (const f of allowed) {
+    try {
+      await apiService.upload(folderId, [f]);
+      done++;
+    } catch (e) {
+      if (e.status === 409 && e.docId) {
+        const replace = await confirm({ title: `Replace "${f.name}"?`, text: "A document with this name is already in the folder.", action: "Replace" });
+        if (!replace) continue;
+        await apiService.deleteDocument(e.docId);
+        await apiService.upload(folderId, [f]);
+        done++;
+      } else {
+        toast.error(`Could not upload "${f.name}": ${reason(e)}`);
+      }
+    }
+  }
+  return done;
+}
+
+export default function Documents() {
+  const { itemId } = useParams();
+  const history = useHistory();
+  const inTrash = useLocation().pathname.startsWith("/trash");
+  const [tree, setTree] = useState(null);
+  const [version, setVersion] = useState(0);
+  const [failed, setFailed] = useState("");
+  const [picked, setPicked] = useState([]);
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState({ by: "name", down: false });
+  const [dialog, setDialog] = useState(null);
+  const [busy, setBusy] = useState("");
+  const [dragging, setDragging] = useState(false);
+  const fileInput = useRef(null);
+  const dragDepth = useRef(0);
+
+  const load = useCallback(() => {
+    apiService.listDocument()
+      .then((t) => { setTree(t); setFailed(""); setVersion((v) => v + 1); })
+      .catch((e) => setFailed(reason(e)));
+  }, []);
+  useEffect(load, [load]);
+  // the tablet synced, or something changed in another tab: show it without a manual refresh
+  useLiveReload(load);
+  useEffect(() => { setPicked([]); setQuery(""); }, [itemId, inTrash]);
+
+  const index = useMemo(() => indexTree(tree?.Entries, null, new Map()), [tree]);
+  const here = itemId ? index.get(itemId) : null;
+  const folder = here && here.entry.isFolder ? here.entry : null;
+  const folderId = folder ? folder.id : "root";
+
+  // files dragged anywhere onto the page are uploaded into the folder that is open
+  useEffect(() => {
+    if (inTrash || (here && !here.entry.isFolder)) return;
+    const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes("Files");
+    const enter = (e) => { if (hasFiles(e)) { dragDepth.current++; setDragging(true); e.preventDefault(); } };
+    const over = (e) => { if (hasFiles(e)) e.preventDefault(); };
+    const leave = () => { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false); };
+    const drop = (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth.current = 0;
+      setDragging(false);
+      upload(Array.from(e.dataTransfer.files));
+    };
+    window.addEventListener("dragenter", enter);
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragenter", enter);
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+    };
+  });
+
+  const upload = async (files) => {
+    if (!files.length) return;
+    setBusy(`Uploading ${files.length === 1 ? `"${files[0].name}"` : `${files.length} files`}`);
+    const done = await uploadAll(files, folderId);
+    setBusy("");
+    if (done) toast.success(done === 1 ? "Uploaded 1 document" : `Uploaded ${done} documents`);
+    load();
+  };
+
+  // runs `action` on each item and says what happened once
+  const each = async (items, action, done, failedText) => {
+    let ok = 0;
+    for (const it of items) {
+      try {
+        await action(it);
+        ok++;
+      } catch (e) {
+        toast.error(`${failedText} "${it.name}": ${reason(e)}`);
+      }
+    }
+    if (ok) toast.success(typeof done === "function" ? done(ok) : ok === 1 && items.length === 1 ? `${done} "${items[0].name}"` : `${done} ${ok} items`);
+    setPicked([]);
+    setDialog(null);
+    load();
+    return ok;
+  };
+
+  const act = {
+    rename: (it) => setDialog({ kind: "rename", items: [it] }),
+    move: (items) => setDialog({ kind: "move", items }),
+    share: (items) => setDialog({ kind: "share", items }),
+    archive: async (items) => {
+      const what = items.length === 1 ? `"${items[0].name}"` : `${items.length} documents`;
+      const yes = await confirm({ title: `Archive ${what}?`, text: "It leaves the tablet and stays on this server. You can restore it from Archive at any time.", action: "Archive" });
+      if (yes) return each(items, (it) => apiService.archiveDocument(it.id), "Archived", "Could not archive");
+    },
+    trash: (items) => each(items, (it) => apiService.moveDocument(it.id, "trash"), "Moved to trash:", "Could not move to trash"),
+    putBack: (items) => each(items, (it) => apiService.moveDocument(it.id, ""), "Put back", "Could not put back"),
+    erase: async (items) => {
+      const what = items.length === 1 ? `"${items[0].name}"` : `${items.length} items`;
+      const yes = await confirm({ title: `Delete ${what} forever?`, text: "This can not be undone.", action: "Delete forever", danger: true });
+      if (yes) return each(items, (it) => apiService.deleteDocument(it.id), "Deleted", "Could not delete");
+    },
+  };
+
+  if (failed && !tree) {
+    return (
+      <div className="page">
+        <div className="notice error">Could not load your documents: {failed}</div>
+        <button className="btn" onClick={load}>Try again</button>
+      </div>
+    );
+  }
+  if (!tree) return <div className="page"><span className="spinner" aria-label="Loading" /></div>;
+
+  if (itemId && !here) {
+    return (
+      <div className="page narrow">
+        <h1>This document is not here any more</h1>
+        <p className="muted" style={{ margin: "0.5rem 0 1rem" }}>It may have been deleted, archived or moved to the trash.</p>
+        <Link className="btn primary" to="/documents">Go to My files</Link>
+      </div>
+    );
+  }
+
+  const parentPath = (entry) => {
+    const p = index.get(entry.id)?.parent;
+    return p ? `/documents/${p.id}` : "/documents";
+  };
+
+  const dialogs = dialog && (
+    <>
+      {dialog.kind === "rename" && (
+        <NameDialog title="Rename" label="Name" action="Rename" initial={dialog.items[0].name} onClose={() => setDialog(null)}
+          onSave={(name) => each(dialog.items, (it) => apiService.renameDocument(it.id, name), () => `Renamed to "${name}"`, "Could not rename")} />
+      )}
+      {dialog.kind === "folder" && (
+        <NameDialog title="New folder" label="Folder name" action="Create folder" onClose={() => setDialog(null)}
+          onSave={(name) => apiService.createFolder({ name, parentId: folderId })
+            .then(() => toast.success(`Created folder "${name}"`))
+            .catch((e) => toast.error(`Could not create the folder: ${reason(e)}`))
+            .finally(() => { setDialog(null); load(); })} />
+      )}
+      {dialog.kind === "move" && (
+        <MoveDialog items={dialog.items} tree={tree.Entries} onClose={() => setDialog(null)}
+          onMove={(target) => each(dialog.items, (it) => apiService.moveDocument(it.id, target), "Moved", "Could not move")
+            .then(() => { if (here && !here.entry.isFolder) history.replace(`/documents/${here.entry.id}`); })} />
+      )}
+      {dialog.kind === "share" && (
+        <ShareDialog items={dialog.items} onClose={() => setDialog(null)}
+          onShare={(to) => each(dialog.items, (it) => apiService.shareDocument(it.id, to), `Shared with ${to}:`, "Could not share")} />
+      )}
+    </>
+  );
+
+  // ---------------------------------------------------------------- one document
+  if (here && !here.entry.isFolder) {
+    const doc = here.entry;
+    const leave = (run) => async () => { if (await run([doc])) history.push(parentPath(doc)); };
+    return (
+      <>
+        <Reader doc={doc} version={version} backTo={parentPath(doc)} actions={[
+          { label: "Rename", onClick: () => act.rename(doc) },
+          { label: "Move", onClick: () => act.move([doc]) },
+          { label: "Share a copy", onClick: () => act.share([doc]) },
+          { label: "Archive", onClick: leave(act.archive) },
+          "-",
+          { label: "Move to trash", danger: true, onClick: leave(act.trash) },
+        ]} />
+        {dialogs}
+      </>
+    );
+  }
+
+  // ---------------------------------------------------------------- a folder, the trash, or search results
+  const searching = query.trim() !== "";
+  const source = inTrash ? tree.Trash : searching ? everything(tree.Entries) : folder ? folder.children : tree.Entries;
+  const needle = query.trim().toLowerCase();
+  const rows = (source || [])
+    .filter((e) => !searching || e.name.toLowerCase().includes(needle))
+    .sort((a, b) => (b.isFolder ? 1 : 0) - (a.isFolder ? 1 : 0) || sorters[sort.by](a, b) * (sort.down ? -1 : 1));
+  const pickedItems = rows.filter((r) => picked.includes(r.id));
+  const onlyDocs = pickedItems.every((r) => !r.isFolder);
+  const toggle = (id) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  const allPicked = rows.length > 0 && pickedItems.length === rows.length;
+
+  const crumbs = [];
+  for (let at = here; at; at = at.parent ? index.get(at.parent.id) : null) crumbs.unshift(at.entry);
+
+  const head = (by, label, cls) => (
+    <th className={cls} aria-sort={sort.by === by ? (sort.down ? "descending" : "ascending") : undefined}>
+      <button onClick={() => setSort({ by, down: sort.by === by ? !sort.down : by !== "name" })}>
+        {label}{sort.by === by && <Icon name={sort.down ? "down" : "up"} />}
+      </button>
+    </th>
+  );
+
+  const rowMenu = (r) => inTrash
+    ? [
+      { label: "Put back", onClick: () => act.putBack([r]) },
+      "-",
+      { label: "Delete forever", danger: true, onClick: () => act.erase([r]) },
+    ]
+    : [
+      { label: "Rename", onClick: () => act.rename(r) },
+      { label: "Move", onClick: () => act.move([r]) },
+      !r.isFolder && { label: "Share a copy", onClick: () => act.share([r]) },
+      !r.isFolder && { label: "Archive", onClick: () => act.archive([r]) },
+      "-",
+      { label: "Move to trash", danger: true, onClick: () => act.trash([r]) },
+    ];
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          {inTrash ? <h1>Trash</h1> : (
+            <div className="crumbs" role="heading" aria-level="1">
+              {crumbs.length === 0 ? "My files" : <Link to="/documents">My files</Link>}
+              {crumbs.map((c, i) => (
+                <span key={c.id}><i>/</i> {i === crumbs.length - 1 ? c.name : <Link to={`/documents/${c.id}`}>{c.name}</Link>}</span>
+              ))}
+            </div>
+          )}
+          {inTrash && <p>Documents deleted here or on the tablet. Put one back, or delete it forever.</p>}
+        </div>
+        {!inTrash && (
+          <div className="actions">
+            <label className="search">
+              <Icon name="search" />
+              <input type="search" placeholder="Search all documents" aria-label="Search all documents" value={query} onChange={(e) => setQuery(e.target.value)} />
+            </label>
+            <button className="btn" onClick={() => setDialog({ kind: "folder" })}><Icon name="plus" /><span className="hide-small">New folder</span></button>
+            <button className="btn primary" onClick={() => fileInput.current.click()} disabled={!!busy}><Icon name="upload" />Upload</button>
+            <input ref={fileInput} type="file" multiple hidden accept={ACCEPT}
+              onChange={(e) => { upload(Array.from(e.target.files)); e.target.value = ""; }} />
+          </div>
+        )}
+      </div>
+
+      {busy && <div className="notice"><span className="spinner" /> {busy}</div>}
+
+      {pickedItems.length > 0 && (
+        <div className="selection">
+          <b>{pickedItems.length} selected</b>
+          {inTrash ? (
+            <>
+              <button className="btn small" onClick={() => act.putBack(pickedItems)}>Put back</button>
+              <button className="btn small danger" onClick={() => act.erase(pickedItems)}>Delete forever</button>
+            </>
+          ) : (
+            <>
+              <button className="btn small" onClick={() => act.move(pickedItems)}>Move</button>
+              {onlyDocs && <button className="btn small" onClick={() => act.share(pickedItems)}>Share a copy</button>}
+              {onlyDocs && <button className="btn small" onClick={() => act.archive(pickedItems)}>Archive</button>}
+              <button className="btn small danger" onClick={() => act.trash(pickedItems)}>Move to trash</button>
+            </>
+          )}
+          <button className="btn small quiet icon" aria-label="Clear the selection" onClick={() => setPicked([])}><Icon name="x" /></button>
+        </div>
+      )}
+
+      {rows.length === 0 ? (
+        <div className="empty">
+          {inTrash ? <><strong>The trash is empty</strong>Deleted documents wait here.</>
+            : searching ? <><strong>Nothing is called "{query.trim()}"</strong>Search looks at the names of all your documents and folders.</>
+              : <><strong>{folder ? "This folder is empty" : "No documents yet"}</strong>Drop PDF or EPUB files here, or press Upload. They appear on your tablet at its next sync.</>}
+        </div>
+      ) : (
+        <table className="ruled">
+          <thead>
+            <tr>
+              <th className="tight">
+                <input type="checkbox" aria-label="Select all" checked={allPicked} onChange={() => setPicked(allPicked ? [] : rows.map((r) => r.id))} />
+              </th>
+              {head("name", "Name", "grow")}
+              {head("size", "Size", "hide-small")}
+              {head("modified", "Changed", "hide-small")}
+              <th className="tight" />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.id} className={picked.includes(r.id) ? "picked" : ""}>
+                <td className="tight">
+                  <input type="checkbox" aria-label={`Select ${r.name}`} checked={picked.includes(r.id)} onChange={() => toggle(r.id)} />
+                </td>
+                <td>
+                  {inTrash ? (
+                    <span className="name-cell"><Icon name={iconOf(r)} label={kindOf(r)} /><span>{r.name}</span></span>
+                  ) : (
+                    <Link className="name-cell" to={`/documents/${r.id}`}><Icon name={iconOf(r)} label={kindOf(r)} /><span>{r.name}</span></Link>
+                  )}
+                </td>
+                <td className="num hide-small">{r.isFolder ? `${(r.children || []).length} ${(r.children || []).length === 1 ? "item" : "items"}` : size(r.size)}</td>
+                <td className="num hide-small" title={fullDate(r.lastModified)}>{ago(r.lastModified)}</td>
+                <td className="tight"><Menu label={`Actions for ${r.name}`} button={<Icon name="more" />} items={rowMenu(r)} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      {dragging && <div className="drop"><div>Drop to upload to {folder ? `"${folder.name}"` : "My files"}</div></div>}
+      {dialogs}
+    </div>
+  );
+}

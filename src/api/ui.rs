@@ -620,7 +620,8 @@ struct VmUser {
     userid: String,
     #[serde(default)]
     email: String,
-    #[serde(default)]
+    // the web ui writes newPassword; Go matched the name whatever its case
+    #[serde(default, alias = "newPassword")]
     newpassword: String,
     #[serde(rename = "isAdmin", default)]
     is_admin: Option<bool>,

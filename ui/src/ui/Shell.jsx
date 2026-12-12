@@ -1,0 +1,146 @@
+import { useCallback, useEffect, useState } from "react";
+import { Link, NavLink, useHistory, useLocation } from "react-router-dom";
+import apiService from "../services/api.service";
+import { useAuthState } from "../common/useAuthContext";
+import { logout } from "../common/actions";
+import Icon from "./Icon";
+import Menu from "./Menu";
+import { useLiveReload } from "./live";
+import { ago } from "./time";
+import { confirm } from "./Dialog";
+import { toast, reason } from "./toast";
+
+const themes = ["auto", "light", "dark"];
+const themeIcon = { auto: "auto", light: "sun", dark: "moon" };
+const themeLabel = { auto: "Theme: same as this device", light: "Theme: light", dark: "Theme: dark" };
+
+function useTheme() {
+  const [theme, setTheme] = useState(() => localStorage.getItem("theme") || "auto");
+  const cycle = () => {
+    const next = themes[(themes.indexOf(theme) + 1) % themes.length];
+    setTheme(next);
+    if (next === "auto") {
+      localStorage.removeItem("theme");
+      delete document.documentElement.dataset.theme;
+    } else {
+      localStorage.setItem("theme", next);
+      document.documentElement.dataset.theme = next;
+    }
+  };
+  return [theme, cycle];
+}
+
+// The tablet that talked to the server last, with how long ago that was.
+function TabletStatus() {
+  const [devices, setDevices] = useState(null);
+  const [, tick] = useState(0);
+  const load = useCallback(() => {
+    apiService.listDevices().then(setDevices).catch(() => setDevices([]));
+  }, []);
+  useEffect(load, [load]);
+  useLiveReload(load);
+  useEffect(() => {
+    const id = setInterval(() => tick((n) => n + 1), 60000);
+    return () => clearInterval(id);
+  }, []);
+  if (devices === null) return null;
+  const seen = (d) => new Date(d.lastSeen || d.pairedAt || 0).getTime();
+  const latest = [...devices].sort((a, b) => seen(b) - seen(a))[0];
+  if (!latest) {
+    return (
+      <Link className="tablet" to="/devices">
+        <span className="dot" />
+        <strong>No tablet paired</strong>
+        <small>Pair one to start syncing</small>
+      </Link>
+    );
+  }
+  const fresh = Date.now() - seen(latest) < 15 * 60 * 1000;
+  return (
+    <Link className="tablet" to="/devices">
+      <span className={`dot ${fresh ? "fresh" : ""}`} />
+      <strong>{latest.description || "Tablet"}</strong>
+      <small>{latest.lastSeen ? `Synced ${ago(latest.lastSeen)}` : "Paired, not synced yet"}</small>
+    </Link>
+  );
+}
+
+// Passcode resets asked for on a tablet wait here until someone approves them.
+function PasscodeResets() {
+  const [resets, setResets] = useState([]);
+  const load = useCallback(() => {
+    apiService.listPasscodeResets().then((l) => setResets(l || [])).catch(() => {});
+  }, []);
+  useEffect(() => {
+    load();
+    const id = setInterval(load, 5000);
+    return () => clearInterval(id);
+  }, [load]);
+  const answer = (call, id) => call.call(apiService, id).then(load).catch((e) => toast.error(reason(e)));
+  return resets.map((r) => (
+    <div className="banner" key={r.RequestID}>
+      <div>
+        <strong>{r.DeviceName || "A tablet"} asks to reset its passcode.</strong>{" "}
+        <span className="muted">Asked {ago(r.Created)}</span>
+      </div>
+      <button className="btn small" onClick={() => answer(apiService.dismissPasscodeReset, r.RequestID)}>Dismiss</button>
+      <button className="btn small primary" onClick={() => answer(apiService.approvePasscodeReset, r.RequestID)}>Approve reset</button>
+    </div>
+  ));
+}
+
+export default function Shell({ children }) {
+  const { state: { user }, dispatch } = useAuthState();
+  const [theme, cycleTheme] = useTheme();
+  const [open, setOpen] = useState(false);
+  const location = useLocation();
+  const history = useHistory();
+  useEffect(() => setOpen(false), [location.pathname]);
+  const admin = user && user.Roles && user.Roles[0] === "Admin";
+  const signOut = async () => {
+    if (await confirm({ title: "Sign out of rmfakecloud?", action: "Sign out" })) logout(dispatch);
+  };
+  const item = (to, icon, label) => (
+    <NavLink to={to} activeClassName="active"><Icon name={icon} />{label}</NavLink>
+  );
+  return (
+    <div className="shell">
+      <div className="topbar">
+        <button className="btn quiet icon" aria-label="Open the menu" onClick={() => setOpen(true)}><Icon name="menu" /></button>
+        <Link className="brand" to="/documents">rmfakecloud</Link>
+      </div>
+      {open && <button className="scrim" aria-label="Close the menu" onClick={() => setOpen(false)} />}
+      <aside className={`side ${open ? "open" : ""}`}>
+        <Link className="brand" to="/documents">rmfakecloud</Link>
+        <nav aria-label="Documents">
+          {item("/documents", "files", "My files")}
+          {item("/archive", "archive", "Archive")}
+          {item("/trash", "trash", "Trash")}
+          {item("/activity", "activity", "Activity")}
+        </nav>
+        <nav aria-label="Tablet">
+          {item("/devices", "tablet", "Devices")}
+          {item("/screenshare", "screen", "Screen share")}
+          {item("/integrations", "plug", "Integrations")}
+        </nav>
+        {admin && <nav aria-label="Server">{item("/admin", "users", "Users and server")}</nav>}
+        <div className="side-end">
+          <TabletStatus />
+          <div className="who">
+            <Menu up className="btn quiet" label="Account menu" button={<><Icon name="user" />{user.UserID}</>}
+              items={[
+                { label: "Account", onClick: () => history.push("/account") },
+                "-",
+                { label: "Sign out", onClick: signOut },
+              ]} />
+            <button className="btn quiet icon" onClick={cycleTheme} title={themeLabel[theme]} aria-label={themeLabel[theme]}><Icon name={themeIcon[theme]} /></button>
+          </div>
+        </div>
+      </aside>
+      <main className="main">
+        <PasscodeResets />
+        {children}
+      </main>
+    </div>
+  );
+}

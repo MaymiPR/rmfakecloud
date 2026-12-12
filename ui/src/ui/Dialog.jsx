@@ -1,0 +1,49 @@
+import { useEffect, useRef, useState } from "react";
+
+// A modal sheet on the native <dialog>: focus stays inside, Escape closes it.
+export function Dialog({ title, onClose, onSubmit, children, footer }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const d = ref.current;
+    if (d && !d.open) d.showModal();
+  }, []);
+  const submit = (e) => {
+    e.preventDefault();
+    if (onSubmit) onSubmit(e);
+  };
+  return (
+    <dialog ref={ref} className="sheet" onClose={onClose} onCancel={onClose}
+      onClick={(e) => { if (e.target === ref.current) onClose(); }}>
+      <form onSubmit={submit}>
+        <h2>{title}</h2>
+        {children}
+        <div className="sheet-foot">{footer}</div>
+      </form>
+    </dialog>
+  );
+}
+
+// `await confirm({ title, text, action, danger })` resolves to true when the action button is pressed.
+let ask = null;
+export function confirm(options) {
+  return new Promise((resolve) => (ask ? ask({ ...options, resolve }) : resolve(window.confirm(options.title))));
+}
+
+export function ConfirmHost() {
+  const [q, setQ] = useState(null);
+  useEffect(() => {
+    ask = setQ;
+    return () => { ask = null; };
+  }, []);
+  if (!q) return null;
+  const done = (answer) => { q.resolve(answer); setQ(null); };
+  return (
+    <Dialog title={q.title} onClose={() => done(false)} onSubmit={() => done(true)}
+      footer={<>
+        <button type="button" className="btn" onClick={() => done(false)}>Cancel</button>
+        <button type="submit" className={`btn primary ${q.danger ? "danger" : ""}`} autoFocus>{q.action || "OK"}</button>
+      </>}>
+      {q.text && <p className="sheet-text">{q.text}</p>}
+    </Dialog>
+  );
+}

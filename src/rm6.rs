@@ -165,7 +165,7 @@ fn item_head<'a>(r: &mut Reader<'a>) -> Result<(Seq, Option<Reader<'a>>)> {
 fn line_value(mut v: Reader, version: u8) -> Result<Line> {
     let brush = v.int(1)? as i32;
     let color = v.int(2)? as i32;
-    let _thickness_scale = v.double(3)?;
+    let scale = v.double(3)? as f32;
     let _starting_length = v.float(4)?;
     let mut pts = v.subblock(5)?;
     let point_size = if version == 1 { 24 } else { 14 };
@@ -174,20 +174,17 @@ fn line_value(mut v: Reader, version: u8) -> Result<Line> {
     for _ in 0..n {
         let x = pts.f32()?;
         let y = pts.f32()?;
-        let width = if version == 1 {
-            let _speed = pts.f32()?;
-            let _direction = pts.f32()?;
-            let w = pts.f32()?;
-            let _pressure = pts.f32()?;
-            w
+        let (speed, tilt, width, pressure) = if version == 1 {
+            (pts.f32()?, pts.f32()?, pts.f32()?, pts.f32()?)
         } else {
-            let _speed = pts.u16()?;
-            let w = pts.u16()?;
-            let _direction = pts.u8()?;
-            let _pressure = pts.u8()?;
-            w as f32 / 4.0
+            // the compact form: quarter units, the tilt as a byte around the circle, pressure as a byte
+            let speed = pts.u16()? as f32 / 4.0;
+            let width = pts.u16()? as f32 / 4.0;
+            let tilt = pts.u8()? as f32 * std::f32::consts::TAU / 255.0;
+            let pressure = pts.u8()? as f32 / 255.0;
+            (speed, tilt, width, pressure)
         };
-        points.push(Point { x: x + HALF_WIDTH, y, width });
+        points.push(Point { x: x + HALF_WIDTH, y, width, speed, tilt, pressure });
     }
     // optional tail: timestamp, move id, and the exact colour the colour tablets store (b, g, r, a)
     let mut rgb = None;
@@ -198,7 +195,7 @@ fn line_value(mut v: Reader, version: u8) -> Result<Line> {
             rgb = Some([c[2], c[1], c[0]]);
         }
     }
-    Ok(Line { brush, color, rgb, points })
+    Ok(Line { brush, color, rgb, scale, points })
 }
 
 /// Highlighted text of a pdf: the rectangles around it.
@@ -465,15 +462,15 @@ fn layout(t: &RootText) -> (Vec<TextRun>, Vec<Line>, HashMap<Id, f32>) {
                 match style {
                     STYLE_BULLET | STYLE_BULLET2 => {
                         let x = left + indent - INDENT * 0.55;
-                        marks.push(Line { brush: 17, color: 0, rgb: None, points: vec![Point { x, y: cy, width: 9.0 }] });
+                        marks.push(Line { brush: 17, color: 0, rgb: None, scale: 2.0, points: vec![Point { x, y: cy, width: 9.0, ..Default::default() }] });
                     }
                     STYLE_CHECKBOX | STYLE_CHECKED => {
                         let (x, s) = (left + 2.0, 26.0);
                         let (y0, y1) = (cy - s / 2.0, cy + s / 2.0);
-                        let pt = |x, y| Point { x, y, width: 2.5 };
-                        marks.push(Line { brush: 17, color: 0, rgb: None, points: vec![pt(x, y0), pt(x + s, y0), pt(x + s, y1), pt(x, y1), pt(x, y0)] });
+                        let pt = |x, y| Point { x, y, width: 2.5, pressure: 0.5, ..Default::default() };
+                        marks.push(Line { brush: 17, color: 0, rgb: None, scale: 2.0, points: vec![pt(x, y0), pt(x + s, y0), pt(x + s, y1), pt(x, y1), pt(x, y0)] });
                         if style == STYLE_CHECKED {
-                            marks.push(Line { brush: 17, color: 0, rgb: None, points: vec![pt(x + 5.0, cy), pt(x + 11.0, y1 - 6.0), pt(x + s - 5.0, y0 + 6.0)] });
+                            marks.push(Line { brush: 17, color: 0, rgb: None, scale: 2.0, points: vec![pt(x + 5.0, cy), pt(x + 11.0, y1 - 6.0), pt(x + s - 5.0, y0 + 6.0)] });
                         }
                     }
                     _ => {}

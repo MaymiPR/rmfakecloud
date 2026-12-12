@@ -1,0 +1,95 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { Document, Page } from "react-pdf";
+import constants from "../../common/constants";
+import apiService from "../../services/api.service";
+import Icon from "../../ui/Icon";
+import Menu from "../../ui/Menu";
+import { toast, reason } from "../../ui/toast";
+
+function save(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+// One document: its pages as sheets on a desk, with the ink and typed text from the tablet.
+export default function Reader({ doc, backTo, actions, version }) {
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(0);
+  const [failed, setFailed] = useState("");
+  const [box, setBox] = useState({ w: 0, h: 0 });
+  const [ratio, setRatio] = useState(1404 / 1872);
+  const desk = useRef(null);
+  // `version` changes when the tablet synced, which reloads the pages
+  const file = useMemo(() => `${constants.ROOT_URL}/documents/${doc.id}?v=${version}`, [doc.id, version]);
+
+  useEffect(() => { setPage(1); setPages(0); setFailed(""); }, [doc.id]);
+  useEffect(() => {
+    const el = desk.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setBox({ w: el.clientWidth - 48, h: el.clientHeight - 48 }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  useEffect(() => {
+    const key = (e) => {
+      if (e.target.closest("input, select, dialog")) return;
+      if (e.key === "ArrowLeft") setPage((p) => Math.max(1, p - 1));
+      if (e.key === "ArrowRight") setPage((p) => Math.min(pages || 1, p + 1));
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [pages]);
+
+  const download = (type, ext) => apiService.download(doc.id, type)
+    .then((blob) => save(blob, `${doc.name}.${ext}`))
+    .catch((e) => toast.error(`Could not download "${doc.name}": ${reason(e)}`));
+
+  // the page is as large as fits: by height on wide windows, by width on narrow ones
+  const width = box.w > 0 ? Math.max(200, Math.min(box.w, box.h * ratio, 1100)) : 0;
+
+  return (
+    <div className="reader">
+      <div className="reader-bar">
+        <Link className="btn quiet icon" to={backTo} aria-label="Back to the folder"><Icon name="left" /></Link>
+        <h1>{doc.name}</h1>
+        {pages > 1 && (
+          <>
+            <button className="btn quiet icon" aria-label="Previous page" disabled={page <= 1} onClick={() => setPage(page - 1)}><Icon name="left" /></button>
+            <span className="pages">{page} of {pages}</span>
+            <button className="btn quiet icon" aria-label="Next page" disabled={page >= pages} onClick={() => setPage(page + 1)}><Icon name="right" /></button>
+          </>
+        )}
+        <Menu className="btn" label="Download" button={<><Icon name="download" /><span className="hide-small">Download</span></>}
+          items={[
+            { label: "PDF with your notes", onClick: () => download(undefined, "pdf") },
+            { label: "reMarkable file (.rmdoc)", onClick: () => download("rmdoc", "rmdoc") },
+          ]} />
+        {actions && <Menu label="More actions" button={<Icon name="more" />} items={actions} />}
+      </div>
+      <div className="desk" ref={desk}>
+        {failed ? (
+          <div className="empty">
+            <strong>This document can not be shown here</strong>
+            {failed} You can still download it.
+          </div>
+        ) : (
+          <Document file={file} loading={<span className="spinner" aria-label="Loading" />} error=""
+            onLoadSuccess={(pdf) => { setPages(pdf.numPages); setPage((p) => Math.min(p, pdf.numPages)); }}
+            onLoadError={(e) => setFailed(/epub/i.test(doc.type || "") ? "EPUB files have no preview." : `${reason(e)}.`)}>
+            {width > 0 && pages > 0 && (
+              <Page pageNumber={Math.min(page, pages)} width={width} renderAnnotationLayer={false} renderTextLayer={false}
+                onLoadSuccess={(p) => { const v = p.getViewport({ scale: 1 }); setRatio(v.width / v.height); }} />
+            )}
+          </Document>
+        )}
+      </div>
+    </div>
+  );
+}
