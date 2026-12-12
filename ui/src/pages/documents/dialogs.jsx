@@ -6,14 +6,17 @@ import { reason } from "../../ui/toast";
 
 const Cancel = ({ onClose }) => <button type="button" className="btn" onClick={onClose}>Cancel</button>;
 
-export function NameDialog({ title, label, action, initial = "", onClose, onSave }) {
+// `allowEmpty` lets an empty name through, for names that have a fallback.
+export function NameDialog({ title, label, action, initial = "", hint, allowEmpty, onClose, onSave }) {
   const [name, setName] = useState(initial);
+  const ok = allowEmpty || name.trim() !== "";
   return (
-    <Dialog title={title} onClose={onClose} onSubmit={() => name.trim() && onSave(name.trim())}
-      footer={<><Cancel onClose={onClose} /><button type="submit" className="btn primary" disabled={!name.trim()}>{action}</button></>}>
+    <Dialog title={title} onClose={onClose} onSubmit={() => ok && onSave(name.trim())}
+      footer={<><Cancel onClose={onClose} /><button type="submit" className="btn primary" disabled={!ok}>{action}</button></>}>
       <label className="field">
         <span>{label}</span>
         <input type="text" value={name} autoFocus onFocus={(e) => e.target.select()} onChange={(e) => setName(e.target.value)} />
+        {hint && <small>{hint}</small>}
       </label>
     </Dialog>
   );

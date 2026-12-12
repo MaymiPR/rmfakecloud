@@ -5,10 +5,12 @@ import { confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
 import { useLiveReload } from "../ui/live";
 import { ago, fullDate } from "../ui/time";
+import { NameDialog } from "./documents/dialogs";
 
 export default function Devices() {
   const [code, setCode] = useState("");
   const [devices, setDevices] = useState(null);
+  const [renaming, setRenaming] = useState(null);
 
   const newCode = useCallback(() => {
     setCode("");
@@ -30,6 +32,11 @@ export default function Devices() {
       .catch((e) => toast.error(`Could not unpair: ${reason(e)}`))
       .finally(load);
   };
+
+  const rename = (d, name) => apiService.renameDevice(d.id, name)
+    .then(() => toast.success(name ? `Renamed to "${name}"` : `Name removed, it shows as "${d.model}" again`))
+    .catch((e) => toast.error(`Could not rename: ${reason(e)}`))
+    .finally(() => { setRenaming(null); load(); });
 
   return (
     <div className="page">
@@ -59,15 +66,23 @@ export default function Devices() {
             {devices.map((d) => (
               <tr key={d.id}>
                 <td>
-                  <span className="name-cell"><Icon name="tablet" /><span title={d.id}>{d.description || d.id}</span></span>
+                  <span className="name-cell"><Icon name="tablet" /><span title={d.id}>{d.description || d.id}{d.named && <small className="muted"> ({d.model})</small>}</span></span>
                 </td>
                 <td className="num hide-small" title={fullDate(d.pairedAt)}>{d.pairedAt ? ago(d.pairedAt) : "Before this was tracked"}</td>
                 <td className="num" title={fullDate(d.lastSeen)}>{d.lastSeen ? ago(d.lastSeen) : "Not yet"}</td>
-                <td className="row-actions"><button className="btn small danger" onClick={() => unpair(d)}>Unpair</button></td>
+                <td className="row-actions">
+                  <button className="btn small" onClick={() => setRenaming(d)}>Rename</button>
+                  <button className="btn small danger" onClick={() => unpair(d)}>Unpair</button>
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
+      )}
+      {renaming && (
+        <NameDialog title="Rename device" label="Name" action="Save name" allowEmpty initial={renaming.named ? renaming.description : ""}
+          hint={`Shown here and in the sidebar. Leave empty to show "${renaming.model}". The device itself is not changed.`}
+          onClose={() => setRenaming(null)} onSave={(name) => rename(renaming, name)} />
       )}
     </div>
   );

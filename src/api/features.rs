@@ -22,7 +22,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/events/stream", get(event_stream))
         .route("/ui/api/emails", get(emails))
         .route("/ui/api/devices", get(devices))
-        .route("/ui/api/devices/{id}", delete(remove_device))
+        .route("/ui/api/devices/{id}", delete(remove_device).patch(rename_device))
         .route("/ui/api/archive", get(archive_list))
         .route("/ui/api/archive/{id}/restore", post(archive_restore))
         .route("/ui/api/archive/{id}", delete(archive_delete))
@@ -81,6 +81,29 @@ async fn emails(State(app): State<S>, web: Web) -> Response {
 
 async fn devices(State(app): State<S>, web: Web) -> Response {
     db_list(app.db.devices(&web.uid))
+}
+
+#[derive(Deserialize)]
+struct DeviceName {
+    #[serde(default)]
+    name: String,
+}
+
+/// Names a device for the owner's lists. The device itself is not told.
+async fn rename_device(State(app): State<S>, web: Web, Path(id): Path<String>, body: Bytes) -> Response {
+    let req: DeviceName = match parse_json(&body) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let name: String = req.name.trim().chars().take(60).collect();
+    match app.db.rename_device(&web.uid, &id, &name) {
+        Ok(true) => {
+            app.events.publish(&web.uid, crate::events::SYNC, json!({ "device": id }));
+            status(StatusCode::OK)
+        }
+        Ok(false) => status(StatusCode::NOT_FOUND),
+        Err(e) => err500(e),
+    }
 }
 
 /// Unpairs a device from the web: its token stops working, the tablet has to pair again.

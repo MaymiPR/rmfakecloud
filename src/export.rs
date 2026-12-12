@@ -16,9 +16,40 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
-const DEVICE_WIDTH: f64 = 1404.0;
-const DEVICE_HEIGHT: f64 = 1872.0;
-const NOTEBOOK_PAGE: (f64, f64) = (445.0, 594.0);
+/// The paper of a tablet, in the units pages are drawn in, with the density of its screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Paper {
+    pub w: f64,
+    pub h: f64,
+    pub dpi: f64,
+}
+
+impl Paper {
+    /// reMarkable 1 and 2; also what pages without a stated size are taken to be.
+    pub const CLASSIC: Paper = Paper { w: 1404.0, h: 1872.0, dpi: 226.0 };
+
+    fn of(w: f64, h: f64) -> Paper {
+        let dpi = match (w.min(h) as u32, w.max(h) as u32) {
+            (1620, 2160) => 229.0, // Paper Pro
+            (954, 1696) => 264.0,  // Paper Pro Move
+            _ => 226.0,
+        };
+        Paper { w, h, dpi }
+    }
+
+    /// `RM_PAGE_SIZE=954x1696`: the paper assumed for pages and documents that do not state theirs.
+    fn configured() -> Option<Paper> {
+        let v = std::env::var("RM_PAGE_SIZE").ok()?;
+        let (w, h) = v.trim().split_once(['x', 'X'])?;
+        let (w, h) = (w.trim().parse::<f64>().ok()?, h.trim().parse::<f64>().ok()?);
+        (w >= 200.0 && h >= 200.0).then(|| Paper::of(w, h))
+    }
+
+    /// Size in pdf points of a sheet as large as the tablet's screen.
+    fn sheet(&self) -> (f64, f64) {
+        (self.w / self.dpi * 72.0, self.h / self.dpi * 72.0)
+    }
+}
 const HEADER_LEN: usize = 43;
 
 #[derive(Default)]
@@ -34,6 +65,8 @@ pub struct Archive {
     pub templates: HashMap<String, String>,
     /// old documents: one template name per page, in page order
     pagedata: Vec<String>,
+    /// the paper the document was laid out for, when its settings say
+    pub paper: Option<Paper>,
 }
 
 #[derive(Debug, PartialEq, Default)]
@@ -83,6 +116,8 @@ pub struct TextRun {
 /// What is drawn on a page, in device units (1404 wide, y down), bottom layer first.
 #[derive(Debug, PartialEq, Default)]
 pub struct Page {
+    /// the paper size the page itself states
+    pub size: Option<(f32, f32)>,
     pub lines: Vec<Line>,
     pub rects: Vec<Rect>,
     pub text: Vec<TextRun>,
@@ -183,6 +218,10 @@ impl Archive {
     fn read_content(&mut self, content: &[u8]) {
         let v: Value = serde_json::from_slice(content).unwrap_or(Value::Null);
         self.landscape = v.get("orientation").and_then(|o| o.as_str()) == Some("landscape");
+        let side = |k: &str| v.get(k).and_then(|n| n.as_f64()).filter(|n| *n >= 200.0);
+        if let (Some(w), Some(h)) = (side("customZoomPageWidth"), side("customZoomPageHeight")) {
+            self.paper = Some(Paper::of(w, h));
+        }
         if let Some(pages) = v.pointer("/cPages/pages").and_then(|p| p.as_array()) {
             // current format: page objects, `redir.value` is the page of the source pdf
             for p in pages {
@@ -302,23 +341,25 @@ struct Map {
     h: f64,
     scale: f64,
     turned: bool,
+    /// height of the tablet's paper, for turned pages
+    paper_h: f64,
 }
 
 impl Map {
-    fn new(ox: f64, oy: f64, w: f64, h: f64) -> Map {
+    fn new(ox: f64, oy: f64, w: f64, h: f64, paper: Paper) -> Map {
         let turned = w > h;
         let scale = if turned {
-            w / DEVICE_HEIGHT
-        } else if h / w < 1.33 {
-            w / DEVICE_WIDTH
+            w / paper.h
+        } else if h / w < paper.h / paper.w - 0.003 {
+            w / paper.w
         } else {
-            h / DEVICE_HEIGHT
+            h / paper.h
         };
-        Map { ox, oy, h, scale, turned }
+        Map { ox, oy, h, scale, turned, paper_h: paper.h }
     }
     fn at(&self, x: f64, y: f64) -> (f64, f64) {
         if self.turned {
-            (self.ox + (DEVICE_HEIGHT - y) * self.scale, self.oy + self.h - x * self.scale)
+            (self.ox + (self.paper_h - y) * self.scale, self.oy + self.h - x * self.scale)
         } else {
             (self.ox + x * self.scale, self.oy + self.h - y * self.scale)
         }
@@ -461,6 +502,23 @@ fn stroke_ops(line: &Line, m: &Map, s: &mut String) {
         return;
     }
     let base = pen_rgb(line, false);
+    let first = &line.points[0];
+    if line.points.iter().all(|p| (p.x - first.x).abs() < 0.05 && (p.y - first.y).abs() < 0.05) {
+        // a tap of the pen: a line of no length is skipped by some pdf viewers, a filled dot is not
+        let ink = paint(t, line, first, 0.0, base);
+        let r = (ink.width * scale).clamp(0.25, 30.0) / 2.0;
+        let (x, y) = m.at(first.x as f64, first.y as f64);
+        let k = r * 0.5523;
+        let (cr, cg, cb) = ink.color;
+        s.push_str(&format!(
+            "/RmInk gs {cr:.3} {cg:.3} {cb:.3} rg\n{:.2} {y:.2} m\n{:.2} {:.2} {:.2} {:.2} {x:.2} {:.2} c\n{:.2} {:.2} {:.2} {:.2} {:.2} {y:.2} c\n{:.2} {:.2} {:.2} {:.2} {x:.2} {:.2} c\n{:.2} {:.2} {:.2} {:.2} {:.2} {y:.2} c\nf\n",
+            x + r, x + r, y + k, x + k, y + r, y + r,
+            x - k, y + r, x - r, y + k, x - r,
+            x - r, y - k, x - k, y - r, y - r,
+            x + k, y - r, x + r, y - k, x + r,
+        ));
+        return;
+    }
     let step = run_length(t);
     let mut last_width = 0.0;
     let mut from = 0;
@@ -542,7 +600,7 @@ fn draw_ops(page: &Page, m: &Map) -> String {
 /// The background of a notebook page, drawn from the template's name. `height` is the page's height in
 /// device units. The names are the tablet's ("P Lines medium", "P Grid small", "LS Dots S" ...); the
 /// families ruled here are lines, margin, checklist, grid and dots. Anything else stays blank.
-fn template_ops(name: &str, height: f64, scale: f64, page_h: f64) -> String {
+fn template_ops(name: &str, width: f64, height: f64, scale: f64, page_h: f64) -> String {
     let n = name.to_lowercase();
     let size = |small: f64, medium: f64, large: f64| {
         if n.contains("small") || n.ends_with(" s") {
@@ -567,16 +625,16 @@ fn template_ops(name: &str, height: f64, scale: f64, page_h: f64) -> String {
     if n.contains("grid") {
         let pitch = size(39.0, 52.0, 78.0);
         for y in steps(pitch, pitch, height) {
-            hline(&mut s, y, 0.0, DEVICE_WIDTH);
+            hline(&mut s, y, 0.0, width);
         }
-        for x in steps(pitch, pitch, DEVICE_WIDTH) {
+        for x in steps(pitch, pitch, width) {
             vline(&mut s, x);
         }
     } else if n.contains("dots") {
         let pitch = size(39.0, 52.0, 78.0);
         let r = 1.6 * scale;
         for y in steps(pitch, pitch, height) {
-            for x in steps(pitch, pitch, DEVICE_WIDTH) {
+            for x in steps(pitch, pitch, width) {
                 let (px, py) = pt(x, y);
                 s.push_str(&format!("{:.2} {:.2} {:.2} {:.2} re f\n", px - r / 2.0, py - r / 2.0, r, r));
             }
@@ -584,7 +642,7 @@ fn template_ops(name: &str, height: f64, scale: f64, page_h: f64) -> String {
     } else if n.contains("checklist") {
         let pitch = 94.0;
         for y in steps(234.0, pitch, height - 60.0) {
-            hline(&mut s, y, 190.0, DEVICE_WIDTH - 100.0);
+            hline(&mut s, y, 190.0, width - 100.0);
             let b = 40.0;
             let (x, top) = (110.0, y - b - 8.0);
             let (p0, p1) = (pt(x, top + b), pt(x + b, top));
@@ -593,7 +651,7 @@ fn template_ops(name: &str, height: f64, scale: f64, page_h: f64) -> String {
     } else if n.contains("lines") || n.contains("lined") || n.contains("margin") {
         let pitch = size(52.0, 70.0, 94.0);
         for y in steps(164.0, pitch, height - 30.0) {
-            hline(&mut s, y, 0.0, DEVICE_WIDTH);
+            hline(&mut s, y, 0.0, width);
         }
         if n.contains("margin") {
             vline(&mut s, size(160.0, 220.0, 300.0));
@@ -742,8 +800,9 @@ fn save(mut doc: Document) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// A notebook: one page per entry, each with its template and what was drawn (None: an empty page).
-fn notebook_pdf(pages: Vec<(String, Option<Page>)>, landscape: bool) -> Result<Vec<u8>> {
+/// A notebook: one sheet per page, as large as the screen of the tablet it was written on, with its
+/// template and what was drawn (None: an empty page).
+fn notebook_pdf(pages: Vec<(String, Paper, Option<Page>)>, landscape: bool) -> Result<Vec<u8>> {
     let mut doc = Document::with_version("1.5");
     let pages_id = doc.new_object_id();
     let mut resources = Dictionary::new();
@@ -751,22 +810,23 @@ fn notebook_pdf(pages: Vec<(String, Option<Page>)>, landscape: bool) -> Result<V
         resources.set(key, Object::Dictionary(d));
     }
     let mut kids = Vec::new();
-    for (template, drawn) in pages {
-        let (mut w, mut h) = if landscape { (NOTEBOOK_PAGE.1, NOTEBOOK_PAGE.0) } else { NOTEBOOK_PAGE };
+    for (template, paper, drawn) in pages {
+        let (mut w, mut h) = paper.sheet();
         let mut ops = String::new();
         if landscape {
+            (w, h) = (h, w);
             if let Some(p) = &drawn {
-                ops = draw_ops(p, &Map::new(0.0, 0.0, w, h));
+                ops = draw_ops(p, &Map::new(0.0, 0.0, w, h, paper));
             }
         } else {
             // a page that was scrolled further down than the screen gets a longer sheet
-            let scale = w / DEVICE_WIDTH;
-            let height = drawn.as_ref().map(|p| p.bottom() + 60.0).unwrap_or(0.0).clamp(DEVICE_HEIGHT, DEVICE_HEIGHT * 20.0);
+            let scale = w / paper.w;
+            let bottom = drawn.as_ref().map(|p| p.bottom()).unwrap_or(0.0);
+            let height = if bottom > paper.h + 1.0 { (bottom + 60.0).min(paper.h * 20.0) } else { paper.h };
             h = height * scale;
-            w = DEVICE_WIDTH * scale;
-            ops = template_ops(&template, height, scale, h);
+            ops = template_ops(&template, paper.w, height, scale, h);
             if let Some(p) = &drawn {
-                ops.push_str(&draw_ops(p, &Map { ox: 0.0, oy: 0.0, h, scale, turned: false }));
+                ops.push_str(&draw_ops(p, &Map { ox: 0.0, oy: 0.0, h, scale, turned: false, paper_h: paper.h }));
             }
         }
         let content = doc.add_object(Stream::new(Dictionary::new(), ops.into_bytes()));
@@ -794,7 +854,11 @@ pub fn render_pdf(a: &Archive) -> Result<Vec<u8>> {
         return a.payload.clone().ok_or_else(|| anyhow!("the document has no pages"));
     }
     let mut unsupported = 0;
-    let mut parsed: Vec<(String, Option<usize>, Option<Page>)> = Vec::new();
+    // the paper of each page: what the page states, else the document's settings, else the configured
+    // default, else the classic tablets'
+    let fallback = a.paper.map(|p| (p, "the document's settings")).or(Paper::configured().map(|p| (p, "RM_PAGE_SIZE"))).unwrap_or((Paper::CLASSIC, "the default"));
+    let mut said = None;
+    let mut parsed: Vec<(String, Paper, Option<usize>, Option<Page>)> = Vec::new();
     for (i, (id, target)) in a.pages.iter().enumerate() {
         let page = match a.rm.get(id).map(|d| parse_rm(d)) {
             Some(Ok(RmPage::Lines(p))) => Some(p),
@@ -808,35 +872,43 @@ pub fn render_pdf(a: &Archive) -> Result<Vec<u8>> {
             }
             None => None,
         };
-        parsed.push((a.template(i, id).to_string(), *target, page));
+        let (paper, from) = match page.as_ref().and_then(|p| p.size) {
+            Some((w, h)) => (Paper::of(w as f64, h as f64), "the page"),
+            None => fallback,
+        };
+        if page.is_some() && said != Some((paper, from)) {
+            tracing::info!("page {}: paper {}x{} (from {from})", i + 1, paper.w, paper.h);
+            said = Some((paper, from));
+        }
+        parsed.push((a.template(i, id).to_string(), paper, *target, page));
     }
     if unsupported > 0 {
         tracing::warn!("{unsupported} page(s) use an unknown .rm format and are exported without ink");
     }
     if has_pdf {
         let payload = a.payload.as_ref().unwrap();
-        if parsed.iter().all(|p| p.2.is_none()) {
+        if parsed.iter().all(|p| p.3.is_none()) {
             return Ok(payload.clone());
         }
         let mut doc = Document::load_mem(payload).map_err(|e| anyhow!("cannot read the pdf: {e}"))?;
         let page_ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
         let resources = drawing_resources(&mut doc);
-        for (_, target, drawn) in parsed {
+        for (_, paper, target, drawn) in parsed {
             let (Some(target), Some(drawn)) = (target, drawn) else { continue };
             // every pdf page is kept; ink lands on the page it was drawn on (upstream #228, #236)
             let Some(page) = page_ids.get(target).copied() else { continue };
             let (ox, oy, w, h) = media_box(&doc, page);
-            overlay(&mut doc, page, draw_ops(&drawn, &Map::new(ox, oy, w, h)), &resources)?;
+            overlay(&mut doc, page, draw_ops(&drawn, &Map::new(ox, oy, w, h, paper)), &resources)?;
         }
         return save(doc);
     }
-    if parsed.iter().all(|p| p.2.is_none()) {
+    if parsed.iter().all(|p| p.3.is_none()) {
         if unsupported > 0 {
             bail!("this notebook uses an .rm format that can not be rendered to pdf yet");
         }
         bail!("the document has no pages");
     }
-    notebook_pdf(parsed.into_iter().map(|p| (p.0, p.2)).collect(), a.landscape)
+    notebook_pdf(parsed.into_iter().map(|p| (p.0, p.1, p.3)).collect(), a.landscape)
 }
 
 #[cfg(test)]
@@ -942,11 +1014,12 @@ pub(crate) mod tests {
 
     #[test]
     fn landscape_pages_turn_the_ink() {
-        let line = Page { lines: vec![Line { brush: 17, color: 0, rgb: None, scale: 2.0, points: vec![Point { x: 0.0, y: 0.0, width: 2.0, ..Default::default() }] }], ..Default::default() };
+        let pt = |x: f32, y: f32| Point { x, y, width: 2.0, ..Default::default() };
+        let line = Page { lines: vec![Line { brush: 17, color: 0, rgb: None, scale: 2.0, points: vec![pt(0.0, 0.0), pt(5.0, 5.0)] }], ..Default::default() };
         // portrait: the device's top left is the page's top left
-        assert!(draw_ops(&line, &Map::new(0.0, 0.0, 445.0, 594.0)).contains("0.00 594.00 m"));
+        assert!(draw_ops(&line, &Map::new(0.0, 0.0, 445.0, 594.0, Paper::CLASSIC)).contains("0.00 594.00 m"));
         // landscape: the device's top left is the page's top right
-        assert!(draw_ops(&line, &Map::new(0.0, 0.0, 792.0, 612.0)).contains("792.00 612.00 m"));
+        assert!(draw_ops(&line, &Map::new(0.0, 0.0, 792.0, 612.0, Paper::CLASSIC)).contains("792.00 612.00 m"));
     }
 
     fn v6_notebook(fixture: &str, template: &str) -> Archive {
@@ -971,7 +1044,7 @@ pub(crate) mod tests {
         let (plain, h) = first_page(&render_pdf(&v6_notebook("Bold_Heading_Bullet_Normal", "Blank")).unwrap());
         assert!(plain.contains("BT") && plain.contains("/RmF1 ") && plain.contains("/RmF0 "), "{plain}");
         assert!(!plain.contains("0.78 0.78 0.78 RG"));
-        assert!((593.0..595.0).contains(&h));
+        assert!((595.0..598.0).contains(&h), "{h}");
         let count = |t: &str| first_page(&render_pdf(&v6_notebook("dot.stroke", t)).unwrap()).0.matches(" l S\n").count();
         assert_eq!(count("Blank"), 0);
         let (lines, grid) = (count("P Lines medium"), count("P Grid medium"));
@@ -1003,7 +1076,7 @@ pub(crate) mod tests {
         let stroke = |brush: i32| {
             let line = Line { brush, color: 0, rgb: None, scale: 2.0, points: (0..12).map(|i| pt(i as f32 * 10.0, i as f32 / 12.0)).collect() };
             let mut s = String::new();
-            stroke_ops(&line, &Map::new(0.0, 0.0, 445.0, 594.0), &mut s);
+            stroke_ops(&line, &Map::new(0.0, 0.0, 445.0, 594.0, Paper::CLASSIC), &mut s);
             s
         };
         let widths = |s: &str| s.lines().filter(|l| l.ends_with(" w")).map(|l| l.rsplit(' ').nth(1).unwrap().to_string()).collect::<std::collections::BTreeSet<_>>();
@@ -1048,9 +1121,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn sheets_follow_the_tablet_the_page_was_written_on() {
+        let dot = |size| Page { size, lines: vec![Line { brush: 17, color: 0, rgb: None, scale: 2.0, points: vec![Point { x: 0.0, y: 0.0, width: 2.0, ..Default::default() }, Point { x: 954.0, y: 1696.0, width: 2.0, ..Default::default() }] }], ..Default::default() };
+        let sheet = |pdf: Vec<u8>| {
+            let doc = Document::load_mem(&pdf).unwrap();
+            let page = *doc.get_pages().values().next().unwrap();
+            let Object::Array(b) = doc.get_dictionary(page).unwrap().get(b"MediaBox").unwrap().clone() else { panic!() };
+            (b[2].as_float().unwrap(), b[3].as_float().unwrap(), String::from_utf8_lossy(&doc.get_page_content(page).unwrap()).into_owned())
+        };
+        // a Paper Pro Move page: 954 x 1696 at 264 dpi is a 260 x 463 point sheet, and the far corner of
+        // the paper is the far corner of the sheet
+        let (w, h, content) = sheet(notebook_pdf(vec![(String::new(), Paper::of(954.0, 1696.0), Some(dot(Some((954.0, 1696.0)))))], false).unwrap());
+        assert!((259.0..261.5).contains(&w) && (461.0..464.0).contains(&h), "{w} x {h}");
+        let end = content.lines().find(|l| l.ends_with(" 0.00 l")).unwrap_or_else(|| panic!("{content}"));
+        assert!((end.split(' ').next().unwrap().parse::<f32>().unwrap() - w).abs() < 0.05, "{end}");
+        assert_eq!(Paper::of(1620.0, 2160.0).dpi, 229.0);
+        assert_eq!(Paper::of(1404.0, 1872.0), Paper::CLASSIC);
+        // the document's settings are the fallback for pages that say nothing
+        let mut a = Archive::default();
+        a.read_content(br#"{"customZoomPageWidth":954,"customZoomPageHeight":1696,"pages":["p"]}"#);
+        assert_eq!(a.paper, Some(Paper::of(954.0, 1696.0)));
+        // ink on a pdf: a tall pdf page is fitted by the tablet's height, not the classic one
+        let m = Map::new(0.0, 0.0, 300.0, 800.0, Paper::of(954.0, 1696.0));
+        assert!((m.scale - 300.0 / 954.0).abs() < 1e-9 || (m.scale - 800.0 / 1696.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn taps_are_dots_every_viewer_draws() {
+        let tap = Line { brush: 17, color: 0, rgb: None, scale: 2.0, points: vec![Point { x: 100.0, y: 100.0, width: 8.0, ..Default::default() }] };
+        let mut s = String::new();
+        stroke_ops(&tap, &Map::new(0.0, 0.0, 445.0, 594.0, Paper::CLASSIC), &mut s);
+        assert!(s.contains(" c\n") && s.trim_end().ends_with('f') && !s.contains("S\n"), "{s}");
+    }
+
+    #[test]
     fn long_pages_get_a_longer_sheet() {
         let tall = Page { lines: vec![Line { brush: 17, color: 0, rgb: None, scale: 2.0, points: vec![Point { x: 10.0, y: 3000.0, width: 2.0, ..Default::default() }] }], ..Default::default() };
-        let (content, h) = first_page(&notebook_pdf(vec![("P Lines medium".into(), Some(tall))], false).unwrap());
+        let (content, h) = first_page(&notebook_pdf(vec![("P Lines medium".into(), Paper::CLASSIC, Some(tall))], false).unwrap());
         assert!(h > 900.0, "{h}");
         assert!(content.matches(" l S\n").count() > 35);
     }

@@ -15,12 +15,13 @@ const BLOCK_GLYPH_ITEM: u8 = 0x03;
 const BLOCK_GROUP_ITEM: u8 = 0x04;
 const BLOCK_LINE_ITEM: u8 = 0x05;
 const BLOCK_ROOT_TEXT: u8 = 0x07;
+const BLOCK_SCENE_INFO: u8 = 0x0D;
 const ITEM_GLYPH: u8 = 0x01;
 const ITEM_GROUP: u8 = 0x02;
 const ITEM_LINE: u8 = 0x03;
-/// v6 puts x = 0 in the middle of the page.
-const HALF_WIDTH: f32 = 702.0;
-const SCREEN_HEIGHT: f32 = 1872.0;
+/// The paper of the first two tablets, for pages that do not state their size. v6 puts x = 0 in the
+/// middle of the paper.
+const DEFAULT_PAPER: (f32, f32) = (1404.0, 1872.0);
 
 const TAG_ID: u8 = 0xF;
 const TAG_LENGTH4: u8 = 0xC;
@@ -184,7 +185,7 @@ fn line_value(mut v: Reader, version: u8) -> Result<Line> {
             let pressure = pts.u8()? as f32 / 255.0;
             (speed, tilt, width, pressure)
         };
-        points.push(Point { x: x + HALF_WIDTH, y, width, speed, tilt, pressure });
+        points.push(Point { x, y, width, speed, tilt, pressure });
     }
     // optional tail: timestamp, move id, and the exact colour the colour tablets store (b, g, r, a)
     let mut rgb = None;
@@ -213,9 +214,19 @@ fn glyph_value(mut v: Reader) -> Result<Vec<Rect>> {
     let mut rects = Vec::new();
     for _ in 0..n.min(r.remaining() / 32) {
         let (x, y, w, h) = (r.f64()?, r.f64()?, r.f64()?, r.f64()?);
-        rects.push(Rect { x: x as f32 + HALF_WIDTH, y: y as f32, w: w as f32, h: h as f32, color });
+        rects.push(Rect { x: x as f32, y: y as f32, w: w as f32, h: h as f32, color });
     }
     Ok(rects)
+}
+
+/// The paper size a page states (tablets other than the first two write it).
+fn scene_info(mut r: Reader) -> Result<Option<(f32, f32)>> {
+    let _current_layer = r.subblock(1)?;
+    let _background_visible = r.has_subblock(2)?;
+    let _root_document_visible = r.has_subblock(3)?;
+    let Some(mut size) = r.has_subblock(5)? else { return Ok(None) };
+    let (w, h) = (size.u32()?, size.u32()?);
+    Ok(((200..20000).contains(&w) && (200..40000).contains(&h)).then_some((w as f32, h as f32)))
 }
 
 fn tree_node(mut r: Reader) -> Result<(Id, Node)> {
@@ -369,6 +380,9 @@ const STYLE_BULLET: u8 = 4;
 const STYLE_BULLET2: u8 = 5;
 const STYLE_CHECKBOX: u8 = 6;
 const STYLE_CHECKED: u8 = 7;
+/// Not in any public description of the format: the code newer software was seen to write for numbered
+/// lists. Codes this reader does not know are drawn as plain text and named in the log.
+const STYLE_NUMBERED: u8 = 10;
 
 /// Where the first line starts above the text's own y, and the line pitch of the tablet (from rmc).
 const TEXT_TOP_Y: f32 = -88.0;
@@ -420,16 +434,21 @@ fn layout(t: &RootText) -> (Vec<TextRun>, Vec<Line>, HashMap<Id, f32>) {
     let mut runs = Vec::new();
     let mut marks = Vec::new();
     let mut anchors = HashMap::new();
-    let left = t.x + HALF_WIDTH;
+    let left = t.x;
     let mut top = t.y + TEXT_TOP_Y;
     anchors.insert(ANCHOR_TOP, top);
     let has_text = paragraphs.iter().any(|p| !p.1.is_empty());
+    let mut number = 0;
     for (start, cells) in &paragraphs {
         let style = t.styles.get(start).map(|s| s.1).unwrap_or(1);
+        if style > STYLE_CHECKED && style != STYLE_NUMBERED {
+            tracing::info!("text style code {style} is not known to this server, the paragraph is drawn as plain text");
+        }
+        number = if style == STYLE_NUMBERED { number + 1 } else { 0 };
         let (size, pitch) = if style == STYLE_HEADING { (HEADING_SIZE, HEADING_HEIGHT) } else { (TEXT_SIZE, LINE_HEIGHT) };
         let forced_bold = matches!(style, STYLE_HEADING | STYLE_BOLD);
         let indent = match style {
-            STYLE_BULLET | STYLE_CHECKBOX | STYLE_CHECKED => INDENT,
+            STYLE_BULLET | STYLE_CHECKBOX | STYLE_CHECKED | STYLE_NUMBERED => INDENT,
             STYLE_BULLET2 => 2.0 * INDENT,
             _ => 0.0,
         };
@@ -459,20 +478,28 @@ fn layout(t: &RootText) -> (Vec<TextRun>, Vec<Line>, HashMap<Id, f32>) {
             let baseline = top + pitch * 0.74;
             if n == 0 && has_text {
                 let cy = baseline - size * 0.3;
+                let pt = |x, y| Point { x, y, width: 2.5, pressure: 0.5, ..Default::default() };
+                let mark = |points| Line { brush: 17, color: 0, rgb: None, scale: 2.0, points };
                 match style {
-                    STYLE_BULLET | STYLE_BULLET2 => {
-                        let x = left + indent - INDENT * 0.55;
-                        marks.push(Line { brush: 17, color: 0, rgb: None, scale: 2.0, points: vec![Point { x, y: cy, width: 9.0, ..Default::default() }] });
+                    // a filled dot
+                    STYLE_BULLET => marks.push(mark(vec![Point { x: left + INDENT * 0.42, y: cy, width: 11.0, pressure: 0.5, ..Default::default() }])),
+                    // second level: a ring
+                    STYLE_BULLET2 => {
+                        let (cx, r) = (left + INDENT * 1.42, 5.5);
+                        marks.push(mark((0..=12).map(|i| {
+                            let a = i as f32 * std::f32::consts::TAU / 12.0;
+                            pt(cx + r * a.cos(), cy + r * a.sin())
+                        }).collect()));
                     }
                     STYLE_CHECKBOX | STYLE_CHECKED => {
-                        let (x, s) = (left + 2.0, 26.0);
+                        let (x, s) = (left + 2.0, 28.0);
                         let (y0, y1) = (cy - s / 2.0, cy + s / 2.0);
-                        let pt = |x, y| Point { x, y, width: 2.5, pressure: 0.5, ..Default::default() };
-                        marks.push(Line { brush: 17, color: 0, rgb: None, scale: 2.0, points: vec![pt(x, y0), pt(x + s, y0), pt(x + s, y1), pt(x, y1), pt(x, y0)] });
+                        marks.push(mark(vec![pt(x, y0), pt(x + s, y0), pt(x + s, y1), pt(x, y1), pt(x, y0)]));
                         if style == STYLE_CHECKED {
-                            marks.push(Line { brush: 17, color: 0, rgb: None, scale: 2.0, points: vec![pt(x + 5.0, cy), pt(x + 11.0, y1 - 6.0), pt(x + s - 5.0, y0 + 6.0)] });
+                            marks.push(mark(vec![pt(x + 6.0, cy + 1.0), pt(x + 12.0, y1 - 7.0), pt(x + s - 5.0, y0 + 7.0)]));
                         }
                     }
+                    STYLE_NUMBERED => runs.push(TextRun { x: left, y: baseline, size, font: 0, text: format!("{number}.") }),
                     _ => {}
                 }
             }
@@ -548,6 +575,7 @@ pub fn parse(data: &[u8]) -> Result<Page> {
     let mut nodes: HashMap<Id, Node> = HashMap::new();
     let mut items: Vec<(Seq, Item)> = Vec::new();
     let mut text: Option<RootText> = None;
+    let mut paper: Option<(f32, f32)> = None;
     while r.remaining() >= 8 {
         let len = r.u32()? as usize;
         let _unknown = r.u8()?;
@@ -563,6 +591,7 @@ pub fn parse(data: &[u8]) -> Result<Page> {
                     nodes.insert(id, node);
                 }
                 BLOCK_ROOT_TEXT => text = Some(root_text(body)?),
+                BLOCK_SCENE_INFO => paper = scene_info(body)?.or(paper),
                 BLOCK_GROUP_ITEM | BLOCK_LINE_ITEM | BLOCK_GLYPH_ITEM => {
                     let (seq, value) = item_head(&mut body)?;
                     let Some(mut v) = value else { return Ok(()) };
@@ -583,7 +612,8 @@ pub fn parse(data: &[u8]) -> Result<Page> {
         }
     }
 
-    let mut page = Page::default();
+    let mut page = Page { size: paper, ..Default::default() };
+    let (paper_w, paper_h) = paper.unwrap_or(DEFAULT_PAPER);
     let mut anchors = HashMap::new();
     match &text {
         Some(t) => {
@@ -594,7 +624,7 @@ pub fn parse(data: &[u8]) -> Result<Page> {
         }
         None => {
             anchors.insert(ANCHOR_TOP, 0.0);
-            anchors.insert(ANCHOR_BOTTOM, SCREEN_HEIGHT);
+            anchors.insert(ANCHOR_BOTTOM, paper_h);
         }
     }
 
@@ -611,6 +641,11 @@ pub fn parse(data: &[u8]) -> Result<Page> {
     taken.extend(items.into_iter().map(|i| Some(i.1)));
     let tree = Tree { nodes, children, anchors };
     tree.walk(ROOT, 0.0, 0.0, 0, &mut taken, &mut page);
+    // from "x = 0 is the middle" to "x = 0 is the left edge"
+    let half = paper_w / 2.0;
+    page.lines.iter_mut().flat_map(|l| l.points.iter_mut()).for_each(|p| p.x += half);
+    page.rects.iter_mut().for_each(|r| r.x += half);
+    page.text.iter_mut().for_each(|t| t.x += half);
     Ok(page)
 }
 
@@ -701,6 +736,7 @@ mod tests {
         assert!(!p.lines.is_empty());
         let boxes = page("keyboard-checkboxes-and-bullets.rm");
         assert_eq!(boxes.lines.iter().filter(|l| l.points.len() == 5).count(), 3, "check boxes are drawn");
+        assert_eq!(boxes.lines.iter().filter(|l| l.points.len() == 1 && l.points[0].width > 8.0).count(), 1, "the bullet is a dot");
         assert_eq!(boxes.lines.iter().filter(|l| l.points.len() == 3).count(), 2, "two are ticked");
     }
 
@@ -713,11 +749,44 @@ mod tests {
         assert!(runs.len() > 3, "{} lines", runs.len());
         for r in &runs {
             let w: f32 = r.text.chars().map(|c| advance(c, r.size, false)).sum();
-            assert!(r.x + w <= 702.0 - 468.0 + 936.0 + 1.0, "line too wide: {}", r.text);
+            assert!(r.x + w <= -468.0 + 936.0 + 1.0, "line too wide: {}", r.text);
         }
         // a character on the third line is anchored two lines below the first
         assert_eq!(anchors[&(1, 10)], 234.0 + TEXT_TOP_Y);
         assert!(anchors.values().any(|y| *y == 234.0 + TEXT_TOP_Y + 2.0 * LINE_HEIGHT));
+    }
+
+    #[test]
+    fn numbered_paragraphs_count_up_and_restart() {
+        let text = "one\ntwo\nplain\nagain";
+        let chars: Vec<(Id, Id, Id, Glyph)> = text.chars().enumerate().map(|(i, c)| ((1, 10 + i as u64), if i == 0 { END } else { (1, 9 + i as u64) }, END, Glyph::Char(c))).collect();
+        let newline = |n: usize| (1, 10 + text.match_indices('\n').nth(n).unwrap().0 as u64);
+        let mut styles = HashMap::new();
+        styles.insert(END, ((1, 1), STYLE_NUMBERED));
+        styles.insert(newline(0), ((1, 2), STYLE_NUMBERED));
+        styles.insert(newline(2), ((1, 3), STYLE_NUMBERED));
+        let t = RootText { chars, styles, x: -468.0, y: 234.0, width: 936.0 };
+        let (runs, _, _) = layout(&t);
+        let shown: Vec<&str> = runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(shown, ["1.", "one", "2.", "two", "plain", "1.", "again"]);
+        // the number sits in the indent, the text right of it
+        assert!(runs[0].x < runs[1].x && runs[1].x > runs[4].x);
+    }
+
+    #[test]
+    fn pages_that_state_their_paper_are_centred_on_it() {
+        // a page with one stroke at x = 0 (the middle) and a scene info block giving the paper size
+        let mut d = std::fs::read(format!("{}/tests/fixtures/rm6/dot.stroke.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let before = parse(&d).unwrap();
+        assert_eq!(before.size, None);
+        let body: Vec<u8> = [&[0x1c, 4, 0, 0, 0, 0x1f, 0, 0, 0x2f][..0], &[0x1c, 6, 0, 0, 0, 0x1f, 0, 0, 0x2f, 0, 0x0b][..], &[0x5c, 8, 0, 0, 0][..], &954u32.to_le_bytes()[..], &1696u32.to_le_bytes()[..]].concat();
+        d.extend((body.len() as u32).to_le_bytes());
+        d.extend([0, 0, 1, BLOCK_SCENE_INFO]);
+        d.extend(body);
+        let after = parse(&d).unwrap();
+        assert_eq!(after.size, Some((954.0, 1696.0)));
+        let shift = before.lines[0].points[0].x - after.lines[0].points[0].x;
+        assert_eq!(shift, 702.0 - 477.0);
     }
 
     #[test]

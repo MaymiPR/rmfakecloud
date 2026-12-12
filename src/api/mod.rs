@@ -332,7 +332,9 @@ async fn access_log(req: axum::extract::Request, next: axum::middleware::Next) -
     let started = std::time::Instant::now();
     let resp = next.run(req).await;
     let (code, ms) = (resp.status().as_u16(), started.elapsed().as_millis());
-    if code >= 400 {
+    // the screen share page asks for a room every two seconds; "none yet" is its normal answer
+    let expected = code == 404 && path == "/ui/api/screenshare/room";
+    if code >= 400 && !expected {
         tracing::warn!("{code} {method} {path} ({ms}ms) agent: {agent}");
     } else {
         tracing::debug!("{code} {method} {path} ({ms}ms) agent: {agent}");

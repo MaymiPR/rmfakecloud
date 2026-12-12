@@ -23,6 +23,8 @@ const MIGRATIONS: &[&str] = &[
      CREATE TABLE shares (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, owner TEXT NOT NULL, doc_id TEXT NOT NULL, doc_name TEXT NOT NULL, target TEXT NOT NULL, new_doc_id TEXT NOT NULL);
      CREATE TABLE devices (uid TEXT NOT NULL, device_id TEXT NOT NULL, description TEXT NOT NULL, paired_at TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY (uid, device_id));
      CREATE TABLE archive (uid TEXT NOT NULL, doc_id TEXT NOT NULL, name TEXT NOT NULL, doc_type TEXT NOT NULL, archived_at TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (uid, doc_id));",
+    // a name the owner gives a device; what the device calls itself stays in `description`
+    "ALTER TABLE devices ADD COLUMN name TEXT NOT NULL DEFAULT ''",
 ];
 
 fn now() -> String {
@@ -130,10 +132,19 @@ impl Db {
         Ok(())
     }
 
+    /// `description` is the name to show (the owner's, or else the device's own), `model` what the
+    /// device calls itself.
     pub fn devices(&self, uid: &str) -> Result<Vec<Value>> {
-        self.rows("SELECT device_id, description, paired_at, last_seen FROM devices WHERE uid = ?1 ORDER BY last_seen DESC", &[&uid], |r| {
-            Ok(json!({"id": r.get::<_, String>(0)?, "description": r.get::<_, String>(1)?, "pairedAt": r.get::<_, String>(2)?, "lastSeen": r.get::<_, String>(3)?}))
+        self.rows("SELECT device_id, description, paired_at, last_seen, name FROM devices WHERE uid = ?1 ORDER BY last_seen DESC", &[&uid], |r| {
+            let (model, name): (String, String) = (r.get(1)?, r.get(4)?);
+            let shown = if name.is_empty() { model.clone() } else { name.clone() };
+            Ok(json!({"id": r.get::<_, String>(0)?, "description": shown, "model": model, "named": !name.is_empty(), "pairedAt": r.get::<_, String>(2)?, "lastSeen": r.get::<_, String>(3)?}))
         })
+    }
+
+    /// Gives a device a name; an empty name returns to the device's own.
+    pub fn rename_device(&self, uid: &str, device_id: &str, name: &str) -> Result<bool> {
+        Ok(self.conn.lock().unwrap().execute("UPDATE devices SET name = ?3 WHERE uid = ?1 AND device_id = ?2", params![uid, device_id, name])? > 0)
     }
 
     pub fn remove_device(&self, uid: &str, device_id: &str) -> Result<bool> {
@@ -208,6 +219,14 @@ mod tests {
         let devs = db.devices("u").unwrap();
         assert_eq!(devs.len(), 2);
         assert_eq!(devs.iter().find(|d| d["id"] == "old-tablet").unwrap()["pairedAt"], "");
+        // a name given by the owner is shown, survives pairing again, and can be taken back
+        assert!(db.rename_device("u", "tab", "Kitchen tablet").unwrap() && !db.rename_device("u", "nope", "x").unwrap());
+        db.device_paired("u", "tab", "remarkable").unwrap();
+        let tab = db.devices("u").unwrap().into_iter().find(|d| d["id"] == "tab").unwrap();
+        assert_eq!((tab["description"].as_str(), tab["named"].as_bool()), (Some("Kitchen tablet"), Some(true)));
+        db.rename_device("u", "tab", "").unwrap();
+        let tab = db.devices("u").unwrap().into_iter().find(|d| d["id"] == "tab").unwrap();
+        assert_eq!(tab["description"], tab["model"]);
         assert!(db.remove_device("u", "tab").unwrap() && !db.remove_device("u", "tab").unwrap());
 
         db.add_share("alice", "d1", "Paper", "bob", "d2").unwrap();

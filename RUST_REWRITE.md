@@ -33,9 +33,9 @@ here** (no Docker daemon in the workspace).
 
 | Check | What it covers | How to run |
 |---|---|---|
-| Unit tests (84) | storage, hash tree, tokens, Go fixtures (token, profile, cache file), pdf export, ics, email, mqtt, cli | `cargo test` |
+| Unit tests (88) | storage, hash tree, tokens, Go fixtures (token, profile, cache file), pdf export, ics, email, mqtt, cli | `cargo test` |
 | Parity (247 steps) | the same tablet + web ui session against the Go binary and the Rust binary, responses compared; then each server on the other's data directory | `tests/parity/run.sh <go binary>` |
-| End to end (123 checks) | rmapi (pair, mkdir, put, mv, get, rm, both directions with the ui), the added features as two users, mqtt.js signaling, the real ui in headless Chrome | `tests/e2e/run.sh <rmapi binary>` |
+| End to end (127 checks) | rmapi (pair, mkdir, put, mv, get, rm, both directions with the ui), the added features as two users, mqtt.js signaling, the real ui in headless Chrome | `tests/e2e/run.sh <rmapi binary>` |
 | Lint | `cargo clippy --all-targets -- -D warnings` is clean | |
 
 `.github/workflows/rust.yml` runs all of it on push (jobs `test`, `parity`, `e2e`); all three passed on
@@ -153,6 +153,17 @@ Paper Pro Move page side by side.**
   with a graphite grain tile (three densities by pressure) instead of a solid colour. Highlighter and
   shader: see-through, drawn as one path. Colours are the tablet's palette, or the exact colour when the
   page stores one.
+- **Paper size:** each sheet is as large as the screen of the tablet the page was written on. The size is
+  taken from the page itself (newer tablets write it), else from the document's settings
+  (`customZoomPageWidth` / `Height`), else from `RM_PAGE_SIZE` (for example `954x1696` for a Paper Pro Move,
+  `1620x2160` for a Paper Pro), else 1404 x 1872 (reMarkable 1 and 2). The server log says which one was
+  used: `page 1: paper 954x1696 (from the page)`.
+- **Lists:** bullets are dots, second-level bullets rings, check boxes boxes with a tick. Numbered lists
+  are drawn for style code 10, which is **a guess**: no public description of the format lists it. A style
+  code the server does not know is drawn as plain text and named in the log (`text style code N is not
+  known`).
+- **Taps** (the dot on an i, a full stop) are filled dots; as zero-length lines the browser's pdf viewer
+  left them out.
 - **Long pages:** a page scrolled beyond the screen gets a longer sheet.
 - Not drawn: pasted images, and the eraser's effect on older (v3/v5) files beyond what the tablet already
   removed.
@@ -165,11 +176,11 @@ button next to the user name overrides it.
 
 | Where | What |
 |---|---|
-| My files | One list per folder, breadcrumb on top, search over all names, sorting by column, Upload button and drag and drop into the open folder. Each row has a menu (rename, move, share a copy, archive, move to trash); ticking rows shows the same actions for all of them. |
+| My files | One list per folder, breadcrumb on top, search over all names, sorting by column, Upload button and drag and drop into the open folder. Rows can be dragged onto a folder or a breadcrumb to move them (ticked rows travel together). Each row has a menu (rename, move, share a copy, archive, move to trash); ticking rows shows the same actions in a bar that floats over the bottom of the list. |
 | Reader | A document opens as a sheet with page controls (arrow keys work), download as pdf or `.rmdoc`, and the same actions. It reloads when the tablet syncs. |
 | Trash | What was deleted here or on the tablet. Put back, or delete forever. **Change:** deleting in My files now moves to the trash (as the tablet does) instead of deleting at once. |
 | Archive, Activity | As before; the device list moved to Devices. |
-| Devices | Pairing code with the steps, and the paired devices with Unpair. The sidebar shows the device that synced last. |
+| Devices | Pairing code with the steps, and the paired devices with Rename and Unpair. A name is kept on the server only (`PATCH /ui/api/devices/{id}`), the device is not told. The sidebar shows the device that synced last. |
 | Integrations, Users and server, Account | Lists with dialogs. |
 
 `tests/e2e/ui.py` walks all of it in headless Chrome, including dark theme and a phone-sized window.

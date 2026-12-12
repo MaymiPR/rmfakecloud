@@ -297,6 +297,7 @@ Emails, smtp:
 	RM_SMTP_FROM	override the email's From:
 
 Events and storage (all optional):
+	RM_PAGE_SIZE	paper assumed for pages that do not state their size, e.g. 954x1696 (Paper Pro Move), 1620x2160 (Paper Pro); default 1404x1872
 	RM_NATS_URL	forward account events to a NATS server, nats://[user:pass@|token@]host[:4222]
 			subject: rmfakecloud.<user>.<kind>
 	RM_S3_ENDPOINT	mirror the sync data to an S3 compatible store, e.g. http://minio:9000

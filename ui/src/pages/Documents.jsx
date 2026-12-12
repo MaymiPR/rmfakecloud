@@ -69,6 +69,8 @@ export default function Documents() {
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef(null);
   const dragDepth = useRef(0);
+  const carried = useRef([]);
+  const [dropOn, setDropOn] = useState(null);
 
   const load = useCallback(() => {
     apiService.listDocument()
@@ -237,6 +239,35 @@ export default function Documents() {
   const toggle = (id) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   const allPicked = rows.length > 0 && pickedItems.length === rows.length;
 
+  // rows can be dragged onto a folder row or a breadcrumb to move them there; ticked rows travel together
+  const MOVE = "application/x-rmfakecloud-move";
+  const dragRow = (r) => (inTrash ? {} : {
+    draggable: true,
+    onDragStart: (e) => {
+      carried.current = picked.includes(r.id) ? pickedItems : [r];
+      e.dataTransfer.setData(MOVE, carried.current.map((i) => i.id).join(","));
+      e.dataTransfer.effectAllowed = "move";
+    },
+    onDragEnd: () => { carried.current = []; setDropOn(null); },
+  });
+  // `id` is a folder id, or "" for My files
+  const dropInto = (id) => {
+    const takes = (e) => e.dataTransfer.types.includes(MOVE) && !carried.current.some((i) => i.id === id);
+    return {
+      onDragOver: (e) => { if (takes(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; if (dropOn !== id) setDropOn(id); } },
+      onDragLeave: () => setDropOn((d) => (d === id ? null : d)),
+      onDrop: (e) => {
+        if (!takes(e)) return;
+        e.preventDefault();
+        const items = carried.current;
+        carried.current = [];
+        setDropOn(null);
+        each(items, (it) => apiService.moveDocument(it.id, id), "Moved", "Could not move");
+      },
+    };
+  };
+  const dropClass = (id) => (dropOn === id ? "drop-target" : "");
+
   const crumbs = [];
   for (let at = here; at; at = at.parent ? index.get(at.parent.id) : null) crumbs.unshift(at.entry);
 
@@ -269,9 +300,9 @@ export default function Documents() {
         <div>
           {inTrash ? <h1>Trash</h1> : (
             <div className="crumbs" role="heading" aria-level="1">
-              {crumbs.length === 0 ? "My files" : <Link to="/documents">My files</Link>}
+              {crumbs.length === 0 ? "My files" : <Link to="/documents" className={dropClass("")} {...dropInto("")}>My files</Link>}
               {crumbs.map((c, i) => (
-                <span key={c.id}><i>/</i> {i === crumbs.length - 1 ? c.name : <Link to={`/documents/${c.id}`}>{c.name}</Link>}</span>
+                <span key={c.id}><i>/</i> {i === crumbs.length - 1 ? c.name : <Link to={`/documents/${c.id}`} className={dropClass(c.id)} {...dropInto(c.id)}>{c.name}</Link>}</span>
               ))}
             </div>
           )}
@@ -294,7 +325,7 @@ export default function Documents() {
       {busy && <div className="notice"><span className="spinner" /> {busy}</div>}
 
       {pickedItems.length > 0 && (
-        <div className="selection">
+        <div className="selection" role="toolbar" aria-label="Actions for the selection">
           <b>{pickedItems.length} selected</b>
           {inTrash ? (
             <>
@@ -334,7 +365,7 @@ export default function Documents() {
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.id} className={picked.includes(r.id) ? "picked" : ""}>
+              <tr key={r.id} className={`${picked.includes(r.id) ? "picked" : ""} ${dropClass(r.id)}`} {...dragRow(r)} {...(r.isFolder && !inTrash ? dropInto(r.id) : {})}>
                 <td className="tight">
                   <input type="checkbox" aria-label={`Select ${r.name}`} checked={picked.includes(r.id)} onChange={() => toggle(r.id)} />
                 </td>
@@ -342,7 +373,7 @@ export default function Documents() {
                   {inTrash ? (
                     <span className="name-cell"><Icon name={iconOf(r)} label={kindOf(r)} /><span>{r.name}</span></span>
                   ) : (
-                    <Link className="name-cell" to={`/documents/${r.id}`}><Icon name={iconOf(r)} label={kindOf(r)} /><span>{r.name}</span></Link>
+                    <Link className="name-cell" draggable={false} to={`/documents/${r.id}`}><Icon name={iconOf(r)} label={kindOf(r)} /><span>{r.name}</span></Link>
                   )}
                 </td>
                 <td className="num hide-small">{r.isFolder ? `${(r.children || []).length} ${(r.children || []).length === 1 ? "item" : "items"}` : size(r.size)}</td>

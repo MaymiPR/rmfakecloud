@@ -169,6 +169,7 @@ class ApiServices {
   listEvents() { return this.getJson("events"); }
   listEmails() { return this.getJson("emails"); }
   listDevices() { return this.getJson("devices"); }
+  renameDevice(id, name) { return this.send("PATCH", `devices/${encodeURIComponent(id)}`, { name }); }
   removeDevice(id) { return this.send("DELETE", `devices/${encodeURIComponent(id)}`); }
   serverLog() { return this.getJson("admin/logs"); }
   download(id, exportType) {

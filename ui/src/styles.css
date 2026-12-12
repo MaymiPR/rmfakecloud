@@ -492,7 +492,8 @@ input[type="radio"] {
   background: var(--hover);
 }
 
-.ruled tr.picked {
+.ruled tr.picked,
+.ruled tbody tr.picked:hover {
   background: var(--pen-soft);
 }
 
@@ -605,19 +606,43 @@ a.name-cell:hover span {
   padding-left: 2.1rem;
 }
 
+/* floats over the bottom of the list, so ticking a row never moves the rows */
 .selection {
+  position: fixed;
+  z-index: 20;
+  bottom: 1.25rem;
+  left: calc(15rem + (100vw - 15rem) / 2);
+  transform: translateX(-50%);
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.4rem 0.5rem 0.4rem 0.75rem;
-  margin-bottom: 0.5rem;
-  border-radius: var(--radius);
-  background: var(--pen-soft);
+  max-width: calc(100vw - 17rem);
+  padding: 0.5rem 0.5rem 0.5rem 1rem;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: var(--sheet-shadow);
+  white-space: nowrap;
 }
 
 .selection b {
   font-weight: 500;
-  margin-right: auto;
+  margin-right: 0.75rem;
+}
+
+.ruled tr[draggable="true"] {
+  -webkit-user-drag: element;
+}
+
+.ruled tr.drop-target,
+.ruled tbody tr.drop-target:hover {
+  background: var(--pen-soft);
+  box-shadow: inset 0 0 0 2px var(--pen);
+}
+
+.crumbs a.drop-target {
+  color: var(--pen);
+  text-decoration: underline;
 }
 
 .drop {
@@ -1002,6 +1027,12 @@ dialog.sheet .sheet-text {
 
   .hide-small {
     display: none;
+  }
+
+  .selection {
+    left: 50%;
+    max-width: calc(100vw - 1rem);
+    overflow-x: auto;
   }
 
   .search {

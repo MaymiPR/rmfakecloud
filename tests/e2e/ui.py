@@ -115,8 +115,24 @@ with sync_playwright() as p:
     page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
     check(True, "Put back returns it to My files")
 
-    # archive with the selection bar, restore from the archive page
+    # dragging a row onto a folder moves it there; onto the breadcrumb moves it back out
+    row("renamed in the browser").drag_to(row("Books"))
+    page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('renamed in the browser'))", timeout=15000)
+    row("Books").get_by_role("link").click()
+    page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
+    check(True, "a row dragged onto a folder moves into it")
+    row("renamed in the browser").drag_to(page.locator(".crumbs").get_by_role("link", name="My files"))
+    page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('renamed in the browser'))", timeout=15000)
+    page.locator(".crumbs").get_by_role("link", name="My files").click()
+    page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
+    check(True, "a row dragged onto the breadcrumb moves back out")
+
+    # ticking a row shows the actions without moving the list
+    before = row("renamed in the browser").bounding_box()["y"]
     row("renamed in the browser").locator("input[type=checkbox]").check()
+    page.locator(".selection").wait_for(timeout=5000)
+    check(row("renamed in the browser").bounding_box()["y"] == before, "the list stays put when a row is ticked")
+    shot("selection")
     page.locator(".selection").get_by_role("button", name="Archive").click()
     shot("confirm")
     page.locator("dialog").get_by_role("button", name="Archive").click()
@@ -164,6 +180,11 @@ with sync_playwright() as p:
     page.get_by_role("button", name="Unpair").first.wait_for(timeout=15000)
     check(True, "devices page lists the paired client")
     shot("devices")
+    page.locator("tr", has_text="desktop").get_by_role("button", name="Rename").click()
+    page.locator("dialog input[type=text]").fill("Work laptop")
+    page.get_by_role("button", name="Save name").click()
+    page.wait_for_selector("tr:has-text('Work laptop')", timeout=15000)
+    check(True, "a device is renamed")
     first = page.inner_text("output")
     page.get_by_role("button", name="New code").click()
     page.wait_for_function("(old) => { const t = document.querySelector('output').innerText; return t && t !== old; }", arg=first, timeout=15000)
