@@ -2,10 +2,12 @@
 //!
 //! The file is a list of blocks; each has a small header and tagged values. Read here: the scene tree
 //! (layers and groups, their order and visibility), pen strokes, highlighted pdf text, and the typed
-//! text with its paragraph styles. The typed text is laid out with approximated font metrics, so line
-//! breaks can differ slightly from the tablet's.
+//! text with its paragraph styles. The typed text is laid out as the tablet lays it out, with open fonts of nearly
+//! the same widths as its own (see `fonts`).
 
 use crate::export::{Line, Page, Point, Rect, TextRun};
+use crate::fonts::{self, Face};
+use crate::templates::{Seg, Shape};
 use anyhow::{anyhow, bail, Result};
 use std::collections::{BTreeSet, HashMap};
 
@@ -314,8 +316,7 @@ struct RootText {
     /// (id, left, right, glyph), one entry per character
     chars: Vec<(Id, Id, Id, Glyph)>,
     /// paragraph style by the id of the newline before the paragraph (END for the first)
-    /// (when it was set, style code, list depth)
-    styles: HashMap<Id, (Id, u8, u8)>,
+    styles: HashMap<Id, Style>,
     x: f32,
     y: f32,
     width: f32,
@@ -359,17 +360,17 @@ fn root_text(mut r: Reader) -> Result<RootText> {
             let mut v = f.subblock(2)?;
             v.tag(1, TAG_BYTE1)?;
             let code = v.u8()?;
-            // indented list items carry two more values; the low four bits of the second are the depth
-            let mut depth = 0;
+            // newer software adds two values: a kind and a word holding the list depth and a check box's state
+            let (mut kind, mut word) = (None, None);
             if v.has_tag(2, TAG_BYTE1) {
-                v.u8()?;
+                kind = Some(v.u8()?);
                 if v.has_tag(3, TAG_BYTE4) {
-                    depth = (v.u32()? & 0xF) as u8;
+                    word = Some(v.u32()?);
                 }
             }
             // the newest write wins
-            if t.styles.get(&char_id).is_none_or(|(old, _, _)| stamp >= *old) {
-                t.styles.insert(char_id, (stamp, code, depth));
+            if t.styles.get(&char_id).is_none_or(|old| stamp >= old.stamp) {
+                t.styles.insert(char_id, Style { stamp, code, kind, word });
             }
         }
     }
@@ -383,29 +384,60 @@ fn root_text(mut r: Reader) -> Result<RootText> {
     Ok(t)
 }
 
-const STYLE_HEADING: u8 = 2;
-const STYLE_BOLD: u8 = 3;
-
-/// What stands in front of a paragraph. Codes 4 to 7 are in rmscene; 8 to 11 were read off a page
-/// written on a Paper Pro Move with software 3.29, where each list kind has a second code for
-/// indented items.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Marker {
-    None,
-    Bullet,
-    Checkbox(bool),
-    Number,
+/// A paragraph's style as stored: the style code, and on newer software a kind and a word with more (for kind 3:
+/// the list depth in the low four bits, a check box's state from bit 8).
+#[derive(Clone, Copy, Debug)]
+struct Style {
+    stamp: Id,
+    code: u8,
+    kind: Option<u8>,
+    word: Option<u32>,
 }
 
-fn marker(code: u8) -> Option<Marker> {
-    Some(match code {
-        0..=3 => Marker::None,
-        4 | 5 => Marker::Bullet,
-        6 | 8 => Marker::Checkbox(false),
-        7 | 9 => Marker::Checkbox(true),
-        10 | 11 => Marker::Number,
-        _ => return None,
-    })
+/// What a paragraph is. Codes 0 to 7 are in rmscene; 8 to 11 and the extra values were read off pages written on a
+/// Paper Pro Move with software 3.29 (rMObsidian), where each list kind has a second code for indented items.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    Body,
+    Title,
+    Subheading1,
+    Subheading2,
+    Bullet,
+    Number,
+    Check(Tick),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Tick {
+    Open,
+    Done,
+    /// a box with some of the boxes under it ticked
+    Part,
+}
+
+/// The kind and list level of a paragraph.
+fn kind_of(style: Option<&Style>) -> (Kind, usize) {
+    let Some(st) = style else { return (Kind::Body, 0) };
+    let (code, word) = (st.code, st.word.unwrap_or(0));
+    let extended = st.kind == Some(3);
+    let level = if extended { (word & 0xF) as usize } else if matches!(code, 5 | 8 | 9 | 11) { 1 } else { 0 };
+    let state = if extended { word >> 8 } else { 0 };
+    let kind = match code {
+        0 | 1 => Kind::Body,
+        2 => Kind::Title,
+        3 if st.kind == Some(2) && st.word == Some(3) => Kind::Subheading1,
+        3 => Kind::Subheading2,
+        4 | 5 => Kind::Bullet,
+        10 | 11 => Kind::Number,
+        6..=9 if matches!(code, 7 | 9) || state & 1 == 1 => Kind::Check(Tick::Done),
+        6..=9 if state == 2 => Kind::Check(Tick::Part),
+        6..=9 => Kind::Check(Tick::Open),
+        other => {
+            tracing::info!("text style code {other} is not known to this server, the paragraph is drawn as plain text");
+            Kind::Body
+        }
+    };
+    (kind, level.min(8))
 }
 
 /// The label of a numbered item: 1. 2. 3. on the first level, a. b. c. on the second, i. ii. iii. below.
@@ -435,41 +467,127 @@ fn number_label(depth: usize, n: usize) -> String {
     }
 }
 
-/// Where the first line starts above the text's own y, and the line pitch of the tablet (from rmc).
-const TEXT_TOP_Y: f32 = -88.0;
-const LINE_HEIGHT: f32 = 70.0;
-const HEADING_HEIGHT: f32 = 150.0;
-const TEXT_SIZE: f32 = 40.0;
-const HEADING_SIZE: f32 = 64.0;
-const INDENT: f32 = 48.0;
-
-/// Helvetica advance widths for the printable ascii characters, in 1/1000 of the font size.
-const WIDTHS: [u16; 95] = [
-    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556,
-    556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778,
-    722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222,
-    500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
-];
-
-fn advance(c: char, size: f32, bold: bool) -> f32 {
-    let w = if (' '..='~').contains(&c) { WIDTHS[c as usize - 32] } else { 556 };
-    w as f32 / 1000.0 * size * if bold { 1.07 } else { 1.0 }
+/// How a kind of paragraph is set, in page units, measured from a page of a Paper Pro Move with software 3.29
+/// (rMObsidian): the face, the size, from the top of a line to its baseline, from the baseline to the next
+/// paragraph's line top, and the distance between the baselines of a paragraph that wraps.
+struct Set {
+    face: Face,
+    size: f32,
+    above: f32,
+    below: f32,
+    pitch: f32,
 }
+
+const BODY: Set = Set { face: Face::Sans, size: 30.0, above: 46.0, below: 22.0, pitch: 68.0 };
+const TITLE: Set = Set { face: Face::Serif, size: 66.0, above: 139.0, below: 30.0, pitch: 86.0 };
+const SUB1: Set = Set { face: Face::Serif, size: 50.0, above: 81.0, below: 20.0, pitch: 66.0 };
+const SUB2: Set = Set { face: Face::SansSemiBold, size: 33.5, above: 66.0, below: 13.5, pitch: 48.0 };
+/// extra space above the very first line
+const FIRST_PAD: f32 = 7.0;
+/// list text, from the left of the text box, and more per level
+const LIST_X: f32 = 52.0;
+const LEVEL_X: f32 = 47.0;
+/// ink written next to a line is stored relative to a point this far above its baseline (as in rmc)
+pub(crate) const ANCHOR_UP: f32 = 70.0;
+/// the colour of typed text and its marks
+const TEXT_INK: crate::templates::Rgb = (0.122, 0.122, 0.122);
+
+fn set_of(kind: Kind) -> &'static Set {
+    match kind {
+        Kind::Title => &TITLE,
+        Kind::Subheading1 => &SUB1,
+        Kind::Subheading2 => &SUB2,
+        _ => &BODY,
+    }
+}
+
+/// A letter as stored: its id, the character, bold, italic.
+type Letter = (Id, char, bool, bool);
 
 struct Cell {
     id: Id,
     c: char,
-    font: u8,
+    face: Face,
 }
 
-/// Lays the text out. Returns the text runs, drawn decorations (check boxes) and, for every character,
-/// the top of its line: strokes written next to text are stored relative to that.
-fn layout(t: &RootText) -> (Vec<TextRun>, Vec<Line>, HashMap<Id, f32>) {
+/// Splits a paragraph into lines that fit `room`, breaking after spaces (a word longer than a line is cut).
+fn wrap(cells: &[Cell], room: f32, size: f32) -> Vec<&[Cell]> {
+    let mut lines = Vec::new();
+    let (mut from, mut width, mut last_space) = (0usize, 0.0f32, None::<usize>);
+    for i in 0..cells.len() {
+        let a = fonts::advance(cells[i].face, cells[i].c, size);
+        if i > from && width + a > room && cells[i].c != ' ' {
+            let cut = last_space.filter(|s| *s >= from).map(|s| s + 1).unwrap_or(i);
+            lines.push(&cells[from..cut]);
+            from = cut;
+            width = cells[from..i].iter().map(|c| fonts::advance(c.face, c.c, size)).sum();
+            last_space = cells[from..i].iter().rposition(|c| c.c == ' ').map(|p| p + from);
+        }
+        width += a;
+        if cells[i].c == ' ' {
+            last_space = Some(i);
+        }
+    }
+    lines.push(&cells[from..]);
+    lines
+}
+
+fn shape(segs: Vec<Seg>, stroke: Option<(crate::templates::Rgb, f64)>, fill: Option<crate::templates::Rgb>) -> Shape {
+    Shape { segs, stroke: stroke.map(|s| s.0), fill, width: stroke.map(|s| s.1).unwrap_or(0.0) }
+}
+
+/// A circle as four curves.
+fn circle(cx: f64, cy: f64, r: f64) -> Vec<Seg> {
+    let k = 0.5523 * r;
+    vec![
+        Seg::M(cx + r, cy),
+        Seg::C(cx + r, cy + k, cx + k, cy + r, cx, cy + r),
+        Seg::C(cx - k, cy + r, cx - r, cy + k, cx - r, cy),
+        Seg::C(cx - r, cy - k, cx - k, cy - r, cx, cy - r),
+        Seg::C(cx + k, cy - r, cx + r, cy - k, cx + r, cy),
+        Seg::Z,
+    ]
+}
+
+/// The mark in front of a list item whose text starts at `x`: a dot, a ring, then a dash for deeper levels; a check
+/// box (ticked: filled with a white tick; partly: with a dash) ending 17 before the text.
+fn marker(kind: Kind, level: usize, x: f32, baseline: f32, out: &mut Vec<Shape>) {
+    let (x, b) = (x as f64, baseline as f64);
+    match kind {
+        Kind::Bullet => {
+            let (cx, cy) = (x - 22.0, b - 7.5);
+            out.push(match level {
+                0 => shape(circle(cx, cy, 3.2), None, Some(TEXT_INK)),
+                1 => shape(circle(cx, cy, 3.6), Some((TEXT_INK, 1.6)), None),
+                _ => shape(vec![Seg::M(cx - 4.0, cy), Seg::L(cx + 4.0, cy)], Some((TEXT_INK, 1.8)), None),
+            });
+        }
+        Kind::Check(tick) => {
+            let (s, bx, by) = (23.0, x - 40.0, b - 23.0);
+            let rect = |inset: f64| vec![Seg::M(bx + inset, by + inset), Seg::L(bx + s - inset, by + inset), Seg::L(bx + s - inset, by + s - inset), Seg::L(bx + inset, by + s - inset), Seg::Z];
+            if tick == Tick::Done {
+                out.push(shape(rect(0.0), None, Some(TEXT_INK)));
+                out.push(shape(vec![Seg::M(bx + 5.0, by + 12.0), Seg::L(bx + 9.5, by + 16.5), Seg::L(bx + 18.0, by + 7.0)], Some(((1.0, 1.0, 1.0), 2.6)), None));
+            } else {
+                out.push(shape(rect(0.9), Some((TEXT_INK, 1.8)), None));
+                if tick == Tick::Part {
+                    out.push(shape(vec![Seg::M(bx + 6.0, by + s / 2.0), Seg::L(bx + s - 6.0, by + s / 2.0)], Some((TEXT_INK, 2.4)), None));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Lays the text out like the tablet does. Returns the lines of text, the marks of lists (and the line through
+/// ticked items), and for every character the point its line's ink is stored relative to.
+fn layout(t: &RootText) -> (Vec<TextRun>, Vec<Shape>, HashMap<Id, f32>) {
     let seq: Vec<(Id, Id, Id)> = t.chars.iter().map(|c| (c.0, c.1, c.2)).collect();
-    // paragraphs: (id of the newline before it, cells)
-    let mut paragraphs: Vec<(Id, Vec<Cell>)> = vec![(END, Vec::new())];
+    let order = sequence(&seq);
+    // paragraphs: (id of the newline before it, its letters with their inline bold and italic)
+    let mut paragraphs: Vec<(Id, Vec<Letter>)> = vec![(END, Vec::new())];
     let (mut bold, mut italic) = (false, false);
-    for i in sequence(&seq) {
+    for &i in &order {
         let (id, _, _, g) = t.chars[i];
         match g {
             Glyph::Deleted => {}
@@ -479,104 +597,109 @@ fn layout(t: &RootText) -> (Vec<TextRun>, Vec<Line>, HashMap<Id, f32>) {
             Glyph::Format(4) => italic = false,
             Glyph::Format(_) => {}
             Glyph::Char('\n') => paragraphs.push((id, Vec::new())),
-            Glyph::Char(c) => paragraphs.last_mut().unwrap().1.push(Cell { id, c, font: bold as u8 | (italic as u8) << 1 }),
+            Glyph::Char(c) => paragraphs.last_mut().unwrap().1.push((id, c, bold, italic)),
         }
     }
-    let mut runs = Vec::new();
-    let mut marks = Vec::new();
-    let mut anchors = HashMap::new();
-    let left = t.x;
-    let mut top = t.y + TEXT_TOP_Y;
-    anchors.insert(ANCHOR_TOP, top);
-    let has_text = paragraphs.iter().any(|p| !p.1.is_empty());
+    let (mut runs, mut marks, mut anchors) = (Vec::new(), Vec::new(), HashMap::new());
     let mut counters: Vec<usize> = Vec::new();
-    for (start, cells) in &paragraphs {
-        let (style, depth) = t.styles.get(start).map(|s| (s.1, s.2 as usize)).unwrap_or((1, 0));
-        let kind = marker(style).unwrap_or_else(|| {
-            tracing::info!("text style code {style} is not known to this server, the paragraph is drawn as plain text");
-            Marker::None
-        });
-        // the odd list codes are the indented ones; a depth they do not state is one level
-        let depth = if kind != Marker::None && matches!(style, 5 | 8 | 9 | 11) { depth.clamp(1, 8) } else { 0 };
-        if kind == Marker::Number {
-            counters.resize(depth + 1, 0);
-            counters[depth] += 1;
-        } else if kind == Marker::None {
-            counters.clear();
-        }
-        let (size, pitch) = if style == STYLE_HEADING { (HEADING_SIZE, HEADING_HEIGHT) } else { (TEXT_SIZE, LINE_HEIGHT) };
-        let forced_bold = matches!(style, STYLE_HEADING | STYLE_BOLD);
-        // where the marker sits, and where the text starts
-        let slot = left + depth as f32 * INDENT;
-        let indent = if kind == Marker::None { 0.0 } else { (depth + 1) as f32 * INDENT };
-        anchors.insert(*start, top);
-        // break into lines at spaces
-        let room = (t.width - indent).max(size * 4.0);
-        let mut lines: Vec<&[Cell]> = Vec::new();
-        let (mut from, mut width, mut last_space, mut i) = (0usize, 0.0f32, None::<usize>, 0usize);
-        while i < cells.len() {
-            let a = advance(cells[i].c, size, forced_bold || cells[i].font & 1 != 0);
-            if cells[i].c == ' ' {
-                last_space = Some(i);
+    let mut baseline: Option<f32> = None;
+    let mut first_baseline = None;
+    let mut below = 0.0;
+    for (start, chars) in &paragraphs {
+        let (kind, level) = kind_of(t.styles.get(start));
+        let set = set_of(kind);
+        let b = match baseline {
+            None => t.y + FIRST_PAD + set.above,
+            Some(b) => b + below + set.above,
+        };
+        first_baseline.get_or_insert(b);
+        let cells: Vec<Cell> = chars
+            .iter()
+            .map(|&(id, c, bo, it)| {
+                let mut face = set.face;
+                if bo {
+                    face = face.bold();
+                }
+                if it {
+                    face = face.italic();
+                }
+                Cell { id, c, face }
+            })
+            .collect();
+        let listed = matches!(kind, Kind::Bullet | Kind::Number | Kind::Check(_));
+        let label = if kind == Kind::Number {
+            counters.truncate(level + 1);
+            counters.resize(level + 1, 0);
+            counters[level] += 1;
+            Some(number_label(level, counters[level]))
+        } else {
+            if kind != Kind::Body || !cells.is_empty() {
+                counters.clear();
             }
-            if width + a > room && i > from && cells[i].c != ' ' {
-                let cut = last_space.filter(|s| *s >= from).map(|s| s + 1).unwrap_or(i);
-                lines.push(&cells[from..cut]);
-                from = cut;
-                width = cells[from..=i].iter().map(|c| advance(c.c, size, forced_bold || c.font & 1 != 0)).sum();
-                last_space = None;
-            } else {
-                width += a;
-            }
-            i += 1;
-        }
-        lines.push(&cells[from..]);
+            None
+        };
+        let left = t.x + if listed { LIST_X + level as f32 * LEVEL_X } else { 0.0 };
+        let lines = if cells.is_empty() { vec![&cells[..]] } else { wrap(&cells, t.x + t.width - left, set.size) };
+        anchors.insert(*start, b - ANCHOR_UP);
+        let mut line_base = b;
         for (n, line) in lines.iter().enumerate() {
-            let baseline = top + pitch * 0.74;
-            if n == 0 && has_text {
-                let cy = baseline - size * 0.3;
-                let pt = |x, y| Point { x, y, width: 2.5, pressure: 0.5, ..Default::default() };
-                let mark = |points| Line { brush: 17, color: 0, rgb: None, scale: 2.0, points };
-                match kind {
-                    // a filled dot, then a ring
-                    Marker::Bullet if depth == 0 => marks.push(mark(vec![Point { x: slot + INDENT * 0.42, y: cy, width: 11.0, pressure: 0.5, ..Default::default() }])),
-                    // the tablet draws the third level and below as a dash
-                    Marker::Bullet if depth >= 2 => marks.push(mark(vec![pt(slot + INDENT * 0.42 - 8.0, cy), pt(slot + INDENT * 0.42 + 8.0, cy)])),
-                    Marker::Bullet => {
-                        let (cx, r) = (slot + INDENT * 0.42, 5.5);
-                        marks.push(mark((0..=12).map(|i| {
-                            let a = i as f32 * std::f32::consts::TAU / 12.0;
-                            pt(cx + r * a.cos(), cy + r * a.sin())
-                        }).collect()));
-                    }
-                    Marker::Checkbox(checked) => {
-                        let (x, s) = (slot + 2.0, 28.0);
-                        let (y0, y1) = (cy - s / 2.0, cy + s / 2.0);
-                        marks.push(mark(vec![pt(x, y0), pt(x + s, y0), pt(x + s, y1), pt(x, y1), pt(x, y0)]));
-                        if checked {
-                            marks.push(mark(vec![pt(x + 6.0, cy + 1.0), pt(x + 12.0, y1 - 7.0), pt(x + s - 5.0, y0 + 7.0)]));
-                        }
-                    }
-                    Marker::Number => runs.push(TextRun { x: slot, y: baseline, size, font: 0, text: number_label(depth, counters[depth]) }),
-                    Marker::None => {}
+            if n > 0 {
+                line_base += set.pitch;
+            }
+            if n == 0 {
+                marker(kind, level, left, line_base, &mut marks);
+                if let Some(label) = &label {
+                    let w = fonts::width(Face::Sans, label, set.size);
+                    runs.push(TextRun { x: left - 17.0 - w, y: line_base, size: set.size, face: Face::Sans, text: label.clone() });
                 }
             }
-            let mut x = left + indent;
+            let mut x = left;
+            let mut end = left;
             let mut run: Option<TextRun> = None;
             for cell in line.iter() {
-                anchors.insert(cell.id, top);
-                let font = cell.font | forced_bold as u8;
-                if run.as_ref().is_some_and(|r| r.font != font) {
+                anchors.insert(cell.id, line_base - ANCHOR_UP);
+                if run.as_ref().is_some_and(|r| r.face != cell.face) {
                     runs.extend(run.take());
                 }
-                run.get_or_insert_with(|| TextRun { x, y: baseline, size, font, text: String::new() }).text.push(cell.c);
-                x += advance(cell.c, size, font & 1 != 0);
+                run.get_or_insert_with(|| TextRun { x, y: line_base, size: set.size, face: cell.face, text: String::new() }).text.push(cell.c);
+                let a = fonts::advance(cell.face, cell.c, set.size);
+                if !cell.c.is_whitespace() {
+                    end = x + a;
+                }
+                x += a;
             }
             runs.extend(run.filter(|r| !r.text.trim().is_empty()));
-            top += pitch;
+            if kind == Kind::Check(Tick::Done) && end > left {
+                let y = (line_base - set.size * 0.3) as f64;
+                marks.push(shape(vec![Seg::M(left as f64, y), Seg::L(end as f64, y)], Some((TEXT_INK, 2.0)), None));
+            }
+        }
+        baseline = Some(line_base);
+        below = set.below;
+    }
+    let last = baseline.unwrap_or(t.y);
+    // ink can be anchored to a letter that was deleted later, or to a formatting code: the tablet keeps them in
+    // place, so the ink stays on the line of the next letter still there
+    let mut pending = Vec::new();
+    let mut seen: Option<f32> = None;
+    for &i in &order {
+        let id = t.chars[i].0;
+        match anchors.get(&id).copied() {
+            Some(y) => {
+                seen = Some(y);
+                for p in pending.drain(..) {
+                    anchors.insert(p, y);
+                }
+            }
+            None => pending.push(id),
         }
     }
-    anchors.insert(ANCHOR_BOTTOM, top);
+    let fill = seen.unwrap_or(last - ANCHOR_UP);
+    for p in pending {
+        anchors.insert(p, fill);
+    }
+    anchors.insert(ANCHOR_TOP, first_baseline.unwrap_or(last) - ANCHOR_UP);
+    anchors.insert(ANCHOR_BOTTOM, last);
     (runs, marks, anchors)
 }
 
@@ -677,7 +800,7 @@ pub fn parse(data: &[u8]) -> Result<Page> {
         Some(t) => {
             let (runs, marks, a) = layout(t);
             page.text = runs;
-            page.lines = marks;
+            page.shapes = marks;
             anchors = a;
         }
         None => {
@@ -704,6 +827,18 @@ pub fn parse(data: &[u8]) -> Result<Page> {
     page.lines.iter_mut().flat_map(|l| l.points.iter_mut()).for_each(|p| p.x += half);
     page.rects.iter_mut().for_each(|r| r.x += half);
     page.text.iter_mut().for_each(|t| t.x += half);
+    let h = half as f64;
+    for seg in page.shapes.iter_mut().flat_map(|s| s.segs.iter_mut()) {
+        match seg {
+            Seg::M(x, _) | Seg::L(x, _) => *x += h,
+            Seg::C(a, _, c, _, e, _) => {
+                *a += h;
+                *c += h;
+                *e += h;
+            }
+            Seg::Z => {}
+        }
+    }
     Ok(page)
 }
 
@@ -788,14 +923,15 @@ mod tests {
         let p = page("Bold_Heading_Bullet_Normal.rm");
         let w = words(&p);
         assert_eq!(w, "A|new line|B is a letter of the alphabet|C");
-        assert!(p.text.iter().any(|r| r.size > TEXT_SIZE), "a heading is bigger");
-        assert!(p.text.iter().any(|r| r.font & 1 == 1) && p.text.iter().any(|r| r.font & 1 == 0));
-        // the bullet is drawn as a mark
-        assert!(!p.lines.is_empty());
+        assert!(p.text.iter().any(|r| r.size > BODY.size), "a heading is bigger");
+        assert!(p.text.iter().any(|r| r.face != Face::Sans) && p.text.iter().any(|r| r.face == Face::Sans));
+        // the bullet is drawn as a mark, not as ink
+        assert!(!p.shapes.is_empty() && p.lines.is_empty());
         let boxes = page("keyboard-checkboxes-and-bullets.rm");
-        assert_eq!(boxes.lines.iter().filter(|l| l.points.len() == 5).count(), 3, "check boxes are drawn");
-        assert_eq!(boxes.lines.iter().filter(|l| l.points.len() == 1 && l.points[0].width > 8.0).count(), 1, "the bullet is a dot");
-        assert_eq!(boxes.lines.iter().filter(|l| l.points.len() == 3).count(), 2, "two are ticked");
+        let rects = |p: &Page| p.shapes.iter().filter(|s| s.segs.len() == 5).count();
+        assert_eq!(rects(&boxes), 3, "check boxes are drawn");
+        assert_eq!(boxes.shapes.iter().filter(|s| s.segs.len() == 6 && s.fill.is_some()).count(), 1, "the bullet is a dot");
+        assert_eq!(boxes.shapes.iter().filter(|s| s.stroke == Some((1.0, 1.0, 1.0))).count(), 2, "two are ticked");
     }
 
     #[test]
@@ -806,12 +942,14 @@ mod tests {
         let (runs, _, anchors) = layout(&t);
         assert!(runs.len() > 3, "{} lines", runs.len());
         for r in &runs {
-            let w: f32 = r.text.chars().map(|c| advance(c, r.size, false)).sum();
+            let w = fonts::width(r.face, r.text.trim_end(), r.size);
             assert!(r.x + w <= -468.0 + 936.0 + 1.0, "line too wide: {}", r.text);
         }
-        // a character on the third line is anchored two lines below the first
-        assert_eq!(anchors[&(1, 10)], 234.0 + TEXT_TOP_Y);
-        assert!(anchors.values().any(|y| *y == 234.0 + TEXT_TOP_Y + 2.0 * LINE_HEIGHT));
+        // the first baseline is 53 below the text's top; ink is anchored 70 above a baseline, lines are 68 apart
+        assert_eq!(runs[0].y, 234.0 + 53.0);
+        assert_eq!(anchors[&(1, 10)], 234.0 + 53.0 - 70.0);
+        assert!(anchors.values().any(|y| *y == 234.0 + 53.0 - 70.0 + 2.0 * 68.0));
+        assert_eq!(anchors[&ANCHOR_TOP], anchors[&(1, 10)]);
     }
 
     #[test]
@@ -820,9 +958,10 @@ mod tests {
         let chars: Vec<(Id, Id, Id, Glyph)> = text.chars().enumerate().map(|(i, c)| ((1, 10 + i as u64), if i == 0 { END } else { (1, 9 + i as u64) }, END, Glyph::Char(c))).collect();
         let newline = |n: usize| (1, 10 + text.match_indices('\n').nth(n).unwrap().0 as u64);
         let mut styles = HashMap::new();
-        styles.insert(END, ((1, 1), 10, 0));
-        styles.insert(newline(0), ((1, 2), 10, 0));
-        styles.insert(newline(2), ((1, 3), 10, 0));
+        let numbered = |n| Style { stamp: (1, n), code: 10, kind: None, word: None };
+        styles.insert(END, numbered(1));
+        styles.insert(newline(0), numbered(2));
+        styles.insert(newline(2), numbered(3));
         let t = RootText { chars, styles, x: -468.0, y: 234.0, width: 936.0 };
         let (runs, _, _) = layout(&t);
         let shown: Vec<&str> = runs.iter().map(|r| r.text.as_str()).collect();
@@ -839,16 +978,21 @@ mod tests {
         let line = |word: &str| p.text.iter().find(|r| r.text == word).unwrap_or_else(|| panic!("no {word} in {}", words(&p)));
         // bullets: each depth starts further right
         assert!(line("Fcd").x < line("Gbfg").x && line("Gbfg").x < line("Gvb").x);
-        // the three bullet marks: a dot, a ring, a dash, each on the line of its text
-        let mark_at = |word: &str, points: usize| p.lines.iter().any(|l| l.brush == 17 && l.points.len() == points && (l.points[0].y - (line(word).y - 12.0)).abs() < 8.0 && l.points[0].x < line(word).x);
-        assert!(mark_at("Fcd", 1) && mark_at("Gbfg", 13) && mark_at("Gvb", 2));
+        // the three bullet marks: a dot, a ring, a dash, each on the line of its text, left of it
+        let mark_at = |word: &str, segs: usize, filled: bool| {
+            p.shapes.iter().any(|s| {
+                let (x, y) = match s.segs[0] { Seg::M(x, y) => (x, y), _ => (f64::MAX, 0.0) };
+                s.segs.len() == segs && s.fill.is_some() == filled && (y - (line(word).y as f64 - 7.5)).abs() < 5.0 && x < line(word).x as f64
+            })
+        };
+        assert!(mark_at("Fcd", 6, true) && mark_at("Gbfg", 6, false) && mark_at("Gvb", 2, false));
         // numbered: 1. then a. then i., each in front of its text
         for (label, text) in [("1.", "Fg"), ("a.", "Fff"), ("i.", "V")] {
             let (l, t) = (line(label), line(text));
             assert!(l.y == t.y && l.x < t.x, "{label} {text}");
         }
         // check boxes: three boxes, and the text of the indented ones moves right
-        assert_eq!(p.lines.iter().filter(|l| l.points.len() == 5 && l.brush == 17 && l.points[0] == l.points[4]).count(), 3);
+        assert_eq!(p.shapes.iter().filter(|s| s.segs.len() == 5).count(), 3);
         assert!(line("Gdg").x < line("Bgfd").x && line("Bgfd").x < line("Cgfb").x);
         // everything is on the paper
         assert!(p.text.iter().all(|r| r.x >= 0.0 && r.x < 820.0), "{:?}", p.text.iter().map(|r| r.x).collect::<Vec<_>>());

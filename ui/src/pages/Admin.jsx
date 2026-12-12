@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import apiService from "../services/api.service";
 import { useAuthState } from "../common/useAuthContext";
 import { logout } from "../common/actions";
@@ -6,7 +6,7 @@ import Icon from "../ui/Icon";
 import Menu from "../ui/Menu";
 import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
-import { fullDate } from "../ui/time";
+import { fullDate, size } from "../ui/time";
 
 function UserDialog({ user, isMe, onClose, onSaved }) {
   const { dispatch } = useAuthState();
@@ -146,6 +146,69 @@ function ServerLog() {
   );
 }
 
+const COPY_COMMAND = "scp 'root@10.11.99.1:/usr/share/remarkable/templates/*.template' .";
+
+// The tablet's page templates, which notebook pages are drawn over. The tablet does not sync them, so they are
+// copied from it once and added here.
+function Templates() {
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const input = useRef(null);
+  const load = useCallback(() => {
+    apiService.listTemplates().then(setData).catch((e) => toast.error(`Could not load the templates: ${reason(e)}`));
+  }, []);
+  useEffect(load, [load]);
+  const add = async (files) => {
+    if (!files.length) return;
+    setBusy(true);
+    try {
+      const res = await apiService.uploadTemplates(files);
+      if (res.saved.length) toast.success(`Added ${res.saved.length} ${res.saved.length === 1 ? "template" : "templates"}`);
+      for (const f of res.refused) toast.error(`${f.file}: ${f.reason}`);
+    } catch (e) {
+      toast.error(`Could not add the templates: ${reason(e)}`);
+    }
+    setBusy(false);
+    load();
+  };
+  const remove = async (name) => {
+    if (!await confirm({ title: `Remove "${name}"?`, text: "Pages that use it are drawn without it until it is added again.", action: "Remove", danger: true })) return;
+    apiService.deleteTemplate(name).then(() => { toast.success("Removed"); load(); }).catch((e) => toast.error(`Could not remove it: ${reason(e)}`));
+  };
+  const list = data?.templates || [];
+  return (
+    <>
+      <div className="actions" style={{ margin: "0.75rem 0" }}>
+        <p className="muted" style={{ margin: 0, marginRight: "auto", maxWidth: "46rem" }}>
+          Notebook pages are drawn over the template they use: lines, grids, planners and the rest. The reMarkable does
+          not sync its templates, so copy them from it once, with the reMarkable connected by USB and developer mode on:
+        </p>
+        <button className="btn primary" onClick={() => input.current.click()} disabled={busy}><Icon name="upload" />Add templates</button>
+        <input ref={input} type="file" accept=".template" multiple hidden onChange={(e) => { add(Array.from(e.target.files)); e.target.value = ""; }} />
+      </div>
+      <pre className="log" style={{ minHeight: 0 }}>{COPY_COMMAND}</pre>
+      <p className="muted">Then choose <b>Add templates</b> and pick every <code>.template</code> file it copied. Lines, grids,
+        dots, margins, checklists and hexagons are drawn without them.</p>
+      {data && (list.length === 0
+        ? <div className="empty"><strong>No templates added yet</strong>Pages that use other templates are drawn on blank paper.</div>
+        : (
+          <table className="ruled">
+            <thead><tr><th>{list.length} {list.length === 1 ? "template" : "templates"}</th><th className="hide-small">Size</th><th /></tr></thead>
+            <tbody>
+              {list.map((t) => (
+                <tr key={t.name}>
+                  <td><span className="name-cell"><Icon name="notebook" /><span>{t.name}</span></span></td>
+                  <td className="num hide-small">{size(t.size)}</td>
+                  <td className="tight"><button className="btn" onClick={() => remove(t.name)} aria-label={`Remove ${t.name}`}>Remove</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ))}
+    </>
+  );
+}
+
 export default function Admin() {
   const [tab, setTab] = useState("users");
   return (
@@ -153,9 +216,10 @@ export default function Admin() {
       <div className="page-head"><div><h1>Users and server</h1></div></div>
       <div className="tabs" role="tablist">
         <button role="tab" aria-selected={tab === "users"} onClick={() => setTab("users")}>Users</button>
+        <button role="tab" aria-selected={tab === "templates"} onClick={() => setTab("templates")}>Page templates</button>
         <button role="tab" aria-selected={tab === "log"} onClick={() => setTab("log")}>Server log</button>
       </div>
-      {tab === "users" ? <Users /> : <ServerLog />}
+      {tab === "users" ? <Users /> : tab === "templates" ? <Templates /> : <ServerLog />}
     </div>
   );
 }

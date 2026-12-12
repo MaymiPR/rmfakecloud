@@ -18,21 +18,23 @@ format the server does not know is left out, and the rest of the document is sti
 |---|---|
 | Layers | In their order, bottom layer first. A layer hidden on the reMarkable is left out, as in the reMarkable's own export |
 | Pens | After the pen models of [rmc](https://github.com/ricklupton/rmc): a ballpoint gets thicker and darker with pressure, a marker and a calligraphy pen follow the tilt, a paintbrush thins out when it moves fast, a pencil and a mechanical pencil leave a graphite grain instead of a solid line, a highlighter and a shader are see-through. Colours are the reMarkable's palette, or the exact colour a page stores |
-| Typed text | In its true order, with headings, bold and italic, in the PDF's built-in Helvetica |
-| Lists | Bullets (a dot, a ring, then a dash for deeper levels), check boxes with their tick, and numbered lists, each at any depth |
+| Typed text | In its true order, laid out like the reMarkable lays it out: titles and the first subheading in a serif, body text, the second subheading, bold and italic in a sans serif, at the sizes and line distances of the reMarkable's screen. Letters are drawn as outlines, and the same text is in the PDF invisibly, so a viewer can search and select it |
 | Ink beside text | Moved to the line of text it was written next to |
 | Highlighted text of a PDF | As a see-through mark over the text |
-| Page background | Drawn from the template's name: lines, margin, checklist, grid and dots, each small, medium or large |
+| Page background | The reMarkable's own template file, when it has been added ([INSTALL.md](INSTALL.md#page-templates)): every path and text of the template, in a light grey. Without the file, lines, margin, checklist, grid, dots and hexagons are drawn from the template's name |
+| Lists | Bullets (a dot, a ring, then a dash for deeper levels), check boxes (a ticked one filled, with its text struck through), and numbered lists, each at any depth |
 | Paper size | The screen of the reMarkable the page was written on: what the page says (current software writes it), else the document's settings, else `RM_PAGE_SIZE`, else the reMarkable 1 and 2's 1404 x 1872 |
 | Long pages | A page scrolled beyond one screen gets a longer sheet |
 
 ## Where it differs from the reMarkable
 
-- **Text font:** the reMarkable's own font cannot be shipped, so typed text is set in Helvetica. A long paragraph can
-  break at a different word than on the reMarkable. Characters outside Western European ones show as `?`.
-- **Templates:** the reMarkable does not sync its template images. Templates other than the five families above
-  (planners, music, perspective and others) leave the page blank, and the server log names them:
-  `page template "..." is not one this server can draw`.
+- **Text font:** the reMarkable's own fonts (reMarkable Sans and reMarkable Serif) cannot be shipped. Typed text is set
+  in [Noto Sans](https://notofonts.github.io/) and [EB Garamond](https://github.com/octaviopardo/EBGaramond12), both
+  under the SIL Open Font License, which have nearly the same widths at the reMarkable's sizes; lines break where they
+  break on the reMarkable, and the letters differ a little in shape. Measured on a Paper Pro Move with software 3.29.
+- **Templates:** the reMarkable does not sync its templates. A page on a template whose file has not been added, and
+  that is not one of the families above, is drawn on blank paper, and the server log names it:
+  `page template "..." is not in the templates folder`. Landscape templates are not drawn yet.
 - **Numbered lists:** numbers are drawn `1.`, `a.`, `i.` by depth. That is a common convention, not checked against
   the reMarkable's screen.
 - **List codes:** the codes for numbered lists and for indented items (8 to 11) are not in any public description of

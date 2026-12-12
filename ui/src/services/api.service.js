@@ -172,6 +172,17 @@ class ApiServices {
   renameDevice(id, name) { return this.send("PATCH", `devices/${encodeURIComponent(id)}`, { name }); }
   removeDevice(id) { return this.send("DELETE", `devices/${encodeURIComponent(id)}`); }
   serverLog() { return this.getJson("admin/logs"); }
+  listTemplates() { return this.getJson("templates"); }
+  deleteTemplate(name) { return this.send("DELETE", `templates/${encodeURIComponent(name)}`); }
+  uploadTemplates(files) {
+    const formData = new FormData();
+    files.forEach((f) => formData.append("file", f));
+    return fetch(`${constants.ROOT_URL}/templates`, { method: "POST", body: formData }).then(async (r) => {
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.error || r.statusText);
+      return body;
+    });
+  }
   download(id, exportType) {
     let url = `${constants.ROOT_URL}/documents/${id}`;
     if (exportType) url += `?type=${exportType}`;

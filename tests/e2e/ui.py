@@ -363,6 +363,31 @@ with sync_playwright() as p:
     page.locator("dialog").get_by_role("button", name="Delete user").click()
     page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('visitor'))", timeout=15000)
     check(True, "a user is deleted")
+    # page templates: a .template file is added, listed and removed; a file that is not one is refused
+    page.get_by_role("tab", name="Page templates").click()
+    page.wait_for_selector("text=No templates added yet", timeout=15000)
+    check("scp" in page.inner_text("pre"), "the templates tab shows how to copy them from the reMarkable")
+    import json, os, tempfile
+    tmp = tempfile.mkdtemp()
+    good = os.path.join(tmp, "E2E Lines.template")
+    with open(good, "w") as f:
+        json.dump({"orientation": "portrait", "constants": [{"pitch": 70}], "items": [{"type": "group",
+                   "boundingBox": {"x": 0, "y": 140, "width": "templateWidth", "height": "pitch"}, "repeat": {"rows": "down"},
+                   "children": [{"type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0]}]}]}, f)
+    bad = os.path.join(tmp, "Broken.template")
+    with open(bad, "w") as f:
+        f.write("not a template")
+    page.locator("input[type=file][accept='.template']").set_input_files([good, bad])
+    page.wait_for_selector("tr:has-text('E2E Lines')", timeout=15000)
+    check(True, "an added template is listed")
+    page.wait_for_selector("text=Broken.template", timeout=15000)
+    check(page.locator("tr", has_text="Broken").count() == 0, "a file that is not a template is refused and named")
+    listed = page.evaluate("async () => (await (await fetch('/ui/api/templates')).json()).templates.map(t => t.name)")
+    check(listed == ["E2E Lines"], "the server keeps the template: %s" % listed)
+    row("E2E Lines").get_by_role("button", name="Remove E2E Lines").click()
+    page.locator("dialog").get_by_role("button", name="Remove").click()
+    page.wait_for_selector("text=No templates added yet", timeout=15000)
+    check(True, "a template is removed")
     page.get_by_role("tab", name="Server log").click()
     page.wait_for_selector("pre", timeout=15000)
     check("level=" in page.inner_text("pre"), "admin page shows the server log")
