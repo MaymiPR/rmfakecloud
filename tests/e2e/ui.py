@@ -417,7 +417,7 @@ with sync_playwright() as p:
     broken = os.path.join(tmp, "Broken.template")
     with open(broken, "w") as f:
         f.write("not a template")
-    page.locator("input[type=file][accept='.template,.zip']").set_input_files([good, broken])
+    page.locator("input[type=file][accept='.template']").set_input_files([good, broken])
     page.wait_for_selector("tr:has-text('E2E Lines')", timeout=15000)
     check(True, "an added template is listed")
     page.wait_for_selector("text=Broken.template", timeout=15000)
@@ -428,19 +428,26 @@ with sync_playwright() as p:
     page.locator("dialog").get_by_role("button", name="Remove").click()
     page.wait_for_selector("text=No templates added yet", timeout=15000)
     check(True, "a template is removed")
-    # the copy command's zip: the server unpacks it
-    import zipfile
-    bundle = os.path.join(tmp, "rm-templates.zip")
-    with zipfile.ZipFile(bundle, "w") as z:
-        z.write(good, "rm-templates/E2E Lines.template")
-        z.writestr("rm-templates/E2E Grid.template", open(good).read())
-        z.writestr("rm-templates/notes.txt", "skipped")
-    page.locator("input[type=file][accept='.template,.zip']").set_input_files([bundle])
+    # files dropped on the tab are added; what is not a .template file in a dropped folder is left out
+    dropped = page.evaluate("""async (text) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File([text], 'E2E Grid.template'));
+        dt.items.add(new File([text], 'E2E Dots.template'));
+        dt.items.add(new File(['x'], 'notes.txt'));
+        const zone = document.querySelector('.template-drop');
+        zone.dispatchEvent(new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dt}));
+        await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 50)));
+        const hint = !!document.querySelector('.template-drop.over');
+        zone.dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dt}));
+        return hint;
+    }""", open(good).read())
+    check(dropped, "dragging over the templates tab shows where to drop")
     page.wait_for_selector("tr:has-text('E2E Grid')", timeout=15000)
+    page.wait_for_selector("tr:has-text('E2E Dots')", timeout=15000)
     listed = page.evaluate("async () => (await (await fetch('/ui/api/templates')).json()).templates.map(t => t.name)")
-    check(listed == ["E2E Grid", "E2E Lines"], "a zip of templates is unpacked into its templates: %s" % listed)
-    check("zip -j rm-templates.zip" in page.inner_text("pre"), "the copy command zips the templates")
-    for n in ("E2E Grid", "E2E Lines"):
+    check(listed == ["E2E Dots", "E2E Grid"], "dropped templates are added: %s" % listed)
+    check("scp 'root@10.11.99.1:/usr/share/remarkable/templates/*.template' ." in page.inner_text("pre"), "the copy command copies the templates as they are")
+    for n in ("E2E Dots", "E2E Grid"):
         row(n).get_by_role("button", name="Remove " + n).click()
         page.locator("dialog").get_by_role("button", name="Remove").click()
         page.wait_for_function("(n) => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes(n))", arg=n, timeout=15000)

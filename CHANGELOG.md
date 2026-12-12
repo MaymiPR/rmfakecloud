@@ -19,15 +19,16 @@ content. The history of the original project before this fork is in its
   browses it, opens its PDF and EPUB files (Google documents as PDF) and saves to it. The administrator registers an
   app with each provider once.
 - **Slack:** pages the reMarkable shares are posted to a channel by a Slack app of your own.
-- **Templates in one file:** the copy command zips the reMarkable's templates into `rm-templates.zip`, and **Add
-  templates** takes the zip; the server unpacks it.
+- **Templates by the folder:** drag the folder of templates copied from the reMarkable onto **Page templates**.
 - **Copy all** in the server log puts every line shown on the clipboard.
 - **Search in the text:** search in My files finds notebooks by their typed text, and by their handwriting when
-  `RM_HANDWRITING_SEARCH` is on, and opens them at the page.
+  the server has MyScript keys (at most 1,000 pages a month, so the free allowance is not used up), and opens them
+  at the page.
 
 ### Improved
 
-- **Typed text** is laid out like the reMarkable lays it out, with open fonts of nearly the same widths as its own, so
+- **Typed text** is laid out like the reMarkable lays it out (measured on a Paper Pro Move's screen: lines 69.5
+  apart, an empty first paragraph as high as a line of text), with open fonts of nearly the same widths as its own, so
   lines break where they break on the reMarkable: titles in a serif, the reMarkable's sizes and line distances, filled
   check boxes with the ticked text struck through, and letters of every language these fonts cover (no more `?`).
   The text stays searchable in the PDF.

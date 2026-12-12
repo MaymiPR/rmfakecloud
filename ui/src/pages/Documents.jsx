@@ -493,7 +493,7 @@ export default function Documents() {
         </section>
       )}
       {searching && hits && !hits.handwriting && (
-        <p className="muted">Typed text is searched. Handwriting is searched too when the server's administrator turns it on.</p>
+        <p className="muted">Typed text is searched. Handwriting is searched too when the server has MyScript keys for handwriting conversion.</p>
       )}
 
       {moving && (

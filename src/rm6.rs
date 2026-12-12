@@ -478,12 +478,13 @@ struct Set {
     pitch: f32,
 }
 
-const BODY: Set = Set { face: Face::Sans, size: 30.0, above: 46.0, below: 22.0, pitch: 68.0 };
+const BODY: Set = Set { face: Face::Sans, size: 30.0, above: 46.5, below: 23.0, pitch: 69.5 };
 const TITLE: Set = Set { face: Face::Serif, size: 66.0, above: 139.0, below: 30.0, pitch: 86.0 };
 const SUB1: Set = Set { face: Face::Serif, size: 50.0, above: 81.0, below: 20.0, pitch: 66.0 };
 const SUB2: Set = Set { face: Face::SansSemiBold, size: 33.5, above: 66.0, below: 13.5, pitch: 48.0 };
-/// extra space above the very first line
-const FIRST_PAD: f32 = 7.0;
+/// extra space above the very first line: its baseline is 63.5 below the text's top. Measured, with the line
+/// distance of 69.5, on a screenshot of a Paper Pro Move (software 3.29.1), where they match to a tenth of a unit.
+const FIRST_PAD: f32 = 17.0;
 /// list text, from the left of the text box, and more per level
 const LIST_X: f32 = 52.0;
 const LEVEL_X: f32 = 47.0;
@@ -607,7 +608,8 @@ fn layout(t: &RootText) -> (Vec<TextRun>, Vec<Shape>, HashMap<Id, f32>) {
     let mut below = 0.0;
     for (start, chars) in &paragraphs {
         let (kind, level) = kind_of(t.styles.get(start));
-        let set = set_of(kind);
+        // an empty paragraph is as high as a line of body text, whatever its style (the tablet's own layout)
+        let set = if chars.is_empty() { &BODY } else { set_of(kind) };
         let b = match baseline {
             None => t.y + FIRST_PAD + set.above,
             Some(b) => b + below + set.above,
@@ -945,10 +947,10 @@ mod tests {
             let w = fonts::width(r.face, r.text.trim_end(), r.size);
             assert!(r.x + w <= -468.0 + 936.0 + 1.0, "line too wide: {}", r.text);
         }
-        // the first baseline is 53 below the text's top; ink is anchored 70 above a baseline, lines are 68 apart
-        assert_eq!(runs[0].y, 234.0 + 53.0);
-        assert_eq!(anchors[&(1, 10)], 234.0 + 53.0 - 70.0);
-        assert!(anchors.values().any(|y| *y == 234.0 + 53.0 - 70.0 + 2.0 * 68.0));
+        // the first baseline is 63.5 below the text's top; ink is anchored 70 above a baseline, lines are 69.5 apart
+        assert_eq!(runs[0].y, 234.0 + 63.5);
+        assert_eq!(anchors[&(1, 10)], 234.0 + 63.5 - 70.0);
+        assert!(anchors.values().any(|y| *y == 234.0 + 63.5 - 70.0 + 2.0 * 69.5));
         assert_eq!(anchors[&ANCHOR_TOP], anchors[&(1, 10)]);
     }
 
@@ -978,6 +980,9 @@ mod tests {
         let line = |word: &str| p.text.iter().find(|r| r.text == word).unwrap_or_else(|| panic!("no {word} in {}", words(&p)));
         // bullets: each depth starts further right
         assert!(line("Fcd").x < line("Gbfg").x && line("Gbfg").x < line("Gvb").x);
+        // where the tablet's screen shows them (a screenshot of the same page, in page units): an empty title on top
+        // is as high as a body line, and lines are 69.5 apart
+        assert_eq!((line("Fcd").y, line("V").y), (784.0, 1131.5));
         // the three bullet marks: a dot, a ring, a dash, each on the line of its text, left of it
         let mark_at = |word: &str, segs: usize, filled: bool| {
             p.shapes.iter().any(|s| {

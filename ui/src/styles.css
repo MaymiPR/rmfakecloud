@@ -1203,3 +1203,15 @@ dialog.sheet .sheet-text {
   background: var(--pen-soft);
   font-weight: 600;
 }
+
+/* page templates: a folder dropped anywhere on the tab adds the templates in it */
+.template-drop {
+  min-height: 60vh;
+  border-radius: var(--radius);
+}
+
+.template-drop.over {
+  outline: 2px dashed var(--pen);
+  outline-offset: 6px;
+  background: var(--pen-soft);
+}
