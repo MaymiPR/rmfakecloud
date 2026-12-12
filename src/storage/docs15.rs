@@ -81,7 +81,7 @@ impl Storage {
         if ext == RMDOC_EXT {
             let data = std::fs::read(payload)?;
             let _ = std::fs::remove_file(payload);
-            return self.create_from_rmdoc(uid, parent, &data);
+            return self.create_from_rmdoc(uid, parent, &data, None);
         }
         if ext != PDF_EXT && ext != EPUB_EXT {
             bail!("unsupported extension: {ext}");
@@ -115,7 +115,8 @@ impl Storage {
     }
 
     /// Imports an `.rmdoc` archive (a zip of the document's files, as exported by the tablet or this server).
-    fn create_from_rmdoc(&self, uid: &str, parent: &str, data: &[u8]) -> Result<Document> {
+    /// With `new_id` the document is imported as a copy under that id (its files are renamed to match).
+    pub fn create_from_rmdoc(&self, uid: &str, parent: &str, data: &[u8], new_id: Option<&str>) -> Result<Document> {
         // unpacked size allowed for an imported archive (guards against decompression bombs)
         const MAX_UNPACKED: u64 = 4 << 30;
         let mut zr = zip::ZipArchive::new(std::io::Cursor::new(data))?;
@@ -138,6 +139,14 @@ impl Storage {
                 bail!("rmdoc: archive too large");
             }
             files.push((name, buf));
+        }
+        if let Some(new_id) = new_id {
+            let old = files.iter().find(|(n, _)| n.ends_with(tree::METADATA_EXT)).map(|(n, _)| n.trim_end_matches(tree::METADATA_EXT).to_string()).ok_or_else(|| anyhow!("rmdoc: no .metadata file found in archive"))?;
+            for (n, _) in files.iter_mut() {
+                if let Some(rest) = n.strip_prefix(old.as_str()) {
+                    *n = format!("{new_id}{rest}");
+                }
+            }
         }
         let (meta_name, meta_bytes) = files
             .iter()
@@ -231,6 +240,78 @@ impl Storage {
         let mut tree = self.cached_tree(uid)?;
         let blobs = self.blobs(uid);
         update_tree(&mut tree, &blobs, |t| t.remove(doc_id))
+    }
+
+    /// Moves a document out of the synced account into the archive (an `.rmdoc` file on the server).
+    /// The tablets drop it at their next sync. Returns (name, type, size in bytes).
+    pub fn archive_document(&self, uid: &str, doc_id: &str) -> Result<(String, String, i64)> {
+        let tree = self.cached_tree(uid)?;
+        let doc = tree.find_doc(doc_id)?;
+        if doc.meta.collection_type == tree::COLLECTION_TYPE {
+            bail!("folders can not be archived, archive the documents in it");
+        }
+        let info = (doc.meta.document_name.clone(), doc.payload_type.clone(), doc.display_size());
+        let data = self.export_rmdoc(uid, doc_id)?;
+        let dir = self.archive_dir(uid)?;
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("{}{RMDOC_EXT}", crate::util::sanitize(doc_id)));
+        super::write_atomic(&path, &data)?;
+        self.mirrored(&path);
+        self.delete_blob_document(uid, doc_id)?;
+        Ok(info)
+    }
+
+    fn archived_path(&self, uid: &str, doc_id: &str) -> Result<std::path::PathBuf> {
+        let id = crate::util::sanitize(doc_id);
+        if id.is_empty() {
+            bail!("empty document id");
+        }
+        Ok(self.archive_dir(uid)?.join(format!("{id}{RMDOC_EXT}")))
+    }
+
+    /// Puts an archived document back into the account, where it was (or at the top when its folder is gone).
+    pub fn restore_document(&self, uid: &str, doc_id: &str) -> Result<Document> {
+        let path = self.archived_path(uid, doc_id)?;
+        let data = std::fs::read(&path).map_err(|_| anyhow!("not in the archive"))?;
+        let doc = self.create_from_rmdoc(uid, "", &data, None)?;
+        std::fs::remove_file(&path)?;
+        Ok(doc)
+    }
+
+    pub fn delete_archived(&self, uid: &str, doc_id: &str) -> Result<()> {
+        std::fs::remove_file(self.archived_path(uid, doc_id)?).map_err(|_| anyhow!("not in the archive"))
+    }
+
+    /// Gives another user their own copy of a document (new id, top level). Returns the copy.
+    pub fn share_document(&self, owner: &str, doc_id: &str, target: &str) -> Result<Document> {
+        let tree = self.cached_tree(owner)?;
+        if tree.find_doc(doc_id)?.meta.collection_type == tree::COLLECTION_TYPE {
+            bail!("folders can not be shared, share the documents in it");
+        }
+        let data = self.export_rmdoc(owner, doc_id)?;
+        // the copy must not land in a folder that only exists in the owner's account
+        let mut zr = zip::ZipArchive::new(std::io::Cursor::new(&data))?;
+        let mut out = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut out);
+            let opts = zip::write::SimpleFileOptions::default().large_file(true);
+            for i in 0..zr.len() {
+                let mut f = zr.by_index(i)?;
+                let name = f.name().to_string();
+                let mut buf = Vec::new();
+                f.read_to_end(&mut buf)?;
+                if name.ends_with(tree::METADATA_EXT) {
+                    let mut v: serde_json::Value = serde_json::from_slice(&buf)?;
+                    v["parent"] = "".into();
+                    v["pinned"] = false.into();
+                    buf = serde_json::to_vec(&v)?;
+                }
+                zw.start_file(name, opts)?;
+                zw.write_all(&buf)?;
+            }
+            zw.finish()?;
+        }
+        self.create_from_rmdoc(target, "", out.get_ref(), Some(&uuid::Uuid::new_v4().to_string()))
     }
 
     /// Zips all files of a document, the `.rmdoc` format.
@@ -351,6 +432,42 @@ mod tests {
         assert_eq!(meta["tags"][0], "x");
         assert_eq!(meta["source"], "com.remarkable.x");
         verify_account(&s);
+    }
+
+    #[test]
+    fn archive_restore_and_share() {
+        let (_d, s) = storage();
+        let folder = s.create_blob_folder("u", "Stuff", "").unwrap();
+        let doc = upload(&s, "Paper.pdf", b"%PDF data");
+        s.update_blob_document("u", &doc.id, "Paper", &folder.id).unwrap();
+        assert!(s.archive_document("u", &folder.id).is_err(), "folders are refused");
+
+        let (name, typ, size) = s.archive_document("u", &doc.id).unwrap();
+        assert_eq!((name.as_str(), typ.as_str()), ("Paper", "pdf"));
+        assert!(size > 0);
+        assert!(s.cached_tree("u").unwrap().find_doc(&doc.id).is_err(), "gone from the synced account");
+        assert!(s.archive_document("u", &doc.id).is_err());
+        verify_account(&s);
+
+        let back = s.restore_document("u", &doc.id).unwrap();
+        assert_eq!((back.id.as_str(), back.parent.as_str()), (doc.id.as_str(), folder.id.as_str()));
+        assert!(s.restore_document("u", &doc.id).is_err(), "the archive copy is used up");
+        assert!(s.delete_archived("u", "../../x").is_err());
+        verify_account(&s);
+
+        // sharing makes an independent copy at the top level of the other account
+        let copy = s.share_document("u", &doc.id, "friend").unwrap();
+        assert_ne!(copy.id, doc.id);
+        let theirs = s.cached_tree("friend").unwrap();
+        let d = theirs.find_doc(&copy.id).unwrap();
+        assert_eq!((d.meta.document_name.as_str(), d.meta.parent.as_str()), ("Paper", ""));
+        assert!(d.files.iter().all(|f| f.entry_name.starts_with(&copy.id)));
+        let pdf = d.files.iter().find(|f| f.entry_name.ends_with(".pdf")).unwrap();
+        assert_eq!(s.blobs("friend").read(&pdf.hash).unwrap(), b"%PDF data");
+        // twice is fine, each share is its own copy
+        s.share_document("u", &doc.id, "friend").unwrap();
+        assert_eq!(s.cached_tree("friend").unwrap().docs.len(), 2);
+        assert!(s.share_document("u", &folder.id, "friend").is_err());
     }
 
     #[test]

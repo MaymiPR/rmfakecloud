@@ -115,6 +115,11 @@ impl Storage {
         Ok((url, exp))
     }
 
+    /// Where a blob lives on disk (whether or not it exists yet).
+    pub fn blob_file(&self, uid: &str, id: &str) -> Result<PathBuf> {
+        self.blob_path(uid, id)
+    }
+
     pub fn blob_exists(&self, uid: &str, id: &str) -> bool {
         self.blob_path(uid, id).map(|p| p.is_file()).unwrap_or(false)
     }
@@ -160,7 +165,10 @@ impl Storage {
             bail!("the root needs a generation");
         }
         std::fs::create_dir_all(self.blob_dir(uid)?)?;
-        write_atomic(&self.blob_path(uid, id)?, data)
+        let p = self.blob_path(uid, id)?;
+        write_atomic(&p, data)?;
+        self.mirrored(&p);
+        Ok(())
     }
 
     /// Stores a (non root) blob by moving an uploaded temp file in place.
@@ -168,7 +176,9 @@ impl Storage {
         if id == ROOT_BLOB {
             bail!("the root needs a generation");
         }
-        std::fs::rename(tmp, self.blob_path(uid, id)?)?;
+        let p = self.blob_path(uid, id)?;
+        std::fs::rename(tmp, &p)?;
+        self.mirrored(&p);
         Ok(())
     }
 
@@ -197,6 +207,8 @@ impl Storage {
         hist.sync_data().ok();
         let generation = hist.metadata()?.len() as i64 / HISTORY_LINE;
         write_atomic(&root_path, root_hash)?;
+        self.mirrored(&root_path);
+        self.mirrored(&history_path);
         Ok(generation)
     }
 

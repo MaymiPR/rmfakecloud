@@ -1,0 +1,205 @@
+//! Web ui endpoints beyond the original server: live events and activity history, archive, sharing
+//! between users, paired devices, sent emails and the admin log view.
+
+use super::{bad_req, err500, parse_json, status, Admin, Web, S};
+use crate::events::Event;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::json;
+use std::convert::Infallible;
+use std::sync::Arc;
+use tokio::sync::broadcast::error::RecvError;
+
+pub fn routes() -> Router<S> {
+    Router::new()
+        .route("/ui/api/events", get(events))
+        .route("/ui/api/events/stream", get(event_stream))
+        .route("/ui/api/emails", get(emails))
+        .route("/ui/api/devices", get(devices))
+        .route("/ui/api/devices/{id}", delete(remove_device))
+        .route("/ui/api/archive", get(archive_list))
+        .route("/ui/api/archive/{id}/restore", post(archive_restore))
+        .route("/ui/api/archive/{id}", delete(archive_delete))
+        .route("/ui/api/documents/{id}/archive", post(archive_document))
+        .route("/ui/api/documents/{id}/share", post(share_document))
+        .route("/ui/api/shares", get(shares))
+        .route("/ui/api/sharetargets", get(share_targets))
+        .route("/ui/api/admin/logs", get(logs))
+}
+
+fn db_list(r: anyhow::Result<Vec<serde_json::Value>>) -> Response {
+    match r {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err500(e),
+    }
+}
+
+/// Archive and sharing work on the hash tree, which only sync 1.5 accounts have.
+fn needs_sync15(web: &Web) -> Result<(), Response> {
+    if web.sync15 {
+        Ok(())
+    } else {
+        Err(bad_req("not available for accounts on the old sync protocol"))
+    }
+}
+
+async fn events(State(app): State<S>, web: Web) -> Response {
+    db_list(app.db.events(&web.uid, 100))
+}
+
+/// Server-sent events: one message per thing that happens to the signed-in account.
+async fn event_stream(State(app): State<S>, web: Web) -> Sse<impl futures::Stream<Item = Result<SseEvent, Infallible>>> {
+    let uid = web.uid;
+    let stream = futures::stream::unfold(app.events.subscribe(), move |mut rx| {
+        let uid = uid.clone();
+        async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) if ev.uid == uid => return Some((Ok(sse(&ev)), rx)),
+                    Ok(_) | Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => return None,
+                }
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(20)))
+}
+
+fn sse(ev: &Arc<Event>) -> SseEvent {
+    SseEvent::default().data(serde_json::to_string(&**ev).unwrap_or_default())
+}
+
+async fn emails(State(app): State<S>, web: Web) -> Response {
+    db_list(app.db.emails(&web.uid, 100))
+}
+
+async fn devices(State(app): State<S>, web: Web) -> Response {
+    db_list(app.db.devices(&web.uid))
+}
+
+/// Unpairs a device from the web: its token stops working, the tablet has to pair again.
+async fn remove_device(State(app): State<S>, web: Web, Path(id): Path<String>) -> Response {
+    let Ok(mut user) = app.st.get_user(&web.uid) else { return status(StatusCode::UNAUTHORIZED) };
+    user.revoke_device(&id);
+    if let Err(e) = app.st.update_user(&user) {
+        return err500(e);
+    }
+    match app.db.remove_device(&web.uid, &id) {
+        Ok(_) => {
+            app.events.publish(&web.uid, "device.unpaired", json!({ "device": id }));
+            status(StatusCode::OK)
+        }
+        Err(e) => err500(e),
+    }
+}
+
+async fn archive_list(State(app): State<S>, web: Web) -> Response {
+    db_list(app.db.archive_list(&web.uid))
+}
+
+async fn archive_document(State(app): State<S>, web: Web, Path(id): Path<String>) -> Response {
+    if let Err(r) = needs_sync15(&web) {
+        return r;
+    }
+    let (st, uid, doc) = (app.st.clone(), web.uid.clone(), id.clone());
+    match tokio::task::spawn_blocking(move || st.archive_document(&uid, &doc)).await {
+        Ok(Ok((name, typ, size))) => {
+            if let Err(e) = app.db.archive_add(&web.uid, &id, &name, &typ, size) {
+                return err500(e);
+            }
+            app.hub.notify_sync(&web.uid, &web.browser_id);
+            app.events.publish(&web.uid, "doc.archived", json!({"id": id, "name": name}));
+            status(StatusCode::OK)
+        }
+        Ok(Err(e)) => bad_req(e),
+        Err(e) => err500(e),
+    }
+}
+
+async fn archive_restore(State(app): State<S>, web: Web, Path(id): Path<String>) -> Response {
+    if let Err(r) = needs_sync15(&web) {
+        return r;
+    }
+    let (st, uid, doc) = (app.st.clone(), web.uid.clone(), id.clone());
+    match tokio::task::spawn_blocking(move || st.restore_document(&uid, &doc)).await {
+        Ok(Ok(doc)) => {
+            let _ = app.db.archive_remove(&web.uid, &id);
+            app.hub.notify_sync(&web.uid, &web.browser_id);
+            app.events.publish(&web.uid, "doc.restored", json!({"id": doc.id, "name": doc.name}));
+            Json(doc).into_response()
+        }
+        Ok(Err(e)) => bad_req(e),
+        Err(e) => err500(e),
+    }
+}
+
+async fn archive_delete(State(app): State<S>, web: Web, Path(id): Path<String>) -> Response {
+    match app.st.delete_archived(&web.uid, &id) {
+        Ok(()) => {
+            let _ = app.db.archive_remove(&web.uid, &id);
+            app.events.publish(&web.uid, "doc.archive_deleted", json!({ "id": id }));
+            status(StatusCode::OK)
+        }
+        Err(e) => bad_req(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ShareRequest {
+    #[serde(default)]
+    userid: String,
+}
+
+/// Sharing hands the other user their own copy; later changes on either side stay on that side.
+async fn share_document(State(app): State<S>, web: Web, Path(id): Path<String>, body: Bytes) -> Response {
+    if let Err(r) = needs_sync15(&web) {
+        return r;
+    }
+    let req: ShareRequest = match parse_json(&body) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let target = match app.st.get_user(&req.userid) {
+        Ok(u) if u.id != web.uid && u.sync15 => u,
+        Ok(u) if u.id == web.uid => return bad_req("that is your own account"),
+        Ok(_) => return bad_req("that account uses the old sync protocol and can not receive documents"),
+        Err(_) => return bad_req("no such user"),
+    };
+    let (st, owner, doc, to) = (app.st.clone(), web.uid.clone(), id.clone(), target.id.clone());
+    match tokio::task::spawn_blocking(move || st.share_document(&owner, &doc, &to)).await {
+        Ok(Ok(copy)) => {
+            if let Err(e) = app.db.add_share(&web.uid, &id, &copy.name, &target.id, &copy.id) {
+                tracing::error!("cannot record share: {e}");
+            }
+            // the receiver's devices pick the copy up at once
+            app.hub.notify_sync(&target.id, "share");
+            app.events.publish(&target.id, "doc.received", json!({"id": copy.id, "name": copy.name, "from": web.uid}));
+            app.events.publish(&web.uid, "doc.shared", json!({"id": id, "name": copy.name, "to": target.id}));
+            status(StatusCode::OK)
+        }
+        Ok(Err(e)) => bad_req(e),
+        Err(e) => err500(e),
+    }
+}
+
+async fn shares(State(app): State<S>, web: Web) -> Response {
+    db_list(app.db.shares(&web.uid, 100))
+}
+
+/// The accounts a document can be shared with (ids only).
+async fn share_targets(State(app): State<S>, web: Web) -> Response {
+    match app.st.get_users() {
+        Ok(users) => Json(users.into_iter().filter(|u| u.id != web.uid && u.sync15).map(|u| u.id).collect::<Vec<_>>()).into_response(),
+        Err(e) => err500(e),
+    }
+}
+
+async fn logs(_a: Admin) -> Response {
+    Json(crate::logging::recent()).into_response()
+}

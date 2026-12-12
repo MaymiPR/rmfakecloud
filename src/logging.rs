@@ -67,9 +67,26 @@ struct Tee {
     file: Option<Arc<Mutex<std::fs::File>>>,
 }
 
+/// The newest log lines, for the admin page.
+static RECENT: Mutex<std::collections::VecDeque<String>> = Mutex::new(std::collections::VecDeque::new());
+const RECENT_LINES: usize = 500;
+
+pub fn recent() -> Vec<String> {
+    RECENT.lock().unwrap().iter().cloned().collect()
+}
+
 impl Write for Tee {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let _ = std::io::stderr().write_all(buf);
+        {
+            let mut recent = RECENT.lock().unwrap();
+            for line in String::from_utf8_lossy(buf).lines().filter(|l| !l.is_empty()) {
+                if recent.len() == RECENT_LINES {
+                    recent.pop_front();
+                }
+                recent.push_back(line.to_string());
+            }
+        }
         if let Some(f) = &self.file {
             let _ = f.lock().unwrap().write_all(buf);
         }

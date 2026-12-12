@@ -1,0 +1,225 @@
+//! SQLite database (`DATADIR/rmfakecloud.db`) for everything that is not part of the tablet's sync data:
+//! activity history, sent emails, shares, paired devices and the archive index.
+//!
+//! The sync data itself (blobs, profiles) stays in files, in the layout the tablet protocol and the
+//! Go server use, so the data directory remains interchangeable.
+
+use anyhow::Result;
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::Mutex;
+
+pub struct Db {
+    conn: Mutex<Connection>,
+}
+
+/// Schema steps; a database at `user_version` n has the first n applied.
+const MIGRATIONS: &[&str] = &[
+    "CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, uid TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL);
+     CREATE INDEX events_uid ON events(uid, id);
+     CREATE TABLE emails (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, uid TEXT NOT NULL, recipients TEXT NOT NULL, subject TEXT NOT NULL, attachments TEXT NOT NULL, ok INTEGER NOT NULL, error TEXT NOT NULL);
+     CREATE INDEX emails_uid ON emails(uid, id);
+     CREATE TABLE shares (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, owner TEXT NOT NULL, doc_id TEXT NOT NULL, doc_name TEXT NOT NULL, target TEXT NOT NULL, new_doc_id TEXT NOT NULL);
+     CREATE TABLE devices (uid TEXT NOT NULL, device_id TEXT NOT NULL, description TEXT NOT NULL, paired_at TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY (uid, device_id));
+     CREATE TABLE archive (uid TEXT NOT NULL, doc_id TEXT NOT NULL, name TEXT NOT NULL, doc_type TEXT NOT NULL, archived_at TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (uid, doc_id));",
+];
+
+fn now() -> String {
+    crate::util::now_rfc3339nano()
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Db> {
+        Self::init(Connection::open(path)?)
+    }
+
+    #[cfg(test)]
+    pub fn memory() -> Db {
+        Self::init(Connection::open_in_memory().unwrap()).unwrap()
+    }
+
+    fn init(conn: Connection) -> Result<Db> {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "busy_timeout", 5000)?;
+        let version: usize = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        for (i, step) in MIGRATIONS.iter().enumerate().skip(version) {
+            conn.execute_batch(&format!("BEGIN; {step}; PRAGMA user_version = {}; COMMIT;", i + 1))?;
+        }
+        Ok(Db { conn: Mutex::new(conn) })
+    }
+
+    fn rows(&self, sql: &str, args: &[&dyn rusqlite::ToSql], map: impl Fn(&rusqlite::Row) -> rusqlite::Result<Value>) -> Result<Vec<Value>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(sql)?;
+        let out = stmt.query_map(args, |r| map(r))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(out)
+    }
+
+    // ---- events
+
+    pub fn add_event(&self, uid: &str, kind: &str, data: &Value) -> Result<(i64, String)> {
+        let at = now();
+        let conn = self.conn.lock().unwrap();
+        conn.execute("INSERT INTO events (at, uid, kind, data) VALUES (?1, ?2, ?3, ?4)", params![at, uid, kind, data.to_string()])?;
+        let id = conn.last_insert_rowid();
+        // the history is a convenience, not an audit log: keep the newest 1000 per user
+        conn.execute("DELETE FROM events WHERE uid = ?1 AND id <= ?2 - 1000", params![uid, id])?;
+        Ok((id, at))
+    }
+
+    pub fn events(&self, uid: &str, limit: i64) -> Result<Vec<Value>> {
+        self.rows("SELECT id, at, kind, data FROM events WHERE uid = ?1 ORDER BY id DESC LIMIT ?2", &[&uid, &limit], |r| {
+            let data: String = r.get(3)?;
+            Ok(json!({"id": r.get::<_, i64>(0)?, "at": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?, "data": serde_json::from_str::<Value>(&data).unwrap_or(Value::Null)}))
+        })
+    }
+
+    // ---- emails
+
+    pub fn add_email(&self, uid: &str, recipients: &[String], subject: &str, attachments: &[String], error: Option<&str>) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO emails (at, uid, recipients, subject, attachments, ok, error) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![now(), uid, json!(recipients).to_string(), subject, json!(attachments).to_string(), error.is_none(), error.unwrap_or("")],
+        )?;
+        Ok(())
+    }
+
+    pub fn emails(&self, uid: &str, limit: i64) -> Result<Vec<Value>> {
+        self.rows("SELECT id, at, recipients, subject, attachments, ok, error FROM emails WHERE uid = ?1 ORDER BY id DESC LIMIT ?2", &[&uid, &limit], |r| {
+            let list = |s: String| serde_json::from_str::<Value>(&s).unwrap_or(json!([]));
+            Ok(json!({"id": r.get::<_, i64>(0)?, "at": r.get::<_, String>(1)?, "to": list(r.get(2)?), "subject": r.get::<_, String>(3)?,
+                "attachments": list(r.get(4)?), "ok": r.get::<_, bool>(5)?, "error": r.get::<_, String>(6)?}))
+        })
+    }
+
+    // ---- shares
+
+    pub fn add_share(&self, owner: &str, doc_id: &str, doc_name: &str, target: &str, new_doc_id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute("INSERT INTO shares (at, owner, doc_id, doc_name, target, new_doc_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![now(), owner, doc_id, doc_name, target, new_doc_id])?;
+        Ok(())
+    }
+
+    /// Shares the user sent or received, newest first.
+    pub fn shares(&self, uid: &str, limit: i64) -> Result<Vec<Value>> {
+        self.rows("SELECT at, owner, doc_name, target FROM shares WHERE owner = ?1 OR target = ?1 ORDER BY id DESC LIMIT ?2", &[&uid, &limit], |r| {
+            Ok(json!({"at": r.get::<_, String>(0)?, "from": r.get::<_, String>(1)?, "name": r.get::<_, String>(2)?, "to": r.get::<_, String>(3)?}))
+        })
+    }
+
+    // ---- devices
+
+    pub fn device_paired(&self, uid: &str, device_id: &str, description: &str) -> Result<()> {
+        let at = now();
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO devices (uid, device_id, description, paired_at, last_seen) VALUES (?1, ?2, ?3, ?4, ?4)
+             ON CONFLICT (uid, device_id) DO UPDATE SET description = ?3, paired_at = ?4, last_seen = ?4",
+            params![uid, device_id, description, at],
+        )?;
+        Ok(())
+    }
+
+    /// Records activity of a device; devices paired before the database existed are added on the way.
+    pub fn device_seen(&self, uid: &str, device_id: &str, description: &str) -> Result<()> {
+        let at = now();
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO devices (uid, device_id, description, paired_at, last_seen) VALUES (?1, ?2, ?3, '', ?4)
+             ON CONFLICT (uid, device_id) DO UPDATE SET last_seen = ?4",
+            params![uid, device_id, description, at],
+        )?;
+        Ok(())
+    }
+
+    pub fn devices(&self, uid: &str) -> Result<Vec<Value>> {
+        self.rows("SELECT device_id, description, paired_at, last_seen FROM devices WHERE uid = ?1 ORDER BY last_seen DESC", &[&uid], |r| {
+            Ok(json!({"id": r.get::<_, String>(0)?, "description": r.get::<_, String>(1)?, "pairedAt": r.get::<_, String>(2)?, "lastSeen": r.get::<_, String>(3)?}))
+        })
+    }
+
+    pub fn remove_device(&self, uid: &str, device_id: &str) -> Result<bool> {
+        Ok(self.conn.lock().unwrap().execute("DELETE FROM devices WHERE uid = ?1 AND device_id = ?2", params![uid, device_id])? > 0)
+    }
+
+    // ---- archive index
+
+    pub fn archive_add(&self, uid: &str, doc_id: &str, name: &str, doc_type: &str, size: i64) -> Result<()> {
+        self.conn.lock().unwrap().execute("INSERT OR REPLACE INTO archive (uid, doc_id, name, doc_type, archived_at, size) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![uid, doc_id, name, doc_type, now(), size])?;
+        Ok(())
+    }
+
+    pub fn archive_list(&self, uid: &str) -> Result<Vec<Value>> {
+        self.rows("SELECT doc_id, name, doc_type, archived_at, size FROM archive WHERE uid = ?1 ORDER BY archived_at DESC", &[&uid], |r| {
+            Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "type": r.get::<_, String>(2)?, "archivedAt": r.get::<_, String>(3)?, "size": r.get::<_, i64>(4)?}))
+        })
+    }
+
+    pub fn archive_remove(&self, uid: &str, doc_id: &str) -> Result<bool> {
+        Ok(self.conn.lock().unwrap().execute("DELETE FROM archive WHERE uid = ?1 AND doc_id = ?2", params![uid, doc_id])? > 0)
+    }
+
+    /// Everything stored about a user goes with the user.
+    pub fn remove_user(&self, uid: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        for table in ["events", "emails", "devices", "archive"] {
+            conn.execute(&format!("DELETE FROM {table} WHERE uid = ?1"), params![uid])?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrations_are_applied_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.db");
+        Db::open(&path).unwrap().add_event("u", "k", &json!({})).unwrap();
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.events("u", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn events_are_per_user_and_capped() {
+        let db = Db::memory();
+        for i in 0..1005 {
+            db.add_event("u", "doc.uploaded", &json!({"n": i})).unwrap();
+        }
+        db.add_event("other", "x", &json!({})).unwrap();
+        let ev = db.events("u", 5000).unwrap();
+        assert_eq!(ev.len(), 1000);
+        assert_eq!(ev[0]["data"]["n"], 1004);
+        assert_eq!(db.events("other", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn emails_devices_shares_archive() {
+        let db = Db::memory();
+        db.add_email("u", &["a@b.c".into()], "hi", &["x.pdf".into()], None).unwrap();
+        db.add_email("u", &["a@b.c".into()], "again", &[], Some("refused")).unwrap();
+        let mails = db.emails("u", 10).unwrap();
+        assert_eq!((mails[0]["ok"].as_bool(), mails[0]["error"].as_str()), (Some(false), Some("refused")));
+        assert_eq!(mails[1]["to"][0], "a@b.c");
+
+        db.device_seen("u", "old-tablet", "remarkable").unwrap();
+        db.device_paired("u", "tab", "remarkable").unwrap();
+        db.device_seen("u", "tab", "remarkable").unwrap();
+        let devs = db.devices("u").unwrap();
+        assert_eq!(devs.len(), 2);
+        assert_eq!(devs.iter().find(|d| d["id"] == "old-tablet").unwrap()["pairedAt"], "");
+        assert!(db.remove_device("u", "tab").unwrap() && !db.remove_device("u", "tab").unwrap());
+
+        db.add_share("alice", "d1", "Paper", "bob", "d2").unwrap();
+        assert_eq!(db.shares("bob", 10).unwrap()[0]["from"], "alice");
+        assert_eq!(db.shares("alice", 10).unwrap().len(), 1);
+        assert!(db.shares("carol", 10).unwrap().is_empty());
+
+        db.archive_add("u", "d1", "Paper", "pdf", 10).unwrap();
+        assert_eq!(db.archive_list("u").unwrap()[0]["name"], "Paper");
+        assert!(db.archive_list("other").unwrap().is_empty());
+        assert!(db.archive_remove("u", "d1").unwrap());
+        db.remove_user("u").unwrap();
+        assert!(db.emails("u", 10).unwrap().is_empty() && db.devices("u").unwrap().is_empty());
+    }
+}

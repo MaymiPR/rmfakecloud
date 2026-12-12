@@ -9,6 +9,8 @@ pub const USAGE: &str = "Commands:
 	setuser		create users / reset passwords
 			-u username  -p password  -a (admin)  -s[=false] (sync15, default for new users)
 	listusers	list available users
+	s3push		copy everything the S3 mirror is missing to the bucket
+	s3pull		restore the data directory from the S3 mirror (existing files are kept)
 ";
 
 #[derive(Debug, Default, PartialEq)]
@@ -144,6 +146,33 @@ pub fn handle(cfg: &Arc<Config>, args: &[String]) -> i32 {
                 1
             }
         },
+        cmd @ ("s3push" | "s3pull") => {
+            let s3 = match crate::s3::S3Config::from_env().and_then(|c| c.ok_or_else(|| anyhow::anyhow!("RM_S3_ENDPOINT is not set"))).and_then(crate::s3::S3::new) {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::error!("{e}");
+                    return 1;
+                }
+            };
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+            let result = rt.block_on(async {
+                if cmd == "s3push" {
+                    crate::s3::push_all(&s3, &cfg.data_dir).await.map(|(done, skipped)| format!("uploaded {done}, already there {skipped}"))
+                } else {
+                    crate::s3::pull_all(&s3, &cfg.data_dir).await.map(|(done, skipped)| format!("downloaded {done}, already there {skipped}"))
+                }
+            });
+            match result {
+                Ok(msg) => {
+                    println!("{msg}");
+                    0
+                }
+                Err(e) => {
+                    tracing::error!("{e}");
+                    1
+                }
+            }
+        }
         other => {
             tracing::warn!("unknown command: {other}");
             2

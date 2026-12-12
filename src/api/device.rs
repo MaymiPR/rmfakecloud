@@ -136,6 +136,10 @@ async fn new_device(State(app): State<S>, body: Bytes) -> Response {
     };
     tracing::info!("pairing device {} ({}) for {uid}", req.device_id, req.device_desc);
     let iat = app.st.get_user(&uid).map(|u| u.device_token_iat(&req.device_id)).unwrap_or_else(|_| Utc::now().timestamp());
+    if let Err(e) = app.db.device_paired(&uid, &req.device_id, &req.device_desc) {
+        tracing::error!("cannot record device: {e}");
+    }
+    app.events.publish(&uid, "device.paired", json!({"device": req.device_id, "description": req.device_desc}));
     let claims = DeviceClaims { user_id: uid, device_desc: req.device_desc, device_id: req.device_id, aud: Audience::One(auth::API_USAGE.into()), iat, ..Default::default() };
     match auth::sign(&claims, &app.cfg.jwt_secret_key) {
         Ok(t) => t.into_response(),
@@ -162,6 +166,8 @@ async fn delete_device(State(app): State<S>, headers: HeaderMap) -> StatusCode {
         tracing::error!("device delete: cannot save user {uid}: {e}");
         return StatusCode::INTERNAL_SERVER_ERROR;
     }
+    let _ = app.db.remove_device(uid, &c.device_id);
+    app.events.publish(uid, "device.unpaired", json!({ "device": c.device_id }));
     tracing::info!("Logging out: {}, revoked device token for device: {}", c.user_id, c.device_id);
     StatusCode::NO_CONTENT
 }
@@ -181,6 +187,7 @@ async fn new_user_token(State(app): State<S>, headers: HeaderMap) -> Response {
         tracing::warn!("device token revoked for device {}", device.device_id);
         return status(StatusCode::UNAUTHORIZED);
     }
+    let _ = app.db.device_seen(uid, &device.device_id, &device.device_desc);
     let mut scopes: Vec<String> = vec!["intgr".into(), "screenshare".into(), "docedit".into()];
     if !app.cfg.hwr_application_key.is_empty() && !app.cfg.hwr_hmac.is_empty() {
         scopes.extend(["hwcmail:-1".to_string(), "hwc".to_string()]);
@@ -481,6 +488,7 @@ async fn blob_url_upload(State(app): State<S>, d: Device, body: Bytes) -> Respon
 }
 
 async fn sync_complete(State(app): State<S>, d: Device) -> Json<Value> {
+    app.events.publish(&d.uid, crate::events::SYNC, json!({ "device": d.device_id }));
     Json(json!({"id": app.hub.notify_sync(&d.uid, &d.device_id), "generation": 0}))
 }
 
@@ -488,6 +496,7 @@ async fn sync_complete_v2(State(app): State<S>, d: Device, body: Bytes) -> Respo
     if let Err(r) = parse_json::<Value>(&body) {
         return r;
     }
+    app.events.publish(&d.uid, crate::events::SYNC, json!({ "device": d.device_id }));
     Json(json!({"id": app.hub.notify_sync(&d.uid, &d.device_id), "generation": 0})).into_response()
 }
 
@@ -509,6 +518,7 @@ async fn sync_update_root_v3(State(app): State<S>, d: Device, body: Bytes) -> Re
     let Ok(req) = serde_json::from_slice::<SyncRootRequest>(&body) else { return status(StatusCode::BAD_REQUEST) };
     match app.st.store_root(&d.uid, req.hash.as_bytes(), req.generation) {
         Ok(generation) => {
+            app.events.publish(&d.uid, crate::events::SYNC, json!({ "device": d.device_id }));
             if req.broadcast {
                 app.hub.notify_sync(&d.uid, &d.device_id);
             }
@@ -609,8 +619,25 @@ async fn store_upload(app: &S, uid: &str, blob_id: &str, body: Body, generation:
     Ok(1)
 }
 
+/// A blob that is missing locally is looked for in the S3 mirror before answering "not found".
+async fn fetch_from_mirror(app: &S, uid: &str, blob_id: &str) {
+    let Some(s3) = &app.s3 else { return };
+    if blob_id.is_empty() || blob_id == ROOT_BLOB || app.st.blob_exists(uid, blob_id) {
+        return;
+    }
+    let Ok(path) = app.st.blob_file(uid, blob_id) else { return };
+    let relative = format!("{}/{}/{}/{blob_id}", crate::storage::USER_DIR, crate::util::sanitize_uid(uid), crate::storage::SYNC_FOLDER);
+    match s3.get_to_file(&s3.key(&relative), &path).await {
+        Ok(true) => tracing::info!("fetched blob {blob_id} from the s3 mirror"),
+        Ok(false) => {}
+        Err(e) => tracing::warn!("s3 mirror: {e}"),
+    }
+}
+
 async fn blob_read(State(app): State<S>, d: Device, Path(file): Path<String>) -> Response {
-    blob_response(&app, &d.uid, &sanitize(&file), false)
+    let blob_id = sanitize(&file);
+    fetch_from_mirror(&app, &d.uid, &blob_id).await;
+    blob_response(&app, &d.uid, &blob_id, false)
 }
 
 async fn blob_write(State(app): State<S>, d: Device, Path(file): Path<String>, body: Body) -> Response {
@@ -655,7 +682,10 @@ impl BlobParams {
 
 async fn blob_download(State(app): State<S>, Query(p): Query<BlobParams>) -> Response {
     match p.verify(&app, READ_SCOPE) {
-        Ok(blob_id) => blob_response(&app, &p.uid, &blob_id, true),
+        Ok(blob_id) => {
+            fetch_from_mirror(&app, &p.uid, &blob_id).await;
+            blob_response(&app, &p.uid, &blob_id, true)
+        }
         Err(r) => r,
     }
 }
@@ -823,7 +853,15 @@ async fn send_email(State(app): State<S>, d: Device, mut form: Multipart) -> Res
     };
     let Ok(to) = crate::email::parse_address_list(&get("to")) else { return status(StatusCode::BAD_REQUEST) };
     let mail = crate::email::Email { from, to, reply_to, subject: get("subject"), body: crate::email::strip_ads(&get("html")).to_string(), attachments };
-    match mail.send(&smtp).await {
+    let recipients: Vec<String> = mail.to.iter().map(|a| a.address.clone()).collect();
+    let files: Vec<String> = mail.attachments.iter().map(|a| a.filename.clone()).collect();
+    let result = mail.send(&smtp).await;
+    let error = result.as_ref().err().map(|e| e.to_string());
+    if let Err(e) = app.db.add_email(&d.uid, &recipients, &mail.subject, &files, error.as_deref()) {
+        tracing::error!("cannot record email: {e}");
+    }
+    app.events.publish(&d.uid, if error.is_none() { "email.sent" } else { "email.failed" }, json!({"to": recipients, "subject": mail.subject}));
+    match result {
         Ok(()) => status(StatusCode::OK),
         Err(e) => {
             tracing::error!("[handler] {e}");

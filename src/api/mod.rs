@@ -1,6 +1,7 @@
 //! HTTP layer: router, shared state, authentication extractors and the embedded web ui.
 
 mod device;
+mod features;
 mod ui;
 
 use crate::auth::{self, UserClaims, WebUserClaims};
@@ -14,6 +15,7 @@ use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, State};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use tower_http::compression::Predicate;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures::StreamExt;
@@ -45,6 +47,10 @@ pub struct App {
     pub passcodes: PasscodeStore,
     pub rooms: Arc<RoomManager>,
     pub mqtt: Arc<Broker>,
+    pub db: Arc<crate::db::Db>,
+    pub events: Arc<crate::events::Events>,
+    /// The optional S3 mirror of the sync data.
+    pub s3: Option<Arc<crate::s3::S3>>,
     /// With no users at all, the first login creates the admin.
     pub create_first_user: AtomicBool,
 }
@@ -58,6 +64,17 @@ impl App {
         if no_users {
             tracing::warn!("No users found, the first login will create a user");
         }
+        let db = Arc::new(crate::db::Db::open(&cfg.data_dir.join("rmfakecloud.db"))?);
+        let events = crate::events::Events::new(db.clone(), std::env::var("RM_NATS_URL").ok());
+        let s3 = match crate::s3::S3Config::from_env()? {
+            Some(c) => {
+                tracing::info!("S3 mirror: {} bucket {}", c.endpoint, c.bucket);
+                let s3 = Arc::new(crate::s3::S3::new(c)?);
+                let _ = st.mirror.set(crate::s3::start_mirror(s3.clone(), cfg.data_dir.clone()));
+                Some(s3)
+            }
+            None => None,
+        };
         let rooms = RoomManager::new();
         let key = cfg.jwt_secret_key.clone();
         let mqtt = Broker::new(Box::new(move |token| validate_mqtt_token(token, &key)), rooms.clone(), cfg.ice_servers.clone());
@@ -69,6 +86,9 @@ impl App {
             passcodes: PasscodeStore::default(),
             rooms,
             mqtt,
+            db,
+            events,
+            s3,
             create_first_user: AtomicBool::new(no_users),
         }))
     }
@@ -325,8 +345,13 @@ pub fn router(app: S) -> axum::Router {
         .route("/health", axum::routing::get(health))
         .merge(device::routes())
         .merge(ui::routes())
+        .merge(features::routes())
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(SMALL_BODY))
+        // gzip for pages, scripts and json; document and blob downloads (octet-stream) and event streams are left alone
+        .layer(tower_http::compression::CompressionLayer::new().compress_when(
+            tower_http::compression::DefaultPredicate::new().and(tower_http::compression::predicate::NotForContentType::const_new("application/octet-stream")),
+        ))
         .layer(axum::middleware::from_fn(access_log))
         .with_state(app)
 }

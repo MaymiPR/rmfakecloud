@@ -373,6 +373,7 @@ async fn update_document(State(app): State<S>, web: Web, body: Bytes) -> Respons
     let res: anyhow::Result<()> = if web.sync15 {
         app.st.update_blob_document(&web.uid, &upd.document_id, &upd.name, &upd.parent_id).map(|()| {
             app.hub.notify_sync(&web.uid, &web.browser_id);
+            app.events.publish(&web.uid, "doc.changed", json!({"id": upd.document_id, "name": upd.name}));
         })
     } else {
         app.st.get_metadata(&web.uid, &upd.document_id).and_then(|mut m| {
@@ -395,6 +396,7 @@ async fn delete_document(State(app): State<S>, web: Web, Path(docid): Path<Strin
     let res = if web.sync15 {
         app.st.delete_blob_document(&web.uid, &docid).map(|()| {
             app.hub.notify_sync(&web.uid, &web.browser_id);
+            app.events.publish(&web.uid, "doc.deleted", json!({ "id": docid }));
         })
     } else {
         app.st.remove_document(&web.uid, &docid).map(|()| {
@@ -421,8 +423,9 @@ async fn create_folder(State(app): State<S>, web: Web, body: Bytes) -> Response 
         Err(r) => return r,
     };
     let res = if web.sync15 {
-        app.st.create_blob_folder(&web.uid, &req.name, &req.parent_id).inspect(|_| {
+        app.st.create_blob_folder(&web.uid, &req.name, &req.parent_id).inspect(|f| {
             app.hub.notify_sync(&web.uid, &web.browser_id);
+            app.events.publish(&web.uid, "folder.created", json!({"id": f.id, "name": f.name}));
         })
     } else {
         app.st.create_folder(&web.uid, &req.name, &req.parent_id).inspect(|doc| {
@@ -493,6 +496,7 @@ async fn create_document(State(app): State<S>, web: Web, mut form: Multipart) ->
         .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
         match res {
             Ok(doc) => {
+                app.events.publish(&web.uid, "doc.uploaded", json!({"id": doc.id, "name": doc.name}));
                 if !web.sync15 {
                     let ntf = DocumentNotification { id: doc.id.clone(), typ: tree::DOCUMENT_TYPE.into(), version: 1, parent: parent.clone(), name: doc.name.clone() };
                     app.hub.notify(&web.uid, WEB_DEVICE, &ntf, DOC_ADDED);
@@ -549,9 +553,11 @@ struct VmUser {
     email: String,
     #[serde(default)]
     newpassword: String,
+    #[serde(rename = "isAdmin", default)]
+    is_admin: Option<bool>,
 }
 
-async fn update_user(State(app): State<S>, _a: Admin, body: Bytes) -> Response {
+async fn update_user(State(app): State<S>, a: Admin, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<VmUser>(&body) else { return status(StatusCode::BAD_REQUEST) };
     let Ok(mut user) = app.st.get_user(&req.userid) else { return status(StatusCode::INTERNAL_SERVER_ERROR) };
     if !req.newpassword.is_empty() && user.set_password(&req.newpassword).is_err() {
@@ -559,6 +565,13 @@ async fn update_user(State(app): State<S>, _a: Admin, body: Bytes) -> Response {
     }
     if !req.email.is_empty() {
         user.email = req.email;
+    }
+    if let Some(admin) = req.is_admin {
+        // an admin can not demote themselves, so there is always one left
+        if !admin && user.id == a.0.uid {
+            return bad_req("you can not remove your own admin role");
+        }
+        user.is_admin = admin;
     }
     user.updated_at = Utc::now().fixed_offset();
     match app.st.update_user(&user) {
@@ -572,7 +585,10 @@ async fn delete_user(State(app): State<S>, a: Admin, Path(uid): Path<String>) ->
         return bad_req("can't remove current user");
     }
     match app.st.remove_user(&uid) {
-        Ok(()) => status(StatusCode::ACCEPTED),
+        Ok(()) => {
+            let _ = app.db.remove_user(&crate::util::sanitize_uid(&uid));
+            status(StatusCode::ACCEPTED)
+        }
         Err(e) => err500(e),
     }
 }

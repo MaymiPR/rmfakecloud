@@ -83,6 +83,8 @@ pub struct Document {
 
 pub struct Storage {
     pub cfg: Arc<Config>,
+    /// Queue of freshly written files (relative to the data directory) for the optional S3 mirror.
+    pub mirror: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>,
     /// One lock per user guards the root generation check-and-set.
     root_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
@@ -167,10 +169,21 @@ fn mkdir_private(p: &Path) -> Result<()> {
 
 impl Storage {
     pub fn new(cfg: Arc<Config>) -> Result<Storage> {
-        let s = Storage { cfg, root_locks: Mutex::new(HashMap::new()) };
+        let s = Storage { cfg, mirror: Default::default(), root_locks: Mutex::new(HashMap::new()) };
         let users = s.cfg.data_dir.join(USER_DIR);
         mkdir_private(&users).with_context(|| format!("cannot create the user path {}", users.display()))?;
         Ok(s)
+    }
+
+    /// Tells the S3 mirror (when there is one) that a file was written.
+    pub(crate) fn mirrored(&self, path: &Path) {
+        if let (Some(tx), Ok(rel)) = (self.mirror.get(), path.strip_prefix(&self.cfg.data_dir)) {
+            let _ = tx.send(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+
+    pub fn archive_dir(&self, uid: &str) -> Result<PathBuf> {
+        Ok(self.user_path(uid)?.join("archive"))
     }
 
     pub(crate) fn root_lock(&self, uid: &str) -> Arc<Mutex<()>> {
@@ -232,6 +245,7 @@ impl Storage {
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&p)?;
         set_private(&f);
         f.write_all(u.serialize()?.as_bytes())?;
+        self.mirrored(&p);
         Ok(())
     }
 
@@ -240,7 +254,10 @@ impl Storage {
             bail!("empty id");
         }
         mkdir_private(&self.blob_dir(&u.id)?)?;
-        write_atomic(&self.path_from_user(&u.id, PROFILE_NAME)?, u.serialize()?.as_bytes())
+        let p = self.path_from_user(&u.id, PROFILE_NAME)?;
+        write_atomic(&p, u.serialize()?.as_bytes())?;
+        self.mirrored(&p);
+        Ok(())
     }
 
     pub fn remove_user(&self, uid: &str) -> Result<()> {

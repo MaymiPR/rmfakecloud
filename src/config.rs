@@ -296,6 +296,16 @@ Emails, smtp:
 	RM_SMTP_HELO	custom HELO (if your email server needs it)
 	RM_SMTP_FROM	override the email's From:
 
+Events and storage (all optional):
+	RM_NATS_URL	forward account events to a NATS server, nats://[user:pass@|token@]host[:4222]
+			subject: rmfakecloud.<user>.<kind>
+	RM_S3_ENDPOINT	mirror the sync data to an S3 compatible store, e.g. http://minio:9000
+	RM_S3_BUCKET
+	RM_S3_ACCESS_KEY
+	RM_S3_SECRET_KEY
+	RM_S3_REGION	(default: us-east-1)
+	RM_S3_PREFIX	key prefix inside the bucket
+
 myScript hwr (needs a developer account):
 	RMAPI_HWR_APPLICATIONKEY
 	RMAPI_HWR_HMAC
