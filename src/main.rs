@@ -11,6 +11,7 @@ mod hwr;
 mod integrations;
 mod logging;
 mod mqtt;
+mod rm6;
 mod state;
 mod storage;
 mod user;

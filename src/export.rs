@@ -1,8 +1,8 @@
 //! PDF export: draws the handwriting (`.rm` lines, format v3/v5) on top of the document's pdf,
 //! or on blank pages for notebooks.
 //!
-//! Known gap (same as the Go server): `.rm` v6 pages (software 3.x) are not rendered yet. Unlike the Go
-//! server, which failed the whole export, such pages are skipped and the rest of the document is exported.
+//! `.rm` v6 pages (software 3.x) are read by `crate::rm6`: strokes are drawn, typed text is not yet.
+//! A page in a format this exporter does not know is skipped and the rest of the document is exported.
 
 use crate::storage::blob::UserBlobs;
 use crate::storage::tree::{HashDoc, CONTENT_EXT};
@@ -55,6 +55,7 @@ const BRUSH_HIGHLIGHTER: i32 = 5;
 const BRUSH_ERASER: i32 = 6;
 const BRUSH_ERASE_AREA: i32 = 8;
 const BRUSH_HIGHLIGHTER_V5: i32 = 18;
+const BRUSH_SHADER: i32 = 23;
 
 struct Cursor<'a> {
     d: &'a [u8],
@@ -82,13 +83,16 @@ impl Cursor<'_> {
     }
 }
 
-/// Parses a `.rm` lines file (versions 3 and 5).
+/// Parses a `.rm` lines file (versions 3, 5 and 6).
 pub fn parse_rm(data: &[u8]) -> Result<RmPage> {
     const PREFIX: &[u8] = b"reMarkable .lines file, version=";
     if data.len() < HEADER_LEN || !data.starts_with(PREFIX) {
         bail!("not a .rm lines file");
     }
     let version = data[PREFIX.len()];
+    if version == b'6' {
+        return Ok(RmPage::Lines(crate::rm6::parse(data)?));
+    }
     if version != b'3' && version != b'5' {
         return Ok(RmPage::Unsupported(version));
     }
@@ -255,19 +259,24 @@ fn draw_ops(lines: &[Line], ox: f64, oy: f64, w: f64, h: f64) -> String {
         if line.points.is_empty() || line.brush == BRUSH_ERASER || line.brush == BRUSH_ERASE_AREA {
             continue;
         }
-        let highlighter = line.brush == BRUSH_HIGHLIGHTER || line.brush == BRUSH_HIGHLIGHTER_V5;
+        let highlighter = matches!(line.brush, BRUSH_HIGHLIGHTER | BRUSH_HIGHLIGHTER_V5 | BRUSH_SHADER);
         let mean = line.points.iter().map(|p| p.width as f64).sum::<f64>() / line.points.len() as f64;
-        let width = if highlighter { 30.0 * scale } else { (mean * scale).clamp(0.3, 20.0) };
-        if highlighter {
-            s.push_str(&format!("/RmHighlight gs 1 1 0 RG {width:.2} w\n"));
-        } else {
-            let color = match line.color {
-                1 => "0.5 0.5 0.5",
-                2 => "1 1 1",
-                _ => "0 0 0",
-            };
-            s.push_str(&format!("/RmInk gs {color} RG {width:.2} w\n"));
-        }
+        let width = if highlighter { mean.max(20.0) * scale } else { (mean * scale).clamp(0.3, 20.0) };
+        // pen colors of the colour tablets; 0-2 are the classic black, grey, white
+        let color = match line.color {
+            1 | 8 => "0.5 0.5 0.5",
+            2 => "1 1 1",
+            3 | 9 | 13 => "0.98 0.9 0.2",
+            4 | 10 => "0.3 0.7 0.35",
+            5 | 12 => "0.93 0.45 0.65",
+            6 => "0.2 0.4 0.85",
+            7 => "0.85 0.2 0.2",
+            11 => "0.25 0.75 0.8",
+            _ if highlighter => "0.98 0.9 0.2",
+            _ => "0 0 0",
+        };
+        let gs = if highlighter { "RmHighlight" } else { "RmInk" };
+        s.push_str(&format!("/{gs} gs {color} RG {width:.2} w\n"));
         for (i, p) in line.points.iter().enumerate() {
             let (x, y) = map(p);
             s.push_str(&format!("{x:.2} {y:.2} {}\n", if i == 0 { "m" } else { "l" }));
@@ -403,7 +412,7 @@ pub fn render_pdf(a: &Archive) -> Result<Vec<u8>> {
         parsed.push((i, *target, lines));
     }
     if unsupported > 0 {
-        tracing::warn!("{unsupported} page(s) use the .rm v6 format and are exported without ink");
+        tracing::warn!("{unsupported} page(s) use an unknown .rm format and are exported without ink");
     }
     if has_pdf {
         let payload = a.payload.as_ref().unwrap();
@@ -423,7 +432,7 @@ pub fn render_pdf(a: &Archive) -> Result<Vec<u8>> {
     }
     if parsed.iter().all(|p| p.2.is_none()) {
         if unsupported > 0 {
-            bail!("this notebook uses the .rm v6 format, which can not be rendered to pdf yet");
+            bail!("this notebook uses an .rm format that can not be rendered to pdf yet");
         }
         bail!("the document has no pages");
     }
@@ -479,8 +488,10 @@ pub(crate) mod tests {
         let RmPage::Lines(l) = parse_rm(&d).unwrap() else { panic!() };
         assert_eq!(l.len(), 2);
         assert_eq!(l[0].points[1], Point { x: 3.0, y: 4.0, width: 2.0 });
+        let v7 = format!("{:<43}", "reMarkable .lines file, version=7").into_bytes();
+        assert_eq!(parse_rm(&v7).unwrap(), RmPage::Unsupported(b'7'));
         let v6 = format!("{:<43}", "reMarkable .lines file, version=6").into_bytes();
-        assert_eq!(parse_rm(&v6).unwrap(), RmPage::Unsupported(b'6'));
+        assert_eq!(parse_rm(&v6).unwrap(), RmPage::Lines(vec![]));
         assert!(parse_rm(b"garbage").is_err());
         // truncated and absurd counts are errors, not panics or huge allocations
         assert!(parse_rm(&d[..d.len() - 5]).is_err());
@@ -515,11 +526,18 @@ pub(crate) mod tests {
         assert_eq!(render_pdf(&plain).unwrap(), b"raw");
         assert!(render_pdf(&Archive::default()).is_err());
 
-        // v6 ink on a pdf: the pdf still comes out
-        let mut v6 = Archive { payload: Some(tiny_pdf(1)), payload_ext: PDF_EXT.into(), ..Default::default() };
-        v6.pages = vec![("p".into(), Some(0))];
-        v6.rm.insert("p".into(), format!("{:<43}", "reMarkable .lines file, version=6").into_bytes());
-        assert_eq!(render_pdf(&v6).unwrap(), v6.payload.clone().unwrap());
+        // ink in an unknown format on a pdf: the pdf still comes out
+        let mut v7 = Archive { payload: Some(tiny_pdf(1)), payload_ext: PDF_EXT.into(), pages: vec![("p".into(), Some(0))], ..Default::default() };
+        v7.rm.insert("p".into(), format!("{:<43}", "reMarkable .lines file, version=7").into_bytes());
+        assert_eq!(render_pdf(&v7).unwrap(), v7.payload.clone().unwrap());
+
+        // a v6 notebook page renders
+        let mut v6 = Archive { pages: vec![("p".into(), Some(0))], ..Default::default() };
+        v6.rm.insert("p".into(), std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap());
+        let out = render_pdf(&v6).unwrap();
+        let doc = Document::load_mem(&out).unwrap();
+        let page = *doc.get_pages().values().next().unwrap();
+        assert!(String::from_utf8_lossy(&doc.get_page_content(page).unwrap()).matches(" l\n").count() > 100);
     }
 
     #[test]
@@ -540,5 +558,21 @@ pub(crate) mod tests {
         let mut b = Archive::default();
         b.read_content(br#"{"pages":["x","y"],"textScale":1.5}"#);
         assert_eq!(b.pages, vec![("x".to_string(), Some(0)), ("y".to_string(), Some(1))]);
+    }
+}
+
+#[cfg(test)]
+mod visual {
+    use super::*;
+    /// `RM_VISUAL_OUT=/tmp cargo test visual -- --ignored` writes the sample pages as pdf for a look.
+    #[test]
+    #[ignore]
+    fn write_samples() {
+        let out = std::env::var("RM_VISUAL_OUT").unwrap();
+        for name in ["writing_tools", "page_limits", "Lines_v2"] {
+            let mut a = Archive { pages: vec![("p".into(), Some(0))], ..Default::default() };
+            a.rm.insert("p".into(), std::fs::read(format!("{}/tests/fixtures/rm6/{name}.rm", env!("CARGO_MANIFEST_DIR"))).unwrap());
+            std::fs::write(format!("{out}/{name}.pdf"), render_pdf(&a).unwrap()).unwrap();
+        }
     }
 }
