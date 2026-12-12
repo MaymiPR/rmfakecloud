@@ -31,6 +31,32 @@ const sorters = {
   modified: (a, b) => new Date(a.lastModified || 0) - new Date(b.lastModified || 0),
 };
 
+function saveBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+// Downloads documents as pdf, one after the other. Folders are left out.
+async function downloadAll(items) {
+  const docs = items.filter((i) => !i.isFolder);
+  if (docs.length < items.length) toast.info("Folders are not downloaded, only documents.");
+  for (const d of docs) {
+    try {
+      saveBlob(await apiService.download(d.id), `${d.name}.pdf`);
+      // browsers drop downloads that start in the same instant
+      if (docs.length > 1) await new Promise((r) => setTimeout(r, 400));
+    } catch (e) {
+      toast.error(`Could not download "${d.name}": ${reason(e)}`);
+    }
+  }
+}
+
 async function uploadAll(files, folderId) {
   const allowed = files.filter((f) => /\.(pdf|epub|zip|rmdoc)$/i.test(f.name));
   if (allowed.length < files.length) toast.error("Only PDF, EPUB and reMarkable files can be uploaded.");
@@ -236,6 +262,7 @@ export default function Documents() {
     .sort((a, b) => (b.isFolder ? 1 : 0) - (a.isFolder ? 1 : 0) || sorters[sort.by](a, b) * (sort.down ? -1 : 1));
   const pickedItems = rows.filter((r) => picked.includes(r.id));
   const onlyDocs = pickedItems.every((r) => !r.isFolder);
+  const onlyFolders = pickedItems.every((r) => r.isFolder);
   const toggle = (id) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   const allPicked = rows.length > 0 && pickedItems.length === rows.length;
 
@@ -303,6 +330,7 @@ export default function Documents() {
       { label: "Delete forever", danger: true, onClick: () => act.erase([r]) },
     ]
     : [
+      !r.isFolder && { label: "Download", onClick: () => downloadAll([r]) },
       { label: "Rename", onClick: () => act.rename(r) },
       { label: "Move", onClick: () => act.move([r]) },
       !r.isFolder && { label: "Share a copy", onClick: () => act.share([r]) },
@@ -325,7 +353,27 @@ export default function Documents() {
           )}
           {inTrash && <p>Documents deleted here or on the tablet. Put one back, or delete it forever.</p>}
         </div>
-        {!inTrash && (
+        {pickedItems.length > 0 ? (
+          // takes the place of the search and upload controls, so nothing below moves
+          <div className="actions selection" role="toolbar" aria-label="Actions for the selection">
+            <b>{pickedItems.length} selected</b>
+            {inTrash ? (
+              <>
+                <button className="btn" onClick={() => act.putBack(pickedItems)}>Put back</button>
+                <button className="btn danger" onClick={() => act.erase(pickedItems)}>Delete forever</button>
+              </>
+            ) : (
+              <>
+                {!onlyFolders && <button className="btn" onClick={() => downloadAll(pickedItems)}><Icon name="download" /><span className="hide-small">Download</span></button>}
+                <button className="btn" onClick={() => act.move(pickedItems)}>Move</button>
+                {onlyDocs && <button className="btn hide-small" onClick={() => act.share(pickedItems)}>Share a copy</button>}
+                {onlyDocs && <button className="btn" onClick={() => act.archive(pickedItems)}>Archive</button>}
+                <button className="btn danger" onClick={() => act.trash(pickedItems)}>Move to trash</button>
+              </>
+            )}
+            <button className="btn quiet icon" aria-label="Clear the selection" onClick={() => setPicked([])}><Icon name="x" /></button>
+          </div>
+        ) : !inTrash ? (
           <div className="actions">
             <label className="search">
               <Icon name="search" />
@@ -333,33 +381,13 @@ export default function Documents() {
             </label>
             <button className="btn" onClick={() => setDialog({ kind: "folder" })}><Icon name="plus" /><span className="hide-small">New folder</span></button>
             <button className="btn primary" onClick={() => fileInput.current.click()} disabled={!!busy}><Icon name="upload" />Upload</button>
-            <input ref={fileInput} type="file" multiple hidden accept={ACCEPT}
-              onChange={(e) => { upload(Array.from(e.target.files)); e.target.value = ""; }} />
           </div>
-        )}
+        ) : <div className="actions" />}
+        <input ref={fileInput} type="file" multiple hidden accept={ACCEPT}
+          onChange={(e) => { upload(Array.from(e.target.files)); e.target.value = ""; }} />
       </div>
 
       {busy && <div className="notice"><span className="spinner" /> {busy}</div>}
-
-      {pickedItems.length > 0 && (
-        <div className="selection" role="toolbar" aria-label="Actions for the selection">
-          <b>{pickedItems.length} selected</b>
-          {inTrash ? (
-            <>
-              <button className="btn small" onClick={() => act.putBack(pickedItems)}>Put back</button>
-              <button className="btn small danger" onClick={() => act.erase(pickedItems)}>Delete forever</button>
-            </>
-          ) : (
-            <>
-              <button className="btn small" onClick={() => act.move(pickedItems)}>Move</button>
-              {onlyDocs && <button className="btn small" onClick={() => act.share(pickedItems)}>Share a copy</button>}
-              {onlyDocs && <button className="btn small" onClick={() => act.archive(pickedItems)}>Archive</button>}
-              <button className="btn small danger" onClick={() => act.trash(pickedItems)}>Move to trash</button>
-            </>
-          )}
-          <button className="btn small quiet icon" aria-label="Clear the selection" onClick={() => setPicked([])}><Icon name="x" /></button>
-        </div>
-      )}
 
       {rows.length === 0 ? (
         <div className="empty">
@@ -390,7 +418,7 @@ export default function Documents() {
                   {inTrash ? (
                     <span className="name-cell"><Icon name={iconOf(r)} label={kindOf(r)} /><span>{r.name}</span></span>
                   ) : (
-                    <Link className="name-cell" draggable={false} to={`/documents/${r.id}`}><Icon name={iconOf(r)} label={kindOf(r)} /><span>{r.name}</span></Link>
+                    <Link className="name-cell" to={`/documents/${r.id}`}><Icon name={iconOf(r)} label={kindOf(r)} /><span>{r.name}</span></Link>
                   )}
                 </td>
                 <td className="num hide-small">{r.isFolder ? `${(r.children || []).length} ${(r.children || []).length === 1 ? "item" : "items"}` : size(r.size)}</td>

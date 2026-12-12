@@ -625,11 +625,30 @@ struct VmUser {
     newpassword: String,
     #[serde(rename = "isAdmin", default)]
     is_admin: Option<bool>,
+    /// a new name for the account `userid`
+    #[serde(rename = "newUserId", default)]
+    new_userid: String,
 }
 
 async fn update_user(State(app): State<S>, a: Admin, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<VmUser>(&body) else { return status(StatusCode::BAD_REQUEST) };
-    let Ok(mut user) = app.st.get_user(&req.userid) else { return status(StatusCode::INTERNAL_SERVER_ERROR) };
+    let new_id = req.new_userid.trim();
+    let mut userid = req.userid.clone();
+    if !new_id.is_empty() && new_id != req.userid {
+        // the admin's own session is under the old name
+        if crate::util::sanitize_uid(&req.userid) == a.0.uid {
+            return bad_req("you can not rename the account you are signed in with");
+        }
+        if let Err(e) = app.st.rename_user(&req.userid, new_id) {
+            return bad_req(e);
+        }
+        if let Err(e) = app.db.rename_user(&crate::util::sanitize_uid(&req.userid), new_id) {
+            tracing::error!("history of {} did not follow to {new_id}: {e}", req.userid);
+        }
+        tracing::info!("user {} is now named {new_id}", req.userid);
+        userid = new_id.to_string();
+    }
+    let Ok(mut user) = app.st.get_user(&userid) else { return status(StatusCode::INTERNAL_SERVER_ERROR) };
     if !req.newpassword.is_empty() && user.set_password(&req.newpassword).is_err() {
         return status(StatusCode::INTERNAL_SERVER_ERROR);
     }

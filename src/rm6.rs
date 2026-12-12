@@ -314,7 +314,8 @@ struct RootText {
     /// (id, left, right, glyph), one entry per character
     chars: Vec<(Id, Id, Id, Glyph)>,
     /// paragraph style by the id of the newline before the paragraph (END for the first)
-    styles: HashMap<Id, (Id, u8)>,
+    /// (when it was set, style code, list depth)
+    styles: HashMap<Id, (Id, u8, u8)>,
     x: f32,
     y: f32,
     width: f32,
@@ -356,11 +357,19 @@ fn root_text(mut r: Reader) -> Result<RootText> {
             let char_id = f.raw_id()?;
             let stamp = f.id(1)?;
             let mut v = f.subblock(2)?;
-            let _c = v.u8()?;
+            v.tag(1, TAG_BYTE1)?;
             let code = v.u8()?;
+            // indented list items carry two more values; the low four bits of the second are the depth
+            let mut depth = 0;
+            if v.has_tag(2, TAG_BYTE1) {
+                v.u8()?;
+                if v.has_tag(3, TAG_BYTE4) {
+                    depth = (v.u32()? & 0xF) as u8;
+                }
+            }
             // the newest write wins
-            if t.styles.get(&char_id).is_none_or(|(old, _)| stamp >= *old) {
-                t.styles.insert(char_id, (stamp, code));
+            if t.styles.get(&char_id).is_none_or(|(old, _, _)| stamp >= *old) {
+                t.styles.insert(char_id, (stamp, code, depth));
             }
         }
     }
@@ -376,13 +385,55 @@ fn root_text(mut r: Reader) -> Result<RootText> {
 
 const STYLE_HEADING: u8 = 2;
 const STYLE_BOLD: u8 = 3;
-const STYLE_BULLET: u8 = 4;
-const STYLE_BULLET2: u8 = 5;
-const STYLE_CHECKBOX: u8 = 6;
-const STYLE_CHECKED: u8 = 7;
-/// Not in any public description of the format: the code newer software was seen to write for numbered
-/// lists. Codes this reader does not know are drawn as plain text and named in the log.
-const STYLE_NUMBERED: u8 = 10;
+
+/// What stands in front of a paragraph. Codes 4 to 7 are in rmscene; 8 to 11 were read off a page
+/// written on a Paper Pro Move with software 3.29, where each list kind has a second code for
+/// indented items.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Marker {
+    None,
+    Bullet,
+    Checkbox(bool),
+    Number,
+}
+
+fn marker(code: u8) -> Option<Marker> {
+    Some(match code {
+        0..=3 => Marker::None,
+        4 | 5 => Marker::Bullet,
+        6 | 8 => Marker::Checkbox(false),
+        7 | 9 => Marker::Checkbox(true),
+        10 | 11 => Marker::Number,
+        _ => return None,
+    })
+}
+
+/// The label of a numbered item: 1. 2. 3. on the first level, a. b. c. on the second, i. ii. iii. below.
+fn number_label(depth: usize, n: usize) -> String {
+    match depth {
+        0 => format!("{n}."),
+        1 => {
+            let mut n = n;
+            let mut s = String::new();
+            while n > 0 {
+                s.insert(0, (b'a' + ((n - 1) % 26) as u8) as char);
+                n = (n - 1) / 26;
+            }
+            s + "."
+        }
+        _ => {
+            let mut n = n.min(3999);
+            let mut s = String::new();
+            for (v, r) in [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")] {
+                while n >= v {
+                    s.push_str(r);
+                    n -= v;
+                }
+            }
+            s + "."
+        }
+    }
+}
 
 /// Where the first line starts above the text's own y, and the line pitch of the tablet (from rmc).
 const TEXT_TOP_Y: f32 = -88.0;
@@ -438,20 +489,26 @@ fn layout(t: &RootText) -> (Vec<TextRun>, Vec<Line>, HashMap<Id, f32>) {
     let mut top = t.y + TEXT_TOP_Y;
     anchors.insert(ANCHOR_TOP, top);
     let has_text = paragraphs.iter().any(|p| !p.1.is_empty());
-    let mut number = 0;
+    let mut counters: Vec<usize> = Vec::new();
     for (start, cells) in &paragraphs {
-        let style = t.styles.get(start).map(|s| s.1).unwrap_or(1);
-        if style > STYLE_CHECKED && style != STYLE_NUMBERED {
+        let (style, depth) = t.styles.get(start).map(|s| (s.1, s.2 as usize)).unwrap_or((1, 0));
+        let kind = marker(style).unwrap_or_else(|| {
             tracing::info!("text style code {style} is not known to this server, the paragraph is drawn as plain text");
+            Marker::None
+        });
+        // the odd list codes are the indented ones; a depth they do not state is one level
+        let depth = if kind != Marker::None && matches!(style, 5 | 8 | 9 | 11) { depth.clamp(1, 8) } else { 0 };
+        if kind == Marker::Number {
+            counters.resize(depth + 1, 0);
+            counters[depth] += 1;
+        } else if kind == Marker::None {
+            counters.clear();
         }
-        number = if style == STYLE_NUMBERED { number + 1 } else { 0 };
         let (size, pitch) = if style == STYLE_HEADING { (HEADING_SIZE, HEADING_HEIGHT) } else { (TEXT_SIZE, LINE_HEIGHT) };
         let forced_bold = matches!(style, STYLE_HEADING | STYLE_BOLD);
-        let indent = match style {
-            STYLE_BULLET | STYLE_CHECKBOX | STYLE_CHECKED | STYLE_NUMBERED => INDENT,
-            STYLE_BULLET2 => 2.0 * INDENT,
-            _ => 0.0,
-        };
+        // where the marker sits, and where the text starts
+        let slot = left + depth as f32 * INDENT;
+        let indent = if kind == Marker::None { 0.0 } else { (depth + 1) as f32 * INDENT };
         anchors.insert(*start, top);
         // break into lines at spaces
         let room = (t.width - indent).max(size * 4.0);
@@ -480,27 +537,26 @@ fn layout(t: &RootText) -> (Vec<TextRun>, Vec<Line>, HashMap<Id, f32>) {
                 let cy = baseline - size * 0.3;
                 let pt = |x, y| Point { x, y, width: 2.5, pressure: 0.5, ..Default::default() };
                 let mark = |points| Line { brush: 17, color: 0, rgb: None, scale: 2.0, points };
-                match style {
-                    // a filled dot
-                    STYLE_BULLET => marks.push(mark(vec![Point { x: left + INDENT * 0.42, y: cy, width: 11.0, pressure: 0.5, ..Default::default() }])),
-                    // second level: a ring
-                    STYLE_BULLET2 => {
-                        let (cx, r) = (left + INDENT * 1.42, 5.5);
+                match kind {
+                    // a filled dot; a ring for indented items
+                    Marker::Bullet if depth == 0 => marks.push(mark(vec![Point { x: slot + INDENT * 0.42, y: cy, width: 11.0, pressure: 0.5, ..Default::default() }])),
+                    Marker::Bullet => {
+                        let (cx, r) = (slot + INDENT * 0.42, 5.5);
                         marks.push(mark((0..=12).map(|i| {
                             let a = i as f32 * std::f32::consts::TAU / 12.0;
                             pt(cx + r * a.cos(), cy + r * a.sin())
                         }).collect()));
                     }
-                    STYLE_CHECKBOX | STYLE_CHECKED => {
-                        let (x, s) = (left + 2.0, 28.0);
+                    Marker::Checkbox(checked) => {
+                        let (x, s) = (slot + 2.0, 28.0);
                         let (y0, y1) = (cy - s / 2.0, cy + s / 2.0);
                         marks.push(mark(vec![pt(x, y0), pt(x + s, y0), pt(x + s, y1), pt(x, y1), pt(x, y0)]));
-                        if style == STYLE_CHECKED {
+                        if checked {
                             marks.push(mark(vec![pt(x + 6.0, cy + 1.0), pt(x + 12.0, y1 - 7.0), pt(x + s - 5.0, y0 + 7.0)]));
                         }
                     }
-                    STYLE_NUMBERED => runs.push(TextRun { x: left, y: baseline, size, font: 0, text: format!("{number}.") }),
-                    _ => {}
+                    Marker::Number => runs.push(TextRun { x: slot, y: baseline, size, font: 0, text: number_label(depth, counters[depth]) }),
+                    Marker::None => {}
                 }
             }
             let mut x = left + indent;
@@ -762,15 +818,37 @@ mod tests {
         let chars: Vec<(Id, Id, Id, Glyph)> = text.chars().enumerate().map(|(i, c)| ((1, 10 + i as u64), if i == 0 { END } else { (1, 9 + i as u64) }, END, Glyph::Char(c))).collect();
         let newline = |n: usize| (1, 10 + text.match_indices('\n').nth(n).unwrap().0 as u64);
         let mut styles = HashMap::new();
-        styles.insert(END, ((1, 1), STYLE_NUMBERED));
-        styles.insert(newline(0), ((1, 2), STYLE_NUMBERED));
-        styles.insert(newline(2), ((1, 3), STYLE_NUMBERED));
+        styles.insert(END, ((1, 1), 10, 0));
+        styles.insert(newline(0), ((1, 2), 10, 0));
+        styles.insert(newline(2), ((1, 3), 10, 0));
         let t = RootText { chars, styles, x: -468.0, y: 234.0, width: 936.0 };
         let (runs, _, _) = layout(&t);
         let shown: Vec<&str> = runs.iter().map(|r| r.text.as_str()).collect();
         assert_eq!(shown, ["1.", "one", "2.", "two", "plain", "1.", "again"]);
         // the number sits in the indent, the text right of it
         assert!(runs[0].x < runs[1].x && runs[1].x > runs[4].x);
+    }
+
+    /// A page written on a Paper Pro Move (software 3.29) with every list kind at three depths.
+    #[test]
+    fn lists_of_a_paper_pro_move() {
+        let p = page("move_lists.rm");
+        assert_eq!(p.size, Some((820.0, 1458.0)));
+        let line = |word: &str| p.text.iter().find(|r| r.text == word).unwrap_or_else(|| panic!("no {word} in {}", words(&p)));
+        // bullets: each depth starts further right
+        assert!(line("Fcd").x < line("Gbfg").x && line("Gbfg").x < line("Gvb").x);
+        // numbered: 1. then a. then i., each in front of its text
+        for (label, text) in [("1.", "Fg"), ("a.", "Fff"), ("i.", "V")] {
+            let (l, t) = (line(label), line(text));
+            assert!(l.y == t.y && l.x < t.x, "{label} {text}");
+        }
+        // check boxes: three boxes, and the text of the indented ones moves right
+        assert_eq!(p.lines.iter().filter(|l| l.points.len() == 5 && l.brush == 17 && l.points[0] == l.points[4]).count(), 3);
+        assert!(line("Gdg").x < line("Bgfd").x && line("Bgfd").x < line("Cgfb").x);
+        // everything is on the paper
+        assert!(p.text.iter().all(|r| r.x >= 0.0 && r.x < 820.0), "{:?}", p.text.iter().map(|r| r.x).collect::<Vec<_>>());
+        assert_eq!(number_label(1, 27), "aa.");
+        assert_eq!(number_label(2, 4), "iv.");
     }
 
     #[test]

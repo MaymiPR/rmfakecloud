@@ -12,6 +12,17 @@ Not started: rMObsidian and rMPaprika integration.
 pair again, handwriting conversion. **Not yet tested on a tablet:** everything in "Features added".
 Run the checklist at the end on a copy of your data directory.
 
+## Behind an HTTPS proxy (Caddy, nginx ...)
+
+Set `RM_HTTPS_COOKIE=1` so the sign-in cookie is only ever sent over https. In a compose file:
+
+```yaml
+    environment:
+      - RM_HTTPS_COOKIE=1
+```
+
+Without it the server warns at start: `RM_HTTPS_COOKIE is not set, use only when not using https!`
+
 ## Build and run
 
 ```sh
@@ -33,9 +44,9 @@ here** (no Docker daemon in the workspace).
 
 | Check | What it covers | How to run |
 |---|---|---|
-| Unit tests (88) | storage, hash tree, tokens, Go fixtures (token, profile, cache file), pdf export, ics, email, mqtt, cli | `cargo test` |
+| Unit tests (90) | storage, hash tree, tokens, Go fixtures (token, profile, cache file), pdf export, ics, email, mqtt, cli | `cargo test` |
 | Parity (247 steps) | the same tablet + web ui session against the Go binary and the Rust binary, responses compared; then each server on the other's data directory | `tests/parity/run.sh <go binary>` |
-| End to end (130 checks) | rmapi (pair, mkdir, put, mv, get, rm, both directions with the ui), the added features as two users, mqtt.js signaling, the real ui in headless Chrome | `tests/e2e/run.sh <rmapi binary>` |
+| End to end (136 checks) | rmapi (pair, mkdir, put, mv, get, rm, both directions with the ui), the added features as two users, mqtt.js signaling, the real ui in headless Chrome | `tests/e2e/run.sh <rmapi binary>` |
 | Lint | `cargo clippy --all-targets -- -D warnings` is clean | |
 
 `.github/workflows/rust.yml` runs all of it on push (jobs `test`, `parity`, `e2e`); all three passed on
@@ -156,12 +167,15 @@ Paper Pro Move page side by side.**
 - **Paper size:** each sheet is as large as the screen of the tablet the page was written on. The size is
   taken from the page itself (newer tablets write it), else from the document's settings
   (`customZoomPageWidth` / `Height`), else from `RM_PAGE_SIZE` (for example `954x1696` for a Paper Pro Move,
-  `1620x2160` for a Paper Pro), else 1404 x 1872 (reMarkable 1 and 2). The server log says which one was
+  `1620x2160` for a Paper Pro), else 1404 x 1872 (reMarkable 1 and 2). A Paper Pro Move on 3.29 writes
+  820 x 1458 into its pages. The server log says which one was
   used: `page 1: paper 954x1696 (from the page)`.
-- **Lists:** bullets are dots, second-level bullets rings, check boxes boxes with a tick. Numbered lists
-  are drawn for style code 10, which is **a guess**: no public description of the format lists it. A style
-  code the server does not know is drawn as plain text and named in the log (`text style code N is not
-  known`).
+- **Lists:** bullets, check boxes and numbered lists, each at any depth. The codes for numbered lists and
+  for indented items (8 to 11, with the depth in a value next to them) are not in any public description of
+  the format; they were read off a page written on a Paper Pro Move with software 3.29
+  (`tests/fixtures/rm6/move_lists.rm`). Numbers are drawn 1. / a. / i. by depth, **which is a convention,
+  not checked against the tablet**. A style code the server does not know is drawn as plain text and named
+  in the log (`text style code N is not known`).
 - **Taps** (the dot on an i, a full stop) are filled dots; as zero-length lines the browser's pdf viewer
   left them out.
 - **Long pages:** a page scrolled beyond the screen gets a longer sheet.
@@ -176,12 +190,12 @@ button next to the user name overrides it.
 
 | Where | What |
 |---|---|
-| My files | One list per folder, breadcrumb on top, search over all names, sorting by column, Upload button, and files dragged in from the computer: dropped on a folder row or a breadcrumb they go there, anywhere else into the open folder (a small note at the bottom says where). Rows can be dragged onto a folder or a breadcrumb to move them (ticked rows travel together). Each row has a menu (rename, move, share a copy, archive, move to trash); ticking rows shows the same actions in a bar that floats over the bottom of the list. |
+| My files | One list per folder, breadcrumb on top, search over all names, sorting by column, Upload button, and files dragged in from the computer: dropped on a folder row or a breadcrumb they go there, anywhere else into the open folder (a small note at the bottom says where). Rows can be dragged onto a folder or a breadcrumb to move them (ticked rows travel together). Each row has a menu (rename, move, share a copy, archive, move to trash); ticking rows puts the same actions, with Download, where the search and upload controls were, so the list does not move. Download is also in each row's menu; several ticked documents are saved one after the other as pdf. |
 | Reader | A document opens as a sheet with page controls (arrow keys work), download as pdf or `.rmdoc`, and the same actions. It reloads when the tablet syncs. |
 | Trash | What was deleted here or on the tablet. Put back, or delete forever. **Change:** deleting in My files now moves to the trash (as the tablet does) instead of deleting at once. |
 | Archive, Activity | As before; the device list moved to Devices. |
 | Devices | Pairing code with the steps, and the paired devices with Rename and Unpair. A name is kept on the server only (`PATCH /ui/api/devices/{id}`), the device is not told. The sidebar shows the device that synced last. |
-| Integrations, Users and server, Account | Lists with dialogs. |
+| Integrations, Users and server, Account | Lists with dialogs. An admin can change another user's name (`newUserId` on `PUT /ui/api/users`): the account's folder and history move to the new name, the user signs in with it, and **their tablets have to be paired again**, because device tokens carry the user name. With the S3 mirror on, run `s3push` afterwards; the copies under the old name stay in the bucket. |
 
 `tests/e2e/ui.py` walks all of it in headless Chrome, including dark theme and a phone-sized window.
 

@@ -152,7 +152,26 @@ with sync_playwright() as p:
     row("renamed in the browser").locator("input[type=checkbox]").check()
     page.locator(".selection").wait_for(timeout=5000)
     check(row("renamed in the browser").bounding_box()["y"] == before, "the list stays put when a row is ticked")
+    check(page.locator(".selection").bounding_box()["y"] < before, "the actions for the selection are at the top")
     shot("selection")
+    row("Into-open").locator("input[type=checkbox]").check()
+    got = []
+    page.on("download", lambda d: got.append(d.suggested_filename))
+    page.locator(".selection").get_by_role("button", name="Download").click()
+    page.wait_for_function("() => true", timeout=1000)
+    for _ in range(40):
+        if len(got) >= 2:
+            break
+        page.wait_for_timeout(250)
+    check(sorted(got) == ["Into-open.pdf", "renamed in the browser.pdf"], "Download saves every ticked document: %s" % got)
+    row("Into-open").locator("input[type=checkbox]").uncheck()
+    row_action("Into-open", "Download")
+    for _ in range(40):
+        if len(got) >= 3:
+            break
+        page.wait_for_timeout(250)
+    check(len(got) == 3, "Download in the row menu saves the document")
+    check(page.evaluate("() => getComputedStyle(document.querySelector('tbody tr')).userSelect") == "none", "rows are dragged, their text is not selected")
     page.locator(".selection").get_by_role("button", name="Archive").click()
     shot("confirm")
     page.locator("dialog").get_by_role("button", name="Archive").click()
@@ -249,14 +268,24 @@ with sync_playwright() as p:
     page.wait_for_function("() => [...document.querySelectorAll('tr')].some(r => r.innerText.includes('guest') && r.innerText.includes('Admin'))", timeout=15000)
     check(True, "a user is added and made admin")
     shot("admin")
-    # the new account can sign in: its password arrived
+    # the user name can be changed; the password and role travel along
+    row_action("guest", "Edit")
+    page.locator("dialog input[name=userid]").fill("visitor")
+    page.locator("dialog").get_by_role("button", name="Save changes").click()
+    page.locator("dialog").get_by_role("button", name="Rename user").click()
+    page.wait_for_selector("tr:has-text('visitor')", timeout=15000)
+    check("Admin" in row("visitor").inner_text() and "guest@example.com" in row("visitor").inner_text(), "a user is renamed and keeps role and email")
     other = p.request.new_context()
-    r = other.post(base + "/ui/api/login", data={"email": "guest", "password": "guestpass"})
-    check(r.status == 200, "the added user can sign in")
+    r = other.post(base + "/ui/api/login", data={"email": "visitor", "password": "guestpass"})
+    old = other.post(base + "/ui/api/login", data={"email": "guest", "password": "guestpass"})
+    check(r.status == 200 and old.status != 200, "the renamed user signs in with the new name only")
     other.dispose()
-    row_action("guest", "Delete user")
+    row_action("test", "Edit")
+    check(page.locator("dialog input[name=userid]").is_disabled(), "your own user name can not be changed")
+    page.locator("dialog").get_by_role("button", name="Cancel").click()
+    row_action("visitor", "Delete user")
     page.locator("dialog").get_by_role("button", name="Delete user").click()
-    page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('guest'))", timeout=15000)
+    page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('visitor'))", timeout=15000)
     check(True, "a user is deleted")
     page.get_by_role("tab", name="Server log").click()
     page.wait_for_selector("pre", timeout=15000)
@@ -295,7 +324,7 @@ with sync_playwright() as p:
         r = page.request.get(base + path)
         check(r.status == 200 and ctype in r.headers.get("content-type", ""), "%s is served as %s" % (path, ctype))
 
-    unexpected = [b for b in bad if "/ui/api/screenshare" not in b and "403 " + base + "/ui/api/integrations" not in b]
+    unexpected = [b for b in bad if "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b]
     check(not unexpected, "no failed requests: %s" % unexpected[:5])
     errors = [e for e in errors if "status of 403" not in e]
     check(not errors, "no script errors: %s" % errors[:5])

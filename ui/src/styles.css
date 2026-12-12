@@ -606,28 +606,22 @@ a.name-cell:hover span {
   padding-left: 2.1rem;
 }
 
-/* floats over the bottom of the list, so ticking a row never moves the rows */
-.selection {
-  position: fixed;
-  z-index: 20;
-  bottom: 1.25rem;
-  left: calc(15rem + (100vw - 15rem) / 2);
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  max-width: calc(100vw - 17rem);
-  padding: 0.5rem 0.5rem 0.5rem 1rem;
-  border: 1px solid var(--rule);
-  border-radius: 10px;
-  background: var(--paper);
-  box-shadow: var(--sheet-shadow);
+/* the actions for ticked rows stand where the search and upload controls were, at the same height,
+   so ticking a row never moves the list */
+.actions {
+  min-height: 2.25rem;
+}
+
+.actions.selection b {
+  font-weight: 500;
+  margin-right: 0.5rem;
   white-space: nowrap;
 }
 
-.selection b {
-  font-weight: 500;
-  margin-right: 0.75rem;
+/* rows are dragged, not selected as text */
+.ruled tbody tr[draggable="true"] {
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .ruled tr[draggable="true"] {
@@ -1037,9 +1031,8 @@ dialog.sheet .sheet-text {
     max-width: calc(100vw - 2rem);
   }
 
-  .selection {
-    left: 50%;
-    max-width: calc(100vw - 1rem);
+  .actions.selection {
+    width: 100%;
     overflow-x: auto;
   }
 

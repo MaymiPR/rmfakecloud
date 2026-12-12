@@ -7,7 +7,7 @@ import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
 import { fullDate } from "../ui/time";
 
-function UserDialog({ user, onClose, onSaved }) {
+function UserDialog({ user, isMe, onClose, onSaved }) {
   const editing = !!user;
   const [form, setForm] = useState({ userid: user?.userid || "", email: user?.email || "", newPassword: "" });
   const [error, setError] = useState("");
@@ -15,8 +15,14 @@ function UserDialog({ user, onClose, onSaved }) {
   const save = async () => {
     if (!form.userid.trim()) return setError("Enter a user name.");
     if (!editing && !form.newPassword) return setError("Enter a password for the new user.");
+    const renamed = editing && form.userid.trim() !== user.userid;
+    if (renamed && !await confirm({
+      title: `Rename ${user.userid} to ${form.userid.trim()}?`,
+      text: "They sign in with the new name from now on, and their tablets have to be paired again. Their documents stay.",
+      action: "Rename user",
+    })) return;
     try {
-      if (editing) await apiService.updateuser({ userid: user.userid, email: form.email, newPassword: form.newPassword });
+      if (editing) await apiService.updateuser({ userid: user.userid, newUserId: renamed ? form.userid.trim() : undefined, email: form.email, newPassword: form.newPassword });
       else await apiService.createuser(form);
       toast.success(editing ? `Saved ${form.userid}` : `Added ${form.userid}`);
       onSaved();
@@ -33,7 +39,9 @@ function UserDialog({ user, onClose, onSaved }) {
       {error && <div className="notice error" role="alert">{error}</div>}
       <label className="field">
         <span>User name</span>
-        <input type="text" name="userid" value={form.userid} onChange={set} disabled={editing} autoFocus={!editing} autoComplete="off" />
+        <input type="text" name="userid" value={form.userid} onChange={set} disabled={isMe} autoFocus={!editing} autoComplete="off" />
+        {isMe && <small>You can not rename the account you are signed in with. Another admin can.</small>}
+        {editing && !isMe && <small>After a rename their tablets have to be paired again.</small>}
       </label>
       <label className="field">
         <span>Email</span>
@@ -106,7 +114,7 @@ function Users() {
           </tbody>
         </table>
       )}
-      {dialog && <UserDialog user={dialog.user} onClose={() => setDialog(null)} onSaved={() => { setDialog(null); load(); }} />}
+      {dialog && <UserDialog user={dialog.user} isMe={dialog.user?.userid === me.UserID} onClose={() => setDialog(null)} onSaved={() => { setDialog(null); load(); }} />}
     </>
   );
 }

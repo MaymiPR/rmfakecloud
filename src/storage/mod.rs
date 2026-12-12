@@ -260,6 +260,30 @@ impl Storage {
         Ok(())
     }
 
+    /// Gives an account another name: its folder moves and its profile is rewritten. Tokens handed out
+    /// under the old name (web sessions, paired devices) stop working.
+    pub fn rename_user(&self, old: &str, new: &str) -> Result<()> {
+        let new = new.trim();
+        if new.is_empty() || new.len() > 64 || new.starts_with('.') || sanitize_uid(new) != new {
+            bail!("that user name can not be used");
+        }
+        let mut user = self.get_user(old)?;
+        let (from, to) = (self.user_path(old)?, self.user_path(new)?);
+        // a name that differs only in case is the same folder on some file systems
+        if to.exists() || self.get_users()?.iter().any(|u| u.id.eq_ignore_ascii_case(new) && u.id != user.id) {
+            bail!("a user named {new} already exists");
+        }
+        std::fs::rename(&from, &to)?;
+        user.id = new.to_string();
+        user.updated_at = chrono::Utc::now().fixed_offset();
+        if let Err(e) = self.update_user(&user) {
+            // do not leave a folder whose profile names somebody else
+            let _ = std::fs::rename(&to, &from);
+            return Err(e);
+        }
+        Ok(())
+    }
+
     pub fn remove_user(&self, uid: &str) -> Result<()> {
         if uid.is_empty() {
             bail!("empty id");
@@ -449,6 +473,26 @@ mod tests {
         assert!(s.user_path("..").is_err());
         s.remove_user("alice").unwrap();
         assert!(s.get_user("alice").is_err());
+    }
+
+    #[test]
+    fn renaming_a_user_moves_everything() {
+        let (_d, st) = storage();
+        st.register_user(&User::new("ana", "pass1234").unwrap()).unwrap();
+        st.register_user(&User::new("ben", "pass1234").unwrap()).unwrap();
+        std::fs::write(st.path_from_user("ana", "note.txt").unwrap(), b"kept").unwrap();
+        st.rename_user("ana", "anabel").unwrap();
+        assert!(st.get_user("ana").is_err());
+        let u = st.get_user("anabel").unwrap();
+        assert_eq!(u.id, "anabel");
+        assert!(u.check_password("pass1234").unwrap_or(false), "the password travels along");
+        assert_eq!(std::fs::read(st.path_from_user("anabel", "note.txt").unwrap()).unwrap(), b"kept");
+        // taken names, the same name in another case, and unusable names are refused
+        for bad in ["ben", "BEN", "", "../x", ".hidden", "a/b"] {
+            assert!(st.rename_user("anabel", bad).is_err(), "{bad:?}");
+        }
+        assert!(st.rename_user("nobody", "somebody").is_err());
+        assert_eq!(st.get_users().unwrap().len(), 2);
     }
 
     #[test]

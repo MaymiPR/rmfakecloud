@@ -334,9 +334,11 @@ async fn access_log(req: axum::extract::Request, next: axum::middleware::Next) -
     let (code, ms) = (resp.status().as_u16(), started.elapsed().as_millis());
     // the screen share page asks for a room every two seconds; "none yet" is its normal answer
     let expected = code == 404 && path == "/ui/api/screenshare/room";
+    // open pages ask for passcode resets every few seconds; that would crowd everything else out of the log
+    let poll = code < 400 && path == "/ui/api/passcode/resets";
     if code >= 400 && !expected {
         tracing::warn!("{code} {method} {path} ({ms}ms) agent: {agent}");
-    } else {
+    } else if !poll {
         tracing::debug!("{code} {method} {path} ({ms}ms) agent: {agent}");
     }
     resp
