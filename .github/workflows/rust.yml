@@ -58,6 +58,9 @@ jobs:
       - run: cargo build --release --locked
       - name: Install the clients
         run: |
-          GOBIN=/tmp/bin go install github.com/ddvk/rmapi@latest
-          pip install playwright
+          # rmapi's go.mod names another module path and has a replace, so `go install …@latest` refuses it
+          git clone --depth 1 https://github.com/ddvk/rmapi /tmp/rmapi-src
+          (cd /tmp/rmapi-src && go build -o /tmp/bin/rmapi .)
+          # the runner's own Chrome is used, only the python package is needed
+          pip install --user --break-system-packages playwright
       - run: tests/e2e/run.sh /tmp/bin/rmapi
