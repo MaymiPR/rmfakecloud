@@ -15,6 +15,12 @@ content. The history of the original project before this fork is in its
 - **Page templates:** notebook pages are drawn over the reMarkable's own templates (planners, music paper and every
   other one), once they are copied from it and added under **Users and server**, **Page templates**. Hexagon
   templates are drawn without them.
+- **Dropbox, Google Drive and OneDrive:** each person connects their own account from the web app; the reMarkable
+  browses it, opens its PDF and EPUB files (Google documents as PDF) and saves to it. The administrator registers an
+  app with each provider once.
+- **Slack:** pages the reMarkable shares are posted to a channel by a Slack app of your own.
+- **Search in the text:** search in My files finds notebooks by their typed text, and by their handwriting when
+  `RM_HANDWRITING_SEARCH` is on, and opens them at the page.
 
 ### Improved
 
@@ -29,6 +35,7 @@ content. The history of the original project before this fork is in its
   waiting for a volume; the default storage class is the cluster's own instead of Longhorn; the health checks ask
   `/health`.
 - **FTP over TLS** honours **Accept an invalid TLS certificate**, for servers with a self-signed certificate.
+- **Messages shown while a page loads**, such as the result of connecting an account, were lost.
 - **FTP** works with servers that do not lock a user into their folder (vsftpd's default): paths are given
   relative to the login folder. A server that stops answering is given up on after a minute.
 

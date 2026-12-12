@@ -97,8 +97,8 @@ pub fn urls(kind: Kind) -> Urls {
             content: "https://www.googleapis.com/upload/drive/v3".into(),
         },
         Kind::OneDrive => Urls {
-            authorize: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize".into(),
-            token: "https://login.microsoftonline.com/common/oauth2/v2.0/token".into(),
+            authorize: format!("https://login.microsoftonline.com/{}/oauth2/v2.0/authorize", onedrive_tenant()),
+            token: format!("https://login.microsoftonline.com/{}/oauth2/v2.0/token", onedrive_tenant()),
             api: "https://graph.microsoft.com/v1.0".into(),
             content: "https://graph.microsoft.com/v1.0".into(),
         },
@@ -107,6 +107,12 @@ pub fn urls(kind: Kind) -> Urls {
 
 #[cfg(test)]
 pub static TEST_URLS: OnceLock<Urls> = OnceLock::new();
+
+/// Which Microsoft accounts sign in: `common` (work, school and personal, the default), `consumers` (an app for
+/// personal accounts only), `organizations`, or a tenant id. `RM_ONEDRIVE_TENANT`.
+fn onedrive_tenant() -> String {
+    std::env::var("RM_ONEDRIVE_TENANT").ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')).unwrap_or_else(|| "common".into())
+}
 
 /// The address of the provider's sign-in page for this app.
 pub fn authorize_url(kind: Kind, app: &OAuthApp, redirect: &str, state: &str) -> String {

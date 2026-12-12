@@ -323,6 +323,10 @@ fn asset(path: &str) -> Response {
 async fn fallback(method: Method, uri: Uri) -> Response {
     let path = uri.path();
     if method != Method::GET || path.starts_with("/api") || path.starts_with("/ui/api") {
+        // the tablet asking for something new (a feature of a newer software version): logged, so a device test shows it
+        if !path.starts_with("/ui/") {
+            tracing::info!("not known to this server: {method} {path}");
+        }
         return status(StatusCode::NOT_FOUND);
     }
     if let Some(p) = path.strip_prefix("/assets/") {
