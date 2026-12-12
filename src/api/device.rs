@@ -373,8 +373,13 @@ async fn list_documents(State(app): State<S>, d: Device, Query(q): Query<HashMap
             }
         }
     } else {
-        // a missing document is an empty list, the tablet probes for ids
-        app.st.get_metadata(&d.uid, &doc_id).map(|m| vec![m]).unwrap_or_default()
+        match app.st.get_metadata(&d.uid, &doc_id) {
+            Ok(m) => vec![m],
+            Err(e) => {
+                tracing::error!("{e}");
+                return bad_req("cant get metadata");
+            }
+        }
     };
     for r in &mut result {
         if with_blob {
