@@ -177,19 +177,75 @@ with sync_playwright() as p:
             break
         page.wait_for_timeout(250)
     check(got[-1:] == ["Into-open.rmdoc"], "Download in the row menu asks for the format and saves it: %s" % got)
-    # what follows the pointer while dragging is the row's icon and name, not a link
-    ghost = page.evaluate("""() => {
-        const row = [...document.querySelectorAll('tbody tr')].find(r => r.innerText.includes('Into-open'));
-        const dt = new DataTransfer();
-        let seen = null;
-        dt.setDragImage = (el) => { seen = {text: el.innerText, icon: !!el.querySelector('svg'), cls: el.className}; };
-        row.dispatchEvent(new DragEvent('dragstart', {bubbles: true, cancelable: true, dataTransfer: dt}));
-        row.dispatchEvent(new DragEvent('dragend', {bubbles: true, dataTransfer: dt}));
-        return seen;
-    }""")
-    check(ghost and ghost["icon"] and "Into-open" in ghost["text"] and ghost["cls"] == "drag-ghost", "a dragged row shows its icon and name: %s" % ghost)
-    check(page.evaluate("() => document.querySelector('tbody tr a.name-cell').draggable") is False, "the link inside a row does not start its own drag")
-    check(page.evaluate("() => getComputedStyle(document.querySelector('tbody tr')).userSelect") == "none", "rows are dragged, their text is not selected")
+    # press and hold lifts a row: a card with its icon and name follows the pointer, and the row fades
+    box = row("Into-open").locator(".name-cell span").bounding_box()
+    page.mouse.move(box["x"] + 5, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    page.wait_for_timeout(550)
+    ghost = page.evaluate("""() => { const g = document.querySelector('.drag-ghost');
+        return g && {text: g.innerText, icon: !!g.querySelector('svg')}; }""")
+    check(bool(ghost) and ghost["icon"] and "Into-open" in ghost["text"], "holding a row lifts it with its icon and name: %s" % ghost)
+    check("carried" in (row("Into-open").get_attribute("class") or ""), "the lifted row fades in the list")
+    target = row("Books").bounding_box()
+    page.mouse.move(target["x"] + 200, target["y"] + target["height"] / 2, steps=8)
+    check("to Books" in page.locator(".drop-hint").inner_text(), "the hint names the folder under the pointer")
+    page.keyboard.press("Escape")
+    page.mouse.up()
+    page.wait_for_timeout(300)
+    check(page.locator(".drag-ghost").count() == 0 and page.locator(".drop-hint").count() == 0, "Escape puts the lifted row back")
+    check("/documents" in page.url and row("Into-open").count() == 1, "Escape moves nothing")
+    # with a finger: a hold lifts, moving before the hold scrolls instead
+    def touch(name, to, hold):
+        return page.evaluate("""async ([name, to, hold]) => {
+            const find = (n) => [...document.querySelectorAll('tbody tr')].find(r => r.innerText.includes(n));
+            const from = find(name).querySelector('.name-cell span').getBoundingClientRect();
+            const at = {clientX: from.left + 5, clientY: from.top + from.height / 2};
+            const ev = (type, where, el) => (el || window).dispatchEvent(new PointerEvent(type, {bubbles: true, cancelable: true,
+                pointerId: 7, pointerType: 'touch', isPrimary: true, button: 0, buttons: 1, ...where}));
+            ev('pointerdown', at, find(name).querySelector('.name-cell span'));
+            if (!hold) ev('pointermove', {clientX: at.clientX, clientY: at.clientY + 30});
+            await new Promise((r) => setTimeout(r, 500));
+            const lifted = !!document.querySelector('.drag-ghost');
+            const dest = find(to).getBoundingClientRect();
+            const there = {clientX: dest.left + 200, clientY: dest.top + dest.height / 2};
+            ev('pointermove', there);
+            ev('pointerup', there);
+            return lifted;
+        }""", [name, to, hold])
+    check(touch("Into-open", "Books", False) is False, "moving a finger before the hold scrolls, nothing lifts")
+    check(row("Into-open").count() == 1, "a scroll moves nothing")
+    check(touch("Into-open", "Books", True) is True, "holding a finger on a row lifts it")
+    page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('Into-open'))", timeout=15000)
+    check(True, "a row held and dropped with a finger moves into the folder")
+    # holding a lifted row over a folder opens it, and the row can be dropped on the breadcrumb from there
+    row("Books").get_by_role("link").click()
+    page.wait_for_selector("tr:has-text('Into-open')", timeout=15000)
+    box = row("Into-open").locator(".name-cell span").bounding_box()
+    page.mouse.move(box["x"] + 5, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    crumb = page.locator(".crumbs").get_by_role("link", name="My files").bounding_box()
+    page.mouse.move(crumb["x"] + crumb["width"] / 2, crumb["y"] + crumb["height"] / 2, steps=8)
+    page.mouse.up()
+    page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('Into-open'))", timeout=15000)
+    check(True, "a row pressed and moved with a mouse lifts at once and drops on the breadcrumb")
+    page.locator(".crumbs").get_by_role("link", name="My files").click()
+    page.wait_for_selector("tr:has-text('Into-open')", timeout=15000)
+    check(row("Books").get_by_role("link").count() == 1 and "/documents" in page.url, "a short press is still a click: the list is shown")
+    box = row("Into-open").locator(".name-cell span").bounding_box()
+    page.mouse.move(box["x"] + 5, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    target = row("Books").bounding_box()
+    page.mouse.move(target["x"] + 200, target["y"] + target["height"] / 2, steps=8)
+    page.wait_for_timeout(1300)
+    opened = page.url
+    page.keyboard.press("Escape")
+    page.mouse.up()
+    check(opened.rstrip("/").split("/")[-1] != "documents", "holding a lifted row over a folder opens it: %s" % opened)
+    page.locator(".crumbs").get_by_role("link", name="My files").click()
+    page.wait_for_selector("tr:has-text('Into-open')", timeout=15000)
+    check(page.evaluate("() => document.querySelector('tbody tr a.name-cell').draggable") is False, "the link inside a row is not dragged by the browser")
+    check(page.evaluate("() => getComputedStyle(document.querySelector('tbody tr')).userSelect") == "none", "rows are moved, their text is not selected")
+    row("renamed in the browser").locator("input[type=checkbox]").check()
     page.locator(".selection").get_by_role("button", name="Archive").click()
     shot("confirm")
     page.locator("dialog").get_by_role("button", name="Archive").click()

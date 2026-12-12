@@ -9,6 +9,7 @@ import { useLiveReload } from "../ui/live";
 import { ago, fullDate, size } from "../ui/time";
 import Reader from "./documents/Reader";
 import { DownloadDialog, MoveDialog, NameDialog, ShareDialog } from "./documents/dialogs";
+import { guardTouch, pressRow } from "./documents/drag";
 
 const ACCEPT = ".pdf,.epub,.zip,.rmdoc";
 const iconOf = (e) => (e.isFolder ? "folder" : e.type === "notebook" ? "notebook" : e.type === "epub" ? "book" : "doc");
@@ -63,25 +64,6 @@ async function downloadAll(items, format) {
   }
 }
 
-// What is dragged along with the pointer: the icon and name of the row, and how many more come with it.
-function dragGhost(e, row, count) {
-  const ghost = document.createElement("div");
-  ghost.className = "drag-ghost";
-  const icon = row.querySelector(".icon-svg");
-  if (icon) ghost.appendChild(icon.cloneNode(true));
-  const name = document.createElement("span");
-  name.textContent = row.querySelector(".name-cell span")?.textContent || "";
-  ghost.appendChild(name);
-  if (count > 1) {
-    const more = document.createElement("b");
-    more.textContent = `+${count - 1}`;
-    ghost.appendChild(more);
-  }
-  document.body.appendChild(ghost);
-  e.dataTransfer.setDragImage(ghost, 18, 18);
-  setTimeout(() => ghost.remove(), 0);
-}
-
 async function uploadAll(files, folderId) {
   const allowed = files.filter((f) => /\.(pdf|epub|zip|rmdoc)$/i.test(f.name));
   if (allowed.length < files.length) toast.error("Only PDF, EPUB and reMarkable files can be uploaded.");
@@ -120,8 +102,11 @@ export default function Documents() {
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef(null);
   const dragDepth = useRef(0);
-  const carried = useRef([]);
   const [dropOn, setDropOn] = useState(null);
+  // rows being moved by dragging: how many, and the folder under the pointer
+  const [moving, setMoving] = useState(null);
+  const table = useRef(null);
+  useEffect(() => (table.current ? guardTouch(table.current) : undefined), [tree]);
 
   const load = useCallback(() => {
     apiService.listDocument()
@@ -301,48 +286,51 @@ export default function Documents() {
   const toggle = (id) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   const allPicked = rows.length > 0 && pickedItems.length === rows.length;
 
-  // rows can be dragged onto a folder row or a breadcrumb to move them there; ticked rows travel together
-  const MOVE = "application/x-rmfakecloud-move";
-  const dragRow = (r) => (inTrash ? {} : {
-    draggable: true,
-    onDragStart: (e) => {
-      carried.current = picked.includes(r.id) ? pickedItems : [r];
-      dragGhost(e, e.currentTarget, carried.current.length);
-      e.dataTransfer.setData(MOVE, carried.current.map((i) => i.id).join(","));
-      e.dataTransfer.effectAllowed = "move";
+  const parentOf = (id) => index.get(id)?.parent?.id || "";
+  // whether the folder `id` is `ancestor` or somewhere inside it
+  const isInside = (id, ancestor) => {
+    for (let at = index.get(id); at; at = at.parent ? index.get(at.parent.id) : null) if (at.entry.id === ancestor) return true;
+    return false;
+  };
+  // rows are moved by pressing and holding them (or pressing and moving, with a mouse) and letting go on a folder row
+  // or a breadcrumb; ticked rows travel together
+  const pressProps = (r) => (inTrash ? {} : {
+    "data-row": r.id,
+    onPointerDown: (e) => {
+      const items = picked.includes(r.id) ? pickedItems : [r];
+      pressRow(e, e.currentTarget, {
+        items,
+        canDrop: (id) => !items.some((i) => i.id === id || isInside(id, i.id)) && !items.every((i) => parentOf(i.id) === id),
+        onLift: () => setMoving({ count: items.length, name: r.name }),
+        onOver: (id) => setDropOn(id),
+        onOpen: (id) => history.push(`/documents/${id}`),
+        onDrop: (id) => each(items, (it) => apiService.moveDocument(it.id, id), "Moved", "Could not move"),
+        onEnd: () => { setMoving(null); setDropOn(null); },
+      });
     },
-    onDragEnd: () => { carried.current = []; setDropOn(null); },
   });
-  // `id` is a folder id, or "" for My files
-  // `id` is a folder id, or "" for My files. Takes rows being moved, and files dragged in from the computer.
+  // `id` is a folder id, or "" for My files: a place rows can be moved to, and files dragged in from the computer
+  // can be uploaded to
   const dropInto = (id, name) => {
-    const moving = (e) => e.dataTransfer.types.includes(MOVE) && !carried.current.some((i) => i.id === id);
     const files = (e) => e.dataTransfer.types.includes("Files");
     return {
+      "data-drop": id,
       onDragOver: (e) => {
-        if (!moving(e) && !files(e)) return;
+        if (!files(e)) return;
         e.preventDefault();
-        e.dataTransfer.dropEffect = files(e) ? "copy" : "move";
+        e.dataTransfer.dropEffect = "copy";
         if (dropOn !== id) setDropOn(id);
       },
       onDragLeave: () => setDropOn((d) => (d === id ? null : d)),
       onDrop: (e) => {
-        if (files(e)) {
-          // handled here: the page-wide drop (into the open folder) must not run as well
-          e.preventDefault();
-          e.stopPropagation();
-          dragDepth.current = 0;
-          setDragging(false);
-          setDropOn(null);
-          upload(Array.from(e.dataTransfer.files), id || "root", name);
-          return;
-        }
-        if (!moving(e)) return;
+        if (!files(e)) return;
+        // handled here: the page-wide drop (into the open folder) must not run as well
         e.preventDefault();
-        const items = carried.current;
-        carried.current = [];
+        e.stopPropagation();
+        dragDepth.current = 0;
+        setDragging(false);
         setDropOn(null);
-        each(items, (it) => apiService.moveDocument(it.id, id), "Moved", "Could not move");
+        upload(Array.from(e.dataTransfer.files), id || "root", name);
       },
     };
   };
@@ -436,7 +424,7 @@ export default function Documents() {
               : <><strong>{folder ? "This folder is empty" : "No documents yet"}</strong>Drop PDF or EPUB files here, or press Upload. They appear on your tablet at its next sync.</>}
         </div>
       ) : (
-        <table className="ruled">
+        <table className="ruled" ref={table}>
           <thead>
             <tr>
               <th className="tight">
@@ -450,7 +438,7 @@ export default function Documents() {
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.id} className={`${picked.includes(r.id) ? "picked" : ""} ${dropClass(r.id)}`} {...dragRow(r)} {...(r.isFolder && !inTrash ? dropInto(r.id, r.name) : {})}>
+              <tr key={r.id} className={`${picked.includes(r.id) ? "picked" : ""} ${dropClass(r.id)} ${inTrash ? "" : "movable"}`} {...pressProps(r)} {...(r.isFolder && !inTrash ? dropInto(r.id, r.name) : {})}>
                 <td className="tight">
                   <input type="checkbox" aria-label={`Select ${r.name}`} checked={picked.includes(r.id)} onChange={() => toggle(r.id)} />
                 </td>
@@ -468,6 +456,14 @@ export default function Documents() {
             ))}
           </tbody>
         </table>
+      )}
+
+      {moving && (
+        <div className="drop-hint" role="status">
+          {dropOn !== null
+            ? <>Move {moving.count > 1 ? `${moving.count} items` : <b>{moving.name}</b>} to <b>{dropOn === "" ? "My files" : index.get(dropOn)?.entry.name}</b></>
+            : <>Drop on a folder to move {moving.count > 1 ? `${moving.count} items` : "it"}. Hold over a folder to open it</>}
+        </div>
       )}
 
       {dragging && (
