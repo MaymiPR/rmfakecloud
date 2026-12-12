@@ -37,8 +37,8 @@ here** (no Docker daemon in the workspace).
 | End to end | rmapi (pair, mkdir, put, mv, get, rm, both directions with the ui), mqtt.js signaling, the real ui in headless Chrome | `tests/e2e/run.sh <rmapi binary>` |
 | Lint | `cargo clippy --all-targets -- -D warnings` is clean | |
 
-`.github/workflows/rust.yml` runs all of it on push. It has not run yet, so treat the workflow file itself
-as untested.
+`.github/workflows/rust.yml` runs all of it on push (jobs `test`, `parity`, `e2e`); all three passed on
+GitHub's runners for commit `bd3b817`.
 
 Result of the last parity run: 0 unexpected differences, 8 intended ones (listed in `KNOWN` in
 `tests/parity/parity.py`, each a fixed bug described below).
