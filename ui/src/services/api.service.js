@@ -252,8 +252,12 @@ function removeUser(){
 function handleError(r) {
   if (!r.ok) {
     if (r.status === 401) {
-      removeUser();
-      window.location.reload(true);
+      // the session ended: back to the sign-in page. A request that was still under way when the user
+      // signed out must not reload that page again and wipe what is being typed.
+      if (localStorage.getItem("currentUser")) {
+        removeUser();
+        window.location.reload();
+      }
       return
     }
     if (r.headers.get("Content-Type").startsWith("application/json")) {
