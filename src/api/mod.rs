@@ -303,6 +303,23 @@ async fn health(State(app): State<S>) -> String {
     format!("Working, {} clients", app.hub.client_count())
 }
 
+/// One log line per request: failures always, everything with LOGLEVEL=debug.
+/// Only the path is logged; query strings carry signatures.
+async fn access_log(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let agent = req.headers().get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("-").chars().take(60).collect::<String>();
+    let started = std::time::Instant::now();
+    let resp = next.run(req).await;
+    let (code, ms) = (resp.status().as_u16(), started.elapsed().as_millis());
+    if code >= 400 {
+        tracing::warn!("{code} {method} {path} ({ms}ms) agent: {agent}");
+    } else {
+        tracing::debug!("{code} {method} {path} ({ms}ms) agent: {agent}");
+    }
+    resp
+}
+
 pub fn router(app: S) -> axum::Router {
     axum::Router::new()
         .route("/health", axum::routing::get(health))
@@ -310,5 +327,6 @@ pub fn router(app: S) -> axum::Router {
         .merge(ui::routes())
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(SMALL_BODY))
+        .layer(axum::middleware::from_fn(access_log))
         .with_state(app)
 }
