@@ -291,7 +291,7 @@ impl Archive {
         let mut a = Archive::default();
         for i in 0..zr.len() {
             let mut f = zr.by_index(i)?;
-            let name = f.name().to_string();
+            let name = f.name()?.to_string();
             if name.ends_with("-metadata.json") {
                 continue;
             }
