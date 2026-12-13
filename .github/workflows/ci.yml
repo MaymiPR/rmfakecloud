@@ -277,9 +277,13 @@ jobs:
         run: |
           # helm, kind and kubectl come with the runner image
           helm lint --strict helm --set rmfakecloud.jwt_secret_key=ci-only
-          helm template t helm --set persistence.enabled=false | grep -q "emptyDir: {}"
-          helm template t helm --set existingSecret=mine | grep -q "name: mine"
-          helm template t helm --set rmfakecloud.rm_https_cookie=true | grep -q "RM_HTTPS_COOKIE: dHJ1ZQ=="
+          # Each render is captured before grep -q reads it, so grep can't end helm early under pipefail (SC2337).
+          out=$(helm template t helm --set persistence.enabled=false)
+          grep -q "emptyDir: {}" <<< "$out"
+          out=$(helm template t helm --set existingSecret=mine)
+          grep -q "name: mine" <<< "$out"
+          out=$(helm template t helm --set rmfakecloud.rm_https_cookie=true)
+          grep -q "RM_HTTPS_COOKIE: dHJ1ZQ==" <<< "$out"
 
       - name: A cluster
         run: kind create cluster --wait 120s
@@ -290,8 +294,11 @@ jobs:
             --wait --timeout 5m
           helm test rmfakecloud --logs
           kubectl exec deploy/rmfakecloud -- /rmfakecloud-rs setuser -u tester -p CHANGE_ME_ci_only -a
-          kubectl exec deploy/rmfakecloud -- /rmfakecloud-rs listusers | grep -q tester
-          kubectl get secret rmfakecloud-config -o jsonpath='{.data.RM_HTTPS_COOKIE}' | base64 -d | grep -qx true
+          # Captured before grep -q reads it, so grep can't end the writer early under pipefail (SC2337).
+          users=$(kubectl exec deploy/rmfakecloud -- /rmfakecloud-rs listusers)
+          grep -q tester <<< "$users"
+          cookie=$(kubectl get secret rmfakecloud-config -o jsonpath='{.data.RM_HTTPS_COOKIE}' | base64 -d)
+          grep -qx true <<< "$cookie"
 
       - name: Without a volume
         run: |
