@@ -184,14 +184,28 @@ impl Engine {
         Ok(())
     }
 
-    /// Waits up to `secs` for a change in the vault. True when something changed.
-    pub async fn wait_for_vault(&self, secs: u64) -> Result<bool> {
-        if self.since.is_empty() {
-            tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
-            return Ok(false);
+    pub fn since(&self) -> String {
+        self.since.clone()
+    }
+
+    /// Seconds until a file that changed lately has been still long enough to be sent, or a formatting step is due.
+    pub fn next_due(&self) -> Option<f64> {
+        let t = now();
+        let young = self.index.values().map(|e| t - e.mtime as f64 / 1000.0).filter(|a| *a >= 0.0 && *a < SEND_SETTLE + 1.0).fold(f64::MAX, f64::min);
+        let settle = if young < f64::MAX { Some(SEND_SETTLE + 1.0 - young) } else { None };
+        let steps = self
+            .state
+            .notebooks
+            .values()
+            .flat_map(|n| n.pages.values().filter_map(|p| p.format_after))
+            .chain(self.state.sent.values().filter_map(|k| k.format_after))
+            .map(|f| (f - t).max(0.5))
+            .fold(f64::MAX, f64::min);
+        let steps = if steps < f64::MAX { Some(steps) } else { None };
+        match (settle, steps) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
-        let (changed, _) = self.vault.changes(&self.since, Some(secs)).await?;
-        Ok(!changed.is_empty())
     }
 
     pub fn exists(&self, path: &str) -> bool {
@@ -807,30 +821,6 @@ impl Engine {
         self.write_status().await;
     }
 
-    /// True when a page note or a formatting step is ready to go to the reMarkable.
-    pub fn edit_ready(&self, since: f64) -> bool {
-        let t = now();
-        for nb in self.state.notebooks.values() {
-            let Some(dir) = &nb.dir else { continue };
-            if nb.pages.is_empty() || !self.settings.write_back {
-                continue;
-            }
-            if nb.pages.values().any(|p| p.format_after.is_some_and(|f| f > 0.0 && f <= t)) {
-                return true;
-            }
-            let pdir = pages_dir(dir);
-            for info in nb.pages.values() {
-                let p = format!("{pdir}/{}.md", info.name);
-                if let Some(e) = self.index.get(&p) {
-                    let m = e.mtime as f64 / 1000.0;
-                    if m > since && t - m >= WRITEBACK_SETTLE {
-                        return true;
-                    }
-                }
-            }
-        }
-        self.state.sent.values().any(|k| k.notebook() && k.format_after.is_some_and(|f| f <= t))
-    }
 }
 
 /// The note's own folder layout for an imported notebook.

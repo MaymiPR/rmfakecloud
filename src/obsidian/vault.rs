@@ -34,6 +34,25 @@ pub struct Entry {
     pub deleted: bool,
 }
 
+/// Waits for changes to a vault's database without holding the vault (long polling).
+#[derive(Clone)]
+pub struct Poller {
+    http: reqwest::Client,
+    db: String,
+    user: String,
+    password: String,
+}
+
+impl Poller {
+    /// True when the database changed after `since` within `secs` seconds.
+    pub async fn wait(&self, since: &str, secs: u64) -> Result<bool> {
+        let url = format!("{}/_changes?feed=longpoll&timeout={}&since={}&limit=1", self.db, secs * 1000, urlencoding::encode(since));
+        let r = self.http.get(url).timeout(std::time::Duration::from_secs(secs + 30)).basic_auth(&self.user, Some(&self.password)).send().await?;
+        let v: Value = r.error_for_status()?.json().await?;
+        Ok(v["results"].as_array().is_some_and(|a| !a.is_empty()))
+    }
+}
+
 /// Files LiveSync keeps as text (livesync-commonlib isPlainText); the rest is binary.
 pub fn is_text(path: &str) -> bool {
     [
@@ -106,6 +125,10 @@ impl Vault {
             );
         }
         Ok(v)
+    }
+
+    pub fn poller(&self) -> Poller {
+        Poller { http: self.http.clone(), db: self.db.clone(), user: self.user.clone(), password: self.password.clone() }
     }
 
     async fn make_salt(&self) -> Result<String> {

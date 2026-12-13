@@ -3,6 +3,7 @@
 #
 #   tests/livesync/xcheck.sh http://127.0.0.1:5984
 #
+# It also runs the Obsidian integration's flows end to end against that CouchDB.
 # The CouchDB's admin is COUCHDB_USER and COUCHDB_PASSWORD (admin and admin when not set), and it has no database
 # called "vault" yet. LiveSync's library writes
 # a note, a binary file and a deletion; the server's test reads them and writes its own; the library reads those.
@@ -33,6 +34,8 @@ echo '["Gone.md"]' >"$WORK/gone.json"
 lib delete "$WORK/gone.json"
 
 (cd "$ROOT" && RM_TEST_COUCHDB="$COUCH" cargo test --quiet vault_against_couchdb -- --ignored)
+# the integration's flows end to end, in a database of their own
+(cd "$ROOT" && RM_TEST_COUCHDB="$COUCH" cargo test --quiet the_flows_against_couchdb -- --ignored)
 
 echo '["From rmfakecloud/Note.md","From rmfakecloud/pic.bin","From rmfakecloud/Later.md"]' >"$WORK/paths.json"
 lib read "$WORK/paths.json" "$WORK/out.json"

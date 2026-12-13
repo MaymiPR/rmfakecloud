@@ -122,6 +122,7 @@ impl<'a, T: Eq + Hash> Matcher<'a, T> {
     }
 }
 
+#[cfg(test)]
 pub fn chars(s: &str) -> Vec<char> {
     s.chars().collect()
 }

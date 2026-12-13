@@ -98,7 +98,7 @@ fn sha256_hex(s: &str) -> String {
 }
 
 /// What the server needs of a vault's LiveSync settings, as in its setup URI (other settings are ignored).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     #[serde(rename = "couchDB_URI")]

@@ -31,9 +31,6 @@ pub struct Listing {
 }
 
 impl Listing {
-    pub fn path_of(&self, id: &str) -> Option<String> {
-        self.docs.iter().find(|(_, n)| n.id == id).map(|(p, _)| p.clone())
-    }
     pub fn has_id(&self, id: &str) -> bool {
         self.by_id.get(id).is_some_and(|n| n.parent != TRASH)
     }
