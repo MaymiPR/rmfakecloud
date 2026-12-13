@@ -267,6 +267,10 @@ async fn notifications_ws(State(app): State<S>, d: Device, ws: WebSocketUpgrade)
 async fn notifications(app: S, d: Device, mut socket: WebSocket) {
     tracing::info!("connecting websocket from: {} device {}", d.uid, d.device_id);
     let (id, mut rx) = app.hub.connect(&d.uid, &d.device_id);
+    // a tablet that was away missed the news of its search index: it asks what changed (and gets nothing if nothing)
+    if crate::search::handwriting_enabled(&app.cfg) {
+        app.hub.notify_search_index(&d.uid);
+    }
     loop {
         tokio::select! {
             msg = rx.recv() => {

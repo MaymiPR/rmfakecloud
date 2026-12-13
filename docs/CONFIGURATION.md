@@ -79,8 +79,8 @@ next month.
 Pages are read in `RMAPI_HWR_LANG_OVERRIDE`'s language, or English.
 
 The reMarkable's own search uses the same text: with the keys set, its **Handwriting** filter finds handwritten
-words inside notebooks and opens the page (tested on a Paper Pro Move with software 3.29.1). Typed text is offered
-too, for pages without handwriting, in a form the reMarkable may not take yet. The reMarkable fetches the text from the
+words and typed text inside notebooks and opens the page (tested on a Paper Pro Move with software 3.29.1). A page
+written on the reMarkable is in its search about half a minute after it syncs. The reMarkable fetches the text from the
 server and keeps it, so it searches offline too. It turns the filter on with a new sign-in from the server: a
 reMarkable signed in before the keys were set is asked to sign in again, once, by itself. A page the reMarkable can not take is logged as `the reMarkable
 could not take a page of the search index`. The protocol was worked out in

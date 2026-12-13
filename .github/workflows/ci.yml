@@ -2,7 +2,8 @@
 # the Go reference and the Rust server and compares the answers (parity), runs real clients against a built
 # server: rmapi, the web ui in headless Chrome, and the MQTT signaling of screen share (end to end), runs the
 # server's integrations against real servers (services), and installs the helm chart on a Kubernetes cluster (helm).
-# Trigger: push to main, pull requests, and by hand. Documents and docs/ do not trigger it.
+# Trigger: push to main, pull requests, and by hand. On main, documents and docs/ do not trigger it; on a pull
+# request the jobs skip themselves when only those change, so they can be required checks.
 # Runners: ubuntu-24.04, five jobs. The services and helm jobs pull public images; they get no secrets.
 # Does not: build or publish the image (release.yml does, after this workflow passed on main), or lint documents
 # (lint.yml does).
@@ -13,7 +14,6 @@ on:
     branches: [main]
     paths-ignore: ["**.md", "docs/**"]
   pull_request:
-    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
 
 concurrency:
@@ -32,8 +32,36 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  changes:
+    name: Code changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.files.outputs.code }}
+    steps:
+      # A pull request that changes only documents skips the jobs below; a skipped job passes a required check.
+      - name: List the changed files
+        id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          code=true
+          if [ -n "$PR" ]; then
+            files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')
+            if ! grep -q -v -E '\.md$|^docs/' <<< "$files"; then code=false; fi
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "code=$code"
+
   test:
     name: Lint and unit tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -60,6 +88,8 @@ jobs:
 
   parity:
     name: Parity with the Go server
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -80,7 +110,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5   # v7.1.0
         with:
-          go-version: "1.24"
+          go-version: "1.27"
           cache: false
 
       - name: Build the Go reference
@@ -100,6 +130,8 @@ jobs:
 
   e2e:
     name: End to end with real clients
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -120,7 +152,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5   # v7.1.0
         with:
-          go-version: "1.24"
+          go-version: "1.27"
           cache: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce   # v7.2.0
@@ -148,6 +180,8 @@ jobs:
 
   services:
     name: Integrations against real servers
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -230,6 +264,8 @@ jobs:
 
   helm:
     name: Helm chart on a Kubernetes cluster
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
