@@ -874,7 +874,7 @@ async fn search_delta(State(app): State<S>, d: Device, headers: HeaderMap) -> Re
 
 async fn search_page(State(app): State<S>, d: Device, Path((entry, page)): Path<(String, String)>) -> Response {
     match app.db.search_page(&d.uid, &entry, &page) {
-        Ok(Some((typed, words, authors))) => Json(crate::search::tablet_page(&typed, words.as_deref(), &authors)).into_response(),
+        Ok(Some((words, digital, authors))) => Json(crate::search::tablet_page(words.as_deref(), digital.as_deref(), &authors)).into_response(),
         Ok(None) => status(StatusCode::NOT_FOUND),
         Err(e) => err500(e),
     }
