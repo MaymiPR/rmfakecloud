@@ -277,7 +277,7 @@ mod tests {
     use crate::export::{Line, Page, Point};
 
     fn stroke(brush: i32, pts: &[(f32, f32)]) -> Line {
-        Line { brush, color: 0, rgb: None, scale: 1.0, points: pts.iter().map(|&(x, y)| Point { x, y, ..Default::default() }).collect() }
+        Line { brush, color: 0, rgb: None, alpha: None, scale: 1.0, points: pts.iter().map(|&(x, y)| Point { x, y, ..Default::default() }).collect() }
     }
 
     #[test]

@@ -36,6 +36,10 @@ the container, so mount it into the container first). The integration cannot rea
 
 ## Dropbox, Google Drive and OneDrive
 
+These and Slack are not yet confirmed with a real account. They should work once set up; if one does not, please open
+an [issue](https://github.com/MaymiPR/rmfakecloud-rs/issues/new/choose) with the provider, what you did, and the
+server log around it, with tokens and addresses removed.
+
 Each person connects their own account: **Add integration**, choose the kind, give it a name, then **Connect**. The
 provider asks you to sign in and allow access, and sends you back to the web app. The reMarkable then browses that
 account's PDF and EPUB files and saves to it. Google Docs, Sheets and Slides are offered as PDF.

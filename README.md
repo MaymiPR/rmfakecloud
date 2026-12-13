@@ -132,21 +132,26 @@ original project, which tested sync up to software 3.27.1; this version has not 
 | File synchronization (1.5, 2, 3, 4) | ✅ |  |
 | [Send document by email](docs/CONFIGURATION.md#sending-documents-by-email) | ✅ |  |
 | [Handwriting recognition](docs/CONFIGURATION.md#handwriting-recognition) | ✅ |  |
-| Handwriting search | ✅ | Typed text always; handwriting with your [MyScript keys](docs/CONFIGURATION.md#searching-handwriting) |
+| Handwriting search | ✅ | In the web app: typed text always, handwriting with your [MyScript keys](docs/CONFIGURATION.md#searching-handwriting). Not yet in the reMarkable's own search |
 | [Screen sharing](docs/CONFIGURATION.md#screen-sharing) | ✅ |  |
 | [Storage integrations](docs/usage/integrations.md) | ✅ |  |
-| [Integration with Dropbox](docs/usage/integrations.md#dropbox-google-drive-and-onedrive) | ✅ | With a Dropbox app of your own |
-| [Integration with Google Drive](docs/usage/integrations.md#dropbox-google-drive-and-onedrive) | ✅ | With a Google OAuth client of your own; Google Docs as PDF |
-| [Integration with OneDrive](docs/usage/integrations.md#dropbox-google-drive-and-onedrive) | ✅ | With a Microsoft app registration of your own |
+| [Integration with Dropbox](docs/usage/integrations.md#dropbox-google-drive-and-onedrive) | ✅ | With a Dropbox app of your own. Not yet confirmed on a real account (see below) |
+| [Integration with Google Drive](docs/usage/integrations.md#dropbox-google-drive-and-onedrive) | ✅ | With a Google OAuth client of your own; Google Docs as PDF. Not yet confirmed on a real account (see below) |
+| [Integration with OneDrive](docs/usage/integrations.md#dropbox-google-drive-and-onedrive) | ✅ | With a Microsoft app registration of your own. Not yet confirmed on a real account (see below) |
 | Integration with WebDAV | ✅ | Nextcloud, ownCloud, ... Tested against Nextcloud |
 | Integration with FTP | ✅ | With or without TLS. Tested against vsftpd |
 | Messaging integrations | ✅ |  |
 | [Messaging integration through webhook](docs/usage/integrations.md#messaging-webhook) | ✅ |  |
 | Calendar integration | ✅ | ICS feeds |
-| [Messaging integration to Slack](docs/usage/integrations.md#slack) | ✅ | Posts the page with a Slack app of your own; no transcription |
+| [Messaging integration to Slack](docs/usage/integrations.md#slack) | ✅ | Posts the page with a Slack app of your own; no transcription. Not yet confirmed on a real account (see below) |
 | Archive document to cloud | ✅ | Archiving on the reMarkable keeps the document here; every file and field the reMarkable syncs is kept as it sent it, and a field this server does not know is logged. The web app's **Archive** keeps documents on the server too |
 | [Passcode (PIN) reset](docs/usage/passcode-reset.md) | ✅ | reMarkable 1 and 2 only |
 | [Document rendering in web interface](docs/RENDERING.md) | ✅ | PDFs with their notes, and notebooks |
+
+Dropbox, Google Drive, OneDrive and Slack follow each provider's documented API and are tested against stand-ins of
+those APIs, but not yet with a real account. They should work once set up; if one does not, please open an
+[issue](https://github.com/MaymiPR/rmfakecloud-rs/issues/new/choose) with the provider, what you did, and the lines of
+the server log around it (**Users and server**, **Server log**, **Copy all**), with tokens and addresses removed.
 
 ## Configuration
 
