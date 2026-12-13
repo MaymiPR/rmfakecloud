@@ -585,6 +585,7 @@ KNOWN = {
     "put root gen 0": "the v3 root replies carry the crc32c header the tablet verifies",
     "put root gen 1": "same as above",
     "root v3": "same as above",
+    "root after edits": "same as above",
 }
 
 
