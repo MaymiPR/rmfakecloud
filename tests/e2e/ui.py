@@ -122,7 +122,12 @@ with sync_playwright() as p:
         with open(os.path.join(os.path.dirname(__file__), "..", "fixtures", "rm6", "Bold_Heading_Bullet_Normal.rm"), "rb") as f:
             z.writestr(nb + "/p1.rm", f.read())
     page.request.post(base + "/ui/api/documents/upload", multipart={"parent": "root", "file": {"name": "Typed in the browser.rmdoc", "mimeType": "application/zip", "buffer": buf.getvalue()}})
-    page.wait_for_timeout(1500)
+    # the text is indexed in the background: wait until the index has it
+    for _ in range(60):
+        hits = page.request.get(base + "/ui/api/search?q=alphabet")
+        if hits.ok and hits.json().get("documents"):
+            break
+        page.wait_for_timeout(500)
     page.get_by_label("Search all documents").fill("alphabet")
     page.wait_for_selector(".text-hits", timeout=15000)
     check("In the text of 1 document" in page.inner_text(".text-hits") and "Page 1" in page.inner_text(".text-hits"), "search lists the notebook whose text holds the word")
