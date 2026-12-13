@@ -590,16 +590,38 @@ async fn sync_get_root_v4(State(app): State<S>, d: Device) -> Response {
         }
         Err(e) => return err500(e),
     };
+    crc_json(&body)
+}
+
+/// A JSON reply with the `x-goog-hash: crc32c=` header of its body, which the tablet verifies when it is there and
+/// logs as "No payload checksum found" when it is not.
+fn crc_json(body: &Value) -> Response {
     let bytes = body.to_string().into_bytes();
     ([(header::CONTENT_TYPE, "application/json".to_string()), (header::HeaderName::from_static(GCP_HASH_HEADER), format!("crc32c={}", crc32c_b64(&bytes)))], bytes).into_response()
 }
 
-async fn check_files(_d: Device, body: Bytes) -> Response {
-    if let Err(r) = parse_json::<Value>(&body) {
-        return r;
+#[derive(Deserialize)]
+struct CheckFiles {
+    #[serde(default, deserialize_with = "crate::util::null_default")]
+    files: Vec<String>,
+}
+
+/// The listed blobs this server does not have (the tablet asks before it uploads a tree).
+fn missing_blobs(st: &crate::storage::Storage, uid: &str, files: &[String]) -> Vec<String> {
+    files.iter().filter(|f| { let id = sanitize(f); id.is_empty() || !st.blob_exists(uid, &id) }).cloned().collect()
+}
+
+async fn check_files(State(app): State<S>, d: Device, body: Bytes) -> Response {
+    let req = match parse_json::<CheckFiles>(&body) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    for f in &req.files {
+        fetch_from_mirror(&app, &d.uid, &sanitize(f)).await;
     }
-    // same answer as the Go server: nothing is reported missing
-    Json(json!({"missingFiles": null})).into_response()
+    let missing = missing_blobs(&app.st, &d.uid, &req.files);
+    // none missing is null, as the Go server answers
+    crc_json(&json!({ "missingFiles": if missing.is_empty() { Value::Null } else { json!(missing) } }))
 }
 
 fn blob_response(app: &S, uid: &str, blob_id: &str, with_generation: bool) -> Response {
@@ -1253,6 +1275,27 @@ async fn screenshare_direct(State(app): State<S>, d: Device, Path(room): Path<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_files_lists_the_missing_blobs() {
+        let (_d, st) = crate::storage::testutil::storage();
+        let have = "ab".repeat(32);
+        st.blobs("u").write(&have, b"data").unwrap();
+        let req: CheckFiles = serde_json::from_str(&format!(r#"{{"filename":"x","files":["{have}","{}","../x"],"reason":"t"}}"#, "cd".repeat(32))).unwrap();
+        assert_eq!(missing_blobs(&st, "u", &req.files), ["cd".repeat(32), "../x".to_string()]);
+        let none: CheckFiles = serde_json::from_str(r#"{"files":null}"#).unwrap();
+        assert!(missing_blobs(&st, "u", &none.files).is_empty());
+    }
+
+    #[tokio::test]
+    async fn json_replies_carry_their_crc() {
+        let body = json!({"missingFiles": null});
+        let resp = crc_json(&body);
+        let hash = resp.headers()[GCP_HASH_HEADER].to_str().unwrap().to_string();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(&bytes[..], br#"{"missingFiles":null}"#);
+        assert_eq!(hash, format!("crc32c={}", crc32c_b64(&bytes)));
+    }
 
     #[test]
     fn analytics_are_summed_up_on_one_line() {
