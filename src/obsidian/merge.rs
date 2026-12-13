@@ -135,8 +135,9 @@ pub fn remarkable_text(md: &str) -> String {
 /// line per piece), `edited` its text now. Returns None when nothing was edited.
 pub fn merge(md: &str, shown: &str, edited: &str, fresh: bool) -> Result<Option<String>, String> {
     let (front, pieces, trailing) = split(md);
-    let shown_lines: Vec<&str> = if shown.is_empty() { Vec::new() } else { shown.split('\n').collect() };
-    let new_lines: Vec<&str> = if edited.is_empty() { Vec::new() } else { edited.split('\n').collect() };
+    // one line per piece, an empty line too: an empty note is one empty piece, shown as ""
+    let shown_lines: Vec<&str> = if shown.is_empty() && pieces.len() != 1 { Vec::new() } else { shown.split('\n').collect() };
+    let new_lines: Vec<&str> = if edited.is_empty() && shown_lines.len() != 1 { Vec::new() } else { edited.split('\n').collect() };
     if shown_lines.len() != pieces.len() {
         return Err(format!("the note has {} pieces but the reMarkable page was built from {} lines", pieces.len(), shown_lines.len()));
     }
@@ -260,6 +261,13 @@ pub fn merge3(base: &str, ours: &str, theirs: &str, fresh: bool) -> Option<Strin
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_empty_note_is_one_empty_line() {
+        assert_eq!(merge("", "", "", false), Ok(None));
+        assert_eq!(merge("", "", "Hello", false), Ok(Some("Hello".into())));
+    }
+
     use super::*;
 
     const NOTE: &str = "---\ntags: [a]\n---\n# Trip\nPack **bags**\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```\ncode\n```\n![[photo.png]]\nEnd\n";
