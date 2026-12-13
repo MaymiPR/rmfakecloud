@@ -3,3 +3,6 @@
 
 pub mod livesync;
 pub mod vault;
+pub mod difflib;
+pub mod mdline;
+pub mod rmtext;

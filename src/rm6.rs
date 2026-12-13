@@ -32,7 +32,7 @@ const TAG_BYTE8: u8 = 0x8;
 const TAG_BYTE4: u8 = 0x4;
 const TAG_BYTE1: u8 = 0x1;
 
-type Id = (u8, u64);
+pub(crate) type Id = (u8, u64);
 const END: Id = (0, 0);
 const ROOT: Id = (0, 1);
 /// Anchors of groups that hang on the top and the bottom of the text instead of a character.
@@ -273,7 +273,7 @@ fn tree_node(mut r: Reader) -> Result<(Id, Node)> {
 
 /// Puts the items of a CRDT sequence in order: each item names its left and right neighbour.
 /// Returns indexes into `items`. Follows rmscene: layer by layer, ids ascending within a layer.
-fn sequence(items: &[(Id, Id, Id)]) -> Vec<usize> {
+pub(crate) fn sequence(items: &[(Id, Id, Id)]) -> Vec<usize> {
     let index: HashMap<Id, usize> = items.iter().enumerate().map(|(i, it)| (it.0, i)).collect();
     let mut waiting = vec![0usize; items.len()];
     let mut after: HashMap<usize, Vec<usize>> = HashMap::new();
