@@ -126,6 +126,26 @@ function ListDialog({ title, text, items, extra, onClose }) {
   );
 }
 
+// An address called after every good sync: an Uptime Kuma push monitor, for example.
+function Heartbeat({ value, onSaved }) {
+  const [url, setUrl] = useState(value || "");
+  useEffect(() => setUrl(value || ""), [value]);
+  const save = (e) => {
+    e.preventDefault();
+    apiService.obsidianHeartbeat(url.trim()).then(() => { toast.success(url.trim() ? "Saved: it is called after the next good sync" : "No address is called"); onSaved(); }).catch((x) => toast.error(reason(x)));
+  };
+  return (
+    <form className="ob-heartbeat" onSubmit={save}>
+      <label className="field">
+        <span>Call an address after every good sync</span>
+        <input type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://status.example.com/api/push/CHANGE_ME?status=up&msg=OK" spellCheck="false" autoComplete="off" />
+        <small>At most once a minute, for a monitor that warns when the calls stop (an Uptime Kuma push monitor, for example). Empty: none.</small>
+      </label>
+      <button type="submit" className="btn">Save</button>
+    </form>
+  );
+}
+
 function SwitchSetup({ url }) {
   const [made, setMade] = useState(null);
   const make = async () => {
@@ -362,6 +382,7 @@ export default function Obsidian() {
       <section className="section">
         <h2>The vault</h2>
         <p>{o.vault.database} at {o.vault.address}{o.vault.encrypted ? ", end-to-end encrypted" : ""}{o.vault.hiddenPaths ? ", file names hidden" : ""}</p>
+        <Heartbeat value={o.heartbeat} onSaved={load} />
         <p className="muted">Moving from the rMObsidian Server? Bring over its <code>state.json</code> once, before the first sync, so nothing is brought in or sent twice. Stop that server first.</p>
         <div className="ob-buttons">
           <button className="btn" disabled={busy} onClick={() => fileRef.current?.click()}>Bring over rMObsidian's state</button>

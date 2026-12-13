@@ -179,6 +179,7 @@ class ApiServices {
   obsidianDisconnect() { return this.send("DELETE", "obsidian"); }
   obsidianSettings(patch) { return this.send("PUT", "obsidian/settings", patch); }
   obsidianFolder(kind, path, on) { return this.send("PUT", "obsidian/folders", { kind, path, on }); }
+  obsidianHeartbeat(url) { return this.send("PUT", "obsidian/heartbeat", { url }); }
   obsidianConflict(id) { return this.getJson(`obsidian/conflicts/${encodeURIComponent(id)}`); }
   obsidianAction(action) {
     return fetch(`${constants.ROOT_URL}/obsidian/action`, { method: "POST", headers: this.header(), body: JSON.stringify(action) })

@@ -47,6 +47,9 @@ struct Config {
     /// sha256 of the token of the reMarkable's menu switch
     #[serde(default)]
     token_sha256: String,
+    /// an address called after a good pass, at most once a minute (an Uptime Kuma push monitor, for example)
+    #[serde(default)]
+    heartbeat: String,
 }
 
 pub struct Runner {
@@ -56,6 +59,7 @@ pub struct Runner {
     stop: AtomicBool,
     error: Mutex<Option<String>>,
     status: Mutex<Value>,
+    beat: Mutex<Option<std::time::Instant>>,
 }
 
 pub struct Manager {
@@ -127,7 +131,7 @@ impl Manager {
     }
 
     fn launch(self: &Arc<Self>, uid: &str) {
-        let r = Arc::new(Runner { uid: uid.to_string(), engine: tokio::sync::Mutex::new(None), wake: tokio::sync::Notify::new(), stop: AtomicBool::new(false), error: Mutex::new(None), status: Mutex::new(Value::Null) });
+        let r = Arc::new(Runner { uid: uid.to_string(), engine: tokio::sync::Mutex::new(None), wake: tokio::sync::Notify::new(), stop: AtomicBool::new(false), error: Mutex::new(None), status: Mutex::new(Value::Null), beat: Mutex::new(None) });
         if let Some(old) = self.runners.lock().unwrap().insert(uid.to_string(), r.clone()) {
             old.stop.store(true, Ordering::SeqCst);
             old.wake.notify_one();
@@ -165,7 +169,19 @@ impl Manager {
                 }
                 let e = guard.as_mut().unwrap();
                 match e.run_once().await {
-                    Ok(()) => *r.error.lock().unwrap() = None,
+                    Ok(()) => {
+                        *r.error.lock().unwrap() = None;
+                        let url = self.config(&r.uid).map(|c| c.heartbeat).unwrap_or_default();
+                        let due = r.beat.lock().unwrap().is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
+                        if !url.is_empty() && due {
+                            *r.beat.lock().unwrap() = Some(std::time::Instant::now());
+                            tokio::spawn(async move {
+                                if let Err(e) = reqwest::Client::new().get(&url).timeout(Duration::from_secs(10)).send().await {
+                                    tracing::warn!("obsidian: the heartbeat address did not answer: {e}");
+                                }
+                            });
+                        }
+                    }
                     Err(err) => {
                         *r.error.lock().unwrap() = Some(format!("{err:#}"));
                         e.failed(&err).await;
@@ -226,6 +242,7 @@ async fn overview(State(app): State<S>, web: Web) -> Response {
         "connected": true,
         "vault": {"address": host_of(&cfg.link.couchdb_uri), "database": cfg.link.couchdb_dbname, "encrypted": cfg.link.encrypt, "hiddenPaths": cfg.link.use_path_obfuscation},
         "switch": {"url": switch_url(&app), "token": !cfg.token_sha256.is_empty()},
+        "heartbeat": cfg.heartbeat,
         "error": r.as_ref().and_then(|r| r.error.lock().unwrap().clone()),
     });
     let Some(r) = r else { return Json(out).into_response() };
@@ -285,7 +302,7 @@ async fn connect(State(app): State<S>, web: Web, body: Bytes) -> Response {
     }
     let m = &app.obsidian;
     let old = m.config(&web.uid).unwrap_or_default();
-    if let Err(e) = m.save_config(&web.uid, &Config { link, token_sha256: old.token_sha256 }) {
+    if let Err(e) = m.save_config(&web.uid, &Config { link, ..old }) {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     m.launch(&web.uid);
@@ -445,6 +462,30 @@ async fn action(State(app): State<S>, web: Web, body: Bytes) -> Response {
     }
 }
 
+#[derive(Deserialize)]
+struct Heartbeat {
+    url: String,
+}
+
+/// The address called after every good pass (empty: none).
+async fn put_heartbeat(State(app): State<S>, web: Web, body: Bytes) -> Response {
+    let h: Heartbeat = match serde_json::from_slice(&body) {
+        Ok(h) => h,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
+    let url = h.url.trim().to_string();
+    if !url.is_empty() && !(url.starts_with("http://") || url.starts_with("https://")) {
+        return err(StatusCode::BAD_REQUEST, "the address starts with http:// or https://");
+    }
+    let m = &app.obsidian;
+    let Some(mut cfg) = m.config(&web.uid) else { return err(StatusCode::CONFLICT, "Obsidian is not set up") };
+    cfg.heartbeat = url;
+    if let Err(e) = m.save_config(&web.uid, &cfg) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    Json(json!({"ok": true})).into_response()
+}
+
 /// A new token for the reMarkable's menu switch: shown once, only its hash is kept.
 async fn new_token(State(app): State<S>, web: Web) -> Response {
     let m = &app.obsidian;
@@ -554,6 +595,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/obsidian/folders", axum::routing::put(put_folder))
         .route("/ui/api/obsidian/action", post(action))
         .route("/ui/api/obsidian/token", post(new_token))
+        .route("/ui/api/obsidian/heartbeat", axum::routing::put(put_heartbeat))
         .route("/ui/api/obsidian/migrate", post(migrate))
         .route("/ui/api/obsidian/conflicts/{id}", get(conflict))
         .route("/obsidian/api/switch", post(tablet_switch))

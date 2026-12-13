@@ -47,7 +47,7 @@ Nothing syncs until you choose folders on that page.
 | Notebooks in the vault | Whether edits in the vault change the reMarkable; whether typed pages get an image |
 | Removing | What happens when a copy is deleted (keep the original, bring the copy back, or delete the original too); trash or delete for good; the vault's trash with **Restore**; what no longer syncs, with **Sync again** |
 | Switching on the reMarkable | The token and `config.qml` for rMObsidian's tablet patch |
-| The vault | Its database, bringing over the rMObsidian Server's state, **Disconnect** |
+| The vault | Its database; an address called after every good sync, at most once a minute (an [Uptime Kuma](https://github.com/louislam/uptime-kuma) push monitor, for example); bringing over the rMObsidian Server's state; **Disconnect** |
 
 Every setting is written to the rMObsidian plugin's settings file in the vault (`reMarkable/rMObsidian settings.json`),
 and the status to `reMarkable/rMObsidian status.json`, so the plugin, when installed, shows and changes the same

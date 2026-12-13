@@ -1552,3 +1552,18 @@ details.field > summary {
   cursor: pointer;
   color: var(--pen);
 }
+
+.ob-heartbeat {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+  max-width: 48rem;
+}
+
+.ob-heartbeat .field {
+  flex: 1;
+}
+
+.ob-heartbeat .btn {
+  margin-bottom: 2.3rem;
+}
