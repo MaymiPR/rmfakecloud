@@ -25,8 +25,8 @@ content. The history of the original project before this fork is in its
 - **Templates by the folder:** drag the folder of templates copied from the reMarkable onto **Page templates**.
 - **Copy all** in the server log puts every line shown on the clipboard.
 - **Handwriting search on the reMarkable:** with MyScript keys set, the reMarkable's own search (its Handwriting
-  filter) finds handwritten words inside notebooks and opens the page, as with reMarkable's Connect. A reMarkable
-  signed in before the keys were set is asked to sign in again by itself.
+  filter) finds handwritten words and typed text inside notebooks and opens the page, as with reMarkable's Connect. A
+  reMarkable signed in before the keys were set is asked to sign in again by itself.
 - **Search in the text:** search in My files finds notebooks by their typed text, and by their handwriting when
   the server has MyScript keys (at most 1,000 pages a month, so the free allowance is not used up), and opens them
   at the page.
