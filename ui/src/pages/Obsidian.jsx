@@ -344,7 +344,7 @@ function SwitchPage({ url }) {
         <Row name="5. Restart xovi" desc="Restart the mods the way you start them (with tripletap, press the power button three times), rebuilding the hashtable when the tool offers it. Then hold a sent document and open More." />
       </Group>
       <Group heading="Without the menu entry">
-        <p className="ob-text">Tag a sent document <strong>Edit</strong> on the reMarkable for a notebook, and remove the tag for the PDF. Or use the buttons under {PAGES.notes}, Edit a note on the reMarkable.</p>
+        <p className="ob-text">Tag a sent document <strong>Edit</strong> on the reMarkable for a notebook, and remove the tag for the PDF. Or use the buttons under {PAGES.notes}, Sent notes.</p>
       </Group>
     </>
   );
@@ -443,10 +443,15 @@ export default function Obsidian() {
     text: "Items kept on one side after their copy was deleted on the other.",
     items: st.notSynced.map((n) => ({
       key: n.target, title: n.name,
-      detail: n.kind === "note" ? "Its document was deleted on the reMarkable. The note is kept." : "Its notes were deleted in the vault. The notebook is kept on the reMarkable.",
+      detail: n.archived ? "Its document is in this server's Archive. The note is kept. Sync again sends a new copy." : n.kind === "note" ? "Its document was deleted on the reMarkable. The note is kept." : "Its notes were deleted in the vault. The notebook is kept on the reMarkable.",
       action: { label: "Sync again", run: () => { setList(null); act({ type: "resume", kind: n.kind, target: n.target }); } },
     })),
   });
+  const archive = async (note) => {
+    const name = note.split("/").pop().replace(/\.md$/, "");
+    if (!await confirm({ title: `Archive "${name}"?`, text: "Its copy leaves the reMarkable and waits in Archive, where Restore brings it back. The note stays in the vault and is no longer sent.", action: "Archive" })) return;
+    act({ type: "archive", target: note }, `"${name}" is archived`);
+  };
   const onOff = (v) => (v ? "on" : "off");
   const removal = s && s.deletions.removal === "permanent" && s.deletions.agreed ? "permanent" : "trash";
 
@@ -504,13 +509,16 @@ export default function Obsidian() {
           <Toggle label="Bring handwriting back" help="Pages you write or highlight on come back as an ink note beside the original." checked={s.ink.bringBack} onChange={(v) => change({ ink: { bringBack: v } })} />
         </Group>
         {o.sent?.length > 0 && (
-          <Group heading="Edit a note on the reMarkable">
-            <p className="ob-text">A sent note can become a notebook holding its text, which the reMarkable's keyboard can edit; what you type goes into the note. Tables, images and code show as a one-line stand-in and stay as they are.</p>
+          <Group heading="Sent notes">
+            <p className="ob-text">Edit as notebook swaps a sent note's PDF for a notebook holding its text, which the reMarkable's keyboard can edit; what you type goes into the note. Tables, images and code show as a one-line stand-in and stay as they are. Archive takes the copy off the reMarkable into this server's Archive; the note stays in the vault.</p>
             <ul className="ob-list">
               {o.sent.map((n) => (
                 <li key={n.note}>
                   <span><strong>{n.note.split("/").pop().replace(/\.md$/, "")}</strong><small>{n.path}{n.notebook ? ", open as a notebook" : ""}</small></span>
-                  <button className="btn small" onClick={() => act({ type: "switch", target: n.note, to: n.notebook ? "pdf" : "notebook" })}>{n.notebook ? "Back to PDF" : "Edit as notebook"}</button>
+                  <span className="ob-row-control">
+                    <button className="btn small" onClick={() => act({ type: "switch", target: n.note, to: n.notebook ? "pdf" : "notebook" })}>{n.notebook ? "Back to PDF" : "Edit as notebook"}</button>
+                    <button className="btn small" onClick={() => archive(n.note)}>Archive</button>
+                  </span>
                 </li>
               ))}
             </ul>

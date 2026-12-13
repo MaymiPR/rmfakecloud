@@ -113,12 +113,12 @@ fn stamp_now() -> String {
 }
 
 impl Engine {
-    pub async fn open(st: Arc<crate::storage::Storage>, hub: Arc<crate::hub::Hub>, uid: &str, link: Link, state_path: PathBuf) -> Result<Engine> {
+    pub async fn open(st: Arc<crate::storage::Storage>, hub: Arc<crate::hub::Hub>, db: Option<Arc<crate::db::Db>>, uid: &str, link: Link, state_path: PathBuf) -> Result<Engine> {
         let vault = Vault::open(link).await?;
         let state: State = std::fs::read(&state_path).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
         Ok(Engine {
             uid: uid.to_string(),
-            acc: Account::new(st, uid, hub),
+            acc: Account::new(st, uid, hub, db),
             vault,
             index: BTreeMap::new(),
             since: String::new(),
@@ -366,7 +366,7 @@ impl Engine {
             .sent
             .iter()
             .filter(|(_, k)| k.dropped)
-            .map(|(rel, _)| json!({"kind": "note", "target": rel, "name": rel}))
+            .map(|(rel, k)| json!({"kind": "note", "target": rel, "name": rel, "archived": k.archived}))
             .chain(self.state.notebooks.iter().filter(|(_, k)| k.dropped).map(|(id, k)| json!({"kind": "notebook", "target": id, "name": k.name.clone().or(k.dir.clone()).unwrap_or(id.clone())})))
             .take(100)
             .collect();
@@ -745,12 +745,60 @@ impl Engine {
                 }
             }
             ("emptyTrash", _) => self.tidy_trash(true).await,
+            ("archive", Some(t)) => {
+                let res = match self.doc_for_note(t) {
+                    Some(id) => self.archive_doc(&id),
+                    None => Err(anyhow!("it has no copy on the reMarkable")),
+                };
+                match res {
+                    Ok(m) => self.say(format!("Archive: {t}: {m}, asked for from {from}")),
+                    Err(e) => self.say(format!("Archive: {t}: could not be archived: {e}")),
+                }
+            }
             ("switch", Some(t)) if matches!(to, Some("notebook" | "pdf" | "toggle")) => match self.switch_note(t, to.unwrap()).await {
                 Ok((mode, _)) => self.say(format!("Edit: {t}: {} on the reMarkable, asked for from {from}", if mode == "notebook" { "a notebook" } else { "a document" })),
                 Err(e) => self.say(format!("Edit: {t}: could not be switched: {e}")),
             },
             _ => {}
         }
+    }
+
+    // ---------------------------------------------------------------- archiving
+
+    /// The reMarkable document a vault note belongs to: the copy of a sent note, or the notebook a page note or
+    /// cover note was made from.
+    pub fn doc_for_note(&self, rel: &str) -> Option<String> {
+        if let Some(k) = self.state.sent.get(rel) {
+            return k.id.clone().or_else(|| self.listing.docs.get(&k.path).map(|n| n.id.clone()));
+        }
+        self.state.notebooks.iter().find(|(_, n)| n.dir.as_deref().is_some_and(|d| rel.starts_with(&format!("{d}/")))).map(|(id, _)| id.clone())
+    }
+
+    /// Puts a reMarkable document in this server's archive: off the reMarkable, restorable from the web app's
+    /// Archive page. What came from or went to the vault stays there and no longer syncs.
+    pub fn archive_doc(&mut self, id: &str) -> Result<String> {
+        self.listing = self.acc.list()?;
+        if self.listing.dirs.values().any(|d| d == id) {
+            anyhow::bail!("a folder can not be archived; archive the documents in it");
+        }
+        if !self.listing.by_id.contains_key(id) {
+            anyhow::bail!("the server has not seen this document yet; let the reMarkable sync and try again");
+        }
+        let sent = self.sent_for_doc(id);
+        let name = self.acc.archive(&mut self.listing, id)?;
+        if let Some(rel) = sent {
+            if let Some(k) = self.state.sent.get_mut(&rel) {
+                k.dropped = true;
+                k.archived = true;
+            }
+            self.state.edit_base.remove(&rel);
+        }
+        if let Some(n) = self.state.notebooks.remove(id) {
+            if let Some(dir) = n.dir {
+                return Ok(format!("\"{name}\" is in this server's archive; its notes stay in {dir}"));
+            }
+        }
+        Ok(format!("\"{name}\" is in this server's archive"))
     }
 
     // ---------------------------------------------------------------- one pass
