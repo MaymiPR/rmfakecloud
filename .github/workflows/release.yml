@@ -117,10 +117,15 @@ jobs:
           docker run -d --name smoke -p 3000:3000 -e JWT_SECRET_KEY=smoke "$IMAGE:build-$SHA-$ARCH"
           for _ in $(seq 1 30); do curl -fs http://localhost:3000/health >/dev/null && break; sleep 1; done
           curl -fs http://localhost:3000/health
-          curl -fs http://localhost:3000/ | grep -q '<div id="root">'
+          # Output is captured before grep -q reads it: piped, grep -q can end the writer early (SIGPIPE) and pipefail
+          # turns that into a wrong result (SC2337).
+          page=$(curl -fs http://localhost:3000/)
+          grep -q '<div id="root">' <<< "$page"
           docker exec smoke /rmfakecloud-rs setuser -u smoke -p smoke-pass -a
-          docker exec smoke /rmfakecloud-rs listusers | grep -q smoke
-          docker logs smoke 2>&1 | grep -qiE 'level=error|panicked' && { docker logs smoke; exit 1; }
+          users=$(docker exec smoke /rmfakecloud-rs listusers)
+          grep -q smoke <<< "$users"
+          logs=$(docker logs smoke 2>&1)
+          if grep -qiE 'level=error|panicked' <<< "$logs"; then printf '%s\n' "$logs"; exit 1; fi
           docker rm -f smoke
 
       - name: Push the image
