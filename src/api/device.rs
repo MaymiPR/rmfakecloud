@@ -547,7 +547,7 @@ async fn sync_update_root_v3(State(app): State<S>, d: Device, body: Bytes) -> Re
             if !req.hash.is_empty() {
                 resp["hash"] = json!(req.hash);
             }
-            Json(resp).into_response()
+            crc_json(&resp)
         }
         // a stale generation is a conflict the tablet resolves by syncing again, not a server error
         Err(e) if is_blob_err(&e, |b| matches!(b, BlobError::WrongGeneration(_))) => status(StatusCode::PRECONDITION_FAILED),
@@ -568,7 +568,7 @@ async fn sync_get_root_v3(State(app): State<S>, d: Device) -> Response {
             if !hash.is_empty() {
                 resp["hash"] = json!(hash);
             }
-            Json(resp).into_response()
+            crc_json(&resp)
         }
         Ok(None) => (StatusCode::NOT_FOUND, Json(json!({"message": "root not found"}))).into_response(),
         Err(e) => err500(e),
