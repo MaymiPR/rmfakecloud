@@ -243,3 +243,50 @@ async fn the_flows_against_couchdb() {
     assert!(e.exists(month_cover) && e.state.trash.len() == trash_before && e.state.waiting.is_none(), "the notebook's notes stay: {:?}", e.log);
     st.restore_document(uid, month).expect("the notebook is in the server's archive");
 }
+
+#[tokio::test]
+#[ignore]
+async fn folders_and_what_no_longer_syncs() {
+    let Ok(url) = std::env::var("RM_TEST_COUCHDB") else { return };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, encrypt: true, passphrase: "flow-pass".into(), use_path_obfuscation: true, e2ee_algorithm: "v2".into(), ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "bob";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let work = st.create_blob_folder(uid, "Work", "").unwrap();
+    let nb_id = "33333333-0000-0000-0000-000000000001";
+    let tablet = uuid::Uuid::parse_str("aaaaaaaa-0000-0000-0000-000000000000").unwrap();
+    let page = rmtext::page_with_text("Hello", &tablet).unwrap();
+    st.create_from_rmdoc(uid, &work.id, &notebook_zip(nb_id, "Week", &work.id, &page), None).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+
+    // a folder of your own holding one note of its name is a folder, not part of the top level
+    let settings = serde_json::json!({"import": {"Work": true}, "send": {"": true, "Notes": true}});
+    e.vault.write(SETTINGS_FILE, settings.to_string().as_bytes(), OLD).await.unwrap();
+    e.vault.write("Top.md", b"top", OLD).await.unwrap();
+    e.vault.write("Orange/Orange.md", b"orange", OLD).await.unwrap();
+    e.vault.write("Notes/Kept.md", b"kept", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let docs = e.acc.list().unwrap().docs;
+    assert!(docs.contains_key("Obsidian/Top") && !docs.keys().any(|p| p.contains("Orange")), "{:?}", docs.keys().collect::<Vec<_>>());
+    assert!(e.vault_folders().contains("Orange"), "Orange is offered as a folder of its own");
+
+    // copies deleted with "keep the original": listed as no longer synced
+    let kept = docs["Obsidian/Notes/Kept"].id.clone();
+    st.delete_blob_document(uid, &kept).unwrap();
+    for f in e.under("reMarkable/Work/Week") {
+        e.vault.delete(&f).await.unwrap();
+    }
+    e.run_once().await.unwrap();
+    let listed = |e: &Engine| e.status_value()["notSynced"].as_array().map(|a| a.len()).unwrap_or(0);
+    assert_eq!(listed(&e), 2, "{:?}", e.log);
+    // and gone from that list once their folder is switched off
+    let settings = serde_json::json!({"import": {"Work": false}, "send": {"": true, "Notes": false}});
+    e.vault.write(SETTINGS_FILE, settings.to_string().as_bytes(), OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    assert_eq!(listed(&e), 0, "{:?} {:?}", e.status_value()["notSynced"], e.log);
+}

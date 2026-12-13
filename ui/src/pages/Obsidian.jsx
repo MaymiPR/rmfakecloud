@@ -252,6 +252,8 @@ function FolderDialog({ heading, explain, rootHint, emptyHint, folders, current,
   );
 }
 
+const copy = (text) => navigator.clipboard.writeText(text).then(() => toast.success("Copied")).catch(() => toast.error("The browser did not allow copying. Select the text and copy it instead."));
+
 function Status({ o, st }) {
   let title = "Starting";
   let mood = "";
@@ -280,6 +282,7 @@ function Status({ o, st }) {
         <details className="ob-log">
           <summary>Recent activity</summary>
           <div>{[...st.log].reverse().map((l, i) => <div key={i}>{l}</div>)}</div>
+          <button type="button" className="btn small ob-copy-log" onClick={() => copy([...st.log].reverse().join("\n"))}>Copy all</button>
         </details>
       )}
     </div>
@@ -296,7 +299,6 @@ function download(name, text) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-const copy = (text) => navigator.clipboard.writeText(text).then(() => toast.success("Copied")).catch(() => toast.error("The browser did not allow copying. Select the text and copy it instead."));
 
 // The menu entry on the reMarkable: the settings file comes from here, and one block of commands puts both files in
 // place from the computer they were downloaded to.
@@ -360,7 +362,12 @@ export default function Obsidian() {
   const [busy, setBusy] = useState(false);
   const fileRef = useRef(null);
   const load = useCallback(() => {
-    apiService.obsidian().then(setO).catch((e) => toast.error(`Could not load Obsidian: ${reason(e)}`));
+    apiService.obsidian()
+      // during a sync the server sends only the status: the settings shown stay as they were
+      .then((next) => setO((prev) => (next.connected && !next.settings && prev?.settings
+        ? { ...next, settings: prev.settings, folders: prev.folders, sent: prev.sent, status: next.status || prev.status }
+        : next)))
+      .catch((e) => toast.error(`Could not load Obsidian: ${reason(e)}`));
   }, []);
   useEffect(() => {
     load();

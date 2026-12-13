@@ -1062,6 +1062,33 @@ fn win_ansi(text: &str) -> String {
     out
 }
 
+/// A numbered item's number as the reMarkable shows it at each depth: 1., then a., then i., and round again.
+fn list_number(n: u64, depth: usize) -> String {
+    match depth % 3 {
+        0 => n.to_string(),
+        1 => {
+            let (mut n, mut out) = (n.max(1), Vec::new());
+            while n > 0 {
+                n -= 1;
+                out.push((b'a' + (n % 26) as u8) as char);
+                n /= 26;
+            }
+            out.iter().rev().collect()
+        }
+        _ => {
+            let mut n = n.clamp(1, 3999);
+            let mut out = String::new();
+            for (v, r) in [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")] {
+                while n >= v {
+                    out.push_str(r);
+                    n -= v;
+                }
+            }
+            out
+        }
+    }
+}
+
 struct Layout<'a> {
     pdf: Pdf,
     prepared: &'a Prepared,
@@ -1615,7 +1642,7 @@ impl Layout<'_> {
                 Some(t) => self.check(x + 1.0 * MM, base, body, *t),
                 None => match start {
                     Some(first) => {
-                        let label = format!("{}.", first + k as u64);
+                        let label = format!("{}.", list_number(first + k as u64, self.depth));
                         let w = fonts::width(Face::Sans, &label, body);
                         self.text(cx - w - 1.5 * MM, base, &label, Face::Sans, body, BLACK);
                     }
@@ -1889,6 +1916,12 @@ pub fn render(prepared: &Prepared, files: &Files, title: &str, text_size: &str) 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn numbers_by_depth() {
+        assert_eq!((list_number(3, 0), list_number(1, 1), list_number(27, 1), list_number(4, 2), list_number(9, 2), list_number(2, 3)), ("3".into(), "a".into(), "aa".into(), "iv".into(), "ix".into(), "2".into()));
+    }
+
     use super::*;
 
     pub const RICH: &str = "---\ntags: x\n---\n# Trip to the coast\n\nPack **bags**, *maps* and ==snacks== #travel #plans/2026\nA second line, not a new paragraph.\n\n> [!warning] Mind the tide\n> It comes in fast.\n\n- [ ] book the train\n- [x] buy a map\n  - nested *item*\n1. first\n2. second\n\n| Day | Plan | Cost |\n|:---|:---:|---:|\n| Mon | Walk | 0 |\n| Tue | Boat trip around the bay | 40 |\n\n```python\ndef hello(name):\n    # say hello\n    return \"hi \" + name  # a very long comment that goes on past the edge of the page for sure\n```\n\nEnergy $E = mc^2$ and $$\\frac{a}{b} \\leq \\sqrt{x}$$\n\n![[pic.png|200]]\n\n![[Other note#Part]]\n\nSee [[Other note|the other note]] and a footnote[^1]. ~~struck~~ `code` %%hidden%% end ^block1\n\n---\n\n```mermaid\ngraph TD; A-->B\n```\n\n[^1]: The footnote text.\n";
@@ -1936,6 +1969,22 @@ mod tests {
         assert_eq!(maths_text("\\frac{a+b}{2} \\leq \\sqrt{x}"), "(a+b)/2 ≤ √x");
         assert_eq!(maths_text("x_{10} + \\alpha^{n}"), "x₁₀ + αⁿ");
         assert_eq!(maths_text("\\unknown"), "\\unknown");
+    }
+
+    #[test]
+    fn nested_numbers_as_the_remarkable_shows_them() {
+        let (paths, data) = vault();
+        let files = Files { paths: &paths, data: &data };
+        let p = prepare("1. one\n2. two\n   1. inner\n   2. inner\n      1. deep\n      2. deep\n3. three\n", &files, "Notes");
+        let pdf = render(&p, &files, "Nest", "medium").unwrap();
+        if let Ok(out) = std::env::var("RM_TEST_PDF_OUT") {
+            std::fs::write(out, &pdf).unwrap();
+        }
+        let doc = Document::load_mem(&pdf).unwrap();
+        let text: String = doc.get_pages().values().map(|id| String::from_utf8_lossy(&doc.get_page_content(*id).unwrap()).into_owned()).collect();
+        for label in ["3.", "b.", "ii."] {
+            assert!(text.contains(&win_ansi(label)), "{label}");
+        }
     }
 
     #[test]

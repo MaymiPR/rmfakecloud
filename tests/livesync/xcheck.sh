@@ -40,7 +40,7 @@ lib delete "$WORK/gone.json"
 
 (cd "$ROOT" && RM_TEST_COUCHDB="$COUCH" cargo test --quiet vault_against_couchdb -- --ignored)
 # the integration's flows end to end, in a database of their own
-(cd "$ROOT" && RM_TEST_COUCHDB="$COUCH" cargo test --quiet the_flows_against_couchdb -- --ignored)
+(cd "$ROOT" && RM_TEST_COUCHDB="$COUCH" cargo test --quiet obsidian::flows_test -- --ignored)
 
 echo '["From rmfakecloud/Note.md","From rmfakecloud/pic.bin","From rmfakecloud/Later.md"]' >"$WORK/paths.json"
 lib read "$WORK/paths.json" "$WORK/out.json"
