@@ -26,7 +26,7 @@ hmac = "0.12"
 image = { version = "0.25", default-features = false, features = ["png"] }
 jsonwebtoken = { version = "10", features = ["rust_crypto"] }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1-rustls-tls", "builder"] }
-lopdf = "0.34"
+lopdf = "0.42"
 mqttbytes = "0.6"
 pbkdf2 = "0.12"
 quick-xml = "0.37"
