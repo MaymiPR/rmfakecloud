@@ -32,12 +32,17 @@ reach it by its own address there: open **The database is reached another way fr
 
 The server opens the database before it keeps anything, and says what is wrong when it cannot: a database LiveSync has
 not set up yet, a wrong passphrase, or an address the server cannot reach. The vault's address and keys are kept on the
-server for your account only, in `users/<name>/obsidian/config.json` (readable by the server alone). An **Obsidian** tab
-appears in the sidebar.
+server for your account only, in `users/<name>/obsidian/config.json` (readable by the server alone). The vault's
+settings open; later, the **Obsidian** row in **Integrations** opens them again.
 
-Nothing syncs until you choose folders on that page.
+Nothing syncs until you choose folders there.
 
-## The Obsidian page
+## The Obsidian settings
+
+They are laid out like the rMObsidian plugin's settings in Obsidian: the status, the settings used most, and rows
+that open a page of their own (**Notes and notebooks**, **Removing**, **Switching on the reMarkable**, **The vault**).
+**Choose folders** opens the folder tree; nothing changes until **Save**. A vault folder is listed once it holds a
+note, since LiveSync syncs notes, not empty folders.
 
 | Part | What it does |
 |---|---|
@@ -46,10 +51,9 @@ Nothing syncs until you choose folders on that page.
 | Changed in both places | Notes changed on the reMarkable and in the vault before the two met. **Compare** shows both; keep one, or keep both (every line of either version, once, in order) |
 | What syncs | **Pause everything**; the vault folders to send and the reMarkable folders to bring in. A folder follows its parent until you choose for it |
 | Changed in both places (setting) | Always ask; join what can be joined and ask about the rest; or join and let the reMarkable or the vault win the rest |
-| Notes on the reMarkable | Text size of the PDFs; whether handwriting comes back; switching a sent note to a notebook and back |
-| Notebooks in the vault | Whether edits in the vault change the reMarkable; whether typed pages get an image |
+| Notes and notebooks | Text size of the PDFs; whether handwriting comes back; switching a sent note to a notebook and back; whether edits in the vault change the reMarkable; whether typed pages get an image; whether the plugin shows list numbers as the reMarkable does |
 | Removing | What happens when a copy is deleted (keep the original, bring the copy back, or delete the original too); trash or delete for good; the vault's trash with **Restore**; what no longer syncs, with **Sync again** |
-| Switching on the reMarkable | The token and `config.qml` for rMObsidian's tablet patch |
+| Switching on the reMarkable | `config.qml` for rMObsidian's tablet patch, and the commands that put it on the reMarkable |
 | The vault | Its database; an address called after every good sync, at most once a minute (an [Uptime Kuma](https://github.com/louislam/uptime-kuma) push monitor, for example); bringing over the rMObsidian Server's state; **Disconnect** |
 
 Every setting is written to the rMObsidian plugin's settings file in the vault (`reMarkable/rMObsidian settings.json`),
@@ -109,12 +113,23 @@ rMObsidian's patch for reMarkable software 3.29.1 (it needs [xovi](https://githu
 qt-resource-rebuilder) adds **Edit as notebook** and **Back to PDF** under **More** for a document held in the
 reMarkable's Obsidian folder. It asks this server, at your address followed by `/obsidian`.
 
-1. On the Obsidian page, **Make a token for the reMarkable**. The token is shown once.
-2. Save the lines shown as `/home/root/.config/rmobsidian/config.qml` on the reMarkable.
-3. Copy `rmobsidian-3.29.qmd` from rMObsidian's `remarkable` folder to
-   `/home/root/xovi/exthome/qt-resource-rebuilder/` on the reMarkable, then restart xovi.
+1. In the Obsidian settings, **Switching on the reMarkable**, **Download config.qml**. It holds this server's address
+   and a token made for it.
+2. **Get rmobsidian-3.29.qmd** from rMObsidian's latest release, into the same folder.
+3. Give the reMarkable's address (`10.11.99.1` over the USB cable), and copy the commands shown. They run on the
+   computer with the two files, with [ssh](https://man.openbsd.org/ssh) and [scp](https://man.openbsd.org/scp), and
+   ask for the reMarkable's SSH password (under **Settings**, **Help**, **About**, **Copyrights and licenses**):
 
-A new token replaces the old one. The server answers the patch at `/obsidian/api/switch`; it needs no other port.
+   ```sh
+   cd ~/Downloads
+   ssh root@10.11.99.1 "mkdir -p /home/root/.config/rmobsidian /home/root/xovi/exthome/qt-resource-rebuilder"
+   scp config.qml rmobsidian-3.29.qmd root@10.11.99.1:/tmp/
+   ssh root@10.11.99.1 "mv /tmp/config.qml /home/root/.config/rmobsidian/ && chmod 600 /home/root/.config/rmobsidian/config.qml && mv /tmp/rmobsidian-3.29.qmd /home/root/xovi/exthome/qt-resource-rebuilder/"
+   ```
+
+4. Restart xovi.
+
+A new `config.qml` replaces the old one. The server answers the patch at `/obsidian/api/switch`; it needs no other port.
 
 ## Moving from the rMObsidian Server
 

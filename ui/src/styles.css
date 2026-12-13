@@ -1273,19 +1273,13 @@ dialog.sheet .sheet-text {
 
 /* ------------------------------------------------------------ obsidian */
 
-.ob .section > h3 {
-  margin: 1.5rem 0 0.25rem;
-  font-size: 1rem;
-}
-
 .ob-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 1.5rem;
-  padding: 0.75rem 0;
-  border-bottom: 1px solid var(--rule);
-  max-width: 48rem;
+  padding: 0.8rem 1rem;
+  border-top: 1px solid var(--rule);
 }
 
 .ob-row-text {
@@ -1298,7 +1292,16 @@ dialog.sheet .sheet-text {
 }
 
 .ob-row select {
+  width: auto;
   max-width: 18rem;
+  flex: none;
+}
+
+.ob-row-control {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex: none;
 }
 
 /* a switch: the checkbox drawn as a track and a knob */
@@ -1430,48 +1433,6 @@ input.ob-switch:checked::after {
   margin: 0 0 0.75rem;
 }
 
-.ob-folders {
-  list-style: none;
-  margin: 0.5rem 0 0;
-  padding: 0;
-  max-width: 48rem;
-}
-
-.ob-folders li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.35rem 0;
-  border-bottom: 1px solid var(--rule);
-}
-
-.ob-folders select,
-.ob-row select {
-  width: auto;
-  flex: none;
-}
-
-.ob-folder-name {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  color: var(--ink-soft);
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.ob-folders li.on .ob-folders select,
-.ob-row select {
-  width: auto;
-  flex: none;
-}
-
-.ob-folder-name {
-  color: var(--ink);
-  font-weight: 500;
-}
-
 .ob-list {
   list-style: none;
   margin: 0.5rem 0;
@@ -1566,4 +1527,232 @@ details.field > summary {
 
 .ob-heartbeat .btn {
   margin-bottom: 2.3rem;
+}
+
+/* the Obsidian settings, grouped as the plugin's screen is in Obsidian: cards of rows */
+.ob {
+  max-width: 52rem;
+}
+
+.ob-group {
+  margin-top: 1.25rem;
+}
+
+.ob-group > h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+}
+
+.ob-group-rows {
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--paper);
+  overflow: hidden;
+}
+
+.ob-group-rows > :first-child {
+  border-top: 0;
+}
+
+.ob-text {
+  margin: 0;
+  padding: 0.8rem 1rem;
+  color: var(--ink-soft);
+}
+
+.ob-group-rows > .ob-list {
+  margin: 0;
+  padding: 0 1rem;
+  border-top: 1px solid var(--rule);
+}
+
+.ob-group-rows > .ob-list li:last-child {
+  border-bottom: 0;
+}
+
+.ob-row-block {
+  display: block;
+}
+
+.ob-row-block .copy-line {
+  margin: 0.6rem 0 0;
+}
+
+.ob-row-block .copy-line pre {
+  background: var(--panel);
+}
+
+.ob-row-block .ob-heartbeat {
+  max-width: none;
+}
+
+button.ob-nav {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 0.9rem;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+  cursor: pointer;
+}
+
+button.ob-nav:hover {
+  background: var(--hover);
+}
+
+button.ob-nav:focus-visible {
+  outline: 2px solid var(--pen);
+  outline-offset: -2px;
+}
+
+button.ob-nav .ob-row-text {
+  flex: 1;
+}
+
+button.ob-nav > svg {
+  flex: none;
+  color: var(--ink-soft);
+}
+
+.ob-status-head > div {
+  display: grid;
+  gap: 0.1rem;
+}
+
+.ob-status-icon {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: var(--paper);
+  color: var(--ink-soft);
+}
+
+.ob-status.ok .ob-status-icon {
+  color: var(--ok);
+}
+
+.ob-status.warn .ob-status-icon {
+  color: var(--danger);
+}
+
+.ob-back {
+  margin: 0 0 0.25rem -0.5rem;
+}
+
+.ob-tablet {
+  width: 11rem;
+}
+
+.ob-search {
+  width: 100%;
+  margin-bottom: 0.5rem;
+}
+
+.ob-tree {
+  max-height: 55vh;
+  overflow: auto;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  padding: 0.25rem 0;
+}
+
+.ob-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.1rem 0.5rem 0.1rem calc(0.5rem + var(--depth, 0) * 1.25rem);
+}
+
+.ob-tree-row label {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex: 1;
+  min-width: 0;
+  padding: 0.3rem 0;
+  cursor: pointer;
+}
+
+.ob-tree-row .ob-arrow {
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+.ob-tree-name {
+  display: grid;
+  overflow-wrap: anywhere;
+}
+
+.ob-tree-name small {
+  color: var(--ink-soft);
+}
+
+.ob-tree-row.is-following .ob-tree-name {
+  color: var(--ink-soft);
+}
+
+.ob-tree-row.is-on > label svg {
+  color: var(--pen);
+}
+
+.ob-count {
+  margin-right: auto;
+  color: var(--ink-soft);
+}
+
+tr.ob-open {
+  cursor: pointer;
+}
+
+tr.ob-open:hover {
+  background: var(--hover);
+}
+
+tr.ob-open .row-actions svg {
+  color: var(--ink-soft);
+}
+
+.crumbs {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0 0 0.75rem;
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+}
+
+.crumbs svg {
+  width: 0.9rem;
+  height: 0.9rem;
+}
+
+.server-version {
+  padding: 0 0.6rem;
+  color: var(--ink-soft);
+  font-size: 0.8rem;
+  text-decoration: none;
+}
+
+.server-version:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+
+@media (max-width: 40rem) {
+  .ob-row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+  button.ob-nav {
+    flex-direction: row;
+    align-items: center;
+  }
 }

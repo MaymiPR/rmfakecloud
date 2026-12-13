@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { useHistory, useLocation } from "react-router-dom";
+import { Link, useHistory, useLocation } from "react-router-dom";
 import apiService from "../services/api.service";
 import Icon from "../ui/Icon";
 import { Dialog, confirm } from "../ui/Dialog";
@@ -110,6 +110,15 @@ function SetupGuide({ provider }) {
   );
 }
 
+// A word on how the Obsidian sync is doing, beside its row.
+function obsidianState(o) {
+  const st = o.status && o.status.version ? o.status : null;
+  if (o.error || (st && !st.ok)) return ", the last sync failed";
+  if (st?.paused) return ", paused";
+  if (st?.waiting || st?.conflicts?.length) return ", waiting for you";
+  return st ? ", running" : "";
+}
+
 // Obsidian connects with Self-hosted LiveSync's setup URI: the vault's address and keys in one line.
 function ObsidianFields({ form, set }) {
   return (
@@ -194,7 +203,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, obsidianTaken
       toast.success("Obsidian is connected. Choose what syncs.");
       window.dispatchEvent(new CustomEvent("rmfakecloud:changed", { detail: { kind: "obsidian.connected" } }));
       onClose();
-      history.push("/obsidian");
+      history.push("/integrations/obsidian");
     } catch (e) {
       setError(reason(e));
       setBusy(false);
@@ -311,12 +320,14 @@ export default function Integrations() {
           <thead><tr><th>Name</th><th>Kind</th><th /></tr></thead>
           <tbody>
             {obsidian?.connected && (
-              <tr>
-                <td><span className="name-cell"><Icon name="sync" /><span>Obsidian</span></span></td>
-                <td className="num">Obsidian vault ({obsidian.vault?.database} at {obsidian.vault?.address})</td>
-                <td className="row-actions">
-                  <button className="btn small" onClick={() => history.push("/obsidian")}>Open</button>
+              <tr className="ob-open" onClick={() => history.push("/integrations/obsidian")}>
+                <td>
+                  <Link className="name-cell" to="/integrations/obsidian" onClick={(e) => e.stopPropagation()}>
+                    <Icon name="folder" /><span>Obsidian</span>
+                  </Link>
                 </td>
+                <td className="num">Obsidian vault ({obsidian.vault?.database}){obsidianState(obsidian)}</td>
+                <td className="row-actions"><Icon name="right" /></td>
               </tr>
             )}
             {list.map((i) => (

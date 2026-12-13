@@ -58,7 +58,7 @@ pub struct Engine {
     pub index: BTreeMap<String, Entry>,
     since: String,
     pub settings: Settings,
-    settings_raw: Value,
+    pub settings_raw: Value,
     pub settings_from_file: bool,
     pub state: State,
     state_path: PathBuf,

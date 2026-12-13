@@ -252,7 +252,7 @@ async fn overview(State(app): State<S>, web: Web) -> Response {
             if let Some(e) = g.as_ref() {
                 let status = if e.status.is_null() { e.status_value() } else { e.status.clone() };
                 out["status"] = status;
-                out["settings"] = e.settings.to_json(&json!({}));
+                out["settings"] = e.settings.to_json(&e.settings_raw);
                 out["folders"] = json!({
                     "send": engine::folder_rows(&e.settings.send, &e.vault_folders().into_iter().collect::<Vec<_>>()),
                     "import": engine::folder_rows(&e.settings.import, &e.rm_folders),
@@ -342,12 +342,14 @@ async fn put_settings(State(app): State<S>, web: Web, body: Bytes) -> Response {
     let res = with_engine(&app, &web.uid, async |e| {
         e.refresh_index().await?;
         e.read_settings().await;
-        let mut v = e.settings.to_json(&json!({}));
+        let mut v = e.settings.to_json(&e.settings_raw);
         merge_json(&mut v, &patch);
         let s = state::Settings::from_json(&v);
+        // settings only the plugin reads (how Obsidian shows list numbers) are kept as they come
+        e.settings_raw = v;
         e.write_settings(s).await?;
         e.say("Settings: changed in the web ui");
-        Ok(e.settings.to_json(&json!({})))
+        Ok(e.settings.to_json(&e.settings_raw))
     })
     .await;
     match res {

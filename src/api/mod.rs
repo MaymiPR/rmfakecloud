@@ -359,6 +359,14 @@ async fn fallback(method: Method, uri: Uri) -> Response {
     }
 }
 
+/// The commit the program was built from, when the build said (the published images do).
+pub const REVISION: Option<&str> = option_env!("RM_REVISION");
+
+/// What runs: shown in the web ui's sidebar.
+async fn version() -> Json<serde_json::Value> {
+    Json(json!({"name": "rmfakecloud-rs", "version": env!("CARGO_PKG_VERSION"), "revision": REVISION.filter(|r| !r.is_empty())}))
+}
+
 async fn health(State(app): State<S>) -> String {
     format!("Working, {} clients", app.hub.client_count())
 }
@@ -387,6 +395,7 @@ async fn access_log(req: axum::extract::Request, next: axum::middleware::Next) -
 pub fn router(app: S) -> axum::Router {
     axum::Router::new()
         .route("/health", axum::routing::get(health))
+        .route("/ui/api/version", axum::routing::get(version))
         .merge(device::routes())
         .merge(ui::routes())
         .merge(features::routes())

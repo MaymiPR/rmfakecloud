@@ -11,6 +11,9 @@ COPY ui .
 RUN pnpm install --frozen-lockfile && pnpm build
 
 FROM rust:1-bookworm AS builder
+# the commit, shown in the web ui next to the version
+ARG REVISION=""
+ENV RM_REVISION=$REVISION
 WORKDIR /src
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
