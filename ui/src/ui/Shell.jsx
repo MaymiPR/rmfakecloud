@@ -99,8 +99,9 @@ function ServerVersion() {
   if (!v) return null;
   const release = `https://github.com/MaymiPR/rmfakecloud-rs/releases/tag/${v.version}`;
   return (
-    <a className="server-version" href={release} target="_blank" rel="noopener noreferrer" title="The server's version: opens its release notes">
-      {v.name} {v.version}{v.revision && <span> (build {v.revision})</span>}
+    <a className="server-version" href={release} target="_blank" rel="noopener noreferrer"
+      title={`${v.name} ${v.version}${v.revision ? `, build ${v.revision}` : ""}: opens its release notes`}>
+      {v.version}
     </a>
   );
 }

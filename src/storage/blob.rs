@@ -177,7 +177,7 @@ impl Storage {
             bail!("the root needs a generation");
         }
         let p = self.blob_path(uid, id)?;
-        std::fs::rename(tmp, &p)?;
+        move_file(tmp, &p)?;
         self.mirrored(&p);
         Ok(())
     }
@@ -330,5 +330,40 @@ mod tests {
         assert!(sign_url_params(&["u", "", &exp, "read"], key).is_err());
         // same value the Go implementation produces: HMAC-SHA256("key", "ub100read")
         assert_eq!(sign_url_params(&["u", "b", "100", "read"], key).unwrap().len(), 64);
+    }
+}
+
+/// Moves a file; when the two places are on different disks (a temp folder outside a Docker volume, say), where a
+/// rename can not go, it is copied and the original removed.
+pub fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::rename(from, to) {
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+            let tmp = to.with_extension("moving");
+            std::fs::copy(from, &tmp)?;
+            std::fs::rename(&tmp, to)?;
+            std::fs::remove_file(from)
+        }
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod move_tests {
+    #[test]
+    fn a_move_leaves_one_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::write(&a, b"pdf").unwrap();
+        super::move_file(&a, &b).unwrap();
+        assert!(!a.exists() && std::fs::read(&b).unwrap() == b"pdf");
+        // across disks (os error 18) it copies: the same file is left either way, which this shows where /dev/shm is
+        // its own disk
+        let shm = std::path::Path::new("/dev/shm");
+        if shm.is_dir() {
+            let far = shm.join(format!("rmfakecloud-move-{}", std::process::id()));
+            std::fs::write(&far, b"far").unwrap();
+            super::move_file(&far, &b).unwrap();
+            assert!(!far.exists() && std::fs::read(&b).unwrap() == b"far");
+        }
     }
 }

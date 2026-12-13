@@ -260,7 +260,8 @@ impl Account {
     /// A new PDF document in the folder `dir` (made when missing). Returns its id.
     pub fn put_pdf(&mut self, listing: &mut Listing, dir: &str, name: &str, pdf: &[u8]) -> Result<String> {
         let parent = self.ensure_dir(listing, dir)?;
-        let tmp = std::env::temp_dir().join(format!("rmfakecloud-obsidian-{}.pdf", uuid::Uuid::new_v4()));
+        // beside the account's files, so moving it into place stays on one disk
+        let tmp = self.st.user_path(&self.uid)?.join(format!(".obsidian-{}.pdf", uuid::Uuid::new_v4()));
         std::fs::write(&tmp, pdf)?;
         let res = self.st.create_blob_document(&self.uid, &format!("{name}.pdf"), &parent, &tmp);
         let _ = std::fs::remove_file(&tmp);

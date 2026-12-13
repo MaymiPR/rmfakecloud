@@ -23,7 +23,12 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
-- The sidebar shows which server version runs, with the build's commit between releases.
+- The sidebar shows which server version runs; hovering it shows the build's commit between releases.
+
+### Fixed
+
+- **Obsidian:** notes are sent to the reMarkable when the data folder is on another disk than the container's
+  temporary folder (a Docker volume); a file is copied where it can not be moved there (os error 18).
 
 ## 1.1.0 (2026-12-12)
 
