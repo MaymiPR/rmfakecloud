@@ -5,7 +5,7 @@
 //! Go server use, so the data directory remains interchangeable.
 
 use anyhow::Result;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Mutex;
@@ -33,7 +33,16 @@ const MIGRATIONS: &[&str] = &[
      CREATE TABLE doc_index (uid TEXT NOT NULL, doc_id TEXT NOT NULL, mark TEXT NOT NULL, PRIMARY KEY (uid, doc_id));",
     // pages sent to MyScript for search, per month ("2026-12")
     "CREATE TABLE recognition_use (month TEXT PRIMARY KEY, pages INTEGER NOT NULL)",
+    // for the tablet's own search: the words read with the strokes of each (json), the page's authors (json), and
+    // the account's generation when the page last changed, counted per account
+    "ALTER TABLE page_text ADD COLUMN words TEXT;
+     ALTER TABLE page_text ADD COLUMN authors TEXT NOT NULL DEFAULT '{}';
+     ALTER TABLE page_text ADD COLUMN gen INTEGER NOT NULL DEFAULT 0;
+     CREATE TABLE search_gen (uid TEXT PRIMARY KEY, gen INTEGER NOT NULL)",
 ];
+
+/// What is kept of a page: the hash it was read from, its handwriting, its words for the tablet's search.
+pub type KnownPage = (String, Option<String>, Option<String>);
 
 fn now() -> String {
     crate::util::now_rfc3339nano()
@@ -194,21 +203,59 @@ impl Db {
         Ok(())
     }
 
-    /// page id -> (hash of the page it was read from, the handwriting read from it)
-    pub fn page_hashes(&self, uid: &str, doc_id: &str) -> Result<std::collections::HashMap<String, (String, Option<String>)>> {
+    /// page id -> (hash of the page it was read from, the handwriting read from it, its words for the tablet)
+    pub fn page_hashes(&self, uid: &str, doc_id: &str) -> Result<std::collections::HashMap<String, KnownPage>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT page_id, hash, handwriting FROM page_text WHERE uid = ?1 AND doc_id = ?2")?;
-        let rows = stmt.query_map(params![uid, doc_id], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))))?;
+        let mut stmt = conn.prepare("SELECT page_id, hash, handwriting, words FROM page_text WHERE uid = ?1 AND doc_id = ?2")?;
+        let rows = stmt.query_map(params![uid, doc_id], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, String>(1)?, r.get(2)?, r.get(3)?))))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Keeps the text of a page. When what the tablet's search sees of it changes, the page gets the account's next
+    /// generation, so the tablet fetches it again.
     #[allow(clippy::too_many_arguments)]
-    pub fn put_page_text(&self, uid: &str, doc_id: &str, page_id: &str, page_no: i64, hash: &str, typed: &str, handwriting: Option<&str>) -> Result<()> {
-        self.conn.lock().unwrap().execute(
-            "INSERT OR REPLACE INTO page_text (uid, doc_id, page_id, page_no, hash, typed, handwriting) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![uid, doc_id, page_id, page_no, hash, typed, handwriting],
+    pub fn put_page_text(&self, uid: &str, doc_id: &str, page_id: &str, page_no: i64, hash: &str, typed: &str, handwriting: Option<&str>, words: Option<&str>, authors: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let old: Option<(String, Option<String>, Option<String>, i64)> = conn
+            .query_row("SELECT typed, handwriting, words, gen FROM page_text WHERE uid = ?1 AND doc_id = ?2 AND page_id = ?3", params![uid, doc_id, page_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .optional()?;
+        let gen = match old {
+            Some((t, h, w, g)) if t == typed && h.as_deref() == handwriting && w.as_deref() == words && g > 0 => g,
+            _ => {
+                conn.execute("INSERT INTO search_gen (uid, gen) VALUES (?1, 1) ON CONFLICT(uid) DO UPDATE SET gen = gen + 1", params![uid])?;
+                conn.query_row("SELECT gen FROM search_gen WHERE uid = ?1", params![uid], |r| r.get(0))?
+            }
+        };
+        conn.execute(
+            "INSERT OR REPLACE INTO page_text (uid, doc_id, page_id, page_no, hash, typed, handwriting, words, authors, gen) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![uid, doc_id, page_id, page_no, hash, typed, handwriting, words, authors, gen],
         )?;
         Ok(())
+    }
+
+    /// The account's latest generation of search text.
+    pub fn search_generation(&self, uid: &str) -> Result<i64> {
+        Ok(self.conn.lock().unwrap().query_row("SELECT gen FROM search_gen WHERE uid = ?1", params![uid], |r| r.get(0)).optional()?.unwrap_or(0))
+    }
+
+    /// Pages that changed after generation `after` and hold something to search: (document, page, generation).
+    pub fn search_changes(&self, uid: &str, after: i64, limit: i64) -> Result<Vec<(String, String, i64)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT doc_id, page_id, gen FROM page_text WHERE uid = ?1 AND gen > ?2 AND ((words IS NOT NULL AND words != '') OR typed != '') ORDER BY gen LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![uid, after, limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// What the tablet's search gets of a page: (typed text, words json, authors json).
+    pub fn search_page(&self, uid: &str, doc_id: &str, page_id: &str) -> Result<Option<(String, Option<String>, String)>> {
+        Ok(self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT typed, words, authors FROM page_text WHERE uid = ?1 AND doc_id = ?2 AND page_id = ?3", params![uid, doc_id, page_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?)
     }
 
     /// Forgets the pages of a document that are not in `keep`.
@@ -269,7 +316,7 @@ impl Db {
     /// History and paired devices follow an account to its new name.
     pub fn rename_user(&self, old: &str, new: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        for table in ["events", "emails", "archive", "devices", "page_text", "doc_index"] {
+        for table in ["events", "emails", "archive", "devices", "page_text", "doc_index", "search_gen"] {
             conn.execute(&format!("UPDATE {table} SET uid = ?2 WHERE uid = ?1"), params![old, new])?;
         }
         conn.execute("UPDATE shares SET owner = ?2 WHERE owner = ?1", params![old, new])?;
@@ -280,7 +327,7 @@ impl Db {
     /// Everything stored about a user goes with the user.
     pub fn remove_user(&self, uid: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        for table in ["events", "emails", "devices", "archive", "page_text", "doc_index"] {
+        for table in ["events", "emails", "devices", "archive", "page_text", "doc_index", "search_gen"] {
             conn.execute(&format!("DELETE FROM {table} WHERE uid = ?1"), params![uid])?;
         }
         Ok(())

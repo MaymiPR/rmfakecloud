@@ -73,6 +73,7 @@ pub struct WsMessage {
 pub const DOC_ADDED: &str = "DocAdded";
 pub const DOC_DELETED: &str = "DocDeleted";
 pub const SYNC_COMPLETE: &str = "SyncComplete";
+pub const SEARCH_INDEX_UPDATED: &str = "SearchIndexUpdated";
 pub const PASSCODE_RESET_APPROVED: &str = "PasscodeResetApproved";
 pub const SCREENSHARE_MESSAGE: &str = "ScreenshareMessage";
 pub const SCREENSHARE_ROOM_CREATED: &str = "ScreenshareRoomCreated";
@@ -156,6 +157,19 @@ impl Hub {
         };
         self.send(uid, device_id, "", &msg);
         msgid
+    }
+
+    /// Tells the user's tablets that their search index has new pages to fetch.
+    pub fn notify_search_index(&self, uid: &str) {
+        let msg = WsMessage {
+            message: NotificationMessage {
+                message_id3: nano_id(),
+                attributes: Attributes { auth0_user_id: uid.into(), event: SEARCH_INDEX_UPDATED.into(), ..Default::default() },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        self.send(uid, "", "", &msg);
     }
 
     pub fn notify(&self, uid: &str, device_id: &str, doc: &DocumentNotification, event: &str) {

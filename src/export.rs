@@ -90,6 +90,8 @@ pub struct Line {
     pub rgb: Option<[u8; 3]>,
     /// the opacity stored with that colour (0 to 255); the shader is drawn with it
     pub alpha: Option<u8>,
+    /// the stroke's id in the page's scene (author, counter), for pages of software 3.x
+    pub id: Option<(u8, u64)>,
     /// the thickness setting of the pen
     pub scale: f32,
     pub points: Vec<Point>,
@@ -126,6 +128,8 @@ pub struct Page {
     pub text: Vec<TextRun>,
     /// marks of typed text: bullets, check boxes, the line through a ticked item
     pub shapes: Vec<crate::templates::Shape>,
+    /// who wrote on the page: the author numbers of the stroke ids, and the uuid each stands for
+    pub authors: Vec<(u16, String)>,
 }
 
 impl Page {
@@ -208,7 +212,7 @@ pub fn parse_rm(data: &[u8]) -> Result<RmPage> {
                 let pressure = c.f32()?;
                 points.push(Point { x, y, width, speed, tilt, pressure });
             }
-            lines.push(Line { brush, color, rgb: None, alpha: None, scale, points });
+            lines.push(Line { brush, color, rgb: None, alpha: None, id: None, scale, points });
         }
     }
     Ok(RmPage::Lines(Page { lines, ..Default::default() }))
@@ -587,7 +591,7 @@ fn win_ansi(text: &str) -> String {
 fn draw_ops(page: &Page, m: &Map) -> String {
     let mut s = String::from("q 1 J 1 j\n");
     for r in &page.rects {
-        let line = Line { brush: 5, color: r.color, rgb: None, alpha: None, scale: 0.0, points: vec![] };
+        let line = Line { brush: 5, color: r.color, rgb: None, alpha: None, id: None, scale: 0.0, points: vec![] };
         let (cr, cg, cb) = pen_rgb(&line, true);
         s.push_str(&format!("/RmHighlight gs {cr:.3} {cg:.3} {cb:.3} rg\n"));
         let corners = [(r.x, r.y), (r.x + r.w, r.y), (r.x + r.w, r.y + r.h), (r.x, r.y + r.h)];
@@ -1177,7 +1181,7 @@ pub(crate) mod tests {
     #[test]
     fn landscape_pages_turn_the_ink() {
         let pt = |x: f32, y: f32| Point { x, y, width: 2.0, ..Default::default() };
-        let line = Page { lines: vec![Line { brush: 17, color: 0, rgb: None, alpha: None, scale: 2.0, points: vec![pt(0.0, 0.0), pt(5.0, 5.0)] }], ..Default::default() };
+        let line = Page { lines: vec![Line { brush: 17, color: 0, rgb: None, alpha: None, id: None, scale: 2.0, points: vec![pt(0.0, 0.0), pt(5.0, 5.0)] }], ..Default::default() };
         // portrait: the device's top left is the page's top left
         assert!(draw_ops(&line, &Map::new(0.0, 0.0, 445.0, 594.0, Paper::CLASSIC)).contains("0.00 594.00 m"));
         // landscape: the device's top left is the page's top right
@@ -1249,7 +1253,7 @@ pub(crate) mod tests {
     fn tools_have_their_character() {
         let pt = |x: f32, pressure: f32| Point { x, y: 100.0, width: 2.0, pressure, ..Default::default() };
         let stroke = |brush: i32| {
-            let line = Line { brush, color: 0, rgb: None, alpha: None, scale: 2.0, points: (0..12).map(|i| pt(i as f32 * 10.0, i as f32 / 12.0)).collect() };
+            let line = Line { brush, color: 0, rgb: None, alpha: None, id: None, scale: 2.0, points: (0..12).map(|i| pt(i as f32 * 10.0, i as f32 / 12.0)).collect() };
             let mut s = String::new();
             stroke_ops(&line, &Map::new(0.0, 0.0, 445.0, 594.0, Paper::CLASSIC), &mut s);
             s
@@ -1270,14 +1274,14 @@ pub(crate) mod tests {
         assert!(stroke(23).contains("/RmShade gs"));
         // a shader of a chosen colour is as see-through as it says (128 of 255: half)
         let mut s = String::new();
-        let shade = Line { brush: 23, color: 9, rgb: Some([145, 218, 113]), alpha: Some(128), scale: 2.0, points: (0..3).map(|i| pt(i as f32 * 10.0, 0.5)).collect() };
+        let shade = Line { brush: 23, color: 9, rgb: Some([145, 218, 113]), alpha: Some(128), id: None, scale: 2.0, points: (0..3).map(|i| pt(i as f32 * 10.0, 0.5)).collect() };
         stroke_ops(&shade, &Map::new(0.0, 0.0, 445.0, 594.0, Paper::CLASSIC), &mut s);
         assert!(s.contains("/RmA8 gs"), "{s}");
         assert!(ext_gstates().get(b"RmA8").is_ok());
         // a calligraphy pen is as wide as the tablet stores it, whatever the pressure
         assert_eq!(widths(&stroke(21)).len(), 1, "{}", stroke(21));
         // colours as a Paper Pro Move shows them
-        let red = Line { brush: 17, color: 7, rgb: None, alpha: None, scale: 2.0, points: vec![] };
+        let red = Line { brush: 17, color: 7, rgb: None, alpha: None, id: None, scale: 2.0, points: vec![] };
         assert_eq!(pen_rgb(&red, false), (1.0, 0.0, 0.0));
         assert!(stroke(6).is_empty() && stroke(8).is_empty());
         // consecutive runs share a point: no gaps in the line
@@ -1308,7 +1312,7 @@ pub(crate) mod tests {
 
     #[test]
     fn sheets_follow_the_tablet_the_page_was_written_on() {
-        let dot = |size| Page { size, lines: vec![Line { brush: 17, color: 0, rgb: None, alpha: None, scale: 2.0, points: vec![Point { x: 0.0, y: 0.0, width: 2.0, ..Default::default() }, Point { x: 954.0, y: 1696.0, width: 2.0, ..Default::default() }] }], ..Default::default() };
+        let dot = |size| Page { size, lines: vec![Line { brush: 17, color: 0, rgb: None, alpha: None, id: None, scale: 2.0, points: vec![Point { x: 0.0, y: 0.0, width: 2.0, ..Default::default() }, Point { x: 954.0, y: 1696.0, width: 2.0, ..Default::default() }] }], ..Default::default() };
         let sheet = |pdf: Vec<u8>| {
             let doc = Document::load_mem(&pdf).unwrap();
             let page = *doc.get_pages().values().next().unwrap();
@@ -1334,7 +1338,7 @@ pub(crate) mod tests {
 
     #[test]
     fn taps_are_dots_every_viewer_draws() {
-        let tap = Line { brush: 17, color: 0, rgb: None, alpha: None, scale: 2.0, points: vec![Point { x: 100.0, y: 100.0, width: 8.0, ..Default::default() }] };
+        let tap = Line { brush: 17, color: 0, rgb: None, alpha: None, id: None, scale: 2.0, points: vec![Point { x: 100.0, y: 100.0, width: 8.0, ..Default::default() }] };
         let mut s = String::new();
         stroke_ops(&tap, &Map::new(0.0, 0.0, 445.0, 594.0, Paper::CLASSIC), &mut s);
         assert!(s.contains(" c\n") && s.trim_end().ends_with('f') && !s.contains("S\n"), "{s}");
@@ -1342,7 +1346,7 @@ pub(crate) mod tests {
 
     #[test]
     fn long_pages_get_a_longer_sheet() {
-        let tall = Page { lines: vec![Line { brush: 17, color: 0, rgb: None, alpha: None, scale: 2.0, points: vec![Point { x: 10.0, y: 3000.0, width: 2.0, ..Default::default() }] }], ..Default::default() };
+        let tall = Page { lines: vec![Line { brush: 17, color: 0, rgb: None, alpha: None, id: None, scale: 2.0, points: vec![Point { x: 10.0, y: 3000.0, width: 2.0, ..Default::default() }] }], ..Default::default() };
         let (content, h) = first_page(&notebook_pdf(vec![("P Lines medium".into(), Paper::CLASSIC, Some(tall))], false).unwrap());
         assert!(h > 900.0, "{h}");
         assert!(content.matches(" l S\n").count() > 35);

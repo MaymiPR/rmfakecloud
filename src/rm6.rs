@@ -17,6 +17,7 @@ const BLOCK_GLYPH_ITEM: u8 = 0x03;
 const BLOCK_GROUP_ITEM: u8 = 0x04;
 const BLOCK_LINE_ITEM: u8 = 0x05;
 const BLOCK_ROOT_TEXT: u8 = 0x07;
+const BLOCK_AUTHOR_IDS: u8 = 0x09;
 const BLOCK_SCENE_INFO: u8 = 0x0D;
 const ITEM_GLYPH: u8 = 0x01;
 const ITEM_GROUP: u8 = 0x02;
@@ -199,7 +200,7 @@ fn line_value(mut v: Reader, version: u8) -> Result<Line> {
             alpha = Some(c[3]);
         }
     }
-    Ok(Line { brush, color, rgb, alpha, scale, points })
+    Ok(Line { brush, color, rgb, alpha, id: None, scale, points })
 }
 
 /// Highlighted text of a pdf: the rectangles around it.
@@ -230,6 +231,23 @@ fn scene_info(mut r: Reader) -> Result<Option<(f32, f32)>> {
     let Some(mut size) = r.has_subblock(5)? else { return Ok(None) };
     let (w, h) = (size.u32()?, size.u32()?);
     Ok(((200..20000).contains(&w) && (200..40000).contains(&h)).then_some((w as f32, h as f32)))
+}
+
+/// The authors of a page: the number its stroke ids use, and the uuid, written as the tablet writes it in the
+/// document's .content (the 16 bytes in their stored order).
+fn author_ids(mut r: Reader) -> Result<Vec<(u16, String)>> {
+    let n = r.varuint()?;
+    let mut out = Vec::new();
+    for _ in 0..n.min(1024) {
+        let mut s = r.subblock(0)?;
+        let len = s.varuint()? as usize;
+        let raw = s.take(len)?;
+        let author = s.u16()?;
+        if let Ok(b) = <[u8; 16]>::try_from(raw) {
+            out.push((author, uuid::Uuid::from_bytes(b).to_string()));
+        }
+    }
+    Ok(out)
 }
 
 fn tree_node(mut r: Reader) -> Result<(Id, Node)> {
@@ -764,6 +782,7 @@ pub fn parse(data: &[u8]) -> Result<Page> {
     let mut items: Vec<(Seq, Item)> = Vec::new();
     let mut text: Option<RootText> = None;
     let mut paper: Option<(f32, f32)> = None;
+    let mut authors = Vec::new();
     while r.remaining() >= 8 {
         let len = r.u32()? as usize;
         let _unknown = r.u8()?;
@@ -780,12 +799,13 @@ pub fn parse(data: &[u8]) -> Result<Page> {
                 }
                 BLOCK_ROOT_TEXT => text = Some(root_text(body)?),
                 BLOCK_SCENE_INFO => paper = scene_info(body)?.or(paper),
+                BLOCK_AUTHOR_IDS => authors = author_ids(body)?,
                 BLOCK_GROUP_ITEM | BLOCK_LINE_ITEM | BLOCK_GLYPH_ITEM => {
                     let (seq, value) = item_head(&mut body)?;
                     let Some(mut v) = value else { return Ok(()) };
                     let item = match (block_type, v.u8()?) {
                         (BLOCK_GROUP_ITEM, ITEM_GROUP) => Item::Group(v.id(2)?),
-                        (BLOCK_LINE_ITEM, ITEM_LINE) => Item::Line(line_value(v, version)?),
+                        (BLOCK_LINE_ITEM, ITEM_LINE) => Item::Line(Line { id: Some(seq.id), ..line_value(v, version)? }),
                         (BLOCK_GLYPH_ITEM, ITEM_GLYPH) => Item::Glyph(glyph_value(v)?),
                         _ => return Ok(()),
                     };
@@ -800,7 +820,7 @@ pub fn parse(data: &[u8]) -> Result<Page> {
         }
     }
 
-    let mut page = Page { size: paper, ..Default::default() };
+    let mut page = Page { size: paper, authors, ..Default::default() };
     let (paper_w, paper_h) = paper.unwrap_or(DEFAULT_PAPER);
     let mut anchors = HashMap::new();
     match &text {
@@ -884,6 +904,10 @@ mod tests {
         let lines = fixture("Lines_v2.rm");
         assert!(lines.len() >= 2, "{} strokes", lines.len());
         assert!(lines.iter().all(|l| !l.points.is_empty()));
+        // every stroke has its id in the scene, and the page names its author (for the tablet's search)
+        assert!(lines.iter().all(|l| l.id.is_some_and(|(a, _)| a > 0)));
+        let authors = page("Lines_v2.rm").authors;
+        assert!(!authors.is_empty() && authors.iter().all(|(_, u)| uuid::Uuid::parse_str(u).is_ok()), "{authors:?}");
 
         let two_layers = fixture("Normal_A_stroke_2_layers.rm");
         assert!(!two_layers.is_empty());

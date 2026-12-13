@@ -7,6 +7,10 @@
 //! pages a month (default 1,000, leaving the rest to the tablet's own conversions; 0 turns it off), and at most 100
 //! an hour, so a large library is read over days instead of using the month up at once. The count is kept in the
 //! database. The text lives there too, next to the documents it came from.
+//!
+//! The tablet's own search (its "Handwriting" filter) is served from the same text: MyScript also gives the place
+//! of every word, so each word is matched to the strokes it was written with, as the tablet needs to find a page and
+//! mark the word on it. The protocol is described in ddvk/rmfakecloud issue 518.
 
 use crate::config::Config;
 use crate::db::Db;
@@ -40,14 +44,17 @@ pub fn handwriting_enabled(cfg: &Config) -> bool {
     !cfg.hwr_application_key.is_empty() && !cfg.hwr_hmac.is_empty() && monthly_pages() > 0
 }
 
-/// The MyScript request for a page's ink: one group of strokes, in the tablet's units.
+/// The strokes sent for recognition: writing, of two points or more.
+fn writing(page: &crate::export::Page) -> Vec<&crate::export::Line> {
+    page.lines.iter().filter(|l| crate::export::is_writing(l.brush) && l.points.len() >= 2).collect()
+}
+
+/// The MyScript request for a page's ink: one group of strokes, in the tablet's units. The answer holds the text and
+/// the box of every word.
 pub fn recognition_request(page: &crate::export::Page, lang: &str) -> Option<Value> {
     let mut strokes = Vec::new();
     let mut t = 0u64;
-    for line in &page.lines {
-        if !crate::export::is_writing(line.brush) || line.points.len() < 2 {
-            continue;
-        }
+    for line in writing(page) {
         let xs: Vec<f64> = line.points.iter().map(|p| (p.x as f64 * 10.0).round() / 10.0).collect();
         let ys: Vec<f64> = line.points.iter().map(|p| (p.y as f64 * 10.0).round() / 10.0).collect();
         let ts: Vec<u64> = (0..line.points.len()).map(|i| t + i as u64 * 8).collect();
@@ -59,7 +66,7 @@ pub fn recognition_request(page: &crate::export::Page, lang: &str) -> Option<Val
     }
     let (w, h) = page.size.unwrap_or((1404.0, 1872.0));
     Some(json!({
-        "configuration": {"lang": lang, "export": {"jiix": {"text": {"chars": false, "words": false}}}},
+        "configuration": {"lang": lang, "export": {"jiix": {"bounding-box": true, "strokes": false, "text": {"chars": false, "words": true}}}},
         "xDPI": 226, "yDPI": 226,
         "contentType": "Text",
         "width": w, "height": h.max(page_bottom(page)),
@@ -75,6 +82,102 @@ fn page_bottom(page: &crate::export::Page) -> f32 {
 pub fn recognised_text(jiix: &[u8]) -> Result<String> {
     let v: Value = serde_json::from_slice(jiix)?;
     Ok(v["label"].as_str().unwrap_or("").trim().to_string())
+}
+
+/// A box in JIIX: x, y, width, height.
+fn jiix_box(v: &Value) -> Option<(f32, f32, f32, f32)> {
+    Some((v["x"].as_f64()? as f32, v["y"].as_f64()? as f32, v["width"].as_f64()? as f32, v["height"].as_f64()? as f32))
+}
+
+/// Stroke ids as the tablet's search writes them: runs of consecutive counters of one author, `author:counter;count`.
+fn stroke_ranges(ids: &[(u8, u64)]) -> Vec<String> {
+    let mut ids = ids.to_vec();
+    ids.sort();
+    ids.dedup();
+    let mut out: Vec<(u8, u64, u64)> = Vec::new();
+    for (a, c) in ids {
+        match out.last_mut() {
+            Some((la, lc, n)) if *la == a && *lc + *n == c => *n += 1,
+            _ => out.push((a, c, 1)),
+        }
+    }
+    out.into_iter().map(|(a, c, n)| format!("{a}:{c};{n}")).collect()
+}
+
+/// The handwriting of a page as the tablet's search takes it, from MyScript's answer: the words, and for each the
+/// strokes it was written with. MyScript gives a box per word in millimetres of its own; the box of all the text
+/// maps them onto the strokes sent. A stroke belongs to the word whose box holds most of its points. Words are cut
+/// where the tablet cuts them (spaces and hyphens), each part keeping the strokes of its word. None when the page's
+/// strokes have no ids (pages of software 2.x) or no word is matched.
+pub fn tablet_words(jiix: &[u8], page: &crate::export::Page) -> Result<Option<Value>> {
+    let v: Value = serde_json::from_slice(jiix)?;
+    let lines = writing(page);
+    if lines.is_empty() || lines.iter().any(|l| l.id.is_none()) {
+        return Ok(None);
+    }
+    let pts = || lines.iter().flat_map(|l| l.points.iter());
+    let (x0, x1) = pts().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
+    let (y0, y1) = pts().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
+    // from MyScript's millimetres to page units: by the box of all the text, else by the resolution sent
+    let per_mm = 226.0 / 25.4;
+    let (bx, by, sx, sy, ox, oy) = match jiix_box(&v["bounding-box"]) {
+        Some((bx, by, bw, bh)) if bw > 0.5 && bh > 0.5 && x1 > x0 && y1 > y0 => (bx, by, (x1 - x0) / bw, (y1 - y0) / bh, x0, y0),
+        _ => (0.0, 0.0, per_mm, per_mm, 0.0, 0.0),
+    };
+    let words: Vec<(String, (f32, f32, f32, f32))> = v["words"]
+        .as_array()
+        .map(|w| w.as_slice())
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|w| {
+            let label = w["label"].as_str()?.trim();
+            let (x, y, wd, ht) = jiix_box(&w["bounding-box"])?;
+            (!label.is_empty()).then(|| (label.to_string(), (ox + (x - bx) * sx, oy + (y - by) * sy, wd * sx, ht * sy)))
+        })
+        .collect();
+    let mut owned: Vec<Vec<(u8, u64)>> = vec![Vec::new(); words.len()];
+    const PAD: f32 = 6.0;
+    for l in &lines {
+        let inside = |(x, y, w, h): (f32, f32, f32, f32)| l.points.iter().filter(|p| p.x >= x - PAD && p.x <= x + w + PAD && p.y >= y - PAD && p.y <= y + h + PAD).count();
+        if let Some((best, n)) = words.iter().map(|(_, b)| inside(*b)).enumerate().max_by_key(|(_, n)| *n) {
+            if n > 0 {
+                owned[best].push(l.id.unwrap());
+            }
+        }
+    }
+    let (mut content, mut strokes) = (Vec::new(), Vec::new());
+    for ((label, _), ids) in words.iter().zip(&owned) {
+        if ids.is_empty() {
+            continue;
+        }
+        let ranges = stroke_ranges(ids);
+        for part in label.split(|c: char| c == '-' || c.is_whitespace()).filter(|p| !p.is_empty()) {
+            content.push(part.to_string());
+            strokes.push(ranges.clone());
+        }
+    }
+    if content.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(json!({"content": content.join(" "), "mainStrokes": {"resolution": "word", "strokes": strokes}})))
+}
+
+/// The authors of a page as the tablet's search takes them: number -> uuid.
+fn author_map(page: &crate::export::Page) -> String {
+    let m: serde_json::Map<String, Value> = page.authors.iter().map(|(n, u)| (n.to_string(), Value::String(u.clone()))).collect();
+    Value::Object(m).to_string()
+}
+
+/// What the tablet's search gets for a page: its handwriting with the strokes of each word, and its typed text.
+pub fn tablet_page(typed: &str, words: Option<&str>, authors: &str) -> Value {
+    let mut out = json!({"type": "DocumentType", "authorMap": serde_json::from_str::<Value>(authors).unwrap_or_else(|_| json!({}))});
+    if let Some(w) = words.filter(|w| !w.is_empty()).and_then(|w| serde_json::from_str::<Value>(w).ok()) {
+        out["handwritten"] = w;
+    }
+    if !typed.trim().is_empty() {
+        out["digital"] = json!({"content": typed});
+    }
+    out
 }
 
 /// Typed text of a page, in reading order.
@@ -128,7 +231,8 @@ pub async fn index_user(st: &Storage, db: &Db, cfg: &Config, uid: &str, budget: 
         let id = doc.entry.entry_name.clone();
         live.insert(id.clone());
         // the document's hash changes with any of its files; with handwriting on, it is only done when every page is
-        let done_mark = format!("{}{}", doc.entry.hash, if handwriting { "+hw" } else { "" });
+        // (hw2: read again once for the words of the tablet's search)
+        let done_mark = format!("{}{}", doc.entry.hash, if handwriting { "+hw2" } else { "" });
         if db.doc_indexed(uid, &id)?.as_deref() == Some(done_mark.as_str()) {
             continue;
         }
@@ -141,16 +245,24 @@ pub async fn index_user(st: &Storage, db: &Db, cfg: &Config, uid: &str, budget: 
             let Ok(RmPage::Lines(page)) = parse_rm(data) else { continue };
             let typed = typed_text(&page);
             let has_ink = page.lines.iter().any(|l| crate::export::is_writing(l.brush));
-            let (old_hash, old_hw) = known.get(page_id).cloned().unwrap_or_default();
-            let mut written = if old_hash == *hash { old_hw } else { None };
-            if handwriting && has_ink && written.is_none() {
+            let (old_hash, old_hw, old_words) = known.get(page_id).cloned().unwrap_or_default();
+            let same = old_hash == *hash;
+            let mut written = if same { old_hw } else { None };
+            // "" once read: nothing for the tablet (no word matched, or a page of software 2.x)
+            let mut words = if same { old_words } else { None };
+            let has_ids = page.lines.iter().any(|l| l.id.is_some());
+            if handwriting && has_ink && (written.is_none() || (has_ids && words.is_none())) {
                 if *budget == 0 {
                     complete = false;
                 } else if let Some(req) = recognition_request(&page, &lang) {
                     *budget -= 1;
                     sent += 1;
-                    match crate::hwr::send_request(cfg, &serde_json::to_vec(&req)?).await.and_then(|r| recognised_text(&r)) {
-                        Ok(text) => written = Some(text),
+                    let read = crate::hwr::send_request(cfg, &serde_json::to_vec(&req)?).await.and_then(|r| Ok((recognised_text(&r)?, tablet_words(&r, &page)?)));
+                    match read {
+                        Ok((text, for_tablet)) => {
+                            written = Some(text);
+                            words = Some(for_tablet.map(|w| w.to_string()).unwrap_or_default());
+                        }
                         Err(e) => {
                             tracing::warn!("handwriting search: page {} of {:?}: {e}", n + 1, doc.meta.document_name);
                             complete = false;
@@ -158,7 +270,7 @@ pub async fn index_user(st: &Storage, db: &Db, cfg: &Config, uid: &str, budget: 
                     }
                 }
             }
-            db.put_page_text(uid, &id, page_id, n as i64 + 1, hash, &typed, written.as_deref())?;
+            db.put_page_text(uid, &id, page_id, n as i64 + 1, hash, &typed, written.as_deref(), words.as_deref(), &author_map(&page))?;
         }
         db.drop_pages_except(uid, &id, &keep)?;
         if complete {
@@ -170,7 +282,7 @@ pub async fn index_user(st: &Storage, db: &Db, cfg: &Config, uid: &str, budget: 
 }
 
 /// Keeps the text of every account up to date: after each sync, and once at start.
-pub fn start(st: Arc<Storage>, db: Arc<Db>, cfg: Arc<Config>, events: &crate::events::Events) {
+pub fn start(st: Arc<Storage>, db: Arc<Db>, cfg: Arc<Config>, events: &crate::events::Events, hub: Arc<crate::hub::Hub>) {
     let mut rx = events.subscribe();
     if handwriting_enabled(&cfg) {
         tracing::info!("handwriting search is on: up to {} pages a month ({} an hour) are sent to MyScript", monthly_pages(), HOURLY_PAGES);
@@ -215,8 +327,12 @@ pub fn start(st: Arc<Storage>, db: Arc<Db>, cfg: Arc<Config>, events: &crate::ev
                         let left = monthly_pages().saturating_sub(db.recognition_used(&month).unwrap_or(0).max(0) as usize);
                         let mut budget = hourly.min(left);
                         let before = budget;
+                        let generation = db.search_generation(&uid).unwrap_or(0);
                         if let Err(e) = index_user(&st, &db, &cfg, &uid, &mut budget).await {
                             tracing::warn!("search index of {uid}: {e}");
+                        }
+                        if handwriting_enabled(&cfg) && db.search_generation(&uid).unwrap_or(0) > generation {
+                            hub.notify_search_index(&uid);
                         }
                         let sent = before - budget;
                         hourly -= sent;
@@ -277,7 +393,7 @@ mod tests {
     use crate::export::{Line, Page, Point};
 
     fn stroke(brush: i32, pts: &[(f32, f32)]) -> Line {
-        Line { brush, color: 0, rgb: None, alpha: None, scale: 1.0, points: pts.iter().map(|&(x, y)| Point { x, y, ..Default::default() }).collect() }
+        Line { brush, color: 0, rgb: None, alpha: None, id: None, scale: 1.0, points: pts.iter().map(|&(x, y)| Point { x, y, ..Default::default() }).collect() }
     }
 
     #[test]
@@ -298,10 +414,10 @@ mod tests {
     #[test]
     fn found_text_is_grouped_by_document() {
         let db = Db::memory();
-        db.put_page_text("u", "d1", "p1", 1, "h1", "Meeting notes", Some("buy milk and bread")).unwrap();
-        db.put_page_text("u", "d1", "p2", 2, "h2", "", Some("milk again")).unwrap();
-        db.put_page_text("u", "d2", "p1", 1, "h3", "Milk prices", None).unwrap();
-        db.put_page_text("other", "d9", "p1", 1, "h4", "milk", None).unwrap();
+        db.put_page_text("u", "d1", "p1", 1, "h1", "Meeting notes", Some("buy milk and bread"), None, "{}").unwrap();
+        db.put_page_text("u", "d1", "p2", 2, "h2", "", Some("milk again"), None, "{}").unwrap();
+        db.put_page_text("u", "d2", "p1", 1, "h3", "Milk prices", None, None, "{}").unwrap();
+        db.put_page_text("other", "d9", "p1", 1, "h4", "milk", None, None, "{}").unwrap();
         let found = search(&db, "u", "MILK").unwrap();
         assert_eq!(found.len(), 2, "{found:?}");
         let d1 = found.iter().find(|d| d["id"] == "d1").unwrap();
@@ -327,6 +443,61 @@ mod tests {
         db.add_recognition_use("2026-12", 4).unwrap();
         db.add_recognition_use("2027-01", 1).unwrap();
         assert_eq!((db.recognition_used("2026-12").unwrap(), db.recognition_used("2027-01").unwrap()), (7, 1));
+    }
+
+    #[test]
+    fn stroke_ids_are_written_as_runs() {
+        assert_eq!(stroke_ranges(&[(1, 12), (1, 10), (1, 11), (2, 5), (1, 20), (1, 11)]), ["1:10;3", "1:20;1", "2:5;1"]);
+    }
+
+    /// MyScript's word boxes are matched to the strokes they were written with, and words are cut like the tablet
+    /// cuts them.
+    #[test]
+    fn words_get_the_strokes_they_were_written_with() {
+        let line = |id: u64, pts: &[(f32, f32)]| Line { id: Some((1, id)), ..stroke(15, pts) };
+        let page = Page {
+            lines: vec![
+                line(10, &[(100.0, 100.0), (140.0, 140.0)]),
+                line(11, &[(150.0, 100.0), (190.0, 140.0)]),
+                line(15, &[(300.0, 100.0), (400.0, 140.0)]),
+                // a dot far from every word
+                line(30, &[(100.0, 600.0), (101.0, 601.0)]),
+            ],
+            authors: vec![(1, "f33d7d92-15ac-579f-bdf2-004a26398e22".into())],
+            ..Default::default()
+        };
+        // the text's box spans the strokes; the boxes in millimetres of MyScript's own (any scale)
+        let jiix = br#"{"type":"Text","label":"hi well-known","bounding-box":{"x":10,"y":10,"width":30.1,"height":50.1},
+            "words":[{"label":"hi","bounding-box":{"x":10,"y":10,"width":9,"height":4}},{"label":" "},
+                     {"label":"well-known","bounding-box":{"x":30,"y":10,"width":10,"height":4}}]}"#;
+        let w = tablet_words(jiix, &page).unwrap().unwrap();
+        assert_eq!(w["content"], "hi well known");
+        assert_eq!(w["mainStrokes"]["resolution"], "word");
+        assert_eq!(w["mainStrokes"]["strokes"], json!([["1:10;2"], ["1:15;1"], ["1:15;1"]]));
+        assert_eq!(author_map(&page), r#"{"1":"f33d7d92-15ac-579f-bdf2-004a26398e22"}"#);
+        // strokes without ids (software 2.x) give nothing for the tablet
+        let old = Page { lines: vec![stroke(15, &[(1.0, 1.0), (2.0, 2.0)])], ..Default::default() };
+        assert!(tablet_words(jiix, &old).unwrap().is_none());
+        let p = tablet_page("typed words", Some(&w.to_string()), &author_map(&page));
+        assert_eq!((p["type"].as_str(), p["digital"]["content"].as_str(), p["handwritten"]["content"].as_str()), (Some("DocumentType"), Some("typed words"), Some("hi well known")));
+        assert!(tablet_page("", Some(""), "{}").get("handwritten").is_none());
+    }
+
+    /// A page gets a new generation when what the tablet sees of it changes, never a smaller one.
+    #[test]
+    fn pages_get_generations_when_they_change() {
+        let db = Db::memory();
+        db.put_page_text("u", "d", "p1", 1, "h", "one", None, None, "{}").unwrap();
+        db.put_page_text("u", "d", "p2", 2, "h", "two", None, None, "{}").unwrap();
+        assert_eq!(db.search_generation("u").unwrap(), 2);
+        db.put_page_text("u", "d", "p1", 1, "h", "one", None, None, "{}").unwrap();
+        assert_eq!(db.search_generation("u").unwrap(), 2, "the same text keeps its generation");
+        assert_eq!(db.search_changes("u", 1, 10).unwrap(), [("d".to_string(), "p2".to_string(), 2)]);
+        db.drop_pages_except("u", "d", &HashSet::new()).unwrap();
+        db.put_page_text("u", "d", "p3", 1, "h", "", None, Some(""), "{}").unwrap();
+        assert_eq!(db.search_generation("u").unwrap(), 3, "counting goes on after pages are gone");
+        assert!(db.search_changes("u", 0, 10).unwrap().is_empty(), "a page with nothing to search is not sent");
+        assert_eq!(db.search_generation("other").unwrap(), 0);
     }
 
     #[test]
