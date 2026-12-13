@@ -66,10 +66,13 @@ Other changes:
 - Files beside the web ui's `index.html` (`/pdf.worker.js`) are served; Go answered with the index page.
 - Accounts can be renamed; former names stay reserved and keep working for tokens issued under them.
 - Deleting in the web ui moves a document to the trash, as the reMarkable does.
+- `/sync/v3/check-files` reports the listed files this server does not have, and its reply carries the
+  `x-goog-hash: crc32c=` header the reMarkable verifies; Go reports nothing missing and sends no checksum.
+- `GET` and `PUT /sync/v3/root` answer with the same `x-goog-hash: crc32c=` header as `GET /sync/v4/root`.
 
 Kept as the Go server has them: account names lose `-` and other characters outside the Go sanitiser's set
-(changing it would orphan existing accounts), `/sync/v3/check-files` reports nothing missing, and the Dropbox
-integration is the same placeholder that does nothing.
+(changing it would orphan existing accounts), and the Dropbox integration is the same placeholder that does
+nothing.
 
 ## Known gaps
 

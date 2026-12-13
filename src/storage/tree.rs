@@ -223,15 +223,17 @@ impl HashDoc {
         HashDoc { meta, entry: HashEntry { entry_name: document_id.into(), ..Default::default() }, ..Default::default() }
     }
 
+    /// Recomputes the document's hash and size from its files. Every server-side edit ends here: the tablet checks
+    /// that a document's size in the root index is the sum of its files' sizes and uploads its whole tree when not.
     pub fn rehash(&mut self) -> Result<()> {
         self.files.sort_by(|a, b| a.entry_name.cmp(&b.entry_name));
         self.entry.hash = hash_entries(self.files.iter())?;
+        self.entry.size = self.files.iter().map(|f| f.size).sum();
         Ok(())
     }
 
     pub fn add_file(&mut self, e: HashEntry) -> Result<()> {
         self.files.push(e);
-        self.entry.size = self.files.iter().map(|f| f.size).sum();
         self.rehash()
     }
 
@@ -283,15 +285,9 @@ impl HashDoc {
                 tracing::warn!("cannot read content {} {err}", e.hash);
                 serde_json::Value::Null
             });
+            // the document's size stays the one of its root index row: `sizeInBytes` is the payload's size, which
+            // the tablet does not use there
             self.payload_type = v.get("fileType").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            match v.get("sizeInBytes") {
-                Some(serde_json::Value::String(s)) if !s.is_empty() => match s.parse::<i64>() {
-                    Ok(n) => self.entry.size = n,
-                    Err(err) => tracing::warn!("invalid SizeInBytes: {s} {err}"),
-                },
-                Some(serde_json::Value::Number(n)) => self.entry.size = n.as_i64().unwrap_or(self.entry.size),
-                _ => {}
-            }
         }
         Ok(())
     }
@@ -308,8 +304,8 @@ impl HashDoc {
                 if ne.hash != cur.hash {
                     self.read_metadata(ne, r)?;
                     cur.hash = ne.hash.clone();
-                    cur.size = ne.size;
                 }
+                cur.size = ne.size;
                 current.insert(cur.entry_name.clone());
                 head.push(cur);
             }
@@ -415,6 +411,9 @@ impl HashTree {
                     if let Err(err) = doc.mirror(e, r) {
                         tracing::warn!("cannot mirror doc {}: {err}", doc.entry.entry_name);
                     }
+                } else {
+                    // a cache written by an older version may hold a wrong size; the device's row is right
+                    doc.entry.size = e.size;
                 }
                 current.insert(doc.entry.entry_name.clone());
                 if !doc.meta.deleted {
