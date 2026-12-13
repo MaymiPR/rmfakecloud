@@ -1,6 +1,6 @@
 [package]
 name = "rmfakecloud"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 description = "Self-hosted sync cloud for reMarkable tablets, with a web ui"
@@ -24,9 +24,9 @@ futures = "0.3"
 hex = "0.4"
 hmac = "0.12"
 image = { version = "0.25", default-features = false, features = ["png"] }
-jsonwebtoken = "9"
+jsonwebtoken = { version = "10", features = ["rust_crypto"] }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1-rustls-tls", "builder"] }
-lopdf = "0.34"
+lopdf = "0.42"
 mqttbytes = "0.6"
 pbkdf2 = "0.12"
 quick-xml = "0.37"
@@ -52,7 +52,7 @@ ttf-parser = "0.25"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 urlencoding = "2"
 uuid = { version = "1", features = ["v4"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tempfile = "3"

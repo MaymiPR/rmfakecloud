@@ -601,29 +601,6 @@ fn marker(kind: Kind, level: usize, x: f32, baseline: f32, out: &mut Vec<Shape>)
     }
 }
 
-/// The words of the typed text, with the ids of their letters, cut where the tablet's search cuts words (spaces and
-/// hyphens): for the tablet's own search.
-fn typed_words(t: &RootText) -> Vec<(String, Vec<Id>)> {
-    let seq: Vec<(Id, Id, Id)> = t.chars.iter().map(|c| (c.0, c.1, c.2)).collect();
-    let mut out: Vec<(String, Vec<Id>)> = Vec::new();
-    let mut word = (String::new(), Vec::new());
-    for i in sequence(&seq) {
-        let (id, _, _, g) = t.chars[i];
-        match g {
-            Glyph::Char(c) if !c.is_whitespace() && c != '-' => {
-                word.0.push(c);
-                word.1.push(id);
-            }
-            Glyph::Char(_) if !word.0.is_empty() => out.push(std::mem::take(&mut word)),
-            _ => {}
-        }
-    }
-    if !word.0.is_empty() {
-        out.push(word);
-    }
-    out
-}
-
 /// Lays the text out like the tablet does. Returns the lines of text, the marks of lists (and the line through
 /// ticked items), and for every character the baseline of its line, which ink written on that line is stored
 /// relative to (a newline belongs to the line it ends).
@@ -849,7 +826,6 @@ pub fn parse(data: &[u8]) -> Result<Page> {
     match &text {
         Some(t) => {
             let (runs, marks, a) = layout(t);
-            page.typed_words = typed_words(t);
             page.text = runs;
             page.shapes = marks;
             anchors = a;
@@ -976,10 +952,6 @@ mod tests {
     #[test]
     fn paragraph_styles() {
         let p = page("Bold_Heading_Bullet_Normal.rm");
-        // the words of the typed text, with their letters' ids, for the tablet's search
-        let typed: Vec<&str> = p.typed_words.iter().map(|(w, _)| w.as_str()).collect();
-        assert_eq!(typed, ["A", "new", "line", "B", "is", "a", "letter", "of", "the", "alphabet", "C"]);
-        assert!(p.typed_words.iter().all(|(w, ids)| ids.len() == w.chars().count()));
         let w = words(&p);
         assert_eq!(w, "A|new line|B is a letter of the alphabet|C");
         assert!(p.text.iter().any(|r| r.size > BODY.size), "a heading is bigger");

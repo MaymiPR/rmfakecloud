@@ -10,7 +10,7 @@ image is built the same way by the Build and release workflow.
 | Rust, stable | the server | [rustup](https://rustup.rs) |
 | Node 22 and pnpm 10 | the web ui | [Node](https://nodejs.org), [pnpm](https://pnpm.io/installation) |
 | Docker | the image (optional) | [Docker Engine](https://docs.docker.com/engine/install/) |
-| Go 1.24 | the parity check only | [Go](https://go.dev/doc/install) |
+| Go 1.27 | the parity check only | [Go](https://go.dev/doc/install) |
 | Python 3 with playwright, and Chrome | the end-to-end check and the screenshots | [Playwright for Python](https://playwright.dev/python/docs/intro) |
 
 ## The server and the web ui

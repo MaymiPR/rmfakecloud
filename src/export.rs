@@ -130,8 +130,6 @@ pub struct Page {
     pub shapes: Vec<crate::templates::Shape>,
     /// who wrote on the page: the author numbers of the stroke ids, and the uuid each stands for
     pub authors: Vec<(u16, String)>,
-    /// the words of the typed text, with the ids of their letters (author, counter)
-    pub typed_words: Vec<(String, Vec<(u8, u64)>)>,
 }
 
 impl Page {
@@ -293,7 +291,7 @@ impl Archive {
         let mut a = Archive::default();
         for i in 0..zr.len() {
             let mut f = zr.by_index(i)?;
-            let name = f.name().to_string();
+            let name = f.name()?.to_string();
             if name.ends_with("-metadata.json") {
                 continue;
             }
