@@ -29,6 +29,10 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Sync:** a document's size in a root the server writes (web ui edits, Obsidian, Archive) is again the sum of its
+  files, as the reMarkable counts it, so the reMarkable no longer finds "mismatched size" and uploads its whole
+  library after each of them.
+
 - **Obsidian:** handwriting stays visible across a switch. **Back to PDF** on a notebook written on gives a PDF of
   the notebook as it looks, with its handwriting, and **Edit as notebook** again brings the same notebook back while
   the note is unchanged. A copy written on is no longer left beside the new one on the reMarkable: it goes to
