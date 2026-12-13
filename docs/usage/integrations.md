@@ -42,8 +42,11 @@ account's PDF and EPUB files and saves to it. Google Docs, Sheets and Slides are
 
 The server needs an app of its own at each provider, registered once by its administrator. Every app takes the same
 redirect address, the web app's address followed by `/ui/api/integrations/oauth/callback`, for example
-`https://rmfakecloud.example.com/ui/api/integrations/oauth/callback`. The **Add integration** dialog shows it for your
-server. Providers accept a redirect address on HTTPS only.
+`https://rmfakecloud.example.com/ui/api/integrations/oauth/callback`. Providers accept a redirect address on HTTPS only.
+
+For an administrator, the **Add integration** dialog walks through the setup of a provider that is not set up yet: the
+pages to open, the redirect address of your server to copy, and two boxes for the app's keys that fill in the lines to
+add to `.env`. The keys stay in the browser; the server reads them from `.env` after a restart.
 
 | Provider | Register the app | Then set |
 |---|---|---|

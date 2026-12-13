@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Redirect, useHistory, useLocation } from "react-router-dom";
 import { useAuthState } from "../common/useAuthContext";
 import { loginUser } from "../common/actions";
+import Logo from "../ui/Logo";
 
 export default function Login() {
   const history = useHistory();
@@ -20,7 +21,7 @@ export default function Login() {
   return (
     <div className="login">
       <form onSubmit={submit}>
-        <h1>rmfakecloud</h1>
+        <h1 className="brand-title"><Logo size={36} />rmfakecloud</h1>
         <p>Your own cloud for your reMarkable.</p>
         {errorMessage && <div className="notice error" role="alert">That user name and password do not match. Try again.</div>}
         <label className="field">
