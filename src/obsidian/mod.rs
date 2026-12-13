@@ -2,3 +2,4 @@
 //! server. The vault is read and written where Self-hosted LiveSync keeps it, in CouchDB.
 
 pub mod livesync;
+pub mod vault;
