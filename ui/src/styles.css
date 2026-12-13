@@ -267,6 +267,46 @@ input[type="radio"] {
   margin-bottom: 0.9rem;
 }
 
+.setup {
+  padding: 0.8rem;
+  border-radius: var(--radius);
+  background: var(--pen-soft);
+  margin-bottom: 0.9rem;
+}
+
+.setup p {
+  margin: 0 0 0.6rem;
+}
+
+.setup-steps {
+  margin: 0 0 0.75rem;
+  padding-left: 1.25rem;
+}
+
+.setup-steps li {
+  margin: 0.3rem 0;
+}
+
+.copy-line {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.9rem;
+}
+
+.copy-line code,
+.copy-line pre {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0.45rem 0.6rem;
+  border-radius: var(--radius);
+  background: var(--paper);
+  font: 0.85rem/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .notice.error {
   background: var(--danger-soft);
   color: var(--danger);
@@ -308,10 +348,25 @@ input[type="radio"] {
 }
 
 .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
   padding: 0 0.6rem;
   font: 600 1.125rem/1.2 var(--serif);
   color: var(--ink);
   text-decoration: none;
+}
+
+.brand .logo,
+.brand-title .logo {
+  flex: none;
+  color: var(--pen);
+}
+
+.brand-title {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
 }
 
 .side nav {

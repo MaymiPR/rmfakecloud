@@ -4,6 +4,7 @@ import apiService from "../services/api.service";
 import Icon from "../ui/Icon";
 import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
+import { useAuthState } from "../common/useAuthContext";
 
 const providers = {
   webdav: "WebDAV",
@@ -25,6 +26,88 @@ const cloudEnv = {
   onedrive: ["RM_ONEDRIVE_CLIENT_ID", "RM_ONEDRIVE_CLIENT_SECRET"],
 };
 const callbackAddress = () => `${window.location.origin}/ui/api/integrations/oauth/callback`;
+
+// What an administrator does once per provider: register an app there, then put its two keys in .env.
+// Each step: the text, and a page to open.
+const setup = {
+  dropbox: {
+    id: "App key",
+    secret: "App secret",
+    steps: [
+      ["Create an app: Scoped access, Full Dropbox, any name.", "https://www.dropbox.com/developers/apps/create", "Open the Dropbox App Console"],
+      ["On its Permissions tab, tick files.metadata.read, files.content.read and files.content.write, then Submit."],
+      ["On its Settings tab, add the redirect address below under Redirect URIs."],
+      ["Copy the App key and App secret from the Settings tab into the boxes below."],
+    ],
+  },
+  google: {
+    id: "Client ID",
+    secret: "Client secret",
+    steps: [
+      ["Create a project, then enable the Google Drive API in it.", "https://console.cloud.google.com/apis/library/drive.googleapis.com", "Open the Drive API"],
+      ["Open Google Auth Platform and choose Get started: any app name, your email, audience External.", "https://console.cloud.google.com/auth/overview", "Open Google Auth Platform"],
+      ["Under Audience, choose Publish app (an app left in testing is signed out after 7 days)."],
+      ["Under Clients, create a client of type Web application, with the redirect address below as an authorized redirect URI."],
+      ["Copy its Client ID and Client secret into the boxes below."],
+    ],
+    note: "When you connect, Google says the app is not verified: it is your own app, so choose Advanced, then continue.",
+  },
+  onedrive: {
+    id: "Application (client) ID",
+    secret: "Client secret value",
+    steps: [
+      ["New registration: accounts in any organizational directory and personal Microsoft accounts; redirect URI of type Web, the address below.", "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade", "Open App registrations"],
+      ["Under API permissions, add the delegated Microsoft Graph permissions Files.ReadWrite and offline_access."],
+      ["Under Certificates & secrets, add a client secret."],
+      ["Copy the Application (client) ID from Overview and the secret's Value into the boxes below."],
+    ],
+    note: "Microsoft's client secrets expire after 24 months at most: renew it in time.",
+  },
+};
+
+function Copy({ text, label = "Copy" }) {
+  const copy = () => navigator.clipboard.writeText(text)
+    .then(() => toast.success("Copied"))
+    .catch(() => toast.error("The browser did not allow copying. Select the text and copy it instead."));
+  return <button type="button" className="btn" onClick={copy}>{label}</button>;
+}
+
+// The setup of a provider the server has no app for yet. The keys typed here only fill in the lines to copy:
+// they stay in the browser.
+function SetupGuide({ provider }) {
+  const { state: { user } } = useAuthState();
+  const admin = user && user.Roles && user.Roles[0] === "Admin";
+  const [keys, setKeys] = useState({ id: "", secret: "" });
+  const name = providers[provider];
+  if (!admin) {
+    return <div className="notice" role="note">{name} is not set up on this server yet. Ask your server's administrator to set it up.</div>;
+  }
+  const g = setup[provider];
+  const [idVar, secretVar] = cloudEnv[provider];
+  const lines = `${idVar}=${keys.id.trim() || "CHANGE_ME"}\n${secretVar}=${keys.secret.trim() || "CHANGE_ME"}`;
+  return (
+    <div className="setup" role="note" aria-label={`Set up ${name}`}>
+      <p><strong>Set up {name} once.</strong> The server needs an app of its own at {name}; then everyone connects their own account.</p>
+      <ol className="setup-steps">
+        {g.steps.map(([text, href, link], i) => (
+          <li key={i}>{text}{href && <> <a href={href} target="_blank" rel="noopener noreferrer">{link}</a></>}</li>
+        ))}
+      </ol>
+      <div className="copy-line">
+        <code>{callbackAddress()}</code>
+        <Copy text={callbackAddress()} />
+      </div>
+      <label className="field"><span>{g.id}</span><input type="text" name="setup-id" value={keys.id} onChange={(e) => setKeys({ ...keys, id: e.target.value })} autoComplete="off" spellCheck="false" /></label>
+      <label className="field"><span>{g.secret}</span><input type="password" name="setup-secret" value={keys.secret} onChange={(e) => setKeys({ ...keys, secret: e.target.value })} autoComplete="off" /></label>
+      <p>Add these lines to the server's <code>.env</code>, then restart it (<code>docker compose up -d</code>) and open this again:</p>
+      <div className="copy-line">
+        <pre>{lines}</pre>
+        <Copy text={lines} label="Copy lines" />
+      </div>
+      {g.note && <p className="muted">{g.note}</p>}
+    </div>
+  );
+}
 
 function IntegrationDialog({ integration, ready, onClose, onSaved }) {
   const editing = !!integration;
@@ -90,7 +173,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved }) {
       <label className="field">
         <span>Kind</span>
         <select name="provider" value={p} onChange={set} disabled={editing && isCloud}>
-          {Object.entries(providers).map(([id, label]) => (<option key={id} value={id}>{label}</option>))}
+          {Object.entries(providers).map(([id, label]) => (<option key={id} value={id}>{cloud.includes(id) && !ready[id] ? `${label} (needs setup)` : label}</option>))}
         </select>
       </label>
       {p === "ics" && text("address", "Calendar address", { placeholder: "https://example.com/calendar.ics" })}
@@ -110,12 +193,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved }) {
       {isCloud && !editing && ready[p] && (
         <p className="muted">You sign in at {providers[p]} and allow access; then {providers[p]} sends you back here.</p>
       )}
-      {isCloud && !ready[p] && (
-        <div className="notice" role="note">
-          <p>To connect {providers[p]}, an administrator registers an app with {providers[p]} and sets <code>{cloudEnv[p][0]}</code> and <code>{cloudEnv[p][1]}</code> on the server. The app's redirect address is:</p>
-          <pre className="log" style={{ minHeight: 0 }}>{callbackAddress()}</pre>
-        </div>
-      )}
+      {isCloud && !ready[p] && <SetupGuide provider={p} />}
       {p === "slack" && text("accesstoken", "Bot token", { type: "password", autoComplete: "off", placeholder: "xoxb-..." })}
       {p === "slack" && text("channel", "Channel ID", { placeholder: "C0123456789" })}
       {p === "webhook" && text("endpoint", "Webhook address", { placeholder: "https://automation.example.com/webhook/123" })}

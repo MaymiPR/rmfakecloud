@@ -4,6 +4,7 @@ import apiService from "../services/api.service";
 import { useAuthState } from "../common/useAuthContext";
 import { logout } from "../common/actions";
 import Icon from "./Icon";
+import Logo from "./Logo";
 import Menu from "./Menu";
 import { useLiveReload } from "./live";
 import { ago } from "./time";
@@ -107,11 +108,11 @@ export default function Shell({ children }) {
     <div className="shell">
       <div className="topbar">
         <button className="btn quiet icon" aria-label="Open the menu" onClick={() => setOpen(true)}><Icon name="menu" /></button>
-        <Link className="brand" to="/documents">rmfakecloud</Link>
+        <Link className="brand" to="/documents"><Logo />rmfakecloud</Link>
       </div>
       {open && <button className="scrim" aria-label="Close the menu" onClick={() => setOpen(false)} />}
       <aside className={`side ${open ? "open" : ""}`}>
-        <Link className="brand" to="/documents">rmfakecloud</Link>
+        <Link className="brand" to="/documents"><Logo />rmfakecloud</Link>
         <nav aria-label="Documents">
           {item("/documents", "files", "My files")}
           {item("/archive", "archive", "Archive")}

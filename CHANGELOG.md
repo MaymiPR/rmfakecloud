@@ -18,6 +18,9 @@ content. The history of the original project before this fork is in its
 - **Dropbox, Google Drive and OneDrive:** each person connects their own account from the web app; the reMarkable
   browses it, opens its PDF and EPUB files (Google documents as PDF) and saves to it. The administrator registers an
   app with each provider once.
+- **Setting up a provider:** for Dropbox, Google Drive or OneDrive not set up yet, the Add integration dialog shows an
+  administrator the steps, the redirect address to copy and the `.env` lines to paste; others see who to ask.
+- **The logo** stands next to the name at the top left and on the sign-in page.
 - **Slack:** pages the reMarkable shares are posted to a channel by a Slack app of your own.
 - **Templates by the folder:** drag the folder of templates copied from the reMarkable onto **Page templates**.
 - **Copy all** in the server log puts every line shown on the clipboard.
