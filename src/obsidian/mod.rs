@@ -258,6 +258,9 @@ async fn overview(State(app): State<S>, web: Web) -> Response {
 struct Connect {
     uri: String,
     passphrase: String,
+    /// the database's address as this server reaches it, when it differs from the one in the URI
+    #[serde(default)]
+    address: String,
 }
 
 async fn connect(State(app): State<S>, web: Web, body: Bytes) -> Response {
@@ -265,10 +268,17 @@ async fn connect(State(app): State<S>, web: Web, body: Bytes) -> Response {
         Ok(c) => c,
         Err(e) => return err(StatusCode::BAD_REQUEST, e),
     };
-    let link = match livesync::Settings::from_setup_uri(&c.uri, &c.passphrase) {
+    let mut link = match livesync::Settings::from_setup_uri(&c.uri, &c.passphrase) {
         Ok(l) => l,
         Err(e) => return err(StatusCode::BAD_REQUEST, e),
     };
+    let address = c.address.trim().trim_end_matches('/');
+    if !address.is_empty() {
+        if !(address.starts_with("http://") || address.starts_with("https://")) {
+            return err(StatusCode::BAD_REQUEST, "the database address starts with http:// or https://");
+        }
+        link.couchdb_uri = address.to_string();
+    }
     // the vault must open before anything is saved
     if let Err(e) = vault::Vault::open(link.clone()).await {
         return err(StatusCode::BAD_GATEWAY, format!("{e:#}"));

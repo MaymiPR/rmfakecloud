@@ -132,6 +132,14 @@ function ObsidianFields({ form, set }) {
         <input type="password" name="setuppass" value={form.setuppass} onChange={set} autoComplete="off" />
         <small>Only used now, to open the URI. The vault's own keys are kept on this server for this account.</small>
       </label>
+      <details className="field">
+        <summary>The database is reached another way from this server</summary>
+        <label className="field">
+          <span>Database address from this server</span>
+          <input type="text" name="setupaddress" value={form.setupaddress} onChange={set} placeholder="http://couchdb:5984" spellCheck="false" autoComplete="off" />
+          <small>Leave it empty to use the address in the URI. When the database runs beside this server, for example as another container, its address there.</small>
+        </label>
+      </details>
     </>
   );
 }
@@ -154,6 +162,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, obsidianTaken
     channel: integration?.Channel || "",
     setupuri: "",
     setuppass: "",
+    setupaddress: "",
   }));
   const set = (e) => setForm({ ...form, [e.target.name]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
   const text = (name, label, extra = {}) => (
@@ -181,7 +190,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, obsidianTaken
     if (!form.setupuri.trim()) return setError("Paste the setup URI from LiveSync.");
     setBusy(true);
     try {
-      await apiService.obsidianConnect(form.setupuri.trim(), form.setuppass);
+      await apiService.obsidianConnect(form.setupuri.trim(), form.setuppass, form.setupaddress.trim());
       toast.success("Obsidian is connected. Choose what syncs.");
       window.dispatchEvent(new CustomEvent("rmfakecloud:changed", { detail: { kind: "obsidian.connected" } }));
       onClose();

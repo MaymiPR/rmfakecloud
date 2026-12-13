@@ -129,6 +129,10 @@ impl Vault {
             anyhow!("LiveSync has not set up this database yet: open Obsidian, let LiveSync sync once, then connect again")
         })?;
         check_version(&version)?;
+        // a database that declares NFC paths has them, whatever an older setup URI says
+        if version["used_features"].as_array().is_some_and(|f| f.iter().any(|x| x == "nfc-path-identity-v1")) {
+            v.settings.path_normalization_version = Some(1);
+        }
         if v.settings.encrypt {
             let salt = match v.get_json(SYNC_PARAMETERS).await {
                 Ok(p) => p["pbkdf2salt"].as_str().unwrap_or("").to_string(),

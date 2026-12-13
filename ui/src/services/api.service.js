@@ -175,7 +175,7 @@ class ApiServices {
   listTemplates() { return this.getJson("templates"); }
   oauthProviders() { return this.getJson("integrations/oauth"); }
   obsidian() { return this.getJson("obsidian"); }
-  obsidianConnect(uri, passphrase) { return this.send("POST", "obsidian/connect", { uri, passphrase }); }
+  obsidianConnect(uri, passphrase, address) { return this.send("POST", "obsidian/connect", { uri, passphrase, address }); }
   obsidianDisconnect() { return this.send("DELETE", "obsidian"); }
   obsidianSettings(patch) { return this.send("PUT", "obsidian/settings", patch); }
   obsidianFolder(kind, path, on) { return this.send("PUT", "obsidian/folders", { kind, path, on }); }

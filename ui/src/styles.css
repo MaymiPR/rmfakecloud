@@ -1547,3 +1547,8 @@ input.ob-switch:checked::after {
     gap: 0.5rem;
   }
 }
+
+details.field > summary {
+  cursor: pointer;
+  color: var(--pen);
+}

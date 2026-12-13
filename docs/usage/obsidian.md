@@ -23,6 +23,10 @@ its CouchDB database, so the vault must sync with LiveSync. End-to-end encryptio
 2. In the web app, **Integrations**, **Add integration**, kind **Obsidian vault**. Paste the URI and its passphrase,
    then **Connect the vault**.
 
+When the database runs beside the server, for example as another container on the same Docker network, the server can
+reach it by its own address there: open **The database is reached another way from this server** and give it, such as
+`http://couchdb:5984`. The devices keep using the address in the URI.
+
 The server opens the database before it keeps anything, and says what is wrong when it cannot: a database LiveSync has
 not set up yet, a wrong passphrase, or an address the server cannot reach. The vault's address and keys are kept on the
 server for your account only, in `users/<name>/obsidian/config.json` (readable by the server alone). An **Obsidian** tab
