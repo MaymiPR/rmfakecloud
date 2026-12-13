@@ -186,7 +186,7 @@ pub struct StorageClaims {
 pub fn sign<T: Serialize>(claims: &T, key: &[u8]) -> Result<String> {
     let mut header = Header::new(Algorithm::HS256);
     header.kid = Some("1".into());
-    Ok(jsonwebtoken::encode(&header, claims, &EncodingKey::from_secret(key))?)
+    Ok(jsonwebtoken::encode(&header, claims, &EncodingKey::from_secret(key)?)?)
 }
 
 /// Verifies the HS256 signature, and `exp`/`nbf` when present.
@@ -197,7 +197,7 @@ pub fn parse<T: DeserializeOwned>(token: &str, key: &[u8]) -> Result<T> {
     v.validate_exp = true;
     v.validate_nbf = true;
     v.leeway = 0;
-    let data = jsonwebtoken::decode::<T>(token, &DecodingKey::from_secret(key), &v)?;
+    let data = jsonwebtoken::decode::<T>(token, &DecodingKey::from_secret(key)?, &v)?;
     Ok(data.claims)
 }
 
