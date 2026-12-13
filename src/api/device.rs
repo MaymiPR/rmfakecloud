@@ -44,8 +44,8 @@ pub fn routes() -> Router<S> {
         .route("/mdm/devices/v0/instruction", get(|| async { StatusCode::NO_CONTENT }))
         .route("/mdm/v1/instruction", get(|| async { StatusCode::NO_CONTENT }))
         .route("/mdm/v1/instruction/status", post(|| async { StatusCode::NO_CONTENT }))
-        // telemetry is accepted and dropped
-        .route("/analytics/v2/events", post(|| async { (StatusCode::CREATED, Json(json!({"message": "Success"}))) }))
+        // telemetry is accepted and dropped; at debug level its events are logged, to see what the tablet does
+        .route("/analytics/v2/events", post(analytics))
         .route("/v1/reports", post(|| async { StatusCode::OK }))
         .route("/v2/reports", post(|| async { StatusCode::OK }))
         .route("/report/v1", post(|| async { StatusCode::OK }))
@@ -820,6 +820,27 @@ async fn upload_doc_v2(State(app): State<S>, d: Device, headers: HeaderMap, body
     finish_upload(&app, &d, &format!("{}{ext}", meta.file_name), &tmp)
 }
 
+// ---- telemetry
+
+async fn analytics(body: Bytes) -> Response {
+    if tracing::enabled!(tracing::Level::DEBUG) {
+        tracing::debug!("analytics from the reMarkable: {}", analytics_summary(&body));
+    }
+    (StatusCode::CREATED, Json(json!({"message": "Success"}))).into_response()
+}
+
+/// The events of an analytics upload on one line, cut at 4000 characters.
+fn analytics_summary(body: &[u8]) -> String {
+    let text = match serde_json::from_slice::<Value>(body) {
+        Ok(v) => v.to_string(),
+        Err(_) => format!("{} bytes that are not json", body.len()),
+    };
+    match text.char_indices().nth(4000) {
+        Some((i, _)) => format!("{}...", &text[..i]),
+        None => text,
+    }
+}
+
 // ---- email and handwriting
 
 const NO_EMAIL: &str = "email is not set up on this server";
@@ -1162,6 +1183,15 @@ async fn screenshare_direct(State(app): State<S>, d: Device, Path(room): Path<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn analytics_are_summed_up_on_one_line() {
+        let body = b"{\n  \"events\": [ {\"name\": \"search\"} ]\n}";
+        assert_eq!(analytics_summary(body), r#"{"events":[{"name":"search"}]}"#);
+        assert_eq!(analytics_summary(&[0x1f, 0x8b, 0]), "3 bytes that are not json");
+        let long = format!("{{\"a\":\"{}\"}}", "x".repeat(5000));
+        assert!(analytics_summary(long.as_bytes()).ends_with("...") && analytics_summary(long.as_bytes()).chars().count() == 4003);
+    }
 
     #[test]
     fn calendar_support_by_version() {
