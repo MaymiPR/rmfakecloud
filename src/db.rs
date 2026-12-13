@@ -39,7 +39,7 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE page_text ADD COLUMN authors TEXT NOT NULL DEFAULT '{}';
      ALTER TABLE page_text ADD COLUMN gen INTEGER NOT NULL DEFAULT 0;
      CREATE TABLE search_gen (uid TEXT PRIMARY KEY, gen INTEGER NOT NULL)",
-    // the typed text of a page for the tablet's search, with the letters of each word (json)
+    // the typed text of a page for the tablet's search (json)
     "ALTER TABLE page_text ADD COLUMN digital TEXT",
 ];
 
