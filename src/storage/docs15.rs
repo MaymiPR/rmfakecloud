@@ -128,7 +128,7 @@ impl Storage {
                 continue;
             }
             // entry names end up in the index, refuse anything that is not a plain relative path
-            let name = f.name().to_string();
+            let name = f.name()?.to_string();
             if name.starts_with('/') || name.contains('\\') || name.contains(':') || name.split('/').any(|c| c.is_empty() || c == "." || c == "..") {
                 bail!("rmdoc: invalid entry name {name:?}");
             }
@@ -297,7 +297,7 @@ impl Storage {
             let opts = zip::write::SimpleFileOptions::default().large_file(true);
             for i in 0..zr.len() {
                 let mut f = zr.by_index(i)?;
-                let name = f.name().to_string();
+                let name = f.name()?.to_string();
                 let mut buf = Vec::new();
                 f.read_to_end(&mut buf)?;
                 if name.ends_with(tree::METADATA_EXT) {
