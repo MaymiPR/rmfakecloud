@@ -364,6 +364,7 @@ mod tests {
             let files = parse_index(&b.read(&d.hash).unwrap()).unwrap();
             assert_eq!(tree::hash_entries(files.iter()).unwrap(), d.hash, "doc hash");
             assert_eq!(files.len() as i64, d.subfiles);
+            assert_eq!(files.iter().map(|f| f.size).sum::<i64>(), d.size, "size of {} is the sum of its files", d.entry_name);
             let mut meta = None;
             for f in files {
                 let data = b.read(&f.hash).unwrap();
@@ -499,6 +500,59 @@ mod tests {
         std::fs::write(&tmp, &archive).unwrap();
         let err = s.create_blob_document("u", "x.rmdoc", "", &tmp).unwrap_err();
         assert_eq!(err.downcast_ref::<tree::DocumentExists>().unwrap().doc_id, doc.id);
+    }
+
+    /// Writes a document the way a tablet does: its files, its index and a root row whose size is the sum of the
+    /// files' sizes, while the `.content` names a payload size that differs from it.
+    fn device_upload(s: &Storage, id: &str, name: &str) {
+        let b = s.blobs("u");
+        let meta = serde_json::to_vec(&new_metadata(name, tree::DOCUMENT_TYPE, "")).unwrap();
+        let content = br#"{"fileType":"pdf","sizeInBytes":"999999"}"#.to_vec();
+        let pdf = b"%PDF-1.7 from the tablet".to_vec();
+        let mut d = HashDoc::with_meta(id, MetadataFile::default());
+        for (ext, data) in [(".metadata", &meta), (".content", &content), (".pdf", &pdf)] {
+            let h = sha256_hex(data);
+            b.write(&h, data).unwrap();
+            d.files.push(HashEntry::new(&h, &format!("{id}{ext}"), data.len() as i64));
+        }
+        d.rehash().unwrap();
+        b.write(&d.entry.hash, &d.index().unwrap()).unwrap();
+        let (root, gen) = b.root_index().unwrap();
+        let mut rows = if root.is_empty() { vec![] } else { parse_index(&b.read(&root).unwrap()).unwrap() };
+        rows.retain(|r| r.entry_name != id);
+        rows.push(HashEntry { hash: d.entry.hash.clone(), typ: "80000000".into(), entry_name: id.into(), subfiles: 3, size: d.entry.size });
+        let text = std::iter::once("3".to_string()).chain(rows.iter().map(|r| format!("{}:{}:{}:{}:{}", r.hash, r.typ, r.entry_name, r.subfiles, r.size))).collect::<Vec<_>>().join("\n") + "\n";
+        let hash = tree::hash_entries(rows.iter()).unwrap();
+        b.write(&hash, text.as_bytes()).unwrap();
+        b.write_root_index(gen, &hash).unwrap();
+    }
+
+    #[test]
+    fn sizes_stay_the_sum_of_the_files() {
+        let (_d, s) = storage();
+        device_upload(&s, "dev-doc", "From the tablet");
+        let t = s.cached_tree("u").unwrap();
+        let d = t.find_doc("dev-doc").unwrap();
+        assert_eq!(d.entry.size, d.files.iter().map(|f| f.size).sum::<i64>(), "mirror keeps the row's size, not sizeInBytes");
+        assert_eq!(d.payload_type, "pdf");
+        verify_account(&s);
+
+        // every server-side edit writes a root whose sizes are still the sums
+        let folder = s.create_blob_folder("u", "Folder", "").unwrap();
+        s.update_blob_document("u", "dev-doc", "Renamed on the server", &folder.id).unwrap();
+        verify_account(&s);
+        s.update_blob_document("u", &folder.id, "A folder with a much longer name than before", "").unwrap();
+        verify_account(&s);
+        upload(&s, "b.pdf", b"%PDF b");
+        verify_account(&s);
+
+        // a cache written by an older version with a wrong size is set right by the next device root
+        let mut t = s.cached_tree("u").unwrap();
+        t.find_doc_mut(&folder.id).unwrap().entry.size = 999_999;
+        s.save_cached_tree("u", &t).unwrap();
+        device_upload(&s, "dev-doc-2", "Another");
+        s.update_blob_document("u", "dev-doc-2", "Renamed", "").unwrap();
+        verify_account(&s);
     }
 
     #[test]
