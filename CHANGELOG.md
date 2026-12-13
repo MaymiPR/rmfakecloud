@@ -36,6 +36,8 @@ content. The history of the original project before this fork is in its
 - **Sync:** the reMarkable's check for files before an upload is answered with the files the server lacks and with
   the checksum it verifies, so it no longer logs "Checkmissing checksum failed" and re-uploads what is missing.
 
+- **Sync:** the replies of `/sync/v3/root` carry the checksum the reMarkable verifies, as `/sync/v4/root` did.
+
 - **Obsidian:** handwriting stays visible across a switch. **Back to PDF** on a notebook written on gives a PDF of
   the notebook as it looks, with its handwriting, and **Edit as notebook** again brings the same notebook back while
   the note is unchanged. A copy written on is no longer left beside the new one on the reMarkable: it goes to

@@ -582,6 +582,9 @@ KNOWN = {
     "doc v2 options": "the CORS preflight is answered without a token (upstream issue #384)",
     "email unconfigured": "an email without email set up is refused (400): the tablet retries a 500 for ever",
     "check files": "missing files are reported, with the crc32c header the tablet verifies",
+    "put root gen 0": "the v3 root replies carry the crc32c header the tablet verifies",
+    "put root gen 1": "same as above",
+    "root v3": "same as above",
 }
 
 
