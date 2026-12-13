@@ -373,7 +373,7 @@ impl Engine {
             .iter()
             .filter(|(_, k)| k.dropped)
             .map(|(rel, k)| json!({"kind": "note", "target": rel, "name": rel, "archived": k.archived}))
-            .chain(self.state.notebooks.iter().filter(|(_, k)| k.dropped).map(|(id, k)| json!({"kind": "notebook", "target": id, "name": k.name.clone().or(k.dir.clone()).unwrap_or(id.clone())})))
+            .chain(self.state.notebooks.iter().filter(|(_, k)| k.dropped || k.archived).map(|(id, k)| json!({"kind": "notebook", "target": id, "name": k.name.clone().or(k.dir.clone()).unwrap_or(id.clone()), "archived": k.archived})))
             .take(100)
             .collect();
         let as_notebook: Vec<&String> = self.state.sent.iter().filter(|(_, k)| k.notebook()).map(|(r, _)| r).collect();
@@ -780,6 +780,32 @@ impl Engine {
         self.state.notebooks.iter().find(|(_, n)| n.dir.as_deref().is_some_and(|d| rel.starts_with(&format!("{d}/")))).map(|(id, _)| id.clone())
     }
 
+    /// Archived documents that were restored (from the web app's Archive) are back on the reMarkable with their own
+    /// id: their sent notes and notebooks sync again, as they did before.
+    pub fn revive_restored(&mut self) {
+        let mut back = Vec::new();
+        for (rel, k) in self.state.sent.iter_mut() {
+            if k.archived && k.id.as_ref().is_some_and(|id| self.listing.by_id.get(id).is_some_and(|n| n.parent != super::account::TRASH)) {
+                let id = k.id.clone().unwrap_or_default();
+                if let Some(path) = self.listing.docs.iter().find(|(_, n)| n.id == id).map(|(p, _)| p.clone()) {
+                    k.path = path;
+                }
+                k.archived = false;
+                k.dropped = false;
+                back.push(rel.clone());
+            }
+        }
+        for (id, n) in self.state.notebooks.iter_mut() {
+            if n.archived && self.listing.by_id.get(id).is_some_and(|x| x.parent != super::account::TRASH) {
+                n.archived = false;
+                back.push(n.dir.clone().unwrap_or(id.clone()));
+            }
+        }
+        for b in back {
+            self.say(format!("Archive: {b}: restored, and syncs again"));
+        }
+    }
+
     /// Puts a reMarkable document in this server's archive: off the reMarkable, restorable from the web app's
     /// Archive page. What came from or went to the vault stays there and no longer syncs.
     pub fn archive_doc(&mut self, id: &str) -> Result<String> {
@@ -799,8 +825,9 @@ impl Engine {
             }
             self.state.edit_base.remove(&rel);
         }
-        if let Some(n) = self.state.notebooks.remove(id) {
-            if let Some(dir) = n.dir {
+        if let Some(n) = self.state.notebooks.get_mut(id) {
+            n.archived = true;
+            if let Some(dir) = n.dir.clone() {
                 return Ok(format!("\"{name}\" is in this server's archive; its notes stay in {dir}"));
             }
         }
@@ -833,6 +860,7 @@ impl Engine {
     pub async fn run_once(&mut self) -> Result<()> {
         self.refresh_index().await?;
         self.listing = self.acc.list()?;
+        self.revive_restored();
         let (folders, notebooks) = self.remarkable_notebooks();
         self.rm_folders = folders.clone();
         self.read_settings().await;

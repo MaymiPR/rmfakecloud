@@ -58,7 +58,7 @@ with sync_playwright() as p:
     page.wait_for_selector(".side .brand svg.logo", timeout=15000)
     check(page.locator(".side .brand svg.logo").is_visible(), "the logo is next to the name at the top left")
     page.wait_for_selector(".side .server-version", timeout=15000)
-    check(re.fullmatch(r"\d+\.\d+\.\d+", page.inner_text(".side .server-version").strip()) is not None, "the sidebar shows which server version runs")
+    check(re.match(r"\d+\.\d+\.\d+", page.inner_text(".side .server-version").strip()) is not None, "the sidebar shows which server version runs")
 
     page.wait_for_selector("tr:has-text('paper')", timeout=15000)
     check(True, "document list shows the uploaded document")

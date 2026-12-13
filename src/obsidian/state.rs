@@ -230,6 +230,9 @@ pub struct Notebook {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dropped: bool,
+    /// put in the server's archive: off the reMarkable for now, its notes kept; it syncs again once restored
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

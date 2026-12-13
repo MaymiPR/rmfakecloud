@@ -460,9 +460,12 @@ export default function Documents() {
                 </td>
                 <td>
                   {inTrash ? (
-                    <span className="name-cell"><Icon name={iconOf(r)} label={kindOf(r)} /><span>{r.name}</span></span>
+                    <span className={`name-cell${r.isFolder ? " is-folder" : ""}`}><Icon name={iconOf(r)} label={kindOf(r)} /><span>{r.name}</span></span>
                   ) : (
-                    <Link className="name-cell" draggable={false} to={`/documents/${r.id}`}><Icon name={iconOf(r)} label={kindOf(r)} /><span>{r.name}</span></Link>
+                    <Link className={`name-cell${r.isFolder ? " is-folder" : ""}`} draggable={false} to={`/documents/${r.id}`}>
+                      <Icon name={iconOf(r)} label={kindOf(r)} /><span>{r.name}</span>
+                      {r.isFolder && <span className="folder-go" aria-hidden="true"><Icon name="right" /></span>}
+                    </Link>
                   )}
                 </td>
                 <td className="num hide-small">{r.isFolder ? `${(r.children || []).length} ${(r.children || []).length === 1 ? "item" : "items"}` : size(r.size)}</td>

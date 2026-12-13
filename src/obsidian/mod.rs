@@ -575,6 +575,7 @@ async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) ->
     let res: anyhow::Result<Result<(String, String), Response>> = async {
         e.refresh_index().await?;
         e.listing = e.acc.list()?;
+        e.revive_restored();
         let Some(rel) = e.sent_for_doc(&id) else {
             return Ok(Err(err(StatusCode::NOT_FOUND, if e.listing.has_id(&id) { "this document is not a note sent from Obsidian" } else { "the server has not seen this document yet; let the reMarkable sync and try again" })));
         };

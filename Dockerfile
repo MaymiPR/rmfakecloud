@@ -13,7 +13,10 @@ RUN pnpm install --frozen-lockfile && pnpm build
 FROM rust:1-bookworm AS builder
 # the commit, shown in the web ui next to the version
 ARG REVISION=""
-ENV RM_REVISION=$REVISION
+# "latest" for an image built from main, empty for a release; and when its commit was made
+ARG CHANNEL=""
+ARG BUILT=""
+ENV RM_REVISION=$REVISION RM_CHANNEL=$CHANNEL RM_BUILT=$BUILT
 WORKDIR /src
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src

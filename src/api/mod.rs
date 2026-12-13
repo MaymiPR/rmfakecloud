@@ -361,10 +361,15 @@ async fn fallback(method: Method, uri: Uri) -> Response {
 
 /// The commit the program was built from, when the build said (the published images do).
 pub const REVISION: Option<&str> = option_env!("RM_REVISION");
+/// "latest" for an image built from main between releases.
+const CHANNEL: Option<&str> = option_env!("RM_CHANNEL");
+/// When the commit it was built from was made (RFC 3339).
+const BUILT: Option<&str> = option_env!("RM_BUILT");
 
 /// What runs: shown in the web ui's sidebar.
 async fn version() -> Json<serde_json::Value> {
-    Json(json!({"name": "rmfakecloud-rs", "version": env!("CARGO_PKG_VERSION"), "revision": REVISION.filter(|r| !r.is_empty())}))
+    let set = |v: Option<&'static str>| v.filter(|r| !r.is_empty());
+    Json(json!({"name": "rmfakecloud-rs", "version": env!("CARGO_PKG_VERSION"), "revision": set(REVISION), "channel": set(CHANNEL), "built": set(BUILT)}))
 }
 
 async fn health(State(app): State<S>) -> String {

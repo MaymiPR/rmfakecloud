@@ -600,6 +600,37 @@ input[type="radio"] {
   color: var(--ink-soft);
 }
 
+/* a folder reads as a place to open: a tinted, filled folder, its name in bold, and an arrow at the row's end */
+.name-cell.is-folder {
+  font-weight: 600;
+}
+
+.name-cell.is-folder > .icon-svg {
+  width: 1.3rem;
+  height: 1.3rem;
+  color: var(--pen);
+  fill: var(--pen-soft);
+}
+
+.name-cell:not(.is-folder) {
+  font-weight: 400;
+}
+
+.name-cell .folder-go {
+  display: flex;
+  margin-left: auto;
+  padding-left: 0.5rem;
+  overflow: visible;
+}
+
+.name-cell .folder-go .icon-svg {
+  color: var(--ink-soft);
+}
+
+a.name-cell:hover .folder-go .icon-svg {
+  color: var(--pen);
+}
+
 a.name-cell:hover span {
   text-decoration: underline;
 }
@@ -1738,6 +1769,14 @@ tr.ob-open .row-actions svg {
   color: var(--ink-soft);
   font-size: 0.8rem;
   text-decoration: none;
+}
+
+.server-channel {
+  margin-left: 0.4rem;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  background: var(--pen-soft);
+  color: var(--pen);
 }
 
 .server-version:hover {
