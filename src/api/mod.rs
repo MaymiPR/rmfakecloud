@@ -224,11 +224,23 @@ impl FromRequestParts<S> for Device {
         if claims.profile.user_id.is_empty() || claims.version != auth::TOKEN_VERSION {
             return Err(unauthorized());
         }
+        let agent = parts.headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("");
+        if needs_new_sign_in(crate::search::handwriting_enabled(&app.cfg), agent, &claims.scopes) {
+            // the tablet keeps its token until it is refused, and only then asks for a new one
+            tracing::info!("the reMarkable's sign-in is older than handwriting search: asking it to sign in again");
+            return Err(unauthorized());
+        }
         let sync15 = claims.scopes.split_whitespace().any(|s| s == auth::SYNC_NEW || s == auth::SYNC_NEW_LIMITED);
         // the account may have been renamed since the token was signed
         let uid = app.st.current_uid(&sanitize_uid(claims.profile.user_id.trim_start_matches("auth0|")));
         Ok(Device { uid, device_id: claims.device_id, device_desc: claims.device_desc, sync15 })
     }
+}
+
+/// A reMarkable whose token was signed before handwriting search was turned on lacks the scope that turns on its
+/// search: it is refused once, so it asks for a new token (other clients are left alone).
+fn needs_new_sign_in(search_on: bool, agent: &str, scopes: &str) -> bool {
+    search_on && agent.starts_with("xochitl/") && !scopes.split_whitespace().any(|s| s == "hws")
 }
 
 /// A browser session of the web ui.
@@ -383,4 +395,17 @@ pub fn router(app: S) -> axum::Router {
         ))
         .layer(axum::middleware::from_fn(access_log))
         .with_state(app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_old_tablet_token_is_renewed_for_search() {
+        assert!(needs_new_sign_in(true, "xochitl/3.29.1.0 (codex 6.0.112)", "intgr screenshare sync:tortoise"));
+        assert!(!needs_new_sign_in(true, "xochitl/3.29.1.0", "intgr hws sync:tortoise"));
+        assert!(!needs_new_sign_in(false, "xochitl/3.29.1.0", "intgr"), "nothing changes with search off");
+        assert!(!needs_new_sign_in(true, "rmapi", "intgr"), "other clients keep their tokens");
+    }
 }
