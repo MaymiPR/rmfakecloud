@@ -5,7 +5,14 @@ User-facing changes per version, newest first. `## Unreleased` collects the next
 content. The history of the original project before this fork is in its
 [CHANGELOG](https://github.com/ddvk/rmfakecloud/blob/master/CHANGELOG.md).
 
-## Unreleased
+## 1.1.0 (2026-12-12)
+
+### Highlights
+
+Notebooks look the way they do on the reMarkable: its own page templates, typed text placed line for line, and ink in
+its widths and colours. Search finds the words in notebooks, typed and handwritten, in the web app and, with MyScript
+keys, in the reMarkable's own search. Dropbox, Google Drive, OneDrive and Slack join the integrations, and a file or
+folder in the web app moves with press and hold.
 
 ### New
 
