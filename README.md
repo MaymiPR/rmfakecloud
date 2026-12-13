@@ -132,7 +132,7 @@ original project, which tested sync up to software 3.27.1; this version has not 
 | File synchronization (1.5, 2, 3, 4) | ✅ |  |
 | [Send document by email](docs/CONFIGURATION.md#sending-documents-by-email) | ✅ |  |
 | [Handwriting recognition](docs/CONFIGURATION.md#handwriting-recognition) | ✅ |  |
-| Handwriting search | ✅ | With your [MyScript keys](docs/CONFIGURATION.md#searching-handwriting): in the web app and in the reMarkable's own search. Typed text in the web app always |
+| Handwriting search | ✅ | With your [MyScript keys](docs/CONFIGURATION.md#searching-handwriting): handwriting and typed text, in the web app and in the reMarkable's own search. Typed text in the web app always |
 | [Screen sharing](docs/CONFIGURATION.md#screen-sharing) | ✅ |  |
 | [Storage integrations](docs/usage/integrations.md) | ✅ |  |
 | [Integration with Dropbox](docs/usage/integrations.md#dropbox-google-drive-and-onedrive) | ✅ | With a Dropbox app of your own. Not yet confirmed on a real account (see below) |
