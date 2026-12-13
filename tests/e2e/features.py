@@ -240,8 +240,8 @@ mine = [c for c in delta.get("changed", [])] if st == 200 else []
 check(st == 200 and delta["version"] == 2 and delta["latest"] is True and [(c["entryId"], c["pageId"]) for c in mine] == [(typed_id, "p1")]
       and mine[0]["generation"] <= delta["generation"], "the delta lists the page that changed: %s" % delta)
 st, page, _ = call("GET", "/search/v1/%s/p1" % typed_id, tab)
-check(st == 200 and page["type"] == "DocumentType" and "alphabet" in page["digital"]["content"].split() and "handwritten" not in page
-      and len(page["digital"]["mainStrokes"]["strokes"]) == len(page["digital"]["content"].split()), "the page carries its typed words with their letters: %s" % page)
+check(st == 200 and page["type"] == "DocumentType" and len(page["digital"]) == 1 and "alphabet" in page["digital"][0]["content"] and "handwritten" not in page,
+      "the page carries its typed text as a list of entries: %s" % page)
 check(call("GET", "/search/v1/delta", tab, headers={"If-None-Match": str(delta.get("generation", 0))})[0] == 304, "a tablet that is up to date gets nothing")
 check(call("GET", "/search/v1/%s/nope" % typed_id, tab)[0] == 404 and call("GET", "/search/v1/delta")[0] == 401, "unknown pages and missing tokens are refused")
 check(call("POST", "/search/v1/error", tab, {"error": "test"})[0] == 200, "the tablet can report a page it could not take")
