@@ -136,8 +136,14 @@ pub fn remarkable_text(md: &str) -> String {
 pub fn merge(md: &str, shown: &str, edited: &str, fresh: bool) -> Result<Option<String>, String> {
     let (front, pieces, trailing) = split(md);
     // one line per piece, an empty line too: an empty note is one empty piece, shown as ""
-    let shown_lines: Vec<&str> = if shown.is_empty() && pieces.len() != 1 { Vec::new() } else { shown.split('\n').collect() };
-    let new_lines: Vec<&str> = if edited.is_empty() && shown_lines.len() != 1 { Vec::new() } else { edited.split('\n').collect() };
+    let mut shown_lines: Vec<&str> = if shown.is_empty() && pieces.len() != 1 { Vec::new() } else { shown.split('\n').collect() };
+    let mut new_lines: Vec<&str> = if edited.is_empty() && shown_lines.len() != 1 { Vec::new() } else { edited.split('\n').collect() };
+    // the reMarkable leaves out empty lines at the end of a page: they are the note's, and stay as they are
+    let missing = pieces.len().saturating_sub(shown_lines.len());
+    if missing > 0 && pieces[shown_lines.len()..].iter().all(|p| p.kind == "text" && p.remarkable.trim().is_empty()) {
+        shown_lines.extend(std::iter::repeat_n("", missing));
+        new_lines.extend(std::iter::repeat_n("", missing));
+    }
     if shown_lines.len() != pieces.len() {
         return Err(format!("the note has {} pieces but the reMarkable page was built from {} lines", pieces.len(), shown_lines.len()));
     }
@@ -261,6 +267,13 @@ pub fn merge3(base: &str, ours: &str, theirs: &str, fresh: bool) -> Option<Strin
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn empty_lines_at_the_end_are_kept() {
+        assert_eq!(merge("Hello\n\n", "Hello", "Hello", false), Ok(None));
+        assert_eq!(merge("Hello\n\n", "Hello", "Hello world", false), Ok(Some("Hello world\n\n".into())));
+        assert_eq!(merge("Hello\n\n\n", "Hello", "Hi", false), Ok(Some("Hi\n\n\n".into())));
+    }
 
     #[test]
     fn an_empty_note_is_one_empty_line() {

@@ -287,6 +287,14 @@ async fn the_flows_against_couchdb() {
     assert!(e.exists("Notes/Draw/Draw (ink notebook).md"), "the notebook's handwriting stays in the vault: {:?}", e.log);
     st.restore_document(uid, &draw.id).expect("the notebook is in the server's archive");
 
+    // a note ending in empty lines: the reMarkable shows the page without them
+    e.vault.write("Notes/Blank.md", b"Line\n\n", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    assert_eq!(e.switch_note("Notes/Blank.md", "notebook").await.unwrap().0, "notebook");
+    e.run_once().await.unwrap();
+    assert!(!e.log.iter().any(|l| l.contains("Blank.md") && l.contains("ERROR")), "{:?}", e.log);
+    assert_eq!(e.switch_note("Notes/Blank.md", "toggle").await.unwrap().0, "pdf");
+
     // an empty note edits as a notebook too
     e.vault.write("Notes/Empty.md", b"", OLD).await.unwrap();
     e.run_once().await.unwrap();
