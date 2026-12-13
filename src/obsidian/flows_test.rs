@@ -278,6 +278,9 @@ async fn the_flows_against_couchdb() {
     e.acc.put_files(&draw.id, &[(format!("{}/{pid}.rm", draw.id), ink), (format!("{}.content", draw.id), content.to_string().into_bytes())]).unwrap();
     e.run_once().await.unwrap();
     assert!(e.exists("Notes/Draw/Draw (ink notebook).md") && e.exists("reMarkable/Ink/Notes/Draw (notebook).pdf"), "{:?} {:?}", e.log, e.index.keys().filter(|k| k.contains("Draw")).collect::<Vec<_>>());
+    // shown as page images the width of the note, with the PDF a link away
+    let body = e.read_text("Notes/Draw/Draw (ink notebook).md").await.unwrap();
+    assert!(e.exists("reMarkable/Ink/Notes/Draw (notebook) Pages/Page 02.svg") && body.contains("![[reMarkable/Ink/Notes/Draw (notebook) Pages/Page 02.svg]]") && body.contains("|As PDF]]"), "{body}");
     // the note moved into a folder of its own, beside its ink note
     let (to, _) = e.switch_note("Notes/Draw/Draw.md", "toggle").await.unwrap();
     assert_eq!(to, "pdf");

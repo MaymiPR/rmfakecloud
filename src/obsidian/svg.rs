@@ -259,4 +259,16 @@ mod look {
             std::fs::write(format!("{dir}/{name}.svg"), super::page_svg(Some(&raw), template, None).unwrap().0).unwrap();
         }
     }
+
+    /// RM_TEST_SVG_OUT=<file>: a page with wrapped paragraphs, to look at.
+    #[test]
+    #[ignore]
+    fn wrapped_paragraphs() {
+        let Ok(out) = std::env::var("RM_TEST_SVG_OUT") else { return };
+        let md = "Create an ios app that track workouts for between two people\nPeer to Peer\nEnd to End encryption\nPhotos for evidence or a less intrusive way for evidence.\nGuided workouts. Like the app I use to use";
+        let page = super::super::rmtext::page_with_text(md, &uuid::Uuid::new_v4()).unwrap();
+        let (svg, _) = super::page_svg(Some(&page), "Blank", Some(crate::export::Paper::of(954.0, 1696.0))).unwrap();
+        std::fs::write(out, svg).unwrap();
+    }
 }
+
