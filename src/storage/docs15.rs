@@ -40,7 +40,7 @@ fn new_metadata(name: &str, typ: &str, parent: &str) -> MetadataFile {
 }
 
 /// Applies `mutation`, writes the new root index and swaps the root; retried when a device synced in between.
-fn update_tree(tree: &mut HashTree, blobs: &UserBlobs, mut mutation: impl FnMut(&mut HashTree) -> Result<()>) -> Result<()> {
+pub(crate) fn update_tree(tree: &mut HashTree, blobs: &UserBlobs, mut mutation: impl FnMut(&mut HashTree) -> Result<()>) -> Result<()> {
     for _ in 0..3 {
         mutation(tree)?;
         blobs.write(&tree.hash, &tree.root_index())?;

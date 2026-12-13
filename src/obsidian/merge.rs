@@ -196,7 +196,8 @@ pub fn merge3(base: &str, ours: &str, theirs: &str, fresh: bool) -> Option<Strin
     let ol: Vec<&str> = ours.split('\n').collect();
     let tl: Vec<&str> = theirs.split('\n').collect();
     let kb: Vec<String> = bl.iter().map(|l| key(l)).collect();
-    let hunks_of = |lines: &[&str]| -> (Vec<(usize, usize, Vec<String>)>, HashMap<usize, usize>) {
+    type Hunks = Vec<(usize, usize, Vec<String>)>;
+    let hunks_of = |lines: &[&str]| -> (Hunks, HashMap<usize, usize>) {
         let kx: Vec<String> = lines.iter().map(|l| key(l)).collect();
         let mut hunks = Vec::new();
         let mut same = HashMap::new();

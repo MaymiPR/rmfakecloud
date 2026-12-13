@@ -1,0 +1,389 @@
+//! The reMarkable side: the user's documents as this server stores them, read and changed in place. This is what
+//! rMObsidian did through rmapi and its rmpatch helper; here no client is needed, and the tablets are told to sync
+//! after every change.
+
+use crate::storage::tree::{self, sha256_hex, HashEntry, COLLECTION_TYPE};
+use crate::storage::Storage;
+use anyhow::{anyhow, bail, Result};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+pub const TRASH: &str = "trash";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub id: String,
+    pub name: String,
+    pub parent: String,
+    pub folder: bool,
+    /// "notebook", "pdf" or "epub"
+    pub file_type: String,
+    /// changes whenever anything in the document changes
+    pub stamp: String,
+}
+
+/// Every document and folder outside the trash, by path ("Folder/Sub/Name"; "" is the top level).
+#[derive(Default, Clone)]
+pub struct Listing {
+    pub docs: HashMap<String, Node>,
+    pub dirs: HashMap<String, String>,
+    pub by_id: HashMap<String, Node>,
+}
+
+impl Listing {
+    pub fn path_of(&self, id: &str) -> Option<String> {
+        self.docs.iter().find(|(_, n)| n.id == id).map(|(p, _)| p.clone())
+    }
+    pub fn has_id(&self, id: &str) -> bool {
+        self.by_id.get(id).is_some_and(|n| n.parent != TRASH)
+    }
+}
+
+pub struct Account {
+    pub st: Arc<Storage>,
+    pub uid: String,
+    pub hub: Arc<crate::hub::Hub>,
+    changed: bool,
+}
+
+/// A text of the tablet's: what it writes into a new document's .content.
+fn notebook_content(page_ids: &[String], author: &str, tags: &serde_json::Value, size: usize) -> serde_json::Value {
+    let pages: Vec<serde_json::Value> = page_ids
+        .iter()
+        .enumerate()
+        .map(|(k, id)| {
+            serde_json::json!({"id": id, "idx": {"timestamp": "1:2", "value": next_idx_n(k)}, "modifed": tree::now_millis(),
+                "template": {"timestamp": "1:2", "value": "Blank"}})
+        })
+        .collect();
+    serde_json::json!({
+        "cPages": {"lastOpened": {"timestamp": "0:0", "value": ""}, "original": {"timestamp": "0:0", "value": -1},
+                   "pages": pages, "uuids": [{"first": author, "second": 1}]},
+        "coverPageNumber": -1, "customZoomCenterX": 0, "customZoomCenterY": 936, "customZoomOrientation": "portrait",
+        "customZoomPageHeight": 1872, "customZoomPageWidth": 1404, "customZoomScale": 1, "documentMetadata": {},
+        "extraMetadata": {}, "fileType": "notebook", "fontName": "", "formatVersion": 2, "lineHeight": 100,
+        "orientation": "portrait", "pageCount": page_ids.len(), "pageTags": [], "sizeInBytes": size.to_string(), "tags": tags,
+        "textAlignment": "justify", "textScale": 1, "zoomMode": "bestFit",
+    })
+}
+
+/// Page order keys as the tablet makes them: "ba", "bb", ... (compared as strings).
+fn next_idx_n(k: usize) -> String {
+    let mut s = "ba".to_string();
+    for _ in 0..k {
+        s = next_idx(&s);
+    }
+    s
+}
+
+/// An order key that sorts after `last`.
+pub fn next_idx(last: &str) -> String {
+    if last.is_empty() {
+        return "ba".into();
+    }
+    let mut c: Vec<char> = last.chars().collect();
+    let end = *c.last().unwrap();
+    if end < 'z' {
+        *c.last_mut().unwrap() = char::from_u32(end as u32 + 1).unwrap_or('z');
+        c.into_iter().collect()
+    } else {
+        format!("{last}b")
+    }
+}
+
+/// Page ids in order with their templates, from a .content.
+pub fn page_order(content: &serde_json::Value) -> Vec<(String, String)> {
+    if let Some(pages) = content.get("pages").and_then(|p| p.as_array()).filter(|p| !p.is_empty()) {
+        let names = content.get("pageTemplates").and_then(|t| t.as_array()).cloned().unwrap_or_default();
+        return pages.iter().enumerate().filter_map(|(i, p)| Some((p.as_str()?.to_string(), names.get(i).and_then(|n| n.as_str()).unwrap_or("").to_string()))).collect();
+    }
+    let mut cp: Vec<&serde_json::Value> = content.pointer("/cPages/pages").and_then(|p| p.as_array()).map(|a| a.iter().collect()).unwrap_or_default();
+    cp.sort_by_key(|p| p.pointer("/idx/value").and_then(|v| v.as_str()).unwrap_or("").to_string());
+    cp.into_iter()
+        .filter(|p| p.get("deleted").is_none())
+        .filter_map(|p| Some((p.get("id")?.as_str()?.to_string(), p.pointer("/template/value").and_then(|t| t.as_str()).unwrap_or("").to_string())))
+        .collect()
+}
+
+/// (page id, PDF page index) in order: pages added on the reMarkable have no PDF page behind them.
+pub fn pdf_pages(content: &serde_json::Value) -> Vec<(String, Option<usize>)> {
+    let mut cp: Vec<&serde_json::Value> = content.pointer("/cPages/pages").and_then(|p| p.as_array()).map(|a| a.iter().collect()).unwrap_or_default();
+    if !cp.is_empty() {
+        cp.sort_by_key(|p| p.pointer("/idx/value").and_then(|v| v.as_str()).unwrap_or("").to_string());
+        return cp
+            .into_iter()
+            .filter(|p| p.get("deleted").is_none())
+            .filter_map(|p| Some((p.get("id")?.as_str()?.to_string(), p.pointer("/redir/value").and_then(|r| r.as_u64()).map(|r| r as usize))))
+            .collect();
+    }
+    content.get("pages").and_then(|p| p.as_array()).map(|a| a.iter().enumerate().filter_map(|(i, p)| Some((p.as_str()?.to_string(), Some(i)))).collect()).unwrap_or_default()
+}
+
+impl Account {
+    pub fn new(st: Arc<Storage>, uid: &str, hub: Arc<crate::hub::Hub>) -> Account {
+        Account { st, uid: uid.to_string(), hub, changed: false }
+    }
+
+    /// Tells the tablets to sync when something was changed since the last call.
+    pub fn notify(&mut self) {
+        if std::mem::take(&mut self.changed) {
+            self.hub.notify_sync(&self.uid, "rmfakecloud-obsidian");
+        }
+    }
+
+    pub fn list(&self) -> Result<Listing> {
+        let t = self.st.cached_tree(&self.uid)?;
+        let mut l = Listing::default();
+        for d in &t.docs {
+            let folder = d.meta.collection_type == COLLECTION_TYPE;
+            let file_type = if folder {
+                String::new()
+            } else if d.payload_type.is_empty() {
+                let has = |ext: &str| d.files.iter().any(|f| f.entry_name.ends_with(ext));
+                if has(".pdf") {
+                    "pdf".into()
+                } else if has(".epub") {
+                    "epub".into()
+                } else {
+                    "notebook".into()
+                }
+            } else {
+                d.payload_type.clone()
+            };
+            let id = d.entry.entry_name.clone();
+            l.by_id.insert(id.clone(), Node { id, name: d.meta.document_name.clone(), parent: d.meta.parent.clone(), folder, file_type, stamp: d.entry.hash.clone() });
+        }
+        // paths: names up the parents; anything inside the trash is left out
+        let path = |id: &str| -> Option<String> {
+            let mut parts = Vec::new();
+            let mut cur = l.by_id.get(id)?;
+            let mut seen = HashSet::new();
+            loop {
+                parts.push(cur.name.clone());
+                if cur.parent.is_empty() {
+                    break;
+                }
+                if cur.parent == TRASH || !seen.insert(cur.parent.clone()) {
+                    return None;
+                }
+                cur = l.by_id.get(&cur.parent)?;
+                if !cur.folder {
+                    return None;
+                }
+            }
+            parts.reverse();
+            Some(parts.join("/"))
+        };
+        let mut docs = HashMap::new();
+        let mut dirs = HashMap::new();
+        for n in l.by_id.values() {
+            let Some(p) = path(&n.id) else { continue };
+            if n.folder {
+                dirs.insert(p, n.id.clone());
+            } else {
+                docs.insert(p, n.clone());
+            }
+        }
+        l.docs = docs;
+        l.dirs = dirs;
+        Ok(l)
+    }
+
+    /// All files of a document: name inside the document -> content.
+    pub fn files(&self, id: &str) -> Result<HashMap<String, Vec<u8>>> {
+        let t = self.st.cached_tree(&self.uid)?;
+        let d = t.find_doc(id)?;
+        let blobs = self.st.blobs(&self.uid);
+        let mut out = HashMap::new();
+        for f in &d.files {
+            out.insert(f.entry_name.clone(), blobs.read(&f.hash)?);
+        }
+        Ok(out)
+    }
+
+    pub fn content(&self, id: &str) -> Result<serde_json::Value> {
+        let files = self.files(id)?;
+        let c = files.get(&format!("{id}.content")).ok_or_else(|| anyhow!("the document has no description file"))?;
+        Ok(serde_json::from_slice(c)?)
+    }
+
+    /// Replaces or adds files inside one document (keeping its id), the way rMObsidian's rmpatch did.
+    pub fn put_files(&mut self, id: &str, files: &[(String, Vec<u8>)]) -> Result<()> {
+        let blobs = self.st.blobs(&self.uid);
+        for (name, data) in files {
+            if !name.starts_with(id) {
+                bail!("{name} is not a file of document {id}");
+            }
+            blobs.write(&sha256_hex(data), data)?;
+        }
+        let entries: Vec<HashEntry> = files.iter().map(|(n, d)| HashEntry::new(&sha256_hex(d), n, d.len() as i64)).collect();
+        let mut t = self.st.cached_tree(&self.uid)?;
+        crate::storage::docs15::update_tree(&mut t, &blobs, |t| {
+            let doc = t.find_doc_mut(id)?;
+            for e in &entries {
+                match doc.files.iter_mut().find(|f| f.entry_name == e.entry_name) {
+                    Some(f) => {
+                        f.hash = e.hash.clone();
+                        f.size = e.size;
+                    }
+                    None => doc.files.push(e.clone()),
+                }
+            }
+            doc.files.sort_by(|a, b| a.entry_name.cmp(&b.entry_name));
+            doc.entry.size = doc.files.iter().map(|f| f.size).sum();
+            doc.rehash()?;
+            blobs.write(&doc.entry.hash, &doc.index()?)?;
+            t.rehash()
+        })?;
+        self.changed = true;
+        Ok(())
+    }
+
+    /// The folder at `path`, made (with its parents) when missing. Returns its id ("" for the top level).
+    pub fn ensure_dir(&mut self, listing: &mut Listing, path: &str) -> Result<String> {
+        let mut parent = String::new();
+        let mut so_far = String::new();
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            so_far = if so_far.is_empty() { part.to_string() } else { format!("{so_far}/{part}") };
+            parent = match listing.dirs.get(&so_far) {
+                Some(id) => id.clone(),
+                None => {
+                    let d = self.st.create_blob_folder(&self.uid, part, &parent)?;
+                    self.changed = true;
+                    listing.dirs.insert(so_far.clone(), d.id.clone());
+                    d.id
+                }
+            };
+        }
+        Ok(parent)
+    }
+
+    /// A new PDF document in the folder `dir` (made when missing). Returns its id.
+    pub fn put_pdf(&mut self, listing: &mut Listing, dir: &str, name: &str, pdf: &[u8]) -> Result<String> {
+        let parent = self.ensure_dir(listing, dir)?;
+        let tmp = std::env::temp_dir().join(format!("rmfakecloud-obsidian-{}.pdf", uuid::Uuid::new_v4()));
+        std::fs::write(&tmp, pdf)?;
+        let res = self.st.create_blob_document(&self.uid, &format!("{name}.pdf"), &parent, &tmp);
+        let _ = std::fs::remove_file(&tmp);
+        let d = res?;
+        self.changed = true;
+        let path = if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") };
+        let node = Node { id: d.id.clone(), name: name.into(), parent, folder: false, file_type: "pdf".into(), stamp: String::new() };
+        listing.by_id.insert(d.id.clone(), node.clone());
+        listing.docs.insert(path, node);
+        Ok(d.id)
+    }
+
+    /// A PDF document's pages replaced by a new PDF, keeping the document (what `rmapi put --content-only` did).
+    pub fn replace_pdf(&mut self, id: &str, pdf: &[u8]) -> Result<()> {
+        let files = self.files(id)?;
+        let mut content: serde_json::Value = files.get(&format!("{id}.content")).and_then(|c| serde_json::from_slice(c).ok()).unwrap_or(serde_json::json!({}));
+        let pages = lopdf::Document::load_mem(pdf).map(|d| d.get_pages().len()).unwrap_or(0);
+        content["pageCount"] = pages.into();
+        content["sizeInBytes"] = pdf.len().to_string().into();
+        // the page list follows the new PDF: one page each, as the tablet makes it for a new PDF
+        content.as_object_mut().map(|c| c.remove("cPages"));
+        content.as_object_mut().map(|c| c.remove("pages"));
+        let content = serde_json::to_vec_pretty(&content)?;
+        self.put_files(id, &[(format!("{id}.pdf"), pdf.to_vec()), (format!("{id}.content"), content)])
+    }
+
+    /// A new one-page notebook holding a page (an .rm file). Returns its id.
+    pub fn put_notebook(&mut self, listing: &mut Listing, dir: &str, name: &str, page: &[u8], author: &str, tagged: bool) -> Result<String> {
+        let parent = self.ensure_dir(listing, dir)?;
+        let (doc_id, page_id) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+        let now = tree::now_millis();
+        let tags = if tagged { serde_json::json!([{"name": super::engine::EDIT_TAG, "timestamp": now.parse::<i64>().unwrap_or(0)}]) } else { serde_json::json!([]) };
+        let content = notebook_content(std::slice::from_ref(&page_id), author, &tags, page.len());
+        let metadata = serde_json::json!({"createdTime": now, "lastModified": now, "lastOpened": "0", "lastOpenedPage": 0, "new": false,
+            "parent": parent, "pinned": false, "source": "", "type": "DocumentType", "visibleName": name});
+        let mut zip = std::io::Cursor::new(Vec::new());
+        {
+            use std::io::Write;
+            let mut zw = zip::ZipWriter::new(&mut zip);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file(format!("{doc_id}.content"), opts)?;
+            zw.write_all(&serde_json::to_vec_pretty(&content)?)?;
+            zw.start_file(format!("{doc_id}.metadata"), opts)?;
+            zw.write_all(&serde_json::to_vec_pretty(&metadata)?)?;
+            zw.start_file(format!("{doc_id}/{page_id}.rm"), opts)?;
+            zw.write_all(page)?;
+            zw.finish()?;
+        }
+        let d = self.st.create_from_rmdoc(&self.uid, &parent, zip.get_ref(), None)?;
+        self.changed = true;
+        let path = if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") };
+        let node = Node { id: d.id.clone(), name: name.into(), parent, folder: false, file_type: "notebook".into(), stamp: String::new() };
+        listing.by_id.insert(d.id.clone(), node.clone());
+        listing.docs.insert(path, node);
+        Ok(d.id)
+    }
+
+    /// Moves or renames a document. `to` is its new path.
+    pub fn move_doc(&mut self, listing: &mut Listing, from: &str, to: &str) -> Result<()> {
+        let node = listing.docs.get(from).cloned().ok_or_else(|| anyhow!("{from} is not on the reMarkable"))?;
+        let (dir, name) = to.rsplit_once('/').unwrap_or(("", to));
+        let parent = self.ensure_dir(listing, dir)?;
+        self.st.update_blob_document(&self.uid, &node.id, name, &parent)?;
+        self.changed = true;
+        listing.docs.remove(from);
+        listing.docs.insert(to.to_string(), Node { name: name.into(), parent, ..node });
+        Ok(())
+    }
+
+    /// Into the reMarkable's own trash (what deleting a document on the tablet does).
+    pub fn trash(&mut self, listing: &mut Listing, path: &str) -> Result<()> {
+        let node = listing.docs.get(path).cloned().ok_or_else(|| anyhow!("{path} is not on the reMarkable"))?;
+        self.st.update_blob_document(&self.uid, &node.id, &node.name, TRASH)?;
+        self.changed = true;
+        listing.docs.remove(path);
+        Ok(())
+    }
+
+    pub fn delete(&mut self, listing: &mut Listing, path: &str) -> Result<()> {
+        let node = listing.docs.get(path).cloned().ok_or_else(|| anyhow!("{path} is not on the reMarkable"))?;
+        self.st.delete_blob_document(&self.uid, &node.id)?;
+        self.changed = true;
+        listing.docs.remove(path);
+        listing.by_id.remove(&node.id);
+        Ok(())
+    }
+
+    pub fn remove_dir(&mut self, listing: &mut Listing, path: &str) -> Result<()> {
+        let Some(id) = listing.dirs.get(path).cloned() else { return Ok(()) };
+        self.st.delete_blob_document(&self.uid, &id)?;
+        self.changed = true;
+        listing.dirs.remove(path);
+        Ok(())
+    }
+
+    /// True when the document has pages written on (any .rm file).
+    pub fn annotated(&self, id: &str) -> bool {
+        self.st.cached_tree(&self.uid).ok().and_then(|t| t.find_doc(id).ok().map(|d| d.files.iter().any(|f| f.entry_name.ends_with(".rm")))).unwrap_or(false)
+    }
+
+    /// The document as a PDF with its handwriting drawn on.
+    pub fn pdf_with_ink(&self, id: &str) -> Result<Vec<u8>> {
+        self.st.export_blob_pdf(&self.uid, id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn order_keys() {
+        assert_eq!(next_idx(""), "ba");
+        assert_eq!(next_idx("ba"), "bb");
+        assert_eq!(next_idx("bz"), "bzb");
+        assert_eq!(next_idx_n(2), "bc");
+        let content = serde_json::json!({"cPages": {"pages": [
+            {"id": "b", "idx": {"value": "bb"}, "template": {"value": "Lines"}},
+            {"id": "a", "idx": {"value": "ba"}, "redir": {"value": 0}},
+            {"id": "x", "idx": {"value": "bc"}, "deleted": {"value": 1}},
+        ]}});
+        assert_eq!(page_order(&content), [("a".to_string(), String::new()), ("b".to_string(), "Lines".to_string())]);
+        assert_eq!(pdf_pages(&content), [("a".to_string(), Some(0)), ("b".to_string(), None)]);
+    }
+}

@@ -461,7 +461,7 @@ enum Block {
     Table { aligns: Vec<Alignment>, rows: Vec<Vec<Vec<Inline>>> },
     Rule,
     Embed(usize),
-    MathBlock(String),
+    Maths(String),
     Footnotes(Vec<(String, Vec<Block>)>),
 }
 
@@ -657,7 +657,7 @@ fn special_block(inl: Vec<Inline>) -> Block {
             return Block::Embed(n);
         }
         if let Some(n) = t.strip_prefix(MATHBLOCK_OPEN).and_then(|r| r.strip_suffix(MATHBLOCK_CLOSE)) {
-            return Block::MathBlock(n.to_string());
+            return Block::Maths(n.to_string());
         }
     }
     Block::Para(inl)
@@ -1498,7 +1498,7 @@ impl Layout<'_> {
                     });
                     self.gap = 2.0 * MM;
                 }
-                Block::MathBlock(n) => {
+                Block::Maths(n) => {
                     self.space(0.0);
                     let tex = n.parse::<usize>().ok().and_then(|i| self.prepared.maths.get(i)).cloned().unwrap_or_default();
                     let inl = vec![Inline::Text(maths_text(&tex), Look { italic: true, ..Default::default() })];
@@ -1743,10 +1743,10 @@ impl Layout<'_> {
         for (r, row) in rows.iter().enumerate() {
             // lay each cell out to know the row's height
             let mut cells: Vec<Vec<Vec<Atom>>> = Vec::new();
-            for c in 0..cols {
+            for (c, w) in widths.iter().enumerate() {
                 let cell = row.get(c).cloned().unwrap_or_default();
-                let atoms = self.atoms(&cell, size, r == 0, widths[c] - 2.0 * pad_x);
-                cells.push(self.lines(atoms, widths[c] - 2.0 * pad_x));
+                let atoms = self.atoms(&cell, size, r == 0, w - 2.0 * pad_x);
+                cells.push(self.lines(atoms, w - 2.0 * pad_x));
             }
             let lh = size * LINE;
             let h = cells.iter().map(|l| l.len() as f32 * lh).fold(lh, f32::max) + 2.0 * pad_y;

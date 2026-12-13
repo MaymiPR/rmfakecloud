@@ -9,3 +9,8 @@ pub mod rmtext;
 pub mod merge;
 pub mod svg;
 pub mod mdpdf;
+pub mod account;
+pub mod engine;
+pub mod notebooks;
+pub mod notes;
+pub mod state;

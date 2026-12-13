@@ -1,0 +1,890 @@
+//! One user's integration: a port of the rMObsidian Server's pass (rmobsidian_server.py). Each pass reads the
+//! settings, carries out what was asked for, sends notes, keeps notebooks that were switched to editing in step,
+//! brings handwriting back, imports notebooks and sends edits of their page notes, then settles conflicts and
+//! removals and writes the status file. The flows live in `notebooks` (reMarkable to vault) and `notes` (vault to
+//! reMarkable).
+
+use super::account::{Account, Listing};
+use super::livesync::Settings as Link;
+use super::state::*;
+use super::vault::{Entry, Vault};
+use anyhow::{anyhow, Result};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+pub const VERSION: &str = concat!("rmfakecloud-rs ", env!("CARGO_PKG_VERSION"));
+pub const EDIT_TAG: &str = "Edit";
+pub const SEND_ROOT: &str = "Obsidian";
+pub const ARCHIVE: &str = "Obsidian/Archive";
+pub const VAULT_TRASH: &str = "reMarkable/Trash";
+/// Folders on the reMarkable that are never brought into the vault.
+pub const EXCLUDED_TOP: [&str; 1] = ["Obsidian"];
+pub const REMOVAL_BRAKE: usize = 5;
+const STATUS_EVERY: f64 = 300.0;
+const STATUS_LOG_EVERY: f64 = 20.0;
+pub const WRITEBACK_SETTLE: f64 = 3.0;
+pub const SEND_SETTLE: f64 = 10.0;
+pub const FORMAT_DELAY: f64 = 10.0;
+pub const OLD_IMAGE_GRACE: f64 = 600.0;
+
+/// A notebook on the reMarkable: id, name, folder, stamp.
+pub type NotebookRow = (String, String, String, String);
+
+/// A removal planned in this pass, carried out at its end (or held for an OK when there are many).
+#[derive(Clone, Debug)]
+pub enum Removal {
+    /// a note whose copy was deleted on the reMarkable: kept, no longer sent
+    DropNote(String),
+    /// a note whose copy was deleted on the reMarkable: deleted too
+    DeleteNote(String),
+    /// the copy on the reMarkable of a note that is gone
+    Copy { rel: String, path: String },
+    /// the notes of a notebook deleted on the reMarkable
+    NotebookNotes { id: String, dir: String },
+    /// a notebook whose notes were deleted in the vault: kept, no longer imported
+    DropNotebook(String),
+    /// a notebook whose notes were deleted in the vault: deleted too
+    DeleteNotebook { id: String, path: String },
+}
+
+pub struct Engine {
+    pub uid: String,
+    pub acc: Account,
+    pub vault: Vault,
+    /// the vault's files (not deleted), by path
+    pub index: BTreeMap<String, Entry>,
+    since: String,
+    pub settings: Settings,
+    settings_raw: Value,
+    pub settings_from_file: bool,
+    pub state: State,
+    state_path: PathBuf,
+    pub log: VecDeque<String>,
+    pub listing: Listing,
+    pub rm_folders: Vec<String>,
+    plan: Vec<(String, String, Removal)>,
+    pub found_conflicts: Vec<(String, String)>,
+    status_stable: Option<Value>,
+    status_written: f64,
+    status_lines: usize,
+    pub status: Value,
+    pub ok: bool,
+}
+
+/// `[\\/:*?"<>|#^\[\]]` become "-", spaces and dots at the ends go.
+pub fn safe_name(name: &str) -> String {
+    let s: String = name.chars().map(|c| if r#"\/:*?"<>|#^[]"#.contains(c) { '-' } else { c }).collect();
+    let s = s.trim().trim_matches('.');
+    if s.is_empty() {
+        "Untitled".into()
+    } else {
+        s.to_string()
+    }
+}
+
+pub fn parent_of(path: &str) -> &str {
+    path.rsplit_once('/').map(|x| x.0).unwrap_or("")
+}
+
+pub fn base_of(path: &str) -> &str {
+    path.rsplit_once('/').map(|x| x.1).unwrap_or(path)
+}
+
+pub fn stem_of(path: &str) -> &str {
+    let b = base_of(path);
+    b.strip_suffix(".md").unwrap_or(b)
+}
+
+pub fn join(a: &str, b: &str) -> String {
+    if a.is_empty() {
+        b.to_string()
+    } else if b.is_empty() {
+        a.to_string()
+    } else {
+        format!("{a}/{b}")
+    }
+}
+
+fn stamp_now() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H%M").to_string()
+}
+
+impl Engine {
+    pub async fn open(st: Arc<crate::storage::Storage>, hub: Arc<crate::hub::Hub>, uid: &str, link: Link, state_path: PathBuf) -> Result<Engine> {
+        let vault = Vault::open(link).await?;
+        let state: State = std::fs::read(&state_path).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+        Ok(Engine {
+            uid: uid.to_string(),
+            acc: Account::new(st, uid, hub),
+            vault,
+            index: BTreeMap::new(),
+            since: String::new(),
+            settings: Settings::default(),
+            settings_raw: json!({}),
+            settings_from_file: false,
+            state,
+            state_path,
+            log: VecDeque::new(),
+            listing: Listing::default(),
+            rm_folders: Vec::new(),
+            plan: Vec::new(),
+            found_conflicts: Vec::new(),
+            status_stable: None,
+            status_written: 0.0,
+            status_lines: 0,
+            status: Value::Null,
+            ok: true,
+        })
+    }
+
+    pub fn say(&mut self, msg: impl Into<String>) {
+        let msg = msg.into();
+        tracing::info!("obsidian ({}): {msg}", self.uid);
+        let line = format!("{} {msg}", chrono::Local::now().format("%H:%M:%S"));
+        self.log.push_back(line);
+        while self.log.len() > 30 {
+            self.log.pop_front();
+        }
+    }
+
+    pub fn save_state(&self) {
+        if let Ok(data) = serde_json::to_vec_pretty(&self.state) {
+            if let Some(dir) = self.state_path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = crate::storage::write_atomic(&self.state_path, &data) {
+                tracing::warn!("obsidian ({}): the state cannot be saved: {e}", self.uid);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- the vault
+
+    /// Brings the list of the vault's files up to date: all of it the first time, then what changed.
+    pub async fn refresh_index(&mut self) -> Result<()> {
+        if self.since.is_empty() {
+            let (all, seq) = self.vault.list().await?;
+            self.index = all.into_iter().filter(|e| !e.deleted).map(|e| (e.path.clone(), e)).collect();
+            self.since = seq;
+            return Ok(());
+        }
+        let (changed, seq) = self.vault.changes(&self.since, None).await?;
+        for e in changed {
+            if e.deleted {
+                if self.index.get(&e.path).is_some_and(|old| old.id == e.id) {
+                    self.index.remove(&e.path);
+                }
+            } else {
+                self.index.insert(e.path.clone(), e);
+            }
+        }
+        self.since = seq;
+        Ok(())
+    }
+
+    /// Waits up to `secs` for a change in the vault. True when something changed.
+    pub async fn wait_for_vault(&self, secs: u64) -> Result<bool> {
+        if self.since.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+            return Ok(false);
+        }
+        let (changed, _) = self.vault.changes(&self.since, Some(secs)).await?;
+        Ok(!changed.is_empty())
+    }
+
+    pub fn exists(&self, path: &str) -> bool {
+        self.index.contains_key(path)
+    }
+
+    /// Seconds since the file last changed (a very large number for a file not there).
+    pub fn age(&self, path: &str) -> f64 {
+        self.index.get(path).map(|e| now() - e.mtime as f64 / 1000.0).unwrap_or(f64::MAX)
+    }
+
+    pub async fn read(&self, path: &str) -> Result<Vec<u8>> {
+        let e = self.index.get(path).ok_or_else(|| anyhow!("{path} is not in the vault"))?;
+        self.vault.read(e).await
+    }
+
+    pub async fn read_text(&self, path: &str) -> Result<String> {
+        Ok(String::from_utf8_lossy(&self.read(path).await?).into_owned())
+    }
+
+    /// Writes a file when its content differs. True when it was written.
+    pub async fn write(&mut self, path: &str, data: &[u8]) -> Result<bool> {
+        if self.exists(path) {
+            if let Ok(old) = self.read(path).await {
+                if old == data {
+                    return Ok(false);
+                }
+            }
+        }
+        let mtime = chrono::Utc::now().timestamp_millis();
+        self.vault.write(path, data, mtime).await?;
+        let kind = if super::vault::is_text(path) { "plain" } else { "newnote" };
+        self.index.insert(path.to_string(), Entry { id: String::new(), rev: String::new(), path: path.to_string(), ctime: mtime, mtime, size: data.len() as i64, kind: kind.into(), children: vec![], deleted: false });
+        // the chunk list is read again from the database next time
+        if let Ok(Some(e)) = self.vault.find(path).await {
+            self.index.insert(path.to_string(), e);
+        }
+        Ok(true)
+    }
+
+    pub async fn delete(&mut self, path: &str) -> Result<()> {
+        self.vault.delete(path).await?;
+        self.index.remove(path);
+        Ok(())
+    }
+
+    pub async fn rename(&mut self, from: &str, to: &str) -> Result<()> {
+        let data = self.read(from).await?;
+        self.write(to, &data).await?;
+        self.delete(from).await
+    }
+
+    /// The files at `path` or inside it.
+    pub fn under(&self, path: &str) -> Vec<String> {
+        let prefix = format!("{path}/");
+        self.index.keys().filter(|p| *p == path || p.starts_with(&prefix)).cloned().collect()
+    }
+
+    pub fn is_dir(&self, path: &str) -> bool {
+        path.is_empty() || self.index.keys().any(|p| p.starts_with(&format!("{path}/")))
+    }
+
+    /// Moves a file or a folder of files.
+    pub async fn move_path(&mut self, from: &str, to: &str) -> Result<()> {
+        for p in self.under(from) {
+            let rest = &p[from.len()..];
+            self.rename(&p, &format!("{to}{rest}")).await?;
+        }
+        Ok(())
+    }
+
+    /// A folder made for one note and its ink: "Trip/" holding "Trip.md".
+    pub fn is_note_folder(&self, dir: &str) -> bool {
+        !dir.is_empty() && self.exists(&format!("{dir}/{}.md", base_of(dir)))
+    }
+
+    /// Vault folders that can be sent: all but hidden ones, the reMarkable import and note folders.
+    pub fn vault_folders(&self) -> BTreeSet<String> {
+        let mut holding = BTreeSet::new();
+        for p in self.index.keys() {
+            let parts: Vec<&str> = p.split('/').collect();
+            if parts.iter().any(|x| x.starts_with('.')) || parts[0] == IMPORT_DIR {
+                continue;
+            }
+            for k in 1..parts.len() {
+                holding.insert(parts[..k].join("/"));
+            }
+        }
+        holding
+            .into_iter()
+            .filter(|f| {
+                let parts: Vec<&str> = f.split('/').collect();
+                !(1..=parts.len()).any(|k| self.is_note_folder(&parts[..k].join("/")))
+            })
+            .collect()
+    }
+
+    // ---------------------------------------------------------------- settings and status
+
+    pub async fn read_settings(&mut self) {
+        if !self.exists(SETTINGS_FILE) {
+            if self.settings_from_file {
+                self.say(format!("{SETTINGS_FILE} is gone: back to the last settings it held"));
+            }
+            self.settings_from_file = false;
+            return;
+        }
+        let raw = match self.read(SETTINGS_FILE).await {
+            Ok(r) => r,
+            Err(e) => {
+                self.say(format!("{SETTINGS_FILE} cannot be read ({e}); keeping the last settings"));
+                return;
+            }
+        };
+        match serde_json::from_slice::<Value>(&raw) {
+            Ok(v) if v.is_object() => {
+                let s = Settings::from_json(&v);
+                if !self.settings_from_file {
+                    self.say(format!("Settings: read from {SETTINGS_FILE}"));
+                } else if s.paused != self.settings.paused {
+                    self.say(if s.paused { "Settings: paused" } else { "Settings: no longer paused" });
+                }
+                self.settings = s;
+                self.settings_raw = v;
+                self.settings_from_file = true;
+            }
+            _ => self.say(format!("{SETTINGS_FILE} cannot be read (not a JSON object); keeping the last settings")),
+        }
+    }
+
+    /// Writes the settings file (from the web ui), keeping what else the plugin keeps in it.
+    pub async fn write_settings(&mut self, s: Settings) -> Result<()> {
+        let v = s.to_json(&self.settings_raw);
+        let mut data = serde_json::to_vec_pretty(&v)?;
+        data.push(b'\n');
+        self.write(SETTINGS_FILE, &data).await?;
+        self.settings = s;
+        self.settings_raw = v;
+        self.settings_from_file = true;
+        Ok(())
+    }
+
+    pub fn status_value(&self) -> Value {
+        let vault_folders: Vec<String> = {
+            let mut v: Vec<String> = self.vault_folders().into_iter().collect();
+            v.sort_by_key(|a| a.to_lowercase());
+            v
+        };
+        let mut rm = self.rm_folders.clone();
+        rm.sort_by_key(|a| a.to_lowercase());
+        let explicit = |m: &BTreeMap<String, bool>| json!(m);
+        let not_synced: Vec<Value> = self
+            .state
+            .sent
+            .iter()
+            .filter(|(_, k)| k.dropped)
+            .map(|(rel, _)| json!({"kind": "note", "target": rel, "name": rel}))
+            .chain(self.state.notebooks.iter().filter(|(_, k)| k.dropped).map(|(id, k)| json!({"kind": "notebook", "target": id, "name": k.name.clone().or(k.dir.clone()).unwrap_or(id.clone())})))
+            .take(100)
+            .collect();
+        let as_notebook: Vec<&String> = self.state.sent.iter().filter(|(_, k)| k.notebook()).map(|(r, _)| r).collect();
+        json!({
+            "version": 1,
+            "server": VERSION,
+            "ok": self.ok,
+            "paused": self.settings.paused,
+            "settingsFrom": if self.settings_from_file { "file" } else { "server" },
+            "remarkableFolders": rm,
+            "vaultFolders": vault_folders,
+            "choices": {"send": explicit(&self.settings.send), "import": explicit(&self.settings.import)},
+            "counts": {
+                "notebooks": self.state.notebooks.values().filter(|k| k.dir.is_some()).count(),
+                "notes": self.state.sent.len(),
+                "asNotebook": as_notebook.len(),
+            },
+            "waiting": self.state.waiting,
+            "conflicts": self.state.conflicts.iter().rev().take(50).rev().collect::<Vec<_>>(),
+            "asNotebook": as_notebook,
+            "trash": self.state.trash.iter().rev().take(100).rev().collect::<Vec<_>>(),
+            "notSynced": not_synced,
+            "done": self.state.done,
+            "trashDays": TRASH_DAYS,
+        })
+    }
+
+    /// Tells the plugin (and the web ui) how things stand. The file is written when something it shows changed,
+    /// otherwise only as a heartbeat.
+    pub async fn write_status(&mut self) {
+        let stable = self.status_value();
+        let t = now();
+        let new_lines = self.log.len() != self.status_lines;
+        let mut body = stable.clone();
+        body["time"] = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false).into();
+        body["log"] = json!(self.log.iter().rev().take(15).rev().collect::<Vec<_>>());
+        self.status = body.clone();
+        let due = Some(&stable) != self.status_stable.as_ref() || t - self.status_written >= STATUS_EVERY || (new_lines && t - self.status_written >= STATUS_LOG_EVERY);
+        if !due {
+            return;
+        }
+        let mut data = serde_json::to_vec_pretty(&body).unwrap_or_default();
+        data.push(b'\n');
+        if let Err(e) = self.write(STATUS_FILE, &data).await {
+            tracing::warn!("obsidian ({}): the status file cannot be written: {e}", self.uid);
+            return;
+        }
+        self.status_stable = Some(stable);
+        self.status_written = t;
+        self.status_lines = self.log.len();
+    }
+
+    // ---------------------------------------------------------------- removals and the trash
+
+    pub fn put_in_trash(&mut self, r#where: &str, path: &str, from: &str) {
+        self.state.trash.push(TrashItem { id: uuid::Uuid::new_v4().simple().to_string()[..10].to_string(), r#where: r#where.into(), path: path.into(), from: from.into(), at: now() as i64 });
+    }
+
+    /// Takes a document off the reMarkable. Returns what was done, in words.
+    pub fn remove_remarkable_doc(&mut self, path: &str, keep_ink: bool) -> Result<String> {
+        let Some(node) = self.listing.docs.get(path).cloned() else { return Ok("already gone from the reMarkable".into()) };
+        let top = path.split('/').next().unwrap_or("");
+        let folder = parent_of(path);
+        let below = if top == SEND_ROOT && folder.starts_with(top) { folder[top.len()..].trim_matches('/').to_string() } else { folder.to_string() };
+        if keep_ink && self.acc.annotated(&node.id) {
+            let moved = self.remarkable_move(path, &join(ARCHIVE, &below))?;
+            return Ok(format!("it has your handwriting, so it is kept in {}", parent_of(&moved)));
+        }
+        if self.settings.permanent() {
+            self.acc.delete(&mut self.listing, path)?;
+            return Ok("deleted from the reMarkable".into());
+        }
+        self.acc.trash(&mut self.listing, path)?;
+        Ok("moved to the reMarkable's trash".into())
+    }
+
+    /// Moves a reMarkable document into `folder`, adding the date when that name is taken there.
+    pub fn remarkable_move(&mut self, path: &str, folder: &str) -> Result<String> {
+        let name = base_of(path);
+        let mut target = join(folder, name);
+        if self.listing.docs.contains_key(&target) {
+            target = join(folder, &format!("{name} ({})", stamp_now()));
+        }
+        self.acc.move_doc(&mut self.listing, path, &target)?;
+        Ok(target)
+    }
+
+    /// Takes a note, or a notebook's folder of notes, out of the vault: into reMarkable/Trash, or deleted when that
+    /// was chosen.
+    pub async fn remove_vault_path(&mut self, rel: &str) -> Result<String> {
+        let files = self.under(rel);
+        if files.is_empty() {
+            return Ok("already gone from the vault".into());
+        }
+        if self.settings.permanent() {
+            for f in files {
+                self.delete(&f).await?;
+            }
+            return Ok("deleted from the vault".into());
+        }
+        let inside = rel.strip_prefix(&format!("{IMPORT_DIR}/")).unwrap_or(rel);
+        let mut target = join(VAULT_TRASH, inside);
+        if self.exists(&target) || self.is_dir(&target) {
+            let (stem, ext) = match base_of(&target).rsplit_once('.') {
+                Some((s, e)) if !self.is_dir(&target) => (s.to_string(), format!(".{e}")),
+                _ => (base_of(&target).to_string(), String::new()),
+            };
+            target = join(parent_of(&target), &format!("{stem} ({}){ext}", stamp_now()));
+        }
+        self.move_path(rel, &target).await?;
+        self.put_in_trash("vault", &target, rel);
+        Ok(format!("moved to {} in the vault", parent_of(&target)))
+    }
+
+    pub fn plan_removal(&mut self, key: String, label: String, what: Removal) {
+        self.plan.push((key, label, what));
+    }
+
+    async fn carry_out(&mut self, what: Removal) -> Result<String> {
+        match what {
+            Removal::DropNote(rel) => {
+                if let Some(k) = self.state.sent.get_mut(&rel) {
+                    k.dropped = true;
+                }
+                Ok("the note is kept and no longer sent".into())
+            }
+            Removal::DeleteNote(rel) => {
+                self.state.sent.remove(&rel);
+                self.state.edit_base.remove(&rel);
+                self.remove_vault_path(&rel).await
+            }
+            Removal::Copy { rel, path } => {
+                self.state.sent.remove(&rel);
+                self.state.edit_base.remove(&rel);
+                if path.is_empty() {
+                    Ok("nothing on the reMarkable".into())
+                } else {
+                    self.remove_remarkable_doc(&path, true)
+                }
+            }
+            Removal::NotebookNotes { id, dir } => {
+                self.state.notebooks.remove(&id);
+                self.remove_vault_path(&dir).await
+            }
+            Removal::DropNotebook(id) => {
+                if let Some(k) = self.state.notebooks.get_mut(&id) {
+                    k.dropped = true;
+                }
+                Ok("the notebook is kept and no longer imported".into())
+            }
+            Removal::DeleteNotebook { id, path } => {
+                self.state.notebooks.remove(&id);
+                self.remove_remarkable_doc(&path, false)
+            }
+        }
+    }
+
+    /// Carries out this pass's planned removals, or holds them for an OK when there are more than a few: a fault (the
+    /// vault briefly empty) looks just like "everything was deleted", and must not empty the other side.
+    pub async fn settle_removals(&mut self) {
+        let plan = std::mem::take(&mut self.plan);
+        if plan.is_empty() {
+            self.state.waiting = None;
+            return;
+        }
+        let mut keys: Vec<&str> = plan.iter().map(|p| p.0.as_str()).collect();
+        keys.sort();
+        let wid = sha1_hex(keys.join("\n").as_bytes())[..12].to_string();
+        if plan.len() > REMOVAL_BRAKE && !self.state.approved.contains(&wid) {
+            if self.state.waiting.as_ref().map(|w| w.id.as_str()) != Some(wid.as_str()) {
+                self.say(format!("Removal: {} removals are waiting for your OK (more than {REMOVAL_BRAKE} at once could be a fault, not your doing)", plan.len()));
+            }
+            self.state.waiting = Some(Waiting { id: wid, count: plan.len(), items: plan.iter().map(|p| p.1.clone()).take(50).collect() });
+            return;
+        }
+        for (_, label, what) in plan {
+            match self.carry_out(what).await {
+                Ok(m) => self.say(format!("Removal: {label}: {m}")),
+                Err(e) => self.say(format!("Removal: {label}: ERROR {e}")),
+            }
+        }
+        self.state.approved.retain(|a| a != &wid);
+        self.state.waiting = None;
+    }
+
+    /// Forgets trash entries moved away by hand, and empties what is older than the trash keeps (or all of it).
+    pub async fn tidy_trash(&mut self, everything: bool) {
+        let mut kept = Vec::new();
+        for t in std::mem::take(&mut self.state.trash) {
+            if t.r#where == "remarkable" {
+                // from before the reMarkable's own trash was used: handed over to that trash now
+                if self.listing.docs.contains_key(&t.path) {
+                    match self.acc.trash(&mut self.listing, &t.path) {
+                        Ok(()) => self.say(format!("Trash: {}: moved to the reMarkable's trash", t.path)),
+                        Err(e) => {
+                            self.say(format!("Trash: {}: ERROR {e}", t.path));
+                            kept.push(t);
+                        }
+                    }
+                }
+                continue;
+            }
+            if self.under(&t.path).is_empty() {
+                continue;
+            }
+            if everything || now() - t.at as f64 > TRASH_DAYS * 86400.0 {
+                let mut ok = true;
+                for f in self.under(&t.path) {
+                    if let Err(e) = self.delete(&f).await {
+                        self.say(format!("Trash: {}: ERROR {e}", t.path));
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    self.say(format!("Trash: {}: deleted for good", t.path));
+                    continue;
+                }
+            }
+            kept.push(t);
+        }
+        self.state.trash = kept;
+    }
+
+    /// Moves a trashed note back where it was (the plugin's "Restore").
+    pub async fn restore(&mut self, id: &str) -> Result<String> {
+        let t = self.state.trash.iter().find(|t| t.id == id).cloned().ok_or_else(|| anyhow!("that item is no longer in the trash"))?;
+        if self.under(&t.path).is_empty() {
+            return Err(anyhow!("that item is no longer in the trash"));
+        }
+        if !self.under(&t.from).is_empty() {
+            return Err(anyhow!("something is already at {}; move it away first", t.from));
+        }
+        self.move_path(&t.path, &t.from).await?;
+        self.state.trash.retain(|x| x.id != id);
+        self.say(format!("Trash: {} restored", t.from));
+        Ok(t.from)
+    }
+
+    /// Removes folders under Obsidian/ on the reMarkable that hold nothing any more.
+    pub fn tidy_remarkable_folders(&mut self) {
+        if self.listing.docs.is_empty() {
+            return;
+        }
+        let root = format!("{SEND_ROOT}/");
+        let mut dirs: Vec<String> = self.listing.dirs.keys().filter(|d| d.starts_with(&root)).cloned().collect();
+        dirs.sort_by_key(|d| std::cmp::Reverse(d.matches('/').count()));
+        for d in dirs {
+            let inside = format!("{d}/");
+            if self.listing.docs.keys().any(|p| p.starts_with(&inside)) || self.listing.dirs.keys().any(|o| o.starts_with(&inside)) {
+                continue;
+            }
+            match self.acc.remove_dir(&mut self.listing, &d) {
+                Ok(()) => self.say(format!("reMarkable: removed the empty folder {d}")),
+                Err(e) => {
+                    self.say(format!("reMarkable: could not remove the empty folder {d}: {e}"));
+                    self.listing.dirs.remove(&d);
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- conflicts
+
+    /// Keeps the Obsidian side of a conflict beside the note, which holds the reMarkable's.
+    pub async fn save_obsidian_copy(&mut self, note: &str) -> Result<String> {
+        let dir = parent_of(note);
+        let stem = stem_of(note);
+        let mut copy = join(dir, &format!("{stem} (copy).md"));
+        if self.exists(&copy) {
+            copy = join(dir, &format!("{stem} (copy {}).md", stamp_now()));
+        }
+        let text = self.read(note).await?;
+        self.write(&copy, &text).await?;
+        self.found_conflicts.push((note.to_string(), copy.clone()));
+        Ok(copy)
+    }
+
+    /// At the end of a pass: lists each new conflict, or lets one side win, as the setting says. Conflicts whose copy
+    /// is gone were settled and are forgotten.
+    pub async fn settle_conflicts(&mut self) {
+        let mut listed: Vec<Conflict> = std::mem::take(&mut self.state.conflicts).into_iter().filter(|c| self.exists(&c.copy) && self.exists(&c.note)).collect();
+        let found = std::mem::take(&mut self.found_conflicts);
+        let mode = self.settings.conflicts.clone();
+        for (note, copy) in found {
+            if !(self.exists(&note) && self.exists(&copy)) {
+                continue;
+            }
+            let res: Result<()> = async {
+                match mode.as_str() {
+                    "remarkable" => {
+                        let w = self.remove_vault_path(&copy).await?;
+                        self.say(format!("Conflict: {note}: the reMarkable's version is kept; yours: {w}"));
+                    }
+                    "obsidian" => {
+                        let aside = join(parent_of(&note), &format!("{} (reMarkable version).md", stem_of(&note)));
+                        let rm = self.read(&note).await?;
+                        let mine = self.read(&copy).await?;
+                        self.write(&aside, &rm).await?;
+                        self.write(&note, &mine).await?;
+                        self.delete(&copy).await?;
+                        let w = self.remove_vault_path(&aside).await?;
+                        self.say(format!("Conflict: {note}: your Obsidian version is kept and goes to the reMarkable; the reMarkable's version: {w}"));
+                    }
+                    _ => {
+                        listed.push(Conflict { id: uuid::Uuid::new_v4().simple().to_string()[..10].to_string(), note: note.clone(), copy, at: now() as i64 });
+                        self.say(format!("Conflict: {note}: both versions are kept; choose which to keep"));
+                    }
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(e) = res {
+                self.say(format!("Conflict: {note}: ERROR {e}"));
+            }
+        }
+        self.state.conflicts = listed;
+    }
+
+    /// Settles a conflict from the web ui: keep the reMarkable's version, this vault's, or both (every line of either
+    /// version, once, in order).
+    pub async fn settle(&mut self, id: &str, choice: &str) -> Result<()> {
+        let c = self.state.conflicts.iter().find(|c| c.id == id).cloned().ok_or_else(|| anyhow!("that conflict is settled already"))?;
+        let rm = self.read_text(&c.note).await?;
+        let mine = self.read_text(&c.copy).await?;
+        match choice {
+            "remarkable" => {}
+            "obsidian" => {
+                self.write(&c.note, mine.as_bytes()).await?;
+            }
+            "both" => {
+                self.write(&c.note, keep_both(&rm, &mine).as_bytes()).await?;
+            }
+            _ => return Err(anyhow!("choose remarkable, obsidian or both")),
+        }
+        let w = self.remove_vault_path(&c.copy).await?;
+        self.state.conflicts.retain(|x| x.id != id);
+        self.say(format!("Conflict: {}: settled ({choice}); the other version: {w}", c.note));
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- requests
+
+    /// Does what the plugin asked for, once each. The ids go into the status file, which tells the plugin it can take
+    /// the request out of the settings file again.
+    pub async fn handle_requests(&mut self) {
+        let requests = self.settings.requests.clone();
+        for r in requests {
+            if self.state.done.contains(&r.id) {
+                continue;
+            }
+            self.request(&r.typ, r.target.as_deref(), r.kind.as_deref(), r.to.as_deref(), "the plugin").await;
+            self.state.done.push(r.id);
+        }
+        let n = self.state.done.len();
+        if n > 50 {
+            self.state.done.drain(..n - 50);
+        }
+    }
+
+    pub async fn request(&mut self, typ: &str, target: Option<&str>, kind: Option<&str>, to: Option<&str>, from: &str) {
+        match (typ, target) {
+            ("allow", Some(t)) => {
+                self.state.approved.push(t.to_string());
+                self.say(format!("Removal: allowed from {from}"));
+            }
+            ("resume", Some(t)) => {
+                if kind == Some("notebook") && self.state.notebooks.contains_key(t) {
+                    let name = self.state.notebooks[t].dir.clone().unwrap_or(t.to_string());
+                    self.state.notebooks.insert(t.to_string(), Notebook::default());
+                    self.say(format!("{name}: syncing again"));
+                } else if self.state.sent.contains_key(t) {
+                    self.state.sent.insert(t.to_string(), Sent::default());
+                    self.say(format!("Send: {t}: syncing again"));
+                }
+            }
+            ("emptyTrash", _) => self.tidy_trash(true).await,
+            ("switch", Some(t)) if matches!(to, Some("notebook" | "pdf" | "toggle")) => match self.switch_note(t, to.unwrap()).await {
+                Ok((mode, _)) => self.say(format!("Edit: {t}: {} on the reMarkable, asked for from {from}", if mode == "notebook" { "a notebook" } else { "a document" })),
+                Err(e) => self.say(format!("Edit: {t}: could not be switched: {e}")),
+            },
+            _ => {}
+        }
+    }
+
+    // ---------------------------------------------------------------- one pass
+
+    /// The reMarkable's folders that can be imported, and its notebooks: (id, name, folder, stamp).
+    pub fn remarkable_notebooks(&self) -> (Vec<String>, Vec<NotebookRow>) {
+        let mut folders = Vec::new();
+        for p in self.listing.dirs.keys() {
+            if EXCLUDED_TOP.contains(&p.split('/').next().unwrap_or("")) {
+                continue;
+            }
+            folders.push(p.clone());
+        }
+        let mut notebooks = Vec::new();
+        for (p, n) in &self.listing.docs {
+            let folder = parent_of(p).to_string();
+            if !folder.is_empty() && EXCLUDED_TOP.contains(&folder.split('/').next().unwrap_or("")) {
+                continue;
+            }
+            notebooks.push((n.id.clone(), n.name.clone(), folder, n.stamp.clone()));
+        }
+        notebooks.sort_by(|a, b| a.2.cmp(&b.2).then(a.1.cmp(&b.1)));
+        (folders, notebooks)
+    }
+
+    pub async fn run_once(&mut self) -> Result<()> {
+        self.refresh_index().await?;
+        self.listing = self.acc.list()?;
+        let (folders, notebooks) = self.remarkable_notebooks();
+        self.rm_folders = folders.clone();
+        self.read_settings().await;
+        self.handle_requests().await;
+        let ticked = chosen(&self.settings.import, folders.clone());
+        if self.settings.paused {
+            self.save_state();
+            self.ok = true;
+            self.write_status().await;
+            return Ok(());
+        }
+        if let Err(e) = self.send_notes().await {
+            self.say(format!("Send: ERROR {e}"));
+        }
+        if let Err(e) = self.edit_switch().await {
+            self.say(format!("Edit: ERROR {e}"));
+        }
+        if self.settings.bring_back {
+            if let Err(e) = self.ink_back().await {
+                self.say(format!("Ink: ERROR {e}"));
+            }
+            if let Err(e) = self.tidy_ink().await {
+                self.say(format!("Ink: ERROR {e}"));
+            }
+        }
+        self.notebooks(&notebooks, &ticked, &folders).await;
+        self.settle_conflicts().await;
+        self.settle_removals().await;
+        self.tidy_trash(false).await;
+        self.tidy_remarkable_folders();
+        self.acc.notify();
+        self.save_state();
+        self.ok = true;
+        self.write_status().await;
+        Ok(())
+    }
+
+    /// A pass failed before it could report: say so, keeping what the status held.
+    pub async fn failed(&mut self, e: &anyhow::Error) {
+        self.say(format!("Run failed: {e}"));
+        self.ok = false;
+        self.status_stable = None;
+        let _ = self.refresh_index().await;
+        self.write_status().await;
+    }
+
+    /// True when a page note or a formatting step is ready to go to the reMarkable.
+    pub fn edit_ready(&self, since: f64) -> bool {
+        let t = now();
+        for nb in self.state.notebooks.values() {
+            let Some(dir) = &nb.dir else { continue };
+            if nb.pages.is_empty() || !self.settings.write_back {
+                continue;
+            }
+            if nb.pages.values().any(|p| p.format_after.is_some_and(|f| f > 0.0 && f <= t)) {
+                return true;
+            }
+            let pdir = pages_dir(dir);
+            for info in nb.pages.values() {
+                let p = format!("{pdir}/{}.md", info.name);
+                if let Some(e) = self.index.get(&p) {
+                    let m = e.mtime as f64 / 1000.0;
+                    if m > since && t - m >= WRITEBACK_SETTLE {
+                        return true;
+                    }
+                }
+            }
+        }
+        self.state.sent.values().any(|k| k.notebook() && k.format_after.is_some_and(|f| f <= t))
+    }
+}
+
+/// The note's own folder layout for an imported notebook.
+pub fn cover_of(dir: &str) -> String {
+    format!("{dir}/{}.md", base_of(dir))
+}
+
+pub fn pages_dir(dir: &str) -> String {
+    format!("{dir}/{} Pages", base_of(dir))
+}
+
+pub fn images_dir(dir: &str) -> String {
+    format!("{dir}/{} Images", base_of(dir))
+}
+
+/// Every line of either version, once, in order.
+pub fn keep_both(a: &str, b: &str) -> String {
+    let la: Vec<&str> = a.split('\n').collect();
+    let lb: Vec<&str> = b.split('\n').collect();
+    let mut out: Vec<&str> = Vec::new();
+    for (tag, i1, i2, j1, j2) in super::difflib::opcodes(&la, &lb) {
+        match tag {
+            super::difflib::Tag::Equal => out.extend(&la[i1..i2]),
+            _ => {
+                out.extend(&la[i1..i2]);
+                out.extend(&lb[j1..j2]);
+            }
+        }
+    }
+    out.join("\n")
+}
+
+/// The note's folder choices with what syncs and what is a choice of its own, for the web ui.
+pub fn folder_rows(explicit: &BTreeMap<String, bool>, folders: &[String]) -> Vec<Value> {
+    let on = chosen(explicit, folders.iter().cloned());
+    let mut all: Vec<String> = folders.to_vec();
+    if !all.iter().any(|f| f.is_empty()) {
+        all.push(String::new());
+    }
+    all.sort_by_key(|f| (!f.is_empty(), f.to_lowercase()));
+    all.into_iter().map(|f| json!({"path": f, "on": on.contains(&f), "own": explicit.contains_key(&f)})).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names() {
+        assert_eq!(safe_name(" a/b:c?. "), "a-b-c-");
+        assert_eq!(safe_name(" .. "), "Untitled");
+        assert_eq!(cover_of("reMarkable/Work/Plan"), "reMarkable/Work/Plan/Plan.md");
+        assert_eq!(pages_dir("reMarkable/Plan"), "reMarkable/Plan/Plan Pages");
+        assert_eq!(keep_both("a\nb\nc", "a\nx\nc"), "a\nb\nx\nc");
+        assert_eq!((parent_of("a/b/c.md"), base_of("a/b/c.md"), stem_of("a/b/c.md")), ("a/b", "c.md", "c"));
+    }
+}
