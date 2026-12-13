@@ -605,7 +605,8 @@ impl Engine {
             let Some(dir) = k.dir.clone() else { continue };
             match listed.get(nid.as_str()) {
                 None => {
-                    if k.on && !empty && !self.listing.has_id(&nid) {
+                    // an archived notebook is away on purpose: its notes stay until it is restored
+                    if k.on && !empty && !k.archived && !self.listing.has_id(&nid) {
                         self.plan_removal(format!("nb:{nid}"), format!("{dir} in the vault (its notebook was deleted on the reMarkable)"), Removal::NotebookNotes { id: nid.clone(), dir });
                     }
                 }

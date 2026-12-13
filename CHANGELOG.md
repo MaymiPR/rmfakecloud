@@ -23,12 +23,15 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
-- The sidebar shows which server version runs; hovering it shows the build's commit between releases.
+- The sidebar shows which server version runs, and for a `latest` image the date it was built (the commit in the
+  tooltip), so one `latest` can be told from the next.
+- **My files:** folders stand out from files: a tinted folder, the name in bold and an arrow showing it opens.
 
 ### Fixed
 
 - **Obsidian:** a folder of your own holding one note of its name is a folder to choose, not part of the top level;
   only a folder that holds the note's handwriting counts as the note itself.
+- **Obsidian:** a note or notebook archived on the server and restored from Archive syncs again, and switches as before.
 - **Obsidian:** Back to PDF finds a note by its document, also when the reMarkable holds two documents of its name.
 - **Obsidian:** the settings page keeps its settings on screen while a sync runs; **Recent activity** has **Copy all**.
 - **Obsidian:** nested numbered lists in sent notes are numbered 1., a., i., as the reMarkable numbers them.

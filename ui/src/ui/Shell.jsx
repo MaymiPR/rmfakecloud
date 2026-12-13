@@ -97,11 +97,13 @@ function ServerVersion() {
     apiService.version().then(setV).catch(() => setV(null));
   }, []);
   if (!v) return null;
+  const built = v.built && !Number.isNaN(Date.parse(v.built)) ? new Date(v.built) : null;
   const release = `https://github.com/MaymiPR/rmfakecloud-rs/releases/tag/${v.version}`;
   return (
     <a className="server-version" href={release} target="_blank" rel="noopener noreferrer"
-      title={`${v.name} ${v.version}${v.revision ? `, build ${v.revision}` : ""}: opens its release notes`}>
+      title={`${v.name} ${v.version}${v.channel ? `, the ${v.channel} image` : ""}${v.revision ? `, build ${v.revision}` : ""}${built ? `, made ${built.toLocaleString()}` : ""}: opens the release notes of ${v.version}`}>
       {v.version}
+      {v.channel && <span className="server-channel">{v.channel}{built ? `, ${built.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${built.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}` : v.revision ? ` ${v.revision}` : ""}</span>}
     </a>
   );
 }

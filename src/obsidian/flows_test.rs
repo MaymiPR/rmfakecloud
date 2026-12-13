@@ -242,6 +242,14 @@ async fn the_flows_against_couchdb() {
     }
     assert!(e.exists(month_cover) && e.state.trash.len() == trash_before && e.state.waiting.is_none(), "the notebook's notes stay: {:?}", e.log);
     st.restore_document(uid, month).expect("the notebook is in the server's archive");
+    // restored from the archive: both sync again, and the note switches to a notebook as before
+    let shelf = e.state.sent["Notes/Shelf.md"].id.clone().unwrap();
+    st.restore_document(uid, &shelf).expect("the note's copy is in the server's archive");
+    e.run_once().await.unwrap();
+    assert!(!e.state.sent["Notes/Shelf.md"].dropped && !e.state.sent["Notes/Shelf.md"].archived, "{:?}", e.log);
+    assert!(!e.state.notebooks[month].archived && e.exists(month_cover));
+    assert_eq!(e.sent_for_doc(&shelf).as_deref(), Some("Notes/Shelf.md"));
+    assert_eq!(e.switch_note("Notes/Shelf.md", "toggle").await.unwrap().0, "notebook");
 }
 
 #[tokio::test]
