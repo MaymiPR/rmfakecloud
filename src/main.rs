@@ -14,6 +14,8 @@ mod hwr;
 mod integrations;
 mod logging;
 mod mqtt;
+#[allow(dead_code)]
+mod obsidian;
 #[cfg(test)]
 mod real_services;
 mod rm6;

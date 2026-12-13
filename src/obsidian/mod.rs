@@ -1,0 +1,4 @@
+//! The Obsidian integration: a reMarkable and an Obsidian vault kept in step, the way rMObsidian does it, inside the
+//! server. The vault is read and written where Self-hosted LiveSync keeps it, in CouchDB.
+
+pub mod livesync;
