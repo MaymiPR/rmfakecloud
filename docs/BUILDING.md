@@ -29,7 +29,7 @@ Run it:
 JWT_SECRET_KEY=CHANGE_ME DATADIR=./data target/release/rmfakecloud
 ```
 
-**Check:** `http://localhost:3000` shows the sign-in page. The first sign-in creates its account, as an administrator.
+**Check:** `http://localhost:3000` shows **Create your account**. The account made there administers the server.
 
 ## While changing it
 

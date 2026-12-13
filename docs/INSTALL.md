@@ -70,8 +70,8 @@ Caddy passes the live connections the server uses (WebSocket and server-sent eve
 
 ## Step 4 `[computer]` The first account
 
-Sign in with the user name and password you want. On an empty server, the first sign-in creates that account, as an
-administrator. Every other account is added under **Users and server**.
+A server with no account opens on **Create your account**: the user name and the password you want, the password twice.
+That account administers the server. Every other account is added under **Users and server**.
 
 **Check:** the sidebar shows **Users and server**.
 

@@ -25,9 +25,11 @@ done
 fail() { echo "FAIL: $*"; tail -20 "$WORK/server.log"; exit 1; }
 say() { echo "ok   $*"; }
 
-# the first login on an empty data directory creates the admin
+# the first login on an empty data directory creates the admin; the sign-in page asks for it until then
+curl -fs $URL/ui/api/setup | grep -q '"needs_account":true' || fail "an empty server asks for the first account"
 TOK=$(curl -fs -X POST $URL/ui/api/login -H 'content-type: application/json' -d '{"email":"test","password":"testpass"}') || fail "first login"
 say "first login creates the admin account"
+curl -fs $URL/ui/api/setup | grep -q '"needs_account":false' || fail "with an account the page signs in"
 AUTH="Authorization: Bearer $TOK"
 CODE=$(curl -fs $URL/ui/api/newcode -H "$AUTH" | tr -d '"')
 
