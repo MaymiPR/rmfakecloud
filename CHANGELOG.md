@@ -29,6 +29,11 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Obsidian:** handwriting stays visible across a switch. **Back to PDF** on a notebook written on gives a PDF of
+  the notebook as it looks, with its handwriting, and **Edit as notebook** again brings the same notebook back while
+  the note is unchanged. A copy written on is no longer left beside the new one on the reMarkable: it goes to
+  **Archive**, and its handwriting into the vault under a dated name.
+
 - **Obsidian:** switching a note to a notebook a second time no longer deletes the ink note of the notebook archived
   before it, and the note is no longer archived from the reMarkable as gone. An archived notebook's handwriting is
   kept under a dated name, a document's ink note is taken away only by that document, and a folder the server made
