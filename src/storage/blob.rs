@@ -190,7 +190,8 @@ impl Storage {
         let dir = self.blob_dir(uid)?;
         std::fs::create_dir_all(&dir)?;
         let history_path = dir.join(HISTORY_FILE);
-        let mut hist = std::fs::OpenOptions::new().append(true).create(true).open(&history_path)?;
+        // read access as well: on Windows, locking a handle opened only for appending is refused (os error 5)
+        let mut hist = std::fs::OpenOptions::new().read(true).append(true).create(true).open(&history_path)?;
         // cross process lock, other tools (and the Go server) lock the history file too
         hist.lock()?;
         let current = hist.metadata()?.len() as i64 / HISTORY_LINE;
