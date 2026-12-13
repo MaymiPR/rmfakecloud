@@ -78,6 +78,13 @@ next month.
 
 Pages are read in `RMAPI_HWR_LANG_OVERRIDE`'s language, or English.
 
+The reMarkable's own search uses the same text: with the keys set, its **Handwriting** filter finds handwritten
+words and typed text inside notebooks, opens the page and marks the word. The reMarkable fetches the text from the
+server and keeps it, so it searches offline too. It turns the filter on when it next gets a new sign-in from the server:
+restart the reMarkable once after setting the keys. A page the reMarkable can not take is logged as `the reMarkable
+could not take a page of the search index`. The protocol was worked out in
+[ddvk/rmfakecloud issue 518](https://github.com/ddvk/rmfakecloud/issues/518).
+
 ## Dropbox, Google Drive and OneDrive
 
 Each provider needs an app registered by the administrator; [usage/integrations.md](usage/integrations.md#dropbox-google-drive-and-onedrive)

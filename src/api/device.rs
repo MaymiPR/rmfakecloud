@@ -44,6 +44,11 @@ pub fn routes() -> Router<S> {
         .route("/mdm/devices/v0/instruction", get(|| async { StatusCode::NO_CONTENT }))
         .route("/mdm/v1/instruction", get(|| async { StatusCode::NO_CONTENT }))
         .route("/mdm/v1/instruction/status", post(|| async { StatusCode::NO_CONTENT }))
+        // the tablet's own handwriting search (ddvk/rmfakecloud issue 518)
+        .route("/search/v1/settings", get(search_settings))
+        .route("/search/v1/delta", get(search_delta))
+        .route("/search/v1/error", post(search_error))
+        .route("/search/v1/{entry}/{page}", get(search_page))
         // telemetry is accepted and dropped; at debug level its events are logged, to see what the tablet does
         .route("/analytics/v2/events", post(analytics))
         .route("/v1/reports", post(|| async { StatusCode::OK }))
@@ -198,6 +203,10 @@ async fn new_user_token(State(app): State<S>, headers: HeaderMap) -> Response {
     let mut scopes: Vec<String> = vec!["intgr".into(), "screenshare".into(), "docedit".into()];
     if !app.cfg.hwr_application_key.is_empty() && !app.cfg.hwr_hmac.is_empty() {
         scopes.extend(["hwcmail:-1".to_string(), "hwc".to_string()]);
+    }
+    // the tablet's own handwriting search: without this scope it never asks for the index
+    if crate::search::handwriting_enabled(&app.cfg) {
+        scopes.push("hws".into());
     }
     if app.cfg.smtp.is_some() {
         scopes.push("mail:-1".into());
@@ -818,6 +827,63 @@ async fn upload_doc_v2(State(app): State<S>, d: Device, headers: HeaderMap, body
         return err500(e);
     }
     finish_upload(&app, &d, &format!("{}{ext}", meta.file_name), &tmp)
+}
+
+// ---- the tablet's own search
+//
+// The tablet keeps a search index of its own and fetches it from the cloud: the settings say whether search is on,
+// the delta lists the pages that changed since the generation the tablet has, and each page is fetched with its
+// words and the strokes of each word.
+
+/// Pages per delta: the tablet asks for the next at once while `latest` is false.
+const SEARCH_DELTA_PAGES: i64 = 200;
+
+async fn search_settings(State(app): State<S>, _d: Device) -> Json<Value> {
+    Json(json!({"searchEnabled": crate::search::handwriting_enabled(&app.cfg)}))
+}
+
+/// The generation the tablet has, from `If-None-Match` (a number, maybe quoted or weak).
+fn known_generation(headers: &HeaderMap) -> i64 {
+    headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(|v| v.trim().trim_start_matches("W/").trim_matches('"')).and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+
+async fn search_delta(State(app): State<S>, d: Device, headers: HeaderMap) -> Response {
+    let after = known_generation(&headers);
+    let changed = match app.db.search_changes(&d.uid, after, SEARCH_DELTA_PAGES) {
+        Ok(c) => c,
+        Err(e) => return err500(e),
+    };
+    let current = app.db.search_generation(&d.uid).unwrap_or(after);
+    tracing::debug!("search index: the tablet has generation {after}, {} pages are newer", changed.len());
+    if changed.is_empty() {
+        let mut r = StatusCode::NOT_MODIFIED.into_response();
+        if let Ok(v) = HeaderValue::from_str(&format!("\"{}\"", current.max(after))) {
+            r.headers_mut().insert(header::ETAG, v);
+        }
+        return r;
+    }
+    let latest = (changed.len() as i64) < SEARCH_DELTA_PAGES;
+    let generation = if latest { current.max(changed.last().map(|c| c.2).unwrap_or(0)) } else { changed.last().map(|c| c.2).unwrap_or(0) };
+    let list: Vec<Value> = changed.iter().map(|(doc, page, gen)| json!({"entryId": doc, "pageId": page, "generation": gen})).collect();
+    let mut r = Json(json!({"version": 2, "generation": generation, "latest": latest, "changed": list})).into_response();
+    if let Ok(v) = HeaderValue::from_str(&format!("\"{generation}\"")) {
+        r.headers_mut().insert(header::ETAG, v);
+    }
+    r
+}
+
+async fn search_page(State(app): State<S>, d: Device, Path((entry, page)): Path<(String, String)>) -> Response {
+    match app.db.search_page(&d.uid, &entry, &page) {
+        Ok(Some((typed, words, authors))) => Json(crate::search::tablet_page(&typed, words.as_deref(), &authors)).into_response(),
+        Ok(None) => status(StatusCode::NOT_FOUND),
+        Err(e) => err500(e),
+    }
+}
+
+/// The tablet reports a page it could not take: logged, to fix the server.
+async fn search_error(body: Bytes) -> StatusCode {
+    tracing::warn!("the reMarkable could not take a page of the search index: {}", analytics_summary(&body));
+    StatusCode::OK
 }
 
 // ---- telemetry

@@ -229,6 +229,22 @@ check(res.get("handwriting") is False, "handwriting is not read without the sett
 check(call("GET", "/ui/api/search?q=" + urllib.parse.quote("alphabet"), friend)[1]["documents"] == [], "search sees one's own documents only")
 check(call("GET", "/ui/api/search?q=a", admin)[0] == 400, "search needs two letters")
 check(call("GET", "/ui/api/search?q=alphabet")[0] == 401, "search needs a login")
+# the tablet's own search fetches the same text: what changed, then each page
+code = call("GET", "/ui/api/newcode", admin)[1]
+st, dev2, _ = call("POST", "/token/json/2/device/new", body={"code": code, "deviceDesc": "remarkable", "deviceID": "tablet-2"})
+st, tab, _ = call("POST", "/token/json/2/user/new", dev2.decode())
+tab = tab.decode()
+check(call("GET", "/search/v1/settings", tab)[1] == {"searchEnabled": False}, "the tablet's search is off without MyScript keys")
+st, delta, _ = call("GET", "/search/v1/delta", tab, headers={"rm-expect-version": "2"})
+mine = [c for c in delta.get("changed", [])] if st == 200 else []
+check(st == 200 and delta["version"] == 2 and delta["latest"] is True and [(c["entryId"], c["pageId"]) for c in mine] == [(typed_id, "p1")]
+      and mine[0]["generation"] <= delta["generation"], "the delta lists the page that changed: %s" % delta)
+st, page, _ = call("GET", "/search/v1/%s/p1" % typed_id, tab)
+check(st == 200 and page["type"] == "DocumentType" and "alphabet" in page["digital"]["content"] and "handwritten" not in page, "the page carries its typed text: %s" % page)
+check(call("GET", "/search/v1/delta", tab, headers={"If-None-Match": str(delta.get("generation", 0))})[0] == 304, "a tablet that is up to date gets nothing")
+check(call("GET", "/search/v1/%s/nope" % typed_id, tab)[0] == 404 and call("GET", "/search/v1/delta")[0] == 401, "unknown pages and missing tokens are refused")
+check(call("POST", "/search/v1/error", tab, {"error": "test"})[0] == 200, "the tablet can report a page it could not take")
+call("DELETE", "/ui/api/devices/tablet-2", admin)
 call("DELETE", "/ui/api/documents/" + typed_id, admin)
 
 # ---- connecting a cloud account: the round trip through the provider's sign-in

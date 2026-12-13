@@ -81,7 +81,7 @@ async fn run(cfg: Arc<config::Config>) -> Result<()> {
         _ => None,
     };
     let app = api::App::new(cfg.clone())?;
-    search::start(app.st.clone(), app.db.clone(), cfg.clone(), &app.events);
+    search::start(app.st.clone(), app.db.clone(), cfg.clone(), &app.events, app.hub.clone());
 
     // mqtt speaks no http, so its TLS config must not offer ALPN
     let mqtt_tls = tls.as_ref().map(|t| {
