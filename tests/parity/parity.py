@@ -580,6 +580,7 @@ KNOWN = {
     "user token after unpair": "unpairing revokes the device token (upstream PR #517, issue #502)",
     "root v4 new account": "a new account gets a real empty root (upstream PR #512)",
     "doc v2 options": "the CORS preflight is answered without a token (upstream issue #384)",
+    "email unconfigured": "an email without email set up is refused (400): the tablet retries a 500 for ever",
 }
 
 

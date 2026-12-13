@@ -317,7 +317,8 @@ with sync_playwright() as p:
     check(True, "activity page shows the history")
     shot("activity")
     page.get_by_role("tab", name="Sent emails").click()
-    page.wait_for_selector("text=No emails sent yet", timeout=15000)
+    page.wait_for_selector("text=Not sent: email is not set up on this server", timeout=15000)
+    check(True, "sent emails show an email refused without email set up, with the reason")
 
     import re
     page.goto(base + "/devices")

@@ -822,11 +822,9 @@ async fn upload_doc_v2(State(app): State<S>, d: Device, headers: HeaderMap, body
 
 // ---- email and handwriting
 
+const NO_EMAIL: &str = "email is not set up on this server";
+
 async fn send_email(State(app): State<S>, d: Device, mut form: Multipart) -> Response {
-    let Some(smtp) = app.cfg.smtp.clone() else {
-        tracing::error!("smtp not configured");
-        return status(StatusCode::INTERNAL_SERVER_ERROR);
-    };
     let mut fields: HashMap<String, String> = HashMap::new();
     let mut attachments = Vec::new();
     loop {
@@ -848,6 +846,17 @@ async fn send_email(State(app): State<S>, d: Device, mut form: Multipart) -> Res
         }
     }
     let get = |k: &str| fields.get(k).cloned().unwrap_or_default();
+    let Some(smtp) = app.cfg.smtp.clone() else {
+        // a server error makes the tablet retry for ever ("Sending..."); a refusal ends it
+        tracing::warn!("the reMarkable sent an email, but email is not set up on this server (RM_SMTP_SERVER): refused");
+        let recipients: Vec<String> = crate::email::parse_address_list(&get("to")).map(|l| l.into_iter().map(|a| a.address).collect()).unwrap_or_default();
+        let files: Vec<String> = attachments.iter().map(|a| a.filename.clone()).collect();
+        if let Err(e) = app.db.add_email(&d.uid, &recipients, &get("subject"), &files, Some(NO_EMAIL)) {
+            tracing::error!("cannot record email: {e}");
+        }
+        app.events.publish(&d.uid, "email.failed", json!({"to": recipients, "subject": get("subject")}));
+        return bad_req(NO_EMAIL);
+    };
     // the account's address wins, the tablet's "from" is only the fallback
     let user_email = app.st.get_user(&d.uid).ok().and_then(|u| crate::email::parse_address(&u.email).ok());
     let user_email = match user_email.or_else(|| crate::email::parse_address(&get("from")).ok()) {

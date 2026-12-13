@@ -32,7 +32,9 @@ or no is on with `1` or `true`.
 
 ## Sending documents by email
 
-Fill these to let the reMarkable send documents by email. Without `RM_SMTP_SERVER` the reMarkable does not offer it.
+Fill these to let the reMarkable send documents by email. Without `RM_SMTP_SERVER` the reMarkable does not offer it,
+and a reMarkable that sends one anyway is told that email is not set up: it stops trying, and the attempt is listed
+under **Sent emails** with that reason.
 
 | Variable | What it does |
 |---|---|

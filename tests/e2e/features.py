@@ -159,7 +159,14 @@ check(len(sh) == 1 and sh[0]["from"] == "test" and sh[0]["to"] == "friend", "bot
 code = call("GET", "/ui/api/newcode", admin)[1]
 st, dev, _ = call("POST", "/token/json/2/device/new", body={"code": code, "deviceDesc": "remarkable", "deviceID": "tablet-1"})
 dev = dev.decode()
-check(call("POST", "/token/json/2/user/new", dev)[0] == 200, "a paired device gets a user token")
+st, utok, _ = call("POST", "/token/json/2/user/new", dev)
+check(st == 200, "a paired device gets a user token")
+# sharing by email without email set up: a clear refusal, so the tablet stops retrying, and a line in the history
+b = "----mail"
+mail = "".join("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (b, k, v) for k, v in (("to", "a@example.com"), ("subject", "Notes"), ("html", "hi"))).encode()
+mail += ("--%s\r\nContent-Disposition: form-data; name=\"attachment\"; filename=\"Notes.pdf\"\r\nContent-Type: application/pdf\r\n\r\n" % b).encode() + PDF + ("\r\n--%s--\r\n" % b).encode()
+st, _, _ = call("POST", "/api/v2/document", utok.decode(), mail, {"Content-Type": "multipart/form-data; boundary=" + b})
+check(st == 400, "an email without email set up is refused, not failed (%s)" % st)
 devs = call("GET", "/ui/api/devices", admin)[1]
 mine = [d for d in devs if d["id"] == "tablet-1"]
 check(len(mine) == 1 and mine[0]["pairedAt"] and mine[0]["description"] == "remarkable", "the device is listed")
@@ -178,7 +185,8 @@ check("doc.received" not in kinds, "events of other users are not delivered")
 hist = call("GET", "/ui/api/events", admin)[1]
 check(hist[0]["kind"] == "device.unpaired" and any(e["kind"] == "doc.shared" and e["data"]["to"] == "friend" for e in hist), "the activity history is stored, newest first")
 check(any(e["kind"] == "doc.received" for e in call("GET", "/ui/api/events", friend)[1]), "the receiver has the share in their history")
-check(call("GET", "/ui/api/emails", admin)[1] == [], "email history is empty without sent mail")
+mails = call("GET", "/ui/api/emails", admin)[1]
+check(len(mails) == 1 and not mails[0]["ok"] and mails[0]["to"] == ["a@example.com"] and mails[0]["attachments"] == ["Notes.pdf"] and "not set up" in mails[0]["error"], "the refused email is in the history with the reason")
 st, log, _ = call("GET", "/ui/api/admin/logs", admin)
 check(st == 200 and any("level=" in l for l in log), "admins can read the server log")
 check(call("GET", "/ui/api/admin/logs", friend)[0] == 403, "normal users can not")
