@@ -478,18 +478,20 @@ struct Set {
     pitch: f32,
 }
 
-const BODY: Set = Set { face: Face::Sans, size: 30.0, above: 46.5, below: 23.0, pitch: 69.5 };
-const TITLE: Set = Set { face: Face::Serif, size: 66.0, above: 139.0, below: 30.0, pitch: 86.0 };
+/// A line of body text is 69.5 high with its baseline 32.5 below its top, so the first baseline is 32.5 below the
+/// text's top. Measured on two screenshots of a Paper Pro Move (software 3.29.1), where they match to a unit. The
+/// distances between the baselines of different kinds (body to title 169, title to subheading 1 111, subheading 1
+/// to subheading 2 86, subheading 2 to body 64.5) are rMObsidian's.
+const BODY: Set = Set { face: Face::Sans, size: 30.0, above: 32.5, below: 37.0, pitch: 69.5 };
+const TITLE: Set = Set { face: Face::Serif, size: 66.0, above: 132.0, below: 30.0, pitch: 86.0 };
 const SUB1: Set = Set { face: Face::Serif, size: 50.0, above: 81.0, below: 20.0, pitch: 66.0 };
-const SUB2: Set = Set { face: Face::SansSemiBold, size: 33.5, above: 66.0, below: 13.5, pitch: 48.0 };
-/// extra space above the very first line: its baseline is 63.5 below the text's top. Measured, with the line
-/// distance of 69.5, on a screenshot of a Paper Pro Move (software 3.29.1), where they match to a tenth of a unit.
-const FIRST_PAD: f32 = 17.0;
+const SUB2: Set = Set { face: Face::SansSemiBold, size: 33.5, above: 66.0, below: 32.0, pitch: 48.0 };
+/// An empty title is a line of body text 31 higher (measured on the same tablet); other empty paragraphs are
+/// lines of body text.
+const EMPTY_TITLE_EXTRA: f32 = 31.0;
 /// list text, from the left of the text box, and more per level
 const LIST_X: f32 = 52.0;
 const LEVEL_X: f32 = 47.0;
-/// ink written next to a line is stored relative to a point this far above its baseline (as in rmc)
-pub(crate) const ANCHOR_UP: f32 = 70.0;
 /// the colour of typed text and its marks
 const TEXT_INK: crate::templates::Rgb = (0.122, 0.122, 0.122);
 
@@ -581,7 +583,8 @@ fn marker(kind: Kind, level: usize, x: f32, baseline: f32, out: &mut Vec<Shape>)
 }
 
 /// Lays the text out like the tablet does. Returns the lines of text, the marks of lists (and the line through
-/// ticked items), and for every character the point its line's ink is stored relative to.
+/// ticked items), and for every character the baseline of its line, which ink written on that line is stored
+/// relative to (a newline belongs to the line it ends).
 fn layout(t: &RootText) -> (Vec<TextRun>, Vec<Shape>, HashMap<Id, f32>) {
     let seq: Vec<(Id, Id, Id)> = t.chars.iter().map(|c| (c.0, c.1, c.2)).collect();
     let order = sequence(&seq);
@@ -604,17 +607,15 @@ fn layout(t: &RootText) -> (Vec<TextRun>, Vec<Shape>, HashMap<Id, f32>) {
     let (mut runs, mut marks, mut anchors) = (Vec::new(), Vec::new(), HashMap::new());
     let mut counters: Vec<usize> = Vec::new();
     let mut baseline: Option<f32> = None;
-    let mut first_baseline = None;
     let mut below = 0.0;
     for (start, chars) in &paragraphs {
         let (kind, level) = kind_of(t.styles.get(start));
         // an empty paragraph is as high as a line of body text, whatever its style (the tablet's own layout)
         let set = if chars.is_empty() { &BODY } else { set_of(kind) };
         let b = match baseline {
-            None => t.y + FIRST_PAD + set.above,
+            None => t.y + set.above,
             Some(b) => b + below + set.above,
         };
-        first_baseline.get_or_insert(b);
         let cells: Vec<Cell> = chars
             .iter()
             .map(|&(id, c, bo, it)| {
@@ -642,7 +643,10 @@ fn layout(t: &RootText) -> (Vec<TextRun>, Vec<Shape>, HashMap<Id, f32>) {
         };
         let left = t.x + if listed { LIST_X + level as f32 * LEVEL_X } else { 0.0 };
         let lines = if cells.is_empty() { vec![&cells[..]] } else { wrap(&cells, t.x + t.width - left, set.size) };
-        anchors.insert(*start, b - ANCHOR_UP);
+        // the newline that starts this paragraph ends the line before it: ink anchored to it stays on that line
+        if let Some(prev) = baseline {
+            anchors.insert(*start, prev);
+        }
         let mut line_base = b;
         for (n, line) in lines.iter().enumerate() {
             if n > 0 {
@@ -659,7 +663,7 @@ fn layout(t: &RootText) -> (Vec<TextRun>, Vec<Shape>, HashMap<Id, f32>) {
             let mut end = left;
             let mut run: Option<TextRun> = None;
             for cell in line.iter() {
-                anchors.insert(cell.id, line_base - ANCHOR_UP);
+                anchors.insert(cell.id, line_base);
                 if run.as_ref().is_some_and(|r| r.face != cell.face) {
                     runs.extend(run.take());
                 }
@@ -677,7 +681,7 @@ fn layout(t: &RootText) -> (Vec<TextRun>, Vec<Shape>, HashMap<Id, f32>) {
             }
         }
         baseline = Some(line_base);
-        below = set.below;
+        below = set.below + if chars.is_empty() && kind == Kind::Title { EMPTY_TITLE_EXTRA } else { 0.0 };
     }
     let last = baseline.unwrap_or(t.y);
     // ink can be anchored to a letter that was deleted later, or to a formatting code: the tablet keeps them in
@@ -696,11 +700,11 @@ fn layout(t: &RootText) -> (Vec<TextRun>, Vec<Shape>, HashMap<Id, f32>) {
             None => pending.push(id),
         }
     }
-    let fill = seen.unwrap_or(last - ANCHOR_UP);
+    let fill = seen.unwrap_or(last);
     for p in pending {
         anchors.insert(p, fill);
     }
-    anchors.insert(ANCHOR_TOP, first_baseline.unwrap_or(last) - ANCHOR_UP);
+    anchors.insert(ANCHOR_TOP, t.y);
     anchors.insert(ANCHOR_BOTTOM, last);
     (runs, marks, anchors)
 }
@@ -947,11 +951,11 @@ mod tests {
             let w = fonts::width(r.face, r.text.trim_end(), r.size);
             assert!(r.x + w <= -468.0 + 936.0 + 1.0, "line too wide: {}", r.text);
         }
-        // the first baseline is 63.5 below the text's top; ink is anchored 70 above a baseline, lines are 69.5 apart
-        assert_eq!(runs[0].y, 234.0 + 63.5);
-        assert_eq!(anchors[&(1, 10)], 234.0 + 63.5 - 70.0);
-        assert!(anchors.values().any(|y| *y == 234.0 + 63.5 - 70.0 + 2.0 * 69.5));
-        assert_eq!(anchors[&ANCHOR_TOP], anchors[&(1, 10)]);
+        // the first baseline is 32.5 below the text's top, ink is anchored to the baseline, lines are 69.5 apart
+        assert_eq!(runs[0].y, 234.0 + 32.5);
+        assert_eq!(anchors[&(1, 10)], 234.0 + 32.5);
+        assert!(anchors.values().any(|y| *y == 234.0 + 32.5 + 2.0 * 69.5));
+        assert_eq!(anchors[&ANCHOR_TOP], 234.0);
     }
 
     #[test]
@@ -970,6 +974,21 @@ mod tests {
         assert_eq!(shown, ["1.", "one", "2.", "two", "plain", "1.", "again"]);
         // the number sits in the indent, the text right of it
         assert!(runs[0].x < runs[1].x && runs[1].x > runs[4].x);
+    }
+
+    /// An empty title on top, as the tablet places it: a body line 31 higher. Ink anchored to a letter sits on that
+    /// letter's baseline, ink anchored to a newline on the line the newline ends.
+    #[test]
+    fn empty_title_and_ink_anchors() {
+        let text = "\nab";
+        let chars: Vec<(Id, Id, Id, Glyph)> = text.chars().enumerate().map(|(i, c)| ((1, 10 + i as u64), if i == 0 { END } else { (1, 9 + i as u64) }, END, Glyph::Char(c))).collect();
+        let mut styles = HashMap::new();
+        styles.insert(END, Style { stamp: (1, 1), code: 2, kind: None, word: None });
+        let t = RootText { chars, styles, x: -370.0, y: 234.0, width: 740.0 };
+        let (runs, _, anchors) = layout(&t);
+        assert_eq!(runs.iter().map(|r| (r.text.as_str(), r.y)).collect::<Vec<_>>(), [("ab", 234.0 + 32.5 + 100.5)]);
+        assert_eq!(anchors[&(1, 10)], 234.0 + 32.5, "the newline ends the empty title's line");
+        assert_eq!(anchors[&(1, 11)], 367.0);
     }
 
     /// A page written on a Paper Pro Move (software 3.29) with every list kind at three depths.

@@ -27,14 +27,18 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
-- **Typed text** is laid out like the reMarkable lays it out (measured on a Paper Pro Move's screen: lines 69.5
-  apart, an empty first paragraph as high as a line of text), with open fonts of nearly the same widths as its own, so
-  lines break where they break on the reMarkable: titles in a serif, the reMarkable's sizes and line distances, filled
-  check boxes with the ticked text struck through, and letters of every language these fonts cover (no more `?`).
-  The text stays searchable in the PDF.
+- **Typed text** is laid out like the reMarkable lays it out (measured on a Paper Pro Move's screen: lines 69.5 apart,
+  the first baseline 32.5 below the top of the text, an empty title 31 higher than a line of text), with open fonts of
+  nearly the same widths as its own, so lines break where they break on the reMarkable: titles in a serif, the
+  reMarkable's sizes and line distances, filled check boxes with the ticked text struck through, and letters of every
+  language these fonts cover (no more `?`). The text stays searchable in the PDF.
 
 ### Fixed
 
+- **Ink on typed text** sits where it sits on the reMarkable: ink written next to a line of text is drawn on that
+  line's baseline, and ink written on an empty line stays on that line.
+- **Sharing by email without email set up** no longer leaves the reMarkable at "Sending" for ever: it is told that
+  email is not set up, and the attempt is listed under **Sent emails**.
 - **Helm chart:** `rm_https_cookie` reached the server under a misspelt name; turning persistence off left the pod
   waiting for a volume; the default storage class is the cluster's own instead of Longhorn; the health checks ask
   `/health`.
