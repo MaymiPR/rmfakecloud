@@ -288,6 +288,9 @@ impl Engine {
         if dir.is_empty() || !self.exists(&format!("{dir}/{}.md", base_of(dir))) {
             return false;
         }
+        if self.state.note_folders.contains(dir) {
+            return true;
+        }
         let (ink, sub) = (format!("{dir}/{} (ink", base_of(dir)), format!("{dir}/Ink/"));
         self.index.keys().any(|p| p.starts_with(&ink) || p.starts_with(&sub))
     }

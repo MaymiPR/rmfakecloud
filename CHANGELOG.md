@@ -29,6 +29,11 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Obsidian:** switching a note to a notebook a second time no longer deletes the ink note of the notebook archived
+  before it, and the note is no longer archived from the reMarkable as gone. An archived notebook's handwriting is
+  kept under a dated name, a document's ink note is taken away only by that document, and a folder the server made
+  for a note stays the note's own.
+
 - **Obsidian:** a folder of your own holding one note of its name is a folder to choose, not part of the top level;
   only a folder that holds the note's handwriting counts as the note itself.
 - **Obsidian:** a note or notebook archived on the server and restored from Archive syncs again, and switches as before,
