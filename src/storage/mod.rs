@@ -365,7 +365,7 @@ impl Storage {
 
     /// Moves an uploaded temp file in place as the document zip.
     pub fn store_document_file(&self, uid: &str, id: &str, tmp: &Path) -> Result<()> {
-        std::fs::rename(tmp, self.document_path(uid, id)?)?;
+        blob::move_file(tmp, &self.document_path(uid, id)?)?;
         Ok(())
     }
 
