@@ -17,6 +17,10 @@ content. The history of the original project before this fork is in its
   files stay in use, and the rMObsidian tablet patch's menu switch works with a token made here
   ([usage/obsidian.md](docs/usage/obsidian.md)).
 
+- **Obsidian archive:** a sent note's copy, a notebook, or any document held on the reMarkable (with rMObsidian's menu
+  entry) goes to this server's Archive from the Obsidian settings, the rMObsidian plugin or the reMarkable's **More**
+  menu; the note stays in the vault and no longer syncs.
+
 ### Improved
 
 - The sidebar shows which server version runs, with the build's commit between releases.

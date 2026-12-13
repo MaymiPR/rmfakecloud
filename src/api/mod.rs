@@ -99,7 +99,7 @@ impl App {
         let key = cfg.jwt_secret_key.clone();
         let mqtt = Broker::new(Box::new(move |token| validate_mqtt_token(token, &key)), rooms.clone(), cfg.ice_servers.clone());
         let hub = Hub::new();
-        let obsidian = crate::obsidian::Manager::new(st.clone(), hub.clone());
+        let obsidian = crate::obsidian::Manager::new(st.clone(), hub.clone(), db.clone());
         Ok(Arc::new(App {
             cfg,
             st,

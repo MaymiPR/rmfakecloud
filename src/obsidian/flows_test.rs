@@ -59,7 +59,7 @@ async fn the_flows_against_couchdb() {
     let page = rmtext::page_with_text("# Plan\n- [ ] milk\nHello **there**", &tablet).unwrap();
     st.create_from_rmdoc(uid, &work.id, &notebook_zip(nb_id, "Week", &work.id, &page), None).unwrap();
     let hub = crate::hub::Hub::new();
-    let mut e = Engine::open(st.clone(), hub, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    let mut e = Engine::open(st.clone(), hub, None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
 
     // the settings, as the plugin or the web ui writes them; a note to send, old enough to go
     let settings = serde_json::json!({"import": {"Work": true}, "send": {"Notes": true}});
@@ -217,4 +217,29 @@ async fn the_flows_against_couchdb() {
     let id = e.state.trash.iter().find(|t| t.from == "reMarkable/Work/Week").unwrap().id.clone();
     assert_eq!(e.restore(&id).await.unwrap(), "reMarkable/Work/Week");
     assert!(e.exists(cover));
+    e.run_once().await.unwrap();
+
+    // archiving: a sent note's copy and a notebook go to the server's archive, and the vault keeps their notes
+    e.vault.write("Notes/Shelf.md", b"to the archive", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    assert!(e.acc.list().unwrap().docs.contains_key("Obsidian/Notes/Shelf"));
+    e.request("archive", Some("Notes/Shelf.md"), None, None, "the test").await;
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    assert!(!e.acc.list().unwrap().docs.contains_key("Obsidian/Notes/Shelf"), "{:?}", e.log);
+    assert!(e.exists("Notes/Shelf.md") && e.state.sent["Notes/Shelf.md"].archived, "the note stays and is not sent again");
+    let month = "22222222-0000-0000-0000-000000000003";
+    st.create_from_rmdoc(uid, &work.id, &notebook_zip(month, "Month", &work.id, &page), None).unwrap();
+    e.run_once().await.unwrap();
+    let month_cover = "reMarkable/Work/Month/Month.md";
+    assert!(e.exists(month_cover), "{:?}", e.log);
+    let trash_before = e.state.trash.len();
+    let msg = e.archive_doc(month).unwrap();
+    assert!(msg.contains("archive"), "{msg}");
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    assert!(e.exists(month_cover) && e.state.trash.len() == trash_before && e.state.waiting.is_none(), "the notebook's notes stay: {:?}", e.log);
+    st.restore_document(uid, month).expect("the notebook is in the server's archive");
 }

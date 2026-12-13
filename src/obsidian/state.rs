@@ -249,6 +249,9 @@ pub struct Sent {
     pub mode: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dropped: bool,
+    /// its copy was put in this server's archive (dropped too)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

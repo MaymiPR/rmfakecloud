@@ -64,6 +64,7 @@ pub struct Runner {
 
 pub struct Manager {
     st: Arc<crate::storage::Storage>,
+    db: Arc<crate::db::Db>,
     hub: Arc<crate::hub::Hub>,
     runners: Mutex<HashMap<String, Arc<Runner>>>,
 }
@@ -74,8 +75,8 @@ fn sha256(s: &str) -> String {
 }
 
 impl Manager {
-    pub fn new(st: Arc<crate::storage::Storage>, hub: Arc<crate::hub::Hub>) -> Arc<Manager> {
-        Arc::new(Manager { st, hub, runners: Mutex::new(HashMap::new()) })
+    pub fn new(st: Arc<crate::storage::Storage>, hub: Arc<crate::hub::Hub>, db: Arc<crate::db::Db>) -> Arc<Manager> {
+        Arc::new(Manager { st, db, hub, runners: Mutex::new(HashMap::new()) })
     }
 
     fn dir(&self, uid: &str) -> anyhow::Result<PathBuf> {
@@ -157,7 +158,7 @@ impl Manager {
                 if guard.is_none() {
                     let Some(cfg) = self.config(&r.uid) else { break };
                     let state = self.dir(&r.uid).map(|d| d.join("state.json")).unwrap_or_default();
-                    match Engine::open(self.st.clone(), self.hub.clone(), &r.uid, cfg.link, state).await {
+                    match Engine::open(self.st.clone(), self.hub.clone(), Some(self.db.clone()), &r.uid, cfg.link, state).await {
                         Ok(e) => *guard = Some(e),
                         Err(e) => {
                             *r.error.lock().unwrap() = Some(format!("the vault cannot be reached: {e}"));
@@ -447,7 +448,7 @@ async fn action(State(app): State<S>, web: Web, body: Bytes) -> Response {
                 let (mode, m) = e.switch_note(a.target.as_deref().unwrap_or(""), a.to.as_deref().unwrap_or("toggle")).await?;
                 format!("{} on the reMarkable; {m}", if mode == "notebook" { "a notebook" } else { "a PDF" })
             }
-            t @ ("allow" | "resume" | "emptyTrash") => {
+            t @ ("allow" | "resume" | "emptyTrash" | "archive") => {
                 e.request(t, a.target.as_deref(), a.kind.as_deref(), a.to.as_deref(), "the web ui").await;
                 "done".into()
             }
@@ -589,6 +590,49 @@ async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) ->
     }
 }
 
+#[derive(Deserialize)]
+struct ArchiveReq {
+    id: String,
+}
+
+/// POST /obsidian/api/archive {"id"} with "Authorization: Bearer <token>": "Archive" in the reMarkable's More menu.
+/// Any document goes to this server's archive; a note or notebook it belongs to stays in the vault and stops syncing.
+async fn tablet_archive(State(app): State<S>, headers: HeaderMap, body: Bytes) -> Response {
+    let token = headers.get("authorization").and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("").trim().to_string();
+    if token.len() < 32 {
+        return err(StatusCode::UNAUTHORIZED, "the token is missing or too short");
+    }
+    let hash = sha256(&token);
+    let m = &app.obsidian;
+    let users: Vec<String> = m.runners.lock().unwrap().keys().cloned().collect();
+    let Some(uid) = users.into_iter().find(|u| m.config(u).is_some_and(|c| !c.token_sha256.is_empty() && c.token_sha256 == hash)) else {
+        return err(StatusCode::UNAUTHORIZED, "the server refused the token");
+    };
+    let a: ArchiveReq = match serde_json::from_slice(&body) {
+        Ok(a) => a,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
+    let id = a.id.trim_matches(['{', '}']).to_string();
+    let Some(r) = m.runner(&uid) else { return err(StatusCode::SERVICE_UNAVAILABLE, "the server is still starting; try again in a moment") };
+    let mut g = r.engine.lock().await;
+    let Some(e) = g.as_mut() else { return err(StatusCode::SERVICE_UNAVAILABLE, "the server is still starting; try again in a moment") };
+    let res = e.archive_doc(&id);
+    match &res {
+        Ok(msg) => e.say(format!("Archive: {msg}, asked for from the reMarkable")),
+        Err(x) => e.say(format!("Archive: {id}: could not be archived: {x}")),
+    }
+    e.save_state();
+    e.acc.notify();
+    drop(g);
+    match res {
+        Ok(message) => {
+            app.events.publish(&uid, "doc.archived", json!({"id": id}));
+            Json(json!({"ok": true, "message": message})).into_response()
+        }
+        Err(x) => err(StatusCode::NOT_FOUND, format!("{x:#}")),
+    }
+}
+
 pub fn routes() -> Router<S> {
     Router::new()
         .route("/ui/api/obsidian", get(overview).delete(disconnect))
@@ -601,6 +645,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/obsidian/migrate", post(migrate))
         .route("/ui/api/obsidian/conflicts/{id}", get(conflict))
         .route("/obsidian/api/switch", post(tablet_switch))
+        .route("/obsidian/api/archive", post(tablet_archive))
         .route("/obsidian/api/health", get(|| async { Json(json!({"ok": true})) }))
 }
 

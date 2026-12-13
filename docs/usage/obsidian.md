@@ -131,6 +131,20 @@ reMarkable's Obsidian folder. It asks this server, at your address followed by `
 
 A new `config.qml` replaces the old one. The server answers the patch at `/obsidian/api/switch`; it needs no other port.
 
+## Archiving on the server
+
+A document can go to this server's archive (the web app's **Archive**, where **Restore** brings it back), off the
+reMarkable:
+
+- in the Obsidian settings, **Notes and notebooks**, **Sent notes**, **Archive** beside a note;
+- in Obsidian with the rMObsidian plugin, **Archive on the server** in a note's right-click menu or the command
+  palette, for a sent note or a note made from a notebook;
+- on the reMarkable with rMObsidian's menu entry, **Archive on the server** under **More**, for any one held document.
+  It asks this server at `/obsidian/api/archive` with the same token as the switch.
+
+The note it came from or went to stays in the vault and no longer syncs; it is listed under **Removing**, **No longer
+synced**, where **Sync again** sends a new copy.
+
 ## Moving from the rMObsidian Server
 
 The rMObsidian Server and this integration must not run at the same time on one vault.

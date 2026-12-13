@@ -40,6 +40,8 @@ pub struct Account {
     pub st: Arc<Storage>,
     pub uid: String,
     pub hub: Arc<crate::hub::Hub>,
+    /// lists archived documents on the web app's Archive page; without it (tests) they are archived unlisted
+    db: Option<Arc<crate::db::Db>>,
     changed: bool,
 }
 
@@ -117,8 +119,8 @@ pub fn pdf_pages(content: &serde_json::Value) -> Vec<(String, Option<usize>)> {
 }
 
 impl Account {
-    pub fn new(st: Arc<Storage>, uid: &str, hub: Arc<crate::hub::Hub>) -> Account {
-        Account { st, uid: uid.to_string(), hub, changed: false }
+    pub fn new(st: Arc<Storage>, uid: &str, hub: Arc<crate::hub::Hub>, db: Option<Arc<crate::db::Db>>) -> Account {
+        Account { st, uid: uid.to_string(), hub, db, changed: false }
     }
 
     /// Tells the tablets to sync when something was changed since the last call.
@@ -314,6 +316,19 @@ impl Account {
         listing.by_id.insert(d.id.clone(), node.clone());
         listing.docs.insert(path, node);
         Ok(d.id)
+    }
+
+    /// Moves a document into this server's archive, as the web app's Archive does: off the reMarkable, restorable
+    /// from the Archive page. Returns its name.
+    pub fn archive(&mut self, listing: &mut Listing, id: &str) -> Result<String> {
+        let (name, typ, size) = self.st.archive_document(&self.uid, id)?;
+        if let Some(db) = &self.db {
+            db.archive_add(&self.uid, id, &name, &typ, size)?;
+        }
+        self.changed = true;
+        listing.docs.retain(|_, n| n.id != id);
+        listing.by_id.remove(id);
+        Ok(name)
     }
 
     /// Moves or renames a document. `to` is its new path.
