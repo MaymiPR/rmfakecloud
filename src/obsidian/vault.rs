@@ -339,6 +339,14 @@ impl Vault {
         let v = self.get_json(&url).await?;
         let mut out = Vec::new();
         for row in v["results"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            if row["deleted"].as_bool() == Some(true) {
+                // removed from the database (not LiveSync's own way of deleting): known only by its id
+                let id = row["id"].as_str().unwrap_or("").to_string();
+                if !id.starts_with("h:") {
+                    out.push(Entry { id, rev: String::new(), path: String::new(), ctime: 0, mtime: 0, size: 0, kind: String::new(), children: vec![], deleted: true });
+                }
+                continue;
+            }
             if let Ok(Some(e)) = self.entry_of(&row["doc"]) {
                 out.push(e);
             }

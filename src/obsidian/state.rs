@@ -119,6 +119,9 @@ impl Settings {
     /// The settings written into `base` (the file as it is), keeping whatever else it holds.
     pub fn to_json(&self, base: &Value) -> Value {
         let mut v = if base.is_object() { base.clone() } else { json!({}) };
+        if v.get("version").is_none() {
+            v["version"] = 1.into();
+        }
         v["paused"] = self.paused.into();
         v["send"] = json!(self.send);
         v["import"] = json!(self.import);

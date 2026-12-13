@@ -103,6 +103,51 @@ async fn the_flows_against_couchdb() {
     let raw = files.iter().find(|(k, _)| k.ends_with(".rm")).unwrap().1;
     assert_eq!(rmtext::page_text(raw).unwrap().0, "# Plan\n- [x] milk\nnew **line**\nHello **there**");
 
+    // the same page changed on the reMarkable and in the vault before the two met: both kept, then chosen
+    let files = e.acc.files(nb_id).unwrap();
+    let (rm_name, raw) = files.iter().find(|(k, _)| k.ends_with(".rm")).map(|(k, v)| (k.clone(), v.clone())).unwrap();
+    let mut f = rmtext::RmFile::parse(&raw).unwrap();
+    rmtext::apply_text(&mut f, "# Plan\n- [x] milk\nnew **line**\nHello **there**\nfrom the tablet", &tablet).unwrap();
+    e.acc.put_files(nb_id, &[(rm_name, f.to_bytes())]).unwrap();
+    let body = e.read_text(page_note).await.unwrap();
+    e.vault.write(page_note, body.replace("Hello **there**", "Hello **there**\nfrom the vault").as_bytes(), OLD + 2000).await.unwrap();
+    e.run_once().await.unwrap();
+    assert_eq!(e.state.conflicts.len(), 1, "{:?}", e.log);
+    let c = e.state.conflicts[0].clone();
+    assert!(e.read_text(&c.note).await.unwrap().contains("from the tablet"), "the note holds the reMarkable's version");
+    assert!(e.read_text(&c.copy).await.unwrap().contains("from the vault"), "the vault's version is beside it");
+    e.settle(&c.id, "both").await.unwrap();
+    let both = e.read_text(page_note).await.unwrap();
+    assert!(both.contains("from the tablet") && both.contains("from the vault"), "{both}");
+    assert!(e.state.conflicts.is_empty() && !e.exists(&c.copy));
+    // the joined note goes to the reMarkable at the next pass
+    e.vault.write(page_note, both.as_bytes(), OLD + 3000).await.unwrap();
+    e.run_once().await.unwrap();
+    let files = e.acc.files(nb_id).unwrap();
+    let raw = files.iter().find(|(k, _)| k.ends_with(".rm")).unwrap().1;
+    let now = rmtext::page_text(raw).unwrap().0;
+    assert!(now.contains("from the tablet") && now.contains("from the vault"), "{now}");
+
+    // with "join", edits in different places are joined by themselves
+    let mut settings = serde_json::json!({"import": {"Work": true}, "send": {"Notes": true}, "conflicts": {"mode": "join"}});
+    e.vault.write(SETTINGS_FILE, settings.to_string().as_bytes(), OLD).await.unwrap();
+    let files = e.acc.files(nb_id).unwrap();
+    let (rm_name, raw) = files.iter().find(|(k, _)| k.ends_with(".rm")).map(|(k, v)| (k.clone(), v.clone())).unwrap();
+    let mut f = rmtext::RmFile::parse(&raw).unwrap();
+    let tablet_text = rmtext::page_text(&raw).unwrap().0.replace("# Plan", "# Plan for the week");
+    rmtext::apply_text(&mut f, &tablet_text, &tablet).unwrap();
+    e.acc.put_files(nb_id, &[(rm_name, f.to_bytes())]).unwrap();
+    let body = e.read_text(page_note).await.unwrap();
+    e.vault.write(page_note, body.replace("from the vault", "from the vault, edited").as_bytes(), OLD + 4000).await.unwrap();
+    e.run_once().await.unwrap();
+    assert!(e.state.conflicts.is_empty(), "{:?}", e.log);
+    let files = e.acc.files(nb_id).unwrap();
+    let raw = files.iter().find(|(k, _)| k.ends_with(".rm")).unwrap().1;
+    let now = rmtext::page_text(raw).unwrap().0;
+    assert!(now.contains("# Plan for the week") && now.contains("from the vault, edited"), "{now}");
+    settings["conflicts"]["mode"] = "ask".into();
+    e.vault.write(SETTINGS_FILE, settings.to_string().as_bytes(), OLD).await.unwrap();
+
     // editing the note as a notebook, and back
     e.switch_note("Notes/Trip.md", "notebook").await.unwrap();
     let listing = e.acc.list().unwrap();
@@ -146,10 +191,30 @@ async fn the_flows_against_couchdb() {
     assert!(!e.acc.list().unwrap().docs.contains_key("Obsidian/Notes/Gone"));
     assert!(e.log.iter().any(|l| l.contains("moved to the reMarkable's trash")), "{:?}", e.log);
 
+    // many removals at once wait for an OK
+    for k in 0..6 {
+        e.vault.write(&format!("Notes/Many {k}.md"), b"x", OLD).await.unwrap();
+    }
+    e.run_once().await.unwrap();
+    for k in 0..6 {
+        e.vault.delete(&format!("Notes/Many {k}.md")).await.unwrap();
+    }
+    e.run_once().await.unwrap();
+    let waiting = e.state.waiting.clone().expect("six removals wait");
+    assert_eq!(waiting.count, 6);
+    assert!(e.acc.list().unwrap().docs.contains_key("Obsidian/Notes/Many 0"));
+    e.request("allow", Some(&waiting.id), None, None, "the test").await;
+    e.run_once().await.unwrap();
+    assert!(e.state.waiting.is_none() && !e.acc.list().unwrap().docs.contains_key("Obsidian/Notes/Many 0"));
+
     // the notebook deleted on the reMarkable: its notes go to the vault's trash
     st.delete_blob_document(uid, nb_id).unwrap();
     e.run_once().await.unwrap();
     assert!(!e.exists(cover));
     assert!(e.index.keys().any(|p| p.starts_with("reMarkable/Trash/Work/Week/")), "{:?}", e.index.keys().collect::<Vec<_>>());
-    assert_eq!(e.state.trash.len(), 1);
+    assert!(e.state.trash.iter().any(|t| t.from == "reMarkable/Work/Week"), "{:?}", e.state.trash);
+    // and come back from there
+    let id = e.state.trash.iter().find(|t| t.from == "reMarkable/Work/Week").unwrap().id.clone();
+    assert_eq!(e.restore(&id).await.unwrap(), "reMarkable/Work/Week");
+    assert!(e.exists(cover));
 }

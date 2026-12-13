@@ -177,6 +177,7 @@ The same is in the web ui under **Users and server**, and each person changes th
 | `users/<name>/.userprofile` | The account: password hash, email, administrator, integrations ([usage/userprofile.md](usage/userprofile.md)) |
 | `users/<name>/sync/` | The documents, as the reMarkable syncs them (sync 1.5) |
 | `users/<name>/archive/` | Documents archived from the web ui |
+| `users/<name>/obsidian/` | The Obsidian integration: `config.json` (the vault's address and keys, the hash of the tablet switch's token) and `state.json` (what was synced) ([usage/obsidian.md](usage/obsidian.md)). Only this server reads it |
 | `users/.renamed.json` | Former account names, so tablets paired before a rename keep working |
 | `rmfakecloud.db` | History, sent emails, shares, device names, the archive list, the text of pages for search. Deleting it loses those lists (the text is read again), never a document |
 | `templates/` | The reMarkable's page templates, copied from it. Only this server reads them |

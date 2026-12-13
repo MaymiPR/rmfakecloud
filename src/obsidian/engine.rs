@@ -19,8 +19,9 @@ pub const EDIT_TAG: &str = "Edit";
 pub const SEND_ROOT: &str = "Obsidian";
 pub const ARCHIVE: &str = "Obsidian/Archive";
 pub const VAULT_TRASH: &str = "reMarkable/Trash";
-/// Folders on the reMarkable that are never brought into the vault.
-pub const EXCLUDED_TOP: [&str; 1] = ["Obsidian"];
+/// Folders on the reMarkable that are never brought into the vault: the notes sent from the vault, and the recipes
+/// of rMPaprika (as rMObsidian has it).
+pub const EXCLUDED_TOP: [&str; 2] = ["Obsidian", "Kitchen"];
 pub const REMOVAL_BRAKE: usize = 5;
 const STATUS_EVERY: f64 = 300.0;
 const STATUS_LOG_EVERY: f64 = 20.0;
@@ -172,7 +173,10 @@ impl Engine {
         }
         let (changed, seq) = self.vault.changes(&self.since, None).await?;
         for e in changed {
-            if e.deleted {
+            if e.deleted && e.path.is_empty() {
+                // removed from the database altogether: known only by its id
+                self.index.retain(|_, old| old.id != e.id);
+            } else if e.deleted {
                 if self.index.get(&e.path).is_some_and(|old| old.id == e.id) {
                     self.index.remove(&e.path);
                 }
@@ -372,7 +376,7 @@ impl Engine {
             "server": VERSION,
             "ok": self.ok,
             "paused": self.settings.paused,
-            "settingsFrom": if self.settings_from_file { "file" } else { "server" },
+            "settingsFrom": if self.settings_from_file { "file" } else { "note" },
             "remarkableFolders": rm,
             "vaultFolders": vault_folders,
             "choices": {"send": explicit(&self.settings.send), "import": explicit(&self.settings.import)},

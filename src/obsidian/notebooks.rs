@@ -121,6 +121,11 @@ impl Engine {
 
     /// Brings one notebook into the vault. Returns what happened, in words.
     pub async fn import_notebook(&mut self, id: &str, name: &str, folder: &str, stamp: &str, folders: &[String]) -> Result<String> {
+        // PDFs and ebooks belong to flow 2: their version is remembered, nothing is read
+        if self.listing.by_id.get(id).is_some_and(|n| n.file_type != "notebook") {
+            self.state.notebooks.insert(id.to_string(), Notebook { stamp: Some(stamp.into()), kind: Some("other".into()), ..Default::default() });
+            return Ok("skipped (not a notebook)".into());
+        }
         let dir = self.resolve_notebook_dir(id, name, folder, folders).await?;
         let cover = cover_of(&dir);
         let pdir = pages_dir(&dir);

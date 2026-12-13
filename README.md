@@ -52,6 +52,8 @@ original Go server stays in the repository as the reference: every change is che
 - **More than one person.** Accounts with administrators, a copy of a document shared with someone else's reMarkable,
   each person's history and sent emails.
 - **Live.** The page follows every sync as it happens.
+- **Obsidian.** Notes of an Obsidian vault arrive on the reMarkable as PDFs, notebooks come back as notes, and edits
+  go both ways, with the vault synced by Self-hosted LiveSync ([usage/obsidian.md](docs/usage/obsidian.md)).
 
 <p align="center">
   <img src="docs/screenshots/reader.png" alt="A notebook open in the web app: one line written with each of the reMarkable's pens" width="49%">
@@ -176,7 +178,7 @@ are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 | [remarkable/setup.md](docs/remarkable/setup.md), [desktop-client.md](docs/remarkable/desktop-client.md) | Pointing a reMarkable or the desktop app at the server |
 | [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | A reMarkable that does not sync, one link at a time |
 | [install/](docs/install) | nginx, Apache, fail2ban, Helm, access from outside your network |
-| [usage/](docs/usage) | Accounts and their files, integrations, sync 1.5, passcode reset, the browser extension |
+| [usage/](docs/usage) | Accounts and their files, integrations, Obsidian, sync 1.5, passcode reset, the browser extension |
 | [RENDERING.md](docs/RENDERING.md), [RUST-SERVER.md](docs/RUST-SERVER.md) | How notebooks are drawn; the Rust server and its differences from the original |
 
 ## Building from source

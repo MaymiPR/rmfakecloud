@@ -1,0 +1,132 @@
+# Obsidian
+
+The server keeps a reMarkable and an [Obsidian](https://obsidian.md/) vault in step, the way
+[rMObsidian](https://github.com/MaymiPR/rmobsidian) does, without a server of its own:
+
+- **Notes to the reMarkable.** The notes of the vault folders you choose arrive on the reMarkable as PDFs the size of
+  its screen, in its folder **Obsidian**, with the same folders below it. An edit in Obsidian redraws the PDF.
+- **Notebooks to the vault.** The notebooks of the reMarkable folders you choose become notes in the vault's folder
+  **reMarkable**: one note per notebook, one note per page with the page's image and its typed text.
+- **Edits back.** Text typed into a page note goes onto that reMarkable page; a new page note named like the next page
+  becomes a new page.
+- **Editing a note on the reMarkable.** A sent note can be switched to a notebook holding its text, which the
+  reMarkable's keyboard edits; what is typed there goes into the note. The switch back draws the PDF again.
+- **Handwriting back.** Pages written or highlighted on a sent note come back as an ink note beside the original.
+
+The vault is read and written where [Self-hosted LiveSync](https://github.com/vrtmrz/obsidian-livesync) keeps it, in
+its CouchDB database, so the vault must sync with LiveSync. End-to-end encryption and hidden file names are supported.
+
+## Connect
+
+1. In Obsidian, open **Settings**, **Self-hosted LiveSync**, **Setup**, and choose **Copy current settings as a new
+   setup URI**. Pick a passphrase for the URI.
+2. In the web app, **Integrations**, **Add integration**, kind **Obsidian vault**. Paste the URI and its passphrase,
+   then **Connect the vault**.
+
+The server opens the database before it keeps anything, and says what is wrong when it cannot: a database LiveSync has
+not set up yet, a wrong passphrase, or an address the server cannot reach. The vault's address and keys are kept on the
+server for your account only, in `users/<name>/obsidian/config.json` (readable by the server alone). An **Obsidian** tab
+appears in the sidebar.
+
+Nothing syncs until you choose folders on that page.
+
+## The Obsidian page
+
+| Part | What it does |
+|---|---|
+| Status | Running, paused, or the last sync failed and why; how many notebooks and notes sync; the recent activity. **Sync now** starts a pass at once |
+| Removals waiting | More than five removals at once wait for **Allow these removals**: so many can be a fault (a vault briefly empty) rather than your doing |
+| Changed in both places | Notes changed on the reMarkable and in the vault before the two met. **Compare** shows both; keep one, or keep both (every line of either version, once, in order) |
+| What syncs | **Pause everything**; the vault folders to send and the reMarkable folders to bring in. A folder follows its parent until you choose for it |
+| Changed in both places (setting) | Always ask; join what can be joined and ask about the rest; or join and let the reMarkable or the vault win the rest |
+| Notes on the reMarkable | Text size of the PDFs; whether handwriting comes back; switching a sent note to a notebook and back |
+| Notebooks in the vault | Whether edits in the vault change the reMarkable; whether typed pages get an image |
+| Removing | What happens when a copy is deleted (keep the original, bring the copy back, or delete the original too); trash or delete for good; the vault's trash with **Restore**; what no longer syncs, with **Sync again** |
+| Switching on the reMarkable | The token and `config.qml` for rMObsidian's tablet patch |
+| The vault | Its database, bringing over the rMObsidian Server's state, **Disconnect** |
+
+Every setting is written to the rMObsidian plugin's settings file in the vault (`reMarkable/rMObsidian settings.json`),
+and the status to `reMarkable/rMObsidian status.json`, so the plugin, when installed, shows and changes the same
+settings from inside Obsidian. The plugin is not needed.
+
+A pass runs when a reMarkable syncs, a few seconds after the vault changes, and every two minutes. A note is sent once
+it has been still for 10 seconds, an edited page note after 3 seconds.
+
+## What lands where
+
+| On the reMarkable | In the vault |
+|---|---|
+| `Obsidian/<folders>/<note>`: a sent note | `<folders>/<note>.md` |
+| `Obsidian/<folders>/<note> (ink <date>)`: a copy you wrote on, kept when the note changed | |
+| `Obsidian/Archive/...`: copies with handwriting, kept when their note was removed | |
+| `<folders>/<notebook>` | `reMarkable/<folders>/<notebook>/<notebook>.md`: your own text above **## Pages**, the list of pages below it |
+| | `reMarkable/<folders>/<notebook>/<notebook> Pages/Page 01.md`: the page's image, then its typed text |
+| | `reMarkable/<folders>/<notebook>/<notebook> Images/Page 01-<hash>.svg` |
+| Handwriting on `Obsidian/<folders>/<note>` | `<folders>/<note>/<note> (ink).md` beside the note, which moves into that folder, and `reMarkable/Ink/<folders>/<note>.pdf` |
+
+The reMarkable folders **Obsidian** and **Kitchen** (rMPaprika's recipes) are never brought into the vault. A notebook
+whose note starts with the front matter `remarkable: frozen` is left as it is.
+
+## Notes as PDFs
+
+Obsidian's own syntax is drawn: embedded images and notes (two levels deep, a heading or a block of a note), wiki links
+as their label, highlights, tags, callouts in their type's colour, check boxes, tables, footnotes, strikethrough and
+code with colours. Maths is written with Unicode symbols (Greek letters, operators, fractions as a/b, simple sub- and
+superscripts). Mermaid, Dataview and other plugin blocks need Obsidian to draw them; they show as written, under a
+label. Images in PNG, JPEG, GIF, WebP and BMP are drawn; an SVG image shows as its name.
+
+## Edits from the vault
+
+Bold and italic reach the reMarkable a step after the words they mark (the reMarkable applies a formatting code only
+to letters it already has), so a page with new bold words changes twice, about 10 seconds apart. Ticking a check box
+ticks the boxes below it, as on the reMarkable. Handwriting on a page is never touched.
+
+When the same page changed on the reMarkable too, the setting **When a note is changed on the reMarkable and in the
+vault** decides: the reMarkable's version goes into the note and yours is kept beside it as `<note> (copy).md` until you
+choose, or edits in different places are joined.
+
+## Editing a note on the reMarkable
+
+**Edit as notebook** (on the Obsidian page, in the plugin, or from the reMarkable with the patch below) swaps the PDF
+for a one-page notebook holding the note's text. Tables, images, code and other blocks the reMarkable cannot show are a
+one-line stand-in such as `{table 1: shown in the PDF, edit it in Obsidian}`; they stay in the note as they are, also
+when the stand-in is deleted. **Back to PDF** draws the PDF from the note as it is then. A PDF or notebook with
+handwriting is kept beside the new one.
+
+Without the patch, the reMarkable's own tags do the same: tag the sent document `Edit` for a notebook, remove the tag
+for the PDF.
+
+### The switch in the reMarkable's menu
+
+rMObsidian's patch for reMarkable software 3.29.1 (it needs [xovi](https://github.com/asivery/xovi) with
+qt-resource-rebuilder) adds **Edit as notebook** and **Back to PDF** under **More** for a document held in the
+reMarkable's Obsidian folder. It asks this server, at your address followed by `/obsidian`.
+
+1. On the Obsidian page, **Make a token for the reMarkable**. The token is shown once.
+2. Save the lines shown as `/home/root/.config/rmobsidian/config.qml` on the reMarkable.
+3. Copy `rmobsidian-3.29.qmd` from rMObsidian's `remarkable` folder to
+   `/home/root/xovi/exthome/qt-resource-rebuilder/` on the reMarkable, then restart xovi.
+
+A new token replaces the old one. The server answers the patch at `/obsidian/api/switch`; it needs no other port.
+
+## Moving from the rMObsidian Server
+
+The rMObsidian Server and this integration must not run at the same time on one vault.
+
+1. Stop the rMObsidian Server.
+2. Connect the vault here, and before choosing any folder, **Bring over rMObsidian's state** with its `state.json`.
+   Notebooks, sent notes, ink, the trash and conflicts carry over, so nothing is brought in or sent twice; the folder
+   choices are in the plugin's settings file already.
+3. The first pass looks at every notebook and ink note once more and draws their images again.
+
+The tablet patch keeps working with a token made here.
+
+## Removing
+
+A copy on the reMarkable goes to the reMarkable's own trash; in the vault, to `reMarkable/Trash`, emptied after 30 days.
+**Delete for good**, once agreed to, deletes instead. A document with handwriting on it is never removed: it moves to
+`Obsidian/Archive`. Switching a folder off removes its copies at once; anything that disappears is planned and carried
+out at the end of a pass.
+
+**Disconnect** stops the syncing and forgets the vault's keys. Notes and notebooks stay where they are; what was synced
+is remembered, so connecting again carries on.
