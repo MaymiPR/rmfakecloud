@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const IMPORT_DIR: &str = "reMarkable";
 pub const SETTINGS_FILE: &str = "reMarkable/rMObsidian settings.json";
@@ -309,6 +309,9 @@ pub struct Ink {
     pub stamp: String,
     pub files: Vec<String>,
     pub v: u32,
+    /// the document the files were drawn from: a later document at the same place leaves them alone
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -353,6 +356,9 @@ pub struct State {
     pub edit_base: BTreeMap<String, String>,
     /// removals allowed from the web ui or the plugin (rMObsidian kept these in memory)
     pub approved: Vec<String>,
+    /// folders made for a note and its ink ("Trip/" for "Trip.md"): they stay the note's, also without an ink note
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub note_folders: BTreeSet<String>,
 }
 
 impl State {

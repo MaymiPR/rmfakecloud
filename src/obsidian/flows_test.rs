@@ -287,7 +287,23 @@ async fn the_flows_against_couchdb() {
     let docs = e.acc.list().unwrap().docs;
     assert!(docs["Obsidian/Notes/Draw"].file_type == "pdf" && !docs.keys().any(|k| k.contains("Draw (notebook")), "{:?}", docs.keys().collect::<Vec<_>>());
     e.run_once().await.unwrap();
-    assert!(e.exists("Notes/Draw/Draw (ink notebook).md"), "the notebook's handwriting stays in the vault: {:?}", e.log);
+    // kept for good under a dated name, in place of the live one
+    let kept = |e: &Engine| e.index.keys().find(|k| k.starts_with("Notes/Draw/Draw (ink notebook ") && k.ends_with(".md")).cloned();
+    assert!(kept(&e).is_some() && !e.exists("Notes/Draw/Draw (ink notebook).md"), "the notebook's handwriting stays in the vault: {:?}", e.log);
+    // a new notebook of the same note, not written on yet, leaves it alone, and the note stays sent from its folder
+    assert_eq!(e.switch_note("Notes/Draw/Draw.md", "notebook").await.unwrap().0, "notebook");
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    assert!(kept(&e).is_some(), "the archived notebook's ink note stays: {:?}", e.log);
+    assert!(e.acc.list().unwrap().docs.contains_key("Obsidian/Notes/Draw"), "the note is still sent: {:?}", e.log);
+    assert!(!e.log.iter().any(|l| l.contains("Draw") && l.contains("no longer sent")), "{:?}", e.log);
+    // a folder the server made for a note stays the note's, also without an ink note in it
+    let k = kept(&e).unwrap();
+    e.vault.delete(&k).await.unwrap();
+    e.run_once().await.unwrap();
+    assert!(e.is_note_folder("Notes/Draw") && e.acc.list().unwrap().docs.contains_key("Obsidian/Notes/Draw"), "{:?}", e.log);
+    assert_eq!(e.switch_note("Notes/Draw/Draw.md", "toggle").await.unwrap().0, "pdf");
     st.restore_document(uid, &draw.id).expect("the notebook is in the server's archive");
 
     // a note ending in empty lines: the reMarkable shows the page without them

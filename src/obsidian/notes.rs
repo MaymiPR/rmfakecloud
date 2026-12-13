@@ -287,8 +287,14 @@ impl Engine {
         let note_kept = if let Some(node) = archived {
             // its handwriting goes into the vault first, then the notebook into this server's archive: nothing is
             // lost, and the reMarkable is left with the one PDF
-            let files = self.import_ink(&path, &node.id, true).await?;
-            self.state.ink.insert(format!("{path}#notebook"), Ink { stamp: node.stamp.clone(), files: files.clone(), v: INK_VERSION });
+            // kept for good under a dated name: a notebook made later from the same note has its own ink note
+            let when = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
+            let files = self.import_ink(&path, &node.id, true, Some(&when)).await?;
+            if let Some(live) = self.state.ink.remove(&format!("{path}#notebook")).filter(|k| k.id == node.id || k.id.is_empty()) {
+                for f in live.files.iter().filter(|f| !files.contains(f) && self.exists(f)).cloned().collect::<Vec<_>>() {
+                    self.delete(&f).await?;
+                }
+            }
             self.acc.archive(&mut self.listing, &node.id)?;
             let where_ink = files.iter().find(|f| f.ends_with(".md")).map(|f| format!(" as {}", stem_of(f))).unwrap_or_default();
             format!("; its handwriting is in the vault{where_ink}, and the notebook is in Archive")
@@ -704,6 +710,9 @@ impl Engine {
         let Some(rel) = rel else { return Ok(None) };
         let dest = format!("{note_dir}/{}", base_of(&rel));
         if parent_of(&rel) == note_dir || !self.exists(&rel) {
+            if parent_of(&rel) == note_dir {
+                self.state.note_folders.insert(note_dir.to_string());
+            }
             return Ok(Some(rel));
         }
         if self.exists(&dest) {
@@ -711,6 +720,7 @@ impl Engine {
             return Ok(Some(rel));
         }
         self.rename(&rel, &dest).await?;
+        self.state.note_folders.insert(note_dir.to_string());
         if let Some(k) = self.state.sent.remove(&rel) {
             self.state.sent.insert(dest.clone(), k);
         }
@@ -725,7 +735,9 @@ impl Engine {
     /// a note beside the original showing the pages written on. Returns the vault files it wrote.
     /// `notebook`: the copy is a note switched to a notebook; its ink note and PDF get names of their own
     /// ("<note> (ink notebook)", "<note> (notebook).pdf"), so the PDF it turns back into keeps its own.
-    async fn import_ink(&mut self, path: &str, id: &str, notebook: bool) -> Result<Vec<String>> {
+    /// `kept`: the notebook is leaving for the archive, and its ink is kept for good under a dated name
+    /// ("<note> (ink notebook 2026-12-13 1417)"), which no later document at the same place touches.
+    async fn import_ink(&mut self, path: &str, id: &str, notebook: bool, kept: Option<&str>) -> Result<Vec<String>> {
         let rest = &path[SEND_ROOT.len() + 1..];
         let (mut folder, name) = match rest.rsplit_once('/') {
             Some((f, n)) => (f.to_string(), n.to_string()),
@@ -740,10 +752,14 @@ impl Engine {
             folder = folder["Archive".len()..].trim_matches('/').to_string();
         }
         let original = INK_SUFFIX.replace(&name, "").to_string();
-        let note_name = if INK_NOTE.is_match(&name) { name.clone() } else if notebook { format!("{name} (ink notebook)") } else { format!("{name} (ink)") };
+        let tag = match kept {
+            Some(when) => format!("notebook {when}"),
+            None => "notebook".to_string(),
+        };
+        let note_name = if INK_NOTE.is_match(&name) { name.clone() } else if notebook { format!("{name} (ink {tag})") } else { format!("{name} (ink)") };
         let note_dir = join(&folder, &safe_name(&original));
         let note = self.ink_home(&note_dir, &safe_name(&note_name));
-        let pdf_path = if notebook { format!("{ink_dir}/{} (notebook).pdf", safe_name(&name)) } else { format!("{ink_dir}/{}.pdf", safe_name(&name)) };
+        let pdf_path = if notebook { format!("{ink_dir}/{} ({tag}).pdf", safe_name(&name)) } else { format!("{ink_dir}/{}.pdf", safe_name(&name)) };
         let content = self.acc.content(id)?;
         let files = self.acc.files(id)?;
         let mut pages = Vec::new();
@@ -754,12 +770,8 @@ impl Engine {
                 }
             }
         }
+        // nothing written on: the caller takes away what this same document wrote before, and nothing else
         if pages.is_empty() {
-            for f in [note.clone(), pdf_path.clone()] {
-                if self.exists(&f) {
-                    self.delete(&f).await?;
-                }
-            }
             return Ok(vec![]);
         }
         let pdf = self.acc.pdf_with_ink(id)?;
@@ -768,7 +780,7 @@ impl Engine {
         // PDF under them, and are shown from it
         let mut images: HashMap<usize, String> = HashMap::new();
         if notebook {
-            let dir = format!("{ink_dir}/{} (notebook) Pages", safe_name(&name));
+            let dir = format!("{ink_dir}/{} ({tag}) Pages", safe_name(&name));
             for f in self.under(&dir) {
                 self.delete(&f).await?;
             }
@@ -834,12 +846,23 @@ impl Engine {
             if known.as_ref().is_some_and(|k| k.stamp == stamp && k.v == INK_VERSION && k.files.iter().all(|f| self.exists(f))) {
                 continue;
             }
-            match self.import_ink(&path, &id, notebook).await {
+            match self.import_ink(&path, &id, notebook, None).await {
                 Ok(files) => {
                     if !files.is_empty() {
                         self.say(format!("Ink: {path}: handwriting brought back"));
+                    } else if let Some(k) = known.filter(|k| k.id == id || (k.id.is_empty() && !notebook)) {
+                        // this document's handwriting was erased: its ink note goes. One drawn from an earlier
+                        // document at the same place (a notebook now in the archive) stays.
+                        let mut gone = 0;
+                        for f in k.files.iter().filter(|f| self.exists(f)).cloned().collect::<Vec<_>>() {
+                            self.delete(&f).await?;
+                            gone += 1;
+                        }
+                        if gone > 0 {
+                            self.say(format!("Ink: {path}: no handwriting left, its ink note is taken away"));
+                        }
                     }
-                    self.state.ink.insert(key, Ink { stamp, files, v: INK_VERSION });
+                    self.state.ink.insert(key, Ink { stamp, files, v: INK_VERSION, id });
                 }
                 Err(e) => self.say(format!("Ink: {path}: ERROR {e}")),
             }
