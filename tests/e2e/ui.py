@@ -414,7 +414,7 @@ with sync_playwright() as p:
         page.wait_for_url("**/integrations/obsidian", timeout=15000)
         check(True, "the Obsidian row in Integrations opens its settings")
         page.locator("button.ob-nav", has=page.locator("strong", has_text="Switching on the reMarkable")).click()
-        page.wait_for_selector("text=Put both files in place", timeout=15000)
+        page.wait_for_selector("text=Put the files in place", timeout=15000)
         check("config.qml" in page.inner_text("pre[aria-label=Commands]"), "the switch page gives the commands that put its files on the reMarkable")
         page.get_by_role("button", name="Back").click()
         page.locator("button.ob-nav", has=page.locator("strong", has_text="The vault")).click()

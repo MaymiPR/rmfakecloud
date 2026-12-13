@@ -129,6 +129,13 @@ const PAGES = {
 const QMD = "rmobsidian-3.29.qmd";
 const QMD_URL = "https://github.com/MaymiPR/rMObsidian/releases/latest";
 const CONFIG_DIR = "/home/root/.config/rmobsidian";
+// the icons of the two archive entries in the reMarkable's More menu, as in rMObsidian's remarkable/ folder: a cloud
+// and a server, each with an arrow into it
+const ICON_START = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke="black" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">';
+const ICONS = {
+  "archive-cloud.svg": `${ICON_START}<path d="M14 30h-1a8 8 0 0 1-1-15.94A12 12 0 0 1 35 12.5 8 8 0 0 1 36 30h-2"/><path d="M24 45V26M18.5 31.5 24 26l5.5 5.5"/></svg>\n`,
+  "archive-server.svg": `${ICON_START}<rect x="8" y="4" width="32" height="10" rx="2"/><rect x="8" y="18" width="32" height="10" rx="2"/><path d="M14 9h.01M14 23h.01"/><path d="M24 45V33M18.5 38.5 24 33l5.5 5.5"/></svg>\n`,
+};
 const QMD_DIR = "/home/root/xovi/exthome/qt-resource-rebuilder";
 
 const parentOf = (p) => (p === "" ? null : p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : null);
@@ -300,7 +307,7 @@ function download(name, text) {
 }
 
 
-// The menu entry on the reMarkable: the settings file comes from here, and one block of commands puts both files in
+// The menu entry on the reMarkable: the settings file comes from here, and one block of commands puts the files in
 // place from the computer they were downloaded to.
 function SwitchPage({ url }) {
   const [made, setMade] = useState(null);
@@ -308,14 +315,20 @@ function SwitchPage({ url }) {
   useEffect(() => { try { localStorage.setItem("ob-tablet", tablet); } catch { /* the address is only a convenience */ } }, [tablet]);
   const make = async () => {
     if (made && !await confirm({ title: "Make a new file?", text: "The file made before stops working; the reMarkable then needs the new one.", action: "Make a new file" })) return;
-    apiService.obsidianToken().then((r) => { setMade(r); download("config.qml", r.configQml); toast.success("config.qml is downloaded"); }).catch((e) => toast.error(reason(e)));
+    apiService.obsidianToken().then((r) => {
+      setMade(r);
+      download("config.qml", r.configQml);
+      // one after the other: a browser may hold back downloads started at the same moment
+      Object.entries(ICONS).forEach(([name, svg], i) => setTimeout(() => download(name, svg), 400 * (i + 1)));
+      toast.success("config.qml and the two icons are downloaded");
+    }).catch((e) => toast.error(reason(e)));
   };
   const at = `root@${tablet.trim() || "10.11.99.1"}`;
   const commands = [
     `cd ~/Downloads`,
     `ssh ${at} "mkdir -p ${CONFIG_DIR} ${QMD_DIR}"`,
-    `scp config.qml ${QMD} ${at}:/tmp/`,
-    `ssh ${at} "mv /tmp/config.qml ${CONFIG_DIR}/ && chmod 600 ${CONFIG_DIR}/config.qml && mv /tmp/${QMD} ${QMD_DIR}/"`,
+    `scp config.qml archive-cloud.svg archive-server.svg ${QMD} ${at}:/tmp/`,
+    `ssh ${at} "cd /tmp && mv config.qml archive-cloud.svg archive-server.svg ${CONFIG_DIR}/ && chmod 600 ${CONFIG_DIR}/config.qml && cp ${CONFIG_DIR}/archive-cloud.svg ${CONFIG_DIR}/archive-cloud && cp ${CONFIG_DIR}/archive-server.svg ${CONFIG_DIR}/archive-server && mv ${QMD} ${QMD_DIR}/"`,
   ].join("\n");
   return (
     <>
@@ -324,7 +337,7 @@ function SwitchPage({ url }) {
           Hold a document in the reMarkable's Obsidian folder and open More: <strong>Edit as notebook</strong> or <strong>Back to PDF</strong>.
           This needs rMObsidian's menu entry on the reMarkable (software 3.29.1, with xovi and qt-resource-rebuilder). It asks this server at <code>{url}</code>.
         </p>
-        <Row name="1. The settings file" desc="config.qml holds this server's address and a token for the switch only. Making a new file stops the old one.">
+        <Row name="1. The settings file and icons" desc="config.qml holds this server's address and a token for the switch only; making a new file stops the old one. Two small icons come with it, for the archive entries in the More menu.">
           <button type="button" className="btn primary" onClick={make}><Icon name="download" />{made ? "Make and download again" : "Download config.qml"}</button>
         </Row>
         <Row name="2. The menu entry" desc={`${QMD}, from the latest release of rMObsidian. Save it in the same folder as config.qml.`}>
@@ -335,7 +348,7 @@ function SwitchPage({ url }) {
         </Row>
         <div className="ob-row ob-row-block">
           <span className="ob-row-text">
-            <strong>4. Put both files in place</strong>
+            <strong>4. Put the files in place</strong>
             <small>In a terminal on the computer that downloaded them (on Windows, PowerShell). Each command asks for the reMarkable's SSH password. Change the first line if your downloads go elsewhere.</small>
           </span>
           <div className="copy-line">

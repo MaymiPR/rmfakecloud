@@ -264,10 +264,33 @@ async fn the_flows_against_couchdb() {
     assert_eq!(e.sent_for_doc(&nb).as_deref(), Some("Notes/Shelf.md"), "{:?}", e.log);
     assert_eq!(e.switch_note("Notes/Shelf.md", "toggle").await.unwrap().0, "pdf");
 
+    // handwriting on a note edited as a notebook comes back too; Back to PDF puts the notebook in the archive
+    e.vault.write("Notes/Draw.md", b"Draw here", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    assert_eq!(e.switch_note("Notes/Draw.md", "notebook").await.unwrap().0, "notebook");
+    e.run_once().await.unwrap();
+    let draw = e.acc.list().unwrap().docs["Obsidian/Notes/Draw"].clone();
+    assert_eq!(draw.file_type, "notebook");
+    let mut content = e.acc.content(&draw.id).unwrap();
+    let pid = "dddddddd-0000-0000-0000-000000000001";
+    content["cPages"]["pages"].as_array_mut().unwrap().push(serde_json::json!({"id": pid, "idx": {"timestamp": "1:2", "value": "bz"}}));
+    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    e.acc.put_files(&draw.id, &[(format!("{}/{pid}.rm", draw.id), ink), (format!("{}.content", draw.id), content.to_string().into_bytes())]).unwrap();
+    e.run_once().await.unwrap();
+    assert!(e.exists("Notes/Draw/Draw (ink notebook).md") && e.exists("reMarkable/Ink/Notes/Draw (notebook).pdf"), "{:?} {:?}", e.log, e.index.keys().filter(|k| k.contains("Draw")).collect::<Vec<_>>());
+    // the note moved into a folder of its own, beside its ink note
+    let (to, _) = e.switch_note("Notes/Draw/Draw.md", "toggle").await.unwrap();
+    assert_eq!(to, "pdf");
+    let docs = e.acc.list().unwrap().docs;
+    assert!(docs["Obsidian/Notes/Draw"].file_type == "pdf" && !docs.keys().any(|k| k.contains("Draw (notebook")), "{:?}", docs.keys().collect::<Vec<_>>());
+    e.run_once().await.unwrap();
+    assert!(e.exists("Notes/Draw/Draw (ink notebook).md"), "the notebook's handwriting stays in the vault: {:?}", e.log);
+    st.restore_document(uid, &draw.id).expect("the notebook is in the server's archive");
+
     // an empty note edits as a notebook too
     e.vault.write("Notes/Empty.md", b"", OLD).await.unwrap();
     e.run_once().await.unwrap();
-    assert_eq!(e.switch_note("Notes/Empty.md", "notebook").await.unwrap().0, "notebook");
+    assert_eq!(e.switch_note("Notes/Empty.md", "notebook").await.map_err(|x| format!("{x} {:?}", e.log)).unwrap().0, "notebook");
     e.run_once().await.unwrap();
     assert!(!e.log.iter().any(|l| l.contains("Empty.md") && l.contains("ERROR")), "{:?}", e.log);
 }
