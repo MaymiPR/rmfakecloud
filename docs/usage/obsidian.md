@@ -74,6 +74,7 @@ it has been still for 10 seconds, an edited page note after 3 seconds.
 | | `reMarkable/<folders>/<notebook>/<notebook> Pages/Page 01.md`: the page's image, then its typed text |
 | | `reMarkable/<folders>/<notebook>/<notebook> Images/Page 01-<hash>.svg` |
 | Handwriting on `Obsidian/<folders>/<note>` | `<folders>/<note>/<note> (ink).md` beside the note, which moves into that folder, and `reMarkable/Ink/<folders>/<note>.pdf` |
+| Handwriting on a note edited as a notebook | `<folders>/<note>/<note> (ink notebook).md` and `reMarkable/Ink/<folders>/<note> (notebook).pdf`; on **Back to PDF** the notebook goes to **Archive** |
 
 The reMarkable folders **Obsidian** and **Kitchen** (rMPaprika's recipes) are never brought into the vault. A notebook
 whose note starts with the front matter `remarkable: frozen` is left as it is.
@@ -114,7 +115,8 @@ qt-resource-rebuilder) adds **Edit as notebook** and **Back to PDF** under **Mor
 reMarkable's Obsidian folder. It asks this server, at your address followed by `/obsidian`.
 
 1. In the Obsidian settings, **Switching on the reMarkable**, **Download config.qml**. It holds this server's address
-   and a token made for it.
+   and a token made for it; `archive-cloud.svg` and `archive-server.svg` come with it, the icons of the two archive
+   entries in the **More** menu.
 2. **Get rmobsidian-3.29.qmd** from rMObsidian's latest release, into the same folder.
 3. Give the reMarkable's address (`10.11.99.1` over the USB cable), and copy the commands shown. They run on the
    computer with the two files, with [ssh](https://man.openbsd.org/ssh) and [scp](https://man.openbsd.org/scp), and
@@ -123,8 +125,8 @@ reMarkable's Obsidian folder. It asks this server, at your address followed by `
    ```sh
    cd ~/Downloads
    ssh root@10.11.99.1 "mkdir -p /home/root/.config/rmobsidian /home/root/xovi/exthome/qt-resource-rebuilder"
-   scp config.qml rmobsidian-3.29.qmd root@10.11.99.1:/tmp/
-   ssh root@10.11.99.1 "mv /tmp/config.qml /home/root/.config/rmobsidian/ && chmod 600 /home/root/.config/rmobsidian/config.qml && mv /tmp/rmobsidian-3.29.qmd /home/root/xovi/exthome/qt-resource-rebuilder/"
+   scp config.qml archive-cloud.svg archive-server.svg rmobsidian-3.29.qmd root@10.11.99.1:/tmp/
+   ssh root@10.11.99.1 "cd /tmp && mv config.qml archive-cloud.svg archive-server.svg /home/root/.config/rmobsidian/ && chmod 600 /home/root/.config/rmobsidian/config.qml && cp /home/root/.config/rmobsidian/archive-cloud.svg /home/root/.config/rmobsidian/archive-cloud && cp /home/root/.config/rmobsidian/archive-server.svg /home/root/.config/rmobsidian/archive-server && mv rmobsidian-3.29.qmd /home/root/xovi/exthome/qt-resource-rebuilder/"
    ```
 
 4. Restart xovi.

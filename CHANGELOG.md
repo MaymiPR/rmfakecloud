@@ -34,6 +34,9 @@ content. The history of the original project before this fork is in its
 - **Obsidian:** a note or notebook archived on the server and restored from Archive syncs again, and switches as before,
   also one archived while it was a notebook, or one restored from the reMarkable's trash.
 - **Obsidian:** an empty note can be edited as a notebook.
+- **Obsidian:** handwriting on a note edited as a notebook comes back to the vault as `<note> (ink notebook)`, and
+  **Back to PDF** puts that notebook in **Archive** instead of keeping a copy beside the PDF.
+- **Obsidian:** the Switching page hands over the icons of the two archive entries with `config.qml`.
 - **Obsidian:** a chosen folder that is gone (all its notes deleted in the vault, or the folder deleted on the
   reMarkable) is no longer chosen.
 - **Obsidian:** Back to PDF finds a note by its document, also when the reMarkable holds two documents of its name.
