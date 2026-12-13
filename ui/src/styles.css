@@ -1756,3 +1756,7 @@ tr.ob-open .row-actions svg {
     align-items: center;
   }
 }
+
+.ob-copy-log {
+  margin-top: 0.5rem;
+}

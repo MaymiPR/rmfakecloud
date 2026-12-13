@@ -282,8 +282,14 @@ impl Engine {
     }
 
     /// A folder made for one note and its ink: "Trip/" holding "Trip.md".
+    /// A folder made for one note and its ink: "Trip/" holding "Trip.md" and its ink note ("Trip (ink).md", or one
+    /// under "Trip/Ink/"). A folder of your own that only happens to hold a note of its name is an ordinary folder.
     pub fn is_note_folder(&self, dir: &str) -> bool {
-        !dir.is_empty() && self.exists(&format!("{dir}/{}.md", base_of(dir)))
+        if dir.is_empty() || !self.exists(&format!("{dir}/{}.md", base_of(dir))) {
+            return false;
+        }
+        let (ink, sub) = (format!("{dir}/{} (ink", base_of(dir)), format!("{dir}/Ink/"));
+        self.index.keys().any(|p| p.starts_with(&ink) || p.starts_with(&sub))
     }
 
     /// Vault folders that can be sent: all but hidden ones, the reMarkable import and note folders.

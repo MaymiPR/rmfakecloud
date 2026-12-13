@@ -130,7 +130,7 @@ impl Engine {
                     continue;
                 }
                 let direct = parent_of(&p) == folder.as_str();
-                let note_folder = !direct && stem_of(&p) == base_of(parent_of(&p));
+                let note_folder = !direct && stem_of(&p) == base_of(parent_of(&p)) && self.is_note_folder(parent_of(&p));
                 if !(direct || note_folder) || p.starts_with(&format!("{IMPORT_DIR}/")) || INK_NOTE.is_match(stem_of(&p)) {
                     continue;
                 }
@@ -309,7 +309,9 @@ impl Engine {
     /// for with a tag lost the tag.
     async fn edit_sync(&mut self, rel: &str, back: bool) -> Result<()> {
         let mut known = self.state.sent.get(rel).cloned().ok_or_else(|| anyhow!("not sent"))?;
-        let node = self.listing.docs.get(&known.path).cloned().ok_or_else(|| anyhow!("the notebook is not on the reMarkable"))?;
+        // by id first, for the same reason as in sent_for_doc
+        let by_id = known.id.as_ref().and_then(|id| self.listing.by_id.get(id)).filter(|n| n.parent != "trash").cloned();
+        let node = by_id.or_else(|| self.listing.docs.get(&known.path).cloned()).ok_or_else(|| anyhow!("the notebook is not on the reMarkable"))?;
         let stamp = node.stamp.clone();
         let mut md_now = self.read_text(rel).await?;
         let mode = self.settings.conflicts.clone();
@@ -649,7 +651,12 @@ impl Engine {
     }
 
     /// The sent note behind a reMarkable document id.
+    /// By the document's id first: two documents of one name in one folder (a PDF the reMarkable brought back beside
+    /// the notebook that replaced it) share a path, and the path finds only one of them.
     pub fn sent_for_doc(&self, id: &str) -> Option<String> {
+        if let Some((rel, _)) = self.state.sent.iter().find(|(_, k)| !k.dropped && k.id.as_deref() == Some(id)) {
+            return Some(rel.clone());
+        }
         let path = self.listing.docs.iter().find(|(_, n)| n.id == id).map(|(p, _)| p.clone())?;
         self.state.sent.iter().find(|(_, k)| k.path == path).map(|(r, _)| r.clone())
     }
@@ -730,16 +737,26 @@ impl Engine {
         let pdf = self.acc.pdf_with_ink(id)?;
         self.write(&pdf_path, &pdf).await?;
         let source = self.state.sent.iter().find(|(_, v)| v.path == path || base_of(&v.path) == original).map(|(r, _)| r.clone());
-        let source = self.move_into_folder(source, &note_dir).await?;
-        let link = match &source {
-            Some(s) => format!("[[{}|{original}]]", s.strip_suffix(".md").unwrap_or(s)),
-            None => original.clone(),
+        let body = |source: &Option<String>| {
+            let link = match source {
+                Some(s) => format!("[[{}|{original}]]", s.strip_suffix(".md").unwrap_or(s)),
+                None => original.clone(),
+            };
+            let mut body = vec![format!("Your writing on the reMarkable copy of {link}. Redrawn when that copy changes, so edit the original note instead.\n")];
+            for n in &pages {
+                body.push(format!("### Page {n}\n![[{pdf_path}#page={n}]]\n"));
+            }
+            body.join("\n")
         };
-        let mut body = vec![format!("Your writing on the reMarkable copy of {link}. Redrawn when that copy changes, so edit the original note instead.\n")];
-        for n in &pages {
-            body.push(format!("### Page {n}\n![[{pdf_path}#page={n}]]\n"));
+        // the ink note goes in first: a folder holding a note of its name counts as that note's folder only with it
+        let expected = source.as_ref().map(|r| if parent_of(r) == note_dir { r.clone() } else { format!("{note_dir}/{}", base_of(r)) });
+        let first = body(&expected);
+        self.write(&note, first.as_bytes()).await?;
+        let source = self.move_into_folder(source, &note_dir).await?;
+        let last = body(&source);
+        if last != first {
+            self.write(&note, last.as_bytes()).await?;
         }
-        self.write(&note, body.join("\n").as_bytes()).await?;
         Ok(vec![pdf_path, note])
     }
 
