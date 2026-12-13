@@ -228,7 +228,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, obsidianTaken
       {p !== "obsidian" && text("name", "Name", { autoFocus: !editing })}
       <label className="field">
         <span>Kind</span>
-        <select name="provider" value={p} onChange={set} disabled={editing && isCloud}>
+        <select name="provider" value={p} onChange={(e) => { setError(""); set(e); }} disabled={editing && isCloud}>
           {Object.entries(providers).filter(([id]) => !((editing || obsidianTaken) && id === "obsidian")).map(([id, label]) => (<option key={id} value={id}>{cloud.includes(id) && !ready[id] ? `${label} (needs setup)` : label}</option>))}
         </select>
       </label>

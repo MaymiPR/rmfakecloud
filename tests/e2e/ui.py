@@ -360,6 +360,7 @@ with sync_playwright() as p:
     page.wait_for_selector("dialog .notice.error", timeout=15000)
     check(".userprofile" in page.inner_text("dialog .notice.error"), "a refused integration says why, in the dialog")
     page.locator("dialog select").select_option("ftp")
+    check(page.locator("dialog .notice.error").count() == 0, "choosing another kind clears the last error")
     check(page.locator("dialog input[name=insecure]").count() == 1, "an FTP integration can accept a self-signed certificate")
     page.locator("dialog select").select_option("dropbox")
     check(page.locator("dialog").get_by_role("button", name="Connect Dropbox").is_enabled(), "Dropbox is connected by signing in when the server has an app")
@@ -381,8 +382,11 @@ with sync_playwright() as p:
     check(page.locator("dialog input[name=name]").count() == 0 and page.locator("dialog .setup .setup-steps li").count() == 3, "an Obsidian vault is connected with LiveSync's setup URI, explained in three steps")
     page.locator("dialog textarea[name=setupuri]").fill("https://example.com/not-a-setup-uri")
     page.locator("dialog").get_by_role("button", name="Connect the vault").click()
-    page.wait_for_selector("dialog .notice.error", timeout=15000)
-    check("not a LiveSync setup URI" in page.inner_text("dialog .notice.error"), "a wrong setup URI says what is wrong")
+    try:
+        page.wait_for_selector("dialog .notice.error:has-text('not a LiveSync setup URI')", timeout=15000)
+        check(True, "a wrong setup URI says what is wrong")
+    except Exception:
+        check(False, "a wrong setup URI says what is wrong: " + " | ".join(page.locator("dialog .notice").all_inner_texts()))
     if os.environ.get("E2E_OBSIDIAN_URI"):
         # with a vault to connect to (tests/livesync): the whole page
         page.locator("dialog textarea[name=setupuri]").fill(os.environ["E2E_OBSIDIAN_URI"])
