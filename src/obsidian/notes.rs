@@ -21,7 +21,7 @@ use std::sync::LazyLock;
 
 pub const INK_DIR: &str = "reMarkable/Ink";
 const INK_SUB: &str = "Ink";
-const INK_VERSION: u32 = 5;
+const INK_VERSION: u32 = 6;
 static INK_SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" \(ink [^)]*\)$").unwrap());
 static INK_NOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" \(ink( [^)]*)?\)$").unwrap());
 
@@ -764,6 +764,30 @@ impl Engine {
         }
         let pdf = self.acc.pdf_with_ink(id)?;
         self.write(&pdf_path, &pdf).await?;
+        // a notebook's pages are shown as images the width of the note, as page notes show theirs; a PDF's need the
+        // PDF under them, and are shown from it
+        let mut images: HashMap<usize, String> = HashMap::new();
+        if notebook {
+            let dir = format!("{ink_dir}/{} (notebook) Pages", safe_name(&name));
+            for f in self.under(&dir) {
+                self.delete(&f).await?;
+            }
+            let paper = {
+                let side = |k: &str| content.get(k).and_then(|v| v.as_f64()).filter(|v| *v >= 200.0);
+                side("customZoomPageWidth").zip(side("customZoomPageHeight")).map(|(w, h)| crate::export::Paper::of(w, h))
+            };
+            for (n, (pid, template)) in page_order(&content).into_iter().enumerate() {
+                if !pages.contains(&(n + 1)) {
+                    continue;
+                }
+                if let Some(raw) = files.get(&format!("{id}/{pid}.rm")) {
+                    let (svg, _) = super::svg::page_svg(Some(raw), &template, paper)?;
+                    let path = format!("{dir}/Page {:02}.svg", n + 1);
+                    self.write(&path, svg.as_bytes()).await?;
+                    images.insert(n + 1, path);
+                }
+            }
+        }
         let source = self.state.sent.iter().find(|(_, v)| v.path == path || base_of(&v.path) == original).map(|(r, _)| r.clone());
         let body = |source: &Option<String>| {
             let link = match source {
@@ -772,7 +796,10 @@ impl Engine {
             };
             let mut body = vec![format!("Your writing on the reMarkable copy of {link}. Redrawn when that copy changes, so edit the original note instead.\n")];
             for n in &pages {
-                body.push(format!("### Page {n}\n![[{pdf_path}#page={n}]]\n"));
+                match images.get(n) {
+                    Some(img) => body.push(format!("### Page {n}\n![[{img}]]\n[[{pdf_path}#page={n}|As PDF]]\n")),
+                    None => body.push(format!("### Page {n}\n![[{pdf_path}#page={n}]]\n")),
+                }
             }
             body.join("\n")
         };
@@ -785,7 +812,9 @@ impl Engine {
         if last != first {
             self.write(&note, last.as_bytes()).await?;
         }
-        Ok(vec![pdf_path, note])
+        let mut out = vec![pdf_path, note];
+        out.extend(images.into_values());
+        Ok(out)
     }
 
     pub async fn ink_back(&mut self) -> Result<()> {

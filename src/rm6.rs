@@ -498,10 +498,11 @@ struct Set {
 }
 
 /// A line of body text is 69.5 high with its baseline 32.5 below its top, so the first baseline is 32.5 below the
-/// text's top. Measured on two screenshots of a Paper Pro Move (software 3.29.1), where they match to a unit. The
+/// text's top. A paragraph that wraps has its lines 45.5 apart: 53 against 81 screen pixels for a new paragraph, on
+/// a Paper Pro Move screenshot of a wrapped line with highlights on the lines below it. Measured on two screenshots of a Paper Pro Move (software 3.29.1), where they match to a unit. The
 /// distances between the baselines of different kinds (body to title 169, title to subheading 1 111, subheading 1
 /// to subheading 2 86, subheading 2 to body 64.5) are rMObsidian's.
-const BODY: Set = Set { face: Face::Sans, size: 30.0, above: 32.5, below: 37.0, pitch: 69.5 };
+const BODY: Set = Set { face: Face::Sans, size: 30.0, above: 32.5, below: 37.0, pitch: 45.5 };
 const TITLE: Set = Set { face: Face::Serif, size: 66.0, above: 132.0, below: 30.0, pitch: 86.0 };
 const SUB1: Set = Set { face: Face::Serif, size: 50.0, above: 81.0, below: 20.0, pitch: 66.0 };
 const SUB2: Set = Set { face: Face::SansSemiBold, size: 33.5, above: 66.0, below: 32.0, pitch: 48.0 };
@@ -976,10 +977,12 @@ mod tests {
             let w = fonts::width(r.face, r.text.trim_end(), r.size);
             assert!(r.x + w <= -468.0 + 936.0 + 1.0, "line too wide: {}", r.text);
         }
-        // the first baseline is 32.5 below the text's top, ink is anchored to the baseline, lines are 69.5 apart
+        // the first baseline is 32.5 below the text's top, ink is anchored to the baseline, wrapped lines are 45.5
+        // apart (a new paragraph's are 69.5)
         assert_eq!(runs[0].y, 234.0 + 32.5);
         assert_eq!(anchors[&(1, 10)], 234.0 + 32.5);
-        assert!(anchors.values().any(|y| *y == 234.0 + 32.5 + 2.0 * 69.5));
+        assert!(anchors.values().any(|y| *y == 234.0 + 32.5 + 2.0 * 45.5));
+        assert_eq!(runs[1].y - runs[0].y, 45.5);
         assert_eq!(anchors[&ANCHOR_TOP], 234.0);
     }
 
