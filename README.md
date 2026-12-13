@@ -77,7 +77,7 @@ You need a machine with Docker that is always on, an HTTPS address for it, and S
    ```
 
 2. **Put HTTPS in front of it**, for example with Caddy: `reverse_proxy localhost:3000` for your host name.
-3. **Sign in** at your address. The first sign-in creates your account, as an administrator.
+3. **Create your account** at your address. A server with no account asks for one, its administrator.
 4. **Point the reMarkable at it** with [rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy) and pair it with
    the code under **Devices**.
 

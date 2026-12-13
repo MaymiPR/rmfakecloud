@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Redirect, useHistory, useLocation } from "react-router-dom";
 import { useAuthState } from "../common/useAuthContext";
 import { loginUser } from "../common/actions";
+import apiService from "../services/api.service";
 import Logo from "../ui/Logo";
 
 export default function Login() {
@@ -9,21 +10,47 @@ export default function Login() {
   const location = useLocation();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  // a server with no account yet asks for the first one, which administers it
+  const [creating, setCreating] = useState(false);
   const { state: { user, errorMessage, loading }, dispatch } = useAuthState();
+
+  useEffect(() => {
+    let live = true;
+    apiService.setup().then((s) => live && setCreating(!!s.needs_account));
+    return () => { live = false; };
+  }, []);
+
   if (user) return <Redirect to="/documents" />;
+
+  const mismatch = creating && again !== "" && again !== password;
+  const ready = username && password && (!creating || again === password);
 
   const submit = async (e) => {
     e.preventDefault();
+    if (!ready) return;
     await loginUser(dispatch, { email: username, password });
-    if (localStorage.getItem("authToken")) history.push(location.state?.from?.pathname || "/documents");
+    if (localStorage.getItem("authToken")) {
+      history.push(location.state?.from?.pathname || "/documents");
+    } else {
+      // someone else made the first account meanwhile: this is a sign-in page again
+      apiService.setup().then((s) => setCreating(!!s.needs_account));
+    }
   };
 
   return (
     <div className="login">
       <form onSubmit={submit}>
         <h1 className="brand-title"><Logo size={36} />rmfakecloud</h1>
-        <p>Your own cloud for your reMarkable.</p>
-        {errorMessage && <div className="notice error" role="alert">That user name and password do not match. Try again.</div>}
+        {creating ? (
+          <>
+            <h2>Create your account</h2>
+            <p>This server has no accounts yet. The one you create now is its administrator: it can add other accounts later.</p>
+          </>
+        ) : (
+          <p>Your own cloud for your reMarkable.</p>
+        )}
+        {errorMessage && <div className="notice error" role="alert">{creating ? "The account could not be created. Try again." : "That user name and password do not match. Try again."}</div>}
         <label className="field">
           <span>User name</span>
           <input type="text" id="username" value={username} autoFocus autoComplete="username" disabled={loading}
@@ -31,10 +58,20 @@ export default function Login() {
         </label>
         <label className="field">
           <span>Password</span>
-          <input type="password" id="password" value={password} autoComplete="current-password" disabled={loading}
+          <input type="password" id="password" value={password} autoComplete={creating ? "new-password" : "current-password"} disabled={loading}
             onChange={(e) => setPassword(e.target.value)} />
         </label>
-        <button type="submit" className="btn primary" disabled={loading || !username || !password}>{loading ? "Signing in" : "Sign in"}</button>
+        {creating && (
+          <label className="field">
+            <span>Password again</span>
+            <input type="password" id="password-again" value={again} autoComplete="new-password" disabled={loading}
+              aria-invalid={mismatch} onChange={(e) => setAgain(e.target.value)} />
+            {mismatch && <small className="field-error" role="alert">The passwords are not the same.</small>}
+          </label>
+        )}
+        <button type="submit" className="btn primary" disabled={loading || !ready}>
+          {creating ? (loading ? "Creating account" : "Create account") : (loading ? "Signing in" : "Sign in")}
+        </button>
       </form>
     </div>
   );

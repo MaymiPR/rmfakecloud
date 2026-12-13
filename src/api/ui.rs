@@ -30,6 +30,7 @@ pub fn routes() -> Router<S> {
     Router::new()
         .route("/ui/api/register", post(register))
         .route("/ui/api/login", post(login))
+        .route("/ui/api/setup", get(setup))
         .route("/ui/api/logout", get(logout))
         .route("/ui/api/", head(|_: Web| async { StatusCode::OK }))
         .route("/ui/api/sync", get(sync))
@@ -101,6 +102,11 @@ async fn register(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAdd
         Ok(()) => Json(user.to_ui_json()).into_response(),
         Err(e) => err500(e),
     }
+}
+
+/// Whether the server has no account yet: the sign-in page then asks for the first one, its administrator.
+async fn setup(State(app): State<S>) -> Response {
+    Json(json!({ "needs_account": app.create_first_user.load(Ordering::SeqCst) })).into_response()
 }
 
 async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {

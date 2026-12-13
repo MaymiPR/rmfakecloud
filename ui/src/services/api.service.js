@@ -14,6 +14,10 @@ class ApiServices {
       }).then(handleError);
     }
   }
+  setup() {
+    return fetch(`${constants.ROOT_URL}/setup`).then((r) => (r.ok ? r.json() : { needs_account: false })).catch(() => ({ needs_account: false }));
+  }
+
   login(loginData) {
     return fetch(`${constants.ROOT_URL}/login`, {
       method: "POST",

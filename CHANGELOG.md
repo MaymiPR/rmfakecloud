@@ -9,6 +9,8 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **Create your account:** a server with no account opens on a page that makes the first one, its administrator,
+  with the password asked twice, in place of a sign-in page that made it unannounced.
 - **Obsidian:** an Obsidian vault synced by Self-hosted LiveSync is kept in step with the reMarkable, as rMObsidian
   does it, without a server of its own. Connect it under **Integrations** with LiveSync's setup URI; its row there
   opens every setting, laid out like the plugin's. Notes of the folders you choose arrive on the reMarkable as PDFs,
