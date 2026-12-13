@@ -564,9 +564,10 @@ with sync_playwright() as p:
     page.get_by_role("button", name="Unpair").first.wait_for(timeout=15000)
     check(page.locator("tr", has_text="Work laptop").count() == 1, "paired devices follow the renamed account")
 
-    unexpected = [b for b in bad if "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b]
+    # refused on purpose above: a local folder from the web ui, a wrong Obsidian setup URI
+    unexpected = [b for b in bad if "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b and "400 " + base + "/ui/api/obsidian/connect" not in b]
     check(not unexpected, "no failed requests: %s" % unexpected[:5])
-    errors = [e for e in errors if "status of 403" not in e and "status of 401" not in e]
+    errors = [e for e in errors if "status of 403" not in e and "status of 401" not in e and "status of 400" not in e]
     check(not errors, "no script errors: %s" % errors[:5])
     browser.close()
 
