@@ -33,7 +33,7 @@ content. The history of the original project before this fork is in its
   only a folder that holds the note's handwriting counts as the note itself.
 - **Obsidian:** a note or notebook archived on the server and restored from Archive syncs again, and switches as before,
   also one archived while it was a notebook, or one restored from the reMarkable's trash.
-- **Obsidian:** an empty note can be edited as a notebook.
+- **Obsidian:** an empty note, or one ending in empty lines, can be edited as a notebook.
 - **Obsidian:** handwriting on a note edited as a notebook comes back to the vault as `<note> (ink notebook)`, and
   **Back to PDF** puts that notebook in **Archive** instead of keeping a copy beside the PDF.
 - **Obsidian:** the Switching page hands over the icons of the two archive entries with `config.qml`.
