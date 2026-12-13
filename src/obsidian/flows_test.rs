@@ -250,6 +250,26 @@ async fn the_flows_against_couchdb() {
     assert!(!e.state.notebooks[month].archived && e.exists(month_cover));
     assert_eq!(e.sent_for_doc(&shelf).as_deref(), Some("Notes/Shelf.md"));
     assert_eq!(e.switch_note("Notes/Shelf.md", "toggle").await.unwrap().0, "notebook");
+
+    // archived while it is a notebook, then restored: it comes back as the notebook it was, and switches back
+    e.run_once().await.unwrap();
+    let nb = e.state.sent["Notes/Shelf.md"].id.clone().unwrap();
+    e.archive_doc(&nb).unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    assert!(e.state.sent["Notes/Shelf.md"].archived, "the edit loop leaves an archived notebook alone: {:?}", e.log);
+    st.restore_document(uid, &nb).unwrap();
+    e.run_once().await.unwrap();
+    assert_eq!(e.sent_for_doc(&nb).as_deref(), Some("Notes/Shelf.md"), "{:?}", e.log);
+    assert_eq!(e.switch_note("Notes/Shelf.md", "toggle").await.unwrap().0, "pdf");
+
+    // an empty note edits as a notebook too
+    e.vault.write("Notes/Empty.md", b"", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    assert_eq!(e.switch_note("Notes/Empty.md", "notebook").await.unwrap().0, "notebook");
+    e.run_once().await.unwrap();
+    assert!(!e.log.iter().any(|l| l.contains("Empty.md") && l.contains("ERROR")), "{:?}", e.log);
 }
 
 #[tokio::test]
@@ -297,4 +317,18 @@ async fn folders_and_what_no_longer_syncs() {
     e.vault.write(SETTINGS_FILE, settings.to_string().as_bytes(), OLD).await.unwrap();
     e.run_once().await.unwrap();
     assert_eq!(listed(&e), 0, "{:?} {:?}", e.status_value()["notSynced"], e.log);
+
+    // a chosen folder whose notes are all deleted is no longer chosen
+    let settings = serde_json::json!({"import": {"Work": false}, "send": {"": true, "Orange": true}});
+    e.vault.write(SETTINGS_FILE, settings.to_string().as_bytes(), OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    assert!(e.acc.list().unwrap().docs.contains_key("Obsidian/Orange/Orange"));
+    e.vault.delete("Orange/Orange.md").await.unwrap();
+    e.run_once().await.unwrap();
+    assert!(!e.settings.send.contains_key("Orange") && e.settings.send.get("") == Some(&true), "{:?} {:?}", e.settings.send, e.log);
+    // and a reMarkable folder deleted there likewise
+    st.delete_blob_document(uid, nb_id).unwrap();
+    st.delete_blob_document(uid, &work.id).unwrap();
+    e.run_once().await.unwrap();
+    assert!(!e.settings.import.contains_key("Work"), "{:?}", e.settings.import);
 }

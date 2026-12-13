@@ -780,12 +780,49 @@ impl Engine {
         self.state.notebooks.iter().find(|(_, n)| n.dir.as_deref().is_some_and(|d| rel.starts_with(&format!("{d}/")))).map(|(id, _)| id.clone())
     }
 
+    /// A chosen folder that is gone (every note in it deleted in the vault, or the folder deleted on the reMarkable)
+    /// is no longer chosen: made again later, it starts switched off. Not while a side lists nothing at all, which is
+    /// more likely a fault than everything deleted.
+    pub async fn forget_gone_folders(&mut self, rm_folders: &[String]) {
+        let vault: BTreeSet<String> = self.vault_folders();
+        let tablet: BTreeSet<&str> = rm_folders.iter().map(|f| f.as_str()).collect();
+        let mut s = self.settings.clone();
+        let mut gone = Vec::new();
+        if !self.index.is_empty() {
+            s.send.retain(|f, _| {
+                let keep = f.is_empty() || vault.contains(f);
+                if !keep {
+                    gone.push(format!("Send: the vault folder {f} is gone, so it is no longer chosen"));
+                }
+                keep
+            });
+        }
+        if !self.listing.docs.is_empty() {
+            s.import.retain(|f, _| {
+                let keep = f.is_empty() || tablet.contains(f.as_str());
+                if !keep {
+                    gone.push(format!("{f}: the reMarkable folder is gone, so it is no longer chosen"));
+                }
+                keep
+            });
+        }
+        if gone.is_empty() {
+            return;
+        }
+        match self.write_settings(s).await {
+            Ok(()) => gone.into_iter().for_each(|g| self.say(g)),
+            Err(e) => self.say(format!("Settings: could not be written: {e}")),
+        }
+    }
+
     /// Archived documents that were restored (from the web app's Archive) are back on the reMarkable with their own
     /// id: their sent notes and notebooks sync again, as they did before.
     pub fn revive_restored(&mut self) {
         let mut back = Vec::new();
         for (rel, k) in self.state.sent.iter_mut() {
-            if k.archived && k.id.as_ref().is_some_and(|id| self.listing.by_id.get(id).is_some_and(|n| n.parent != super::account::TRASH)) {
+            // archived, or no longer synced after its copy was deleted: the same document back (restored from Archive
+            // or from the reMarkable's trash) means it is wanted again
+            if (k.archived || k.dropped) && k.id.as_ref().is_some_and(|id| self.listing.by_id.get(id).is_some_and(|n| n.parent != super::account::TRASH)) {
                 let id = k.id.clone().unwrap_or_default();
                 if let Some(path) = self.listing.docs.iter().find(|(_, n)| n.id == id).map(|(p, _)| p.clone()) {
                     k.path = path;
@@ -887,6 +924,7 @@ impl Engine {
             }
         }
         self.notebooks(&notebooks, &ticked, &folders).await;
+        self.forget_gone_folders(&folders).await;
         self.settle_conflicts().await;
         self.settle_removals().await;
         self.tidy_trash(false).await;

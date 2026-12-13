@@ -295,7 +295,7 @@ pub struct Sent {
 impl Sent {
     /// Forgets everything about editing as a notebook.
     pub fn clear_edit(&mut self) {
-        let keep = Sent { hash: self.hash.clone(), path: self.path.clone(), id: self.id.clone(), dropped: self.dropped, ..Default::default() };
+        let keep = Sent { hash: self.hash.clone(), path: self.path.clone(), id: self.id.clone(), dropped: self.dropped, archived: self.archived, ..Default::default() };
         *self = keep;
     }
     pub fn notebook(&self) -> bool {

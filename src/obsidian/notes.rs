@@ -579,6 +579,10 @@ impl Engine {
         let rels: Vec<String> = self.state.sent.keys().cloned().collect();
         for rel in rels {
             let known = self.state.sent[&rel].clone();
+            // archived or no longer synced: its copy is away on purpose, and nothing about it changes here
+            if known.dropped || known.archived {
+                continue;
+            }
             let node = self.listing.docs.get(&known.path).cloned();
             if !self.exists(&rel) || node.is_none() {
                 if known.notebook() && !self.listing.docs.contains_key(&known.path) {
@@ -632,11 +636,22 @@ impl Engine {
             bail!("the note is no longer in the vault");
         }
         let is_notebook = known.notebook();
+        // what the reMarkable holds decides: a notebook whose record says PDF (one restored from an archive made
+        // before notebooks kept their record) turns into the PDF of the note as it is now
+        let node = known.id.as_ref().and_then(|id| self.listing.by_id.get(id)).cloned().or_else(|| self.listing.docs.get(&known.path).cloned());
+        let holds_notebook = node.as_ref().is_some_and(|n| n.file_type == "notebook");
         let want = match to {
-            "toggle" if is_notebook => "pdf",
+            "toggle" if is_notebook || holds_notebook => "pdf",
             "toggle" => "notebook",
             other => other,
         };
+        if want == "pdf" && holds_notebook && !is_notebook {
+            let ink = node.as_ref().is_some_and(|n| self.acc.annotated(&n.id));
+            self.make_pdf(rel, ink).await?;
+            self.acc.notify();
+            self.save_state();
+            return Ok((want.to_string(), "close the document; the reMarkable brings the new one at its next sync".into()));
+        }
         let res = match (want, is_notebook) {
             ("notebook", false) => self.make_notebook(rel, "menu").await,
             ("pdf", true) => self.edit_sync(rel, true).await,
