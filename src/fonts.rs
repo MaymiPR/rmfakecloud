@@ -73,6 +73,12 @@ fn glyph(face: Face, c: char) -> (&'static TtfFace<'static>, GlyphId) {
     (f, f.glyph_index('?').unwrap_or(GlyphId(0)))
 }
 
+/// Whether this face or its Noto Sans fallback has a letter for `c`.
+pub fn has(face: Face, c: char) -> bool {
+    let all = faces();
+    all[&face].glyph_index(c).is_some() || all[&Face::Sans].glyph_index(c).is_some()
+}
+
 /// How far `c` moves the pen at `size` (in the units `size` is in).
 pub fn advance(face: Face, c: char, size: f32) -> f32 {
     if c == '\t' {

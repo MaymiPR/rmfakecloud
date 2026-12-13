@@ -7,3 +7,5 @@ pub mod difflib;
 pub mod mdline;
 pub mod rmtext;
 pub mod merge;
+pub mod svg;
+pub mod mdpdf;
