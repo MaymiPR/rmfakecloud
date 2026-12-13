@@ -88,6 +88,8 @@ pub struct Line {
     pub color: i32,
     /// exact colour, stored by the colour tablets for some pens
     pub rgb: Option<[u8; 3]>,
+    /// the opacity stored with that colour (0 to 255); the shader is drawn with it
+    pub alpha: Option<u8>,
     /// the thickness setting of the pen
     pub scale: f32,
     pub points: Vec<Point>,
@@ -206,7 +208,7 @@ pub fn parse_rm(data: &[u8]) -> Result<RmPage> {
                 let pressure = c.f32()?;
                 points.push(Point { x, y, width, speed, tilt, pressure });
             }
-            lines.push(Line { brush, color, rgb: None, scale, points });
+            lines.push(Line { brush, color, rgb: None, alpha: None, scale, points });
         }
     }
     Ok(RmPage::Lines(Page { lines, ..Default::default() }))
@@ -376,18 +378,16 @@ fn pen_rgb(line: &Line, highlighter: bool) -> Rgb {
     let c = match (line.rgb, line.color) {
         (Some(c), _) => c,
         (_, 0 | 9) if highlighter => [251, 247, 25],
-        (_, 1) => [144, 144, 144],
+        // the colours as a Paper Pro Move shows them, read off a screenshot of its screen (software 3.29.1)
+        (_, 1 | 8) => [144, 144, 144],
         (_, 2) => [255, 255, 255],
-        (_, 3) => [251, 247, 25],
-        (_, 4) => [0, 255, 0],
+        (_, 3 | 13) => [255, 255, 0],
+        (_, 4 | 10) => [0, 255, 0],
         (_, 5) => [255, 192, 203],
-        (_, 6) => [78, 105, 201],
-        (_, 7) => [179, 62, 57],
-        (_, 8) => [125, 125, 125],
-        (_, 10) => [161, 216, 125],
-        (_, 11) => [139, 208, 229],
-        (_, 12) => [183, 130, 205],
-        (_, 13) => [247, 232, 81],
+        (_, 6) => [0, 0, 255],
+        (_, 7) => [255, 0, 0],
+        (_, 11) => [0, 255, 255],
+        (_, 12) => [255, 0, 255],
         _ => [0, 0, 0],
     };
     (c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0)
@@ -443,9 +443,10 @@ struct Paint {
 }
 
 /// The character of each tool, after the pen models of rmc (and maxio before it): a ballpoint gets
-/// thicker and darker with pressure, a marker and a calligraphy pen follow the tilt, a paintbrush
-/// thins out when it moves fast, and pencils leave graphite grain instead of a solid line.
-fn paint(t: Tool, line: &Line, p: &Point, last_width: f64, base: Rgb) -> Paint {
+/// thicker and darker with pressure, a paintbrush thins out when it moves fast, and pencils leave graphite grain
+/// instead of a solid line. The calligraphy pen and the marker are drawn at the width the tablet stores, which
+/// already holds the pressure and the angle of the nib (compared with a Paper Pro Move's screen).
+fn paint(t: Tool, line: &Line, p: &Point, _last_width: f64, base: Rgb) -> Paint {
     let (w, pressure, tilt, speed) = (p.width as f64, p.pressure.clamp(0.0, 1.0) as f64, p.tilt as f64, p.speed as f64);
     let scale = if line.scale > 0.0 { line.scale as f64 } else { 2.0 };
     let solid = |width: f64, color: Rgb| Paint { width, color, grain: None };
@@ -454,8 +455,11 @@ fn paint(t: Tool, line: &Line, p: &Point, last_width: f64, base: Rgb) -> Paint {
             let ink = -0.1 * speed / 35.0 + 1.2 * pressure + 0.5;
             solid(0.5 + pressure + w - 0.5 * speed / 50.0, thin(base, ink, 0.76))
         }
-        Tool::Marker => solid(0.9 * (w - 0.4 * tilt) + 0.1 * last_width, base),
-        Tool::Calligraphy => solid(0.9 * ((1.0 + pressure) * w - 0.3 * tilt) + 0.1 * last_width, base),
+        // the stored width is wider than the line a marker leaves, less so the harder it is pressed (measured on a
+        // Paper Pro Move: 0.75 of it at half pressure, 0.9 pressed firmly)
+        Tool::Marker => solid(w * (0.57 + 0.385 * pressure), base),
+        // the stored width already holds the pressure and the angle of the nib (measured on a Paper Pro Move)
+        Tool::Calligraphy => solid(w.max(0.6), base),
         Tool::Brush => {
             let ink = (pressure.powf(1.5) - 0.2 * speed / 50.0) * 1.5;
             // the stored width already carries most of the pressure: never much wider than that
@@ -503,7 +507,12 @@ fn stroke_ops(line: &Line, m: &Map, s: &mut String) {
         // see-through tools are one path: pieces would show darker where they overlap
         let (r, g, b) = pen_rgb(line, true);
         let mean = line.points.iter().map(|p| p.width as f64).sum::<f64>() / line.points.len() as f64;
-        let (gs, cap) = if t == Tool::Shader { ("RmShade", 1) } else { ("RmHighlight", 0) };
+        // a shader of a chosen colour stores its opacity with it (a Paper Pro Move draws 128 at half)
+        let (gs, cap) = match (t, line.rgb.and(line.alpha)) {
+            (Tool::Shader, Some(a)) => (format!("RmA{}", ((a as f64 / 255.0 * 16.0).round() as u8).clamp(1, 16)), 1),
+            (Tool::Shader, None) => ("RmShade".to_string(), 1),
+            _ => ("RmHighlight".to_string(), 0),
+        };
         s.push_str(&format!("/{gs} gs {cap} J {r:.3} {g:.3} {b:.3} RG {:.2} w\n", mean.max(20.0) * scale));
         path(s, &line.points);
         s.push_str("1 J\n");
@@ -578,7 +587,7 @@ fn win_ansi(text: &str) -> String {
 fn draw_ops(page: &Page, m: &Map) -> String {
     let mut s = String::from("q 1 J 1 j\n");
     for r in &page.rects {
-        let line = Line { brush: 5, color: r.color, rgb: None, scale: 0.0, points: vec![] };
+        let line = Line { brush: 5, color: r.color, rgb: None, alpha: None, scale: 0.0, points: vec![] };
         let (cr, cg, cb) = pen_rgb(&line, true);
         s.push_str(&format!("/RmHighlight gs {cr:.3} {cg:.3} {cb:.3} rg\n"));
         let corners = [(r.x, r.y), (r.x + r.w, r.y), (r.x + r.w, r.y + r.h), (r.x, r.y + r.h)];
@@ -824,11 +833,17 @@ fn fonts() -> Dictionary {
 }
 
 fn ext_gstates() -> Dictionary {
-    dictionary! {
+    let mut d = dictionary! {
         "RmInk" => dictionary! { "Type" => "ExtGState", "CA" => 1.0, "ca" => 1.0 },
         "RmHighlight" => dictionary! { "Type" => "ExtGState", "CA" => 0.4, "ca" => 0.4 },
         "RmShade" => dictionary! { "Type" => "ExtGState", "CA" => 0.25, "ca" => 0.25 },
+    };
+    // opacities in sixteenths, for shaders that store their own
+    for k in 1..=16 {
+        let a = k as f32 / 16.0;
+        d.set(format!("RmA{k}"), dictionary! { "Type" => "ExtGState", "CA" => a, "ca" => a });
     }
+    d
 }
 
 const GRAIN_TILE: i64 = 24;
@@ -1162,7 +1177,7 @@ pub(crate) mod tests {
     #[test]
     fn landscape_pages_turn_the_ink() {
         let pt = |x: f32, y: f32| Point { x, y, width: 2.0, ..Default::default() };
-        let line = Page { lines: vec![Line { brush: 17, color: 0, rgb: None, scale: 2.0, points: vec![pt(0.0, 0.0), pt(5.0, 5.0)] }], ..Default::default() };
+        let line = Page { lines: vec![Line { brush: 17, color: 0, rgb: None, alpha: None, scale: 2.0, points: vec![pt(0.0, 0.0), pt(5.0, 5.0)] }], ..Default::default() };
         // portrait: the device's top left is the page's top left
         assert!(draw_ops(&line, &Map::new(0.0, 0.0, 445.0, 594.0, Paper::CLASSIC)).contains("0.00 594.00 m"));
         // landscape: the device's top left is the page's top right
@@ -1234,7 +1249,7 @@ pub(crate) mod tests {
     fn tools_have_their_character() {
         let pt = |x: f32, pressure: f32| Point { x, y: 100.0, width: 2.0, pressure, ..Default::default() };
         let stroke = |brush: i32| {
-            let line = Line { brush, color: 0, rgb: None, scale: 2.0, points: (0..12).map(|i| pt(i as f32 * 10.0, i as f32 / 12.0)).collect() };
+            let line = Line { brush, color: 0, rgb: None, alpha: None, scale: 2.0, points: (0..12).map(|i| pt(i as f32 * 10.0, i as f32 / 12.0)).collect() };
             let mut s = String::new();
             stroke_ops(&line, &Map::new(0.0, 0.0, 445.0, 594.0, Paper::CLASSIC), &mut s);
             s
@@ -1253,6 +1268,17 @@ pub(crate) mod tests {
         // see-through tools stay one path so they do not darken where pieces meet
         assert_eq!(stroke(18).matches("S\n").count(), 1);
         assert!(stroke(23).contains("/RmShade gs"));
+        // a shader of a chosen colour is as see-through as it says (128 of 255: half)
+        let mut s = String::new();
+        let shade = Line { brush: 23, color: 9, rgb: Some([145, 218, 113]), alpha: Some(128), scale: 2.0, points: (0..3).map(|i| pt(i as f32 * 10.0, 0.5)).collect() };
+        stroke_ops(&shade, &Map::new(0.0, 0.0, 445.0, 594.0, Paper::CLASSIC), &mut s);
+        assert!(s.contains("/RmA8 gs"), "{s}");
+        assert!(ext_gstates().get(b"RmA8").is_ok());
+        // a calligraphy pen is as wide as the tablet stores it, whatever the pressure
+        assert_eq!(widths(&stroke(21)).len(), 1, "{}", stroke(21));
+        // colours as a Paper Pro Move shows them
+        let red = Line { brush: 17, color: 7, rgb: None, alpha: None, scale: 2.0, points: vec![] };
+        assert_eq!(pen_rgb(&red, false), (1.0, 0.0, 0.0));
         assert!(stroke(6).is_empty() && stroke(8).is_empty());
         // consecutive runs share a point: no gaps in the line
         let runs: Vec<&str> = ball.split("S\n").collect();
@@ -1282,7 +1308,7 @@ pub(crate) mod tests {
 
     #[test]
     fn sheets_follow_the_tablet_the_page_was_written_on() {
-        let dot = |size| Page { size, lines: vec![Line { brush: 17, color: 0, rgb: None, scale: 2.0, points: vec![Point { x: 0.0, y: 0.0, width: 2.0, ..Default::default() }, Point { x: 954.0, y: 1696.0, width: 2.0, ..Default::default() }] }], ..Default::default() };
+        let dot = |size| Page { size, lines: vec![Line { brush: 17, color: 0, rgb: None, alpha: None, scale: 2.0, points: vec![Point { x: 0.0, y: 0.0, width: 2.0, ..Default::default() }, Point { x: 954.0, y: 1696.0, width: 2.0, ..Default::default() }] }], ..Default::default() };
         let sheet = |pdf: Vec<u8>| {
             let doc = Document::load_mem(&pdf).unwrap();
             let page = *doc.get_pages().values().next().unwrap();
@@ -1308,7 +1334,7 @@ pub(crate) mod tests {
 
     #[test]
     fn taps_are_dots_every_viewer_draws() {
-        let tap = Line { brush: 17, color: 0, rgb: None, scale: 2.0, points: vec![Point { x: 100.0, y: 100.0, width: 8.0, ..Default::default() }] };
+        let tap = Line { brush: 17, color: 0, rgb: None, alpha: None, scale: 2.0, points: vec![Point { x: 100.0, y: 100.0, width: 8.0, ..Default::default() }] };
         let mut s = String::new();
         stroke_ops(&tap, &Map::new(0.0, 0.0, 445.0, 594.0, Paper::CLASSIC), &mut s);
         assert!(s.contains(" c\n") && s.trim_end().ends_with('f') && !s.contains("S\n"), "{s}");
@@ -1316,7 +1342,7 @@ pub(crate) mod tests {
 
     #[test]
     fn long_pages_get_a_longer_sheet() {
-        let tall = Page { lines: vec![Line { brush: 17, color: 0, rgb: None, scale: 2.0, points: vec![Point { x: 10.0, y: 3000.0, width: 2.0, ..Default::default() }] }], ..Default::default() };
+        let tall = Page { lines: vec![Line { brush: 17, color: 0, rgb: None, alpha: None, scale: 2.0, points: vec![Point { x: 10.0, y: 3000.0, width: 2.0, ..Default::default() }] }], ..Default::default() };
         let (content, h) = first_page(&notebook_pdf(vec![("P Lines medium".into(), Paper::CLASSIC, Some(tall))], false).unwrap());
         assert!(h > 900.0, "{h}");
         assert!(content.matches(" l S\n").count() > 35);

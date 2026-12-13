@@ -38,6 +38,9 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Ink** looks as it does on the reMarkable: the calligraphy pen and the marker are as wide as on its screen (they
+  were drawn too thick), colours are the reMarkable's own (a pure red, yellow, blue), and a coloured shader is as
+  see-through as the reMarkable stores it.
 - **Ink on typed text** sits where it sits on the reMarkable: ink written next to a line of text is drawn on that
   line's baseline, and ink written on an empty line stays on that line.
 - **Sharing by email without email set up** no longer leaves the reMarkable at "Sending" for ever: it is told that
@@ -49,6 +52,12 @@ content. The history of the original project before this fork is in its
 - **Messages shown while a page loads**, such as the result of connecting an account, were lost.
 - **FTP** works with servers that do not lock a user into their folder (vsftpd's default): paths are given
   relative to the login folder. A server that stops answering is given up on after a minute.
+
+### Known issues
+
+- **Dropbox, Google Drive, OneDrive and Slack** are not yet confirmed with a real account. They should work once set
+  up; if one does not, please open an issue with the server log around it.
+- **Handwriting search** works in the web app, not yet in the reMarkable's own search.
 
 ## 1.0.0 (2026-12-12)
 

@@ -190,15 +190,16 @@ fn line_value(mut v: Reader, version: u8) -> Result<Line> {
         points.push(Point { x, y, width, speed, tilt, pressure });
     }
     // optional tail: timestamp, move id, and the exact colour the colour tablets store (b, g, r, a)
-    let mut rgb = None;
+    let (mut rgb, mut alpha) = (None, None);
     if v.id(6).is_ok() {
         let _ = v.id(7);
         if v.has_tag(8, TAG_BYTE4) {
             let c = v.take(4)?;
             rgb = Some([c[2], c[1], c[0]]);
+            alpha = Some(c[3]);
         }
     }
-    Ok(Line { brush, color, rgb, scale, points })
+    Ok(Line { brush, color, rgb, alpha, scale, points })
 }
 
 /// Highlighted text of a pdf: the rectangles around it.
