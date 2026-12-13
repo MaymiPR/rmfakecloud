@@ -331,7 +331,9 @@ pub fn start(st: Arc<Storage>, db: Arc<Db>, cfg: Arc<Config>, events: &crate::ev
                         if let Err(e) = index_user(&st, &db, &cfg, &uid, &mut budget).await {
                             tracing::warn!("search index of {uid}: {e}");
                         }
-                        if handwriting_enabled(&cfg) && db.search_generation(&uid).unwrap_or(0) > generation {
+                        let now = db.search_generation(&uid).unwrap_or(0);
+                        if handwriting_enabled(&cfg) && now > generation {
+                            tracing::info!("search index of {uid}: {} pages changed, telling the reMarkable (generation {now})", now - generation);
                             hub.notify_search_index(&uid);
                         }
                         let sent = before - budget;

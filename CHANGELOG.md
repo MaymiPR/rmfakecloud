@@ -26,7 +26,7 @@ content. The history of the original project before this fork is in its
 - **Copy all** in the server log puts every line shown on the clipboard.
 - **Handwriting search on the reMarkable:** with MyScript keys set, the reMarkable's own search (its Handwriting
   filter) finds handwritten words and typed text inside notebooks, opens the page and marks the word, as with
-  reMarkable's Connect. Restart the reMarkable once after setting the keys.
+  reMarkable's Connect. A reMarkable signed in before the keys were set is asked to sign in again by itself.
 - **Search in the text:** search in My files finds notebooks by their typed text, and by their handwriting when
   the server has MyScript keys (at most 1,000 pages a month, so the free allowance is not used up), and opens them
   at the page.
