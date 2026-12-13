@@ -82,6 +82,30 @@ pub fn decrypt(master: &[u8; 32], text: &str) -> Result<String> {
     Ok(String::from_utf8(open(master, &data)?)?)
 }
 
+/// How long a time-limited setup URI opens: LiveSync's fixed windows of one week, counted from 1970-01-01 UTC.
+const SETUP_URI_WINDOW_MS: i64 = 604_800_000;
+
+/// The week a time-limited setup URI made now belongs to.
+pub fn setup_uri_window(now_ms: i64) -> i64 {
+    now_ms.div_euclid(SETUP_URI_WINDOW_MS)
+}
+
+/// The passphrase LiveSync seals a time-limited setup URI with: HMAC-SHA256, keyed with the SHA-256 of the
+/// passphrase typed, over `["livesync/setup-uri","tb1","ephemeral",<week>]`, in lower-case hex.
+pub fn setup_uri_window_passphrase(passphrase: &str, window: i64) -> String {
+    let key = Sha256::digest(passphrase.as_bytes());
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&key).expect("HMAC takes any key length");
+    mac.update(format!(r#"["livesync/setup-uri","tb1","ephemeral",{window}]"#).as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+/// Opens a setup URI's settings: a time-limited URI (LiveSync's default) with this week's key, else a
+/// "compatible" URI with the passphrase itself. LiveSync reads them the same way.
+pub fn open_setup_settings(passphrase: &str, encrypted: &str, now_ms: i64) -> Result<String> {
+    let week = setup_uri_window_passphrase(passphrase, setup_uri_window(now_ms));
+    decrypt_salted(&week, encrypted).or_else(|_| decrypt_salted(passphrase, encrypted))
+}
+
 /// Decrypts text that carries its own salt (`%$`...), as in a setup URI.
 pub fn decrypt_salted(passphrase: &str, text: &str) -> Result<String> {
     let body = text.strip_prefix(PREFIX_SALTED).ok_or_else(|| anyhow!("not salted encrypted text"))?;
@@ -131,7 +155,10 @@ impl Settings {
         if !encrypted.starts_with(PREFIX_SALTED) {
             bail!("this setup URI is of an older LiveSync; make a new one in LiveSync's settings");
         }
-        let json = decrypt_salted(passphrase, &encrypted).map_err(|_| anyhow!("the setup URI's passphrase does not open it"))?;
+        let now = chrono::Utc::now().timestamp_millis();
+        let json = open_setup_settings(passphrase, &encrypted, now).map_err(|_| {
+            anyhow!("the passphrase does not open this setup URI. Use the passphrase you chose when you copied the URI (not the vault's encryption passphrase). A time-limited URI also stops opening at the end of the week it was made (Thursday 00:00 UTC): copy a new one")
+        })?;
         let s: Settings = serde_json::from_str(&json).map_err(|_| anyhow!("the setup URI holds no settings this server can read"))?;
         if s.couchdb_uri.is_empty() || s.couchdb_dbname.is_empty() {
             bail!("the setup URI names no CouchDB database: LiveSync must be set up with CouchDB");
@@ -224,6 +251,46 @@ mod tests {
 
     /// A setup URI made with LiveSync's library, and its settings.
     const URI: &str = "obsidian://setuplivesync?settings=%25%24sufxGDdq%2FQXFATm5Og%2B2P13eLEZ01lVSNy6masEr0GVlbWhu8xLRFdxLRbDd4ttJb3%2BgA1uDRYOG9qXlNTsP5%2FUxg3%2BC5a5ALa1XjRZui3mKhRVZIRi4Dtb%2BvraE1xFBYlOWK9%2BYtb2zrzYM%2BClufCaz88sFc1JLB%2BVBMZGvpMID2lGR1vQLFYF3o5PaFyyuIFAG6iz5gd%2B%2FPREoTSVn0fDWIRBJ47fJGquwMaHwaQ%2B2ZzpY%2BqkFkA4rot8BVcWXcwYUZkTG3Un7t5JNCIeXFN0hfVx7ooXqKCVYlktKXfocx0fbQ7fjXc1U3QdK6hUhj%2B3j7Y7oovUUEZhBgLpxT73tmOuBAv5MWO4PqzVYO3xlYDA%2BDir%2FAqd6ZCKDiJztLq3%2BibnwXPnclCjkbFtiN5bSlVeyQ02HbfRRsQ5Up7Zc8EIAbTsbmRCvU1keE%2FJuon2FO35fn5VKkR3y3BmRD2sA%2FjM6Kl3zTculE02eh771WF6kBp19CHdw";
+
+    /// Both kinds of setup URI as LiveSync's encoder (livesync-commonlib 72ecf19) makes them at 1796000000000 ms, with
+    /// the passphrase "uri-pass" (tests/livesync/setupuri.unit.spec.ts).
+    const LS_NOW: i64 = 1796000000000;
+    const LS_TIME_LIMITED: &str = "obsidian://setuplivesync?settings=%25%24jaCpfmvOEN3RCH34dTAmpLN4ZQ5QBLPPDjivpvH9AsvLwXRl9xCluNS8JkfrfW3AKWGMm2GgDu%2BbgYYOOt7MAyJd1TVxj9eEIITrflFlz3hzTQXmYed9RhaATYesmFIIDFVFKoUECrPeTwtpiGZI4W%2Fa%2F4FWCfptihsI4DLitqDayQyHiDzLLWm36w%2FOFz%2FyDp4RWNsHLNvOsCto4DVzmdxwN3VQZ1OdLmtMlMH1hhFoOUZJQ25AR%2BBiV0dxdBz5mIbyW2SB%2FIOlkUd8Q2BlVMa7f6e0XJUWPXmVbtn8jMlFOHqOBNSav4vgUiBOgwMBQ9%2F3aZFKHYVG%2BnmrN9G%2BKvK6RQ9G9iPgYag91h6CZOKpM48ZUIYdhkVRRPGYT%2FkG31mAkqix6CmPx141ZU%2FBStdhbJ%2BMYNyE2LtauKsDD0%2Bx2Ud2S4XjLeE5mU5tvK7b%2BNvf4qAIkA%2FXM%2BHNfL5CrAIzhLYEijC8MixZDBzT%2BGHGDbTwVPny4C5RiKpuMYNqhmzC4fGkxOvCT1CUZnQyVb4fQHVyofwIsJzQUKLCaPTlMbI%3D";
+    const LS_COMPATIBLE: &str = "obsidian://setuplivesync?settings=%25%24jaCpfmvOEN3RCH34dTAmpLN4ZQ5QBLPPDjivpvH9Asvq%2B1HDpCLoQlRTcktGLLjw9rz4r1AFEoHcy%2BUWiBjgJlaXcc7hykuK0v1GogBSUSzVt8lbRiuB8B8BZLWwkrU8YFrJ0ZPXd3hvyyh6t7d5YTc3YU6b%2FoydDreCoLbWIyz%2BwburIjZOClPItBTV0coTJqeJkUOneesLnMKH3bYh%2Fu2KFAx3a3Idnuma2X5ovc4z9vXfA3y0Vs3vRLHKWoBmm2YouwQ%2B2cDziOpgO5qPPqMJghQeTbLTbX%2B6OFN7k6y3Ew%2Bf%2FIoHIZv5Y1JvgklupqH8fmE%2FZDU0xZVXYMJnXkE3ULu1tm%2B%2FyZWCtqE9O5SXc9shmfl8CHoOsyXez9Nekowhxj%2FdVrFHXePBVLsipaHTmB3fJc%2BnaDjMuebzKT%2BgafRfLxAs7nDqHVJMI%2BFr5GvALOovghaJ78eSNKguVufBqK9Bx440kbmb9zS9UNbY52l0q%2FuOOg9PRssnhnCr9TB7gs7l1i9KcwovCK0IwJiIKDZGZrxdhcHwEcGJlyDYWHA%3D";
+
+    #[test]
+    fn setup_uris_made_by_livesync() {
+        let open = |uri: &str, pass: &str, now: i64| {
+            let raw = urlencoding::decode(uri.strip_prefix(SETUP_URI_BASE).unwrap()).unwrap().into_owned();
+            open_setup_settings(pass, &raw, now)
+        };
+        let week = SETUP_URI_WINDOW_MS;
+        for now in [LS_NOW, setup_uri_window(LS_NOW) * week, (setup_uri_window(LS_NOW) + 1) * week - 1] {
+            let json = open(LS_TIME_LIMITED, "uri-pass", now).unwrap();
+            assert!(json.contains("notes.example.com"), "{json}");
+        }
+        // a time-limited URI opens only in the week it was made; a compatible one always
+        assert!(open(LS_TIME_LIMITED, "uri-pass", LS_NOW + week).is_err());
+        assert!(open(LS_TIME_LIMITED, "wrong", LS_NOW).is_err());
+        assert!(open(LS_COMPATIBLE, "uri-pass", LS_NOW + 50 * week).unwrap().contains("notes.example.com"));
+        assert!(open(LS_COMPATIBLE, "wrong", LS_NOW).is_err());
+        // the whole way in, as the connect form does, with LiveSync's trailing space
+        let at = |uri: &str| Settings::from_setup_uri(&format!("{uri} "), "uri-pass");
+        assert_eq!(at(LS_COMPATIBLE).unwrap().couchdb_dbname, "vault");
+    }
+
+    /// Setup URIs made just now by LiveSync's encoder (tests/livesync/xcheck.sh): RM_TEST_SETUP_URIS names its file.
+    #[test]
+    #[ignore]
+    fn setup_uris_from_livesync_now() {
+        let path = std::env::var("RM_TEST_SETUP_URIS").expect("RM_TEST_SETUP_URIS");
+        let d: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let pass = d["passphrase"].as_str().unwrap();
+        for kind in ["timeLimited", "compatible"] {
+            let s = Settings::from_setup_uri(d[kind].as_str().unwrap(), pass).unwrap_or_else(|e| panic!("{kind}: {e}"));
+            assert_eq!(s.couchdb_dbname, "vault", "{kind}");
+        }
+    }
 
     #[test]
     fn setup_uris() {

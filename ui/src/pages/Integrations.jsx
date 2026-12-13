@@ -130,7 +130,7 @@ function ObsidianFields({ form, set }) {
       <label className="field">
         <span>Its passphrase</span>
         <input type="password" name="setuppass" value={form.setuppass} onChange={set} autoComplete="off" />
-        <small>Only used now, to open the URI. The vault's own keys are kept on this server for this account.</small>
+        <small>The one you picked when you copied the URI, not the vault's encryption passphrase. A time-limited URI opens until the end of the week it was made. The vault's own keys are kept on this server for this account.</small>
       </label>
       <details className="field">
         <summary>The database is reached another way from this server</summary>

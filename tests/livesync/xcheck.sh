@@ -21,7 +21,12 @@ git -C "$WORK/lib" fetch -q --depth 1 https://github.com/vrtmrz/livesync-commonl
 git -C "$WORK/lib" checkout -q FETCH_HEAD
 (cd "$WORK/lib" && npm ci --ignore-scripts --no-audit --no-fund >/dev/null)
 mkdir -p "$WORK/lib/src/xcheck"
-cp "$HERE/xcheck.unit.spec.ts" "$WORK/lib/src/xcheck/"
+cp "$HERE/xcheck.unit.spec.ts" "$HERE/setupuri.unit.spec.ts" "$WORK/lib/src/xcheck/"
+
+# both kinds of setup URI, made by LiveSync's encoder, open on the server
+(cd "$WORK/lib" && XC_OUT="$WORK/uris.json" npx vitest run src/xcheck/setupuri.unit.spec.ts >/dev/null)
+(cd "$ROOT" && RM_TEST_SETUP_URIS="$WORK/uris.json" cargo test --quiet setup_uris_from_livesync_now -- --ignored)
+echo "ok   the server opens LiveSync's setup URIs, time-limited and compatible"
 
 curl -fsS -u "$RM_TEST_COUCHDB_USER:$RM_TEST_COUCHDB_PASSWORD" -X PUT "$COUCH/vault" >/dev/null
 lib() {
