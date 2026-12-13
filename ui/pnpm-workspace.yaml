@@ -1,0 +1,8 @@
+# The dependencies allowed to run build scripts on install. pnpm 10 (CI and the image) reads onlyBuiltDependencies;
+# pnpm 11 and later read allowBuilds and stop the install if a build script is not listed. Keep the two lists equal.
+onlyBuiltDependencies:
+  - '@swc/core'
+  - esbuild
+allowBuilds:
+  '@swc/core': true
+  esbuild: true
