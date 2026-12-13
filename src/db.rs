@@ -39,7 +39,12 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE page_text ADD COLUMN authors TEXT NOT NULL DEFAULT '{}';
      ALTER TABLE page_text ADD COLUMN gen INTEGER NOT NULL DEFAULT 0;
      CREATE TABLE search_gen (uid TEXT PRIMARY KEY, gen INTEGER NOT NULL)",
+    // the typed text of a page for the tablet's search, with the letters of each word (json)
+    "ALTER TABLE page_text ADD COLUMN digital TEXT",
 ];
+
+/// A page for the tablet's search: handwritten words json, typed words json, authors json.
+pub type SearchPage = (Option<String>, Option<String>, String);
 
 /// What is kept of a page: the hash it was read from, its handwriting, its words for the tablet's search.
 pub type KnownPage = (String, Option<String>, Option<String>);
@@ -214,21 +219,24 @@ impl Db {
     /// Keeps the text of a page. When what the tablet's search sees of it changes, the page gets the account's next
     /// generation, so the tablet fetches it again.
     #[allow(clippy::too_many_arguments)]
-    pub fn put_page_text(&self, uid: &str, doc_id: &str, page_id: &str, page_no: i64, hash: &str, typed: &str, handwriting: Option<&str>, words: Option<&str>, authors: &str) -> Result<()> {
+    pub fn put_page_text(&self, uid: &str, doc_id: &str, page_id: &str, page_no: i64, hash: &str, typed: &str, handwriting: Option<&str>, words: Option<&str>, digital: Option<&str>, authors: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        let old: Option<(String, Option<String>, Option<String>, i64)> = conn
-            .query_row("SELECT typed, handwriting, words, gen FROM page_text WHERE uid = ?1 AND doc_id = ?2 AND page_id = ?3", params![uid, doc_id, page_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        type Old = (String, Option<String>, Option<String>, Option<String>, i64);
+        let old: Option<Old> = conn
+            .query_row("SELECT typed, handwriting, words, digital, gen FROM page_text WHERE uid = ?1 AND doc_id = ?2 AND page_id = ?3", params![uid, doc_id, page_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
             .optional()?;
         let gen = match old {
-            Some((t, h, w, g)) if t == typed && h.as_deref() == handwriting && w.as_deref() == words && g > 0 => g,
+            Some((t, h, w, d, g)) if t == typed && h.as_deref() == handwriting && w.as_deref() == words && d.as_deref() == digital && g > 0 => g,
             _ => {
                 conn.execute("INSERT INTO search_gen (uid, gen) VALUES (?1, 1) ON CONFLICT(uid) DO UPDATE SET gen = gen + 1", params![uid])?;
                 conn.query_row("SELECT gen FROM search_gen WHERE uid = ?1", params![uid], |r| r.get(0))?
             }
         };
         conn.execute(
-            "INSERT OR REPLACE INTO page_text (uid, doc_id, page_id, page_no, hash, typed, handwriting, words, authors, gen) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![uid, doc_id, page_id, page_no, hash, typed, handwriting, words, authors, gen],
+            "INSERT OR REPLACE INTO page_text (uid, doc_id, page_id, page_no, hash, typed, handwriting, words, digital, authors, gen) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![uid, doc_id, page_id, page_no, hash, typed, handwriting, words, digital, authors, gen],
         )?;
         Ok(())
     }
@@ -242,19 +250,19 @@ impl Db {
     pub fn search_changes(&self, uid: &str, after: i64, limit: i64) -> Result<Vec<(String, String, i64)>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT doc_id, page_id, gen FROM page_text WHERE uid = ?1 AND gen > ?2 AND ((words IS NOT NULL AND words != '') OR typed != '') ORDER BY gen LIMIT ?3",
+            "SELECT doc_id, page_id, gen FROM page_text WHERE uid = ?1 AND gen > ?2 AND ((words IS NOT NULL AND words != '') OR digital IS NOT NULL) ORDER BY gen LIMIT ?3",
         )?;
         let rows = stmt.query_map(params![uid, after, limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// What the tablet's search gets of a page: (typed text, words json, authors json).
-    pub fn search_page(&self, uid: &str, doc_id: &str, page_id: &str) -> Result<Option<(String, Option<String>, String)>> {
+    /// What the tablet's search gets of a page: (handwritten words json, typed words json, authors json).
+    pub fn search_page(&self, uid: &str, doc_id: &str, page_id: &str) -> Result<Option<SearchPage>> {
         Ok(self
             .conn
             .lock()
             .unwrap()
-            .query_row("SELECT typed, words, authors FROM page_text WHERE uid = ?1 AND doc_id = ?2 AND page_id = ?3", params![uid, doc_id, page_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_row("SELECT words, digital, authors FROM page_text WHERE uid = ?1 AND doc_id = ?2 AND page_id = ?3", params![uid, doc_id, page_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .optional()?)
     }
 

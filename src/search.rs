@@ -168,14 +168,26 @@ fn author_map(page: &crate::export::Page) -> String {
     Value::Object(m).to_string()
 }
 
-/// What the tablet's search gets for a page: its handwriting with the strokes of each word, and its typed text.
-pub fn tablet_page(typed: &str, words: Option<&str>, authors: &str) -> Value {
+/// The typed text of a page as the tablet's search may take it: the words, and the letters of each, in the shape of
+/// the handwritten words. The tablet's own shape for typed text is not known yet (software 3.29.1 refused a plain
+/// `{"content": ...}` as "missing/malformed 'digital'"), so this is a guess, sent only for pages without handwriting.
+pub fn tablet_digital(page: &crate::export::Page) -> Option<Value> {
+    if page.typed_words.is_empty() {
+        return None;
+    }
+    let content: Vec<&str> = page.typed_words.iter().map(|(w, _)| w.as_str()).collect();
+    let strokes: Vec<Vec<String>> = page.typed_words.iter().map(|(_, ids)| stroke_ranges(ids)).collect();
+    Some(json!({"content": content.join(" "), "mainStrokes": {"resolution": "word", "strokes": strokes}}))
+}
+
+/// What the tablet's search gets for a page: its handwriting with the strokes of each word. Typed text goes along
+/// only on pages without handwriting, so a page the tablet refuses for it never loses its handwriting.
+pub fn tablet_page(words: Option<&str>, digital: Option<&str>, authors: &str) -> Value {
     let mut out = json!({"type": "DocumentType", "authorMap": serde_json::from_str::<Value>(authors).unwrap_or_else(|_| json!({}))});
     if let Some(w) = words.filter(|w| !w.is_empty()).and_then(|w| serde_json::from_str::<Value>(w).ok()) {
         out["handwritten"] = w;
-    }
-    if !typed.trim().is_empty() {
-        out["digital"] = json!({"content": typed});
+    } else if let Some(d) = digital.and_then(|d| serde_json::from_str::<Value>(d).ok()) {
+        out["digital"] = d;
     }
     out
 }
@@ -231,8 +243,8 @@ pub async fn index_user(st: &Storage, db: &Db, cfg: &Config, uid: &str, budget: 
         let id = doc.entry.entry_name.clone();
         live.insert(id.clone());
         // the document's hash changes with any of its files; with handwriting on, it is only done when every page is
-        // (hw2: read again once for the words of the tablet's search)
-        let done_mark = format!("{}{}", doc.entry.hash, if handwriting { "+hw2" } else { "" });
+        // (hw2: read again once for the words of the tablet's search; 3: for its typed words)
+        let done_mark = format!("{}{}", doc.entry.hash, if handwriting { "+hw3" } else { "" });
         if db.doc_indexed(uid, &id)?.as_deref() == Some(done_mark.as_str()) {
             continue;
         }
@@ -270,7 +282,8 @@ pub async fn index_user(st: &Storage, db: &Db, cfg: &Config, uid: &str, budget: 
                     }
                 }
             }
-            db.put_page_text(uid, &id, page_id, n as i64 + 1, hash, &typed, written.as_deref(), words.as_deref(), &author_map(&page))?;
+            let digital = tablet_digital(&page).map(|d| d.to_string());
+            db.put_page_text(uid, &id, page_id, n as i64 + 1, hash, &typed, written.as_deref(), words.as_deref(), digital.as_deref(), &author_map(&page))?;
         }
         db.drop_pages_except(uid, &id, &keep)?;
         if complete {
@@ -416,10 +429,10 @@ mod tests {
     #[test]
     fn found_text_is_grouped_by_document() {
         let db = Db::memory();
-        db.put_page_text("u", "d1", "p1", 1, "h1", "Meeting notes", Some("buy milk and bread"), None, "{}").unwrap();
-        db.put_page_text("u", "d1", "p2", 2, "h2", "", Some("milk again"), None, "{}").unwrap();
-        db.put_page_text("u", "d2", "p1", 1, "h3", "Milk prices", None, None, "{}").unwrap();
-        db.put_page_text("other", "d9", "p1", 1, "h4", "milk", None, None, "{}").unwrap();
+        db.put_page_text("u", "d1", "p1", 1, "h1", "Meeting notes", Some("buy milk and bread"), None, None, "{}").unwrap();
+        db.put_page_text("u", "d1", "p2", 2, "h2", "", Some("milk again"), None, None, "{}").unwrap();
+        db.put_page_text("u", "d2", "p1", 1, "h3", "Milk prices", None, None, None, "{}").unwrap();
+        db.put_page_text("other", "d9", "p1", 1, "h4", "milk", None, None, None, "{}").unwrap();
         let found = search(&db, "u", "MILK").unwrap();
         assert_eq!(found.len(), 2, "{found:?}");
         let d1 = found.iter().find(|d| d["id"] == "d1").unwrap();
@@ -480,23 +493,28 @@ mod tests {
         // strokes without ids (software 2.x) give nothing for the tablet
         let old = Page { lines: vec![stroke(15, &[(1.0, 1.0), (2.0, 2.0)])], ..Default::default() };
         assert!(tablet_words(jiix, &old).unwrap().is_none());
-        let p = tablet_page("typed words", Some(&w.to_string()), &author_map(&page));
-        assert_eq!((p["type"].as_str(), p["digital"]["content"].as_str(), p["handwritten"]["content"].as_str()), (Some("DocumentType"), Some("typed words"), Some("hi well known")));
-        assert!(tablet_page("", Some(""), "{}").get("handwritten").is_none());
+        // typed text goes along only where there is no handwriting
+        let digital = r#"{"content":"typed","mainStrokes":{"resolution":"word","strokes":[["1:3;5"]]}}"#;
+        let p = tablet_page(Some(&w.to_string()), Some(digital), &author_map(&page));
+        assert_eq!((p["type"].as_str(), p["handwritten"]["content"].as_str()), (Some("DocumentType"), Some("hi well known")));
+        assert!(p.get("digital").is_none());
+        let p = tablet_page(Some(""), Some(digital), "{}");
+        assert!(p.get("handwritten").is_none() && p["digital"]["content"] == "typed");
     }
 
     /// A page gets a new generation when what the tablet sees of it changes, never a smaller one.
     #[test]
     fn pages_get_generations_when_they_change() {
         let db = Db::memory();
-        db.put_page_text("u", "d", "p1", 1, "h", "one", None, None, "{}").unwrap();
-        db.put_page_text("u", "d", "p2", 2, "h", "two", None, None, "{}").unwrap();
+        let d = Some(r#"{"content":"one"}"#);
+        db.put_page_text("u", "d", "p1", 1, "h", "one", None, None, d, "{}").unwrap();
+        db.put_page_text("u", "d", "p2", 2, "h", "two", None, None, d, "{}").unwrap();
         assert_eq!(db.search_generation("u").unwrap(), 2);
-        db.put_page_text("u", "d", "p1", 1, "h", "one", None, None, "{}").unwrap();
+        db.put_page_text("u", "d", "p1", 1, "h", "one", None, None, d, "{}").unwrap();
         assert_eq!(db.search_generation("u").unwrap(), 2, "the same text keeps its generation");
         assert_eq!(db.search_changes("u", 1, 10).unwrap(), [("d".to_string(), "p2".to_string(), 2)]);
         db.drop_pages_except("u", "d", &HashSet::new()).unwrap();
-        db.put_page_text("u", "d", "p3", 1, "h", "", None, Some(""), "{}").unwrap();
+        db.put_page_text("u", "d", "p3", 1, "h", "", None, Some(""), None, "{}").unwrap();
         assert_eq!(db.search_generation("u").unwrap(), 3, "counting goes on after pages are gone");
         assert!(db.search_changes("u", 0, 10).unwrap().is_empty(), "a page with nothing to search is not sent");
         assert_eq!(db.search_generation("other").unwrap(), 0);
