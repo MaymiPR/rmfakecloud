@@ -290,6 +290,26 @@ pub struct Sent {
     pub hold: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub force: bool,
+    /// the notebook this PDF was drawn from, now in this server's archive: switching to a notebook again brings it
+    /// back while the note is unchanged
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shelf: Option<Box<Shelf>>,
+}
+
+/// A notebook put away by Back to PDF, with what is needed to take it up again.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Shelf {
+    /// its id in the archive
+    pub notebook: String,
+    /// the note's hash when it was put away
+    pub hash: String,
+    /// its record as a notebook
+    pub record: Sent,
+    /// the note's text the notebook was last in step with
+    pub base: String,
+    /// the dated ink note and its files, drawn from it for the vault
+    pub ink: Vec<String>,
 }
 
 impl Sent {

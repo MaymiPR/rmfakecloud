@@ -68,13 +68,13 @@ it has been still for 10 seconds, an edited page note after 3 seconds.
 | On the reMarkable | In the vault |
 |---|---|
 | `Obsidian/<folders>/<note>`: a sent note | `<folders>/<note>.md` |
-| `Obsidian/<folders>/<note> (ink <date>)`: a copy you wrote on, kept when the note changed | |
+| A copy you wrote on, replaced because the note changed or was switched: in **Archive** on this server | `<folders>/<note>/<note> (ink <date>).md` |
 | `Obsidian/Archive/...`: copies with handwriting, kept when their note was removed | |
 | `<folders>/<notebook>` | `reMarkable/<folders>/<notebook>/<notebook>.md`: your own text above **## Pages**, the list of pages below it |
 | | `reMarkable/<folders>/<notebook>/<notebook> Pages/Page 01.md`: the page's image, then its typed text |
 | | `reMarkable/<folders>/<notebook>/<notebook> Images/Page 01-<hash>.svg` |
 | Handwriting on `Obsidian/<folders>/<note>` | `<folders>/<note>/<note> (ink).md` beside the note, which moves into that folder, and `reMarkable/Ink/<folders>/<note>.pdf` |
-| Handwriting on a note edited as a notebook | `<folders>/<note>/<note> (ink notebook).md` and `reMarkable/Ink/<folders>/<note> (notebook).pdf`; on **Back to PDF** the notebook goes to **Archive** |
+| Handwriting on a note edited as a notebook | `<folders>/<note>/<note> (ink notebook).md` and `reMarkable/Ink/<folders>/<note> (notebook).pdf`; on **Back to PDF** the notebook goes to **Archive** and its ink note takes a date: `<note> (ink notebook <date>).md` |
 
 The reMarkable folders **Obsidian** and **Kitchen** (rMPaprika's recipes) are never brought into the vault. A notebook
 whose note starts with the front matter `remarkable: frozen` is left as it is.
@@ -102,8 +102,10 @@ choose, or edits in different places are joined.
 **Edit as notebook** (on the Obsidian page, in the plugin, or from the reMarkable with the patch below) swaps the PDF
 for a one-page notebook holding the note's text. Tables, images, code and other blocks the reMarkable cannot show are a
 one-line stand-in such as `{table 1: shown in the PDF, edit it in Obsidian}`; they stay in the note as they are, also
-when the stand-in is deleted. **Back to PDF** draws the PDF from the note as it is then. A PDF or notebook with
-handwriting is kept beside the new one.
+when the stand-in is deleted. **Back to PDF** draws the PDF from the note as it is then; a notebook written on becomes
+a PDF of the notebook as it looks, typed text and handwriting, and the notebook goes to **Archive**. **Edit as
+notebook** again, with the note unchanged, brings that same notebook back with its handwriting. A PDF written on goes
+to **Archive** and its handwriting into the vault; the reMarkable never holds a second copy of a note.
 
 Without the patch, the reMarkable's own tags do the same: tag the sent document `Edit` for a notebook, remove the tag
 for the PDF.

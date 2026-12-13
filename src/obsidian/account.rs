@@ -332,6 +332,22 @@ impl Account {
         Ok(name)
     }
 
+    /// Takes a document out of this server's archive and puts it at `path` (a folder and a name). Returns its id.
+    pub fn restore(&mut self, listing: &mut Listing, id: &str, path: &str) -> Result<String> {
+        let doc = self.st.restore_document(&self.uid, id)?;
+        if let Some(db) = &self.db {
+            let _ = db.archive_remove(&self.uid, id);
+        }
+        self.changed = true;
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let parent = self.ensure_dir(listing, dir)?;
+        self.st.update_blob_document(&self.uid, &doc.id, name, &parent)?;
+        let node = Node { id: doc.id.clone(), name: name.into(), parent, folder: false, file_type: "notebook".into(), stamp: String::new() };
+        listing.by_id.insert(doc.id.clone(), node.clone());
+        listing.docs.insert(path.to_string(), node);
+        Ok(doc.id)
+    }
+
     /// Moves or renames a document. `to` is its new path.
     pub fn move_doc(&mut self, listing: &mut Listing, from: &str, to: &str) -> Result<()> {
         let node = listing.docs.get(from).cloned().ok_or_else(|| anyhow!("{from} is not on the reMarkable"))?;
