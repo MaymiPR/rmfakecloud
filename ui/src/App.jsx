@@ -69,8 +69,9 @@ export default function App() {
           <Redirect from="/connect" to="/devices" />
           <Redirect from="/pair" to="/devices" />
           <Private path="/screenshare" component={ScreenShare} />
+          <Private path="/integrations/obsidian/:page?" component={Obsidian} />
           <Private path="/integrations" component={Integrations} />
-          <Private path="/obsidian" component={Obsidian} />
+          <Redirect from="/obsidian" to="/integrations/obsidian" />
           <Private path="/account" component={Account} />
           <Redirect from="/profile" to="/account" />
           <Private path="/admin" roles={[Role.Admin]} component={Admin} />

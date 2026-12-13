@@ -90,16 +90,19 @@ function PasscodeResets() {
   ));
 }
 
-// The Obsidian tab is there once the Obsidian integration is set up.
-function useObsidianConnected() {
-  const [on, setOn] = useState(false);
-  const load = useCallback((ev) => {
-    if (ev && !String(ev.kind || "").startsWith("obsidian.")) return;
-    apiService.obsidian().then((o) => setOn(!!o.connected)).catch(() => setOn(false));
+// Which server runs, at a glance: the version, and the commit for a build between releases.
+function ServerVersion() {
+  const [v, setV] = useState(null);
+  useEffect(() => {
+    apiService.version().then(setV).catch(() => setV(null));
   }, []);
-  useEffect(() => load(), [load]);
-  useLiveReload(load);
-  return on;
+  if (!v) return null;
+  const release = `https://github.com/MaymiPR/rmfakecloud-rs/releases/tag/${v.version}`;
+  return (
+    <a className="server-version" href={release} target="_blank" rel="noopener noreferrer" title="The server's version: opens its release notes">
+      {v.name} {v.version}{v.revision && <span> (build {v.revision})</span>}
+    </a>
+  );
 }
 
 export default function Shell({ children }) {
@@ -110,7 +113,6 @@ export default function Shell({ children }) {
   const history = useHistory();
   useEffect(() => setOpen(false), [location.pathname]);
   const admin = user && user.Roles && user.Roles[0] === "Admin";
-  const obsidian = useObsidianConnected();
   const signOut = async () => {
     if (await confirm({ title: "Sign out of rmfakecloud?", action: "Sign out" })) logout(dispatch);
   };
@@ -136,11 +138,11 @@ export default function Shell({ children }) {
           {item("/devices", "tablet", "Devices")}
           {item("/screenshare", "screen", "Screen share")}
           {item("/integrations", "plug", "Integrations")}
-          {obsidian && item("/obsidian", "sync", "Obsidian")}
         </nav>
         {admin && <nav aria-label="Server">{item("/admin", "users", "Users and server")}</nav>}
         <div className="side-end">
           <TabletStatus />
+          <ServerVersion />
           <div className="who">
             <Menu up className="btn quiet" label="Account menu" button={<><Icon name="user" />{user.UserID}</>}
               items={[

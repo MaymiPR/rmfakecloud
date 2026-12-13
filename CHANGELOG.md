@@ -10,12 +10,16 @@ content. The history of the original project before this fork is in its
 ### New
 
 - **Obsidian:** an Obsidian vault synced by Self-hosted LiveSync is kept in step with the reMarkable, as rMObsidian
-  does it, without a server of its own. Connect it under **Integrations** with LiveSync's setup URI; the **Obsidian**
-  tab then holds every setting. Notes of the folders you choose arrive on the reMarkable as PDFs, notebooks come back
-  as notes with page images, text typed in a page note goes onto the reMarkable page, a sent note can be edited on the
+  does it, without a server of its own. Connect it under **Integrations** with LiveSync's setup URI; its row there
+  opens every setting, laid out like the plugin's. Notes of the folders you choose arrive on the reMarkable as PDFs,
+  notebooks come back as notes with page images, text typed in a page note goes onto the reMarkable page, a sent note can be edited on the
   reMarkable as a notebook, and handwriting comes back as an ink note. The rMObsidian plugin's settings and status
   files stay in use, and the rMObsidian tablet patch's menu switch works with a token made here
   ([usage/obsidian.md](docs/usage/obsidian.md)).
+
+### Improved
+
+- The sidebar shows which server version runs, with the build's commit between releases.
 
 ## 1.1.0 (2026-12-12)
 

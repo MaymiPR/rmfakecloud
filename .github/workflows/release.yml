@@ -103,7 +103,7 @@ jobs:
       - name: Build the image
         run: |
           set -o pipefail
-          docker build --pull \
+          docker build --pull --build-arg "REVISION=${SHA:0:7}" \
             --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
             --label "org.opencontainers.image.revision=$SHA" \
             --label "org.opencontainers.image.version=$VERSION" \
