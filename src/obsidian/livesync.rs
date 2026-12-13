@@ -149,7 +149,7 @@ impl Settings {
 
     /// The document id LiveSync gives a note at `path` (a vault path such as `reMarkable/Trip.md`).
     pub fn document_id(&self, path: &str) -> Result<String> {
-        let mut path: String = if self.path_normalization_version.unwrap_or(1) == 1 { path.nfc().collect() } else { path.to_string() };
+        let mut path: String = if self.path_normalization_version.unwrap_or(0) == 1 { path.nfc().collect() } else { path.to_string() };
         if !self.handle_filename_case_sensitive {
             path = path.to_lowercase();
         }
@@ -212,8 +212,11 @@ mod tests {
         // hidden paths: f: and sha256(sha256(passphrase) + ":" + path), as livesync-commonlib's path2id_base
         let hidden = Settings { encrypt: true, use_path_obfuscation: true, passphrase: "pass".into(), handle_filename_case_sensitive: true, ..Default::default() };
         assert_eq!(hidden.document_id("A.md").unwrap(), "f:8a9e98693564c8394f89c3768f01f78bc4d45929920d750f20f9a02d9dffcc62");
-        // the same note written in another Unicode form is the same note
-        assert_eq!(hidden.document_id("Cafe\u{301}.md").unwrap(), hidden.document_id("Café.md").unwrap());
+        // as LiveSync's default (pathNormalizationVersion 0) the path is taken as written; with version 1 the same
+        // note written in another Unicode form is the same note
+        assert_ne!(hidden.document_id("Cafe\u{301}.md").unwrap(), hidden.document_id("Café.md").unwrap());
+        let nfc = Settings { path_normalization_version: Some(1), ..hidden.clone() };
+        assert_eq!(nfc.document_id("Cafe\u{301}.md").unwrap(), nfc.document_id("Café.md").unwrap());
         // the keyed ids of newer vaults: HMAC-SHA256 with the vault's id key; case folded unless told otherwise
         let keyed = Settings { id_derivation_version: 1, id_derivation_key: "ab".repeat(32), handle_filename_case_sensitive: false, ..hidden };
         assert_eq!(keyed.document_id("A.md").unwrap(), "f:6b677d88642855cbe72187b99e5978951d8ebedd36aa3780bf79e1e9ec95b326");

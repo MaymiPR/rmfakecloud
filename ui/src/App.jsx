@@ -19,6 +19,7 @@ import Archive from "./pages/Archive";
 import Activity from "./pages/Activity";
 import Devices from "./pages/Devices";
 import Integrations from "./pages/Integrations";
+import Obsidian from "./pages/Obsidian";
 import Account from "./pages/Account";
 import Admin from "./pages/Admin";
 import ScreenShare from "./pages/ScreenShare";
@@ -69,6 +70,7 @@ export default function App() {
           <Redirect from="/pair" to="/devices" />
           <Private path="/screenshare" component={ScreenShare} />
           <Private path="/integrations" component={Integrations} />
+          <Private path="/obsidian" component={Obsidian} />
           <Private path="/account" component={Account} />
           <Redirect from="/profile" to="/account" />
           <Private path="/admin" roles={[Role.Admin]} component={Admin} />

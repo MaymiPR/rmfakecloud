@@ -90,6 +90,18 @@ function PasscodeResets() {
   ));
 }
 
+// The Obsidian tab is there once the Obsidian integration is set up.
+function useObsidianConnected() {
+  const [on, setOn] = useState(false);
+  const load = useCallback((ev) => {
+    if (ev && !String(ev.kind || "").startsWith("obsidian.")) return;
+    apiService.obsidian().then((o) => setOn(!!o.connected)).catch(() => setOn(false));
+  }, []);
+  useEffect(() => load(), [load]);
+  useLiveReload(load);
+  return on;
+}
+
 export default function Shell({ children }) {
   const { state: { user }, dispatch } = useAuthState();
   const [theme, cycleTheme] = useTheme();
@@ -98,6 +110,7 @@ export default function Shell({ children }) {
   const history = useHistory();
   useEffect(() => setOpen(false), [location.pathname]);
   const admin = user && user.Roles && user.Roles[0] === "Admin";
+  const obsidian = useObsidianConnected();
   const signOut = async () => {
     if (await confirm({ title: "Sign out of rmfakecloud?", action: "Sign out" })) logout(dispatch);
   };
@@ -123,6 +136,7 @@ export default function Shell({ children }) {
           {item("/devices", "tablet", "Devices")}
           {item("/screenshare", "screen", "Screen share")}
           {item("/integrations", "plug", "Integrations")}
+          {obsidian && item("/obsidian", "sync", "Obsidian")}
         </nav>
         {admin && <nav aria-label="Server">{item("/admin", "users", "Users and server")}</nav>}
         <div className="side-end">

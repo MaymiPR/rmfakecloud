@@ -12,7 +12,10 @@ const OLD: i64 = 1_700_000_000_000;
 
 async fn new_db(url: &str, user: &str, pass: &str) -> String {
     let name = format!("flows-{}", uuid::Uuid::new_v4().simple());
-    reqwest::Client::new().put(format!("{url}/{name}")).basic_auth(user, Some(pass)).send().await.unwrap().error_for_status().unwrap();
+    let http = reqwest::Client::new();
+    http.put(format!("{url}/{name}")).basic_auth(user, Some(pass)).send().await.unwrap().error_for_status().unwrap();
+    // as LiveSync marks a database it sets up
+    http.put(format!("{url}/{name}/obsydian_livesync_version")).basic_auth(user, Some(pass)).json(&serde_json::json!({"version": 12, "type": "versioninfo"})).send().await.unwrap().error_for_status().unwrap();
     name
 }
 

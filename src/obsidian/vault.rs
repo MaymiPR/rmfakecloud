@@ -18,6 +18,24 @@ use std::sync::Mutex;
 const TEXT_CHUNK: usize = 1000;
 const BINARY_CHUNK: usize = 100 * 1024;
 const SYNC_PARAMETERS: &str = "_local/obsidian_livesync_sync_parameters";
+const VERSION_DOC: &str = "obsydian_livesync_version";
+/// The newest database generation LiveSync writes (livesync-commonlib src/pouchdb/remoteFeatureCompatibility.ts),
+/// and the features of it this server reads and writes correctly.
+const GENERATION: i64 = 13;
+const FEATURES: [&str; 3] = ["encrypted-internal-metadata-v1", "independent-id-derivation-v1", "nfc-path-identity-v1"];
+
+/// Refuses a database of a newer LiveSync than this server was written against.
+fn check_version(doc: &Value) -> Result<()> {
+    let version = doc["version"].as_i64().unwrap_or(0);
+    if version > GENERATION {
+        bail!("this vault was set up by a newer LiveSync (database generation {version}); this server knows up to {GENERATION}");
+    }
+    let unknown: Vec<&str> = doc["used_features"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).filter(|f| !FEATURES.contains(f)).collect()).unwrap_or_default();
+    if !unknown.is_empty() {
+        bail!("this vault uses LiveSync features this server does not know: {}", unknown.join(", "));
+    }
+    Ok(())
+}
 
 /// A file of the vault as the database lists it.
 #[derive(Clone, Debug, PartialEq)]
@@ -105,6 +123,12 @@ impl Vault {
         if info.get("db_name").is_none() {
             bail!("the address does not lead to a CouchDB database");
         }
+        // LiveSync marks a database it set up; one without the mark is refused by LiveSync once it holds files, so
+        // nothing is written into it before LiveSync has been there
+        let version = v.get_json(VERSION_DOC).await.map_err(|_| {
+            anyhow!("LiveSync has not set up this database yet: open Obsidian, let LiveSync sync once, then connect again")
+        })?;
+        check_version(&version)?;
         if v.settings.encrypt {
             let salt = match v.get_json(SYNC_PARAMETERS).await {
                 Ok(p) => p["pbkdf2salt"].as_str().unwrap_or("").to_string(),
@@ -535,6 +559,14 @@ fn split_text(text: &str, max: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newer_vaults_are_refused() {
+        assert!(check_version(&json!({"version": 12, "type": "versioninfo"})).is_ok());
+        assert!(check_version(&json!({"version": 13, "used_features": ["nfc-path-identity-v1"]})).is_ok());
+        assert!(check_version(&json!({"version": 14})).is_err());
+        assert!(check_version(&json!({"version": 13, "used_features": ["something-new-v1"]})).unwrap_err().to_string().contains("something-new-v1"));
+    }
 
     #[test]
     fn text_is_cut_at_lines_and_put_back_whole() {
