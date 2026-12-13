@@ -258,6 +258,17 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn search_news_reaches_every_tablet_of_the_user() {
+        let hub = Hub::new();
+        let (_, mut a) = hub.connect("u", "dev-a");
+        let (_, mut other) = hub.connect("other", "dev-c");
+        hub.notify_search_index("u");
+        let got: Value = serde_json::from_str(&a.recv().await.unwrap()).unwrap();
+        assert_eq!(got["message"]["attributes"]["event"], "SearchIndexUpdated");
+        assert!(other.try_recv().is_err());
+    }
+
+    #[tokio::test]
     async fn routes_to_other_devices_only() {
         let hub = Hub::new();
         let (a_id, mut a) = hub.connect("u", "dev-a");
