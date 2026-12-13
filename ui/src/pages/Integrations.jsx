@@ -16,6 +16,7 @@ const providers = {
   slack: "Slack",
   webhook: "Messaging webhook",
   ics: "Calendar (ICS)",
+  obsidian: "Obsidian vault",
 };
 
 // connected by signing in at the provider, not with fields
@@ -109,7 +110,41 @@ function SetupGuide({ provider }) {
   );
 }
 
-function IntegrationDialog({ integration, ready, onClose, onSaved }) {
+// Obsidian connects with Self-hosted LiveSync's setup URI: the vault's address and keys in one line.
+function ObsidianFields({ form, set }) {
+  return (
+    <>
+      <div className="setup" role="note" aria-label="Connect an Obsidian vault">
+        <p><strong>Your notes and notebooks, kept in step with an Obsidian vault.</strong> The vault must sync with the Self-hosted LiveSync plugin; this server reads and writes it in LiveSync's database.</p>
+        <ol className="setup-steps">
+          <li>In Obsidian, open Settings, then Self-hosted LiveSync, then Setup.</li>
+          <li>Choose <em>Copy current settings as a new setup URI</em> and pick a passphrase for it.</li>
+          <li>Paste the URI and that passphrase below.</li>
+        </ol>
+        <a href="https://github.com/vrtmrz/obsidian-livesync/blob/main/docs/setup_own_server.md" target="_blank" rel="noopener noreferrer">LiveSync's setup guide</a>
+      </div>
+      <label className="field">
+        <span>Setup URI</span>
+        <textarea name="setupuri" rows={3} value={form.setupuri} onChange={set} placeholder="obsidian://setuplivesync?settings=..." spellCheck="false" autoComplete="off" autoFocus />
+      </label>
+      <label className="field">
+        <span>Its passphrase</span>
+        <input type="password" name="setuppass" value={form.setuppass} onChange={set} autoComplete="off" />
+        <small>Only used now, to open the URI. The vault's own keys are kept on this server for this account.</small>
+      </label>
+      <details className="field">
+        <summary>The database is reached another way from this server</summary>
+        <label className="field">
+          <span>Database address from this server</span>
+          <input type="text" name="setupaddress" value={form.setupaddress} onChange={set} placeholder="http://couchdb:5984" spellCheck="false" autoComplete="off" />
+          <small>Leave it empty to use the address in the URI. When the database runs beside this server, for example as another container, its address there.</small>
+        </label>
+      </details>
+    </>
+  );
+}
+
+function IntegrationDialog({ integration, ready, onClose, onSaved, obsidianTaken }) {
   const editing = !!integration;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -125,6 +160,9 @@ function IntegrationDialog({ integration, ready, onClose, onSaved }) {
     path: integration?.Path || "",
     endpoint: integration?.Endpoint || "",
     channel: integration?.Channel || "",
+    setupuri: "",
+    setuppass: "",
+    setupaddress: "",
   }));
   const set = (e) => setForm({ ...form, [e.target.name]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
   const text = (name, label, extra = {}) => (
@@ -134,6 +172,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved }) {
     </label>
   );
   const save = async () => {
+    if (p === "obsidian") return connectObsidian();
     if (!form.name.trim()) return setError("Give the integration a name. It is shown on the tablet.");
     try {
       if (editing) await apiService.updateintegration({ id: integration.ID, ...form });
@@ -146,6 +185,21 @@ function IntegrationDialog({ integration, ready, onClose, onSaved }) {
   };
   const p = form.provider;
   const isCloud = cloud.includes(p);
+  const history = useHistory();
+  const connectObsidian = async () => {
+    if (!form.setupuri.trim()) return setError("Paste the setup URI from LiveSync.");
+    setBusy(true);
+    try {
+      await apiService.obsidianConnect(form.setupuri.trim(), form.setuppass, form.setupaddress.trim());
+      toast.success("Obsidian is connected. Choose what syncs.");
+      window.dispatchEvent(new CustomEvent("rmfakecloud:changed", { detail: { kind: "obsidian.connected" } }));
+      onClose();
+      history.push("/obsidian");
+    } catch (e) {
+      setError(reason(e));
+      setBusy(false);
+    }
+  };
   // off to the provider's sign-in; it sends the browser back to the integrations page
   const connect = async () => {
     if (!form.name.trim()) return setError("Give the integration a name. It is shown on the tablet.");
@@ -158,24 +212,27 @@ function IntegrationDialog({ integration, ready, onClose, onSaved }) {
       setBusy(false);
     }
   };
-  const onSubmit = isCloud && !editing ? connect : save;
+  const onSubmit = p === "obsidian" ? connectObsidian : isCloud && !editing ? connect : save;
   return (
     <Dialog title={editing ? `Edit "${integration.Name}"` : "Add an integration"} onClose={onClose} onSubmit={onSubmit}
       footer={<>
         <button type="button" className="btn" onClick={onClose}>Cancel</button>
         {isCloud && editing && <button type="button" className="btn" onClick={connect} disabled={busy || !ready[p]}>Connect again</button>}
-        {isCloud && !editing
-          ? <button type="submit" className="btn primary" disabled={busy || !ready[p]}>Connect {providers[p]}</button>
-          : <button type="submit" className="btn primary">{editing ? "Save changes" : "Add integration"}</button>}
+        {p === "obsidian"
+          ? <button type="submit" className="btn primary" disabled={busy}>{busy ? "Connecting..." : "Connect the vault"}</button>
+          : isCloud && !editing
+            ? <button type="submit" className="btn primary" disabled={busy || !ready[p]}>Connect {providers[p]}</button>
+            : <button type="submit" className="btn primary">{editing ? "Save changes" : "Add integration"}</button>}
       </>}>
       {error && <div className="notice error" role="alert">{error}</div>}
-      {text("name", "Name", { autoFocus: !editing })}
+      {p !== "obsidian" && text("name", "Name", { autoFocus: !editing })}
       <label className="field">
         <span>Kind</span>
-        <select name="provider" value={p} onChange={set} disabled={editing && isCloud}>
-          {Object.entries(providers).map(([id, label]) => (<option key={id} value={id}>{cloud.includes(id) && !ready[id] ? `${label} (needs setup)` : label}</option>))}
+        <select name="provider" value={p} onChange={(e) => { setError(""); set(e); }} disabled={editing && isCloud}>
+          {Object.entries(providers).filter(([id]) => !((editing || obsidianTaken) && id === "obsidian")).map(([id, label]) => (<option key={id} value={id}>{cloud.includes(id) && !ready[id] ? `${label} (needs setup)` : label}</option>))}
         </select>
       </label>
+      {p === "obsidian" && <ObsidianFields form={form} set={set} />}
       {p === "ics" && text("address", "Calendar address", { placeholder: "https://example.com/calendar.ics" })}
       {(p === "webdav" || p === "ftp") && text("address", "Server address", { placeholder: p === "ftp" ? "ftp.example.com:21" : "https://example.com/dav" })}
       {(p === "webdav" || p === "ftp") && text("username", "User name", { autoComplete: "off" })}
@@ -203,6 +260,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved }) {
 
 export default function Integrations() {
   const [list, setList] = useState(null);
+  const [obsidian, setObsidian] = useState(null);
   const [dialog, setDialog] = useState(null);
   const [ready, setReady] = useState({});
   const location = useLocation();
@@ -211,6 +269,10 @@ export default function Integrations() {
     apiService.listintegration().then((l) => setList(l || [])).catch((e) => toast.error(`Could not load the integrations: ${reason(e)}`));
   }, []);
   useEffect(load, [load]);
+  const loadObsidian = useCallback(() => {
+    apiService.obsidian().then(setObsidian).catch(() => setObsidian(null));
+  }, []);
+  useEffect(loadObsidian, [loadObsidian]);
   useEffect(() => {
     apiService.oauthProviders().then((r) => setReady(r.providers || {})).catch(() => setReady({}));
   }, []);
@@ -235,19 +297,28 @@ export default function Integrations() {
       <div className="page-head">
         <div>
           <h1>Integrations</h1>
-          <p>Storage your tablet can browse and save to (WebDAV, FTP, Dropbox, Google Drive, OneDrive), Slack and webhooks it can send a page to, and calendars it shows.</p>
+          <p>Storage your tablet can browse and save to (WebDAV, FTP, Dropbox, Google Drive, OneDrive), Slack and webhooks it can send a page to, calendars it shows, and an Obsidian vault kept in step with it.</p>
         </div>
         <div className="actions">
           <button className="btn primary" onClick={() => setDialog({})}><Icon name="plus" />Add integration</button>
         </div>
       </div>
-      {list && list.length === 0 && (
+      {list && list.length === 0 && !obsidian?.connected && (
         <div className="empty"><strong>No integrations yet</strong>Add one and it shows up in the tablet's menu.</div>
       )}
-      {list && list.length > 0 && (
+      {list && (list.length > 0 || obsidian?.connected) && (
         <table className="ruled">
           <thead><tr><th>Name</th><th>Kind</th><th /></tr></thead>
           <tbody>
+            {obsidian?.connected && (
+              <tr>
+                <td><span className="name-cell"><Icon name="sync" /><span>Obsidian</span></span></td>
+                <td className="num">Obsidian vault ({obsidian.vault?.database} at {obsidian.vault?.address})</td>
+                <td className="row-actions">
+                  <button className="btn small" onClick={() => history.push("/obsidian")}>Open</button>
+                </td>
+              </tr>
+            )}
             {list.map((i) => (
               <tr key={i.ID}>
                 <td><span className="name-cell"><Icon name="plug" /><span>{i.Name}</span></span></td>
@@ -261,7 +332,7 @@ export default function Integrations() {
           </tbody>
         </table>
       )}
-      {dialog && <IntegrationDialog integration={dialog.integration} ready={ready} onClose={() => setDialog(null)} onSaved={() => { setDialog(null); load(); }} />}
+      {dialog && <IntegrationDialog obsidianTaken={!!obsidian?.connected} integration={dialog.integration} ready={ready} onClose={() => setDialog(null)} onSaved={() => { setDialog(null); load(); }} />}
     </div>
   );
 }

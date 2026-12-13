@@ -33,6 +33,8 @@ const paths = {
   ccw: "M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4v4h4",
   cw: "M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4v4h-4",
   menu: "M4 7h16M4 12h16M4 17h16",
+  sync: "M5 9.5a7 7 0 0 1 12.6-3.2M19 4v3.5h-3.5M19 14.5a7 7 0 0 1-12.6 3.2M5 20v-3.5h3.5",
+  check: "M5 12.5l4.5 4.5L19 7.5",
 };
 
 export default function Icon({ name, label }) {

@@ -14,6 +14,7 @@ mod hwr;
 mod integrations;
 mod logging;
 mod mqtt;
+mod obsidian;
 #[cfg(test)]
 mod real_services;
 mod rm6;
@@ -82,6 +83,7 @@ async fn run(cfg: Arc<config::Config>) -> Result<()> {
     };
     let app = api::App::new(cfg.clone())?;
     search::start(app.st.clone(), app.db.clone(), cfg.clone(), &app.events, app.hub.clone());
+    app.obsidian.start(&app.events);
 
     // mqtt speaks no http, so its TLS config must not offer ALPN
     let mqtt_tls = tls.as_ref().map(|t| {

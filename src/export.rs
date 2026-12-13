@@ -28,7 +28,7 @@ impl Paper {
     /// reMarkable 1 and 2; also what pages without a stated size are taken to be.
     pub const CLASSIC: Paper = Paper { w: 1404.0, h: 1872.0, dpi: 226.0 };
 
-    fn of(w: f64, h: f64) -> Paper {
+    pub(crate) fn of(w: f64, h: f64) -> Paper {
         let dpi = match (w.min(h) as u32, w.max(h) as u32) {
             (1620, 2160) => 229.0, // Paper Pro
             (954, 1696) => 264.0,  // Paper Pro Move
@@ -966,6 +966,37 @@ fn save(mut doc: Document) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// One notebook page drawn on a sheet as large as the tablet's screen: (width, height, content stream), in pdf
+/// points with y up. A page scrolled further down than the screen gets a longer sheet.
+pub(crate) fn sheet_ops(template: &str, paper: Paper, drawn: Option<&Page>, landscape: bool) -> (f64, f64, String) {
+    let (mut w, mut h) = paper.sheet();
+    let mut ops = String::new();
+    if landscape {
+        (w, h) = (h, w);
+        if let Some(p) = drawn {
+            ops = draw_ops(p, &Map::new(0.0, 0.0, w, h, paper));
+        }
+    } else {
+        let scale = w / paper.w;
+        let bottom = drawn.map(|p| p.bottom()).unwrap_or(0.0);
+        let height = if bottom > paper.h + 1.0 { (bottom + 60.0).min(paper.h * 20.0) } else { paper.h };
+        h = height * scale;
+        ops = template_ops(template, paper.w, paper.h, height, scale, h);
+        if let Some(p) = drawn {
+            ops.push_str(&draw_ops(p, &Map { ox: 0.0, oy: 0.0, h, scale, turned: false, paper_h: paper.h }));
+        }
+    }
+    (w, h, ops)
+}
+
+/// The paper of a page: what it states, else what the document says, else the configured default.
+pub(crate) fn paper_of(page: Option<&Page>, document: Option<Paper>) -> Paper {
+    match page.and_then(|p| p.size) {
+        Some((w, h)) => Paper::of(w as f64, h as f64),
+        None => document.or(Paper::configured()).unwrap_or(Paper::CLASSIC),
+    }
+}
+
 /// A notebook: one sheet per page, as large as the screen of the tablet it was written on, with its
 /// template and what was drawn (None: an empty page).
 fn notebook_pdf(pages: Vec<(String, Paper, Option<Page>)>, landscape: bool) -> Result<Vec<u8>> {
@@ -977,24 +1008,7 @@ fn notebook_pdf(pages: Vec<(String, Paper, Option<Page>)>, landscape: bool) -> R
     }
     let mut kids = Vec::new();
     for (template, paper, drawn) in pages {
-        let (mut w, mut h) = paper.sheet();
-        let mut ops = String::new();
-        if landscape {
-            (w, h) = (h, w);
-            if let Some(p) = &drawn {
-                ops = draw_ops(p, &Map::new(0.0, 0.0, w, h, paper));
-            }
-        } else {
-            // a page that was scrolled further down than the screen gets a longer sheet
-            let scale = w / paper.w;
-            let bottom = drawn.as_ref().map(|p| p.bottom()).unwrap_or(0.0);
-            let height = if bottom > paper.h + 1.0 { (bottom + 60.0).min(paper.h * 20.0) } else { paper.h };
-            h = height * scale;
-            ops = template_ops(&template, paper.w, paper.h, height, scale, h);
-            if let Some(p) = &drawn {
-                ops.push_str(&draw_ops(p, &Map { ox: 0.0, oy: 0.0, h, scale, turned: false, paper_h: paper.h }));
-            }
-        }
+        let (w, h, ops) = sheet_ops(&template, paper, drawn.as_ref(), landscape);
         let content = doc.add_object(Stream::new(Dictionary::new(), ops.into_bytes()));
         let page = doc.add_object(dictionary! {
             "Type" => "Page",

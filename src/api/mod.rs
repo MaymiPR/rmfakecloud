@@ -54,6 +54,7 @@ pub struct App {
     pub s3: Option<Arc<crate::s3::S3>>,
     /// With no users at all, the first login creates the admin.
     pub create_first_user: AtomicBool,
+    pub obsidian: Arc<crate::obsidian::Manager>,
 }
 
 pub type S = Arc<App>;
@@ -97,10 +98,13 @@ impl App {
         let rooms = RoomManager::new();
         let key = cfg.jwt_secret_key.clone();
         let mqtt = Broker::new(Box::new(move |token| validate_mqtt_token(token, &key)), rooms.clone(), cfg.ice_servers.clone());
+        let hub = Hub::new();
+        let obsidian = crate::obsidian::Manager::new(st.clone(), hub.clone());
         Ok(Arc::new(App {
             cfg,
             st,
-            hub: Hub::new(),
+            hub,
+            obsidian,
             codes: CodeConnector::default(),
             passcodes: PasscodeStore::default(),
             rooms,
@@ -387,6 +391,7 @@ pub fn router(app: S) -> axum::Router {
         .merge(ui::routes())
         .merge(features::routes())
         .merge(oauth::routes())
+        .merge(crate::obsidian::routes())
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(SMALL_BODY))
         // gzip for pages, scripts and json; document and blob downloads (octet-stream) and event streams are left alone

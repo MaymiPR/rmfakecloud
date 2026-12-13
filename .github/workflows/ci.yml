@@ -1,7 +1,8 @@
 # CI: proves the server. Lints and unit-tests the Rust server, replays one scripted tablet and web session against
 # the Go reference and the Rust server and compares the answers (parity), runs real clients against a built
 # server: rmapi, the web ui in headless Chrome, and the MQTT signaling of screen share (end to end), runs the
-# server's integrations against real servers (services), and installs the helm chart on a Kubernetes cluster (helm).
+# server's integrations against real servers and its Obsidian vault code against Self-hosted LiveSync's own
+# (services), and installs the helm chart on a Kubernetes cluster (helm).
 # Trigger: push to main, pull requests, and by hand. On main, documents and docs/ do not trigger it; on a pull
 # request the jobs skip themselves when only those change, so they can be required checks.
 # Runners: ubuntu-24.04, five jobs. The services and helm jobs pull public images; they get no secrets.
@@ -212,6 +213,7 @@ jobs:
             -e MP_SMTP_TLS_CERT=/tls/cert.pem -e MP_SMTP_TLS_KEY=/tls/key.pem -e MP_SMTP_REQUIRE_STARTTLS=true \
             -e MP_SMTP_AUTH_ACCEPT_ANY=true axllent/mailpit
           docker run -d --name nats -p 4222:4222 nats:2-alpine --auth "$PASS"
+          docker run -d --name couchdb -p 5984:5984 -e COUCHDB_USER=tester -e COUCHDB_PASSWORD="$PASS" couchdb:3
           docker run -d --name s3 -p 9000:9000 -e RUSTFS_ACCESS_KEY=tester -e RUSTFS_SECRET_KEY="$PASS" \
             rustfs/rustfs:latest /data
 
@@ -239,6 +241,7 @@ jobs:
           ready mail-starttls 'curl -fs http://localhost:28025/livez >/dev/null'
           ready nats 'bash -c "exec 3<>/dev/tcp/127.0.0.1/4222" 2>/dev/null'
           ready s3 'curl -s -o /dev/null http://localhost:9000/'
+          ready couchdb 'curl -fs http://localhost:5984/_up >/dev/null'
 
       - name: Run
         env:
@@ -258,9 +261,18 @@ jobs:
           export RM_IT_WEBDAV_PASS="$PASS" RM_IT_FTP_PASS="$PASS" RM_IT_S3_SECRET_KEY="$PASS" RM_IT_NATS_URL="nats://$PASS@127.0.0.1:4222"
           cargo test --locked real_ -- --ignored --test-threads=1
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce   # v7.2.0
+        with:
+          node-version: 22
+
+      - name: The Obsidian vault against Self-hosted LiveSync's own code
+        env:
+          COUCHDB_USER: tester
+        run: COUCHDB_PASSWORD="$PASS" tests/livesync/xcheck.sh http://localhost:5984
+
       - name: Server logs
         if: failure()
-        run: for c in nextcloud ftp ftps mail-tls mail-starttls nats s3; do echo "== $c"; docker logs --tail 40 "$c" 2>&1; done
+        run: for c in nextcloud ftp ftps mail-tls mail-starttls nats s3 couchdb; do echo "== $c"; docker logs --tail 40 "$c" 2>&1; done
 
   helm:
     name: Helm chart on a Kubernetes cluster

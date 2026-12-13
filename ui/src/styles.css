@@ -1270,3 +1270,300 @@ dialog.sheet .sheet-text {
   outline-offset: 6px;
   background: var(--pen-soft);
 }
+
+/* ------------------------------------------------------------ obsidian */
+
+.ob .section > h3 {
+  margin: 1.5rem 0 0.25rem;
+  font-size: 1rem;
+}
+
+.ob-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5rem;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--rule);
+  max-width: 48rem;
+}
+
+.ob-row-text {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.ob-row-text small {
+  color: var(--ink-soft);
+}
+
+.ob-row select {
+  max-width: 18rem;
+}
+
+/* a switch: the checkbox drawn as a track and a knob */
+input.ob-switch {
+  appearance: none;
+  flex: none;
+  width: 2.4rem;
+  height: 1.4rem;
+  border-radius: 999px;
+  background: var(--rule);
+  position: relative;
+  cursor: pointer;
+  transition: background 120ms ease-out;
+}
+
+input.ob-switch::after {
+  content: "";
+  position: absolute;
+  top: 0.2rem;
+  left: 0.2rem;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  background: var(--paper);
+  transition: transform 120ms ease-out;
+}
+
+input.ob-switch:checked {
+  background: var(--pen);
+}
+
+input.ob-switch:checked::after {
+  transform: translateX(1rem);
+}
+
+.ob-switch:focus-visible {
+  outline: 2px solid var(--pen);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ob-switch,
+  .ob-switch::after {
+    transition: none;
+  }
+}
+
+.ob-status {
+  padding: 0.9rem 1rem;
+  border-radius: var(--radius);
+  background: var(--panel);
+  max-width: 48rem;
+}
+
+.ob-status-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.ob-status .dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: var(--ink-soft);
+}
+
+.ob-status.ok .dot {
+  background: var(--ok);
+}
+
+.ob-status.warn .dot {
+  background: var(--danger);
+}
+
+.ob-status .notice.error {
+  margin: 0.6rem 0 0;
+}
+
+.ob-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.25rem;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink-soft);
+}
+
+.ob-chips b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.ob-log {
+  margin-top: 0.6rem;
+}
+
+.ob-log summary,
+.ob-sent summary {
+  cursor: pointer;
+  color: var(--pen);
+}
+
+.ob-log > div {
+  margin-top: 0.5rem;
+  max-height: 16rem;
+  overflow: auto;
+  font: 0.8rem/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ob-alert {
+  margin-top: 1rem;
+  padding: 0.9rem 1rem;
+  border-left: 3px solid var(--danger);
+  background: var(--danger-soft);
+  border-radius: var(--radius);
+  max-width: 48rem;
+}
+
+.ob-alert p {
+  margin: 0.3rem 0 0.5rem;
+}
+
+.ob-alert ul {
+  margin: 0 0 0.75rem;
+}
+
+.ob-folders {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  max-width: 48rem;
+}
+
+.ob-folders li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.ob-folders select,
+.ob-row select {
+  width: auto;
+  flex: none;
+}
+
+.ob-folder-name {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--ink-soft);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ob-folders li.on .ob-folders select,
+.ob-row select {
+  width: auto;
+  flex: none;
+}
+
+.ob-folder-name {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.ob-list {
+  list-style: none;
+  margin: 0.5rem 0;
+  padding: 0;
+}
+
+.ob-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.ob-list li > span {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ob-list small {
+  color: var(--ink-soft);
+}
+
+.ob-sent {
+  margin-top: 0.9rem;
+  max-width: 48rem;
+}
+
+.ob-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.9rem;
+}
+
+.ob-compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+}
+
+.ob-compare h3 {
+  font-size: 0.9rem;
+  margin-bottom: 0.3rem;
+}
+
+.ob-compare pre {
+  margin: 0;
+  max-height: 50vh;
+  overflow: auto;
+  padding: 0.5rem;
+  border-radius: var(--radius);
+  background: var(--panel);
+  font: 0.8rem/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ob-compare .diff {
+  background: var(--pen-soft);
+}
+
+@media (max-width: 40rem) {
+  .ob-compare {
+    grid-template-columns: 1fr;
+  }
+  .ob-row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+}
+
+details.field > summary {
+  cursor: pointer;
+  color: var(--pen);
+}
+
+.ob-heartbeat {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+  max-width: 48rem;
+}
+
+.ob-heartbeat .field {
+  flex: 1;
+}
+
+.ob-heartbeat .btn {
+  margin-bottom: 2.3rem;
+}

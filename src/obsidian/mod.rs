@@ -1,0 +1,606 @@
+//! The Obsidian integration: a reMarkable and an Obsidian vault kept in step, the way rMObsidian does it, inside the
+//! server. The vault is read and written where Self-hosted LiveSync keeps it, in CouchDB, so no other server is
+//! needed. It is set up in the web ui (Integrations, then Obsidian) with LiveSync's setup URI; its settings are the
+//! rMObsidian plugin's settings file in the vault, which the web ui's Obsidian page and the plugin both change.
+//!
+//! What is kept per user, in `users/<name>/obsidian/`: `config.json` (the vault's address and keys, and the hash of
+//! the token the reMarkable's menu switch uses) and `state.json` (what was synced).
+
+pub mod account;
+pub mod difflib;
+pub mod engine;
+pub mod livesync;
+pub mod mdline;
+pub mod mdpdf;
+pub mod merge;
+pub mod notebooks;
+pub mod notes;
+pub mod rmtext;
+pub mod state;
+pub mod svg;
+pub mod vault;
+
+use crate::api::{Web, S};
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use engine::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// A pass at least this often, whatever else happens.
+const INTERVAL: Duration = Duration::from_secs(120);
+/// A tablet syncs in several steps: a pass starts this long after the last one.
+const AFTER_SYNC: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Config {
+    link: livesync::Settings,
+    /// sha256 of the token of the reMarkable's menu switch
+    #[serde(default)]
+    token_sha256: String,
+    /// an address called after a good pass, at most once a minute (an Uptime Kuma push monitor, for example)
+    #[serde(default)]
+    heartbeat: String,
+}
+
+pub struct Runner {
+    uid: String,
+    engine: tokio::sync::Mutex<Option<Engine>>,
+    wake: tokio::sync::Notify,
+    stop: AtomicBool,
+    error: Mutex<Option<String>>,
+    status: Mutex<Value>,
+    beat: Mutex<Option<std::time::Instant>>,
+}
+
+pub struct Manager {
+    st: Arc<crate::storage::Storage>,
+    hub: Arc<crate::hub::Hub>,
+    runners: Mutex<HashMap<String, Arc<Runner>>>,
+}
+
+fn sha256(s: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(s.as_bytes()))
+}
+
+impl Manager {
+    pub fn new(st: Arc<crate::storage::Storage>, hub: Arc<crate::hub::Hub>) -> Arc<Manager> {
+        Arc::new(Manager { st, hub, runners: Mutex::new(HashMap::new()) })
+    }
+
+    fn dir(&self, uid: &str) -> anyhow::Result<PathBuf> {
+        Ok(self.st.user_path(uid)?.join("obsidian"))
+    }
+
+    fn config(&self, uid: &str) -> Option<Config> {
+        let p = self.dir(uid).ok()?.join("config.json");
+        serde_json::from_slice(&std::fs::read(p).ok()?).ok()
+    }
+
+    fn save_config(&self, uid: &str, c: &Config) -> anyhow::Result<()> {
+        let dir = self.dir(uid)?;
+        std::fs::create_dir_all(&dir)?;
+        crate::storage::write_atomic(&dir.join("config.json"), &serde_json::to_vec_pretty(c)?)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dir.join("config.json"), std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    }
+
+    fn runner(&self, uid: &str) -> Option<Arc<Runner>> {
+        self.runners.lock().unwrap().get(uid).cloned()
+    }
+
+    /// Starts the integration of every user who set it up, and wakes them when their tablets sync.
+    pub fn start(self: &Arc<Self>, events: &crate::events::Events) {
+        for u in self.st.get_users().unwrap_or_default() {
+            if self.config(&u.id).is_some() {
+                self.launch(&u.id);
+            }
+        }
+        let mut rx = events.subscribe();
+        let me = self.clone();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) if ev.kind == crate::events::SYNC || ev.kind.starts_with("doc.") => {
+                        if let Some(r) = me.runner(&ev.uid) {
+                            tokio::spawn(async move {
+                                tokio::time::sleep(AFTER_SYNC).await;
+                                r.wake.notify_one();
+                            });
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    fn launch(self: &Arc<Self>, uid: &str) {
+        let r = Arc::new(Runner { uid: uid.to_string(), engine: tokio::sync::Mutex::new(None), wake: tokio::sync::Notify::new(), stop: AtomicBool::new(false), error: Mutex::new(None), status: Mutex::new(Value::Null), beat: Mutex::new(None) });
+        if let Some(old) = self.runners.lock().unwrap().insert(uid.to_string(), r.clone()) {
+            old.stop.store(true, Ordering::SeqCst);
+            old.wake.notify_one();
+        }
+        let me = self.clone();
+        tokio::spawn(async move { me.run(r).await });
+    }
+
+    fn stop(&self, uid: &str) {
+        if let Some(r) = self.runners.lock().unwrap().remove(uid) {
+            r.stop.store(true, Ordering::SeqCst);
+            r.wake.notify_one();
+        }
+    }
+
+    async fn run(self: Arc<Self>, r: Arc<Runner>) {
+        tracing::info!("obsidian ({}): started", r.uid);
+        while !r.stop.load(Ordering::SeqCst) {
+            let mut wait = INTERVAL;
+            let poller;
+            {
+                let mut guard = r.engine.lock().await;
+                if guard.is_none() {
+                    let Some(cfg) = self.config(&r.uid) else { break };
+                    let state = self.dir(&r.uid).map(|d| d.join("state.json")).unwrap_or_default();
+                    match Engine::open(self.st.clone(), self.hub.clone(), &r.uid, cfg.link, state).await {
+                        Ok(e) => *guard = Some(e),
+                        Err(e) => {
+                            *r.error.lock().unwrap() = Some(format!("the vault cannot be reached: {e}"));
+                            drop(guard);
+                            tokio::select! { _ = r.wake.notified() => {}, _ = tokio::time::sleep(Duration::from_secs(60)) => {} }
+                            continue;
+                        }
+                    }
+                }
+                let e = guard.as_mut().unwrap();
+                match e.run_once().await {
+                    Ok(()) => {
+                        *r.error.lock().unwrap() = None;
+                        let url = self.config(&r.uid).map(|c| c.heartbeat).unwrap_or_default();
+                        let due = r.beat.lock().unwrap().is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
+                        if !url.is_empty() && due {
+                            *r.beat.lock().unwrap() = Some(std::time::Instant::now());
+                            tokio::spawn(async move {
+                                if let Err(e) = reqwest::Client::new().get(&url).timeout(Duration::from_secs(10)).send().await {
+                                    tracing::warn!("obsidian: the heartbeat address did not answer: {e}");
+                                }
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        *r.error.lock().unwrap() = Some(format!("{err:#}"));
+                        e.failed(&err).await;
+                    }
+                }
+                *r.status.lock().unwrap() = e.status.clone();
+                if let Some(s) = e.next_due() {
+                    wait = wait.min(Duration::from_secs_f64(s.clamp(0.5, 120.0)));
+                }
+                poller = Some((e.vault.poller(), e.since()));
+            }
+            let vault_changed = async {
+                match &poller {
+                    Some((p, since)) if !since.is_empty() => {
+                        loop {
+                            match p.wait(since, 60).await {
+                                Ok(true) => return,
+                                Ok(false) => continue,
+                                Err(_) => tokio::time::sleep(Duration::from_secs(30)).await,
+                            }
+                        }
+                    }
+                    _ => std::future::pending::<()>().await,
+                }
+            };
+            tokio::select! {
+                _ = r.wake.notified() => {}
+                _ = tokio::time::sleep(wait) => {}
+                _ = vault_changed => {
+                    // a note being typed: the pass waits until it has been still a moment
+                    tokio::time::sleep(Duration::from_secs_f64(engine::WRITEBACK_SETTLE + 0.5)).await;
+                }
+            }
+        }
+        tracing::info!("obsidian ({}): stopped", r.uid);
+    }
+}
+
+// ---------------------------------------------------------------- the web ui
+
+fn err(code: StatusCode, msg: impl std::fmt::Display) -> Response {
+    (code, Json(json!({ "error": msg.to_string() }))).into_response()
+}
+
+fn host_of(uri: &str) -> String {
+    uri.split("://").nth(1).unwrap_or(uri).split('/').next().unwrap_or("").rsplit('@').next().unwrap_or("").to_string()
+}
+
+fn switch_url(app: &S) -> String {
+    format!("{}/obsidian", app.cfg.storage_url.trim_end_matches('/'))
+}
+
+async fn overview(State(app): State<S>, web: Web) -> Response {
+    let m = &app.obsidian;
+    let Some(cfg) = m.config(&web.uid) else { return Json(json!({"connected": false})).into_response() };
+    let r = m.runner(&web.uid);
+    let mut out = json!({
+        "connected": true,
+        "vault": {"address": host_of(&cfg.link.couchdb_uri), "database": cfg.link.couchdb_dbname, "encrypted": cfg.link.encrypt, "hiddenPaths": cfg.link.use_path_obfuscation},
+        "switch": {"url": switch_url(&app), "token": !cfg.token_sha256.is_empty()},
+        "heartbeat": cfg.heartbeat,
+        "error": r.as_ref().and_then(|r| r.error.lock().unwrap().clone()),
+    });
+    let Some(r) = r else { return Json(out).into_response() };
+    // the engine is busy during a pass: then the last status stands
+    match r.engine.try_lock() {
+        Ok(g) => {
+            if let Some(e) = g.as_ref() {
+                let status = if e.status.is_null() { e.status_value() } else { e.status.clone() };
+                out["status"] = status;
+                out["settings"] = e.settings.to_json(&json!({}));
+                out["folders"] = json!({
+                    "send": engine::folder_rows(&e.settings.send, &e.vault_folders().into_iter().collect::<Vec<_>>()),
+                    "import": engine::folder_rows(&e.settings.import, &e.rm_folders),
+                });
+                out["sent"] = e.state.sent.iter().filter(|(_, k)| !k.dropped && !k.path.is_empty()).map(|(rel, k)| json!({"note": rel, "path": k.path, "notebook": k.notebook()})).collect::<Vec<_>>().into();
+                out["busy"] = false.into();
+            } else {
+                out["busy"] = true.into();
+            }
+        }
+        Err(_) => {
+            out["status"] = r.status.lock().unwrap().clone();
+            out["busy"] = true.into();
+        }
+    }
+    Json(out).into_response()
+}
+
+#[derive(Deserialize)]
+struct Connect {
+    uri: String,
+    passphrase: String,
+    /// the database's address as this server reaches it, when it differs from the one in the URI
+    #[serde(default)]
+    address: String,
+}
+
+async fn connect(State(app): State<S>, web: Web, body: Bytes) -> Response {
+    let c: Connect = match serde_json::from_slice(&body) {
+        Ok(c) => c,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
+    let mut link = match livesync::Settings::from_setup_uri(&c.uri, &c.passphrase) {
+        Ok(l) => l,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
+    let address = c.address.trim().trim_end_matches('/');
+    if !address.is_empty() {
+        if !(address.starts_with("http://") || address.starts_with("https://")) {
+            return err(StatusCode::BAD_REQUEST, "the database address starts with http:// or https://");
+        }
+        link.couchdb_uri = address.to_string();
+    }
+    // the vault must open before anything is saved
+    if let Err(e) = vault::Vault::open(link.clone()).await {
+        return err(StatusCode::BAD_GATEWAY, format!("{e:#}"));
+    }
+    let m = &app.obsidian;
+    let old = m.config(&web.uid).unwrap_or_default();
+    if let Err(e) = m.save_config(&web.uid, &Config { link, ..old }) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    m.launch(&web.uid);
+    app.events.publish(&web.uid, "obsidian.connected", json!({}));
+    Json(json!({"ok": true})).into_response()
+}
+
+async fn disconnect(State(app): State<S>, web: Web) -> Response {
+    let m = &app.obsidian;
+    m.stop(&web.uid);
+    if let Ok(dir) = m.dir(&web.uid) {
+        let _ = std::fs::remove_file(dir.join("config.json"));
+    }
+    app.events.publish(&web.uid, "obsidian.disconnected", json!({}));
+    Json(json!({"ok": true})).into_response()
+}
+
+/// Runs `f` on the user's engine (waiting for a pass in progress), then wakes the runner for a pass.
+async fn with_engine<T>(app: &S, uid: &str, f: impl AsyncFnOnce(&mut Engine) -> anyhow::Result<T>) -> Result<T, Response> {
+    let Some(r) = app.obsidian.runner(uid) else { return Err(err(StatusCode::CONFLICT, "Obsidian is not set up")) };
+    let mut g = r.engine.lock().await;
+    let Some(e) = g.as_mut() else { return Err(err(StatusCode::SERVICE_UNAVAILABLE, r.error.lock().unwrap().clone().unwrap_or_else(|| "the vault is not open yet".into()))) };
+    let out = f(e).await.map_err(|x| err(StatusCode::BAD_REQUEST, format!("{x:#}")));
+    e.save_state();
+    *r.status.lock().unwrap() = e.status.clone();
+    drop(g);
+    r.wake.notify_one();
+    out
+}
+
+/// Changes settings: the body is part of the plugin's settings file, laid over the settings as they are.
+async fn put_settings(State(app): State<S>, web: Web, body: Bytes) -> Response {
+    let patch: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
+    let res = with_engine(&app, &web.uid, async |e| {
+        e.refresh_index().await?;
+        e.read_settings().await;
+        let mut v = e.settings.to_json(&json!({}));
+        merge_json(&mut v, &patch);
+        let s = state::Settings::from_json(&v);
+        e.write_settings(s).await?;
+        e.say("Settings: changed in the web ui");
+        Ok(e.settings.to_json(&json!({})))
+    })
+    .await;
+    match res {
+        Ok(v) => Json(v).into_response(),
+        Err(r) => r,
+    }
+}
+
+fn merge_json(base: &mut Value, patch: &Value) {
+    match (base, patch) {
+        (Value::Object(b), Value::Object(p)) => {
+            for (k, v) in p {
+                if v.is_object() && b.get(k).is_some_and(|x| x.is_object()) && k != "send" && k != "import" {
+                    merge_json(b.get_mut(k).unwrap(), v);
+                } else {
+                    b.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        (b, p) => *b = p.clone(),
+    }
+}
+
+#[derive(Deserialize)]
+struct FolderChoice {
+    kind: String,
+    path: String,
+    /// true or false; null: follow the parent folder
+    on: Option<bool>,
+}
+
+async fn put_folder(State(app): State<S>, web: Web, body: Bytes) -> Response {
+    let c: FolderChoice = match serde_json::from_slice(&body) {
+        Ok(c) => c,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
+    let res = with_engine(&app, &web.uid, async |e| {
+        e.refresh_index().await?;
+        e.read_settings().await;
+        let mut s = e.settings.clone();
+        let map = match c.kind.as_str() {
+            "send" => &mut s.send,
+            "import" => &mut s.import,
+            _ => anyhow::bail!("kind is send or import"),
+        };
+        match c.on {
+            Some(v) => map.insert(c.path.trim_matches('/').to_string(), v),
+            None => map.remove(c.path.trim_matches('/')),
+        };
+        e.write_settings(s).await?;
+        Ok(())
+    })
+    .await;
+    match res {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Action {
+    r#type: String,
+    target: Option<String>,
+    kind: Option<String>,
+    to: Option<String>,
+    id: Option<String>,
+    choice: Option<String>,
+}
+
+async fn action(State(app): State<S>, web: Web, body: Bytes) -> Response {
+    let a: Action = match serde_json::from_slice(&body) {
+        Ok(a) => a,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
+    if a.r#type == "sync" {
+        return match app.obsidian.runner(&web.uid) {
+            Some(r) => {
+                r.wake.notify_one();
+                Json(json!({"ok": true})).into_response()
+            }
+            None => err(StatusCode::CONFLICT, "Obsidian is not set up"),
+        };
+    }
+    let res = with_engine(&app, &web.uid, async |e| {
+        e.refresh_index().await?;
+        e.listing = e.acc.list()?;
+        let msg = match a.r#type.as_str() {
+            "restore" => format!("restored to {}", e.restore(a.id.as_deref().unwrap_or("")).await?),
+            "settle" => {
+                e.settle(a.id.as_deref().unwrap_or(""), a.choice.as_deref().unwrap_or("")).await?;
+                "settled".into()
+            }
+            "switch" => {
+                let (mode, m) = e.switch_note(a.target.as_deref().unwrap_or(""), a.to.as_deref().unwrap_or("toggle")).await?;
+                format!("{} on the reMarkable; {m}", if mode == "notebook" { "a notebook" } else { "a PDF" })
+            }
+            t @ ("allow" | "resume" | "emptyTrash") => {
+                e.request(t, a.target.as_deref(), a.kind.as_deref(), a.to.as_deref(), "the web ui").await;
+                "done".into()
+            }
+            other => anyhow::bail!("unknown action {other}"),
+        };
+        e.acc.notify();
+        e.write_status().await;
+        Ok(msg)
+    })
+    .await;
+    match res {
+        Ok(m) => Json(json!({"ok": true, "message": m})).into_response(),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+struct Heartbeat {
+    url: String,
+}
+
+/// The address called after every good pass (empty: none).
+async fn put_heartbeat(State(app): State<S>, web: Web, body: Bytes) -> Response {
+    let h: Heartbeat = match serde_json::from_slice(&body) {
+        Ok(h) => h,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
+    let url = h.url.trim().to_string();
+    if !url.is_empty() && !(url.starts_with("http://") || url.starts_with("https://")) {
+        return err(StatusCode::BAD_REQUEST, "the address starts with http:// or https://");
+    }
+    let m = &app.obsidian;
+    let Some(mut cfg) = m.config(&web.uid) else { return err(StatusCode::CONFLICT, "Obsidian is not set up") };
+    cfg.heartbeat = url;
+    if let Err(e) = m.save_config(&web.uid, &cfg) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    Json(json!({"ok": true})).into_response()
+}
+
+/// A new token for the reMarkable's menu switch: shown once, only its hash is kept.
+async fn new_token(State(app): State<S>, web: Web) -> Response {
+    let m = &app.obsidian;
+    let Some(mut cfg) = m.config(&web.uid) else { return err(StatusCode::CONFLICT, "Obsidian is not set up") };
+    let token: String = {
+        use rand::Rng;
+        let mut rng = rand::thread_rng();
+        (0..40).map(|_| rng.sample(rand::distributions::Alphanumeric) as char).collect()
+    };
+    cfg.token_sha256 = sha256(&token);
+    if let Err(e) = m.save_config(&web.uid, &cfg) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    let url = switch_url(&app);
+    let qml = format!("import QtQuick 2.5\n\nQtObject {{\n    property string url: \"{url}\"\n    property string token: \"{token}\"\n}}\n");
+    Json(json!({"token": token, "url": url, "configQml": qml})).into_response()
+}
+
+/// Brings over the state of an rMObsidian Server (its state.json), so nothing is imported or sent twice.
+async fn migrate(State(app): State<S>, web: Web, body: Bytes) -> Response {
+    let v: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("this is not rMObsidian's state.json: {e}")),
+    };
+    let res = with_engine(&app, &web.uid, async |e| {
+        let s = state::State::from_rmobsidian(&v)?;
+        let (n, k) = (s.notebooks.len(), s.sent.len());
+        e.state = s;
+        e.save_state();
+        e.say(format!("Moved over from the rMObsidian Server: {n} notebook(s), {k} note(s)"));
+        Ok(json!({"notebooks": n, "notes": k}))
+    })
+    .await;
+    match res {
+        Ok(v) => Json(v).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// The two versions of a conflict, for comparing them.
+async fn conflict(State(app): State<S>, web: Web, axum::extract::Path(id): axum::extract::Path<String>) -> Response {
+    let res = with_engine(&app, &web.uid, async |e| {
+        let c = e.state.conflicts.iter().find(|c| c.id == id).cloned().ok_or_else(|| anyhow::anyhow!("that conflict is settled already"))?;
+        Ok(json!({"note": c.note, "remarkable": e.read_text(&c.note).await?, "obsidian": e.read_text(&c.copy).await?}))
+    })
+    .await;
+    match res {
+        Ok(v) => Json(v).into_response(),
+        Err(r) => r,
+    }
+}
+
+// ---------------------------------------------------------------- the reMarkable's menu switch
+
+#[derive(Deserialize)]
+struct Switch {
+    id: String,
+    to: String,
+}
+
+/// POST /obsidian/api/switch {"id", "to"} with "Authorization: Bearer <token>": the API of rMObsidian's tablet patch.
+async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) -> Response {
+    let token = headers.get("authorization").and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("").trim().to_string();
+    if token.len() < 32 {
+        return err(StatusCode::UNAUTHORIZED, "the token is missing or too short");
+    }
+    let hash = sha256(&token);
+    let m = &app.obsidian;
+    let users: Vec<String> = m.runners.lock().unwrap().keys().cloned().collect();
+    let Some(uid) = users.into_iter().find(|u| m.config(u).is_some_and(|c| !c.token_sha256.is_empty() && c.token_sha256 == hash)) else {
+        return err(StatusCode::UNAUTHORIZED, "the server refused the token");
+    };
+    let s: Switch = match serde_json::from_slice(&body) {
+        Ok(s) => s,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
+    if !["notebook", "pdf", "toggle"].contains(&s.to.as_str()) {
+        return err(StatusCode::BAD_REQUEST, "\"to\" must be \"notebook\", \"pdf\" or \"toggle\"");
+    }
+    let id = s.id.trim_matches(['{', '}']).to_string();
+    let Some(r) = m.runner(&uid) else { return err(StatusCode::SERVICE_UNAVAILABLE, "the server is still starting; try again in a moment") };
+    let mut g = r.engine.lock().await;
+    let Some(e) = g.as_mut() else { return err(StatusCode::SERVICE_UNAVAILABLE, "the server is still starting; try again in a moment") };
+    let res: anyhow::Result<Result<(String, String), Response>> = async {
+        e.refresh_index().await?;
+        e.listing = e.acc.list()?;
+        let Some(rel) = e.sent_for_doc(&id) else {
+            return Ok(Err(err(StatusCode::NOT_FOUND, if e.listing.has_id(&id) { "this document is not a note sent from Obsidian" } else { "the server has not seen this document yet; let the reMarkable sync and try again" })));
+        };
+        Ok(Ok(e.switch_note(&rel, &s.to).await?))
+    }
+    .await;
+    e.save_state();
+    drop(g);
+    match res {
+        Ok(Ok((mode, message))) => Json(json!({"ok": true, "mode": mode, "message": message})).into_response(),
+        Ok(Err(resp)) => resp,
+        Err(x) => err(StatusCode::NOT_FOUND, format!("{x:#}")),
+    }
+}
+
+pub fn routes() -> Router<S> {
+    Router::new()
+        .route("/ui/api/obsidian", get(overview).delete(disconnect))
+        .route("/ui/api/obsidian/connect", post(connect))
+        .route("/ui/api/obsidian/settings", axum::routing::put(put_settings))
+        .route("/ui/api/obsidian/folders", axum::routing::put(put_folder))
+        .route("/ui/api/obsidian/action", post(action))
+        .route("/ui/api/obsidian/token", post(new_token))
+        .route("/ui/api/obsidian/heartbeat", axum::routing::put(put_heartbeat))
+        .route("/ui/api/obsidian/migrate", post(migrate))
+        .route("/ui/api/obsidian/conflicts/{id}", get(conflict))
+        .route("/obsidian/api/switch", post(tablet_switch))
+        .route("/obsidian/api/health", get(|| async { Json(json!({"ok": true})) }))
+}
+
+#[cfg(test)]
+mod flows_test;

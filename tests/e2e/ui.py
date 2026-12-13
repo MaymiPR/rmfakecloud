@@ -7,6 +7,7 @@ Expects the admin account test / testpass (first login on an empty data director
 and a document named "paper" uploaded beforehand (see run.sh). Needs `pip install playwright`
 and a Chrome/Chromium on the machine.
 """
+import os
 import sys
 from playwright.sync_api import sync_playwright
 
@@ -359,6 +360,7 @@ with sync_playwright() as p:
     page.wait_for_selector("dialog .notice.error", timeout=15000)
     check(".userprofile" in page.inner_text("dialog .notice.error"), "a refused integration says why, in the dialog")
     page.locator("dialog select").select_option("ftp")
+    check(page.locator("dialog .notice.error").count() == 0, "choosing another kind clears the last error")
     check(page.locator("dialog input[name=insecure]").count() == 1, "an FTP integration can accept a self-signed certificate")
     page.locator("dialog select").select_option("dropbox")
     check(page.locator("dialog").get_by_role("button", name="Connect Dropbox").is_enabled(), "Dropbox is connected by signing in when the server has an app")
@@ -376,6 +378,37 @@ with sync_playwright() as p:
     check(page.locator("dialog").get_by_role("button", name="Connect Google Drive").is_disabled(), "and it can not be connected yet")
     page.locator("dialog select").select_option("slack")
     check(page.locator("dialog input[name=accesstoken]").count() == 1 and page.locator("dialog input[name=channel]").count() == 1, "Slack asks for a bot token and a channel")
+    page.locator("dialog select").select_option("obsidian")
+    check(page.locator("dialog input[name=name]").count() == 0 and page.locator("dialog .setup .setup-steps li").count() == 3, "an Obsidian vault is connected with LiveSync's setup URI, explained in three steps")
+    page.locator("dialog textarea[name=setupuri]").fill("https://example.com/not-a-setup-uri")
+    page.locator("dialog").get_by_role("button", name="Connect the vault").click()
+    try:
+        page.wait_for_selector("dialog .notice.error:has-text('not a LiveSync setup URI')", timeout=15000)
+        check(True, "a wrong setup URI says what is wrong")
+    except Exception:
+        check(False, "a wrong setup URI says what is wrong: " + " | ".join(page.locator("dialog .notice").all_inner_texts()))
+    if os.environ.get("E2E_OBSIDIAN_URI"):
+        # with a vault to connect to (tests/livesync): the whole page
+        page.locator("dialog textarea[name=setupuri]").fill(os.environ["E2E_OBSIDIAN_URI"])
+        page.locator("dialog input[name=setuppass]").fill(os.environ.get("E2E_OBSIDIAN_PASS", ""))
+        page.locator("dialog").get_by_role("button", name="Connect the vault").click()
+        page.wait_for_url("**/obsidian", timeout=30000)
+        page.wait_for_selector(".side a:has-text('Obsidian')", timeout=15000)
+        page.wait_for_selector("text=What syncs", timeout=60000)
+        check(True, "a connected vault gets its own page and tab")
+        page.wait_for_selector(".ob-status.ok", timeout=60000)
+        check(True, "the first sync reports how it went")
+        shot("obsidian")
+        page.get_by_role("switch", name="Pause everything").check()
+        page.wait_for_selector(".ob-status.paused", timeout=60000)
+        check(True, "pausing shows at once")
+        page.get_by_role("switch", name="Pause everything").uncheck()
+        page.get_by_role("button", name="Disconnect").click()
+        page.locator("dialog").get_by_role("button", name="Disconnect").click()
+        page.wait_for_selector("text=No vault connected", timeout=15000)
+        check(True, "the vault is disconnected")
+        page.goto(base + "/integrations")
+        page.get_by_role("button", name="Add integration").click()
     page.locator("dialog select").select_option("webhook")
     page.locator("dialog input[name=endpoint]").fill("https://hooks.example.com/abc")
     page.locator("dialog").get_by_role("button", name="Add integration").click()
@@ -535,9 +568,10 @@ with sync_playwright() as p:
     page.get_by_role("button", name="Unpair").first.wait_for(timeout=15000)
     check(page.locator("tr", has_text="Work laptop").count() == 1, "paired devices follow the renamed account")
 
-    unexpected = [b for b in bad if "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b]
+    # refused on purpose above: a local folder from the web ui, a wrong Obsidian setup URI
+    unexpected = [b for b in bad if "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b and "400 " + base + "/ui/api/obsidian/connect" not in b]
     check(not unexpected, "no failed requests: %s" % unexpected[:5])
-    errors = [e for e in errors if "status of 403" not in e and "status of 401" not in e]
+    errors = [e for e in errors if "status of 403" not in e and "status of 401" not in e and "status of 400" not in e]
     check(not errors, "no script errors: %s" % errors[:5])
     browser.close()
 

@@ -1,0 +1,220 @@
+//! The integration's flows end to end, against a CouchDB named in RM_TEST_COUCHDB (as tests/livesync/xcheck.sh runs
+//! it): a server's storage with a notebook and the vault in a new database. Skipped when it is not set.
+
+use super::engine::Engine;
+use super::livesync::Settings as Link;
+use super::rmtext;
+use super::state::*;
+use crate::storage::testutil::storage;
+use std::sync::Arc;
+
+const OLD: i64 = 1_700_000_000_000;
+
+async fn new_db(url: &str, user: &str, pass: &str) -> String {
+    let name = format!("flows-{}", uuid::Uuid::new_v4().simple());
+    let http = reqwest::Client::new();
+    http.put(format!("{url}/{name}")).basic_auth(user, Some(pass)).send().await.unwrap().error_for_status().unwrap();
+    // as LiveSync marks a database it sets up
+    http.put(format!("{url}/{name}/obsydian_livesync_version")).basic_auth(user, Some(pass)).json(&serde_json::json!({"version": 12, "type": "versioninfo"})).send().await.unwrap().error_for_status().unwrap();
+    name
+}
+
+fn notebook_zip(id: &str, name: &str, parent: &str, page: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let pid = "11111111-0000-0000-0000-000000000001";
+    let content = serde_json::json!({"fileType": "notebook", "formatVersion": 2, "cPages": {"pages": [
+        {"id": pid, "idx": {"timestamp": "1:2", "value": "ba"}, "template": {"timestamp": "1:2", "value": "P Lines medium"}}],
+        "uuids": [{"first": "aaaaaaaa-0000-0000-0000-000000000000", "second": 1}]}});
+    let meta = serde_json::json!({"visibleName": name, "type": "DocumentType", "parent": parent, "lastModified": "1"});
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut z = zip::ZipWriter::new(&mut out);
+    let o = zip::write::SimpleFileOptions::default();
+    z.start_file(format!("{id}.content"), o).unwrap();
+    z.write_all(content.to_string().as_bytes()).unwrap();
+    z.start_file(format!("{id}.metadata"), o).unwrap();
+    z.write_all(meta.to_string().as_bytes()).unwrap();
+    z.start_file(format!("{id}/{pid}.rm"), o).unwrap();
+    z.write_all(page).unwrap();
+    z.finish().unwrap();
+    out.into_inner()
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_flows_against_couchdb() {
+    let Ok(url) = std::env::var("RM_TEST_COUCHDB") else { return };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, encrypt: true, passphrase: "flow-pass".into(), use_path_obfuscation: true, e2ee_algorithm: "v2".into(), ..Default::default() };
+
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "alice";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let work = st.create_blob_folder(uid, "Work", "").unwrap();
+    let nb_id = "22222222-0000-0000-0000-000000000002";
+    let tablet = uuid::Uuid::parse_str("aaaaaaaa-0000-0000-0000-000000000000").unwrap();
+    let page = rmtext::page_with_text("# Plan\n- [ ] milk\nHello **there**", &tablet).unwrap();
+    st.create_from_rmdoc(uid, &work.id, &notebook_zip(nb_id, "Week", &work.id, &page), None).unwrap();
+    let hub = crate::hub::Hub::new();
+    let mut e = Engine::open(st.clone(), hub, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+
+    // the settings, as the plugin or the web ui writes them; a note to send, old enough to go
+    let settings = serde_json::json!({"import": {"Work": true}, "send": {"Notes": true}});
+    e.vault.write(SETTINGS_FILE, settings.to_string().as_bytes(), OLD).await.unwrap();
+    e.vault.write("Notes/Trip.md", b"# Trip\nPack **bags**\n\n| a | b |\n|---|---|\n| 1 | 2 |\n", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+
+    // flow 1: the notebook is in the vault
+    let cover = "reMarkable/Work/Week/Week.md";
+    let page_note = "reMarkable/Work/Week/Week Pages/Page 01.md";
+    assert!(e.exists(cover), "{:?}", e.index.keys().collect::<Vec<_>>());
+    let body = e.read_text(page_note).await.unwrap();
+    assert!(body.contains("# Plan\n- [ ] milk\nHello **there**") && body.contains("Week Images/Page 01-"), "{body}");
+    assert!(e.index.keys().any(|p| p.starts_with("reMarkable/Work/Week/Week Images/Page 01-") && p.ends_with(".svg")));
+    assert!(e.read_text(cover).await.unwrap().contains("## Pages\n\n### [[reMarkable/Work/Week/Week Pages/Page 01|Page 1]]"));
+    // the status file for the plugin
+    let status: serde_json::Value = serde_json::from_str(&e.read_text(STATUS_FILE).await.unwrap()).unwrap();
+    assert_eq!(status["counts"]["notebooks"], 1);
+    assert!(status["remarkableFolders"].as_array().unwrap().iter().any(|f| f == "Work"));
+
+    // flow 2: the note is a PDF on the reMarkable
+    let listing = e.acc.list().unwrap();
+    let trip = listing.docs.get("Obsidian/Notes/Trip").expect("the note was sent").clone();
+    assert_eq!(trip.file_type, "pdf");
+
+    // write-back: a page note edited in Obsidian changes the page
+    let edited = body.replace("- [ ] milk", "- [x] milk\nnew **line**");
+    e.vault.write(page_note, edited.as_bytes(), OLD + 1000).await.unwrap();
+    e.run_once().await.unwrap();
+    let files = e.acc.files(nb_id).unwrap();
+    let raw = files.iter().find(|(k, _)| k.ends_with(".rm")).unwrap().1;
+    assert_eq!(rmtext::page_text(raw).unwrap().0, "# Plan\n- [x] milk\nnew line\nHello **there**", "new words go first, their bold follows");
+    // the bold follows once its words are there
+    for nb in e.state.notebooks.values_mut() {
+        for p in nb.pages.values_mut() {
+            p.format_after = Some(1.0);
+        }
+    }
+    e.run_once().await.unwrap();
+    let files = e.acc.files(nb_id).unwrap();
+    let raw = files.iter().find(|(k, _)| k.ends_with(".rm")).unwrap().1;
+    assert_eq!(rmtext::page_text(raw).unwrap().0, "# Plan\n- [x] milk\nnew **line**\nHello **there**");
+
+    // the same page changed on the reMarkable and in the vault before the two met: both kept, then chosen
+    let files = e.acc.files(nb_id).unwrap();
+    let (rm_name, raw) = files.iter().find(|(k, _)| k.ends_with(".rm")).map(|(k, v)| (k.clone(), v.clone())).unwrap();
+    let mut f = rmtext::RmFile::parse(&raw).unwrap();
+    rmtext::apply_text(&mut f, "# Plan\n- [x] milk\nnew **line**\nHello **there**\nfrom the tablet", &tablet).unwrap();
+    e.acc.put_files(nb_id, &[(rm_name, f.to_bytes())]).unwrap();
+    let body = e.read_text(page_note).await.unwrap();
+    e.vault.write(page_note, body.replace("Hello **there**", "Hello **there**\nfrom the vault").as_bytes(), OLD + 2000).await.unwrap();
+    e.run_once().await.unwrap();
+    assert_eq!(e.state.conflicts.len(), 1, "{:?}", e.log);
+    let c = e.state.conflicts[0].clone();
+    assert!(e.read_text(&c.note).await.unwrap().contains("from the tablet"), "the note holds the reMarkable's version");
+    assert!(e.read_text(&c.copy).await.unwrap().contains("from the vault"), "the vault's version is beside it");
+    e.settle(&c.id, "both").await.unwrap();
+    let both = e.read_text(page_note).await.unwrap();
+    assert!(both.contains("from the tablet") && both.contains("from the vault"), "{both}");
+    assert!(e.state.conflicts.is_empty() && !e.exists(&c.copy));
+    // the joined note goes to the reMarkable at the next pass
+    e.vault.write(page_note, both.as_bytes(), OLD + 3000).await.unwrap();
+    e.run_once().await.unwrap();
+    let files = e.acc.files(nb_id).unwrap();
+    let raw = files.iter().find(|(k, _)| k.ends_with(".rm")).unwrap().1;
+    let now = rmtext::page_text(raw).unwrap().0;
+    assert!(now.contains("from the tablet") && now.contains("from the vault"), "{now}");
+
+    // with "join", edits in different places are joined by themselves
+    let mut settings = serde_json::json!({"import": {"Work": true}, "send": {"Notes": true}, "conflicts": {"mode": "join"}});
+    e.vault.write(SETTINGS_FILE, settings.to_string().as_bytes(), OLD).await.unwrap();
+    let files = e.acc.files(nb_id).unwrap();
+    let (rm_name, raw) = files.iter().find(|(k, _)| k.ends_with(".rm")).map(|(k, v)| (k.clone(), v.clone())).unwrap();
+    let mut f = rmtext::RmFile::parse(&raw).unwrap();
+    let tablet_text = rmtext::page_text(&raw).unwrap().0.replace("# Plan", "# Plan for the week");
+    rmtext::apply_text(&mut f, &tablet_text, &tablet).unwrap();
+    e.acc.put_files(nb_id, &[(rm_name, f.to_bytes())]).unwrap();
+    let body = e.read_text(page_note).await.unwrap();
+    e.vault.write(page_note, body.replace("from the vault", "from the vault, edited").as_bytes(), OLD + 4000).await.unwrap();
+    e.run_once().await.unwrap();
+    assert!(e.state.conflicts.is_empty(), "{:?}", e.log);
+    let files = e.acc.files(nb_id).unwrap();
+    let raw = files.iter().find(|(k, _)| k.ends_with(".rm")).unwrap().1;
+    let now = rmtext::page_text(raw).unwrap().0;
+    assert!(now.contains("# Plan for the week") && now.contains("from the vault, edited"), "{now}");
+    settings["conflicts"]["mode"] = "ask".into();
+    e.vault.write(SETTINGS_FILE, settings.to_string().as_bytes(), OLD).await.unwrap();
+
+    // editing the note as a notebook, and back
+    e.switch_note("Notes/Trip.md", "notebook").await.unwrap();
+    let listing = e.acc.list().unwrap();
+    let as_nb = listing.docs.get("Obsidian/Notes/Trip").unwrap().clone();
+    assert_eq!(as_nb.file_type, "notebook");
+    let files = e.acc.files(&as_nb.id).unwrap();
+    let (name, raw) = files.iter().find(|(k, _)| k.ends_with(".rm")).map(|(k, v)| (k.clone(), v.clone())).unwrap();
+    assert_eq!(rmtext::page_text(&raw).unwrap().0, "# Trip\nPack bags\n\n{table 1: shown in the PDF, edit it in Obsidian}");
+    // the tablet types a line
+    let mut f = rmtext::RmFile::parse(&raw).unwrap();
+    rmtext::apply_text(&mut f, "# Trip\nPack bags\nand a hat\n\n{table 1: shown in the PDF, edit it in Obsidian}", &tablet).unwrap();
+    e.acc.put_files(&as_nb.id, &[(name, f.to_bytes())]).unwrap();
+    e.run_once().await.unwrap();
+    let note = e.read_text("Notes/Trip.md").await.unwrap();
+    assert!(note.contains("and a hat") && note.contains("| 1 | 2 |"), "{note}");
+    e.switch_note("Notes/Trip.md", "pdf").await.unwrap();
+    let listing = e.acc.list().unwrap();
+    assert_eq!(listing.docs.get("Obsidian/Notes/Trip").unwrap().file_type, "pdf");
+
+    // handwriting on the PDF comes back as an ink note beside it
+    let trip = listing.docs.get("Obsidian/Notes/Trip").unwrap().clone();
+    let content = e.acc.content(&trip.id).unwrap();
+    let pid = super::account::pdf_pages(&content).first().map(|p| p.0.clone()).unwrap_or_else(|| "p1".into());
+    let mut content = content;
+    if content.pointer("/cPages/pages").is_none() {
+        content["cPages"] = serde_json::json!({"pages": [{"id": pid, "idx": {"value": "ba"}, "redir": {"value": 0}}]});
+    }
+    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    e.acc.put_files(&trip.id, &[(format!("{}/{pid}.rm", trip.id), ink), (format!("{}.content", trip.id), content.to_string().into_bytes())]).unwrap();
+    e.run_once().await.unwrap();
+    assert!(e.exists("Notes/Trip/Trip (ink).md"), "{:?}", e.index.keys().collect::<Vec<_>>());
+    assert!(e.exists("Notes/Trip/Trip.md"), "the original moved in beside its ink");
+    assert!(e.exists("reMarkable/Ink/Notes/Trip.pdf"));
+
+    // a note deleted in the vault: its copy goes to the reMarkable's trash (it has ink: archived instead)
+    e.vault.write("Notes/Gone.md", b"bye", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    assert!(e.acc.list().unwrap().docs.contains_key("Obsidian/Notes/Gone"));
+    e.vault.delete("Notes/Gone.md").await.unwrap();
+    e.run_once().await.unwrap();
+    assert!(!e.acc.list().unwrap().docs.contains_key("Obsidian/Notes/Gone"));
+    assert!(e.log.iter().any(|l| l.contains("moved to the reMarkable's trash")), "{:?}", e.log);
+
+    // many removals at once wait for an OK
+    for k in 0..6 {
+        e.vault.write(&format!("Notes/Many {k}.md"), b"x", OLD).await.unwrap();
+    }
+    e.run_once().await.unwrap();
+    for k in 0..6 {
+        e.vault.delete(&format!("Notes/Many {k}.md")).await.unwrap();
+    }
+    e.run_once().await.unwrap();
+    let waiting = e.state.waiting.clone().expect("six removals wait");
+    assert_eq!(waiting.count, 6);
+    assert!(e.acc.list().unwrap().docs.contains_key("Obsidian/Notes/Many 0"));
+    e.request("allow", Some(&waiting.id), None, None, "the test").await;
+    e.run_once().await.unwrap();
+    assert!(e.state.waiting.is_none() && !e.acc.list().unwrap().docs.contains_key("Obsidian/Notes/Many 0"));
+
+    // the notebook deleted on the reMarkable: its notes go to the vault's trash
+    st.delete_blob_document(uid, nb_id).unwrap();
+    e.run_once().await.unwrap();
+    assert!(!e.exists(cover));
+    assert!(e.index.keys().any(|p| p.starts_with("reMarkable/Trash/Work/Week/")), "{:?}", e.index.keys().collect::<Vec<_>>());
+    assert!(e.state.trash.iter().any(|t| t.from == "reMarkable/Work/Week"), "{:?}", e.state.trash);
+    // and come back from there
+    let id = e.state.trash.iter().find(|t| t.from == "reMarkable/Work/Week").unwrap().id.clone();
+    assert_eq!(e.restore(&id).await.unwrap(), "reMarkable/Work/Week");
+    assert!(e.exists(cover));
+}
