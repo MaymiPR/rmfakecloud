@@ -23,6 +23,8 @@ use std::sync::LazyLock;
 pub const INK_DIR: &str = "reMarkable/Ink";
 /// A note's PDF with the handwriting on it, in the note's folder under reMarkable/Ink.
 const INK_PDF: &str = "PDF.pdf";
+/// A kept PDF whose handwriting found no page on the PDF that followed it.
+const INK_EARLIER: &str = "Earlier PDF.pdf";
 const INK_VERSION: u32 = 7;
 static INK_NOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" \(ink( [^)]*)?\)$").unwrap());
 
@@ -86,6 +88,7 @@ impl Engine {
         let doc_path = join(&dest, &name);
         let known = self.notes.get(rel).cloned();
         let old = known.as_ref().map(|k| k.path.clone()).filter(|p| self.listing.docs.contains_key(p));
+        let mut fresh = true;
         let what = match old {
             Some(old) if old != doc_path => {
                 if self.listing.docs.contains_key(&doc_path) {
@@ -97,13 +100,13 @@ impl Engine {
             Some(old) => {
                 let id = self.listing.docs[&old].id.clone();
                 if self.acc.annotated(&id) {
-                    let kept = self.put_away(rel, &id, false).await?;
+                    self.put_away(rel, &id, false).await?;
                     self.acc.put_pdf(&mut self.listing, &dest, &name, &pdf)?;
-                    format!("updated; {kept}")
                 } else {
                     self.acc.replace_pdf(&id, &pdf)?;
-                    "updated".to_string()
+                    fresh = false;
                 }
+                "updated".to_string()
             }
             None => {
                 if self.listing.docs.contains_key(&doc_path) {
@@ -113,7 +116,53 @@ impl Engine {
                 "sent".to_string()
             }
         };
+        // a new document: what was written on the PDF it follows goes onto it
+        let said = if fresh { self.ink_onto_pdf(rel, &doc_path).await } else { None };
+        let what = match said {
+            Some(said) => format!("{what}; {said}"),
+            None => what,
+        };
         Ok((doc_path, what))
+    }
+
+    /// Puts the handwriting of the PDF kept with a note's record onto the PDF just sent for the note, each page's on
+    /// the page of the same number. With all of it there, the kept PDF is let go. Handwriting on a page the new PDF
+    /// does not have stays in the note, under "Earlier PDF", and the PDF it is on stays with the record.
+    async fn ink_onto_pdf(&mut self, rel: &str, doc_path: &str) -> Option<String> {
+        let key = self.notes.get(rel)?.key.clone();
+        let kept = self.notes.kept(&key, "pdf")?;
+        let id = self.listing.docs.get(doc_path)?.id.clone();
+        let on_it = "what you wrote on the PDF is on this one too, page for page";
+        match self.acc.carry_ink(&id, &kept) {
+            Err(e) => Some(format!("the copy you wrote on is kept with the note (its handwriting could not be put on this one: {e})")),
+            Ok((on, left)) if left.is_empty() => {
+                self.notes.drop_kept(&key, "pdf");
+                (!on.is_empty()).then(|| on_it.to_string())
+            }
+            Ok((on, left)) => {
+                if let Err(e) = self.keep_earlier(rel, &key, &left).await {
+                    self.say(format!("Ink: {rel}: the handwriting of the earlier PDF could not be kept in the note ({e}); the PDF itself is kept with the note"));
+                }
+                let pages = left.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
+                let first = if on.is_empty() { String::new() } else { format!("{on_it}; ") };
+                Some(format!("{first}what you wrote on page {pages} has no page on this PDF: it stays in the note under Earlier PDF, and the copy it is on is kept with the note"))
+            }
+        }
+    }
+
+    /// The note's section keeps showing the pages of a kept PDF whose handwriting found no page on the new one.
+    async fn keep_earlier(&mut self, rel: &str, key: &str, left: &[usize]) -> Result<()> {
+        let Some(mut shown) = self.state.shown.get(key).cloned() else { return Ok(()) };
+        let Some(was) = shown.forms.remove("pdf") else { return Ok(()) };
+        let Some(file) = was.files.first().filter(|f| self.exists(f)).cloned() else { return Ok(()) };
+        let to = format!("{}/{INK_EARLIER}", ink_dir(rel));
+        let data = self.read(&file).await?;
+        self.write(&to, &data).await?;
+        self.delete(&file).await?;
+        shown.forms.insert("earlier".into(), FormInk { id: was.id, pages: left.to_vec(), files: vec![to] });
+        shown.looked.remove("pdf");
+        self.state.shown.insert(key.to_string(), shown);
+        Ok(())
     }
 
     /// Flow 2: sends, updates and archives the notes of the chosen vault folders.
@@ -351,7 +400,9 @@ impl Engine {
         };
         // from here the notebook is gone: should the PDF not arrive, the note is sent again at the next pass
         self.send_again(rel);
-        let (new_path, _) = self.send_pdf(rel, &folder, pdf).await?;
+        let (new_path, said) = self.send_pdf(rel, &folder, pdf).await?;
+        // what became of the handwriting of the PDF this one follows
+        let carried = said.split_once("; ").map(|x| format!("; {}", x.1)).unwrap_or_default();
         let id = self.listing.docs.get(&new_path).map(|n| n.id.clone());
         let k = self.notes.get_mut(rel).ok_or_else(|| anyhow!("the note's record is gone"))?;
         k.hash = hash;
@@ -360,7 +411,7 @@ impl Engine {
         k.shelf = shelf;
         k.replaced = was;
         self.notes.text.remove(rel);
-        self.say(format!("Edit: {rel}: a PDF again{note_kept}"));
+        self.say(format!("Edit: {rel}: a PDF again{note_kept}{carried}"));
         Ok(())
     }
 
@@ -877,7 +928,7 @@ impl Engine {
         shown.v = INK_VERSION;
         // the form on the reMarkable first
         let mut forms: Vec<inknote::Shown> = Vec::new();
-        for form in live.iter().map(String::as_str).chain(["notebook", "pdf"]) {
+        for form in live.iter().map(String::as_str).chain(["notebook", "pdf", "earlier"]) {
             if forms.iter().any(|f| f.form == form) {
                 continue;
             }

@@ -379,6 +379,66 @@ impl Account {
         Ok(doc.id)
     }
 
+    /// Puts the handwriting of a PDF kept as an .rmdoc onto the PDF document `id`, each page's on the page of the
+    /// same number. Returns the pages (from 1) it is on now, and the kept document's pages written on that the new
+    /// PDF has no page for: a page past its end, or one added on the reMarkable between the PDF's own.
+    pub fn carry_ink(&mut self, id: &str, kept: &[u8]) -> Result<(Vec<usize>, Vec<usize>)> {
+        let mut zr = zip::ZipArchive::new(std::io::Cursor::new(kept))?;
+        let mut old: HashMap<String, Vec<u8>> = HashMap::new();
+        for i in 0..zr.len() {
+            let mut f = zr.by_index(i)?;
+            let name = f.name()?.to_string();
+            if name.ends_with(".content") || name.ends_with(".rm") {
+                let mut data = Vec::new();
+                std::io::Read::read_to_end(&mut std::io::Read::take(&mut f, 256 << 20), &mut data)?;
+                old.insert(name, data);
+            }
+        }
+        let old_content: serde_json::Value = old.iter().find(|(k, _)| k.ends_with(".content") && !k.contains('/')).and_then(|(_, c)| serde_json::from_slice(c).ok()).ok_or_else(|| anyhow!("the kept document has no description file"))?;
+        let ink_of = |pid: &str| old.iter().find(|(k, _)| k.ends_with(&format!("/{pid}.rm"))).map(|(_, raw)| raw).filter(|raw| super::rmtext::page_text(raw).map(|x| x.1).unwrap_or(false));
+        let files = self.files(id)?;
+        let mut content: serde_json::Value = files.get(&format!("{id}.content")).and_then(|c| serde_json::from_slice(c).ok()).unwrap_or(serde_json::json!({}));
+        let count = files.get(&format!("{id}.pdf")).and_then(|pdf| lopdf::Document::load_mem(pdf).ok()).map(|d| d.get_pages().len()).unwrap_or(0);
+        // the kept document's page entries, as the reMarkable wrote them (a document it never opened has none)
+        let entries: HashMap<String, serde_json::Value> = old_content.pointer("/cPages/pages").and_then(|p| p.as_array()).map(|a| a.iter().filter_map(|p| Some((p.get("id")?.as_str()?.to_string(), p.clone()))).collect()).unwrap_or_default();
+        let (mut on, mut left) = (Vec::new(), Vec::new());
+        let mut put: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut at: HashMap<usize, serde_json::Value> = HashMap::new();
+        for (n, (pid, behind)) in pdf_pages(&old_content).into_iter().enumerate() {
+            let Some(raw) = ink_of(&pid) else { continue };
+            match behind.filter(|b| *b < count && !at.contains_key(b)) {
+                Some(b) => {
+                    put.push((format!("{id}/{pid}.rm"), raw.clone()));
+                    at.insert(b, entries.get(&pid).cloned().unwrap_or_else(|| serde_json::json!({"id": pid})));
+                    on.push(b + 1);
+                }
+                None => left.push(n + 1),
+            }
+        }
+        if on.is_empty() {
+            return Ok((on, left));
+        }
+        let pages: Vec<serde_json::Value> = (0..count)
+            .map(|i| {
+                let mut page = at.remove(&i).unwrap_or_else(|| serde_json::json!({"id": uuid::Uuid::new_v4().to_string()}));
+                page["idx"] = serde_json::json!({"timestamp": "1:2", "value": next_idx_n(i)});
+                page["redir"] = serde_json::json!({"timestamp": "1:2", "value": i});
+                page
+            })
+            .collect();
+        // the writers the handwriting names are the kept document's
+        let uuids = old_content.pointer("/cPages/uuids").cloned().unwrap_or_else(|| serde_json::json!([{"first": uuid::Uuid::new_v4().to_string(), "second": 1}]));
+        content["cPages"] = serde_json::json!({"lastOpened": {"timestamp": "0:0", "value": ""}, "original": {"timestamp": "1:1", "value": count}, "pages": pages, "uuids": uuids});
+        content["formatVersion"] = 2.into();
+        content["pageCount"] = count.into();
+        content["originalPageCount"] = count.into();
+        content.as_object_mut().map(|c| c.remove("pages"));
+        put.push((format!("{id}.content"), serde_json::to_vec_pretty(&content)?));
+        self.put_files(id, &put)?;
+        self.audit(format_args!("document {id}: handwriting of {} page(s) put on it from the PDF kept with its note", on.len()));
+        Ok((on, left))
+    }
+
     /// A document kept as an .rmdoc goes into this server's archive, where the Archive page restores it. Returns its
     /// name.
     pub fn archive_kept(&mut self, listing: &mut Listing, data: &[u8]) -> Result<String> {
