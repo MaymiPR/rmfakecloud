@@ -1,21 +1,22 @@
-; Home cloud: a panel in the reMarkable's Settings, Cloud, for a tablet that syncs with rmfakecloud-rs. It shows
-; whether the server answers and its version, whether the reMarkable is syncing or its last check failed, a
-; "Sync now" button (the reMarkable's own sync check), and a switch that pauses the server's Obsidian sync.
+; Home cloud: a panel in the reMarkable's Settings, Cloud, for a tablet that syncs with rmfakecloud-rs, directly
+; under the reMarkable's own "Cloud connection" panel. It shows whether the server answers and its version, and a
+; switch that pauses the server's Obsidian sync. The reMarkable's own "Check sync" button is labelled "Sync now";
+; what it does, and the result it shows, stay the reMarkable's.
 ;
 ; For reMarkable software 3.29.1.0 only. Needs xovi with qt-resource-rebuilder.
 ; Install: copy this file to /home/root/xovi/exthome/qt-resource-rebuilder/ and restart xovi.
 ; Remove:  delete the file and restart xovi.
 ;
 ; The server's address and token are those of the Obsidian menu entry, read from
-; /home/root/.config/rmobsidian/config.qml (the web ui's Obsidian page makes it). Without that file the panel shows
-; the reMarkable's own sync state and "Sync now" only.
+; /home/root/.config/rmobsidian/config.qml (the web ui's Obsidian page makes it). Without that file the panel says
+; that it found no server settings.
 ;
 ; Hook points, checked against 3.29.1's Cloud.qml: Item#root > ScrollArea#flickable > Item#itemWrapper >
-; ColumnLayout, whose children are the Connect information, the panel "Cloud connection" (syncPanel), the
-; "Sync without Connect" message and the Repeater of further panels. DocumentSync.isSyncing (ContentHeader.qml),
-; DocumentSync.syncChecker.running, .error and .startCheck() (Cloud.qml), ArkControls.Panel with label,
-; description and action, ArkControls.Button (Cloud.qml), and ArkControls.Toggle bound to a value its onClicked
-; flips (DisplayVisibleContent.qml).
+; ColumnLayout, whose children are the Connect information, the panel "Cloud connection" (ArkControls.Panel with
+; the id syncPanel), the "Sync without Connect" message and the Repeater of further panels. The panel's action is
+; an ArkControls.Button with the id button, in the scope of the whole file, whose text the inserted panel sets once
+; it is made. ArkControls.Panel with label, description and action (Cloud.qml), and ArkControls.Toggle bound to a
+; value its onClicked flips (DisplayVisibleContent.qml).
 ; SPDX-License-Identifier: AGPL-3.0-only
 
 AFFECT /qml/device/view/settings/Cloud.qml
@@ -23,7 +24,7 @@ AFFECT /qml/device/view/settings/Cloud.qml
         TRAVERSE ScrollArea#flickable
             TRAVERSE Item#itemWrapper
                 TRAVERSE ColumnLayout
-                    LOCATE AFTER ALL
+                    LOCATE AFTER ArkControls.Panel#syncPanel
                     INSERT {
                         ArkControls.Panel {
                             id: homeCloudPanel
@@ -102,24 +103,14 @@ AFFECT /qml/device/view/settings/Cloud.qml
                                 return qsTr("Asking the server...");
                             }
 
-                            function syncLine() {
-                                if (DocumentSync.isSyncing || DocumentSync.syncChecker.running) return qsTr("Syncing");
-                                if (DocumentSync.syncChecker.error) return qsTr("The last sync check failed");
-                                return qsTr("Not syncing right now");
-                            }
-
                             visible: !RetailDemo.enabled
                             Layout.fillWidth: true
                             label: qsTr("Home cloud")
-                            description: serverLine() + ". " + syncLine()
-                            action: ArkControls.Button {
-                                type: ArkTokens.Button.secondary
-                                visible: !DocumentSync.syncChecker.running
-                                text: qsTr("Sync now")
-                                onClicked: {
-                                    DocumentSync.syncChecker.startCheck();
-                                    homeCloudPanel.refresh();
-                                }
+                            description: serverLine()
+
+                            // the reMarkable's own sync check, above, under the name it has here
+                            Component.onCompleted: {
+                                if (typeof button !== "undefined" && button) button.text = qsTr("Sync now");
                             }
 
                             // asks again while the page is open, and at once when it opens
