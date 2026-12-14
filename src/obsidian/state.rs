@@ -278,6 +278,9 @@ pub struct State {
     /// folders made for a note and its ink ("Trip/" for "Trip.md"): they stay the note's, also without an ink note
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub note_folders: BTreeSet<String>,
+    /// the earlier PDFs kept before only the unique ones were kept have been gone through once
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub earlier_sorted: bool,
 }
 
 #[cfg(test)]

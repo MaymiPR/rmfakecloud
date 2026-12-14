@@ -1138,6 +1138,14 @@ impl Engine {
             self.write_status().await;
             return Ok(());
         }
+        // once: the earlier PDFs kept so far, of which only the ones with something of their own stay
+        if !self.state.earlier_sorted {
+            for rel in self.notes.keys().cloned().collect::<Vec<_>>() {
+                self.drop_covered_pdfs(&rel, None);
+            }
+            self.state.earlier_sorted = true;
+            self.save_state();
+        }
         if let Err(e) = self.send_notes().await {
             self.say(format!("Send: ERROR {e}"));
         }

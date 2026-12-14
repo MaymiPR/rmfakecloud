@@ -130,10 +130,22 @@ Handwriting has no page on the new PDF when its page lies past the new PDF's end
 between the PDF's own pages. That handwriting stays in the note, under **Earlier PDF, page N**, and the PDF it is on
 is kept with the note on this server. The log's line for the note says which pages.
 
-The PDF the handwriting was on is never deleted. With all of its handwriting on the new PDF, it stays with the note
-as an earlier version, which **Versions** lists by the time it was kept. A page file the server cannot read (one
-that holds only typed text, or one in a format newer than the server) goes onto the new PDF as it is, like any
-other.
+An earlier PDF is kept with the note only while it holds something of its own. The server compares its page files
+(each page's strokes and typed text, and its text highlights) with those of the PDF that followed it:
+
+- Every page file is on the PDF that followed, byte for byte and on the same page: the earlier PDF is not kept.
+  Nothing written is lost, because all of it is on the PDF that followed.
+- Any page file differs or is missing there: the earlier PDF stays, whole, and **Versions** lists it by the time
+  it was kept. That is the case for handwriting with no page on the new PDF, and for a page changed or erased
+  since.
+- A kept PDF the server cannot read stays, and so does the one before it.
+
+The PDF that follows the last earlier one is the PDF a switch brings back, when one is kept, and after it the
+note's PDF on the reMarkable. The first pass after an update goes once through the earlier PDFs kept before this
+rule, in the same way. The server's log names each note it dropped one for.
+
+A page file the server cannot read as strokes (one that holds only typed text, or one in a format newer than the
+server) goes onto the new PDF as it is, like any other.
 
 When a note is deleted, renamed or no longer sent, the drawing of its document leaves the vault with it. What its
 section showed of earlier documents (**Earlier PDF**, **Earlier notebook**) stays in `reMarkable/Ink/`, and the
