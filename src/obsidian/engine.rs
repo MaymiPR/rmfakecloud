@@ -68,6 +68,10 @@ pub struct Engine {
     /// the sent notes: one record each in the server's note records
     pub notes: Notes,
     state_path: PathBuf,
+    /// the state file as it was last read or written
+    state_on_disk: std::sync::Mutex<Option<Vec<u8>>>,
+    /// how often the state file was written
+    pub state_writes: std::sync::atomic::AtomicUsize,
     pub log: VecDeque<String>,
     pub listing: Listing,
     pub rm_folders: Vec<String>,
@@ -127,6 +131,8 @@ impl Engine {
         let mut notes = Notes::open(Notes::file(&st.user_path(uid)?), CLIENT);
         let state = load_state(&state_path, &mut notes, uid)?;
         Ok(Engine {
+            state_on_disk: std::sync::Mutex::new(std::fs::read(&state_path).ok()),
+            state_writes: Default::default(),
             uid: uid.to_string(),
             acc: Account::new(st, uid, hub, db),
             vault,
@@ -180,13 +186,22 @@ impl Engine {
         }
     }
 
+    /// Saves the state and the note records. Each file is written only when it would differ from what it holds:
+    /// this is called after every note of every pass, and most passes change nothing.
     pub fn save_state(&self) {
         if let Ok(data) = serde_json::to_vec_pretty(&self.state) {
-            if let Some(dir) = self.state_path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Err(e) = crate::storage::write_atomic(&self.state_path, &data) {
-                tracing::warn!("obsidian ({}): the state cannot be saved: {e}", self.uid);
+            let mut on_disk = self.state_on_disk.lock().unwrap();
+            if on_disk.as_deref() != Some(data.as_slice()) {
+                if let Some(dir) = self.state_path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                match crate::storage::write_atomic(&self.state_path, &data) {
+                    Ok(()) => {
+                        self.state_writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        *on_disk = Some(data);
+                    }
+                    Err(e) => tracing::warn!("obsidian ({}): the state cannot be saved: {e}", self.uid),
+                }
             }
         }
         if let Err(e) = self.notes.save() {
@@ -1058,8 +1073,20 @@ impl Engine {
 /// Reads the state file. One from before the note records has its sent notes moved into `notes`, once: the records
 /// are saved first, then the state without them, and the file as it was stays beside it.
 pub fn load_state(state_path: &std::path::Path, notes: &mut Notes, uid: &str) -> Result<State> {
-    let raw: Option<Value> = std::fs::read(state_path).ok().and_then(|d| serde_json::from_slice(&d).ok());
-    let state: State = raw.clone().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    // a file that is there and cannot be read is not taken for an empty state: with one, every notebook would be
+    // brought in again, and the next save would write over the file
+    if let Some(why) = notes.unreadable() {
+        anyhow::bail!(why);
+    }
+    let unread = |why: String| anyhow!("{} cannot be read ({why}). It is left as it is. Put a good copy in its place, or move it away to start without a state", state_path.display());
+    let raw: Option<Value> = match std::fs::read(state_path) {
+        Ok(data) => Some(serde_json::from_slice::<Value>(&data).ok().filter(|v| v.is_object()).ok_or_else(|| unread("it is not a state file".into()))?),
+        Err(_) => None,
+    };
+    let state: State = match raw.clone() {
+        Some(v) => serde_json::from_value(v).map_err(|e| unread(e.to_string()))?,
+        None => State::default(),
+    };
     if let Some(old) = raw.as_ref().filter(|v| !notes.exists() && v.get("sent").is_some()) {
         let n = notes.take_old(old.get("sent"), old.get("edit_base"))?;
         notes.save()?;

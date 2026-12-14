@@ -244,6 +244,14 @@ reMarkable:
 The note it came from or went to stays in the vault and no longer syncs; it is listed under **Removing**, **No longer
 synced**, where **Sync again** sends a new copy.
 
+## A state file that cannot be read
+
+The server keeps what it synced in `users/<name>/obsidian/state.json` and `users/<name>/notes/records.json`, and
+writes each only when it changed. When one of them is there and cannot be read (a cut-off write, a damaged disk),
+the vault's sync does not start: the Obsidian page shows the file's name and the reason, and the file is left as it
+is. Put a good copy in its place, or move the file away to start without it; without it every note is sent and
+every notebook brought in again.
+
 ## The log
 
 Every change the integration makes is a line in the server's log, also with `LOGLEVEL=warn`, and each line names what
