@@ -6,7 +6,7 @@
 //! write-in area. Coordinates in the layout are PDF points from the page's top-left corner.
 
 use super::model::{Mark, Section};
-use crate::fonts::{self, Face};
+use rmapi::fonts::{self, Face};
 use anyhow::Result;
 use lopdf::{dictionary, Dictionary, Document, Object, Stream};
 use serde::{Deserialize, Serialize};

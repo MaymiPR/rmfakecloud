@@ -114,7 +114,7 @@ pub struct TextRun {
     pub x: f32,
     pub y: f32,
     pub size: f32,
-    pub face: crate::fonts::Face,
+    pub face: rmapi::fonts::Face,
     pub text: String,
 }
 
@@ -791,7 +791,7 @@ fn text_ops(runs: &[TextRun], m: &Map) -> String {
         let mut x = t.x;
         for c in t.text.chars() {
             if !c.is_whitespace() {
-                let (path, upm) = crate::fonts::outline(t.face, c);
+                let (path, upm) = rmapi::fonts::outline(t.face, c);
                 if !path.is_empty() {
                     let (px, py) = m.at(x as f64, t.y as f64);
                     let k = t.size as f64 / upm as f64 * m.scale;
@@ -799,7 +799,7 @@ fn text_ops(runs: &[TextRun], m: &Map) -> String {
                     s.push_str(&format!("q {matrix} {px:.2} {py:.2} cm\n{path}f\nQ\n"));
                 }
             }
-            x += crate::fonts::advance(t.face, c, t.size);
+            x += rmapi::fonts::advance(t.face, c, t.size);
         }
     }
     // the invisible copy, each run stretched to the width it is drawn at
@@ -807,7 +807,7 @@ fn text_ops(runs: &[TextRun], m: &Map) -> String {
     for t in runs {
         let (x, y) = m.at(t.x as f64, t.y as f64);
         let size = t.size as f64 * m.scale;
-        let drawn = crate::fonts::width(t.face, &t.text, t.size) as f64 * m.scale;
+        let drawn = rmapi::fonts::width(t.face, &t.text, t.size) as f64 * m.scale;
         let standard: f64 = t.text.chars().map(|c| helvetica_width(c) as f64).sum::<f64>() / 1000.0 * size;
         let stretch = if standard > 0.0 { (drawn / standard * 100.0).clamp(10.0, 1000.0) } else { 100.0 };
         let matrix = if m.turned { "0 -1 1 0" } else { "1 0 0 1" };

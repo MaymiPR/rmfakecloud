@@ -6,7 +6,7 @@
 //! the same widths as its own (see `fonts`).
 
 use crate::export::{Line, Page, Point, Rect, TextRun};
-use crate::fonts::{self, Face};
+use rmapi::fonts::{self, Face};
 use crate::templates::{Seg, Shape};
 use anyhow::{anyhow, bail, Result};
 use std::collections::{BTreeSet, HashMap};

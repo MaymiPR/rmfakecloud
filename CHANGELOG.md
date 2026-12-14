@@ -50,6 +50,8 @@ content. The history of the original project before this fork is in its
 - **Sync:** a new folder, an upload, a rename, a move or a delete in the web ui, and every change Obsidian and
   Paprika make, is committed through the rmapi library, the one the rmapi command
   line uses, so the server and rmapi change a library the same way; the root keeps the schema the reMarkable wrote.
+- Typed text in PDFs is drawn with the Noto Sans and EB Garamond fonts the rmapi library ships, the same files as
+  before; the server no longer keeps its own copy.
 
 ### Fixed
 

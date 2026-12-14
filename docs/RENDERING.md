@@ -30,7 +30,7 @@ format the server does not know is left out, and the rest of the document is sti
 
 - **Text font:** the reMarkable's own fonts (reMarkable Sans and reMarkable Serif) cannot be shipped. Typed text is set
   in [Noto Sans](https://notofonts.github.io/) and [EB Garamond](https://github.com/octaviopardo/EBGaramond12), both
-  under the SIL Open Font License, which have nearly the same widths at the reMarkable's sizes; lines break where they
+  under the SIL Open Font License and shipped with the [rmapi library](https://github.com/MaymiPR/rmapi-rs), which have nearly the same widths at the reMarkable's sizes; lines break where they
   break on the reMarkable, and the letters differ a little in shape. Measured on a Paper Pro Move with software 3.29.
 - **Templates:** the reMarkable does not sync its templates. A page on a template whose file has not been added, and
   that is not one of the families above, is drawn on blank paper, and the server log names it:
