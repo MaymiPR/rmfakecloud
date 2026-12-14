@@ -64,7 +64,7 @@ Other changes:
 - Half a TLS setting (only one of `TLS_CERT` and `TLS_KEY`) stops the server at start (upstream #511).
 - Emails: the HTML body is encoded quoted-printable and headers outside ASCII are encoded (RFC 2047).
 - `/health` answers `Working, N clients`, without the Go runtime's numbers.
-- Files beside the web ui's `index.html` (`/pdf.worker.js`) are served; Go answered with the index page.
+- Files beside the web ui's `index.html` (`/robots.txt`) are served; Go answered with the index page.
 - Accounts can be renamed; former names stay reserved and keep working for tokens issued under them.
 - Deleting in the web ui moves a document to the trash, as the reMarkable does.
 - `/sync/v3/check-files` reports the listed files this server does not have, and its reply carries the

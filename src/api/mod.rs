@@ -366,7 +366,7 @@ async fn fallback(method: Method, uri: Uri) -> Response {
         return asset(&format!("assets/{p}"));
     }
     match path {
-        // files next to index.html (favicon, robots.txt, the pdf worker)
+        // files next to index.html (favicon, robots.txt)
         p if p.len() > 1 && !p.ends_with(".html") && UiAssets::get(&p[1..]).is_some() => asset(&p[1..]),
         // the react router owns every other path
         _ => match UiAssets::get("index.html") {

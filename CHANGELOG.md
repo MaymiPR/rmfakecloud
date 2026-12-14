@@ -68,6 +68,8 @@ content. The history of the original project before this fork is in its
   file is kept per revision of it, in memory.
 - **Build:** a checkout without a built web ui no longer compiles the server again on every cargo call: the build
   makes an empty `ui/dist`.
+- **Web ui:** the binary no longer carries an unused 1.9 MB copy of pdf.js's worker (`/pdf.worker.js`); the reader
+  takes the worker bundled under `/assets/`.
 - **Obsidian:** notebooks made on the reMarkable have their records in the server's note records too
   (`users/<name>/notes/records.json`), beside the sent notes'. They are moved from the Obsidian state once, at the
   first start, and the state as it was is kept beside it.
