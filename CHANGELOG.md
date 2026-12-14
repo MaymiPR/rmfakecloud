@@ -9,6 +9,8 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **reMarkable:** `tablet/pairing-3.29.qmd` pairs the reMarkable with a code from
+  `/home/root/.config/homecloud/pair-code` when it shows **Pair your device**, so no code is typed.
 - **Obsidian:** `GET /api/v1/status` tells a patch on the reMarkable that the server answers and its version, and,
   with the menu's token, whether the Obsidian sync is paused; `POST /obsidian/api/pause` turns **Pause everything**
   on or off from the reMarkable.
@@ -17,6 +19,9 @@ content. The history of the original project before this fork is in its
   `.obsidian/`, `.trash/` or other dot folders. What the reMarkable saves to it goes into `Inbox/reMarkable/`, never
   over a file there.
 
+- **reMarkable:** `tablet/homecloud-3.29.qmd`, a Home cloud panel in the reMarkable's cloud settings: whether the
+  server answers and its version, whether the reMarkable is syncing, **Sync now**, and a switch that pauses the
+  Obsidian sync.
 - **Obsidian:** "Send by email" on the reMarkable puts the PDF it draws itself into the vault. An email to the vault
   address (`obsidian@vault.invalid`, or `RM_VAULT_EMAIL`) is written into `Inbox/reMarkable/` of the linked vault
   instead of being mailed; the Obsidian page shows the address with a copy button. The reMarkable is offered "Send by
