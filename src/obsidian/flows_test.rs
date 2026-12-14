@@ -586,6 +586,18 @@ async fn the_flows_against_couchdb() {
     }
     assert!(!e.notes.is_empty() && written(&e) == before, "{:?} then {:?}: {:?}", before, written(&e), e.log.iter().rev().take(6).collect::<Vec<_>>());
 
+    // a notebook page waiting for its formatting step is in the records, and the next pass is timed by it
+    let waits = e.next_due();
+    let (id, mut nb) = e.notes.notebooks.iter().find(|(_, n)| !n.pages.is_empty()).map(|(k, v)| (k.clone(), v.clone())).expect("a notebook with pages is recorded");
+    assert!(e.state.notebooks.is_empty());
+    let page = nb.pages.keys().next().unwrap().clone();
+    nb.pages.get_mut(&page).unwrap().format_after = Some(super::state::now());
+    let was = e.notes.notebooks.insert(id.clone(), nb).unwrap();
+    // a step that is due makes the next pass come in half a second (sooner only when something else is due sooner)
+    let want = waits.map_or(0.5, |w| w.min(0.5));
+    assert!(e.next_due().is_some_and(|s| (s - want).abs() < 0.1), "{waits:?} {:?}", e.next_due());
+    e.notes.notebooks.insert(id, was);
+
     // a note ending in empty lines: the reMarkable shows the page without them
     e.vault.write("Notes/Blank.md", b"Line\n\n", OLD).await.unwrap();
     e.run_once().await.unwrap();

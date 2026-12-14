@@ -246,7 +246,7 @@ impl Engine {
         let young = self.index.values().map(|e| t - e.mtime as f64 / 1000.0).filter(|a| *a >= 0.0 && *a < SEND_SETTLE + 1.0).fold(f64::MAX, f64::min);
         let settle = if young < f64::MAX { Some(SEND_SETTLE + 1.0 - young) } else { None };
         let steps = self
-            .state
+            .notes
             .notebooks
             .values()
             .flat_map(|n| n.pages.values().filter_map(|p| p.format_after))
