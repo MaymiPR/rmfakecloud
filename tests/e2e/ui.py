@@ -97,6 +97,21 @@ with sync_playwright() as p:
     check(True, "a folder is created inside the open folder")
     page.locator(".crumbs").get_by_role("link", name="My files").click()
     page.wait_for_selector("tr:has-text('paper')", timeout=15000)
+    # a folder made at the top level is in My files, with no parent, and not in the trash
+    page.get_by_role("button", name="New folder").click()
+    page.locator("dialog input[type=text]").fill("Top shelf")
+    page.get_by_role("button", name="Create folder").click()
+    page.wait_for_selector("tr:has-text('Top shelf')", timeout=15000)
+    listed = page.evaluate("async () => await (await fetch('/ui/api/documents')).json()")
+    check([e["name"] for e in listed["Entries"]].count("Top shelf") == 1 and all(e["name"] != "Top shelf" for e in listed["Trash"]),
+          "a folder is created at the top level, not in the trash")
+    top = next(e["id"] for e in listed["Entries"] if e["name"] == "Top shelf")
+    page.evaluate("async (id) => { await fetch('/ui/api/documents/' + id + '/parent', {method: 'PATCH', headers: {'content-type': 'application/json'}, body: JSON.stringify({parent: 'root'})}); }", top)
+    moved = page.evaluate("async () => await (await fetch('/ui/api/documents')).json()")
+    check(any(e["name"] == "Top shelf" for e in moved["Entries"]), "moving to \"root\" keeps a folder at the top level")
+    page.request.delete(base + "/ui/api/documents/" + top)
+    page.reload()
+    page.wait_for_selector("tr:has-text('paper')", timeout=15000)
 
     # upload through the file chooser into the open folder
     with page.expect_file_chooser() as chooser:
