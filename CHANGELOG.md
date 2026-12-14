@@ -68,6 +68,9 @@ content. The history of the original project before this fork is in its
 - **Obsidian:** handwriting on a note edited as a notebook comes back to the vault as `<note> (ink notebook)`, and
   **Back to PDF** puts that notebook in **Archive** instead of keeping a copy beside the PDF.
 - **Obsidian:** the Switching page hands over the icons of the two archive entries with `config.qml`.
+- **Obsidian:** the Switching page's commands no longer make a second copy of each icon without `.svg`: the menu
+  entry reads `archive-cloud.svg` and `archive-server.svg`. Copies made before can be deleted from
+  `/home/root/.config/rmobsidian/`.
 - **Obsidian:** a chosen folder that is gone (all its notes deleted in the vault, or the folder deleted on the
   reMarkable) is no longer chosen.
 - **Obsidian:** Back to PDF finds a note by its document, also when the reMarkable holds two documents of its name.
