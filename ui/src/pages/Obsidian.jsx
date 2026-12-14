@@ -226,7 +226,9 @@ function foldLines(plan) {
     for (const i of n.inkNotes) lines.push(`  ${i}: taken out`);
     for (const l of n.shown) lines.push(`  shown in the note as "${l}"`);
   }
-  if (plan.files) lines.push(`${plan.files} drawing${plan.files === 1 ? "" : "s"} under reMarkable/Ink taken out`);
+  for (const r of plan.renamed || []) lines.push(`${r.from}: moves to ${r.to}`);
+  for (const f of plan.filePaths || []) lines.push(`${f}: taken out`);
+  for (const n of plan.rewritten || []) lines.push(`${n}: its reMarkable section is written again`);
   for (const l of plan.left) lines.push(`${l.path}: left as it is (${l.why})`);
   return lines.length ? lines : ["Nothing to fold."];
 }
@@ -339,10 +341,14 @@ export default function Obsidian() {
     return act(a, done).finally(() => setPending((p) => { const n = { ...p }; delete n[note]; return n; }));
   };
 
+  // the fold runs the plan shown here: the server refuses it when the vault changed in between
   const fold = async () => {
-    if (!await confirm({ title: "Fold the vault?", text: "Each note's earlier handwriting is shown in the note, notes move back out of the folders made for them, and the ink notes leave the vault. What leaves is saved on this server first.", action: "Fold" })) return;
+    let plan;
+    try { plan = await apiService.obsidianFoldPlan(); } catch (x) { toast.error(reason(x)); return; }
+    const count = plan.notes.length === 1 ? "1 note" : `${plan.notes.length} notes`;
+    if (!await confirm({ title: "Fold the vault?", text: `${count} and ${plan.filePaths.length} drawing(s). Each note's earlier handwriting is shown in the note, notes move back out of the folders made for them, and the ink notes leave the vault. What leaves is saved on this server first.`, action: "Fold" })) return;
     setBusy(true);
-    await run(apiService.obsidianFold(), (r) => `Folded ${r.notes.length === 1 ? "1 note" : `${r.notes.length} notes`}. What left the vault is saved on this server.`);
+    await run(apiService.obsidianFold(plan.token), (r) => `Folded ${r.notes.length === 1 ? "1 note" : `${r.notes.length} notes`}. What left the vault is saved on this server.`);
     setBusy(false);
   };
 
