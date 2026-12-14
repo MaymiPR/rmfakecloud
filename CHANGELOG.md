@@ -24,10 +24,12 @@ content. The history of the original project before this fork is in its
 - **Paprika:** the pantry and grocery lists of a Paprika 4 account are on the reMarkable, in the rMPaprika app, as the
   rMPaprika Server does it, without a server of its own. Connect it under **Integrations** with the Paprika login; its
   row there opens a page with how the sync is doing, the app's `config.qml` with a token made for it, and how often
-  Paprika is asked. Ticks go both ways, typed and handwritten items are filed under their aisle, handwriting is read
-  with the server's MyScript keys, and taps not sent yet survive a restart. The lists can also be kept as a PDF
-  document in a library folder: ticks and written lines made on it with the pen reach Paprika,
-  and the page is drawn again in place ([usage/paprika.md](docs/usage/paprika.md)).
+  Paprika is asked. Ticks go both ways, an item typed in the app goes onto a grocery list or into the pantry, filed
+  under its aisle, and taps not sent yet survive a restart ([usage/paprika.md](docs/usage/paprika.md)). An image built
+  from `main` before this also read items written with the pen and kept the lists as a document named
+  `Pantry and groceries` in the library: both are removed. A document made then is no longer updated and its pen
+  marks are no longer read; it stays in the library (folder `Kitchen` unless set otherwise) until you delete it.
+  Lines that waited under **Check these** are dropped.
 
 - **Obsidian archive:** a sent note's copy, a notebook, or any document held on the reMarkable (with rMObsidian's menu
   entry) goes to this server's Archive from the Obsidian settings, the rMObsidian plugin or the reMarkable's **More**
@@ -48,9 +50,8 @@ content. The history of the original project before this fork is in its
 - **Paprika page:** the page is shorter and says first how the sync with Paprika is doing. Putting the app on the
   reMarkable is a guide in four steps that offers the app from the rMPaprika release this server is made for and
   `config.qml` with its token, gives one block of commands for both, marks what is done and closes itself once the
-  app has asked. The lists as a document and the login follow; how often Paprika is asked, the pen's handwriting
-  keys, the monitor's address and **Disconnect** are under **Advanced**. A setting says itself in one line and
-  **More** opens the rest. Nothing is removed.
+  app has asked. The login follows; how often Paprika is asked, the monitor's address and **Disconnect** are under
+  **Advanced**. A setting says itself in one line and **More** opens the rest.
 - **Obsidian settings:** the page is shorter and says first how the sync is doing and what it last did. A setting
   says itself in one line and **More** opens the rest. The reMarkable's menu entries are a guide in three steps
   that marks what is done and closes itself once the reMarkable has used an entry; **Download the files** fetches
@@ -74,9 +75,8 @@ content. The history of the original project before this fork is in its
 - The sidebar shows which server version runs, and for a `latest` image the date it was built (the commit in the
   tooltip), so one `latest` can be told from the next.
 - **My files:** folders stand out from files: a tinted folder, the name in bold and an arrow showing it opens.
-- **Sync:** a new folder, an upload, a rename, a move or a delete in the web ui, and every change Obsidian and
-  Paprika make, is committed through the rmapi library, the one the rmapi command
-  line uses, so the server and rmapi change a library the same way; the root keeps the schema the reMarkable wrote.
+- **Sync:** a new folder, an upload, a rename, a move or a delete in the web ui, and every change Obsidian makes, is
+  committed through the rmapi library, the one the rmapi command line uses, so the server and rmapi change a library the same way; the root keeps the schema the reMarkable wrote.
 - Typed text in PDFs is drawn with the Noto Sans and EB Garamond fonts the rmapi library ships, the same files as
   before; the server no longer keeps its own copy.
 - **PDF export:** a downloaded document, Obsidian's **Back to PDF** and the ink PDFs under `reMarkable/Ink` are drawn

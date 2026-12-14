@@ -180,7 +180,7 @@ The same is in the web ui under **Users and server**, and each person changes th
 | `users/<name>/archive/` | Documents archived from the web ui |
 | `users/<name>/obsidian/` | The Obsidian integration: `config.json` (the vault's address and keys, the hash of the tablet switch's token) and `state.json` (what was synced of notebooks and handwriting; a `state-before-records.json` beside it is the file as it was before the note records) ([usage/obsidian.md](usage/obsidian.md)). Only this server reads it |
 | `users/<name>/notes/` | The note records, `records.json`: one record for each note kept in step with the reMarkable, with the text both sides last agreed on, the form it has on the reMarkable (PDF or notebook) and its document there. The Obsidian integration's sent notes are its records. |
-| `users/<name>/paprika/` | The Paprika integration: `config.json` (the Paprika login, the hash of the app's token), `state.json` (changes not sent yet, handwritten lines to check) and `session` (Paprika's session token) ([usage/paprika.md](usage/paprika.md)). Only this server reads it |
+| `users/<name>/paprika/` | The Paprika integration: `config.json` (the Paprika login, the hash of the app's token), `state.json` (changes not sent yet, the pace Paprika asked for) and `session` (Paprika's session token) ([usage/paprika.md](usage/paprika.md)). Only this server reads it |
 | `users/.renamed.json` | Former account names, so tablets paired before a rename keep working |
 | `rmfakecloud.db` | History, sent emails, shares, device names, the archive list, the text of pages for search. Deleting it loses those lists (the text is read again), never a document |
 | `templates/` | The reMarkable's page templates, copied from it. Only this server reads them |

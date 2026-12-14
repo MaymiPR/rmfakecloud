@@ -160,8 +160,8 @@ def sample_paprika(now):
     """What /ui/api/paprika answers for a connected account: sample names only."""
     return {
         "connected": True, "email": "cook@example.com", "token": True, "url": "https://cloud.example.com/paprika", "interval": 60, "idle": 900,
-        "heartbeat": "", "handwriting": True, "page": True, "folder": "Kitchen", "pageName": "Pantry and groceries",
-        "status": {"loaded": True, "checked": now - 40, "pausedUntil": 0, "waiting": 0, "toCheck": 0, "appOpen": True, "appSeen": now - 20, "error": None,
+        "heartbeat": "",
+        "status": {"loaded": True, "checked": now - 40, "pausedUntil": 0, "waiting": 0, "appOpen": True, "appSeen": now - 20, "error": None,
                    "pantry": 42, "lists": [{"name": "Groceries", "toBuy": 7}, {"name": "Costco", "toBuy": 3}]},
     }
 
