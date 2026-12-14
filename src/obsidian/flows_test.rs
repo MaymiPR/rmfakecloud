@@ -1,5 +1,6 @@
-//! The integration's flows end to end, against a CouchDB named in RM_TEST_COUCHDB (as tests/livesync/xcheck.sh runs
-//! it): a server's storage with a notebook and the vault in a new database. Skipped when it is not set.
+//! The integration's flows end to end: a server's storage with a notebook, and the vault in a new database. The
+//! database is in the CouchDB named in RM_TEST_COUCHDB when there is one (CI's "Integrations against real servers"),
+//! and otherwise in the stand-in of `fakecouch`, so the flows run in every test run.
 
 use super::engine::Engine;
 use super::livesync::Settings as Link;
@@ -40,9 +41,11 @@ fn notebook_zip(id: &str, name: &str, parent: &str, page: &[u8]) -> Vec<u8> {
 }
 
 #[tokio::test]
-#[ignore]
 async fn the_flows_against_couchdb() {
-    let Ok(url) = std::env::var("RM_TEST_COUCHDB") else { return };
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
     let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
     let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
     let db = new_db(&url, &user, &pass).await;
@@ -206,7 +209,7 @@ async fn the_flows_against_couchdb() {
     e.run_once().await.unwrap();
     let listing = e.acc.list().unwrap();
     assert_eq!(listing.docs.get("Obsidian/Notes/Trip").map(|n| n.file_type.as_str()), Some("pdf"), "{:?}", e.log);
-    assert!(!e.state.sent["Notes/Trip.md"].dropped && e.state.waiting.is_none(), "{:?}", e.log);
+    assert!(!e.notes["Notes/Trip.md"].dropped && e.state.waiting.is_none(), "{:?}", e.log);
 
     // handwriting on the PDF comes back as an ink note beside it
     let trip = listing.docs.get("Obsidian/Notes/Trip").unwrap().clone();
@@ -269,7 +272,7 @@ async fn the_flows_against_couchdb() {
         e.run_once().await.unwrap();
     }
     assert!(!e.acc.list().unwrap().docs.contains_key("Obsidian/Notes/Shelf"), "{:?}", e.log);
-    assert!(e.exists("Notes/Shelf.md") && e.state.sent["Notes/Shelf.md"].archived, "the note stays and is not sent again");
+    assert!(e.exists("Notes/Shelf.md") && e.notes["Notes/Shelf.md"].archived, "the note stays and is not sent again");
     let month = "22222222-0000-0000-0000-000000000003";
     st.create_from_rmdoc(uid, &work.id, &notebook_zip(month, "Month", &work.id, &page), None).unwrap();
     e.run_once().await.unwrap();
@@ -284,22 +287,22 @@ async fn the_flows_against_couchdb() {
     assert!(e.exists(month_cover) && e.state.trash.len() == trash_before && e.state.waiting.is_none(), "the notebook's notes stay: {:?}", e.log);
     st.restore_document(uid, month).expect("the notebook is in the server's archive");
     // restored from the archive: both sync again, and the note switches to a notebook as before
-    let shelf = e.state.sent["Notes/Shelf.md"].id.clone().unwrap();
+    let shelf = e.notes["Notes/Shelf.md"].id.clone().unwrap();
     st.restore_document(uid, &shelf).expect("the note's copy is in the server's archive");
     e.run_once().await.unwrap();
-    assert!(!e.state.sent["Notes/Shelf.md"].dropped && !e.state.sent["Notes/Shelf.md"].archived, "{:?}", e.log);
+    assert!(!e.notes["Notes/Shelf.md"].dropped && !e.notes["Notes/Shelf.md"].archived, "{:?}", e.log);
     assert!(!e.state.notebooks[month].archived && e.exists(month_cover));
     assert_eq!(e.sent_for_doc(&shelf).as_deref(), Some("Notes/Shelf.md"));
     assert_eq!(e.switch_note("Notes/Shelf.md", "toggle").await.unwrap().0, "notebook");
 
     // archived while it is a notebook, then restored: it comes back as the notebook it was, and switches back
     e.run_once().await.unwrap();
-    let nb = e.state.sent["Notes/Shelf.md"].id.clone().unwrap();
+    let nb = e.notes["Notes/Shelf.md"].id.clone().unwrap();
     e.archive_doc(&nb).unwrap();
     for _ in 0..2 {
         e.run_once().await.unwrap();
     }
-    assert!(e.state.sent["Notes/Shelf.md"].archived, "the edit loop leaves an archived notebook alone: {:?}", e.log);
+    assert!(e.notes["Notes/Shelf.md"].archived, "the edit loop leaves an archived notebook alone: {:?}", e.log);
     st.restore_document(uid, &nb).unwrap();
     e.run_once().await.unwrap();
     assert_eq!(e.sent_for_doc(&nb).as_deref(), Some("Notes/Shelf.md"), "{:?}", e.log);
@@ -413,8 +416,8 @@ async fn the_flows_against_couchdb() {
     let (to, _, changed) = e.switch_document(&quick.id, "pdf").await.unwrap().expect("the notebook of a sent note");
     assert!(to == "pdf" && changed, "{:?}", e.log);
     let moved = "Notes/Quick/Quick.md";
-    assert!(e.exists(moved) && !e.state.sent.contains_key("Notes/Quick.md"), "{:?} {:?}", e.log, e.state.sent.keys().collect::<Vec<_>>());
-    let record = e.state.sent[moved].clone();
+    assert!(e.exists(moved) && !e.notes.contains_key("Notes/Quick.md"), "{:?} {:?}", e.log, e.notes.keys().collect::<Vec<_>>());
+    let record = e.notes[moved].clone();
     assert!(record.shelf.as_ref().is_some_and(|s| s.notebook == quick.id) && record.replaced.as_deref() == Some(quick.id.as_str()), "the moved note's record has the switch: {:?}", e.log);
     let as_pdf = e.acc.list().unwrap().docs["Obsidian/Notes/Quick"].clone();
     assert!(as_pdf.file_type == "pdf" && record.id.as_deref() == Some(as_pdf.id.as_str()), "{:?}", e.log);
@@ -440,7 +443,7 @@ async fn the_flows_against_couchdb() {
     let (to, _, changed) = e.switch_document(&swift.id, "notebook").await.unwrap().expect("the PDF of a sent note");
     assert!(to == "notebook" && changed, "{:?}", e.log);
     let moved = "Notes/Swift/Swift.md";
-    assert!(e.exists(moved) && e.state.sent.keys().filter(|k| k.contains("Swift")).count() == 1 && e.state.sent[moved].notebook(), "one record, on the moved note: {:?} {:?}", e.log, e.state.sent.keys().collect::<Vec<_>>());
+    assert!(e.exists(moved) && e.notes.keys().filter(|k| k.contains("Swift")).count() == 1 && e.notes[moved].notebook(), "one record, on the moved note: {:?} {:?}", e.log, e.notes.keys().collect::<Vec<_>>());
     for _ in 0..2 {
         e.run_once().await.unwrap();
     }
@@ -458,7 +461,7 @@ async fn the_flows_against_couchdb() {
     for _ in 0..2 {
         e.run_once().await.unwrap();
     }
-    assert!(!e.state.done.iter().any(|d| d == "late-1") && !e.state.sent.contains_key("Notes/Late.md"), "{:?}", e.log);
+    assert!(!e.state.done.iter().any(|d| d == "late-1") && !e.notes.contains_key("Notes/Late.md"), "{:?}", e.log);
     assert_eq!(e.log.iter().filter(|l| l.contains("Notes/Late.md: not on the reMarkable yet")).count(), 1, "said once: {:?}", e.log);
     // a note in a folder that is not sent does not wait: it is refused at once
     assert!(e.state.done.iter().any(|d| d == "far-1") && e.log.iter().any(|l| l.contains("Elsewhere/Far.md: could not be switched")), "{:?}", e.log);
@@ -466,13 +469,15 @@ async fn the_flows_against_couchdb() {
     e.run_once().await.unwrap();
     assert!(e.state.done.iter().any(|d| d == "late-1"), "{:?}", e.log);
     assert_eq!(e.acc.list().unwrap().docs["Obsidian/Notes/Late"].file_type, "notebook", "{:?}", e.log);
-    assert!(e.state.sent["Notes/Late.md"].notebook() && e.log.iter().any(|l| l.contains("Notes/Late.md: a notebook on the reMarkable, asked for from the plugin")), "{:?}", e.log);
+    assert!(e.notes["Notes/Late.md"].notebook() && e.log.iter().any(|l| l.contains("Notes/Late.md: a notebook on the reMarkable, asked for from the plugin")), "{:?}", e.log);
 }
 
 #[tokio::test]
-#[ignore]
 async fn folders_and_what_no_longer_syncs() {
-    let Ok(url) = std::env::var("RM_TEST_COUCHDB") else { return };
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
     let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
     let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
     let db = new_db(&url, &user, &pass).await;

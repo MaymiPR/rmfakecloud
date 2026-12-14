@@ -83,7 +83,7 @@ impl Engine {
         let dest = join(SEND_ROOT, folder);
         let name = stem_of(rel).to_string();
         let doc_path = join(&dest, &name);
-        let known = self.state.sent.get(rel).cloned();
+        let known = self.notes.get(rel).cloned();
         let old = known.as_ref().map(|k| k.path.clone()).filter(|p| self.listing.docs.contains_key(p));
         let what = match old {
             Some(old) if old != doc_path => {
@@ -119,7 +119,7 @@ impl Engine {
     pub async fn send_notes(&mut self) -> Result<()> {
         let folders = self.vault_folders();
         let ticked = chosen(&self.settings.send, folders.iter().cloned());
-        if self.listing.docs.is_empty() && self.state.sent.values().any(|k| !k.path.is_empty()) {
+        if self.listing.docs.is_empty() && self.notes.values().any(|k| !k.path.is_empty()) {
             self.say("Send: the reMarkable lists no documents at all, though some were sent before. Nothing is sent or removed until it lists them again");
             return Ok(());
         }
@@ -147,7 +147,7 @@ impl Engine {
                 if self.age(&rel) < SEND_SETTLE {
                     return Ok(());
                 }
-                let mut known = self.state.sent.get(&rel).cloned();
+                let mut known = self.notes.get(&rel).cloned();
                 if known.as_ref().is_some_and(|k| k.dropped) {
                     return Ok(());
                 }
@@ -159,13 +159,13 @@ impl Engine {
                         }
                     }
                     if k.notebook() && self.listing.docs.contains_key(&k.path) {
-                        self.state.sent.insert(rel.clone(), k.clone());
+                        self.notes.insert(rel.clone(), k.clone());
                         return Ok(());
                     }
                     if let Some(n) = self.listing.docs.get(&k.path) {
                         k.id = Some(n.id.clone());
                     }
-                    self.state.sent.insert(rel.clone(), k.clone());
+                    self.notes.insert(rel.clone(), k.clone());
                 }
                 let h = self.note_hash(&rel).await?;
                 if known.as_ref().is_some_and(|k| k.hash == h && self.listing.docs.contains_key(&k.path)) {
@@ -190,9 +190,9 @@ impl Engine {
                     }
                 }
                 let (path, what) = self.send_note(&rel, &folder).await?;
-                self.state.edit_base.remove(&rel);
+                self.notes.text.remove(&rel);
                 let id = self.listing.docs.get(&path).map(|n| n.id.clone());
-                self.state.sent.insert(rel.clone(), Sent { hash: h, path, id, ..Default::default() });
+                self.notes.insert(rel.clone(), Record { hash: h, path, id, ..Default::default() });
                 self.say(format!("Send: {rel}: {what}"));
                 Ok(())
             }
@@ -202,9 +202,9 @@ impl Engine {
             }
             self.save_state();
         }
-        let gone: Vec<String> = self.state.sent.keys().filter(|r| !wanted.contains_key(*r)).cloned().collect();
+        let gone: Vec<String> = self.notes.keys().filter(|r| !wanted.contains_key(*r)).cloned().collect();
         for rel in gone {
-            let known = self.state.sent[&rel].clone();
+            let known = self.notes[&rel].clone();
             let path = known.path.clone();
             let res: Result<()> = async {
                 if known.notebook() && self.listing.docs.contains_key(&path) {
@@ -212,12 +212,12 @@ impl Engine {
                     let folder = path[SEND_ROOT.len().min(path.len())..].rsplit_once('/').map(|x| x.0).unwrap_or("").trim_matches('/').to_string();
                     let moved = self.remarkable_move(&path, &join(ARCHIVE, &folder))?;
                     self.say(format!("Send: {rel}: no longer sent; its notebook is now in {}", parent_of(&moved)));
-                    self.state.sent.remove(&rel);
+                    self.notes.remove(&rel);
                 } else if self.exists(&rel) {
                     // the note is still there: its folder was switched off
                     let what = if path.is_empty() { "nothing on the reMarkable".to_string() } else { self.remove_remarkable_doc(&path, true)? };
                     self.say(format!("Send: {rel}: no longer sent; the reMarkable copy: {what}"));
-                    self.state.sent.remove(&rel);
+                    self.notes.remove(&rel);
                 } else {
                     let label = format!("{} on the reMarkable (the note {rel} is gone)", if path.is_empty() { &rel } else { &path });
                     self.plan_removal(format!("copy:{rel}"), label, Removal::Copy { rel: rel.clone(), path: path.clone() });
@@ -243,7 +243,7 @@ impl Engine {
     async fn make_notebook(&mut self, rel: &str, by: &str) -> Result<()> {
         let md = self.read_text(rel).await?;
         let remarkable_md = merge::remarkable_text(&md);
-        let mut known = self.state.sent.get(rel).cloned().ok_or_else(|| anyhow!("not sent"))?;
+        let mut known = self.notes.get(rel).cloned().ok_or_else(|| anyhow!("not sent"))?;
         let old = known.path.clone();
         let (dest, name) = (parent_of(&old).to_string(), base_of(&old).to_string());
         let author = known.author.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -273,8 +273,8 @@ impl Engine {
                     record.path = old.clone();
                     record.shelf = None;
                     record.replaced = Some(id.clone());
-                    self.state.edit_base.insert(rel.to_string(), shelf.base.clone());
-                    self.state.sent.insert(rel.to_string(), record);
+                    self.notes.text.insert(rel.to_string(), shelf.base.clone());
+                    self.notes.insert(rel.to_string(), record);
                     // its ink comes back under the live name at the next look; the dated copy drawn from it goes
                     for f in shelf.ink.iter().filter(|f| self.exists(f)).cloned().collect::<Vec<_>>() {
                         if let Err(e) = self.delete(&f).await {
@@ -294,7 +294,7 @@ impl Engine {
                 return Err(e.context("the notebook could not be made; the PDF is sent again at the next sync"));
             }
         };
-        self.state.edit_base.insert(rel.to_string(), md.clone());
+        self.notes.text.insert(rel.to_string(), md.clone());
         known.mode = Some("notebook".into());
         known.by = Some(by.into());
         known.tagged = by == "tag";
@@ -309,7 +309,7 @@ impl Engine {
         if first != remarkable_md {
             known.format_after = Some(now() + FORMAT_DELAY);
         }
-        self.state.sent.insert(rel.to_string(), known);
+        self.notes.insert(rel.to_string(), known);
         let stand_ins = merge::split(&md).1.iter().filter(|p| p.kind != "text").count();
         self.say(format!("Edit: {rel}: now a notebook on the reMarkable ({stand_ins} table(s), image(s) or other blocks shown as stand-ins){note_kept}"));
         Ok(())
@@ -317,7 +317,7 @@ impl Engine {
 
     /// Swaps the notebook on the reMarkable for the PDF, drawn from the note as it is now.
     async fn make_pdf(&mut self, rel: &str, ink: bool) -> Result<()> {
-        let known = self.state.sent.get(rel).cloned().ok_or_else(|| anyhow!("not sent"))?;
+        let known = self.notes.get(rel).cloned().ok_or_else(|| anyhow!("not sent"))?;
         let path = known.path.clone();
         let folder = parent_of(&path).get(SEND_ROOT.len()..).unwrap_or("").trim_matches('/').to_string();
         let node = known.id.as_ref().and_then(|id| self.listing.by_id.get(id)).filter(|n| n.parent != super::account::TRASH).cloned().or_else(|| self.listing.docs.get(&path).cloned());
@@ -336,9 +336,9 @@ impl Engine {
                 // the notebook goes to this server's archive (and comes back when switched again), its handwriting
                 // into the vault
                 let record = known.clone();
-                let base = self.state.edit_base.get(rel).cloned().unwrap_or_default();
+                let base = self.notes.text.get(rel).cloned().unwrap_or_default();
                 let (said, files) = self.put_away_with(&path, &node.id, true).await?;
-                shelf = Some(Box::new(Shelf { notebook: node.id.clone(), hash: hash.clone(), record: Sent { shelf: None, ..record }, base, ink: files }));
+                shelf = Some(Box::new(Shelf { notebook: node.id.clone(), hash: hash.clone(), record: Record { shelf: None, ..record }, base, ink: files }));
                 format!(" with your handwriting on it; {said}")
             }
             None => {
@@ -353,13 +353,13 @@ impl Engine {
         self.send_again(rel);
         let (new_path, _) = self.send_pdf(rel, &folder, pdf).await?;
         let id = self.listing.docs.get(&new_path).map(|n| n.id.clone());
-        let k = self.state.sent.get_mut(rel).ok_or_else(|| anyhow!("the note's record is gone"))?;
+        let k = self.notes.get_mut(rel).ok_or_else(|| anyhow!("the note's record is gone"))?;
         k.hash = hash;
         k.path = new_path;
         k.id = id;
         k.shelf = shelf;
         k.replaced = was;
-        self.state.edit_base.remove(rel);
+        self.notes.text.remove(rel);
         self.say(format!("Edit: {rel}: a PDF again{note_kept}"));
         Ok(())
     }
@@ -367,29 +367,29 @@ impl Engine {
     /// Where a sent note's record is now. Putting a document away brings its handwriting into the vault, which moves
     /// the note into a folder of its own, and its record with it: what follows in a switch must write to that record.
     fn rel_after(&self, rel: &str, path: &str) -> String {
-        if self.state.sent.contains_key(rel) {
+        if self.notes.contains_key(rel) {
             return rel.to_string();
         }
-        self.state.sent.iter().find(|(r, k)| k.path == path && base_of(r) == base_of(rel)).map(|(r, _)| r.clone()).unwrap_or_else(|| rel.to_string())
+        self.notes.iter().find(|(r, k)| k.path == path && base_of(r) == base_of(rel)).map(|(r, _)| r.clone()).unwrap_or_else(|| rel.to_string())
     }
 
     /// The note's copy left the reMarkable for a switch that did not finish: its record says so, and the next pass
     /// sends the PDF again. With the gone document's id left in it, the pass would take the copy for deleted on the
     /// reMarkable and stop syncing the note.
     pub(super) fn send_again(&mut self, rel: &str) {
-        if let Some(k) = self.state.sent.get_mut(rel) {
+        if let Some(k) = self.notes.get_mut(rel) {
             k.clear_edit();
             k.id = None;
             k.hash = String::new();
         }
-        self.state.edit_base.remove(rel);
+        self.notes.text.remove(rel);
         self.save_state();
     }
 
     /// Keeps a note and its notebook in step; switches back to the PDF when asked (`back`), or when a notebook asked
     /// for with a tag lost the tag.
     async fn edit_sync(&mut self, rel: &str, back: bool) -> Result<()> {
-        let mut known = self.state.sent.get(rel).cloned().ok_or_else(|| anyhow!("not sent"))?;
+        let mut known = self.notes.get(rel).cloned().ok_or_else(|| anyhow!("not sent"))?;
         // by id first, for the same reason as in sent_for_doc
         let by_id = known.id.as_ref().and_then(|id| self.listing.by_id.get(id)).filter(|n| n.parent != "trash").cloned();
         let node = by_id.or_else(|| self.listing.docs.get(&known.path).cloned()).ok_or_else(|| anyhow!("the notebook is not on the reMarkable"))?;
@@ -407,7 +407,7 @@ impl Engine {
             self.say(format!("Edit: {rel}: the choice is made; the note goes to the reMarkable"));
         }
         if !back && known.seen.as_deref() == Some(stamp.as_str()) && known.md.as_deref() == Some(sha1_hex(md_now.as_bytes()).as_str()) && known.format_after.is_none() {
-            self.state.sent.insert(rel.to_string(), known);
+            self.notes.insert(rel.to_string(), known);
             return Ok(());
         }
         let files = self.acc.files(&node.id)?;
@@ -429,7 +429,7 @@ impl Engine {
             texts.pop();
         }
         let text = texts.join("\n");
-        let mut md_base = self.state.edit_base.get(rel).cloned().unwrap_or_else(|| md_now.clone());
+        let mut md_base = self.notes.text.get(rel).cloned().unwrap_or_else(|| md_now.clone());
         let sent_text = rmtext::shown_text(&merge::remarkable_text(&md_base))?;
         let pieces = merge::split(&md_base).1.len();
 
@@ -446,7 +446,7 @@ impl Engine {
         if forced {
             // after a conflict was settled: the page is taken as it stands and the note written over it
             known.bases.clear();
-            self.state.edit_base.insert(rel.to_string(), md_now.clone());
+            self.notes.text.insert(rel.to_string(), md_now.clone());
             md_base = md_now.clone();
             last = Some(text.clone());
             wrote = text.clone();
@@ -475,7 +475,7 @@ impl Engine {
                     if let Ok(Some(new_note)) = merge::merge(&md_base, &wrote, &own, true) {
                         let copy = self.save_obsidian_copy(rel).await?;
                         self.write(rel, new_note.as_bytes()).await?;
-                        self.state.edit_base.insert(rel.to_string(), new_note.clone());
+                        self.notes.text.insert(rel.to_string(), new_note.clone());
                         known.bases.clear();
                         known.clock_from = None;
                         known.clock_to = None;
@@ -487,7 +487,7 @@ impl Engine {
                         known.tries = Some(99);
                         known.seen = Some(stamp);
                         known.hold = Some(copy.clone());
-                        self.state.sent.insert(rel.to_string(), known);
+                        self.notes.insert(rel.to_string(), known);
                         self.say(format!("Edit: {rel}: edited on the reMarkable and in Obsidian while the two were apart; the reMarkable's own edits are in the note, your Obsidian version is saved as {}", base_of(&copy)));
                         return Ok(());
                     }
@@ -575,7 +575,7 @@ impl Engine {
             self.write(rel, nm.as_bytes()).await?;
             md_now = nm;
             self.say(format!("Edit: {rel}: the reMarkable's edits are in the note"));
-            self.state.edit_base.insert(rel.to_string(), md_now.clone());
+            self.notes.text.insert(rel.to_string(), md_now.clone());
             let settled = same_words(&text, &rmtext::shown_text(&merge::remarkable_text(&md_now))?);
             let waiting = known.format_after.is_some() && known.tries.unwrap_or(0) < 6;
             known.text = Some(text.clone());
@@ -638,7 +638,7 @@ impl Engine {
                     }
                 }
             }
-            self.state.edit_base.insert(rel.to_string(), md_now.clone());
+            self.notes.text.insert(rel.to_string(), md_now.clone());
             known.md = Some(sha1_hex(md_now.as_bytes()));
         }
         known.seen = Some(stamp);
@@ -647,7 +647,7 @@ impl Engine {
         if has_tag {
             known.tagged = true;
         }
-        self.state.sent.insert(rel.to_string(), known);
+        self.notes.insert(rel.to_string(), known);
         if back || (tagged_before && !has_tag) {
             self.make_pdf(rel, ink).await?;
         }
@@ -657,9 +657,9 @@ impl Engine {
     /// Looks at every sent note's reMarkable copy: switches tagged PDFs to notebooks, keeps notebooks and notes in
     /// step, and switches back when the tag is removed.
     pub async fn edit_switch(&mut self) -> Result<()> {
-        let rels: Vec<String> = self.state.sent.keys().cloned().collect();
+        let rels: Vec<String> = self.notes.keys().cloned().collect();
         for rel in rels {
-            let known = self.state.sent[&rel].clone();
+            let known = self.notes[&rel].clone();
             // archived or no longer synced: its copy is away on purpose, and nothing about it changes here
             if known.dropped || known.archived {
                 continue;
@@ -667,10 +667,10 @@ impl Engine {
             let node = self.listing.docs.get(&known.path).cloned();
             if !self.exists(&rel) || node.is_none() {
                 if known.notebook() && !self.listing.docs.contains_key(&known.path) {
-                    let k = self.state.sent.get_mut(&rel).unwrap();
+                    let k = self.notes.get_mut(&rel).unwrap();
                     k.clear_edit();
                     k.hash = String::new();
-                    self.state.edit_base.remove(&rel);
+                    self.notes.text.remove(&rel);
                     self.say(format!("Edit: {rel}: its notebook is gone from the reMarkable; the PDF will be sent again"));
                     self.save_state();
                 }
@@ -682,7 +682,7 @@ impl Engine {
                     self.edit_sync(&rel, false).await
                 } else if known.seen.as_deref() != Some(node.stamp.as_str()) {
                     let content = self.acc.content(&node.id).unwrap_or_default();
-                    if let Some(k) = self.state.sent.get_mut(&rel) {
+                    if let Some(k) = self.notes.get_mut(&rel) {
                         k.seen = Some(node.stamp.clone());
                     }
                     if Self::edit_tagged(&content) {
@@ -716,7 +716,7 @@ impl Engine {
     /// document, and a copy that was written on waits in this server's archive under its id, from where the same
     /// notebook comes back.
     pub async fn switch_note(&mut self, rel: &str, to: &str) -> Result<(String, String, bool)> {
-        let known = self.state.sent.get(rel).cloned().filter(|k| !k.dropped).ok_or_else(|| anyhow!("this note is not being sent to the reMarkable"))?;
+        let known = self.notes.get(rel).cloned().filter(|k| !k.dropped).ok_or_else(|| anyhow!("this note is not being sent to the reMarkable"))?;
         if !self.listing.docs.contains_key(&known.path) {
             bail!("the reMarkable does not have this note yet; try again after its next sync");
         }
@@ -773,7 +773,7 @@ impl Engine {
     /// The sent note whose last switch took `id` off the reMarkable, and what the note is now ("notebook" or "pdf").
     /// A reMarkable that has not synced since still shows that document, and a tap on it asks for the switch again.
     pub fn switched_from(&self, id: &str) -> Option<(String, &'static str)> {
-        let (rel, k) = self.state.sent.iter().find(|(_, k)| !k.dropped && k.replaced.as_deref() == Some(id))?;
+        let (rel, k) = self.notes.iter().find(|(_, k)| !k.dropped && k.replaced.as_deref() == Some(id))?;
         Some((rel.clone(), if k.notebook() { "notebook" } else { "pdf" }))
     }
 
@@ -781,11 +781,11 @@ impl Engine {
     /// By the document's id first: two documents of one name in one folder (a PDF the reMarkable brought back beside
     /// the notebook that replaced it) share a path, and the path finds only one of them.
     pub fn sent_for_doc(&self, id: &str) -> Option<String> {
-        if let Some((rel, _)) = self.state.sent.iter().find(|(_, k)| !k.dropped && k.id.as_deref() == Some(id)) {
+        if let Some((rel, _)) = self.notes.iter().find(|(_, k)| !k.dropped && k.id.as_deref() == Some(id)) {
             return Some(rel.clone());
         }
         let path = self.listing.docs.iter().find(|(_, n)| n.id == id).map(|(p, _)| p.clone())?;
-        self.state.sent.iter().find(|(_, k)| k.path == path).map(|(r, _)| r.clone())
+        self.notes.iter().find(|(_, k)| k.path == path).map(|(r, _)| r.clone())
     }
 
     // ---------------------------------------------------------------- handwriting back
@@ -816,11 +816,11 @@ impl Engine {
         }
         self.rename(&rel, &dest).await?;
         self.state.note_folders.insert(note_dir.to_string());
-        if let Some(k) = self.state.sent.remove(&rel) {
-            self.state.sent.insert(dest.clone(), k);
+        if let Some(k) = self.notes.remove(&rel) {
+            self.notes.insert(dest.clone(), k);
         }
-        if let Some(b) = self.state.edit_base.remove(&rel) {
-            self.state.edit_base.insert(dest.clone(), b);
+        if let Some(b) = self.notes.text.remove(&rel) {
+            self.notes.text.insert(dest.clone(), b);
         }
         self.say(format!("Ink: moved {rel} into {note_dir}/ with its ink note"));
         Ok(Some(dest))
@@ -933,7 +933,7 @@ impl Engine {
                 }
             }
         }
-        let source = self.state.sent.iter().find(|(_, v)| v.path == path || base_of(&v.path) == original).map(|(r, _)| r.clone());
+        let source = self.notes.iter().find(|(_, v)| v.path == path || base_of(&v.path) == original).map(|(r, _)| r.clone());
         let body = |source: &Option<String>| {
             let link = match source {
                 Some(s) => format!("[[{}|{original}]]", s.strip_suffix(".md").unwrap_or(s)),
@@ -963,7 +963,7 @@ impl Engine {
     }
 
     pub async fn ink_back(&mut self) -> Result<()> {
-        let editing: Vec<String> = self.state.sent.values().filter(|k| k.notebook()).map(|k| k.path.clone()).collect();
+        let editing: Vec<String> = self.notes.values().filter(|k| k.notebook()).map(|k| k.path.clone()).collect();
         let docs: Vec<(String, String, String, String)> = self.listing.docs.iter().map(|(p, n)| (p.clone(), n.id.clone(), n.stamp.clone(), n.file_type.clone())).collect();
         for (path, id, stamp, ft) in docs {
             if !path.starts_with(&format!("{SEND_ROOT}/")) {

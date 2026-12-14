@@ -1,0 +1,301 @@
+//! One record per note the server keeps in step between a client that holds the note's text (an Obsidian vault) and
+//! the reMarkable, which holds it as a PDF or as a notebook. The record is the middle: the text both sides last
+//! agreed on, which form is on the reMarkable and under which document, how far the two sides are in step, and the
+//! form that was put away at the last switch. Nothing here reads or writes a vault: a client keeps its own link to
+//! the record (where the note lives there, and what it last saw of it) in the record's client fields.
+//!
+//! The records of a user are one file, `notes/records.json` in the user's folder.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// The file's layout. A file with a higher number is left alone: it was written by a later server.
+pub const VERSION: u64 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Record {
+    /// the record's own name, given once: what belongs to the note is filed under it, whatever the note is called
+    pub key: String,
+    /// what the client last sent of the note (a hash of everything the PDF is drawn from)
+    pub hash: String,
+    /// where the note is on the reMarkable (folder and name)
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dropped: bool,
+    /// its copy was put in this server's archive (dropped too)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tagged: bool,
+    /// the reMarkable's text at the last look (None right after the server wrote the page)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub md: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seen: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tries: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fresh: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format_after: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pushed: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bases: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_from: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_to: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_was: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_now: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
+    /// the notebook this PDF was drawn from, now in this server's archive: switching to a notebook again brings it
+    /// back while the note is unchanged
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shelf: Option<Box<Shelf>>,
+    /// the document this one took the place of at the last switch: a request that still names it (a second tap
+    /// before the reMarkable synced) was answered by that switch already
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<String>,
+}
+
+impl Default for Record {
+    fn default() -> Record {
+        Record {
+            key: uuid::Uuid::new_v4().to_string(),
+            hash: Default::default(),
+            path: Default::default(),
+            id: Default::default(),
+            mode: Default::default(),
+            dropped: Default::default(),
+            archived: Default::default(),
+            author: Default::default(),
+            by: Default::default(),
+            tagged: Default::default(),
+            text: Default::default(),
+            md: Default::default(),
+            seen: Default::default(),
+            tries: Default::default(),
+            fresh: Default::default(),
+            format_after: Default::default(),
+            pushed: Default::default(),
+            bases: Default::default(),
+            clock_from: Default::default(),
+            clock_to: Default::default(),
+            clock_was: Default::default(),
+            clock_now: Default::default(),
+            hold: Default::default(),
+            force: Default::default(),
+            shelf: Default::default(),
+            replaced: Default::default(),
+        }
+    }
+}
+
+/// A notebook put away by Back to PDF, with what is needed to take it up again.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Shelf {
+    /// its id in the archive
+    pub notebook: String,
+    /// the note's hash when it was put away
+    pub hash: String,
+    /// its record as a notebook
+    pub record: Record,
+    /// the note's text the notebook was last in step with
+    pub base: String,
+    /// the dated ink note and its files, drawn from it for the vault
+    pub ink: Vec<String>,
+}
+
+
+impl Record {
+    /// Forgets everything about editing as a notebook.
+    pub fn clear_edit(&mut self) {
+        let keep = Record { key: self.key.clone(), hash: self.hash.clone(), path: self.path.clone(), id: self.id.clone(), dropped: self.dropped, archived: self.archived, replaced: self.replaced.clone(), ..Default::default() };
+        *self = keep;
+    }
+    pub fn notebook(&self) -> bool {
+        self.mode.as_deref() == Some("notebook")
+    }
+}
+
+/// The records of one user's notes held by one client, by the note's place in that client (a vault path), with the
+/// text each was last in step with. Records of other clients in the same file are kept as they are.
+pub struct Notes {
+    path: PathBuf,
+    client: String,
+    records: BTreeMap<String, Record>,
+    /// the note text each record's notebook was last in step with: the middle of every merge
+    pub text: BTreeMap<String, String>,
+    others: Vec<Value>,
+    /// the file is a later server's: nothing is written
+    newer: bool,
+}
+
+impl std::ops::Deref for Notes {
+    type Target = BTreeMap<String, Record>;
+    fn deref(&self) -> &Self::Target {
+        &self.records
+    }
+}
+
+impl std::ops::DerefMut for Notes {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.records
+    }
+}
+
+impl Notes {
+    /// Where a user's records are, given the user's folder.
+    pub fn file(user_dir: &Path) -> PathBuf {
+        user_dir.join("notes").join("records.json")
+    }
+
+    /// The records of `client` in the file at `path`. A missing or unreadable file gives none.
+    pub fn open(path: PathBuf, client: &str) -> Notes {
+        let mut n = Notes { path, client: client.to_string(), records: BTreeMap::new(), text: BTreeMap::new(), others: Vec::new(), newer: false };
+        let Some(v) = std::fs::read(&n.path).ok().and_then(|d| serde_json::from_slice::<Value>(&d).ok()) else { return n };
+        n.newer = v.get("version").and_then(|x| x.as_u64()).unwrap_or(VERSION) > VERSION;
+        for r in v.get("records").and_then(|r| r.as_array()).cloned().unwrap_or_default() {
+            let place = r.get("note").and_then(|p| p.as_str()).map(String::from);
+            match (r.get("client").and_then(|c| c.as_str()) == Some(client), place, serde_json::from_value::<Record>(r.clone())) {
+                (true, Some(place), Ok(rec)) => {
+                    if let Some(t) = r.get("agreed").and_then(|t| t.as_str()) {
+                        n.text.insert(place.clone(), t.to_string());
+                    }
+                    n.records.insert(place, rec);
+                }
+                _ => n.others.push(r),
+            }
+        }
+        n
+    }
+
+    pub fn exists(&self) -> bool {
+        self.path.exists()
+    }
+
+    /// The file's content: every record with its client, its note's place there and the text agreed on.
+    pub fn to_json(&self) -> Value {
+        let mut all = self.others.clone();
+        for (place, rec) in &self.records {
+            let mut r = serde_json::to_value(rec).unwrap_or_else(|_| json!({}));
+            r["client"] = self.client.clone().into();
+            r["note"] = place.clone().into();
+            if let Some(t) = self.text.get(place) {
+                r["agreed"] = t.clone().into();
+            }
+            all.push(r);
+        }
+        json!({"version": VERSION, "records": all})
+    }
+
+    pub fn save(&self) -> anyhow::Result<()> {
+        if self.newer {
+            anyhow::bail!("{} was written by a later server and is left as it is", self.path.display());
+        }
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        crate::storage::write_atomic(&self.path, &serde_json::to_vec_pretty(&self.to_json())?)
+    }
+
+    /// Replaces this client's records with what an older state held: `sent` (note -> record, in the layout the
+    /// Obsidian integration and rMObsidian kept) and `edit_base` (note -> text). Returns how many came over.
+    pub fn take_old(&mut self, sent: Option<&Value>, edit_base: Option<&Value>) -> anyhow::Result<usize> {
+        let records: BTreeMap<String, Record> = match sent {
+            Some(s) => serde_json::from_value(s.clone())?,
+            None => BTreeMap::new(),
+        };
+        let text: BTreeMap<String, String> = match edit_base {
+            Some(t) => serde_json::from_value(t.clone())?,
+            None => BTreeMap::new(),
+        };
+        self.records = records;
+        self.text = text.into_iter().filter(|(k, _)| self.records.contains_key(k)).collect();
+        Ok(self.records.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A state file as the Obsidian integration wrote it before the records, with every kind of note it held.
+    pub fn old_state() -> Value {
+        serde_json::from_str(include_str!("../../tests/fixtures/obsidian/state-before-records.json")).unwrap()
+    }
+
+    #[test]
+    fn an_old_state_becomes_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = old_state();
+        let mut n = Notes::open(Notes::file(dir.path()), "obsidian");
+        assert!(!n.exists() && n.is_empty());
+        assert_eq!(n.take_old(old.get("sent"), old.get("edit_base")).unwrap(), 5);
+        n.save().unwrap();
+
+        let n = Notes::open(Notes::file(dir.path()), "obsidian");
+        assert_eq!(n.keys().map(String::as_str).collect::<Vec<_>>(), ["Journal/Dropped.md", "Notes/Archived.md", "Notes/Draw/Draw.md", "Notes/Plain.md", "Notes/Trip.md"]);
+        // a note sent as a PDF
+        let plain = &n["Notes/Plain.md"];
+        assert!(!plain.notebook() && plain.path == "Obsidian/Notes/Plain" && plain.id.as_deref() == Some("11111111-0000-4000-8000-000000000001") && plain.hash == "3f1c");
+        // a note being edited as a notebook, with everything the edit loop knows and the text it was in step with
+        let trip = &n["Notes/Trip.md"];
+        assert!(trip.notebook() && trip.by.as_deref() == Some("menu") && trip.seen.as_deref() == Some("7|1765600000") && trip.bases.len() == 2 && trip.clock_to == Some(41));
+        assert_eq!(trip.replaced.as_deref(), Some("11111111-0000-4000-8000-000000000002"));
+        assert_eq!(n.text["Notes/Trip.md"], "# Trip\nPack **bags**\n");
+        // a PDF whose notebook was put away, with what brings it back
+        let draw = &n["Notes/Draw/Draw.md"];
+        let shelf = draw.shelf.as_ref().expect("the notebook put away");
+        assert!(shelf.notebook == "11111111-0000-4000-8000-000000000005" && shelf.record.notebook() && shelf.base == "Draw here" && shelf.ink.len() == 2);
+        // what no longer syncs stays known as such
+        assert!(n["Journal/Dropped.md"].dropped && !n["Journal/Dropped.md"].archived && n["Notes/Archived.md"].archived);
+        // text kept for a note that has no record is not carried
+        assert!(!n.text.contains_key("Notes/Gone.md"));
+        // every record has a name of its own, and keeps it
+        let keys: std::collections::BTreeSet<&str> = n.values().map(|r| r.key.as_str()).collect();
+        assert!(keys.len() == 5 && keys.iter().all(|k| k.len() == 36));
+        n.save().unwrap();
+        let again = Notes::open(Notes::file(dir.path()), "obsidian");
+        assert!(again.iter().all(|(place, r)| n[place] == *r) && again.text == n.text);
+    }
+
+    #[test]
+    fn other_clients_and_later_files_are_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Notes::file(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, json!({"version": 1, "records": [{"client": "other", "note": "a", "key": "k1", "extra": true}, {"client": "obsidian", "note": "b.md", "key": "k2", "path": "Obsidian/b", "agreed": "B"}]}).to_string()).unwrap();
+        let mut n = Notes::open(path.clone(), "obsidian");
+        assert!(n.len() == 1 && n["b.md"].key == "k2" && n.text["b.md"] == "B");
+        n.insert("c.md".into(), Record { path: "Obsidian/c".into(), ..Default::default() });
+        n.save().unwrap();
+        let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let recs = v["records"].as_array().unwrap();
+        assert!(recs.len() == 3 && recs.iter().any(|r| r["client"] == "other" && r["extra"] == true), "{v}");
+
+        std::fs::write(&path, json!({"version": VERSION + 1, "records": []}).to_string()).unwrap();
+        let n = Notes::open(path.clone(), "obsidian");
+        assert!(n.save().is_err(), "a later server's file is not written over");
+    }
+}

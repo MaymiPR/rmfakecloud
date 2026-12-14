@@ -37,6 +37,10 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Obsidian:** the notes sent to the reMarkable are kept as note records of the server (`notes/records.json` in
+  the user's folder), one for each note, in place of a list inside the integration's state. A server that starts
+  with the older state moves its notes over once and keeps the state file as it was beside the new one. Nothing
+  changes in the vault or on the reMarkable.
 - **Paprika page:** the page is shorter and says first how the sync with Paprika is doing. Putting the app on the
   reMarkable is a guide in four steps that offers the app from the rMPaprika release this server is made for and
   `config.qml` with its token, gives one block of commands for both, marks what is done and closes itself once the

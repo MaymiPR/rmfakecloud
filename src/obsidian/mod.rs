@@ -292,7 +292,7 @@ async fn overview(State(app): State<S>, web: Web) -> Response {
                     "send": engine::folder_rows(&e.settings.send, &e.vault_folders().into_iter().collect::<Vec<_>>()),
                     "import": engine::folder_rows(&e.settings.import, &e.rm_folders),
                 });
-                out["sent"] = e.state.sent.iter().filter(|(_, k)| !k.dropped && !k.path.is_empty()).map(|(rel, k)| json!({"note": rel, "path": k.path, "notebook": k.notebook()})).collect::<Vec<_>>().into();
+                out["sent"] = e.notes.iter().filter(|(_, k)| !k.dropped && !k.path.is_empty()).map(|(rel, k)| json!({"note": rel, "path": k.path, "notebook": k.notebook()})).collect::<Vec<_>>().into();
                 out["busy"] = false.into();
             } else {
                 out["busy"] = true.into();
@@ -576,7 +576,8 @@ async fn migrate(State(app): State<S>, web: Web, body: Bytes) -> Response {
     };
     let res = with_engine(&app, &web.uid, "bring over the rMObsidian Server's state", async |e| {
         let s = state::State::from_rmobsidian(&v)?;
-        let (n, k) = (s.notebooks.len(), s.sent.len());
+        let k = state::State::sent_from_rmobsidian(&v, &mut e.notes)?;
+        let n = s.notebooks.len();
         e.state = s;
         e.save_state();
         e.say(format!("Moved over from the rMObsidian Server: {n} notebook(s), {k} note(s)"));
@@ -752,6 +753,8 @@ pub fn routes() -> Router<S> {
         .route("/obsidian/api/health", get(|| async { Json(json!({"ok": true})) }))
 }
 
+#[cfg(test)]
+mod fakecouch;
 #[cfg(test)]
 mod flows_test;
 

@@ -4,6 +4,7 @@
 //!
 //! The state has rMObsidian's shape, so a state file of the rMObsidian Server can be brought over as it is.
 
+pub use crate::notes::{Notes, Record, Shelf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -243,92 +244,6 @@ pub struct Notebook {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-pub struct Sent {
-    pub hash: String,
-    pub path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mode: Option<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub dropped: bool,
-    /// its copy was put in this server's archive (dropped too)
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub archived: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub author: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub by: Option<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub tagged: bool,
-    /// the reMarkable's text at the last look (None right after the server wrote the page)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub md: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub seen: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tries: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fresh: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub format_after: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pushed: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub bases: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub clock_from: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub clock_to: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub clock_was: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub clock_now: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hold: Option<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub force: bool,
-    /// the notebook this PDF was drawn from, now in this server's archive: switching to a notebook again brings it
-    /// back while the note is unchanged
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shelf: Option<Box<Shelf>>,
-    /// the document this one took the place of at the last switch: a request that still names it (a second tap
-    /// before the reMarkable synced) was answered by that switch already
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replaced: Option<String>,
-}
-
-/// A notebook put away by Back to PDF, with what is needed to take it up again.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Shelf {
-    /// its id in the archive
-    pub notebook: String,
-    /// the note's hash when it was put away
-    pub hash: String,
-    /// its record as a notebook
-    pub record: Sent,
-    /// the note's text the notebook was last in step with
-    pub base: String,
-    /// the dated ink note and its files, drawn from it for the vault
-    pub ink: Vec<String>,
-}
-
-impl Sent {
-    /// Forgets everything about editing as a notebook.
-    pub fn clear_edit(&mut self) {
-        let keep = Sent { hash: self.hash.clone(), path: self.path.clone(), id: self.id.clone(), dropped: self.dropped, archived: self.archived, replaced: self.replaced.clone(), ..Default::default() };
-        *self = keep;
-    }
-    pub fn notebook(&self) -> bool {
-        self.mode.as_deref() == Some("notebook")
-    }
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
 pub struct Ink {
     pub stamp: String,
     pub files: Vec<String>,
@@ -369,15 +284,12 @@ pub struct Waiting {
 #[serde(default)]
 pub struct State {
     pub notebooks: BTreeMap<String, Notebook>,
-    pub sent: BTreeMap<String, Sent>,
     pub ink: BTreeMap<String, Ink>,
     pub trash: Vec<TrashItem>,
     pub conflicts: Vec<Conflict>,
     pub done: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting: Option<Waiting>,
-    /// the note text each notebook was last in step with (rMObsidian kept these as files beside its state)
-    pub edit_base: BTreeMap<String, String>,
     /// removals allowed from the web ui or the plugin (rMObsidian kept these in memory)
     pub approved: Vec<String>,
     /// folders made for a note and its ink ("Trip/" for "Trip.md"): they stay the note's, also without an ink note
@@ -387,11 +299,11 @@ pub struct State {
 
 impl State {
     /// rMObsidian's state.json brought over. Its folder choices lived in the settings file already; what it knew
-    /// of notebooks, sent notes, ink, the trash and conflicts carries over.
+    /// of notebooks, ink, the trash and conflicts carries over; its sent notes go to the note records
+    /// (`sent_from_rmobsidian`).
     pub fn from_rmobsidian(v: &Value) -> anyhow::Result<State> {
         let mut s: State = serde_json::from_value(json!({
             "notebooks": v.get("notebooks").cloned().unwrap_or(json!({})),
-            "sent": v.get("sent").cloned().unwrap_or(json!({})),
             "ink": v.get("ink").cloned().unwrap_or(json!({})),
             "trash": v.get("trash").cloned().unwrap_or(json!([])),
             "conflicts": v.get("conflicts").cloned().unwrap_or(json!([])),
@@ -404,13 +316,17 @@ impl State {
         for ink in s.ink.values_mut() {
             ink.stamp.clear();
         }
-        // a notebook being edited is compared again with the note as it is now
-        for sent in s.sent.values_mut() {
-            if sent.notebook() {
-                sent.seen = None;
-            }
-        }
         Ok(s)
+    }
+
+    /// rMObsidian's sent notes, put into the note records.
+    pub fn sent_from_rmobsidian(v: &Value, notes: &mut Notes) -> anyhow::Result<usize> {
+        let n = notes.take_old(v.get("sent"), None)?;
+        // a notebook being edited is compared again with the note as it is now
+        for r in notes.values_mut().filter(|r| r.notebook()) {
+            r.seen = None;
+        }
+        Ok(n)
     }
 }
 
@@ -448,7 +364,39 @@ mod tests {
         assert_eq!(s.notebooks["n1"].dir.as_deref(), Some("reMarkable/Nb"));
         assert_eq!(s.notebooks["n1"].stamp, None);
         assert_eq!(s.notebooks["n1"].pages["p"].text, "t");
-        assert!(s.sent["a.md"].notebook() && s.sent["a.md"].seen.is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let mut notes = Notes::open(Notes::file(dir.path()), "obsidian");
+        assert_eq!(State::sent_from_rmobsidian(&old, &mut notes).unwrap(), 1);
+        assert!(notes["a.md"].notebook() && notes["a.md"].seen.is_none() && notes["a.md"].path == "Obsidian/a");
         assert_eq!(s.trash.len(), 1);
+    }
+
+    #[test]
+    fn a_state_from_before_the_records_is_moved_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = include_str!("../../tests/fixtures/obsidian/state-before-records.json");
+        let state_path = dir.path().join("obsidian").join("state.json");
+        std::fs::create_dir_all(state_path.parent().unwrap()).unwrap();
+        std::fs::write(&state_path, fixture).unwrap();
+        let mut notes = Notes::open(Notes::file(dir.path()), "obsidian");
+        let state = super::super::engine::load_state(&state_path, &mut notes, "alice").unwrap();
+        // the sent notes are records now, saved; what the vault side alone knows stays in the state
+        assert!(notes.len() == 5 && notes.exists() && notes.text.len() == 1);
+        assert!(state.notebooks.len() == 1 && state.ink.len() == 2 && state.note_folders.len() == 2 && state.trash.len() == 1 && state.done.len() == 1);
+        let now: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert!(now.get("sent").is_none() && now.get("edit_base").is_none() && now["notebooks"].as_object().unwrap().len() == 1, "{now}");
+        // the file as it was is kept
+        let kept = state_path.with_file_name("state-before-records.json");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), fixture);
+
+        // the next start reads both as they are, and a state file put back by hand does not replace the records
+        let mut again = Notes::open(Notes::file(dir.path()), "obsidian");
+        let key = again["Notes/Trip.md"].key.clone();
+        assert_eq!(super::super::engine::load_state(&state_path, &mut again, "alice").unwrap(), state);
+        std::fs::write(&state_path, fixture).unwrap();
+        std::fs::remove_file(&kept).unwrap();
+        let mut third = Notes::open(Notes::file(dir.path()), "obsidian");
+        super::super::engine::load_state(&state_path, &mut third, "alice").unwrap();
+        assert!(third["Notes/Trip.md"].key == key && !kept.exists());
     }
 }
