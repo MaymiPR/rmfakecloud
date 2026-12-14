@@ -1513,6 +1513,36 @@ input.ob-switch:checked::after {
   color: var(--ink-soft);
 }
 
+/* a sent note whose other form is kept on the server */
+.ob-mark {
+  margin-left: 0.5rem;
+  padding: 0.05rem 0.4rem;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  color: var(--ink-soft);
+  font-size: 0.75rem;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.ob-versions summary {
+  cursor: pointer;
+  color: var(--pen);
+  font-size: 0.85rem;
+}
+
+.ob-versions ul {
+  list-style: none;
+  margin: 0.25rem 0 0;
+  padding: 0;
+}
+
+.ob-versions li {
+  padding: 0.3rem 0;
+  border-bottom: 0;
+  font-size: 0.9rem;
+}
+
 .ob-sent {
   margin-top: 0.9rem;
   max-width: 48rem;

@@ -485,13 +485,18 @@ async fn the_flows_against_couchdb() {
     let text = e.read_text(note).await.unwrap();
     let earlier = "reMarkable/Ink/Notes/Carry/Earlier PDF.pdf";
     assert!(text.contains(&format!("PDF, page 1\n![[{on_pdf}#page=1]]")) && text.contains(&format!("Earlier PDF, page 2\n![[{earlier}#page=2]]")) && e.exists(earlier) && e.exists(on_pdf), "{text} {:?}", e.log);
-    // the note deleted: its files leave the vault, and the PDF kept for it goes to the archive
+    // what is kept with the note is listed, and goes to the archive when asked
+    assert_eq!(e.notes.kept_list(&key).iter().map(|k| k.0.as_str()).collect::<Vec<_>>(), ["pdf"]);
+    assert!(e.kept_to_archive(note, "notebook").is_err() && e.kept_to_archive(note, "../pdf").is_err() && e.kept_to_archive("Notes/Nope.md", "pdf").is_err());
+    assert_eq!(e.kept_to_archive(note, "pdf").unwrap(), "Carry");
+    assert!(e.notes.kept_list(&key).is_empty() && e.acc.list().unwrap().docs[doc_at].id == fourth.id, "{:?}", e.log);
+    st.delete_archived(uid, &third.id).expect("the PDF with the added page is in the server's archive");
+    // the note deleted: its files leave the vault
     e.vault.delete(note).await.unwrap();
     for _ in 0..2 {
         e.run_once().await.unwrap();
     }
-    assert!(!e.exists(earlier) && !e.exists(on_pdf) && e.notes.kept(&key, "pdf").is_none(), "{:?}", e.log);
-    st.delete_archived(uid, &third.id).expect("the PDF with the added page is in the server's archive");
+    assert!(!e.exists(earlier) && !e.exists(on_pdf), "{:?}", e.log);
 
     // a vault of the layout before the handwriting section is folded into one note per note
     let (note, old_place) = ("Notes/Fold.md", "Notes/Fold/Fold.md");
