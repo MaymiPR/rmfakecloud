@@ -30,6 +30,8 @@ pub struct SmtpConfig {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub port: String,
+    /// The address the HTTP and MQTT listeners bind: every interface unless `LISTEN_ADDRESS` says otherwise.
+    pub listen_address: std::net::IpAddr,
     pub storage_url: String,
     pub cloud_host: String,
     pub data_dir: PathBuf,
@@ -81,6 +83,14 @@ fn parse_storage_url(u: &str) -> Result<(String, bool, bool)> {
         None => false,
     };
     Ok((host.to_string(), has_port, scheme == "https"))
+}
+
+/// `LISTEN_ADDRESS`: an IPv4 or IPv6 address; empty is every IPv4 interface.
+fn listen_address(v: &str) -> Result<std::net::IpAddr> {
+    match v.trim() {
+        "" => Ok(std::net::Ipv4Addr::UNSPECIFIED.into()),
+        a => a.parse().with_context(|| format!("invalid LISTEN_ADDRESS {a:?}")),
+    }
 }
 
 impl Config {
@@ -147,6 +157,8 @@ impl Config {
             })
         };
 
+        let listen_address = listen_address(&env("LISTEN_ADDRESS"))?;
+
         let mqtt_port = match env("MQTT_PORT") {
             p if !p.is_empty() => p,
             _ => "8883".to_string(),
@@ -189,6 +201,7 @@ impl Config {
             https_cookie: env_bool("RM_HTTPS_COOKIE"),
             trust_proxy: env_bool("RM_TRUST_PROXY"),
             mqtt_port,
+            listen_address,
             ice_servers,
             hash_schema_version,
         })
@@ -271,6 +284,7 @@ General:
 	LOGLEVEL	Log verbosity level (debug, info, warn) (default: info)
 	LOGFORMAT	Log format: json (default: text)
 	PORT		Port (default: {DEFAULT_PORT})
+	LISTEN_ADDRESS	Address to listen on, for HTTP and MQTT (default: 0.0.0.0, every interface)
 	DATADIR		Local storage folder (default: {DEFAULT_DATA_DIR})
 	TLS_CERT	Path to the server certificate.
 	TLS_KEY		Path to the server certificate key.
@@ -338,6 +352,7 @@ impl Config {
             https_cookie: false,
             trust_proxy: false,
             mqtt_port: String::new(),
+            listen_address: std::net::Ipv4Addr::LOCALHOST.into(),
             ice_servers: Vec::new(),
             hash_schema_version: "3".into(),
         }
@@ -347,6 +362,14 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listen_address_defaults_to_every_interface() {
+        assert_eq!(listen_address("").unwrap().to_string(), "0.0.0.0");
+        assert_eq!(listen_address(" 127.0.0.1 ").unwrap().to_string(), "127.0.0.1");
+        assert_eq!(listen_address("::").unwrap().to_string(), "::");
+        assert!(listen_address("localhost").is_err());
+    }
 
     #[test]
     fn ice_urls_are_split() {

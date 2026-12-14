@@ -11,6 +11,7 @@ or no is on with `1` or `true`.
 | `JWT_SECRET_KEY` | a new random key at every start | Signs every login and every paired device. Set it: without it, a restart signs everybody out and every reMarkable has to be paired again. Make one with `openssl rand -base64 48` |
 | `STORAGE_URL` | `https://local.appspot.com` | The address the reMarkable reaches the server at, as the reMarkable sees it: your HTTPS address. Software 3.15 and later accept only `https://` without a port |
 | `PORT` | `3000` | The port the server listens on |
+| `LISTEN_ADDRESS` | `0.0.0.0` | The address the server listens on, for HTTP and MQTT: every IPv4 interface by default, `127.0.0.1` for this machine only, `::` for every IPv6 interface |
 | `DATADIR` | `data` in the working folder; `/data` in the image | Where accounts, documents and history are kept |
 | `LOGLEVEL` | `info` | `debug` logs every request, `warn` and `error` log less. What the Obsidian integration changes, and for which request, is logged with `warn` too ([the log](usage/obsidian.md#the-log)); `error` leaves it out |
 | `LOGFORMAT` | text | `json` writes one JSON object per line |

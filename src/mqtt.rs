@@ -5,7 +5,7 @@
 //! once), wildcard subscriptions. No retained messages, sessions or wills; signaling does not use them.
 
 use crate::state::RoomManager;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use bytes::BytesMut;
 use mqttbytes::{v4, v5, QoS};
 use serde_json::{json, Value};
@@ -227,9 +227,10 @@ impl Broker {
         self.clients.lock().unwrap().values().any(|c| c.user_id == user_id || c.client_id.starts_with(&prefix))
     }
 
-    /// Listens for raw MQTT on `port`, with TLS when a config is given.
-    pub async fn listen(self: Arc<Self>, port: &str, tls: Option<Arc<rustls::ServerConfig>>) -> Result<()> {
-        let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
+    /// Listens for raw MQTT on `address`:`port`, with TLS when a config is given.
+    pub async fn listen(self: Arc<Self>, address: std::net::IpAddr, port: &str, tls: Option<Arc<rustls::ServerConfig>>) -> Result<()> {
+        let port: u16 = port.parse().with_context(|| format!("invalid MQTT_PORT {port:?}"))?;
+        let listener = tokio::net::TcpListener::bind((address, port)).await?;
         tracing::info!("MQTT TCP listener ({}) on port {port}", if tls.is_some() { "TLS" } else { "plain" });
         let acceptor = tls.map(tokio_rustls::TlsAcceptor::from);
         tokio::spawn(async move {

@@ -12,7 +12,7 @@ WORK=$(mktemp -d)
 trap 'kill $GO_PID $RS_PID 2>/dev/null || true; [ -n "${KEEP:-}" ] && echo "kept $WORK" || rm -rf "$WORK"' EXIT
 
 start() { # binary port mqttport datadir logfile
-    export JWT_SECRET_KEY=parity-secret DATADIR="$4" PORT="$2" MQTT_PORT="$3" STORAGE_URL="http://localhost:$2"
+    export JWT_SECRET_KEY=parity-secret LISTEN_ADDRESS=127.0.0.1 DATADIR="$4" PORT="$2" MQTT_PORT="$3" STORAGE_URL="http://localhost:$2"
     "$1" setuser -u test -p testpass -a >/dev/null 2>&1
     "$1" setuser -u old -p oldpass -s=false >/dev/null 2>&1
     "$1" >"$5" 2>&1 &
@@ -34,7 +34,7 @@ python3 "$HERE/parity.py" --snapshot http://localhost:3911 >"$WORK/go.before"
 python3 "$HERE/parity.py" --snapshot http://localhost:3912 >"$WORK/rs.before"
 kill $GO_PID $RS_PID; wait $GO_PID $RS_PID 2>/dev/null || true
 DATADIR="$WORK/rs" PORT=3911 MQTT_PORT=18911 STORAGE_URL=http://localhost:3911 "$GO_BIN" >"$WORK/go2.log" 2>&1 & GO_PID=$!
-DATADIR="$WORK/go" PORT=3912 MQTT_PORT=18912 STORAGE_URL=http://localhost:3912 "$RS_BIN" >"$WORK/rs2.log" 2>&1 & RS_PID=$!
+LISTEN_ADDRESS=127.0.0.1 DATADIR="$WORK/go" PORT=3912 MQTT_PORT=18912 STORAGE_URL=http://localhost:3912 "$RS_BIN" >"$WORK/rs2.log" 2>&1 & RS_PID=$!
 for port in 3911 3912; do
     i=0
     until curl -fs -m 2 "http://localhost:$port/health" >/dev/null 2>&1; do
