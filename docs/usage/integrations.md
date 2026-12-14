@@ -6,8 +6,10 @@ under **Integrations**; they appear on every reMarkable of the account.
 
 ![Integrations, with an Obsidian vault and Paprika connected](../screenshots/integrations.png)
 
-An integration with a page of its own ([Obsidian](obsidian.md), [Paprika](paprika.md)) says in its row how it is
-doing, and the row opens its page.
+Every integration has a dot before its name that says how it is doing: a filled circle while it is on, a ring while
+it is paused, a square when it needs a look, a dashed ring while it starts or is not connected. Its words are in the
+dot's tooltip. An integration with a page of its own ([Obsidian](obsidian.md), [Paprika](paprika.md)) opens its page
+from its row.
 
 | Kind | What it connects to |
 |---|---|
