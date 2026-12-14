@@ -2,7 +2,7 @@
 //! reaches Paprika, and how the server behaves when Paprika refuses.
 
 use super::client::{Client, Error};
-use super::model::{tidy_line, Core, Line};
+use super::model::Core;
 use axum::extract::{Multipart, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -30,8 +30,6 @@ struct Fake {
     too_many: bool,
     /// answer the next requests with HTTP 500
     failing: usize,
-    /// what MyScript reads
-    label: String,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -131,15 +129,7 @@ async fn fake_notify(State(f): State<Shared>, headers: HeaderMap) -> Response {
     Json(json!({"result": true})).into_response()
 }
 
-async fn fake_myscript(State(f): State<Shared>, headers: HeaderMap, body: String) -> Response {
-    assert!(headers.contains_key("hmac") && headers["applicationKey"] == "app");
-    let v: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(v["contentType"], "Text");
-    assert_eq!(v["strokeGroups"][0]["strokes"][0]["x"][0], 10.0, "strokes start 10 units from the edge");
-    Json(json!({"type": "Text", "label": f.lock().unwrap().label})).into_response()
-}
-
-/// Paprika and MyScript on a port of this machine. Returns the address.
+/// Paprika on a port of this machine. Returns the address.
 async fn serve_fake(f: Shared) -> String {
     macro_rules! list {
         ($name:literal) => {{
@@ -156,7 +146,6 @@ async fn serve_fake(f: Shared) -> String {
         .route("/api/v2/sync/groceryaisles/", list!("groceryaisles"))
         .route("/api/v2/sync/groceryingredients/", list!("groceryingredients"))
         .route("/api/v3/sync/pantry/", list!("pantry"))
-        .route("/api/v4.0/iink/batch", post(fake_myscript))
         .with_state(f);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let host = format!("http://{}", listener.local_addr().unwrap());
@@ -183,9 +172,6 @@ impl Bench {
         let mut cfg = crate::config::Config::for_tests();
         cfg.data_dir = dir.path().to_path_buf();
         cfg.storage_url = "https://cloud.example.com".into();
-        cfg.hwr_application_key = "app".into();
-        cfg.hwr_hmac = "hmac".into();
-        cfg.hwr_host = host.clone();
         let app = crate::api::App::new(Arc::new(cfg)).unwrap();
         app.paprika.set_api(&format!("{host}/api"));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -285,7 +271,7 @@ async fn the_state_is_drawn_as_the_app_expects() {
     let keys: Vec<&str> = state["sections"].as_array().unwrap().iter().map(|s| s["key"].as_str().unwrap()).collect();
     assert_eq!(keys, ["pantry", "L1", "L2"], "the pantry, then the default list, then the others");
     let pantry = section(&state, "pantry");
-    assert_eq!((pantry["kind"].as_str(), pantry["title"].as_str(), pantry["write_in"].as_bool()), (Some("pantry"), Some("Pantry"), Some(false)));
+    assert_eq!((pantry["kind"].as_str(), pantry["title"].as_str(), pantry["write_in"].as_bool()), (Some("pantry"), Some("Pantry"), Some(true)));
     assert_eq!(pantry["actions"], json!([{"uid": "action:to-groceries", "text": "Move 1 out-of-stock item to Groceries"}]));
     assert_eq!(rows(&state, "pantry"), ["Dairy: Butter [2 sticks]", "Other: Rice [1 kg] dim"]);
     let list = section(&state, "L1");
@@ -449,42 +435,47 @@ async fn a_typed_item_is_filed_under_its_aisle() {
     let saffron = sent.iter().find(|r| r["name"] == "Saffron").unwrap();
     assert_eq!((&saffron["aisle"], &saffron["aisle_uid"]), (&json!(""), &Value::Null), "Paprika files what nobody knows");
     assert_eq!(b.post("add", json!({"list": "L2", "name": "  "})).await.0, 400);
-    assert_eq!(b.post("add", json!({"list": "pantry", "name": "Salt"})).await, (404, json!({"ok": false, "error": "no such list"})));
+    assert_eq!(b.post("add", json!({"list": "nowhere", "name": "Salt"})).await, (404, json!({"ok": false, "error": "no such list"})));
 }
 
 #[tokio::test]
-async fn a_written_line_is_read_and_an_unclear_one_is_asked_about() {
+async fn a_typed_item_goes_into_the_pantry() {
     let b = Bench::start().await;
-    let strokes = json!([[[120.5, 40.0, 0.5], [130.0, 44.0, 0.5]], [[150.0, 41.0], [160.0, 47.0]]]);
-    b.fake.lock().unwrap().label = " Oat  milk. ".into();
-    let v = b.ok("write", json!({"list": "L1", "strokes": strokes})).await;
-    assert_eq!(v["summary"], "1 added");
-    assert!(rows(&v["state"], "L1").contains(&"Dairy: Oat milk []".to_string()), "{:?}", rows(&v["state"], "L1"));
-    // a line MyScript is not sure of waits under "Check these"
-    b.fake.lock().unwrap().label = "x#".into();
-    let v = b.ok("write", json!({"list": "L1", "strokes": strokes})).await;
-    assert_eq!(v["summary"], "1 to check");
-    let check = section(&v["state"], "L1")["groups"].as_array().unwrap().last().unwrap().clone();
-    assert_eq!((&check["name"], &check["items"][0]["text"], &check["items"][0]["detail"]), (&json!("Check these"), &json!("x#?"), &json!("handwritten")));
-    let uid = check["items"][0]["uid"].as_str().unwrap().to_string();
-    assert!(uid.starts_with("review:"));
-    assert_eq!(section(&v["state"], "L1")["subtitle"], "2 items to buy. Tick when it's in the cart; tick again to undo.");
-    // Add takes it as read
-    let v = b.ok("review", json!({"list": "L1", "id": &uid[7..], "accept": true})).await;
-    assert_eq!(v["summary"], "1 added");
-    assert!(rows(&v["state"], "L1").contains(&"Other: x# []".to_string()));
-    // Drop forgets it
-    b.fake.lock().unwrap().label = String::new();
-    let v = b.ok("write", json!({"list": "L2", "strokes": strokes})).await;
-    let uid = section(&v["state"], "L2")["groups"].as_array().unwrap().last().unwrap()["items"][0]["uid"].as_str().unwrap().to_string();
-    assert_eq!(section(&v["state"], "L2")["groups"].as_array().unwrap().last().unwrap()["items"][0]["text"], "unreadable?");
-    let v = b.ok("review", json!({"list": "L2", "id": &uid[7..], "accept": false})).await;
-    assert_eq!(v["summary"], "1 dropped");
-    assert_eq!(rows(&v["state"], "L2"), ["Other: paper towels []"]);
-    assert_eq!(b.post("write", json!({"list": "L1", "strokes": []})).await, (400, json!({"ok": false, "error": "\"strokes\" has no points"})));
-    assert_eq!(b.post("write", json!({"list": "L1", "strokes": [["a"]]})).await.0, 400);
-    assert_eq!(b.post("write", json!({"list": "L1"})).await.0, 400);
-    assert_eq!(b.post("review", json!({"list": "L1", "id": "nope"})).await.0, 400);
+    // a new item is in stock, under the aisle Paprika's ingredient list has for it
+    let v = b.ok("add", json!({"list": "pantry", "name": " Bananas "})).await;
+    assert_eq!(v["summary"], "1 added to the pantry");
+    assert_eq!(rows(&v["state"], "pantry"), ["Produce: Bananas []", "Dairy: Butter [2 sticks]", "Other: Rice [1 kg] dim"]);
+    // one that is there out of stock is back in stock, whatever the case; one in stock stays as it is
+    let v = b.ok("add", json!({"list": "pantry", "name": "rice"})).await;
+    assert_eq!(v["summary"], "1 added to the pantry");
+    assert_eq!(rows(&v["state"], "pantry"), ["Produce: Bananas []", "Dairy: Butter [2 sticks]", "Other: Rice [1 kg]"]);
+    assert_eq!(b.ok("add", json!({"list": "pantry", "name": "BUTTER"})).await["summary"], "");
+    assert_eq!(b.ok("add", json!({"list": "pantry", "name": "bananas"})).await["summary"], "", "not twice");
+    let sent = b.uploaded("pantry").await;
+    assert_eq!(sent.len(), 2);
+    let banana = sent.iter().find(|r| r["ingredient"] == "Bananas").unwrap();
+    assert_eq!((&banana["aisle"], &banana["aisle_uid"], &banana["in_stock"], &banana["quantity"]), (&json!("Produce"), &json!("A1"), &json!(true), &json!("")));
+    assert!(banana["uid"].as_str().is_some_and(|u| u.len() == 36) && banana["purchase_date"].as_str().is_some_and(|d| d.len() == 19));
+    let rice = sent.iter().find(|r| r["uid"] == "P2").unwrap();
+    assert_eq!((&rice["in_stock"], &rice["quantity"]), (&json!(true), &json!("1 kg")));
+    assert!(b.fake.lock().unwrap().uploads.iter().all(|(kind, _)| *kind != "groceries"), "nothing goes onto a list");
+    assert_eq!(b.post("add", json!({"list": "pantry", "name": " "})).await.0, 400);
+}
+
+#[tokio::test]
+async fn adding_with_the_pen_is_gone() {
+    let b = Bench::start().await;
+    for path in ["write", "review"] {
+        let (code, v) = b.post(path, json!({"list": "L1", "strokes": [[[1, 2, 0.5]]], "id": "x", "accept": true})).await;
+        assert_eq!((code, &v["ok"]), (410, &json!(false)), "{v}");
+        assert!(v["error"].as_str().unwrap().starts_with("Adding with the pen was removed"));
+    }
+    // a state file of a version that kept lines to check and a page in the library still loads
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("state.json");
+    std::fs::write(&file, r#"{"review": {"L1": [{"id": "ab", "text": "mlk"}]}, "page": {"doc": "D1", "drawn": "x"}, "interval": 75, "pending_groceries": [{"uid": "G1", "purchased": true}]}"#).unwrap();
+    let core = Core::load(file);
+    assert_eq!((core.state.interval, core.pending_count()), (75, 1));
 }
 
 #[tokio::test]
@@ -549,7 +540,7 @@ async fn paprika_is_left_alone_after_too_many_requests() {
 async fn the_web_ui_sets_it_up() {
     let b = Bench::start().await;
     let (_, v) = b.ui("GET", "", json!({})).await;
-    assert_eq!((&v["connected"], &v["email"], &v["token"], &v["url"], &v["handwriting"]), (&json!(true), &json!("cook@example.com"), &json!(true), &json!("https://cloud.example.com/paprika"), &json!(true)));
+    assert_eq!((&v["connected"], &v["email"], &v["token"], &v["url"]), (&json!(true), &json!("cook@example.com"), &json!(true), &json!("https://cloud.example.com/paprika")));
     assert_eq!((&v["interval"], &v["idle"], &v["status"]["loaded"], &v["status"]["pantry"], &v["status"]["appOpen"]), (&json!(60), &json!(900), &json!(true), &json!(2), &json!(true)));
     assert_eq!(v["status"]["lists"], json!([{"name": "Groceries", "toBuy": 1}, {"name": "Costco", "toBuy": 1}]));
     assert!(v["status"]["appSeen"].as_f64().unwrap() > 0.0, "when the app last asked is told, for the setup guide's done mark");
@@ -565,12 +556,13 @@ async fn the_web_ui_sets_it_up() {
     assert_eq!(b.ui("POST", "connect", json!({"email": "", "password": ""})).await.0, 400);
     // the pace: 0 is never, anything else has a floor
     let (_, v) = b.ui("PUT", "settings", json!({"interval": 5, "idle": 0, "heartbeat": " https://status.example.com/push "})).await;
-    assert_eq!(v, json!({"ok": true, "interval": 15, "idle": 0, "heartbeat": "https://status.example.com/push", "page": false, "folder": "Kitchen"}));
+    assert_eq!(v, json!({"ok": true, "interval": 15, "idle": 0, "heartbeat": "https://status.example.com/push"}));
+    assert_eq!(b.ui("PUT", "settings", json!({"page": true, "folder": "Kitchen"})).await.0, 200, "what an older page still sends is ignored");
     assert_eq!(b.ui("PUT", "settings", json!({"heartbeat": "ftp://x"})).await.0, 400);
     assert_eq!(b.ui("POST", "check", json!({})).await.0, 200);
     // disconnecting forgets the login and ends the token
     assert_eq!(b.ui("DELETE", "", json!({})).await.0, 200);
-    assert_eq!(b.ui("GET", "", json!({})).await.1, json!({"connected": false, "handwriting": true}));
+    assert_eq!(b.ui("GET", "", json!({})).await.1, json!({"connected": false}));
     assert_eq!(b.get("state").await.0, 401);
     assert!(!b.app.st.user_path("cook").unwrap().join("paprika").exists());
     assert_eq!(b.ui("POST", "token", json!({})).await.0, 409);
@@ -621,7 +613,7 @@ fn changes_not_sent_yet_survive_a_restart() {
     core.store("pantry", vec![], &status);
     core.rebuild();
     let tick: BTreeSet<_> = [("L1".to_string(), "G1".to_string())].into();
-    assert_eq!(core.apply(&tick, &BTreeSet::new(), &[Line { list: "L1".into(), text: "??".into(), clear: false }], &[]), "1 bought, 1 to check");
+    assert_eq!(core.apply(&tick, &[]), "1 bought");
     drop(core);
 
     // the server starts again and reads Paprika, which has not heard of the tick
@@ -633,27 +625,15 @@ fn changes_not_sent_yet_survive_a_restart() {
     core.store("pantry", vec![], &status);
     assert!(core.rebuild());
     assert_eq!(core.ticked("L1", "G1"), Some(true), "the tick is laid over what Paprika sent");
-    assert_eq!(core.sections[1].groups.last().unwrap().items[0].text, "???");
     let (groceries, pantry) = core.take_pending();
     assert_eq!((groceries.len(), pantry.len()), (1, 0));
     // a tap while the upload is on its way stays queued
-    core.apply(&tick, &BTreeSet::new(), &[], &[]);
+    core.apply(&tick, &[]);
     core.sent("groceries", &groceries);
     assert_eq!(core.take_pending().0[0]["purchased"], false);
     let again = core.take_pending().0;
     core.sent("groceries", &again);
     assert!(core.pending_since.is_none() && core.pending_count() == 0);
-}
-
-#[test]
-fn only_a_plain_line_is_added_without_asking() {
-    assert_eq!(tidy_line("  Olive   oil. "), ("Olive oil".into(), true));
-    assert_eq!(tidy_line("2 l milk (1.5%)"), ("2 l milk (1.5%)".into(), true));
-    assert_eq!(tidy_line("Jalapeño & lime"), ("Jalapeño & lime".into(), true));
-    assert_eq!(tidy_line("a"), ("a".into(), false), "one letter is a slip of the pen");
-    assert_eq!(tidy_line("m!lk"), ("m!lk".into(), false));
-    assert_eq!(tidy_line("(milk"), ("(milk".into(), false));
-    assert_eq!(tidy_line(" - "), (String::new(), false));
 }
 
 #[test]
@@ -664,170 +644,4 @@ fn the_built_in_list_follows_the_accounts_own_aisle_names() {
     assert_eq!(found.get("pepper").map(String::as_str), Some("a"), "the earlier group wins");
     assert_eq!(found.get("cumin").map(String::as_str), Some("b"));
     assert_eq!(found.get("milk"), None, "no aisle of that kind");
-}
-
-// ---------------------------------------------------------------- the page in the library
-
-use super::page::{self, PageLayout, Spot};
-use crate::obsidian::account::Account;
-
-/// A pen stroke through these points of a page (PDF points), as the reMarkable stores it.
-fn pen(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
-    points.iter().map(|p| page::to_units(p.0, p.1)).collect()
-}
-
-fn account(b: &Bench) -> (Account, String) {
-    let uid = b.app.st.get_users().unwrap()[0].id.clone();
-    (Account::new(b.app.st.clone(), &uid, b.app.hub.clone(), None), uid)
-}
-
-/// The size the library shows for a document is the sum of its files' sizes, and each is the size of its content.
-fn sizes_add_up(b: &Bench, uid: &str, id: &str) {
-    let tree = b.app.st.cached_tree(uid).unwrap();
-    let doc = tree.find_doc(id).unwrap();
-    let blobs = b.app.st.blobs(uid);
-    for f in &doc.files {
-        assert_eq!(blobs.read(&f.hash).unwrap().len() as i64, f.size, "{}", f.entry_name);
-    }
-    assert_eq!(doc.entry.size, doc.files.iter().map(|f| f.size).sum::<i64>());
-}
-
-async fn until<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
-    for _ in 0..200 {
-        if let Some(v) = ready() {
-            return v;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("{what}");
-}
-
-#[tokio::test]
-async fn the_page_in_the_library_is_drawn_and_its_pen_marks_reach_paprika() {
-    let b = Bench::start().await;
-    let (mut acc, uid) = account(&b);
-    let (code, v) = b.ui("PUT", "settings", json!({"folder": "trash"})).await;
-    assert_eq!(code, 400, "{v}");
-    let (code, v) = b.ui("PUT", "settings", json!({"page": true, "folder": "/Kitchen/"})).await;
-    assert_eq!((code, &v["page"], &v["folder"]), (200, &json!(true), &json!("Kitchen")), "{v}");
-    assert_eq!(b.ui("GET", "", json!({})).await.1["pageName"], "Pantry and groceries");
-
-    // the document appears in the folder, one PDF page per layout page
-    let id = until("the page was never made", || acc.list().unwrap().docs.get("Kitchen/Pantry and groceries").map(|n| n.id.clone())).await;
-    let runner = b.app.paprika.runner(&uid).unwrap();
-    let layout: Vec<PageLayout> = until("the layout was never kept", || Some(runner.core.lock().unwrap().state.page.layout.clone()).filter(|l| !l.is_empty())).await;
-    let files = acc.files(&id).unwrap();
-    let pdf = lopdf::Document::load_mem(&files[&format!("{id}.pdf")]).unwrap();
-    assert_eq!(pdf.get_pages().len(), layout.len());
-    assert_eq!(layout.iter().map(|p| p.section.as_str()).collect::<Vec<_>>(), ["pantry", "L1", "L2"]);
-    sizes_add_up(&b, &uid, &id);
-
-    // the reMarkable opens it (it makes the page list) and the pen ticks "2 apples" and writes a line
-    let at = layout.iter().position(|p| p.section == "L1").unwrap();
-    let spot: &Spot = layout[at].boxes.iter().find(|s| s.uid == "G1").unwrap();
-    let area = layout[at].write_area.unwrap();
-    let (x, y) = (spot.rect[0], spot.rect[1]);
-    let tick = pen(&[(x + 2.0, y + 5.0), (x + 4.0, y + 8.0), (x + 8.0, y + 2.0)]);
-    let word = pen(&[(area[0] + 5.0, area[1] + 6.0), (area[0] + 30.0, area[1] + 14.0), (area[0] + 60.0, area[1] + 8.0)]);
-    let ids: Vec<String> = (0..layout.len()).map(|_| uuid::Uuid::new_v4().to_string()).collect();
-    let pages: Vec<Value> = ids.iter().enumerate().map(|(i, p)| json!({"id": p, "idx": {"timestamp": "1:2", "value": format!("b{}", (b'a' + i as u8) as char)}, "redir": {"timestamp": "1:2", "value": i}})).collect();
-    let content = json!({"fileType": "pdf", "pageCount": layout.len(), "cPages": {"pages": pages, "uuids": [{"first": "the-tablet", "second": 1}]}});
-    b.fake.lock().unwrap().label = "Bananas".into();
-    acc.put_files(&id, &[(format!("{id}.content"), serde_json::to_vec(&content).unwrap()), (format!("{id}/{}.rm", ids[at]), crate::pages::tests::rm_v5(&[(2, &tick), (2, &word)]))]).unwrap();
-
-    let sent = b.uploaded("groceries").await;
-    assert!(sent.iter().any(|g| g["uid"] == "G1" && g["purchased"] == true), "{sent:?}");
-    assert!(sent.iter().any(|g| g["name"] == "Bananas" && g["list_uid"] == "L1" && g["aisle"] == "Produce"), "{sent:?}");
-
-    // the page is drawn again in place: the marks are gone, the page list follows the new PDF
-    let files = until("the page was never drawn again", || Some(acc.files(&id).unwrap()).filter(|f| !f.keys().any(|n| n.ends_with(".rm")))).await;
-    let content: Value = serde_json::from_slice(&files[&format!("{id}.content")]).unwrap();
-    let pages = lopdf::Document::load_mem(&files[&format!("{id}.pdf")]).unwrap().get_pages().len();
-    assert_eq!(crate::obsidian::account::pdf_pages(&content).iter().map(|p| p.1).collect::<Vec<_>>(), (0..pages).map(Some).collect::<Vec<_>>());
-    assert_eq!(content["sizeInBytes"], files[&format!("{id}.pdf")].len().to_string());
-    assert_eq!(content["cPages"]["uuids"].as_array().unwrap().len(), 2);
-    sizes_add_up(&b, &uid, &id);
-    assert_eq!(acc.list().unwrap().docs.len(), 1);
-    let state = b.get("state").await.1;
-    assert!(rows(&state, "L1").iter().any(|r| r.contains("Bananas")), "{state}");
-
-    let (code, v) = b.ui("PUT", "settings", json!({"page": false})).await;
-    assert_eq!((code, &v["page"]), (200, &json!(false)));
-}
-
-#[test]
-fn pen_marks_are_told_apart_by_where_and_how_long_they_are() {
-    let row = |uid: &str, top: f32| Spot { uid: uid.into(), section: "L1".into(), rect: [16.0, top + 5.5, 26.0, top + 15.5], row: [16.0, top, 244.0, top + 21.0] };
-    let layout = PageLayout { section: "L1".into(), boxes: vec![row("a", 60.0), row("b", 81.0), row("c", 102.0)], write_area: Some([16.0, 200.0, 244.0, 410.0]) };
-    let stroke = |pts: &[(f64, f64)]| pts.iter().map(|p| (p.0, p.1, 0.5)).collect::<Vec<_>>();
-    let m = page::classify(
-        &[
-            stroke(&[(18.0, 70.0), (20.0, 74.0), (25.0, 66.0)]),   // a tick in the box of "a"
-            stroke(&[(30.0, 92.0), (120.0, 91.0)]),                // a line through "b"
-            stroke(&[(100.0, 104.0), (110.0, 122.0), (125.0, 104.0)]), // a scribble on the row of "c"
-            stroke(&[(20.0, 205.0), (60.0, 215.0)]),               // writing on the first ruled line
-            stroke(&[(70.0, 208.0), (90.0, 214.0)]),
-            stroke(&[(20.0, 250.0), (60.0, 255.0)]),               // and on the third
-            stroke(&[(100.0, 20.0), (110.0, 25.0)]),               // a doodle in the margin
-        ],
-        &layout,
-    );
-    let mark = |uid: &str| ("L1".to_string(), uid.to_string());
-    assert_eq!(m.ticks, BTreeSet::from([mark("a")]));
-    assert_eq!(m.strikes, BTreeSet::from([mark("b")]));
-    assert_eq!(m.lines.iter().map(|(n, s)| (*n, s.len())).collect::<Vec<_>>(), [(0, 2), (2, 1)]);
-    assert_eq!(m.stray.len(), 2, "{:?}", m.stray);
-}
-
-#[test]
-fn long_lists_run_over_columns_and_pages_with_their_aisle_repeated() {
-    use super::model::{Action, Entry, Group, Section};
-    let items = |n: usize, tag: &str| (0..n).map(|i| Entry { uid: format!("{tag}{i}"), text: format!("Item {tag} {i} with a name that is far too long for its column"), detail: "2 kg".into(), dim: i % 2 == 0, checked: i % 3 == 0 }).collect();
-    let pantry = Section { key: "pantry".into(), kind: "pantry".into(), title: "Pantry".into(), subtitle: "Tick when you run out.".into(), write_in: false, actions: vec![Action { uid: "action:to-groceries".into(), text: "Move 3 out-of-stock items".into() }], groups: vec![Group { name: "Dairy".into(), items: items(70, "p") }] };
-    let list = Section { key: "L1".into(), kind: "list".into(), title: "Groceries".into(), subtitle: String::new(), write_in: true, actions: Vec::new(), groups: vec![Group { name: "Produce".into(), items: items(17, "g") }] };
-    let empty = Section { key: "L2".into(), kind: "list".into(), title: "Costco".into(), subtitle: String::new(), write_in: true, actions: Vec::new(), groups: Vec::new() };
-    let (pdf, layout) = page::render(&[pantry.clone(), list, empty], "2026-01-01 10:00").unwrap();
-    assert_eq!(lopdf::Document::load_mem(&pdf).unwrap().get_pages().len(), layout.len());
-    // every item has one box, inside the page; the action row is the first of its section
-    let boxes: Vec<&Spot> = layout.iter().flat_map(|p| &p.boxes).collect();
-    assert_eq!(boxes.len(), 70 + 1 + 17);
-    assert_eq!(boxes[0].uid, "action:to-groceries");
-    assert!(boxes.iter().all(|s| s.row[0] >= 15.9 && s.row[2] <= page::PAGE_W - 15.9 && s.row[1] > 20.0 && s.row[3] <= page::PAGE_H - 23.9), "a row leaves the page");
-    assert!(layout.iter().filter(|p| p.section == "pantry").count() >= 2);
-    // 17 items leave too little room to write under them: the write-in area moves to a page of its own
-    let l1: Vec<&PageLayout> = layout.iter().filter(|p| p.section == "L1").collect();
-    assert_eq!((l1.len(), l1[0].write_area, l1[1].boxes.len()), (2, None, 0));
-    let area = l1[1].write_area.unwrap();
-    assert!((area[3] - area[1]) / page::ROW >= 5.0);
-    assert!(layout.last().unwrap().write_area.is_some());
-    // the same lists give the same fingerprint, whatever time is printed
-    let same = page::fingerprint(std::slice::from_ref(&pantry));
-    assert_eq!(same, page::fingerprint(std::slice::from_ref(&pantry)));
-    let mut other = pantry;
-    other.groups[0].items[0].dim = false;
-    assert_ne!(same, page::fingerprint(&[other]));
-}
-
-#[test]
-fn the_page_list_follows_a_redrawn_pdf() {
-    let page_of = |id: &str, idx: &str, redir: u64| json!({"id": id, "idx": {"timestamp": "1:2", "value": idx}, "redir": {"timestamp": "1:2", "value": redir}});
-    let mut content = json!({"pageCount": 2, "originalPageCount": 2, "cPages": {"pages": [page_of("two", "bb", 1), page_of("one", "ba", 0)], "uuids": [{"first": "the-tablet", "second": 1}]}});
-    page::fit_pages(&mut content, 3, "the-server", 1234);
-    assert_eq!((&content["pageCount"], &content["originalPageCount"], &content["sizeInBytes"]), (&json!(3), &json!(3), &json!("1234")));
-    assert_eq!(content["cPages"]["uuids"][1], json!({"first": "the-server", "second": 2}));
-    let pages = crate::obsidian::account::pdf_pages(&content);
-    assert_eq!(pages.iter().map(|p| p.1).collect::<Vec<_>>(), [Some(0), Some(1), Some(2)]);
-    assert_eq!((pages[0].0.as_str(), pages[1].0.as_str()), ("one", "two"));
-    assert_eq!(content["cPages"]["pages"][2]["idx"], json!({"timestamp": "2:3", "value": "bc"}));
-
-    // fewer pages: the last ones are marked deleted with a newer timestamp, and the server stays one author
-    page::fit_pages(&mut content, 1, "the-server", 99);
-    assert_eq!(crate::obsidian::account::pdf_pages(&content), [("one".to_string(), Some(0))]);
-    assert_eq!(content["cPages"]["pages"][0]["deleted"], json!({"timestamp": "2:4", "value": 1}));
-    assert_eq!(content["cPages"]["uuids"].as_array().unwrap().len(), 2);
-
-    // a document the reMarkable has not opened yet has no page list to keep
-    let mut plain = json!({"pages": ["a", "b"], "redirectionPageMap": [0, 1]});
-    page::fit_pages(&mut plain, 1, "the-server", 5);
-    assert_eq!(plain, json!({"pageCount": 1, "sizeInBytes": "5"}));
 }

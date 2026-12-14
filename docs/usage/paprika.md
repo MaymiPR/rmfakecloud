@@ -1,7 +1,7 @@
 # Paprika
 
-The server puts the pantry and the grocery lists of a [Paprika](https://www.paprikaapp.com) account on the reMarkable,
-the way the [rMPaprika](https://github.com/MaymiPR/rMPaprika) Server does, without a server of its own:
+The server puts the pantry and the grocery lists of a [Paprika](https://www.paprikaapp.com) account on the reMarkable.
+It is the server of the [rMPaprika](https://github.com/MaymiPR/rMPaprika) app:
 
 - **The lists on the reMarkable.** The rMPaprika app (an [AppLoad](https://github.com/asivery/rm-appload) app) shows
   the pantry and one tab per grocery list, grouped by Paprika's aisles.
@@ -9,8 +9,9 @@ the way the [rMPaprika](https://github.com/MaymiPR/rMPaprika) Server does, witho
   phone shows on the reMarkable by itself.
 - **Moving and removing.** Out-of-stock pantry items go onto the default grocery list, purchased items go into the
   pantry, and ticked items can be deleted.
-- **New items.** An item typed or written with the pen is filed under its aisle: as Paprika's own ingredient list
-  files it, then as you filed the same thing before, then by a built-in list of common groceries.
+- **New items.** An item typed in the app goes onto the open grocery list or into the pantry, filed under its aisle:
+  as Paprika's own ingredient list files it, then as you filed the same thing before, then by a built-in list of
+  common groceries. An item the pantry already has out of stock is back in stock.
 
 The app holds no data and no rules: it draws what the server sends and sends every tap back. Paprika stays the master
 list.
@@ -66,23 +67,23 @@ bottom; long lists scroll instead of pages); a choice made in the app wins.
 
 The app talks to the server at `/paprika/api/`, on the server's own address; it needs no other port.
 
+Items are typed in the app. An app that still offers the pen (rMPaprika up to 1.0.0-rc.1) is told that adding with the
+pen was removed when it sends a written line; everything else in it keeps working.
+
 ## The Paprika page
 
-![The Paprika page: the status, the closed guide, the lists as a document, the login and Advanced](../screenshots/paprika.png)
+![The Paprika page: the status, the closed guide, the login and Advanced](../screenshots/paprika.png)
 
 The page opens with how the sync with Paprika is doing, then the guide for the app (closed once the app works), the
-lists as a document, the login, and **Advanced**, closed until asked for. A setting says itself in one line; **More**
-opens the rest.
+login, and **Advanced**, closed until asked for. A setting says itself in one line; **More** opens the rest.
 
 | Part | What it does |
 |---|---|
-| Status | Running, the last check failed and why, or Paprika asked for a pause and until when; when Paprika was last asked; whether the app is open; how many items the pantry and each list hold; changes on their way to Paprika; handwritten lines waiting in the app. **Check now** asks Paprika at once |
+| Status | Running, the last check failed and why, or Paprika asked for a pause and until when; when Paprika was last asked; whether the app is open; how many items the pantry and each list hold; changes on their way to Paprika. **Check now** asks Paprika at once |
 | The app on the reMarkable | The guide above: the app, `config.qml` with a token, and the commands that put both on the reMarkable. Its heading says whether the app has asked |
-| In the library | Keeps the lists as a document as well, and in which folder: see below |
 | Account | The Paprika login. **Change the login** signs in again; another account replaces the lists of this one |
 | Advanced: While the app is open | How often Paprika is asked whether something changed: every minute unless set otherwise, or only when the app's refresh button is tapped |
 | Advanced: While the app is closed | The same while nobody looks: every 15 minutes unless set otherwise, or never. The app asks Paprika when it opens |
-| Advanced: Items written with the pen | Whether the server has MyScript keys ([CONFIGURATION.md](../CONFIGURATION.md)). They are the keys of the reMarkable's own handwriting conversion; without them items are typed |
 | Advanced: the monitor and Disconnect | An address called after every good check, at most once a minute (an [Uptime Kuma](https://github.com/louislam/uptime-kuma) push monitor, for example); **Disconnect** |
 
 ## How it treats Paprika
@@ -100,35 +101,11 @@ asks as little as it can:
 A change made on the reMarkable shows there at once and is kept on the server until Paprika has taken it, also
 through a restart of the server.
 
-## Handwritten items
-
-In the app, **+ Add item**, then **Pen**: one item written on the line is read by
-[MyScript](https://developer.myscript.com/) and added. A line that cannot be read with confidence (fewer than two
-letters, or signs that are not part of a name) waits on the list under **Check these**, where **Add** takes it as
-read and **Drop** forgets it.
-
-## A page in the library
-
-**Keep the lists as a document** puts the PDF document `Pantry and groceries` into the library folder named on the
-Paprika page (`Kitchen` unless set otherwise; the folder is made when it is missing). It is for the pen, on a
-reMarkable without the app or beside it: the pantry first, then every grocery list, each row with a box to tick. The
-page is the size of the Paper Pro Move's screen.
-
-| With the pen | What happens |
-|---|---|
-| A tick in a row's box | The same as a tap in the app: a grocery item is bought, a pantry item is out of stock; a tick on a ticked row undoes it. A tick on a **Move** row under the title moves those items |
-| A line through an item | The same as a tick in its box |
-| A line of writing under **Write new items here** | Read by MyScript and added to that grocery list; a line that cannot be read with confidence waits under **Check these**, where a tick adds it and a line through it drops it |
-
-The server reads the marks once the reMarkable has synced and the document has stayed the same for a few seconds,
-applies them, and draws the page again without them, in place. It also draws the page again when the lists change in
-Paprika or in the app. The document can be moved or renamed on the reMarkable and is still kept up to date; when it
-is deleted there, a new one is made in the folder. Turning the setting off leaves the document where it is.
-
 ## Moving from the rMPaprika Server
 
-The rMPaprika Server and this integration can run side by side: each is a client of Paprika of its own. Running both
-doubles the requests to Paprika, so stop the old one once the app uses this server.
+The rMPaprika Server was the Python server this integration replaces. The two can run side by side: each is a client
+of Paprika of its own. Running both doubles the requests to Paprika, so stop the old one once the app uses this
+server.
 
 1. Connect Paprika here and put the new `config.qml` on the reMarkable, as above. The app's `url` changes from the
    rMPaprika Server's address to this server's address followed by `/paprika`, and its token to the one made here.
@@ -139,6 +116,3 @@ doubles the requests to Paprika, so stop the old one once the app uses this serv
    ```sh
    docker compose down
    ```
-
-Handwritten lines still waiting under **Check these** on the rMPaprika Server are not brought over: add or drop them
-in the app before the move.

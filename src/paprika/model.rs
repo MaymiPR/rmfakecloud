@@ -5,7 +5,7 @@
 use super::common_items;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 pub const ACTION_TO_GROCERIES: &str = "action:to-groceries";
@@ -85,18 +85,10 @@ pub struct Section {
     pub groups: Vec<Group>,
 }
 
-/// A handwritten line that could not be read with confidence: the app asks whether to add it.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Review {
-    pub id: String,
-    pub text: String,
-}
-
 /// What is kept between starts, in `state.json`.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
-    pub review: BTreeMap<String, Vec<Review>>,
     /// when Paprika was last asked whether anything changed
     pub checked: f64,
     /// after an HTTP 429: Paprika is left alone until then
@@ -107,33 +99,6 @@ pub struct State {
     /// changes Paprika has not confirmed yet
     pub pending_groceries: Vec<Value>,
     pub pending_pantry: Vec<Value>,
-    pub page: PageState,
-}
-
-/// What is known about the page in the library.
-#[derive(Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PageState {
-    /// the document's id
-    pub doc: String,
-    /// what the document shows: `page::fingerprint` of the lists drawn
-    pub drawn: String,
-    pub layout: Vec<super::page::PageLayout>,
-    /// the document's stamp when its pen marks were last read, or when it was last drawn
-    pub read: String,
-    /// a stamp that is newer than that, and when it was first seen: marks are read once it stays
-    pub seen: String,
-    pub seen_at: f64,
-    /// the server's name in the document's page list
-    pub author: String,
-}
-
-/// One handwritten line as MyScript read it.
-pub struct Line {
-    pub list: String,
-    pub text: String,
-    /// read with confidence: it is added as it is
-    pub clear: bool,
 }
 
 pub type Mark = (String, String);
@@ -285,10 +250,41 @@ impl Work {
         self.on_list.insert(key);
         true
     }
+
+    /// Puts an item into the pantry, in stock. One that is there under the same name is marked in stock instead;
+    /// `again` also gives one that is in stock a new purchase date. True when the pantry changed.
+    fn stock(&mut self, name: &str, quantity: &str, aisle: Option<(String, String)>, again: bool) -> bool {
+        let name = name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        let same = |it: &&Value| s(it, "ingredient").trim().to_lowercase() == name.to_lowercase();
+        if let Some(mut have) = self.p_out.values().find(same).or_else(|| self.pantry.values().find(same)).cloned() {
+            if !again && in_stock(&have) && !truthy(have.get("deleted")) {
+                return false;
+            }
+            have["in_stock"] = true.into();
+            have["purchase_date"] = stamp().into();
+            if let Some(o) = have.as_object_mut() {
+                o.remove("deleted");
+            }
+            self.p_out.insert(s(&have, "uid").to_string(), have);
+            return true;
+        }
+        let aisle = aisle.filter(|a| !a.1.is_empty()).or_else(|| self.finder.find(name));
+        let uid = new_uid();
+        let new = json!({
+            "uid": uid, "ingredient": name, "quantity": quantity, "aisle": aisle.as_ref().map(|a| a.0.as_str()).unwrap_or(""),
+            "aisle_uid": aisle.as_ref().map(|a| a.1.as_str()), "location_uid": null, "notes": "", "purchase_date": stamp(),
+            "expiration_date": null, "has_expiration": false, "in_stock": true,
+        });
+        self.p_out.insert(uid, new);
+        true
+    }
 }
 
 impl Core {
-    /// What was kept by the last run: the lines to check and the changes not sent yet.
+    /// What was kept by the last run: the changes not sent yet and the pace Paprika asked for.
     pub fn load(state_file: PathBuf) -> Core {
         let state: State = std::fs::read(&state_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let mut core = Core { state_file: Some(state_file), ..Default::default() };
@@ -436,7 +432,7 @@ impl Core {
             rows.push((s(it, "aisle_uid").to_string(), s(it, "aisle").to_string(), Entry { uid: s(it, "uid").into(), text: name.into(), detail: s(it, "quantity").trim().into(), dim: gone, checked: false }));
         }
         let actions = if out > 0 { vec![Action { uid: ACTION_TO_GROCERIES.into(), text: format!("Move {out} out-of-stock item{} to {default}", plural(out)) }] } else { Vec::new() };
-        let mut sections = vec![Section { key: "pantry".into(), kind: "pantry".into(), title: "Pantry".into(), subtitle: "Tick when you run out; tick again to undo. Grey: out of stock.".into(), write_in: false, actions, groups: group(rows, &order) }];
+        let mut sections = vec![Section { key: "pantry".into(), kind: "pantry".into(), title: "Pantry".into(), subtitle: "Tick when you run out; tick again to undo. Grey: out of stock.".into(), write_in: true, actions, groups: group(rows, &order) }];
 
         for gl in lists {
             let (mut rows, mut bought) = (Vec::new(), 0);
@@ -450,10 +446,7 @@ impl Core {
                 rows.push((s(it, "aisle_uid").to_string(), s(it, "aisle").to_string(), Entry { uid: s(it, "uid").into(), text: name.into(), detail: s(it, "recipe").trim().into(), dim: false, checked: got }));
             }
             let n = rows.len() - bought;
-            let mut groups = group(rows, &order);
-            if let Some(review) = self.state.review.get(s(gl, "uid")).filter(|r| !r.is_empty()) {
-                groups.push(Group { name: "Check these".into(), items: review.iter().map(|r| Entry { uid: format!("review:{}", r.id), text: format!("{}?", r.text), detail: "handwritten".into(), dim: false, checked: false }).collect() });
-            }
+            let groups = group(rows, &order);
             let actions = if bought > 0 { vec![Action { uid: ACTION_TO_PANTRY.into(), text: format!("Move {bought} purchased item{} to the pantry", plural(bought)) }] } else { Vec::new() };
             sections.push(Section {
                 key: s(gl, "uid").into(),
@@ -494,34 +487,23 @@ impl Core {
     ///   - "Move ... to <list>": out-of-stock pantry items go onto the default list and leave the pantry
     ///   - "Move ... to the pantry": a list's purchased items go into the pantry, in stock, and leave the list
     ///   - "remove": out-of-stock pantry items, or one list's purchased items, are deleted from Paprika
-    ///   - a line to check is added when it is ticked and dropped when it is struck
-    ///   - handwritten lines are added when they were read with confidence and kept to check otherwise
-    ///   - adds: (list uid or none for the default list, name)
+    ///   - adds: (list uid, "pantry", or none for the default list; name). An item goes onto a list unless it is on
+    ///     it already, and into the pantry in stock; one the pantry has out of stock is back in stock
     ///
     /// The changes show at once and are queued for Paprika. Returns a short summary for the log.
-    pub fn apply(&mut self, ticks: &BTreeSet<Mark>, strikes: &BTreeSet<Mark>, lines: &[Line], adds: &[(Option<String>, String)]) -> String {
+    pub fn apply(&mut self, ticks: &BTreeSet<Mark>, adds: &[(Option<String>, String)]) -> String {
         let records = |part: &str| -> Map<String, Value> { self.part(part).iter().filter(|r| !truthy(r.get("deleted"))).map(|r| (s(r, "uid").to_string(), r.clone())).collect() };
         let groceries = records("groceries");
         let lists = self.part("grocery_lists");
         let default = lists.iter().find(|g| truthy(g.get("is_default"))).or(lists.first()).map(|g| s(g, "uid").to_string()).unwrap_or_default();
         let on_list = groceries.values().filter(|g| !truthy(g.get("purchased"))).map(|g| (s(g, "list_uid").to_string(), s(g, "name").trim().to_lowercase())).collect();
         let mut w = Work { pantry: records("pantry"), groceries, g_out: Map::new(), p_out: Map::new(), on_list, finder: AisleFinder::new(self) };
-        const LABELS: [&str; 10] = ["bought", "unbought", "out of stock", "back in stock", "added", "moved to groceries", "moved to the pantry", "removed", "to check", "dropped"];
+        const LABELS: [&str; 9] = ["bought", "unbought", "out of stock", "back in stock", "added", "added to the pantry", "moved to groceries", "moved to the pantry", "removed"];
         let mut done: HashMap<&str, usize> = HashMap::new();
         let mut count = |label: &'static str, n: usize| *done.entry(label).or_default() += n;
 
-        let marked: BTreeSet<&Mark> = ticks.union(strikes).collect();
-        for (section, uid) in marked.iter().copied().filter(|m| !m.1.starts_with("action:")) {
-            if let Some(id) = uid.strip_prefix("review:") {
-                let Some(list) = self.state.review.get_mut(section) else { continue };
-                let Some(at) = list.iter().position(|r| r.id == id) else { continue };
-                let entry = list.remove(at);
-                if ticks.contains(&(section.clone(), uid.clone())) {
-                    count("added", w.add(&entry.text, section, None, None, "") as usize);
-                } else {
-                    count("dropped", 1);
-                }
-            } else if section == "pantry" {
+        for (section, uid) in ticks.iter().filter(|m| !m.1.starts_with("action:")) {
+            if section == "pantry" {
                 if let Some(item) = w.pantry.get_mut(uid) {
                     let stocked = !in_stock(item);
                     item["in_stock"] = stocked.into();
@@ -536,7 +518,7 @@ impl Core {
             }
         }
 
-        for (section, uid) in marked.iter().copied().filter(|m| m.1.starts_with("action:")) {
+        for (section, uid) in ticks.iter().filter(|m| m.1.starts_with("action:")) {
             match (uid.as_str(), section.as_str()) {
                 (ACTION_TO_GROCERIES, _) => {
                     for item in w.pantry.clone().values().filter(|i| !in_stock(i)) {
@@ -549,29 +531,9 @@ impl Core {
                     }
                 }
                 (ACTION_TO_PANTRY, list) => {
-                    let mut by_name: HashMap<String, String> = w.pantry.values().map(|it| (s(it, "ingredient").trim().to_lowercase(), s(it, "uid").to_string())).collect();
                     for item in w.groceries.clone().values().filter(|i| s(i, "list_uid") == list && truthy(i.get("purchased"))) {
-                        let ing = Some(s(item, "ingredient")).filter(|i| !i.is_empty()).unwrap_or(s(item, "name")).trim().to_string();
-                        if let Some(uid) = by_name.get(&ing.to_lowercase()) {
-                            // already in the pantry: back in stock
-                            let mut have = w.p_out.get(uid).or(w.pantry.get(uid)).cloned().unwrap_or_default();
-                            have["in_stock"] = true.into();
-                            have["purchase_date"] = stamp().into();
-                            if let Some(o) = have.as_object_mut() {
-                                o.remove("deleted");
-                            }
-                            w.p_out.insert(uid.clone(), have);
-                        } else {
-                            let aisle = Some((s(item, "aisle").to_string(), s(item, "aisle_uid").to_string())).filter(|a| !a.1.is_empty()).or_else(|| w.finder.find(&ing));
-                            let uid = new_uid();
-                            let new = json!({
-                                "uid": uid, "ingredient": ing, "quantity": s(item, "quantity"), "aisle": aisle.as_ref().map(|a| a.0.as_str()).unwrap_or(""),
-                                "aisle_uid": aisle.as_ref().map(|a| a.1.as_str()), "location_uid": null, "notes": "", "purchase_date": stamp(),
-                                "expiration_date": null, "has_expiration": false, "in_stock": true,
-                            });
-                            by_name.insert(ing.to_lowercase(), uid.clone());
-                            w.p_out.insert(uid, new);
-                        }
+                        let ing = Some(s(item, "ingredient")).filter(|i| !i.is_empty()).unwrap_or(s(item, "name"));
+                        w.stock(ing, s(item, "quantity"), Some((s(item, "aisle").to_string(), s(item, "aisle_uid").to_string())), true);
                         let mut gone = item.clone();
                         gone["deleted"] = true.into();
                         w.g_out.insert(s(item, "uid").to_string(), gone);
@@ -598,24 +560,16 @@ impl Core {
             }
         }
 
-        for line in lines {
-            if line.clear {
-                count("added", w.add(&line.text, &line.list, None, None, "") as usize);
-            } else {
-                let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
-                let text = if line.text.is_empty() { "unreadable".to_string() } else { line.text.clone() };
-                self.state.review.entry(line.list.clone()).or_default().push(Review { id, text });
-                count("to check", 1);
-            }
-        }
         for (list, name) in adds {
-            count("added", w.add(name, list.as_deref().unwrap_or(&default), None, None, "") as usize);
+            match list.as_deref() {
+                Some("pantry") => count("added to the pantry", w.stock(name, "", None, false) as usize),
+                list => count("added", w.add(name, list.unwrap_or(&default), None, None, "") as usize),
+            }
         }
 
         let Work { g_out, p_out, .. } = w;
         self.queue("groceries", g_out.into_iter().map(|(_, v)| v));
         self.queue("pantry", p_out.into_iter().map(|(_, v)| v));
-        self.state.review.retain(|_, r| !r.is_empty());
         self.save();
         LABELS.iter().filter_map(|l| done.get(l).filter(|n| **n > 0).map(|n| format!("{n} {l}"))).collect::<Vec<_>>().join(", ")
     }
@@ -657,19 +611,8 @@ impl Core {
 
     /// The numbers the settings page shows.
     pub fn counts(&self) -> Value {
-        let lists: Vec<Value> = self.sections.iter().filter(|x| x.kind == "list").map(|x| json!({"name": x.title, "toBuy": x.groups.iter().flat_map(|g| &g.items).filter(|i| !i.checked && !i.uid.starts_with("review:")).count()})).collect();
+        let lists: Vec<Value> = self.sections.iter().filter(|x| x.kind == "list").map(|x| json!({"name": x.title, "toBuy": x.groups.iter().flat_map(|g| &g.items).filter(|i| !i.checked).count()})).collect();
         let pantry = self.sections.iter().find(|x| x.kind == "pantry").map(|x| x.groups.iter().map(|g| g.items.len()).sum::<usize>()).unwrap_or(0);
         json!({"pantry": pantry, "lists": lists})
     }
-}
-
-/// A handwritten line as MyScript read it, tidied: the text, and whether it can be added without asking.
-pub fn tidy_line(label: &str) -> (String, bool) {
-    let text = label.split_whitespace().collect::<Vec<_>>().join(" ");
-    let text = text.trim_matches([' ', '.', ',', ';', ':', '-']).to_string();
-    let letters = text.chars().filter(|c| c.is_alphabetic()).count();
-    let mut chars = text.chars();
-    let plain = chars.next().is_some_and(|c| c.is_alphanumeric() || c == '_') && chars.all(|c| c.is_alphanumeric() || " _.,'&/%()+-".contains(c));
-    let clear = letters >= 2 && plain;
-    (text, clear)
 }

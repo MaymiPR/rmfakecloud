@@ -4,20 +4,15 @@
 //!
 //! It is set up in the web ui (Integrations, then Paprika) with the account's e-mail address and password. What is
 //! kept per user, in `users/<name>/paprika/`: `config.json` (the Paprika login and the hash of the app's token),
-//! `state.json` (lines to check, changes not sent yet, the pace Paprika asked for) and `session` (Paprika's session
+//! `state.json` (changes not sent yet, the pace Paprika asked for) and `session` (Paprika's session
 //! token).
-//!
-//! The lists can also be kept as a PDF document in the library, for use with the pen and without the app: see
-//! `library`.
 //!
 //! Paprika's servers refuse clients that ask too often (HTTP 429), so Paprika is asked as little as possible: at the
 //! set pace only while the app is open, at the idle pace otherwise, and not at all for a while after a 429.
 
 pub mod client;
 pub mod common_items;
-mod library;
 pub mod model;
-pub mod page;
 
 use crate::api::{Web, S};
 use axum::body::Bytes;
@@ -27,8 +22,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use client::{Client, Error};
-use model::{now, Core, Line, Mark};
-use page::Stroke;
+use model::{now, Core, Mark};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -72,16 +66,6 @@ struct Config {
     /// an address called after a good check, at most once a minute (an Uptime Kuma push monitor, for example)
     #[serde(default)]
     heartbeat: String,
-    /// keep the lists as a PDF document in the library as well
-    #[serde(default)]
-    page: bool,
-    /// the library folder of that document
-    #[serde(default = "default_folder")]
-    folder: String,
-}
-
-fn default_folder() -> String {
-    library::DEFAULT_FOLDER.to_string()
 }
 
 /// A number of seconds: 0 means never, anything else is at least `least`.
@@ -100,12 +84,6 @@ fn sha256(s: &str) -> String {
 
 pub struct Runner {
     uid: String,
-    st: Arc<crate::storage::Storage>,
-    hub: Arc<crate::hub::Hub>,
-    /// the server's settings: the keys for reading handwriting
-    server: Arc<crate::config::Config>,
-    /// when the library was last looked at
-    page_at: Mutex<f64>,
     client: Client,
     core: Mutex<Core>,
     cfg: Mutex<Config>,
@@ -128,8 +106,6 @@ pub struct Runner {
 
 pub struct Manager {
     st: Arc<crate::storage::Storage>,
-    hub: Arc<crate::hub::Hub>,
-    server: Arc<crate::config::Config>,
     /// Paprika's address; another one only in tests
     api: Mutex<String>,
     runners: Mutex<HashMap<String, Arc<Runner>>>,
@@ -276,7 +252,7 @@ impl Runner {
 
     /// Once a second: queued changes go out when they have waited a moment, so a run of taps is one upload; then
     /// Paprika is asked for changes when that is due.
-    async fn step(self: &Arc<Self>) {
+    async fn step(&self) {
         let t = now();
         let send = {
             let core = self.core.lock().unwrap();
@@ -304,14 +280,13 @@ impl Runner {
                 });
             }
         }
-        self.page_step().await;
     }
 }
 
 impl Manager {
-    pub fn new(st: Arc<crate::storage::Storage>, hub: Arc<crate::hub::Hub>, server: Arc<crate::config::Config>) -> Arc<Manager> {
+    pub fn new(st: Arc<crate::storage::Storage>) -> Arc<Manager> {
         let api = std::env::var("RM_PAPRIKA_API").ok().filter(|a| !a.is_empty()).unwrap_or_else(|| client::DEFAULT_API.to_string());
-        Arc::new(Manager { st, hub, server, api: Mutex::new(api), runners: Mutex::new(HashMap::new()) })
+        Arc::new(Manager { st, api: Mutex::new(api), runners: Mutex::new(HashMap::new()) })
     }
 
     #[cfg(test)]
@@ -369,10 +344,6 @@ impl Manager {
         let client = Client::new(&self.api.lock().unwrap(), &cfg.email, &cfg.password, Some(dir.join("session")));
         let r = Arc::new(Runner {
             uid: uid.to_string(),
-            st: self.st.clone(),
-            hub: self.hub.clone(),
-            server: self.server.clone(),
-            page_at: Mutex::new(0.0),
             client,
             core: Mutex::new(Core::load(dir.join("state.json"))),
             cfg: Mutex::new(cfg),
@@ -460,58 +431,6 @@ fn list_of<'a>(core: &Core, body: &'a Value, key: &str) -> Result<&'a str, ApiEr
     Ok(list)
 }
 
-/// The pen strokes of a request: [[[x, y, pressure 0..1], ...], ...].
-fn strokes_of(body: &Value) -> Result<Vec<Stroke>, ApiError> {
-    let wrong = || refuse(StatusCode::BAD_REQUEST, "the body is not valid JSON for this address");
-    let raw = body.get("strokes").and_then(Value::as_array).ok_or_else(|| refuse(StatusCode::BAD_REQUEST, "\"strokes\" is missing or has the wrong type"))?;
-    let mut out = Vec::new();
-    for stroke in raw.iter().take(400) {
-        let mut points = Vec::new();
-        for pt in stroke.as_array().ok_or_else(wrong)?.iter().take(5000) {
-            let Some(pt) = pt.as_array().filter(|p| p.len() >= 2) else { continue };
-            let n = |i: usize| pt[i].as_f64().ok_or_else(wrong);
-            points.push((n(0)?, n(1)?, if pt.len() > 2 { n(2)? } else { 0.5 }));
-        }
-        if !points.is_empty() {
-            out.push(points);
-        }
-    }
-    if out.is_empty() {
-        return Err(refuse(StatusCode::BAD_REQUEST, "\"strokes\" has no points"));
-    }
-    Ok(out)
-}
-
-/// One handwritten line read by MyScript, with the keys the server has for the reMarkable's own "Convert to text".
-/// The strokes are in the reMarkable's page units (226 per inch).
-async fn read_line(server: &crate::config::Config, strokes: &[Stroke]) -> anyhow::Result<(String, bool)> {
-    let min = |f: fn(&(f64, f64, f64)) -> f64| strokes.iter().flatten().map(f).fold(f64::INFINITY, f64::min);
-    let (min_x, min_y) = (min(|p| p.0), min(|p| p.1));
-    let round = |v: f64| (v * 10.0).round() / 10.0;
-    let mut t = 0;
-    let mut payload = Vec::new();
-    for stroke in strokes {
-        let (mut xs, mut ys, mut ts, mut ps) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for (x, y, p) in stroke {
-            xs.push(round(x - min_x + 10.0));
-            ys.push(round(y - min_y + 10.0));
-            ts.push(t);
-            ps.push(p.clamp(0.01, 0.99));
-            t += 10;
-        }
-        t += 200;
-        payload.push(json!({"x": xs, "y": ys, "t": ts, "p": ps, "pointerType": "PEN"}));
-    }
-    let request = json!({
-        "xDPI": 226, "yDPI": 226, "contentType": "Text",
-        "configuration": {"lang": "en_US", "export": {"jiix": {"strokes": false}}},
-        "strokeGroups": [{"strokes": payload}],
-    });
-    let answer = crate::hwr::send_request(server, &serde_json::to_vec(&request)?).await?;
-    let jiix: Value = serde_json::from_slice(&answer)?;
-    Ok(model::tidy_line(jiix["label"].as_str().unwrap_or("")))
-}
-
 impl Runner {
     fn done(&self, core: &mut Core, summary: &str) -> Value {
         self.publish(core);
@@ -532,12 +451,12 @@ impl Runner {
     }
 
     /// Runs marks and added items through the rules and answers with the new state.
-    fn act(&self, core: &mut Core, ticks: &[Mark], drop: &[Mark], lines: &[Line], adds: &[(Option<String>, String)]) -> Value {
-        let summary = core.apply(&ticks.iter().cloned().collect::<BTreeSet<_>>(), &drop.iter().cloned().collect(), lines, adds);
+    fn act(&self, core: &mut Core, ticks: &[Mark], adds: &[(Option<String>, String)]) -> Value {
+        let summary = core.apply(&ticks.iter().cloned().collect::<BTreeSet<_>>(), adds);
         self.done(core, &summary)
     }
 
-    async fn post(&self, server: &crate::config::Config, path: &str, body: &Value) -> Result<Value, ApiError> {
+    async fn post(&self, path: &str, body: &Value) -> Result<Value, ApiError> {
         let mark = |a: &str, b: &str| (a.to_string(), b.to_string());
         match path {
             "toggle" => {
@@ -552,7 +471,7 @@ impl Runner {
                 if wanted.is_some_and(|w| core.ticked(section, uid).is_none_or(|now| now == w)) {
                     return Ok(json!({"ok": true, "summary": "", "state": core.snapshot()}));
                 }
-                Ok(self.act(&mut core, &[mark(section, uid)], &[], &[], &[]))
+                Ok(self.act(&mut core, &[mark(section, uid)], &[]))
             }
             "edit" | "delete" => {
                 let mut core = self.lists()?;
@@ -570,41 +489,26 @@ impl Runner {
                 let mut core = self.lists()?;
                 let from = section_of(&core, body, "from")?;
                 let action = if from == "pantry" { model::ACTION_TO_GROCERIES } else { model::ACTION_TO_PANTRY };
-                Ok(self.act(&mut core, &[mark(from, action)], &[], &[], &[]))
+                Ok(self.act(&mut core, &[mark(from, action)], &[]))
             }
             "remove" => {
                 let mut core = self.lists()?;
                 let from = section_of(&core, body, "from")?;
-                Ok(self.act(&mut core, &[mark(from, model::ACTION_REMOVE)], &[], &[], &[]))
+                Ok(self.act(&mut core, &[mark(from, model::ACTION_REMOVE)], &[]))
             }
             "add" => {
                 let mut core = self.lists()?;
+                // "list" is a grocery list's key or "pantry"; without it the item goes onto the default list
                 let list = match need(body, "list", true)? {
+                    Some("pantry") => Some("pantry".to_string()),
                     Some(_) => Some(list_of(&core, body, "list")?.to_string()),
                     None => None,
                 };
                 let name = cut(text(body, "name")?, 120);
-                Ok(self.act(&mut core, &[], &[], &[], &[(list, name)]))
+                Ok(self.act(&mut core, &[], &[(list, name)]))
             }
-            "write" => {
-                if server.hwr_application_key.is_empty() || server.hwr_hmac.is_empty() {
-                    return Err(refuse(StatusCode::SERVICE_UNAVAILABLE, "handwriting needs the server's MyScript keys (RMAPI_HWR_APPLICATIONKEY and RMAPI_HWR_HMAC)"));
-                }
-                let list = list_of(&*self.lists()?, body, "list")?.to_string();
-                let strokes = strokes_of(body)?;
-                let (text, clear) = read_line(server, &strokes).await.map_err(|e| refuse(StatusCode::BAD_GATEWAY, format!("MyScript could not read the line: {e}")))?;
-                let mut core = self.lists()?;
-                Ok(self.act(&mut core, &[], &[], &[Line { list, text, clear }], &[]))
-            }
-            "review" => {
-                let mut core = self.lists()?;
-                let key = mark(list_of(&core, body, "list")?, &format!("review:{}", text(body, "id")?));
-                match body.get("accept") {
-                    Some(Value::Bool(true)) => Ok(self.act(&mut core, &[key], &[], &[], &[])),
-                    Some(Value::Bool(false)) => Ok(self.act(&mut core, &[], &[key], &[], &[])),
-                    _ => Err(refuse(StatusCode::BAD_REQUEST, "\"accept\" is missing or has the wrong type")),
-                }
-            }
+            // what the app up to 1.0.0-rc.1 still asks for
+            "write" | "review" => Err(refuse(StatusCode::GONE, "Adding with the pen was removed. Type the item, and install the current rMPaprika app")),
             "refresh" => self.refresh().await,
             _ => Err(refuse(StatusCode::NOT_FOUND, "no such address")),
         }
@@ -693,7 +597,7 @@ async fn tablet_post(State(app): State<S>, Path(path): Path<String>, headers: He
         Err(_) => return refuse(StatusCode::BAD_REQUEST, "the body is not valid JSON for this address").into_response(),
     };
     *r.seen.lock().unwrap() = now();
-    match r.post(&app.cfg, &path, &body).await {
+    match r.post(&path, &body).await {
         Ok(v) => reply(StatusCode::OK, v),
         Err(e) => e.into_response(),
     }
@@ -711,12 +615,10 @@ fn app_url(app: &S) -> String {
 }
 
 async fn overview(State(app): State<S>, web: Web) -> Response {
-    let handwriting = !app.cfg.hwr_application_key.is_empty() && !app.cfg.hwr_hmac.is_empty();
-    let Some(cfg) = app.paprika.config(&web.uid) else { return Json(json!({"connected": false, "handwriting": handwriting})).into_response() };
+    let Some(cfg) = app.paprika.config(&web.uid) else { return Json(json!({"connected": false})).into_response() };
     let mut out = json!({
         "connected": true, "email": cfg.email, "token": !cfg.token_sha256.is_empty(), "url": app_url(&app),
-        "interval": pace(cfg.interval, 15), "idle": pace(cfg.idle, 60), "heartbeat": cfg.heartbeat, "handwriting": handwriting,
-        "page": cfg.page, "folder": cfg.folder, "pageName": library::DOC_NAME,
+        "interval": pace(cfg.interval, 15), "idle": pace(cfg.idle, 60), "heartbeat": cfg.heartbeat,
     });
     if let Some(r) = app.paprika.runner(&web.uid) {
         let core = r.core.lock().unwrap();
@@ -725,7 +627,6 @@ async fn overview(State(app): State<S>, web: Web) -> Response {
         status["checked"] = core.state.checked.into();
         status["pausedUntil"] = core.state.pause_until.into();
         status["waiting"] = core.pending_count().into();
-        status["toCheck"] = core.state.review.values().map(Vec::len).sum::<usize>().into();
         status["appOpen"] = r.watching().into();
         // 0 until the app has asked since the server started
         status["appSeen"] = (*r.seen.lock().unwrap()).into();
@@ -766,8 +667,6 @@ async fn connect(State(app): State<S>, web: Web, body: Bytes) -> Response {
         interval: old.as_ref().map_or(default_interval(), |o| o.interval),
         idle: old.as_ref().map_or(default_idle(), |o| o.idle),
         heartbeat: old.as_ref().map(|o| o.heartbeat.clone()).unwrap_or_default(),
-        page: old.as_ref().is_some_and(|o| o.page),
-        folder: old.as_ref().map_or(default_folder(), |o| o.folder.clone()),
     };
     // another account's lists must not be mixed with this one's
     if old.is_some_and(|o| o.email != cfg.email) {
@@ -804,11 +703,9 @@ struct Settings {
     interval: Option<u64>,
     idle: Option<u64>,
     heartbeat: Option<String>,
-    page: Option<bool>,
-    folder: Option<String>,
 }
 
-/// How often Paprika is asked, the address called after a good check, and the page in the library.
+/// How often Paprika is asked, and the address called after a good check.
 async fn put_settings(State(app): State<S>, web: Web, body: Bytes) -> Response {
     let s: Settings = match serde_json::from_slice(&body) {
         Ok(s) => s,
@@ -823,14 +720,6 @@ async fn put_settings(State(app): State<S>, web: Web, body: Bytes) -> Response {
         }
         cfg.heartbeat = url;
     }
-    if let Some(folder) = s.folder {
-        let folder = library::tidy_folder(&folder);
-        if folder.chars().count() > 200 || folder.split('/').any(|p| p == "trash" || p.starts_with('.')) {
-            return err(StatusCode::BAD_REQUEST, "that is not a folder of the library");
-        }
-        cfg.folder = folder;
-    }
-    cfg.page = s.page.unwrap_or(cfg.page);
     cfg.interval = pace(s.interval.unwrap_or(cfg.interval), 15);
     cfg.idle = pace(s.idle.unwrap_or(cfg.idle), 60);
     if let Err(e) = m.save_config(&web.uid, &cfg) {
@@ -839,7 +728,7 @@ async fn put_settings(State(app): State<S>, web: Web, body: Bytes) -> Response {
     if let Some(r) = m.runner(&web.uid) {
         r.wake.notify_one();
     }
-    Json(json!({"ok": true, "interval": cfg.interval, "idle": cfg.idle, "heartbeat": cfg.heartbeat, "page": cfg.page, "folder": cfg.folder})).into_response()
+    Json(json!({"ok": true, "interval": cfg.interval, "idle": cfg.idle, "heartbeat": cfg.heartbeat})).into_response()
 }
 
 /// A new token for the app on the reMarkable: shown once, only its hash is kept. The one before stops working.
