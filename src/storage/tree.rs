@@ -219,10 +219,6 @@ pub fn parse_index(data: &[u8]) -> Result<Vec<HashEntry>> {
 }
 
 impl HashDoc {
-    pub fn with_meta(document_id: &str, meta: MetadataFile) -> Self {
-        HashDoc { meta, entry: HashEntry { entry_name: document_id.into(), ..Default::default() }, ..Default::default() }
-    }
-
     /// Recomputes the document's hash and size from its files. Every server-side edit ends here: the tablet checks
     /// that a document's size in the root index is the sum of its files' sizes and uploads its whole tree when not.
     pub fn rehash(&mut self) -> Result<()> {
@@ -230,11 +226,6 @@ impl HashDoc {
         self.entry.hash = hash_entries(self.files.iter())?;
         self.entry.size = self.files.iter().map(|f| f.size).sum();
         Ok(())
-    }
-
-    pub fn add_file(&mut self, e: HashEntry) -> Result<()> {
-        self.files.push(e);
-        self.rehash()
     }
 
     /// The document's index file (always schema 3).
@@ -353,17 +344,6 @@ impl HashTree {
         Ok(())
     }
 
-    pub fn add(&mut self, d: HashDoc) -> Result<()> {
-        if d.files.is_empty() {
-            bail!("no files");
-        }
-        if let Ok(existing) = self.find_doc(&d.entry.entry_name) {
-            return Err(DocumentExists { doc_id: existing.entry.entry_name.clone(), name: existing.meta.document_name.clone() }.into());
-        }
-        self.docs.push(d);
-        self.rehash()
-    }
-
     /// The root index file in the configured schema version.
     pub fn root_index(&self) -> Vec<u8> {
         let version = if self.schema_version.is_empty() { SCHEMA_V4 } else { &self.schema_version };
@@ -453,15 +433,15 @@ mod tests {
 
     #[test]
     fn root_index_schemas() {
-        let mut d = HashDoc::with_meta("doc", MetadataFile::default());
-        d.add_file(HashEntry::new(&"b".repeat(64), "doc.metadata", 7)).unwrap();
-        let mut t = HashTree { schema_version: "3".into(), ..Default::default() };
-        t.add(d.clone()).unwrap();
+        let mut d = HashDoc { files: vec![HashEntry::new(&"b".repeat(64), "doc.metadata", 7)], ..Default::default() };
+        d.entry.entry_name = "doc".into();
+        d.rehash().unwrap();
+        let mut t = HashTree { schema_version: "3".into(), docs: vec![d.clone()], ..Default::default() };
+        t.rehash().unwrap();
         let text = String::from_utf8(t.root_index()).unwrap();
         assert_eq!(text, format!("3\n{}:80000000:doc:1:7\n", d.entry.hash));
         t.schema_version = "4".into();
         assert!(String::from_utf8(t.root_index()).unwrap().starts_with("4\n0:.:1:7\n"));
-        assert!(t.add(d).unwrap_err().downcast_ref::<DocumentExists>().is_some());
     }
 
     #[test]

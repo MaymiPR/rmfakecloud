@@ -1,8 +1,11 @@
 //! Server side edits of a sync 1.5 account (uploads, folders, rename/move, delete) done from the web ui.
 
 use super::blob::{BlobError, UserBlobs};
-use super::tree::{self, sha256_hex, HashDoc, HashEntry, HashTree, MetadataFile};
+use super::remote::StoreRemote;
+use super::tree::{self, HashTree, MetadataFile};
 use super::{create_content, ext_of, Document, Storage, EPUB_EXT, PDF_EXT, RMDOC_EXT};
+use rmapi::sync::index::FILE_TYPE;
+use rmapi::sync::{Doc, Entry};
 use anyhow::{anyhow, bail, Result};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -75,6 +78,21 @@ impl Storage {
         }
     }
 
+    /// Adds a document whose blobs are stored. A document with the same id is refused with `DocumentExists`.
+    fn insert_doc(&self, uid: &str, doc: Doc) -> Result<()> {
+        let mut exists = None;
+        let res = self.commit(uid, None, |t, _| {
+            if let Some(d) = t.doc(doc.id()) {
+                exists = Some(d.metadata.visible_name().to_string());
+            }
+            t.insert(doc.clone())
+        });
+        match exists {
+            Some(name) => Err(tree::DocumentExists { doc_id: doc.id().to_string(), name }.into()),
+            None => res,
+        }
+    }
+
     /// Creates a document from an uploaded pdf, epub or rmdoc (at `payload`, which is consumed).
     pub fn create_blob_document(&self, uid: &str, filename: &str, parent: &str, payload: &Path) -> Result<Document> {
         let ext = ext_of(filename).to_string();
@@ -88,29 +106,20 @@ impl Storage {
         }
         let doc_id = uuid::Uuid::new_v4().to_string();
         let doc_name = filename.strip_suffix(&ext).unwrap_or(filename);
-        let mut tree = self.cached_tree(uid)?;
-        let blobs = self.blobs(uid);
-
-        let metadata = new_metadata(doc_name, tree::DOCUMENT_TYPE, parent);
-        let meta_json = serde_json::to_vec(&metadata)?;
-        let meta_hash = sha256_hex(&meta_json);
-        blobs.write(&meta_hash, &meta_json)?;
-
-        let mut doc = HashDoc::with_meta(&doc_id, metadata);
-        doc.payload_type = ext.trim_start_matches('.').to_string();
-        doc.add_file(HashEntry::new(&meta_hash, &format!("{doc_id}{}", tree::METADATA_EXT), meta_json.len() as i64))?;
-
-        let content = create_content(&ext);
-        let content_hash = sha256_hex(content.as_bytes());
-        blobs.write(&content_hash, content.as_bytes())?;
-        doc.add_file(HashEntry::new(&content_hash, &format!("{doc_id}{}", tree::CONTENT_EXT), content.len() as i64))?;
-
+        let r = StoreRemote::new(self, uid, None);
+        let metadata = serde_json::to_vec(&new_metadata(doc_name, tree::DOCUMENT_TYPE, parent))?;
+        let content = create_content(&ext).into_bytes();
+        let mut doc = Doc::from_files(
+            &r,
+            &doc_id,
+            vec![(format!("{doc_id}{}", tree::METADATA_EXT), metadata), (format!("{doc_id}{}", tree::CONTENT_EXT), content)],
+        )?;
+        // the payload is moved into the store, not read into memory
         let (payload_hash, size) = hash_file(payload)?;
         self.store_blob_file(uid, &payload_hash, payload)?;
-        doc.add_file(HashEntry::new(&payload_hash, &format!("{doc_id}{ext}"), size))?;
-
-        blobs.write(&doc.entry.hash, &doc.index()?)?;
-        update_tree(&mut tree, &blobs, |t| t.add(doc.clone()))?;
+        doc.files.push(Entry { hash: payload_hash, kind: FILE_TYPE.into(), id: format!("{doc_id}{ext}"), subfiles: 0, size: size as u64 });
+        doc.store_index(&r)?;
+        self.insert_doc(uid, doc)?;
         Ok(Document { id: doc_id, typ: tree::DOCUMENT_TYPE.into(), parent: parent.into(), name: doc_name.into(), version: 1 })
     }
 
@@ -157,52 +166,22 @@ impl Storage {
         let mut metadata: MetadataFile = serde_json::from_slice(&meta_bytes)?;
         if !parent.is_empty() {
             metadata.parent = parent.to_string();
-        }
-        metadata.synced = true;
-        metadata.metadata_modified = true;
-
-        let blobs = self.blobs(uid);
-        let mut doc = HashDoc::with_meta(&doc_id, metadata.clone());
-        doc.payload_type = metadata.document_name.clone();
-        if let Some((_, content)) = files.iter().find(|(n, _)| n.ends_with(tree::CONTENT_EXT)) {
-            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(content) {
-                if let Some(ft) = v.get("fileType").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
-                    doc.payload_type = ft.to_string();
-                }
-            }
-        }
-        // the stored metadata carries the new parent, so the tablet files it where the user dropped it
-        let meta_out = if parent.is_empty() {
-            meta_bytes.clone()
-        } else {
+            // the stored metadata carries the new parent, so the tablet files it where the user dropped it
             let mut v: serde_json::Value = serde_json::from_slice(&meta_bytes)?;
             v["parent"] = serde_json::Value::String(parent.to_string());
-            serde_json::to_vec(&v)?
-        };
-        for (name, bytes) in &files {
-            let bytes = if *name == meta_name { &meta_out } else { bytes };
-            let hash = sha256_hex(bytes);
-            blobs.write(&hash, bytes)?;
-            doc.add_file(HashEntry::new(&hash, name, bytes.len() as i64))?;
+            let out = serde_json::to_vec(&v)?;
+            files.iter_mut().find(|(n, _)| *n == meta_name).expect("the metadata is one of the files").1 = out;
         }
-        blobs.write(&doc.entry.hash, &doc.index()?)?;
-        let mut tree = self.cached_tree(uid)?;
-        update_tree(&mut tree, &blobs, |t| t.add(doc.clone()))?;
+        let doc = Doc::from_files(&StoreRemote::new(self, uid, None), &doc_id, files)?;
+        self.insert_doc(uid, doc)?;
         Ok(Document { id: doc_id, typ: metadata.collection_type, parent: metadata.parent, name: metadata.document_name, version: 1 })
     }
 
     pub fn create_blob_folder(&self, uid: &str, name: &str, parent: &str) -> Result<Document> {
         let doc_id = uuid::Uuid::new_v4().to_string();
-        let mut tree = self.cached_tree(uid)?;
-        let blobs = self.blobs(uid);
-        let metadata = new_metadata(name, tree::COLLECTION_TYPE, parent);
-        let meta_json = serde_json::to_vec(&metadata)?;
-        let meta_hash = sha256_hex(&meta_json);
-        blobs.write(&meta_hash, &meta_json)?;
-        let mut doc = HashDoc::with_meta(&doc_id, metadata);
-        doc.add_file(HashEntry::new(&meta_hash, &format!("{doc_id}{}", tree::METADATA_EXT), meta_json.len() as i64))?;
-        blobs.write(&doc.entry.hash, &doc.index()?)?;
-        update_tree(&mut tree, &blobs, |t| t.add(doc.clone()))?;
+        let metadata = serde_json::to_vec(&new_metadata(name, tree::COLLECTION_TYPE, parent))?;
+        let doc = Doc::from_files(&StoreRemote::new(self, uid, None), &doc_id, vec![(format!("{doc_id}{}", tree::METADATA_EXT), metadata)])?;
+        self.insert_doc(uid, doc)?;
         Ok(Document { id: doc_id, typ: tree::COLLECTION_TYPE.into(), parent: parent.into(), name: name.into(), version: 0 })
     }
 
@@ -326,7 +305,7 @@ impl Storage {
 mod tests {
     use super::super::testutil::storage;
     use super::*;
-    use crate::storage::tree::parse_index;
+    use crate::storage::tree::{parse_index, sha256_hex, HashDoc, HashEntry};
 
     fn upload(s: &Storage, name: &str, data: &[u8]) -> Document {
         let tmp = s.temp_path("u").unwrap();
@@ -486,25 +465,26 @@ mod tests {
     /// Writes a document the way a tablet does: its files, its index and a root row whose size is the sum of the
     /// files' sizes, while the `.content` names a payload size that differs from it.
     fn device_upload(s: &Storage, id: &str, name: &str) {
+        use rmapi::sync::{Index, Schema};
         let b = s.blobs("u");
         let meta = serde_json::to_vec(&new_metadata(name, tree::DOCUMENT_TYPE, "")).unwrap();
         let content = br#"{"fileType":"pdf","sizeInBytes":"999999"}"#.to_vec();
         let pdf = b"%PDF-1.7 from the tablet".to_vec();
-        let mut d = HashDoc::with_meta(id, MetadataFile::default());
+        let mut files = Vec::new();
         for (ext, data) in [(".metadata", &meta), (".content", &content), (".pdf", &pdf)] {
-            let h = sha256_hex(data);
-            b.write(&h, data).unwrap();
-            d.files.push(HashEntry::new(&h, &format!("{id}{ext}"), data.len() as i64));
+            let e = Entry::for_file(&format!("{id}{ext}"), data);
+            b.write(&e.hash, data).unwrap();
+            files.push(e);
         }
-        d.rehash().unwrap();
-        b.write(&d.entry.hash, &d.index().unwrap()).unwrap();
+        let size = files.iter().map(|f| f.size).sum();
+        let (index, hash) = Index::serialize(Schema::V3, &mut files).unwrap();
+        b.write(&hash, &index).unwrap();
         let (root, gen) = b.root_index().unwrap();
-        let mut rows = if root.is_empty() { vec![] } else { parse_index(&b.read(&root).unwrap()).unwrap() };
-        rows.retain(|r| r.entry_name != id);
-        rows.push(HashEntry { hash: d.entry.hash.clone(), typ: "80000000".into(), entry_name: id.into(), subfiles: 3, size: d.entry.size });
-        let text = std::iter::once("3".to_string()).chain(rows.iter().map(|r| format!("{}:{}:{}:{}:{}", r.hash, r.typ, r.entry_name, r.subfiles, r.size))).collect::<Vec<_>>().join("\n") + "\n";
-        let hash = tree::hash_entries(rows.iter()).unwrap();
-        b.write(&hash, text.as_bytes()).unwrap();
+        let mut rows = if root.is_empty() { vec![] } else { Index::parse(&b.read(&root).unwrap()).unwrap().entries };
+        rows.retain(|r| r.id != id);
+        rows.push(Entry { hash, kind: "80000000".into(), id: id.into(), subfiles: 3, size });
+        let (index, hash) = Index::serialize(Schema::V3, &mut rows).unwrap();
+        b.write(&hash, &index).unwrap();
         b.write_root_index(gen, &hash).unwrap();
     }
 
@@ -547,10 +527,15 @@ mod tests {
         let folder_meta = serde_json::to_vec(&new_metadata("f", tree::COLLECTION_TYPE, "")).unwrap();
         let h = sha256_hex(&folder_meta);
         blobs.write(&h, &folder_meta).unwrap();
-        let mut d = HashDoc::with_meta("folder-id", new_metadata("f", tree::COLLECTION_TYPE, ""));
-        d.add_file(HashEntry::new(&h, "folder-id.metadata", folder_meta.len() as i64)).unwrap();
+        let mut d = HashDoc { files: vec![HashEntry::new(&h, "folder-id.metadata", folder_meta.len() as i64)], ..Default::default() };
+        d.entry.entry_name = "folder-id".into();
+        d.rehash().unwrap();
         blobs.write(&d.entry.hash, &d.index().unwrap()).unwrap();
-        update_tree(&mut stale, &blobs, |t| t.add(d.clone())).unwrap();
+        update_tree(&mut stale, &blobs, |t| {
+            t.docs.push(d.clone());
+            t.rehash()
+        })
+        .unwrap();
         let ids: Vec<String> = verify_account(&s).into_iter().map(|x| x.0).collect();
         assert!(ids.contains(&a.id) && ids.contains(&b.id) && ids.contains(&"folder-id".to_string()));
     }
