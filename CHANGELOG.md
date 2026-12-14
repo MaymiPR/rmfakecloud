@@ -134,6 +134,12 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Obsidian:** the fold leaves a drawing in the vault that a note shows as a Markdown link or by a part of its
+  path, or that a canvas has a card for. Before, only a wiki link with the whole path or the name alone counted.
+- **Obsidian:** the fold shows both of two ink notes of one note that have the same name in the section (two
+  without a date). Before, the second one's drawing replaced the first one's.
+- **Obsidian:** an embed you put inside a note's **Handwriting** section stays in the note. A document with text
+  highlights from an older firmware counts as written on.
 - **Obsidian:** an answer of the vault's database that cannot be read ends the pass with what was wrong. Before,
   it was read as an empty list or as "no changes seen yet": files were taken for gone, or the whole database was
   read again. A file whose document cannot be read (another passphrase) is named in the status and stops the
