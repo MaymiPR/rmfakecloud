@@ -9,10 +9,12 @@
 //! - check boxes, tables, footnotes, strikethrough, code with colours, maths written with Unicode symbols
 //! - Mermaid, Dataview and other plugin blocks stay as written, under a small label
 //!
-//! Letters are drawn as outlines (Noto Sans), each one once per document and reused, with an invisible copy of the
-//! text on top so the reMarkable can search it. Code is set in the PDF standard font Courier.
+//! Letters are drawn as outlines, each one once per document and reused, with an invisible copy of the text on top
+//! so the reMarkable can search it: in the faces typed text on the reMarkable is set in (`crate::pages::fonts`), the
+//! owner's own reMarkable Sans and Serif Small from the fonts folder when it has them, else the free IBM Plex Sans and
+//! Noto Serif, so a note's PDF and its notebook look alike. Code is set in the PDF standard font Courier.
 
-use rmapi::fonts::{self, Face};
+use rmapi::fonts::{Face, Fonts};
 use anyhow::Result;
 use lopdf::{dictionary, Dictionary, Document, Object, Stream};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag as MdTag, TagEnd};
@@ -1032,9 +1034,25 @@ fn symbol_code(c: char) -> Option<u8> {
     MAP.iter().find(|(k, _)| *k == c).map(|(_, v)| *v)
 }
 
-/// A text's width, letters Noto Sans lacks drawn from Symbol.
-fn text_width(face: Face, text: &str, size: f32) -> f32 {
-    text.chars().map(|c| if !fonts::has(face, c) && symbol_code(c).is_some() { size * 0.6 } else { fonts::advance(face, c, size) }).sum()
+/// The size `face` is drawn at for text laid out at `size`. The layout's sizes are those of the free fonts; an owner's
+/// face is drawn as the tablet draws it next to them ([`Fonts::scale`]), so a line is as long in either set.
+fn drawn(fonts: &Fonts, face: Face, size: f32) -> f32 {
+    size * fonts.scale(face) / Fonts::free().scale(face)
+}
+
+/// How far `c` moves the pen in text laid out at `size`.
+fn advance(fonts: &Fonts, face: Face, c: char, size: f32) -> f32 {
+    fonts.advance(face, c, drawn(fonts, face, size))
+}
+
+/// How far `text` moves the pen at `size`.
+fn label_width(fonts: &Fonts, face: Face, text: &str, size: f32) -> f32 {
+    text.chars().map(|c| advance(fonts, face, c, size)).sum()
+}
+
+/// A text's width, letters the faces lack drawn from Symbol.
+fn text_width(fonts: &Fonts, face: Face, text: &str, size: f32) -> f32 {
+    text.chars().map(|c| if !fonts.has(face, c) && symbol_code(c).is_some() { size * 0.6 } else { advance(fonts, face, c, size) }).sum()
 }
 
 /// Courier widths: 0.6 of the size for every character.
@@ -1093,6 +1111,7 @@ fn list_number(n: u64, depth: usize) -> String {
 
 struct Layout<'a> {
     pdf: Pdf,
+    fonts: &'a Fonts,
     prepared: &'a Prepared,
     files: &'a Files<'a>,
     k: f32,
@@ -1153,7 +1172,7 @@ impl Layout<'_> {
         let mut s = format!("{:.3} {:.3} {:.3} rg\n", colour.0, colour.1, colour.2);
         let mut cx = x;
         for c in text.chars() {
-            if !fonts::has(face, c) {
+            if !self.fonts.has(face, c) {
                 if let Some(code) = symbol_code(c) {
                     let _ = writeln!(s, "BT /F4 {size:.2} Tf 1 0 0 1 {cx:.2} {base:.2} Tm <{code:02x}> Tj ET");
                     cx += size * 0.6;
@@ -1161,14 +1180,14 @@ impl Layout<'_> {
                 }
             }
             if !c.is_whitespace() {
-                let (_, upm) = fonts::outline(face, c);
+                let (_, upm) = self.fonts.outline(face, c);
                 let g = self.glyph(face, c);
-                let k = size / upm;
+                let k = drawn(self.fonts, face, size) / upm;
                 let _ = writeln!(s, "q {k:.5} 0 0 {k:.5} {cx:.2} {base:.2} cm /{g} Do Q");
             }
-            cx += fonts::advance(face, c, size);
+            cx += advance(self.fonts, face, c, size);
         }
-        let drawn = text_width(face, text, size);
+        let drawn = text_width(self.fonts, face, text, size);
         let standard: f32 = text.chars().map(|c| if (' '..='~').contains(&c) { HELV[c as usize - 32] as f32 } else { 556.0 }).sum::<f32>() / 1000.0 * size;
         let stretch = if standard > 0.0 { (drawn / standard * 100.0).clamp(10.0, 1000.0) } else { 100.0 };
         let _ = writeln!(s, "q BT 3 Tr /F0 {size:.2} Tf {stretch:.1} Tz 1 0 0 1 {x:.2} {base:.2} Tm {} Tj ET Q", win_ansi(text));
@@ -1307,14 +1326,14 @@ impl Layout<'_> {
         let mut first = true;
         for (k, part) in t.split(' ').enumerate() {
             if k > 0 || (!first && part.is_empty()) {
-                let w = if look.code { mono_width(" ", sz) } else { fonts::advance(face, ' ', sz) };
+                let w = if look.code { mono_width(" ", sz) } else { advance(self.fonts, face, ' ', sz) };
                 out.push(Atom::Space { width: w, look: look.clone() });
             }
             first = false;
             if part.is_empty() {
                 continue;
             }
-            let width = if look.code { mono_width(part, sz) } else { text_width(face, part, sz) };
+            let width = if look.code { mono_width(part, sz) } else { text_width(self.fonts, face, part, sz) };
             out.push(Atom::Glyphs { text: part.to_string(), face, size: sz, colour, mono: look.code.then_some(0), look: look.clone(), width });
         }
     }
@@ -1352,7 +1371,7 @@ impl Layout<'_> {
                     let mut piece = String::new();
                     let mut pw = 0.0;
                     for c in text.chars() {
-                        let cw = if mono.is_some() { size * 0.6 } else { fonts::advance(*face, c, *size) };
+                        let cw = if mono.is_some() { size * 0.6 } else { advance(self.fonts, *face, c, *size) };
                         if pw + cw > width - w && !piece.is_empty() {
                             lines.last_mut().unwrap().push(Atom::Glyphs { text: std::mem::take(&mut piece), face: *face, size: *size, colour: *colour, mono: *mono, look: look.clone(), width: pw });
                             lines.push(Vec::new());
@@ -1561,7 +1580,7 @@ impl Layout<'_> {
                         let label = format!("{}.", k + 1);
                         let top_page = self.page();
                         let top = self.y;
-                        let lw = fonts::width(Face::Sans, &label, small) + 1.5 * MM;
+                        let lw = label_width(self.fonts, Face::Sans, &label, small) + 1.5 * MM;
                         self.k_scaled(small / (9.0 * self.k), |l| l.blocks(blocks, x + lw, width - lw));
                         if self.page() == top_page {
                             self.text(x, top - small * LINE + small * 0.42, &label, Face::Sans, small, BLACK);
@@ -1650,7 +1669,7 @@ impl Layout<'_> {
                 None => match start {
                     Some(first) => {
                         let label = format!("{}.", list_number(first + k as u64, self.depth));
-                        let w = fonts::width(Face::Sans, &label, body);
+                        let w = label_width(self.fonts, Face::Sans, &label, body);
                         self.text(cx - w - 1.5 * MM, base, &label, Face::Sans, body, BLACK);
                     }
                     None => {
@@ -1849,9 +1868,15 @@ pub fn render(prepared: &Prepared, files: &Files, title: &str, text_size: &str) 
 
 /// The PDF, and the text that is on each of its pages.
 pub fn render_pages(prepared: &Prepared, files: &Files, title: &str, text_size: &str) -> Result<(Vec<u8>, Vec<String>)> {
+    render_pages_in(prepared, files, title, text_size, crate::pages::fonts())
+}
+
+/// [`render_pages`] in a set of fonts.
+pub fn render_pages_in(prepared: &Prepared, files: &Files, title: &str, text_size: &str, fonts: &Fonts) -> Result<(Vec<u8>, Vec<String>)> {
     let blocks = parse(&prepared.markdown);
     let mut l = Layout {
         pdf: Pdf { pages: Vec::new(), glyphs: HashMap::new(), glyph_list: Vec::new(), images: HashMap::new(), image_objs: Vec::new(), texts: Vec::new() },
+        fonts,
         prepared,
         files,
         k: body_size(text_size) / 9.0,
@@ -1869,7 +1894,7 @@ pub fn render_pages(prepared: &Prepared, files: &Files, title: &str, text_size: 
     for p in 0..count {
         let label = format!("{} / {count}", p + 1);
         let size = 6.5;
-        let w = fonts::width(Face::Sans, &label, size);
+        let w = label_width(l.fonts, Face::Sans, &label, size);
         let mut tmp_page = std::mem::take(&mut l.pdf.pages);
         l.pdf.pages = vec![(String::new(), String::new())];
         l.text(PAGE_W - MARGIN_RIGHT - w, MARGIN_BOTTOM - 4.0 * MM, &label, Face::Sans, size, hex("#777777"));
@@ -1883,7 +1908,7 @@ pub fn render_pages(prepared: &Prepared, files: &Files, title: &str, text_size: 
     let pages_id = doc.new_object_id();
     let mut xobjects = Dictionary::new();
     for (name, face, c) in &pdf.glyph_list {
-        let (path, upm) = fonts::outline(*face, *c);
+        let (path, upm) = l.fonts.outline(*face, *c);
         let mut s = Stream::new(
             dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![(-upm).into(), (-upm).into(), (upm * 3.0).into(), (upm * 3.0).into()] },
             format!("{path}f\n").into_bytes(),
@@ -1953,6 +1978,40 @@ mod tests {
         data.insert("Media/pic.png".to_string(), png());
         data.insert("Other note.md".to_string(), b"Intro\n\n## Part\nInside the part with **bold**.\n\n## Later\nNot shown".to_vec());
         (paths, data)
+    }
+
+    /// The glyph outlines a PDF of `md` draws, in the set `fonts`.
+    fn outlines(md: &str, fonts: &Fonts) -> Vec<String> {
+        let (paths, data) = vault();
+        let files = Files { paths: &paths, data: &data };
+        let p = prepare(md, &files, "Notes");
+        let (pdf, _) = render_pages_in(&p, &files, "Fonts", "medium", fonts).unwrap();
+        let doc = Document::load_mem(&pdf).unwrap();
+        doc.objects.values().filter_map(|o| o.as_stream().ok()).filter(|s| s.dict.get(b"Subtype").is_ok_and(|t| t.as_name().is_ok_and(|n| n == b"Form"))).map(|s| String::from_utf8_lossy(&s.decompressed_content().unwrap_or_else(|_| s.content.clone())).into_owned()).collect()
+    }
+
+    /// An owner's fonts folder, played by a renamed copy of a free font (no reMarkable font is used): the note's PDF
+    /// is set in the owner's face, as the notebook form is, and without the folder in the free one.
+    #[test]
+    fn a_note_is_set_in_the_owner_s_fonts_when_the_folder_has_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let stand_in = std::fs::read(format!("{}/tests/fixtures/fonts/IBMPlexSans-Medium.ttf", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        std::fs::write(dir.path().join("reMarkableSans-Regular.ttf"), &stand_in).unwrap();
+        let own = Fonts::from_dir(dir.path());
+        assert_eq!(own.found().len(), 1);
+        let theirs = format!("{}f\n", own.outline(Face::Sans, 'x').0);
+        let free = format!("{}f\n", Fonts::free().outline(Face::Sans, 'x').0);
+        assert_ne!(theirs, free);
+        let drawn = outlines("plain x text", &own);
+        assert!(drawn.contains(&theirs) && !drawn.contains(&free), "the owner's x");
+        let drawn = outlines("plain x text", Fonts::free());
+        assert!(drawn.contains(&free) && !drawn.contains(&theirs), "the free x");
+        // a line is laid out as long in either set: the owner's face is drawn at the tablet's size for it
+        assert!((drawn_size_ratio(&own) - 32.0 / 32.4).abs() < 1e-6);
+    }
+
+    fn drawn_size_ratio(fonts: &Fonts) -> f32 {
+        drawn(fonts, Face::Sans, 10.0) / 10.0
     }
 
     #[test]

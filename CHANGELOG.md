@@ -91,6 +91,8 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Obsidian:** a note's PDF is set in the same faces as its notebook form: the owner's reMarkable Sans and Serif
+  Small from the `fonts` folder when it has them, else the free fonts. Code stays in Courier.
 - **Log:** every sync push says what it was sent for (the web ui, Obsidian, a share, another device's sync) and
   which devices it reached, and each of those devices' next request for the root hash is logged with how many
   seconds after the push it came, or as missing after ten minutes. This shows whether a reMarkable acts on the push.
