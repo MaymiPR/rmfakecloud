@@ -23,8 +23,9 @@ content. The history of the original project before this fork is in its
   rMPaprika Server does it, without a server of its own. Connect it under **Integrations** with the Paprika login; its
   row there opens a page with how the sync is doing, the app's `config.qml` with a token made for it, and how often
   Paprika is asked. Ticks go both ways, typed and handwritten items are filed under their aisle, handwriting is read
-  with the server's MyScript keys, and taps not sent yet survive a restart
-  ([usage/paprika.md](docs/usage/paprika.md)).
+  with the server's MyScript keys, and taps not sent yet survive a restart. The lists can also be kept as a PDF
+  document in a library folder: ticks and written lines made on it with the pen reach Paprika,
+  and the page is drawn again in place ([usage/paprika.md](docs/usage/paprika.md)).
 
 - **Obsidian archive:** a sent note's copy, a notebook, or any document held on the reMarkable (with rMObsidian's menu
   entry) goes to this server's Archive from the Obsidian settings, the rMObsidian plugin or the reMarkable's **More**

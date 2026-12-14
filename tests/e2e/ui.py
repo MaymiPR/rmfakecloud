@@ -499,6 +499,21 @@ with sync_playwright() as p:
     page.reload()
     page.wait_for_selector(".ob-status.ok", timeout=30000)
     check(page.locator("select[aria-label='While the app is closed']").input_value() == "0" and page.get_by_role("button", name="Make a new token").count() == 1, "the pace is kept, and a token that exists is only replaced")
+    # the lists as a document in the library, in the folder that is asked for
+    page.locator("input[name=paprikafolder]").fill("Kitchen/Lists")
+    page.locator("input[name=paprikafolder]").press("Enter")
+    page.wait_for_selector("text=Saved", timeout=15000)
+    page.get_by_role("switch", name="Keep the lists as a document").check()
+    listing = ""
+    for _ in range(40):
+        listing = page.request.get(base + "/ui/api/documents").text()
+        if '"Pantry and groceries"' in listing:
+            break
+        page.wait_for_timeout(500)
+    check(all('"%s"' % name in listing for name in ("Pantry and groceries", "Kitchen", "Lists")), "the lists are kept as a document in the folder that was asked for")
+    page.reload()
+    page.wait_for_selector(".ob-status.ok", timeout=30000)
+    check(page.get_by_role("switch", name="Keep the lists as a document").is_checked() and page.locator("input[name=paprikafolder]").input_value() == "Kitchen/Lists", "the page in the library stays on")
     page.goto(base + "/integrations")
     page.wait_for_selector("tr.pk-open", timeout=15000)
     check("cook@example.com" in page.locator("tr.pk-open").inner_text() and "running" in page.locator("tr.pk-open").inner_text(), "Integrations lists Paprika with how it is doing")

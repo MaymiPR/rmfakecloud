@@ -65,6 +65,7 @@ The app talks to the server at `/paprika/api/`, on the server's own address; it 
 | While the app is open | How often Paprika is asked whether something changed: every minute unless set otherwise, or only when the app's refresh button is tapped |
 | While the app is closed | The same while nobody looks: every 15 minutes unless set otherwise, or never. The app asks Paprika when it opens |
 | Items written with the pen | Whether the server has MyScript keys ([CONFIGURATION.md](../CONFIGURATION.md)). They are the keys of the reMarkable's own handwriting conversion; without them items are typed |
+| A page in the library | Keeps the lists as a document as well, and in which folder: see below |
 | The connection | An address called after every good check, at most once a minute (an [Uptime Kuma](https://github.com/louislam/uptime-kuma) push monitor, for example); **Disconnect** |
 
 ## How it treats Paprika
@@ -88,6 +89,24 @@ In the app, **+ Add item**, then **Pen**: one item written on the line is read b
 [MyScript](https://developer.myscript.com/) and added. A line that cannot be read with confidence (fewer than two
 letters, or signs that are not part of a name) waits on the list under **Check these**, where **Add** takes it as
 read and **Drop** forgets it.
+
+## A page in the library
+
+**Keep the lists as a document** puts the PDF document `Pantry and groceries` into the library folder named on the
+Paprika page (`Kitchen` unless set otherwise; the folder is made when it is missing). It is for the pen, on a
+reMarkable without the app or beside it: the pantry first, then every grocery list, each row with a box to tick. The
+page is the size of the Paper Pro Move's screen.
+
+| With the pen | What happens |
+|---|---|
+| A tick in a row's box | The same as a tap in the app: a grocery item is bought, a pantry item is out of stock; a tick on a ticked row undoes it. A tick on a **Move** row under the title moves those items |
+| A line through an item | The same as a tick in its box |
+| A line of writing under **Write new items here** | Read by MyScript and added to that grocery list; a line that cannot be read with confidence waits under **Check these**, where a tick adds it and a line through it drops it |
+
+The server reads the marks once the reMarkable has synced and the document has stayed the same for a few seconds,
+applies them, and draws the page again without them, in place. It also draws the page again when the lists change in
+Paprika or in the app. The document can be moved or renamed on the reMarkable and is still kept up to date; when it
+is deleted there, a new one is made in the folder. Turning the setting off leaves the document where it is.
 
 ## Moving from the rMPaprika Server
 
