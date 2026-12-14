@@ -209,6 +209,15 @@ function Status({ o, st }) {
 // The menu entries on the reMarkable, as a guide: one button fetches every file, one block of commands puts them in
 // place. A step is marked done when the server has seen it: a config.qml was made, the reMarkable asked.
 
+// What is kept with a sent note on the server: "notebook", "pdf", or one put away earlier ("pdf-1765600000").
+const versionName = (name) => (name.startsWith("notebook") ? "Notebook" : "PDF");
+const versionNote = (name) => (name.includes("-") ? "put away earlier" : name === "notebook" ? "comes back with Edit as notebook" : "its handwriting goes onto the next PDF");
+// The mark on a note whose other form is kept.
+const otherForm = (n) => {
+  const other = n.notebook ? "pdf" : "notebook";
+  return n.kept?.some((k) => k.name === other) ? `+ ${other === "pdf" ? "PDF" : "notebook"}` : "";
+};
+
 // What a fold would change, one line each, as the server lists it.
 function foldLines(plan) {
   const lines = [];
@@ -488,7 +497,7 @@ export default function Obsidian() {
     notes: (
       <>
         <Group heading="Notes on the reMarkable">
-          <Choice label="Text size" help="How large the text of a sent note is drawn." more="Changing it redraws every sent note. A copy you wrote on is kept beside the new one." value={s.pdf.textSize} options={{ small: "Small", medium: "Medium", large: "Large" }} onChange={(v) => change({ pdf: { textSize: v } })} />
+          <Choice label="Text size" help="How large the text of a sent note is drawn." more="Changing it redraws every sent note. What you wrote on a note stays on its pages." value={s.pdf.textSize} options={{ small: "Small", medium: "Medium", large: "Large" }} onChange={(v) => change({ pdf: { textSize: v } })} />
           <Toggle label="Bring handwriting back" help="Pages you write or highlight on are shown at the end of the same note." checked={s.ink.bringBack} onChange={(v) => change({ ink: { bringBack: v } })} />
         </Group>
         {sentCount > 0 && (
@@ -498,12 +507,30 @@ export default function Obsidian() {
               <More>
                 <p>Edit as notebook swaps a sent note's PDF for a notebook holding its text, which the reMarkable's keyboard can edit. What you type goes into the note. Tables, images and code show as a one-line stand-in and stay as they are.</p>
                 <p>Archive takes the copy off the reMarkable into this server's Archive. The note stays in the vault.</p>
+                <p>A note marked "+ notebook" or "+ PDF" has its other form kept on this server: a switch took it off the reMarkable with everything written on it. Versions lists what is kept. To Archive moves one into Archive, where Restore puts it on the reMarkable as a document of its own.</p>
               </More>
             </div>
             <ul className="ob-list">
               {o.sent.map((n) => (
                 <li key={n.note}>
-                  <span><strong>{n.note.split("/").pop().replace(/\.md$/, "")}</strong><small>{n.path}{n.notebook ? ", open as a notebook" : ""}</small></span>
+                  <span>
+                    <strong>{n.note.split("/").pop().replace(/\.md$/, "")}{otherForm(n) && <span className="ob-mark" title={`${otherForm(n)} is kept with this note on the server`}>{otherForm(n)}</span>}</strong>
+                    <small>{n.path}{n.notebook ? ", open as a notebook" : ""}</small>
+                    {n.kept?.length > 0 && (
+                      <details className="ob-versions">
+                        <summary>Versions</summary>
+                        <ul>
+                          <li><span>{n.notebook ? "Notebook" : "PDF"}<small>on the reMarkable</small></span></li>
+                          {n.kept.map((k) => (
+                            <li key={k.name}>
+                              <span>{versionName(k.name)}<small>{versionNote(k.name)}, kept {ago(new Date(k.at * 1000).toISOString())}</small></span>
+                              <button className="btn small" disabled={!!pending[n.note]} onClick={() => actOn(n.note, { type: "keptToArchive", target: n.note, id: k.name })}>To Archive</button>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                  </span>
                   <span className="ob-row-control">
                     <button className="btn small" disabled={!!pending[n.note] || s.paused} onClick={() => actOn(n.note, { type: "switch", target: n.note, to: n.notebook ? "pdf" : "notebook" })}>{pending[n.note] === "switch" ? "Switching..." : n.notebook ? "Back to PDF" : "Edit as notebook"}</button>
                     <button className="btn small" disabled={!!pending[n.note]} onClick={() => archive(n.note)}>{pending[n.note] === "archive" ? "Archiving..." : "Archive"}</button>

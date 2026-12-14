@@ -420,6 +420,7 @@ with sync_playwright() as p:
         check(page.locator("h1 .ig-dot.on[aria-label='Status: On']").count() == 1 and "Running" not in page.locator(".ob-status").inner_text(), "the page says how it is doing with a dot before its name, not a word")
         shot("obsidian")
         check(page.locator(".ob-note").count() == 0 and page.get_by_role("button", name="Fold into one note each").count() == 0, "a vault with no ink notes from before is not asked to fold")
+        check(page.locator(".ob-mark").count() == 0 and page.locator(".ob-versions").count() == 0, "no note is marked as having another form before a switch put one away")
         page.get_by_role("switch", name="Pause everything").check()
         page.wait_for_selector(".ob-status.paused", timeout=60000)
         check(page.locator("h1 .ig-dot.paused").get_attribute("title") == "Status: Paused", "pausing shows at once, as a ring")

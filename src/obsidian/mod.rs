@@ -294,7 +294,7 @@ async fn overview(State(app): State<S>, web: Web) -> Response {
                     "send": engine::folder_rows(&e.settings.send, &e.vault_folders().into_iter().collect::<Vec<_>>()),
                     "import": engine::folder_rows(&e.settings.import, &e.rm_folders),
                 });
-                out["sent"] = e.notes.iter().filter(|(_, k)| !k.dropped && !k.path.is_empty()).map(|(rel, k)| json!({"note": rel, "path": k.path, "notebook": k.notebook(), "kept": e.notes.kept_list(&k.key).into_iter().map(|x| x.0).collect::<Vec<_>>()})).collect::<Vec<_>>().into();
+                out["sent"] = e.notes.iter().filter(|(_, k)| !k.dropped && !k.path.is_empty()).map(|(rel, k)| json!({"note": rel, "path": k.path, "notebook": k.notebook(), "kept": e.notes.kept_list(&k.key).into_iter().map(|(name, bytes, at)| json!({"name": name, "bytes": bytes, "at": at})).collect::<Vec<_>>()})).collect::<Vec<_>>().into();
                 out["fold"] = json!({"count": e.fold_count(), "saved": e.fold_saved()});
                 out["busy"] = false.into();
             } else {
@@ -509,6 +509,7 @@ async fn action(State(app): State<S>, web: Web, body: Bytes) -> Response {
                     format!("Already {what}.")
                 }
             }
+            "keptToArchive" => format!("\"{}\" is in Archive", e.kept_to_archive(a.target.as_deref().unwrap_or(""), a.id.as_deref().unwrap_or(""))?),
             t @ ("allow" | "resume" | "emptyTrash" | "archive") => {
                 e.request(t, a.target.as_deref(), a.kind.as_deref(), a.to.as_deref(), "the web ui").await;
                 "done".into()
