@@ -6,7 +6,7 @@ import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
 import { ago } from "../ui/time";
 import { useLiveReload } from "../ui/live";
-import { Advanced, Choice, Commands, Group, Guide, IntegrationPage, Monitor, More, Mores, NavRow, NotConnected, Row, StatusCard, Step, TabletField, Toggle, TABLET_HELP, TERMINAL_HELP } from "../ui/integration";
+import { Advanced, Choice, Commands, Group, Guide, IntegrationPage, Monitor, NavRow, NotConnected, Row, StatusCard, Step, TabletField, Toggle, TABLET_HELP } from "../ui/integration";
 import { RMOBSIDIAN, copy, downloadAll, useTablet } from "../ui/clientFiles";
 import { obsidianState } from "./integrationStates";
 import SentNotes from "./obsidian/SentNotes";
@@ -55,7 +55,7 @@ function Compare({ conflict, onClose, onSettle }) {
 function ListDialog({ title, text, items, extra, onClose }) {
   return (
     <Dialog title={title} onClose={onClose} footer={<>
-      {extra && items.length > 0 && <button type="button" className="btn danger" onClick={() => { onClose(); extra.run(); }}>{extra.label}</button>}
+      {extra && items.length > 0 && <button type="button" className={`btn${extra.keep ? "" : " danger"}`} onClick={() => { if (!extra.keep) onClose(); extra.run(); }}>{extra.label}</button>}
       <button type="button" className="btn" onClick={onClose}>Close</button>
     </>}>
       {text && <p className="sheet-text">{text}</p>}
@@ -63,7 +63,7 @@ function ListDialog({ title, text, items, extra, onClose }) {
         <ul className="ob-list">
           {items.map((it) => (
             <li key={it.key}>
-              <span><strong>{it.title}</strong><small>{it.detail}</small></span>
+              <span>{it.text ?? <strong>{it.title}</strong>}{it.detail && <small>{it.detail}</small>}</span>
               {(it.actions || (it.action ? [it.action] : [])).length > 0 && (
                 <span className="ob-row-control">
                   {(it.actions || [it.action]).map((x) => <button key={x.label} type="button" className="btn small" disabled={x.disabled} onClick={x.run}>{x.label}</button>)}
@@ -78,7 +78,7 @@ function ListDialog({ title, text, items, extra, onClose }) {
 }
 
 const ROOT_NAME = "Root";
-// pages of their own; "switch" and "vault" are the front page with the guide or Advanced open
+// pages of their own; "switch" and "vault" are the front page scrolled to the guide or to Advanced
 const PAGES = {
   notes: "Notes and notebooks",
   removing: "Removing",
@@ -185,7 +185,7 @@ function FolderDialog({ heading, explain, rootHint, emptyHint, folders, current,
   );
 }
 
-function Status({ o, st }) {
+function Status({ o, st, onLog }) {
   const state = obsidianState(o);
   const counts = st?.counts || {};
   const last = st?.log?.length ? st.log[st.log.length - 1] : "";
@@ -199,14 +199,7 @@ function Status({ o, st }) {
   ] : [];
   return (
     <StatusCard mood={state.mood} line={line} error={o.error} chips={chips}>
-      {st?.log?.length > 0 && (
-        <details className="ob-log">
-          <summary>Recent activity</summary>
-          <div>{[...st.log].reverse().map((l, i) => <div key={i}>{l}</div>)}</div>
-          <button type="button" className="btn small ob-copy-log" onClick={() => copy([...st.log].reverse().join("\n"))}>Copy all</button>
-        </details>
-      )}
-      <More label="How it works">Notes from your vault arrive on the reMarkable in its folder named Obsidian. Notebooks come back as notes in the vault's folder named reMarkable.</More>
+      {st?.log?.length > 0 && onLog && <button type="button" className="link-button" onClick={onLog}>Recent activity</button>}
     </StatusCard>
   );
 }
@@ -247,7 +240,7 @@ function saveBlob(blob, name) {
   URL.revokeObjectURL(url);
 }
 
-function MenuGuide({ url, hasToken, lastAsked, open, server }) {
+function MenuGuide({ hasToken, lastAsked }) {
   const [made, setMade] = useState(false);
   const [busy, setBusy] = useState(false);
   const [tablet, setTablet, at] = useTablet();
@@ -265,7 +258,7 @@ function MenuGuide({ url, hasToken, lastAsked, open, server }) {
       try { files[QMD] = await fetchEntry(); } catch { missing = true; }
       downloadAll(files);
       if (config) setMade(true);
-      if (missing) toast.error(`${QMD} could not be fetched from GitHub. Open it from More under step 1 and save it beside the other files.`);
+      if (missing) toast.error(`${QMD} could not be fetched from GitHub. Open its link in step 1 and save it beside the other files.`);
       else toast.success(config ? `config.qml, the two icons and ${QMD} are downloaded` : `The two icons and ${QMD} are downloaded`);
     } catch (e) {
       toast.error(reason(e));
@@ -282,22 +275,10 @@ function MenuGuide({ url, hasToken, lastAsked, open, server }) {
     ? `Works. The reMarkable last asked ${ago(new Date(lastAsked.at * 1000).toISOString())}: ${lastAsked.what}.`
     : has ? "A config.qml was made. The reMarkable has not asked since this server started." : "Optional. Not set up.";
   return (
-    <Guide heading="Switch notes on the reMarkable" state={state} done={!!lastAsked} open={open || made}
-      intro={<>
-        <p>Adds <strong>Edit as notebook</strong> and <strong>Back to PDF</strong> to the More menu of a document in the reMarkable's Obsidian folder.</p>
-        <Mores>
-        <More label="What it needs">
-          <p>The reMarkable's software {RMOBSIDIAN.software}, with xovi and qt-resource-rebuilder. The menu entry asks this server at <code>{url}</code>.</p>
-          <p>Once the files are in place, use an entry under More and this guide says so. Steps 2 and 3 can be done again with the files you have; a new config.qml stops the old one.</p>
-        </More>
-        <More label="Without the menu entry">Tag a sent document <strong>Edit</strong> on the reMarkable for a notebook, and remove the tag for the PDF. Or click the other form of a note under {PAGES.notes}, Sent notes.</More>
-        </Mores>
-      </>}>
-      <Step n={1} name="Download the files" done={has} desc={`config.qml, two icons and ${QMD}.`}
-        more={<>
-          <p>config.qml holds this server's address and a token for the switch only. The two icons are for the archive entries in the More menu.</p>
-          <p>{QMD} is rMObsidian's menu entry at the version this server ({server || "rmfakecloud"}) answers, commit <code>{RMOBSIDIAN.ref.slice(0, 8)}</code>. It is fetched from GitHub, or <a href={RMOBSIDIAN.url} target="_blank" rel="noopener noreferrer">open {QMD}</a> and save it under that name.</p>
-        </>}>
+    <Guide id="switch" heading="Switch notes on the reMarkable" state={state} done={!!lastAsked}
+      intro={<p>Optional. Adds <strong>Edit as notebook</strong> and <strong>Back to PDF</strong> to a sent document's More menu, for the reMarkable's software {RMOBSIDIAN.software} with xovi and qt-resource-rebuilder. Without it, tag a document <strong>Edit</strong> for a notebook.</p>}>
+      <Step n={1} name="Download the files" done={has}
+        desc={<>config.qml (this server's address and a token), two icons and <a href={RMOBSIDIAN.url} target="_blank" rel="noopener noreferrer">{QMD}</a> at commit <code>{RMOBSIDIAN.ref.slice(0, 8)}</code>. A new config.qml stops the old one.</>}>
         {has
           ? <>
             <button type="button" className="btn" disabled={busy} onClick={() => get(false)}><Icon name="download" />Download the menu entry and icons</button>
@@ -305,20 +286,18 @@ function MenuGuide({ url, hasToken, lastAsked, open, server }) {
           </>
           : <button type="button" className="btn primary" disabled={busy} onClick={() => get(true)}><Icon name="download" />Download the files</button>}
       </Step>
-      <Step n={2} name="Copy them to the reMarkable" done={!!lastAsked} desc="Set the reMarkable's address."
-        more={<><p>{TABLET_HELP}</p><p>{TERMINAL_HELP}</p></>}>
+      <Step n={2} name="Copy them to the reMarkable" done={!!lastAsked} desc={TABLET_HELP}>
         <TabletField value={tablet} onChange={setTablet} />
         <Commands text={commands} />
       </Step>
-      <Step n={3} name="Restart xovi" done={!!lastAsked} desc="Then hold a sent document and open More."
-        more="Restart the mods the way you start them (with tripletap, press the power button three times), rebuilding the hashtable when the tool offers it." />
+      <Step n={3} name="Restart xovi" done={!!lastAsked} desc="As you start it (tripletap: the power button three times), rebuilding the hashtable when asked. Then hold a sent document and open More." />
     </Guide>
   );
 }
 
 export default function Obsidian() {
   const { page: route = null } = useParams();
-  // "switch" and "vault" were pages once: they are the front page with that part open
+  // "switch" and "vault" were pages once: they are the front page, scrolled to that part
   const page = PAGES[route] ? route : null;
   const history = useHistory();
   const [o, setO] = useState(null);
@@ -330,7 +309,6 @@ export default function Obsidian() {
   // the sent note whose versions are shown
   const [versions, setVersions] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [foldPlan, setFoldPlan] = useState(null);
   const load = useCallback(() => {
     apiService.obsidian()
       // during a sync the server sends only the status: the settings shown stay as they were
@@ -346,6 +324,11 @@ export default function Obsidian() {
   }, [load]);
   // documents and folders made on the reMarkable show up as soon as the server has seen them
   useLiveReload(load);
+  // "switch" and "vault" scroll to the guide and to Advanced once they are shown
+  const shown = !!o?.settings;
+  useEffect(() => {
+    if (shown && (route === "switch" || route === "vault")) document.getElementById(route)?.scrollIntoView();
+  }, [route, shown]);
   const go = (p) => { history.push(p ? `/integrations/obsidian/${p}` : "/integrations/obsidian"); window.scrollTo(0, 0); };
 
   const run = (p, done) => p.then((r) => { if (done) toast.success(typeof done === "function" ? done(r) : done); load(); return r; }).catch((e) => toast.error(reason(e)));
@@ -360,7 +343,6 @@ export default function Obsidian() {
     if (!await confirm({ title: "Fold the vault?", text: "Each note's earlier handwriting is shown in the note, notes move back out of the folders made for them, and the ink notes leave the vault. What leaves is saved on this server first.", action: "Fold" })) return;
     setBusy(true);
     await run(apiService.obsidianFold(), (r) => `Folded ${r.notes.length === 1 ? "1 note" : `${r.notes.length} notes`}. What left the vault is saved on this server.`);
-    setFoldPlan(null);
     setBusy(false);
   };
 
@@ -426,13 +408,22 @@ export default function Obsidian() {
   };
   const removal = s && s.deletions.removal === "permanent" && s.deletions.agreed ? "permanent" : "trash";
 
-  const waitingMore = "This many at once can mean a fault, such as the reMarkable being signed out, so nothing was removed. Allow it if you deleted or moved these yourself. If you did not, leave it: the list clears when the items are back.";
+  const lines = (title, text, all, extra) => setList({ title, text, items: all.map((l, i) => ({ key: `${i} ${l}`, text: l })), extra });
+  const showLog = () => {
+    const log = [...st.log].reverse();
+    lines("Recent activity", "", log, { label: "Copy all", keep: true, run: () => copy(log.join("\n")) });
+  };
+  const showWaiting = () => {
+    const more = st.waiting.count - st.waiting.items.length;
+    lines("What would be removed", "If you did not delete or move these, leave it: the list clears when they are back.", [...st.waiting.items, ...(more > 0 ? [`and ${more} more`] : [])]);
+  };
+  const showFoldPlan = () => apiService.obsidianFoldPlan().then((plan) => lines("What the fold would change", "Your own text in a note is not changed. An ink note whose note is gone or no longer sent is left as it is.", foldLines(plan))).catch((x) => toast.error(reason(x)));
   const sentCount = o.sent?.length || 0;
   const notSynced = st?.notSynced?.length || 0;
 
   const front = s && (
     <>
-      <Status o={o} st={st} />
+      <Status o={o} st={st} onLog={showLog} />
       {st?.conflicts?.length > 0 && (
         <div className="ob-alert" role="alert">
           <strong>{st.conflicts.length === 1 ? "1 note was changed in both places" : `${st.conflicts.length} notes were changed in both places`}</strong>
@@ -450,16 +441,14 @@ export default function Obsidian() {
       {st?.waiting && (
         <div className="ob-alert" role="alert">
           <strong>{st.waiting.count} removals are waiting for you</strong>
-          <p>Nothing was removed yet. Allow it if you deleted or moved these yourself.</p>
-          <More label="Why it waits">{waitingMore}</More>
-          <details className="ob-log"><summary>Show what would be removed</summary><div>{st.waiting.items.map((i) => <div key={i}>{i}</div>)}{st.waiting.count > st.waiting.items.length && <div>and {st.waiting.count - st.waiting.items.length} more</div>}</div></details>
+          <p>Nothing was removed: this many at once can mean a fault, such as the reMarkable being signed out. Allow it if you deleted or moved these yourself.</p>
+          <button type="button" className="link-button" onClick={showWaiting}>Show what would be removed</button>
           <button className="btn danger" onClick={() => act({ type: "allow", target: st.waiting.id }, "Allowed: they are removed at the next sync")}>Allow these removals</button>
         </div>
       )}
       <Group>
-        <Toggle label="Pause everything" help="Nothing syncs until you turn this off." more="Nothing is sent to the reMarkable or brought into the vault. Use it while you reorganize folders." checked={s.paused} onChange={(v) => change({ paused: v })} />
+        <Toggle label="Pause everything" help="Nothing syncs until you turn this off, for example while you reorganize folders." checked={s.paused} onChange={(v) => change({ paused: v })} />
       </Group>
-      {o.switch && <MenuGuide url={o.switch.url} hasToken={o.switch.token} lastAsked={o.switch.lastAsked} open={route === "switch"} server={st?.server} />}
       <Group>
         <Row name="Send to the reMarkable" desc={summary(explicitOf("send"), foldersOf("send"))}>
           <button type="button" className="btn" onClick={() => setChooser("send")}>Choose folders</button>
@@ -471,12 +460,8 @@ export default function Obsidian() {
       {o.fold?.count > 0 && (
         <div className="ob-alert ob-note" role="status">
           <strong>Handwriting is shown inside each note now</strong>
-          <p>This vault still has ink notes and note folders from before. Folding shows that handwriting in each note, moves the note back out of its folder, and takes the ink notes out of the vault.</p>
-          <More label="What is kept">Everything the fold takes out of the vault is saved on this server first, as one zip with each file at the path it had. Advanced has it to download. Your own text in a note is not changed. An ink note whose note is gone or is no longer sent is left as it is.</More>
-          <details className="ob-log" onToggle={(e) => { if (e.target.open) apiService.obsidianFoldPlan().then(setFoldPlan).catch((x) => toast.error(reason(x))); }}>
-            <summary>Show what would change</summary>
-            <div>{foldPlan === null ? "Reading the vault" : foldLines(foldPlan).map((l) => <div key={l}>{l}</div>)}</div>
-          </details>
+          <p>This vault still has ink notes and note folders from before. Folding shows that handwriting in each note, moves the note back out of its folder, and takes the ink notes out of the vault, saved first as a zip on this server (Advanced has it).</p>
+          <button type="button" className="link-button" onClick={showFoldPlan}>Show what would change</button>
           <button className="btn" disabled={busy} onClick={fold}>Fold into one note each</button>
         </div>
       )}
@@ -484,14 +469,15 @@ export default function Obsidian() {
         <NavRow icon="doc" name={PAGES.notes} desc={`${sentCount === 1 ? "1 sent note" : `${sentCount} sent notes`}, text size ${s.pdf.textSize}`} onOpen={() => go("notes")} />
         <NavRow icon="trash" name={PAGES.removing} desc={`${removal === "permanent" ? "Deleted for good" : "Moved to the trash"}, ${vaultTrash.length} in the trash${notSynced ? `, ${notSynced} no longer synced` : ""}`} onOpen={() => go("removing")} />
       </Group>
-      <Advanced state={`Conflicts, the database, a monitor, disconnect${o.heartbeat ? ". Reports after every sync." : ""}`} open={route === "vault"}>
-        <Choice label="When a note changes in both places" help="For changes made before the two could sync." more="For example while the reMarkable was offline. Asking keeps both versions for you to compare. Joining keeps both sets of changes when they are in different places, and only the same place changed twice is left to decide." value={s.conflicts.mode} options={CONFLICT_MODES} onChange={(v) => change({ conflicts: { mode: v } })} />
+      {o.switch && <MenuGuide hasToken={o.switch.token} lastAsked={o.switch.lastAsked} />}
+      <Advanced id="vault">
+        <Choice label="When a note changes in both places" help="For changes made before the two could sync, for example while the reMarkable was offline." value={s.conflicts.mode} options={CONFLICT_MODES} onChange={(v) => change({ conflicts: { mode: v } })} />
         <Row name="Database" desc={`${o.vault.database} at ${o.vault.address}${o.vault.encrypted ? ", end-to-end encrypted" : ""}${o.vault.hiddenPaths ? ", file names hidden" : ""}`} />
         {!o.switch && <Row name="Switch notes on the reMarkable" desc="Not available on this server." />}
-        <Monitor label="Call an address after every good sync" value={o.heartbeat} more="At most once a minute, for a monitor that warns when the calls stop (an Uptime Kuma push monitor, for example)."
+        <Monitor label="Call an address after every good sync" value={o.heartbeat}
           onSave={(url) => run(apiService.obsidianHeartbeat(url), url ? "Saved: it is called after the next good sync" : "No address is called")} />
         {o.fold?.saved?.length > 0 && (
-          <Row name="What the fold took out of the vault" desc={`Saved on this server: ${o.fold.saved.length === 1 ? "1 zip" : `${o.fold.saved.length} zips`}, each file at the path it had.`} more="Unzipped into the vault, the files are back where they were.">
+          <Row name="What the fold took out of the vault" desc={`Saved on this server: ${o.fold.saved.length === 1 ? "1 zip" : `${o.fold.saved.length} zips`}. Unzipped into the vault, each file is back where it was.`}>
             <button className="btn" onClick={() => apiService.obsidianFolded(o.fold.saved[0]).then((blob) => saveBlob(blob, `folded ${o.fold.saved[0]}`)).catch((x) => toast.error(reason(x)))}>Download</button>
           </Row>
         )}
@@ -506,7 +492,7 @@ export default function Obsidian() {
     notes: (
       <>
         <Group heading="Notes on the reMarkable">
-          <Choice label="Text size" help="How large the text of a sent note is drawn." more="Changing it redraws every sent note. What you wrote on a note stays on its pages." value={s.pdf.textSize} options={{ small: "Small", medium: "Medium", large: "Large" }} onChange={(v) => change({ pdf: { textSize: v } })} />
+          <Choice label="Text size" help="A change redraws every sent note; what you wrote stays on its pages." value={s.pdf.textSize} options={{ small: "Small", medium: "Medium", large: "Large" }} onChange={(v) => change({ pdf: { textSize: v } })} />
           <Toggle label="Bring handwriting back" help="Pages you write or highlight on are shown at the end of the same note." checked={s.ink.bringBack} onChange={(v) => change({ ink: { bringBack: v } })} />
         </Group>
         {sentCount > 0 && (
@@ -516,22 +502,22 @@ export default function Obsidian() {
             actions={(n) => (n.kept?.length > 0 ? [{ label: "Versions", onClick: () => setVersions(n.note) }] : [])} />
         )}
         <Group heading="Notebooks in the vault">
-          <Toggle label="Let edits in the vault change the reMarkable" help="Editing the text of a page note changes the typed text on that page." more="Handwriting is never touched. A new note named like the next page (Page 05) becomes a new page." checked={s.notebooks.writeBack} onChange={(v) => change({ notebooks: { writeBack: v } })} />
-          <Toggle label="Page images for typed pages" help="Each page note shows the page as an image above its text." more="Turn this off to keep only the text of typed pages. Pages with handwriting always keep their image." checked={s.notebooks.pageImages} onChange={(v) => change({ notebooks: { pageImages: v } })} />
+          <Toggle label="Let edits in the vault change the reMarkable" help="Editing a page note changes that page's typed text, never its handwriting." checked={s.notebooks.writeBack} onChange={(v) => change({ notebooks: { writeBack: v } })} />
+          <Toggle label="Page images for typed pages" help="Each page note shows its page as an image above the text. Pages with handwriting always do." checked={s.notebooks.pageImages} onChange={(v) => change({ notebooks: { pageImages: v } })} />
         </Group>
         <Group heading="In Obsidian, with the plugin">
-          <Toggle label="Show list numbers as the reMarkable does" help="The rMObsidian plugin shows the reMarkable's numbers in Obsidian." more="The reMarkable starts a numbered list again at 1 after any line that is not a list item, where Obsidian carries on counting. Only the display changes: notes keep the numbers you typed." checked={!!s.display?.remarkableNumbers} onChange={(v) => change({ display: { remarkableNumbers: v } })} />
+          <Toggle label="Show list numbers as the reMarkable does" help="The reMarkable starts again at 1 after a line that is not a list item. Only the display changes." checked={!!s.display?.remarkableNumbers} onChange={(v) => change({ display: { remarkableNumbers: v } })} />
         </Group>
       </>
     ),
     removing: (
       <Group>
-        <Choice label="When a synced copy is deleted" help="A copy is the document made from a note, or the notes made from a notebook." more="Switching a folder off, or deleting an original, always removes the copy." value={s.deletions.copyDeleted} options={{ keep: "Keep the original, stop syncing it", restore: "Bring the copy back", delete: "Delete the original too" }} onChange={(v) => change({ deletions: { copyDeleted: v } })} />
-        <Choice label="How things are removed" help="Removed items wait in a trash, or are deleted at once." more={`On the reMarkable, removed documents go to the reMarkable's own trash. In the vault, removed notes go to the Trash folder inside reMarkable, which is emptied after ${st?.trashDays || 30} days.`} value={removal} options={{ trash: "Move to the trash", permanent: "Delete for good" }} onChange={choosePermanent} />
+        <Choice label="When a synced copy is deleted" help="A copy is the document made from a note, or the notes made from a notebook." value={s.deletions.copyDeleted} options={{ keep: "Keep the original, stop syncing it", restore: "Bring the copy back", delete: "Delete the original too" }} onChange={(v) => change({ deletions: { copyDeleted: v } })} />
+        <Choice label="How things are removed" help={`The reMarkable's own trash, and in the vault the folder reMarkable/Trash, emptied after ${st?.trashDays || 30} days.`} value={removal} options={{ trash: "Move to the trash", permanent: "Delete for good" }} onChange={choosePermanent} />
         <Row name="Trash in the vault" desc={st?.trash?.length ? (vaultTrash.length === 1 ? "1 item" : `${vaultTrash.length} items`) : "Empty"}>
           {st?.trash?.length > 0 && <button type="button" className="btn" onClick={showTrash}>Show</button>}
         </Row>
-        <Row name="No longer synced" desc={notSynced ? `${notSynced} kept on one side only` : "Nothing"} more={notSynced ? null : "Items land here when their copy is deleted and the original is kept."}>
+        <Row name="No longer synced" desc={notSynced ? `${notSynced} kept on one side only` : "Nothing: an item whose copy is deleted and original kept lands here."}>
           {notSynced > 0 && <button type="button" className="btn" onClick={showNotSynced}>Show</button>}
         </Row>
       </Group>

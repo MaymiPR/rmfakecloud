@@ -1414,24 +1414,6 @@ input.ob-switch:checked::after {
   font-weight: 600;
 }
 
-.ob-log {
-  margin-top: 0.6rem;
-}
-
-.ob-log summary,
-.ob-sent summary {
-  cursor: pointer;
-  color: var(--pen);
-}
-
-.ob-log > div {
-  margin-top: 0.5rem;
-  max-height: 16rem;
-  overflow: auto;
-  font: 0.8rem/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
 
 .ob-alert {
   margin-top: 1rem;
@@ -1777,66 +1759,32 @@ tr.ob-open .row-actions svg {
   }
 }
 
-.ob-copy-log {
-  margin-top: 0.5rem;
-}
 
 /* ------------------------------------------------------------ an integration's page (ui/integration.jsx) */
 
-/* a longer explanation, closed until asked for */
-.ig-more > summary {
-  display: inline-block;
-  cursor: pointer;
-  color: var(--pen);
-  font-size: 0.85rem;
-  list-style: none;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  border-radius: 2px;
-}
-
-.ig-more > summary::-webkit-details-marker {
-  display: none;
-}
-
-.ig-more[open] > summary {
-  color: var(--ink-soft);
-}
-
-.ig-more > summary:focus-visible,
-.ig-fold > summary:focus-visible {
-  outline: 2px solid var(--pen);
-  outline-offset: 2px;
-}
-
-.ig-more-button {
+/* a link that opens a dialog: Recent activity, what an alert would change */
+.link-button {
   padding: 0;
   border: 0;
   background: none;
   color: var(--pen);
   font: inherit;
+  font-size: 0.9rem;
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
   border-radius: 2px;
 }
 
-.ig-more-button:focus-visible {
+.link-button:focus-visible {
   outline: 2px solid var(--pen);
   outline-offset: 2px;
 }
 
-.ig-more-text,
-.ig-more > div {
-  margin-top: 0.3rem;
-  max-width: 40rem;
-  color: var(--ink-soft);
-  font-size: 0.9rem;
-}
-
-.ig-more-text > p,
-.ig-more > div > p {
-  margin: 0 0 0.4rem;
+.ig-status-links,
+.ob-alert > .link-button {
+  display: block;
+  margin: 0.5rem 0;
 }
 
 .ob-row-text label {
@@ -1852,55 +1800,25 @@ tr.ob-open .row-actions svg {
   margin-top: 1rem;
 }
 
-/* a section that starts closed: a setup guide, Advanced */
-.ig-fold {
-  margin-top: 1.25rem;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius);
-  background: var(--paper);
+/* a setup guide: its heading says how it stands, with a mark once it is done */
+.ig-group-state {
+  margin: -0.3rem 0 0.5rem;
+  color: var(--ink-soft);
+  font-size: 0.9rem;
 }
 
-.ig-fold > summary {
+.ig-guide > h2 {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  padding: 0.8rem 1rem;
-  cursor: pointer;
-  list-style: none;
-  border-radius: var(--radius);
+  gap: 0.4rem;
 }
 
-.ig-fold > summary::-webkit-details-marker {
-  display: none;
+.ig-guide > h2 svg {
+  width: 1rem;
+  height: 1rem;
+  color: var(--ok);
 }
 
-.ig-fold > summary:hover {
-  background: var(--hover);
-}
-
-.ig-fold-head {
-  display: grid;
-  gap: 0.15rem;
-  flex: 1;
-  min-width: 0;
-}
-
-.ig-fold-head small {
-  color: var(--ink-soft);
-}
-
-.ig-fold-arrow {
-  display: grid;
-  flex: none;
-  color: var(--ink-soft);
-  transition: transform 120ms ease-out;
-}
-
-.ig-fold[open] > summary .ig-fold-arrow {
-  transform: rotate(180deg);
-}
-
-.ig-fold-mark,
 .ig-step-mark {
   display: grid;
   place-items: center;
@@ -1914,26 +1832,21 @@ tr.ob-open .row-actions svg {
   font-weight: 600;
 }
 
-.ig-fold.is-done > summary .ig-fold-mark,
 .ig-step.is-done > .ig-step-mark {
   border-color: var(--ok);
   background: var(--ok);
   color: var(--paper);
 }
 
-.ig-fold-mark svg,
 .ig-step-mark svg {
   width: 1rem;
   height: 1rem;
 }
 
-.ig-fold-body {
-  border-top: 1px solid var(--rule);
-}
-
-.ig-fold-body > .ob-group-rows {
-  border: 0;
-  border-radius: 0 0 var(--radius) var(--radius);
+.ig-guide-dialog .ig-guide-intro,
+.ig-guide-dialog .ig-steps {
+  padding-left: 0;
+  padding-right: 0;
 }
 
 .ig-guide-intro {
@@ -2028,18 +1941,11 @@ h1 .ig-dot {
   margin-right: 0.6rem;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .ig-fold-arrow {
-    transition: none;
-  }
-}
-
 @media (max-width: 40rem) {
   .copy-line {
     flex-direction: column;
     align-items: stretch;
   }
-  .ig-fold > summary,
   .ig-steps {
     padding-left: 0.75rem;
     padding-right: 0.75rem;
@@ -2050,22 +1956,6 @@ h1 .ig-dot {
   .ob-row select {
     max-width: 100%;
   }
-}
-
-.ig-mores {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.2rem 1.25rem;
-  margin-top: 0.5rem;
-}
-
-.ig-mores > details[open] {
-  flex-basis: 100%;
-}
-
-.ig-mores > .ob-log {
-  margin-top: 0;
 }
 
 .ig-inline-field {
@@ -2111,10 +2001,6 @@ h1 .ig-dot {
   max-width: 100%;
 }
 
-.ig-fold-body {
-  min-width: 0;
-}
-
 
 /* Sent notes on the Obsidian notes page: a search, a filter by form, and one compact row per note */
 .sn {
@@ -2132,8 +2018,10 @@ h1 .ig-dot {
   font-size: 1rem;
 }
 
+.sn-help,
 .sn-paused {
   margin: 0 0 0.5rem;
+  font-size: 0.9rem;
 }
 
 .sn-tools {

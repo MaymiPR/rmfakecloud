@@ -6,7 +6,7 @@ import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
 import { ago } from "../ui/time";
 import { useLiveReload } from "../ui/live";
-import { Advanced, Choice, Commands, Group, Guide, IntegrationPage, Monitor, More, NotConnected, Row, StatusCard, Step, TabletField, TABLET_HELP, TERMINAL_HELP } from "../ui/integration";
+import { Advanced, Choice, Commands, Group, Guide, IntegrationPage, Monitor, NotConnected, Row, StatusCard, Step, TabletField, TABLET_HELP } from "../ui/integration";
 import { RMPAPRIKA, copy, download, useTablet } from "../ui/clientFiles";
 import { paprikaState } from "./integrationStates";
 
@@ -22,10 +22,10 @@ const when = (seconds) => ago(new Date(seconds * 1000).toISOString());
 
 // A pace that is not one of the choices (set by hand) is shown as it is. "On refresh" asks only when refresh is
 // tapped in the app.
-function Pace({ label, help, more, value, options, onChange }) {
+function Pace({ label, help, value, options, onChange }) {
   const all = value in options ? options : { ...options, [value]: `${value} s` };
   const order = Object.keys(all).sort((a, b) => (Number(a) || 1e9) - (Number(b) || 1e9));
-  return <Choice label={label} help={help} more={more} value={String(value)} options={all} order={order} onChange={(v) => onChange(Number(v))} />;
+  return <Choice label={label} help={help} value={String(value)} options={all} order={order} onChange={(v) => onChange(Number(v))} />;
 }
 
 // The e-mail address and password of Paprika's cloud sync. The server signs in before it keeps them.
@@ -99,9 +99,7 @@ function Status({ o }) {
     ...(st.waiting > 0 ? [[st.waiting, `${st.waiting === 1 ? "change" : "changes"} on the way to Paprika`]] : []),
   ] : [];
   return (
-    <StatusCard mood={state.mood} line={line} error={st.error} chips={chips}>
-      <More label="How it works">The pantry and grocery lists of your Paprika account show in the rMPaprika app on the reMarkable. A tick there is a tick in Paprika, and the other way round.</More>
-    </StatusCard>
+    <StatusCard mood={state.mood} line={line} error={st.error} chips={chips} />
   );
 }
 
@@ -133,20 +131,12 @@ function AppGuide({ o, onMade }) {
     : seen ? `Works. The app last asked ${when(st.appSeen)}.`
       : has ? "A config.qml was made. The app has not asked since this server started." : "Not set up yet.";
   return (
-    <Guide heading="The app on the reMarkable" state={state} done={has && seen} open={!o.token || !!made}
-      intro={<>
-        <p>The rMPaprika app draws the lists and sends every tap to this server.</p>
-        <More label="What it needs">
-          <p>A reMarkable with xovi and AppLoad: rMPaprika is an AppLoad app. It reads this server's address, <code>{o.url}</code>, and a token from its settings file.</p>
-          <p>Steps 3 and 4 can be done again with the files you have. A new token stops the old one.</p>
-        </More>
-      </>}>
-      <Step n={1} name="Download the app" done={seen} desc={`rMPaprika ${RMPAPRIKA.version}.`}
-        more={<p>This is the release of rMPaprika whose app speaks this server's Paprika API, so the two cannot drift apart. Its notes and checksums are on <a href={RMPAPRIKA.page} target="_blank" rel="noopener noreferrer">the release's page</a>.</p>}>
+    <Guide heading="The app on the reMarkable" state={state} done={has && seen}
+      intro={<p>The rMPaprika app, for a reMarkable with xovi and AppLoad, shows the lists and sends every tap to this server.</p>}>
+      <Step n={1} name="Download the app" done={seen} desc={<>rMPaprika {RMPAPRIKA.version}, the release that matches this server. <a href={RMPAPRIKA.page} target="_blank" rel="noopener noreferrer">Release page</a>.</>}>
         <a className="btn" href={RMPAPRIKA.url}><Icon name="download" />Download rMPaprika {RMPAPRIKA.version}</a>
       </Step>
-      <Step n={2} name="Download config.qml" done={has} desc="The app's settings file: this server's address and a token made for the app."
-        more="A token is shown once: making a new one stops the old one. The server keeps a fingerprint of it, not the token.">
+      <Step n={2} name="Download config.qml" done={has} desc="This server's address and a token for the app. A new token stops the old one.">
         <button type="button" className={`btn${has ? "" : " primary"}`} onClick={make}><Icon name="download" />{has ? "Make a new token" : "Download config.qml"}</button>
         {made && (
           <div className="copy-line">
@@ -156,13 +146,12 @@ function AppGuide({ o, onMade }) {
         )}
         {made && <small className="muted">The new token, shown this once. It is in the config.qml just downloaded.</small>}
       </Step>
-      <Step n={3} name="Copy both to the reMarkable" done={seen} desc="Set the reMarkable's address."
-        more={<><p>{TABLET_HELP}</p><p>{TERMINAL_HELP}</p><p>On Linux, use <code>unzip {RMPAPRIKA.file}</code> in place of the first line.</p></>}>
+      <Step n={3} name="Copy both to the reMarkable" done={seen} desc={TABLET_HELP}>
         <TabletField value={tablet} onChange={setTablet} />
         <Commands text={commands} />
+        <small className="muted">On Linux, use <code>unzip {RMPAPRIKA.file}</code> in place of the first line.</small>
       </Step>
-      <Step n={4} name="Open the app" done={seen} desc="Open rMPaprika from AppLoad on the reMarkable: the pantry and the lists appear."
-        more="If the app was open, close it and open it again so it reads the new settings file." />
+      <Step n={4} name="Open the app" done={seen} desc="Open rMPaprika from AppLoad (close it first if it was open): the pantry and the lists appear." />
     </Guide>
   );
 }
@@ -197,17 +186,16 @@ export default function Paprika() {
     <IntegrationPage title="Paprika" status={paprikaState(o)} trail={[{ label: "Paprika" }]}
       actions={<button className="btn" onClick={check}><Icon name="refresh" />Check now</button>}>
       <Status o={o} />
-      <AppGuide o={o} onMade={load} />
       <Group heading="Paprika">
-        <Row name="Account" desc={o.email} more="The password is kept on this server for your account only.">
+        <Row name="Account" desc={o.email}>
           <button type="button" className="btn" onClick={() => setLogin(true)}>Change the login</button>
         </Row>
       </Group>
-      <Advanced state="How often Paprika is asked, a monitor, disconnect">
-        <Pace label="While the app is open" help="How often Paprika is asked whether something changed on a phone." more="Paprika refuses clients that ask too often. The server then slows down by itself." value={o.interval} options={OPEN_PACES} onChange={(v) => change({ interval: v }, "Saved")} />
-        <Pace label="While the app is closed" help="Keeps the lists ready for the moment the app opens." more="The app also asks Paprika when it opens." value={o.idle} options={IDLE_PACES} onChange={(v) => change({ idle: v }, "Saved")} />
+      <AppGuide o={o} onMade={load} />
+      <Advanced>
+        <Pace label="While the app is open" help="How often Paprika is asked for changes. If Paprika says it is too often, the server slows down." value={o.interval} options={OPEN_PACES} onChange={(v) => change({ interval: v }, "Saved")} />
+        <Pace label="While the app is closed" help="Keeps the lists ready for when the app opens." value={o.idle} options={IDLE_PACES} onChange={(v) => change({ idle: v }, "Saved")} />
         <Monitor label="Call an address after every good check" value={o.heartbeat}
-          more="At most once a minute, for a monitor that warns when the calls stop (an Uptime Kuma push monitor, for example). With the pace while the app is closed set to Never, calls stop while the app is closed."
           onSave={(url) => change({ heartbeat: url }, url ? "Saved: it is called after the next good check" : "No address is called")} />
         <Row name="Disconnect" desc="The server forgets the Paprika login and the app's token. Nothing changes in Paprika.">
           <button type="button" className="btn danger" onClick={disconnect}>Disconnect</button>

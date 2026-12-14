@@ -1,7 +1,6 @@
 import { useMemo, useState } from "react";
 import Icon from "../../ui/Icon";
 import Menu from "../../ui/Menu";
-import { More } from "../../ui/integration";
 
 // The notes sent to the reMarkable, made for many: a search box, a filter by form, and one compact row per note with
 // its name and folder, the form it has on the reMarkable as a two-state control (click the other side to switch),
@@ -60,12 +59,8 @@ export default function SentNotes({ sent, paused, pending, onSwitch, onArchive, 
     <section className="ob-group sn" aria-label="Sent notes">
       <div className="sn-head">
         <h2>Sent notes</h2>
-        <More label="How it works">
-          <p>Each note is on the reMarkable as a PDF or as a notebook you can type in. Click the other form to switch: what you type in the notebook goes into the note. Tables, images and code show as a one-line stand-in and stay as they are.</p>
-          <p>Archive, in a note's menu, takes its copy off the reMarkable into this server's Archive. The note stays in the vault.</p>
-          <p>A note marked "+ notebook" or "+ PDF" has its other form kept on this server: a switch took it off the reMarkable with everything written on it. Versions, in its menu, lists what is kept, to download or to move into Archive.</p>
-        </More>
       </div>
+      <p className="sn-help muted">Click the other form to switch a note: what you type in the notebook goes into the note. A mark like "+ notebook" means the other form is kept here, under Versions in the note's menu.</p>
       {paused && <p className="sn-paused muted">Everything is paused: turn Pause everything off to switch a note.</p>}
       <div className="sn-tools">
         <input type="search" className="ob-search sn-search" placeholder="Find a note" aria-label="Find a note" value={query}
