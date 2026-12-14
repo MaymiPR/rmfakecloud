@@ -114,6 +114,25 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Obsidian:** nothing written on a note's document is deleted when the note's PDF is drawn again. The PDF it was
+  on stays with the note as an earlier version, and a page file the server cannot read goes onto the new PDF with
+  the rest. Before, the kept PDF was deleted once its handwriting was on the new one, and a page holding only typed
+  text was deleted with it.
+- **Obsidian:** a note keeps what is kept and shown for it through **Edit as notebook** on a state brought over
+  from before the note records. Before, the note's record got a new key, and the PDF kept under the old one went
+  to Archive instead of coming back.
+- **Obsidian:** only a Handwriting section as the server wrote it is replaced. Before, deleting or retyping its
+  last line, or a line of your own that started as its first line does, made the server replace everything from
+  there to the end of the note.
+- **Obsidian:** the server writes and deletes a vault file only when it is still the one it read. Before, an edit
+  that reached the vault a moment earlier (a phone coming online) was written over.
+- **Obsidian:** what a note's section showed of earlier documents stays in the vault when the note is deleted,
+  renamed or no longer sent. Before, it was deleted.
+- **Obsidian:** folding a vault leaves an ink note whose pages it cannot read, takes an ink note for a drawing of
+  the document on the reMarkable only when the earlier version recorded that, leaves a drawing another note still
+  shows, and is finished at the next pass when it is cut short.
+- **Obsidian:** a document is deleted or replaced only when it is known to hold nothing written. Before, a
+  document whose files could not be read was taken for one with nothing on it.
 - **Obsidian:** a page the server writes names its author in the byte order the reMarkable stores (the order
   `.content` writes), so typing on a new note page finds its author instead of adding it a second time. rmapi is
   pinned at `bdac351`, whose ink writer stores authors that way.
