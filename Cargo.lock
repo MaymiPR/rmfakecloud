@@ -2711,7 +2711,7 @@ dependencies = [
 [[package]]
 name = "rmapi"
 version = "0.1.0"
-source = "git+https://github.com/MaymiPR/rmapi-rs?rev=4a57b68303e9bf9746b1db3ca39742d4f985fef6#4a57b68303e9bf9746b1db3ca39742d4f985fef6"
+source = "git+https://github.com/MaymiPR/rmapi-rs?rev=988cb01851475a41bb04aed232938b36e2e7122b#988cb01851475a41bb04aed232938b36e2e7122b"
 dependencies = [
  "hex",
  "jiff 1.1.1",
@@ -2721,6 +2721,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "thiserror 2.0.21",
+ "ttf-parser",
  "uuid",
  "zip",
 ]
