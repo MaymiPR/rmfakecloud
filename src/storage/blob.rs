@@ -120,6 +120,11 @@ impl Storage {
         self.blob_path(uid, id)
     }
 
+    /// The size of a stored blob, `None` when there is none.
+    pub fn blob_size(&self, uid: &str, id: &str) -> Option<u64> {
+        self.blob_path(uid, id).ok().and_then(|p| std::fs::metadata(p).ok()).filter(|m| m.is_file()).map(|m| m.len())
+    }
+
     pub fn blob_exists(&self, uid: &str, id: &str) -> bool {
         self.blob_path(uid, id).map(|p| p.is_file()).unwrap_or(false)
     }
@@ -196,6 +201,9 @@ impl Storage {
             bail!("the root needs a generation");
         }
         let p = self.blob_path(uid, id)?;
+        // on disk before it has its name: a root names it only after this, so a power cut cannot leave a root that
+        // names a short blob (the server's own blobs are written the same way, by write_atomic)
+        std::fs::OpenOptions::new().write(true).open(tmp)?.sync_data()?;
         move_file(tmp, &p)?;
         if let Some(crc) = crc {
             self.remember_crc(uid, id, &p, crc);

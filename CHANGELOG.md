@@ -195,6 +195,9 @@ content. The history of the original project before this fork is in its
   shows that list as empty on the reMarkable: the list kept is shown, and the settings page names the error until
   the next good answer. `state.json` is written only when it changed, no longer on every check, and while it is
   written the app's other requests are answered.
+- **Sync:** a blob the reMarkable uploads is on disk before it gets its name, as the server's own blobs already
+  were, so a power cut cannot leave a root that names a short blob. A blob the server would write again with the
+  same name and size is left as it is.
 - **Obsidian:** a state or records file that is there and cannot be read no longer counts as empty. The vault's
   sync stops with the file's name and the reason, and the file is left as it is; before, everything was brought
   in and sent again and the file was written over.
