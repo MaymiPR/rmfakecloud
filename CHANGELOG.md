@@ -108,6 +108,9 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Obsidian:** a page the server writes names its author in the byte order the reMarkable stores (the order
+  `.content` writes), so typing on a new note page finds its author instead of adding it a second time. rmapi is
+  pinned at `bdac351`, whose ink writer stores authors that way.
 - **Obsidian:** a state or records file that is there and cannot be read no longer counts as empty. The vault's
   sync stops with the file's name and the reason, and the file is left as it is; before, everything was brought
   in and sent again and the file was written over.
