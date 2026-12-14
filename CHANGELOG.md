@@ -9,6 +9,10 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **Obsidian:** **Edit as notebook** brings what is written on the note's PDF into the notebook, as strokes: one
+  page after the text for each PDF page that was written on, in a layer named **From the PDF, page N**. **Back to
+  PDF** puts them back onto their PDF page with what was erased or added there, and leaves those pages out of the
+  PDF. Before, the PDF's handwriting was shown in the note and waited on the server until **Back to PDF**.
 - **Obsidian:** the settings' **Sent notes** mark a note whose other form is kept on the server (**+ notebook**,
   **+ PDF**), and **Versions** under its name lists what is kept with it. **Download** saves one as an `.rmdoc`, **To Archive**
   moves one into **Archive**.
