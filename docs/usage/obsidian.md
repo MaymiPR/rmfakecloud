@@ -175,7 +175,12 @@ each** does it:
 | An ink note with a date, one of another document, or one whose document the earlier version did not record | taken out; its pages are shown in the note's section as **Earlier notebook 2026-12-13 1417, page 2** (or **Earlier PDF**, **Older PDF**, **Older notebook**) |
 | The drawings those ink notes showed, under `reMarkable/Ink/` | taken out; the ones still shown move to `reMarkable/Ink/<folders>/<note>/` |
 | An ink note whose note is gone or is no longer sent, or whose pages the server cannot read | left as it is, with its drawings |
-| A drawing under `reMarkable/Ink/` that another note of yours still shows | left where it is |
+| A drawing under `reMarkable/Ink/` that a note or a canvas of yours still shows | left where it is |
+
+A drawing counts as shown when a note that stays links or embeds it as a wiki link (`[[Trip.pdf]]`,
+`[[Notes/Trip.pdf]]`, the whole path) or as a Markdown link (`![](reMarkable/Ink/Notes/Trip.pdf)`), or when a
+`.canvas` file has a card for it. Two ink notes of one note that would get the same name in the section (two
+without a date) are both shown, the second as **Older PDF 2**.
 
 Everything the fold takes out of the vault is saved first, as one zip on this server with each file at the path it
 had and a list of what was done (`FOLDED.txt`). **Advanced** offers it as a download: unzipped into the vault, the

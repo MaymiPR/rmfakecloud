@@ -357,6 +357,7 @@ impl Engine {
                 }
             }
         }
+        self.own_rev(path).await?;
         let mtime = chrono::Utc::now().timestamp_millis();
         self.vault.write_over(path, data, mtime, self.known(path)).await?;
         let kind = if super::vault::is_text(path) { "plain" } else { "newnote" };
@@ -376,13 +377,28 @@ impl Engine {
     fn known(&self, path: &str) -> super::vault::Over<'_> {
         match self.index.get(path) {
             Some(e) if !e.rev.is_empty() => super::vault::Over::Rev(&e.rev),
-            // written by this pass, and its new revision could not be read back
+            // never reached by a write, a delete or a move: `own_rev` gives the file its revision first, or refuses
             Some(_) => super::vault::Over::Any,
             None => super::vault::Over::Absent,
         }
     }
 
+    /// A file this pass wrote whose new revision could not be read back then: its revision is read now, before
+    /// anything goes over it. It is this pass's own write only while the vault still holds the time that write
+    /// gave it; anything else there is someone's edit, and is not written over.
+    async fn own_rev(&mut self, path: &str) -> Result<()> {
+        let Some(mine) = self.index.get(path).filter(|e| e.rev.is_empty()).map(|e| e.mtime) else { return Ok(()) };
+        match self.vault.find(path).await? {
+            Some(e) if !e.deleted && e.mtime == mine => {
+                self.index.insert(path.to_string(), e);
+                Ok(())
+            }
+            _ => anyhow::bail!("{path} {}: it is left as it is there, and read again at the next pass", super::vault::CHANGED),
+        }
+    }
+
     pub async fn delete(&mut self, path: &str) -> Result<()> {
+        self.own_rev(path).await?;
         self.vault.delete_over(path, self.known(path)).await?;
         self.index.remove(path);
         self.paths_gen += 1;
@@ -391,6 +407,7 @@ impl Engine {
 
     pub async fn rename(&mut self, from: &str, to: &str) -> Result<()> {
         // what is moved is what the vault holds now, not what the pass read a while ago
+        self.own_rev(from).await?;
         let now = self.vault.find(from).await?;
         self.known(from).check(from, now.as_ref())?;
         let data = self.read(from).await?;

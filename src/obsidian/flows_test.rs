@@ -1077,3 +1077,93 @@ async fn a_page_whose_text_changed_a_lot_is_marked() {
     let text = e.read_text(note).await.unwrap();
     assert!(text.contains(page) && !text.contains("changed a lot"), "{text} {:?}", e.log);
 }
+
+/// The fold on a vault with two ink notes of one name for a note, and with drawings the user's own notes and a
+/// canvas still show: each ink note's handwriting has a file of its own, and every drawing still shown stays.
+#[tokio::test]
+async fn the_fold_keeps_what_is_linked_and_both_of_two_ink_notes() {
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, encrypt: true, passphrase: "flow-pass".into(), use_path_obfuscation: true, e2ee_algorithm: "v2".into(), ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "frank";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    e.vault.write(SETTINGS_FILE, serde_json::json!({"send": {"Notes": true}}).to_string().as_bytes(), OLD).await.unwrap();
+
+    let (note, old_place) = ("Notes/Two.md", "Notes/Two/Two.md");
+    e.vault.write(note, b"Two of them", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    // as the server before left it: the note in a folder of its name, and two undated ink notes for its PDF, one
+    // of them in the folder's Ink folder, each with a drawing of its own
+    e.vault.write(old_place, b"Two of them", OLD).await.unwrap();
+    e.vault.delete(note).await.unwrap();
+    e.refresh_index().await.unwrap();
+    let record = e.notes.remove(note).unwrap();
+    e.notes.insert(old_place.into(), record);
+    e.state.note_folders.insert("Notes/Two".into());
+    let drawings = [
+        ("reMarkable/Ink/Notes/Two.pdf", "%PDF the first"),
+        ("reMarkable/Ink/Notes/Two/Two.pdf", "%PDF the second"),
+        // drawings of other ink notes, which the user's own notes and a canvas show
+        ("reMarkable/Ink/Notes/By path.pdf", "%PDF by a Markdown link"),
+        ("reMarkable/Ink/Notes/Short.pdf", "%PDF by a shortest path"),
+        ("reMarkable/Ink/Notes/On canvas.pdf", "%PDF on a canvas"),
+        ("reMarkable/Ink/Notes/Unlinked.pdf", "%PDF nobody shows"),
+    ];
+    for (path, data) in &drawings {
+        e.vault.write(path, data.as_bytes(), OLD).await.unwrap();
+    }
+    let ink_note = |file: &str| format!("Your writing on the reMarkable copy of [[Notes/Two/Two|Two]].\n\n### Page 1\n![[{file}#page=1]]\n");
+    e.vault.write("Notes/Two/Two (ink).md", ink_note("reMarkable/Ink/Notes/Two.pdf").as_bytes(), OLD).await.unwrap();
+    e.vault.write("Notes/Two/Ink/Two (ink).md", ink_note("reMarkable/Ink/Notes/Two/Two.pdf").as_bytes(), OLD).await.unwrap();
+    e.vault.write("Journal/Own.md", b"Mine: ![](reMarkable/Ink/Notes/By%20path.pdf) and ![[Notes/Short.pdf#page=1]]\n", OLD).await.unwrap();
+    let canvas = serde_json::json!({"nodes": [{"id": "a", "type": "file", "file": "reMarkable/Ink/Notes/On canvas.pdf", "x": 0, "y": 0, "width": 300, "height": 300}], "edges": []});
+    e.vault.write("Journal/Board.canvas", canvas.to_string().as_bytes(), OLD).await.unwrap();
+    e.state.ink.insert("Obsidian/Notes/Other".into(), Ink { stamp: "1".into(), files: drawings[2..].iter().map(|d| d.0.to_string()).collect(), v: 6, id: "doc-other".into() });
+    e.refresh_index().await.unwrap();
+    e.listing = e.acc.list().unwrap();
+
+    let plan = e.fold_plan().await.unwrap();
+    assert_eq!(plan.files.iter().map(String::as_str).collect::<Vec<_>>(), ["reMarkable/Ink/Notes/Two.pdf", "reMarkable/Ink/Notes/Two/Two.pdf", "reMarkable/Ink/Notes/Unlinked.pdf"], "{plan:?}");
+    e.fold().await.unwrap();
+    // what a note or a canvas of the user's shows is still in the vault
+    for (path, data) in &drawings[2..5] {
+        assert!(e.exists(path) && e.read(path).await.unwrap() == data.as_bytes(), "{path} {:?}", e.log);
+    }
+    assert!(!e.exists("reMarkable/Ink/Notes/Unlinked.pdf") && !e.exists("reMarkable/Ink/Notes/Two.pdf"));
+    // both ink notes' handwriting is in the note, each from a file of its own
+    let text = e.read_text(note).await.unwrap();
+    let (one, two) = ("reMarkable/Ink/Notes/Two/Older PDF.pdf", "reMarkable/Ink/Notes/Two/Older PDF 2.pdf");
+    assert!(text.contains(&format!("Older PDF, page 1\n![[{one}#page=1]]")) && text.contains(&format!("Older PDF 2, page 1\n![[{two}#page=1]]")), "{text} {:?}", e.log);
+    let mut both = vec![e.read(one).await.unwrap(), e.read(two).await.unwrap()];
+    both.sort();
+    assert_eq!(both, [b"%PDF the first".to_vec(), b"%PDF the second".to_vec()]);
+    assert!(!e.index.keys().any(|k| k.starts_with("Notes/Two/")) && e.read_note(note).await.unwrap() == "Two of them", "{:?}", e.index.keys().collect::<Vec<_>>());
+    // and they stay through the passes after
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    assert!(e.exists(one) && e.exists(two) && e.read_text(note).await.unwrap() == text && !e.log.iter().any(|l| l.contains("ERROR")), "{:?}", e.log);
+
+    // a file this pass wrote whose revision was not read back: the next write reads it first, and goes over the
+    // pass's own write only
+    let own = "Notes/Own write.md";
+    e.write(own, b"First").await.unwrap();
+    e.index.get_mut(own).unwrap().rev.clear();
+    e.write(own, b"Second").await.unwrap();
+    assert!(!e.index[own].rev.is_empty() && e.read_text(own).await.unwrap() == "Second");
+    e.index.get_mut(own).unwrap().rev.clear();
+    e.vault.write(own, b"Typed on the phone since", OLD + 5000).await.unwrap();
+    let refused = e.write(own, b"Third").await.unwrap_err().to_string();
+    assert!(refused.contains(super::vault::CHANGED) && e.delete(own).await.is_err() && e.rename(own, "Notes/Own 2.md").await.is_err(), "{refused}");
+    e.refresh_index().await.unwrap();
+    assert!(e.read_text(own).await.unwrap() == "Typed on the phone since" && !e.exists("Notes/Own 2.md"));
+}
