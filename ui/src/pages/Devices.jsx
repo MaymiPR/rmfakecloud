@@ -6,6 +6,32 @@ import { toast, reason } from "../ui/toast";
 import { useLiveReload } from "../ui/live";
 import { ago, fullDate } from "../ui/time";
 import { NameDialog } from "./documents/dialogs";
+import { useTablet } from "../ui/clientFiles";
+import { Commands, TabletField, TABLET_HELP } from "../ui/integration";
+
+// The reMarkable set up from a terminal: the setup script of this server, copied to the reMarkable's /home, which a
+// software update keeps, so "Repair after update" needs nothing downloaded again.
+function AddTablet({ code }) {
+  const [tablet, setTablet, at] = useTablet();
+  const script = "/home/root/homecloud-setup.sh";
+  const setup = [
+    `scp homecloud-setup.sh ${at}:${script}`,
+    `ssh -t ${at} sh ${script} ${code || "CODE"}`,
+  ].join("\n");
+  return (
+    <section className="add-tablet" aria-label="Add a tablet">
+      <h2>Add a tablet</h2>
+      <p>For a reMarkable with SSH, from a computer. The script prints each change and makes it only after you answer y: the patches for the Home cloud panel and pairing (software 3.29.1 with xovi), the cloud proxy's hosts entries and certificate (through the proxy's own installer), and the code above, so the reMarkable pairs without typing it. It never touches the reMarkable's updates or system partitions.</p>
+      <p><a className="btn" href="/tablet/setup.sh" download="homecloud-setup.sh"><Icon name="download" />Download homecloud-setup.sh</a></p>
+      <TabletField value={tablet} onChange={setTablet} />
+      <p className="muted">{TABLET_HELP}</p>
+      <Commands label="Commands to add a tablet" text={setup} />
+      <h3>Repair after update</h3>
+      <p>A software update undoes the hosts entries and the certificate. This runs the cloud proxy step again:</p>
+      <Commands label="Command to repair after an update" text={`ssh -t ${at} sh ${script} --repair`} where="" />
+    </section>
+  );
+}
 
 export default function Devices() {
   const [code, setCode] = useState("");
@@ -56,6 +82,8 @@ export default function Devices() {
         <li>Choose to pair or connect the device and type the code above.</li>
         <li>The tablet shows up below and starts syncing.</li>
       </ol>
+
+      <AddTablet code={code} />
 
       <h2>Paired devices</h2>
       {devices && devices.length === 0 && <div className="empty"><strong>Nothing is paired yet</strong>Use the code above on your tablet.</div>}

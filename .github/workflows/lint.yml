@@ -55,4 +55,4 @@ jobs:
           ./actionlint -color
 
       - name: Shell scripts
-        run: shellcheck scripts/*.sh tests/e2e/run.sh tests/parity/run.sh dev.sh
+        run: shellcheck scripts/*.sh tests/e2e/run.sh tests/parity/run.sh dev.sh tablet/*.sh
