@@ -5,6 +5,9 @@ import { loginUser } from "../common/actions";
 import apiService from "../services/api.service";
 import Logo from "../ui/Logo";
 
+// account names keep letters, digits and . @ - _ (as the server saves them): "Admin Test" becomes AdminTest
+const savedName = (name) => name.replace(/[^a-zA-Z0-9.@-_]/g, "");
+
 export default function Login() {
   const history = useHistory();
   const location = useLocation();
@@ -55,6 +58,9 @@ export default function Login() {
           <span>User name</span>
           <input type="text" id="username" value={username} autoFocus autoComplete="username" disabled={loading}
             onChange={(e) => setUsername(e.target.value)} />
+          {creating && username && savedName(username) !== username && (
+            <small className="field-hint">Your account name will be <strong>{savedName(username)}</strong>: names keep only letters, digits and . @ - _</small>
+          )}
         </label>
         <label className="field">
           <span>Password</span>

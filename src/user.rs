@@ -134,7 +134,7 @@ pub fn hash_password(raw: &str) -> Result<String> {
     Ok(format!("$argon2id$v=19$m={ARGON_MEMORY},t={ARGON_TIME},p={ARGON_THREADS}${}${}", e.encode(salt), e.encode(hash)))
 }
 
-fn sanitize_email(email: &str) -> String {
+pub fn sanitize_email(email: &str) -> String {
     // Go: regexp "[^a-zA-Z0-9.@-_]+" (the range @-_ also lets through A-Z [ \ ] ^)
     email.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.' || ('@'..='_').contains(c)).collect()
 }

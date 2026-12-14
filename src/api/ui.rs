@@ -124,7 +124,11 @@ async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
             return err500(format!("[login] Register {e}"));
         }
     }
-    let user = match app.st.get_user(&form.email) {
+    // an account name keeps only some characters ("Admin Test" is saved as AdminTest): the name as typed finds it too
+    let user = match app.st.get_user(&form.email).or_else(|e| {
+        let saved = crate::user::sanitize_email(&form.email);
+        if saved != form.email { app.st.get_user(&saved) } else { Err(e) }
+    }) {
         Ok(u) => u,
         Err(e) => {
             tracing::error!("[ui] {e} cannot load user, login failed ip: {ip}");

@@ -1146,6 +1146,12 @@ dialog.sheet .sheet-text {
   margin: 1rem 0 0.25rem;
 }
 
+.login .field-hint {
+  display: block;
+  margin-top: 0.25rem;
+  color: var(--ink-soft);
+}
+
 .login .field-error {
   display: block;
   margin-top: 0.25rem;

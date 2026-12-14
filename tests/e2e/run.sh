@@ -30,6 +30,7 @@ curl -fs $URL/ui/api/setup | grep -q '"needs_account":true' || fail "an empty se
 TOK=$(curl -fs -X POST $URL/ui/api/login -H 'content-type: application/json' -d '{"email":"test","password":"testpass"}') || fail "first login"
 say "first login creates the admin account"
 curl -fs $URL/ui/api/setup | grep -q '"needs_account":false' || fail "with an account the page signs in"
+curl -fs -o /dev/null -X POST $URL/ui/api/login -H 'content-type: application/json' -d '{"email":"te st","password":"testpass"}' || fail "the account name as typed, with a space, signs in"
 AUTH="Authorization: Bearer $TOK"
 CODE=$(curl -fs $URL/ui/api/newcode -H "$AUTH" | tr -d '"')
 
