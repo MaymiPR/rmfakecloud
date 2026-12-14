@@ -6,13 +6,12 @@ import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
 import { ago } from "../ui/time";
 import { useLiveReload } from "../ui/live";
-import { Advanced, Commands, Group, Guide, Hint, IntegrationPage, Monitor, More, NotConnected, Row, StatusCard, Step, TabletField, TextSetting, Toggle, TABLET_HELP, TERMINAL_HELP } from "../ui/integration";
+import { Advanced, Commands, Group, Guide, Hint, IntegrationPage, Monitor, More, NotConnected, Row, StatusCard, Step, TabletField, TABLET_HELP, TERMINAL_HELP } from "../ui/integration";
 import { RMPAPRIKA, copy, download, useTablet } from "../ui/clientFiles";
 import { paprikaState } from "./integrationStates";
 
 // The Paprika integration, opened from its row in Integrations. The page says how the sync with Paprika is doing,
-// walks through putting the rMPaprika app on the reMarkable until the app has asked, then holds the lists as a
-// document and the login. How often Paprika is asked, the monitor and disconnecting wait under Advanced.
+// walks through putting the rMPaprika app on the reMarkable until the app has asked, then holds the login. How often Paprika is asked, the monitor and disconnecting wait under Advanced.
 
 const CONFIG_DIR = "/home/root/.config/rmpaprika";
 const APP_DIR = "/home/root/xovi/exthome/appload";
@@ -107,7 +106,6 @@ function Status({ o }) {
     [st.pantry, "in the pantry"],
     ...lists.map((l) => [l.toBuy, `to buy on ${l.name}`]),
     ...(st.waiting > 0 ? [[st.waiting, `${st.waiting === 1 ? "change" : "changes"} on the way to Paprika`]] : []),
-    ...(st.toCheck > 0 ? [[st.toCheck, `handwritten ${st.toCheck === 1 ? "line" : "lines"} to check in the app`]] : []),
   ] : [];
   return (
     <StatusCard mood={state.mood} title={state.title} line={line} error={st.error} chips={chips}>
@@ -179,20 +177,6 @@ function AppGuide({ o, onMade }) {
   );
 }
 
-// The lists as a document in the library: a switch, and the folder the document is kept in.
-function LibraryPage({ o, onChange }) {
-  return (
-    <Group heading="In the library">
-      <Toggle label="Keep the lists as a document" help="The pantry and every grocery list as one document, for the pen and without the app." checked={!!o.page}
-        more={`The document is named ${o.pageName}. A tick in a box or a line through an item is a tick in Paprika, and a line written under a grocery list is added to it. The page is drawn again when something changes.`}
-        onChange={(v) => onChange({ page: v }, v ? "On: the document is on its way to the reMarkable" : "Off: the document stays where it is and is no longer updated")} />
-      <TextSetting label="Folder for the document" name="paprikafolder" placeholder="Kitchen" value={o.folder} desc="Empty: the top of the library."
-        more="Where a new document is made. The folder is made when it is missing. A document that exists can be moved on the reMarkable and is still kept up to date."
-        onSave={(folder) => onChange({ folder }, "Saved")} />
-    </Group>
-  );
-}
-
 export default function Paprika() {
   const [o, setO] = useState(null);
   const [login, setLogin] = useState(false);
@@ -224,19 +208,14 @@ export default function Paprika() {
       actions={<button className="btn" onClick={check}><Icon name="refresh" />Check now</button>}>
       <Status o={o} />
       <AppGuide o={o} onMade={load} />
-      <LibraryPage o={o} onChange={change} />
       <Group heading="Paprika">
         <Row name="Account" desc={o.email} more="The password is kept on this server for your account only.">
           <button type="button" className="btn" onClick={() => setLogin(true)}>Change the login</button>
         </Row>
       </Group>
-      <Advanced state="How often Paprika is asked, items written with the pen, a monitor, disconnect">
+      <Advanced state="How often Paprika is asked, a monitor, disconnect">
         <Pace label="While the app is open" help="How often Paprika is asked whether something changed on a phone." more="Paprika refuses clients that ask too often. The server then slows down by itself." value={o.interval} options={OPEN_PACES} onChange={(v) => change({ interval: v }, "Saved")} />
         <Pace label="While the app is closed" help="Keeps the lists ready for the moment the app opens." more="The app also asks Paprika when it opens." value={o.idle} options={IDLE_PACES} onChange={(v) => change({ idle: v }, "Saved")} />
-        <Row name="Items written with the pen" desc={o.handwriting ? "On: read with the server's MyScript keys." : "Off: this server has no MyScript keys."}
-          more={o.handwriting
-            ? "The keys are the ones the reMarkable's own handwriting conversion uses. A line that cannot be read with confidence waits in the app under Check these."
-            : "The keys are RMAPI_HWR_APPLICATIONKEY and RMAPI_HWR_HMAC in the server's settings. Items can still be typed in the app."} />
         <Monitor label="Call an address after every good check" value={o.heartbeat}
           more="At most once a minute, for a monitor that warns when the calls stop (an Uptime Kuma push monitor, for example). With the pace while the app is closed set to Never, calls stop while the app is closed."
           onSave={(url) => change({ heartbeat: url }, url ? "Saved: it is called after the next good check" : "No address is called")} />

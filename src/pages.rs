@@ -65,20 +65,6 @@ pub fn archive_of(doc: &HashDoc, blobs: &UserBlobs) -> Result<Archive> {
     Ok(a)
 }
 
-/// A `.rm` page, or None (with the reason logged by `what`) when it is of a version that is not read or broken.
-pub fn read_page(raw: &[u8], what: &str) -> Option<Page> {
-    match rmapi::lines::parse(raw) {
-        Ok(p) => Some(p),
-        Err(e) => {
-            match rmapi::lines::version(raw) {
-                Some(v) if !matches!(v, 3 | 5 | 6) => tracing::warn!("{what}: a page in a format that is not read (version {v})"),
-                _ => tracing::warn!("{what}: a page could not be read: {e}"),
-            }
-            None
-        }
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use lopdf::{dictionary, Dictionary, Document, Object, Stream};
@@ -128,9 +114,7 @@ pub(crate) mod tests {
 
     #[test]
     fn pages_are_read_and_drawn() {
-        let page = super::read_page(&rm_v5(&[(2, &[(100.0, 100.0), (200.0, 200.0)])]), "test").unwrap();
-        assert_eq!(page.lines.len(), 1);
-        assert!(super::read_page(b"reMarkable .lines file, version=9          ", "test").is_none());
+        assert_eq!(rmapi::lines::parse(&rm_v5(&[(2, &[(100.0, 100.0), (200.0, 200.0)])])).unwrap().lines.len(), 1);
         let mut a = rmapi::export::Archive::default();
         a.add_file("d.content", br#"{"cPages":{"pages":[{"id":"0","redir":{"value":0}},{"id":"1","redir":{"value":1}}]}}"#.to_vec());
         a.add_file("d.pdf", tiny_pdf(2));

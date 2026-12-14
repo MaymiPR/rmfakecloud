@@ -518,6 +518,8 @@ with sync_playwright() as p:
     state = page.request.get(base + "/paprika/api/state", headers={"Authorization": "Bearer " + token})
     check(state.ok and [s["key"] for s in state.json()["sections"]] == ["pantry", "L1"], "the app's token opens the app's api")
     check(page.request.get(base + "/paprika/api/state", headers={"Authorization": "Bearer " + "x" * 40}).status == 401, "another token does not")
+    added = page.request.post(base + "/paprika/api/add", headers={"Authorization": "Bearer " + token}, data={"list": "pantry", "name": "Olives"})
+    check(added.ok and "Olives" in [i["text"] for g in added.json()["state"]["sections"][0]["groups"] for i in g["items"]], "an item typed in the app goes into the pantry")
     page.locator("details.ig-advanced > summary").click()
     page.locator("select[aria-label='While the app is closed']").select_option("0")
     page.wait_for_selector("text=Saved", timeout=15000)
@@ -529,24 +531,10 @@ with sync_playwright() as p:
     guide.locator(":scope > summary").click()
     page.locator("details.ig-advanced > summary").click()
     check(page.locator("select[aria-label='While the app is closed']").input_value() == "0" and guide.get_by_role("button", name="Make a new token").count() == 1, "the pace is kept, and a token that exists is only replaced")
-    check(page.locator(".ob-row small", has_text="one document").inner_text().strip().endswith("More") and page.locator(".ig-more-text").count() == 0, "a setting says itself in one line")
-    page.locator(".ob-row", has_text="Keep the lists as a document").locator(".ig-more-button").click()
-    check("Pantry and groceries" in page.locator(".ig-more-text").inner_text(), "More opens the longer explanation")
-    # the lists as a document in the library, in the folder that is asked for
-    page.locator("input[name=paprikafolder]").fill("Kitchen/Lists")
-    page.locator("input[name=paprikafolder]").press("Enter")
-    page.wait_for_selector("text=Saved", timeout=15000)
-    page.get_by_role("switch", name="Keep the lists as a document").check()
-    listing = ""
-    for _ in range(40):
-        listing = page.request.get(base + "/ui/api/documents").text()
-        if '"Pantry and groceries"' in listing:
-            break
-        page.wait_for_timeout(500)
-    check(all('"%s"' % name in listing for name in ("Pantry and groceries", "Kitchen", "Lists")), "the lists are kept as a document in the folder that was asked for")
-    page.reload()
-    page.wait_for_selector(".ob-status.ok", timeout=30000)
-    check(page.get_by_role("switch", name="Keep the lists as a document").is_checked() and page.locator("input[name=paprikafolder]").input_value() == "Kitchen/Lists", "the page in the library stays on")
+    check(page.locator(".ob-row small", has_text="cook@example.com").inner_text().strip().endswith("More") and page.locator(".ig-more-text").count() == 0, "a setting says itself in one line")
+    page.locator(".ob-row", has_text="cook@example.com").locator(".ig-more-button").click()
+    check("for your account only" in page.locator(".ig-more-text").inner_text(), "More opens the longer explanation")
+    check(page.get_by_role("switch").count() == 0 and page.locator("input[name=paprikafolder]").count() == 0 and "pen" not in page.locator(".page").inner_text(), "the page offers neither a document in the library nor the pen")
     page.goto(base + "/integrations")
     page.wait_for_selector("tr.pk-open", timeout=15000)
     check("cook@example.com" in page.locator("tr.pk-open").inner_text() and page.locator("tr.pk-open .ig-state.ok").inner_text() == "running", "Integrations lists Paprika with how it is doing")
