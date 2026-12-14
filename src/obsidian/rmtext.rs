@@ -1225,13 +1225,9 @@ pub fn apply_text(file: &mut RmFile, md: &str, author: &uuid::Uuid) -> Result<Op
 }
 
 /// A new, empty page as the reMarkable makes one: one layer, "Layer 1", and the page size a Paper Pro Move stores
-/// (820 x 1458). Written once with rmscene's own writer and kept here as bytes; the author is put in.
+/// (820 x 1458), with `author` as its author (rmapi's `ink::blank_page`, byte for byte the Move's own).
 pub fn blank_page(author: &uuid::Uuid) -> RmFile {
-    const BLANK: &str = "72654d61726b61626c65202e6c696e65732066696c652c2076657273696f6e3d36202020202020202020201900000000010109010c130000001011111111222233334444555555555555010007000000000101001f010121013100190000000000010a140100000024000000003400000000440000000054000000002c0000000000010d1c060000001f00002f000b2c050000001f000021013c050000001f000021015c0800000034030000b205000010000000000101011f000b2f000031014c030000001f00011c000000000102021f00012c0a0000001f00002c0200000000013c050000001f0000210123000000000102021f000b2c110000001f000c2c0900000007014c6179657220313c050000001f000021011a000000000101041f00012f000d3f00004f000054000000006c04000000022f000b";
-    let mut bytes = hex::decode(BLANK).expect("the blank page is valid hex");
-    let at = bytes.windows(16).position(|w| w == hex::decode("11111111222233334444555555555555").unwrap()).expect("the blank page names its author");
-    bytes[at..at + 16].copy_from_slice(&author.to_bytes_le());
-    RmFile::parse(&bytes).expect("the blank page parses")
+    RmFile::parse(&rmapi::ink::blank_page(820, 1458, *author)).expect("rmapi's blank page parses")
 }
 
 /// A new page holding this text.
@@ -1363,6 +1359,17 @@ mod tests {
             apply_text(&mut f, &md, &author).unwrap();
             println!("XC {}", hex::encode(f.to_bytes()));
         }
+    }
+
+    #[test]
+    fn a_blank_page_is_a_move_page_by_its_author() {
+        let a = author();
+        let raw = blank_page(&a).to_bytes();
+        assert_eq!(raw, rmapi::ink::blank_page(820, 1458, a), "the page is written back as rmapi made it");
+        let p = rmapi::lines::parse(&raw).unwrap();
+        assert_eq!(p.size, Some((820.0, 1458.0)));
+        assert_eq!(p.authors.len(), 1, "one author");
+        assert!(p.lines.is_empty() && p.text.is_empty());
     }
 
     #[test]
