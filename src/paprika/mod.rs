@@ -727,6 +727,8 @@ async fn overview(State(app): State<S>, web: Web) -> Response {
         status["waiting"] = core.pending_count().into();
         status["toCheck"] = core.state.review.values().map(Vec::len).sum::<usize>().into();
         status["appOpen"] = r.watching().into();
+        // 0 until the app has asked since the server started
+        status["appSeen"] = (*r.seen.lock().unwrap()).into();
         status["error"] = r.error.lock().unwrap().clone().into();
         out["status"] = status;
     }

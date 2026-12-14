@@ -18,4 +18,5 @@ shown with sample answers in place of a vault and a Paprika account. Nothing of 
 | `users.png` | Users and server |
 | `phone.png` | My files on a phone-sized screen |
 | `obsidian.png`, `obsidian-guide.png` | The Obsidian settings, and its guide for the reMarkable's menu entries open |
+| `paprika.png`, `paprika-guide.png` | The Paprika page, and its guide for the app on the reMarkable open |
 | `integrations.png` | Integrations, with an Obsidian vault and Paprika connected |
