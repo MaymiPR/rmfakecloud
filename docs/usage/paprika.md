@@ -58,7 +58,7 @@ page walks through putting it there, in the guide **The app on the reMarkable**:
 4. Open rMPaprika from AppLoad on the reMarkable. If it was open, close it and open it again.
 
 A step is marked done when the server has seen it: a token was made, the app asked. Once the app has asked, the guide
-is marked done and says when.
+is one line that says when, and **Steps** opens its steps in a dialog.
 
 **Make a new token** replaces the token: the app then needs the new `config.qml`. The file's `tickedLast` and
 `scrolling` are the starting values of the two choices on the app's own settings screen (ticked items go to the

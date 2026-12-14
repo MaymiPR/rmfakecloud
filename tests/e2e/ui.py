@@ -610,10 +610,13 @@ with sync_playwright() as p:
     page.wait_for_selector("text=Saved", timeout=15000)
     page.reload()
     page.wait_for_selector(".ob-status.ok", timeout=30000)
-    # the app asked with its token just now: the guide is marked done
+    # the app asked with its token just now: the guide is one line, marked done, and its steps open in a dialog
     guide = page.locator("section.ig-guide")
-    check("is-done" in guide.get_attribute("class") and "Works" in guide.locator(".ig-group-state").inner_text(), "once the app has asked, the guide is marked done")
-    check(page.get_by_role("radiogroup", name="While the app is closed").get_by_role("radio", name="Never").get_attribute("aria-checked") == "true" and guide.get_by_role("button", name="Make a new token").count() == 1, "the pace is kept, and a token that exists is only replaced")
+    check("is-done" in guide.get_attribute("class") and "Works" in guide.inner_text() and guide.locator(".ig-step").count() == 0, "once the app has asked, the guide is one line marked done")
+    guide.get_by_role("button", name="Steps").click()
+    check(page.locator("dialog .ig-step").count() == 4 and page.locator("dialog").get_by_role("button", name="Make a new token").count() == 1, "its steps open in a dialog, where a token that exists is only replaced")
+    page.locator("dialog").get_by_role("button", name="Close").click()
+    check(page.get_by_role("radiogroup", name="While the app is closed").get_by_role("radio", name="Never").get_attribute("aria-checked") == "true", "the pace is kept")
     check(page.locator(".ob-row small", has_text="cook@example.com").inner_text().strip() == "cook@example.com", "a setting says itself in one line")
     check(page.get_by_role("switch").count() == 0 and page.locator("input[name=paprikafolder]").count() == 0 and not re.search(r"\bpen\b|handwrit", page.locator(".page").inner_text()), "the page offers neither a document in the library nor the pen")
     page.goto(base + "/integrations")

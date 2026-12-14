@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import Icon from "./Icon";
+import { Dialog } from "./Dialog";
 import { copy } from "./clientFiles";
 
 // The parts every integration's own page is made of, in the order a page shows them: how it is doing (StatusCard),
@@ -192,17 +193,37 @@ export function NavRow({ icon, name, desc, onOpen }) {
   );
 }
 
-// A short numbered guide, as a titled group: its heading says how it stands, with a mark once every step is seen to
-// be done. `id` lets a link scroll to it.
+// A short numbered guide, as a titled group: its heading says how it stands. Once every step is seen to be done it is
+// one line with a mark, and its steps open in a dialog, to be done again. `id` lets a link scroll to it.
 export function Guide({ id, heading, state, done, intro, children }) {
+  const [steps, setSteps] = useState(false);
+  const body = (
+    <>
+      {intro && <div className="ig-guide-intro">{intro}</div>}
+      <ol className="ig-steps">{children}</ol>
+    </>
+  );
   return (
     <section id={id} className={`ob-group ig-guide${done ? " is-done" : ""}`}>
       <h2>{heading}{done && <Icon name="check" label="Done" />}</h2>
-      {state && <p className="ig-group-state">{state}</p>}
-      <div className="ob-group-rows">
-        {intro && <div className="ig-guide-intro">{intro}</div>}
-        <ol className="ig-steps">{children}</ol>
-      </div>
+      {done ? (
+        <div className="ob-group-rows">
+          <div className="ob-row">
+            <span className="ob-row-text"><small>{state}</small></span>
+            <button type="button" className="btn" onClick={() => setSteps(true)}>Steps</button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {state && <p className="ig-group-state">{state}</p>}
+          <div className="ob-group-rows">{body}</div>
+        </>
+      )}
+      {done && steps && (
+        <Dialog title={heading} onClose={() => setSteps(false)} footer={<button type="button" className="btn" onClick={() => setSteps(false)}>Close</button>}>
+          <div className="ig-guide-dialog">{body}</div>
+        </Dialog>
+      )}
     </section>
   );
 }

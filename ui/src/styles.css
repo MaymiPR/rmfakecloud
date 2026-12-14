@@ -1843,6 +1843,12 @@ tr.ob-open .row-actions svg {
   height: 1rem;
 }
 
+.ig-guide-dialog .ig-guide-intro,
+.ig-guide-dialog .ig-steps {
+  padding-left: 0;
+  padding-right: 0;
+}
+
 .ig-guide-intro {
   padding: 0.8rem 1rem 0;
   color: var(--ink-soft);

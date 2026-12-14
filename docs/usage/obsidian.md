@@ -271,7 +271,7 @@ reMarkable's Obsidian folder. It asks this server, at your address followed by `
 3. Restart xovi.
 
 A step is marked done when the server has seen it: a `config.qml` was made, the reMarkable asked. Once the reMarkable
-has used an entry the guide is marked done and says when. **Download the menu entry and icons** fetches
+has used an entry the guide is one line that says when, and **Steps** opens its steps in a dialog. **Download the menu entry and icons** fetches
 those three files again without touching the token. A new `config.qml` replaces the old one: the page asks before it
 makes one, since the file on the reMarkable stops working until the new one is in its place. The
 server answers the patch at `/obsidian/api/switch`; it needs no other port.
