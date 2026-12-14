@@ -9,6 +9,8 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- `LISTEN_ADDRESS` sets the address the HTTP and MQTT listeners bind (default `0.0.0.0`, as before). The end to
+  end and parity runs and the screenshot script bind `127.0.0.1`, so a check run does not open ports to the network.
 - **Create your account:** a server with no account opens on a page that makes the first one, its administrator,
   with the password asked twice and an optional email address, in place of a sign-in page that made it unannounced.
 - **Obsidian:** an Obsidian vault synced by Self-hosted LiveSync is kept in step with the reMarkable, as rMObsidian

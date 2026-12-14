@@ -90,14 +90,14 @@ async fn run(cfg: Arc<config::Config>) -> Result<()> {
         m.alpn_protocols.clear();
         Arc::new(m)
     });
-    if let Err(e) = app.mqtt.clone().listen(&cfg.mqtt_port, mqtt_tls).await {
+    if let Err(e) = app.mqtt.clone().listen(cfg.listen_address, &cfg.mqtt_port, mqtt_tls).await {
         tracing::error!("Failed to start MQTT broker: {e}");
     }
 
     let router = api::router(app).into_make_service_with_connect_info::<SocketAddr>();
     let port: u16 = cfg.port.parse().with_context(|| format!("invalid PORT {:?}", cfg.port))?;
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
-    tracing::info!("HTTP listening on port: {port}");
+    let addr = SocketAddr::new(cfg.listen_address, port);
+    tracing::info!("HTTP listening on {addr}");
     match tls {
         Some(tls) => {
             tracing::info!("Starting HTTPS server");
