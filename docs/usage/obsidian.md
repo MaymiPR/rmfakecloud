@@ -176,6 +176,12 @@ a second copy of a note. The handwriting of either form stays in the note's
 **Handwriting** section. A form kept this way is not listed on the **Archive** page. It goes there when its note is
 deleted or is no longer sent, so that nothing written on is deleted with a note.
 
+In the Obsidian settings, **Notes and notebooks**, **Sent notes**, a note whose other form is kept is marked
+**+ notebook** or **+ PDF**, and **Versions** under its name lists what is kept with it and since when: the notebook
+that **Edit as notebook** brings back, the PDF whose handwriting goes onto the next PDF, and any put away earlier.
+**To Archive** moves one into **Archive**, where **Restore** puts it on the reMarkable as a document of its own;
+it then no longer comes back with a switch.
+
 The plugin's **Edit as notebook** on a note that is not on the reMarkable yet (one written a moment ago, in a
 folder that is sent) waits for the note to be sent and is carried out in that same pass. A switch that has waited
 ten minutes is refused, and Recent activity says why.
