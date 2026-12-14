@@ -189,6 +189,25 @@ async fn the_flows_against_couchdb() {
     assert!(e.switch_document(nb_id, "notebook").await.unwrap().is_none());
     assert!(!e.switch_document(&pdf_id, "pdf").await.unwrap().unwrap().2);
 
+    // while everything is paused nothing is switched: a notebook made now would not be kept in step with its note
+    e.settings.paused = true;
+    let refused = e.switch_note("Notes/Trip.md", "notebook").await.unwrap_err().to_string();
+    assert!(refused.contains("paused"), "{refused}");
+    assert_eq!(e.acc.list().unwrap().docs["Obsidian/Notes/Trip"].id, pdf_id);
+    e.settings.paused = false;
+
+    // a switch that fails after the copy left the reMarkable: the note is sent again, not taken for deleted there
+    e.listing = e.acc.list().unwrap();
+    e.acc.delete(&mut e.listing, "Obsidian/Notes/Trip").unwrap();
+    e.send_again("Notes/Trip.md");
+    // the note was written a moment ago (the line typed on the reMarkable): old enough to go, for the test
+    e.refresh_index().await.unwrap();
+    e.index.get_mut("Notes/Trip.md").unwrap().mtime = OLD;
+    e.run_once().await.unwrap();
+    let listing = e.acc.list().unwrap();
+    assert_eq!(listing.docs.get("Obsidian/Notes/Trip").map(|n| n.file_type.as_str()), Some("pdf"), "{:?}", e.log);
+    assert!(!e.state.sent["Notes/Trip.md"].dropped && e.state.waiting.is_none(), "{:?}", e.log);
+
     // handwriting on the PDF comes back as an ink note beside it
     let trip = listing.docs.get("Obsidian/Notes/Trip").unwrap().clone();
     let content = e.acc.content(&trip.id).unwrap();

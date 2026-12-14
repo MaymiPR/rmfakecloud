@@ -127,7 +127,8 @@ const PAGES = {
   vault: "The vault",
 };
 const QMD = "rmobsidian-3.29.qmd";
-const QMD_URL = "https://github.com/MaymiPR/rMObsidian/releases/latest";
+// the list of releases: "latest" leaves out the release candidates, and is no page at all while there are only those
+const QMD_URL = "https://github.com/MaymiPR/rMObsidian/releases";
 const CONFIG_DIR = "/home/root/.config/rmobsidian";
 // the icons of the two archive entries in the reMarkable's More menu, as in rMObsidian's remarkable/ folder: a cloud
 // and a server, each with an arrow into it
@@ -309,12 +310,13 @@ function download(name, text) {
 
 // The menu entry on the reMarkable: the settings file comes from here, and one block of commands puts the files in
 // place from the computer they were downloaded to.
-function SwitchPage({ url }) {
+function SwitchPage({ url, hasToken, lastAsked }) {
   const [made, setMade] = useState(null);
   const [tablet, setTablet] = useState(() => { try { return localStorage.getItem("ob-tablet") || "10.11.99.1"; } catch { return "10.11.99.1"; } });
   useEffect(() => { try { localStorage.setItem("ob-tablet", tablet); } catch { /* the address is only a convenience */ } }, [tablet]);
   const make = async () => {
-    if (made && !await confirm({ title: "Make a new file?", text: "The file made before stops working; the reMarkable then needs the new one.", action: "Make a new file" })) return;
+    // a file was made before, on this page or earlier: its token stops working the moment a new one is made
+    if ((made || hasToken) && !await confirm({ title: "Make a new config.qml?", text: "The config.qml on the reMarkable stops working: its menu entries answer \"The server refused the token\" until the new file is put in place (step 4). The menu entry and the icons stay as they are.", action: "Make a new file" })) return;
     apiService.obsidianToken().then((r) => {
       setMade(r);
       download("config.qml", r.configQml);
@@ -337,10 +339,14 @@ function SwitchPage({ url }) {
           Hold a document in the reMarkable's Obsidian folder and open More: <strong>Edit as notebook</strong> or <strong>Back to PDF</strong>.
           This needs rMObsidian's menu entry on the reMarkable (software 3.29.1, with xovi and qt-resource-rebuilder). It asks this server at <code>{url}</code>.
         </p>
+        {hasToken && (
+          <Row name={lastAsked ? "The menu entry works" : "A config.qml was made"}
+            desc={lastAsked ? `The reMarkable last asked ${ago(new Date(lastAsked.at * 1000).toISOString())}: ${lastAsked.what}.` : "The reMarkable has not asked since this server started. Once the files are in place, use an entry under More and this line says so. Steps 2 to 5 can be done again with the file you have; step 1 makes a new one."} />
+        )}
         <Row name="1. The settings file and icons" desc="config.qml holds this server's address and a token for the switch only; making a new file stops the old one. Two small icons come with it, for the archive entries in the More menu.">
-          <button type="button" className="btn primary" onClick={make}><Icon name="download" />{made ? "Make and download again" : "Download config.qml"}</button>
+          <button type="button" className={`btn${hasToken && !made ? "" : " primary"}`} onClick={make}><Icon name="download" />{made ? "Make and download again" : hasToken ? "Make a new config.qml" : "Download config.qml"}</button>
         </Row>
-        <Row name="2. The menu entry" desc={`${QMD}, from the latest release of rMObsidian. Save it in the same folder as config.qml.`}>
+        <Row name="2. The menu entry" desc={`${QMD}, under Assets of the newest release of rMObsidian. Save it in the same folder as config.qml.`}>
           <a className="btn" href={QMD_URL} target="_blank" rel="noopener noreferrer"><Icon name="download" />Get {QMD}</a>
         </Row>
         <Row name="3. The reMarkable's address" desc="10.11.99.1 over the USB cable; on Wi-Fi, the address under Settings, Help, About, Copyrights and licenses. The SSH password is shown there too.">
@@ -373,6 +379,8 @@ export default function Obsidian() {
   const [list, setList] = useState(null);
   const [chooser, setChooser] = useState(null);
   const [busy, setBusy] = useState(false);
+  // sent notes with a switch or an archive under way: their buttons wait for the answer
+  const [pending, setPending] = useState({});
   const fileRef = useRef(null);
   const load = useCallback(() => {
     apiService.obsidian()
@@ -394,6 +402,10 @@ export default function Obsidian() {
   const run = (p, done) => p.then((r) => { if (done) toast.success(typeof done === "function" ? done(r) : done); load(); return r; }).catch((e) => toast.error(reason(e)));
   const change = (patch) => run(apiService.obsidianSettings(patch));
   const act = (a, done) => run(apiService.obsidianAction(a), done || ((r) => r.message || "Done"));
+  const actOn = (note, a, done) => {
+    setPending((p) => ({ ...p, [note]: a.type }));
+    return act(a, done).finally(() => setPending((p) => { const n = { ...p }; delete n[note]; return n; }));
+  };
 
   if (o === null) return <div className="page"><span className="spinner" /></div>;
   if (!o.connected) {
@@ -470,7 +482,7 @@ export default function Obsidian() {
   const archive = async (note) => {
     const name = note.split("/").pop().replace(/\.md$/, "");
     if (!await confirm({ title: `Archive "${name}"?`, text: "Its copy leaves the reMarkable and waits in Archive, where Restore brings it back. The note stays in the vault and is no longer sent.", action: "Archive" })) return;
-    act({ type: "archive", target: note }, `"${name}" is archived`);
+    actOn(note, { type: "archive", target: note }, `"${name}" is archived`);
   };
   const onOff = (v) => (v ? "on" : "off");
   const removal = s && s.deletions.removal === "permanent" && s.deletions.agreed ? "permanent" : "trash";
@@ -530,14 +542,14 @@ export default function Obsidian() {
         </Group>
         {o.sent?.length > 0 && (
           <Group heading="Sent notes">
-            <p className="ob-text">Edit as notebook swaps a sent note's PDF for a notebook holding its text, which the reMarkable's keyboard can edit; what you type goes into the note. Tables, images and code show as a one-line stand-in and stay as they are. Archive takes the copy off the reMarkable into this server's Archive; the note stays in the vault.</p>
+            <p className="ob-text">Edit as notebook swaps a sent note's PDF for a notebook holding its text, which the reMarkable's keyboard can edit; what you type goes into the note. Tables, images and code show as a one-line stand-in and stay as they are. Archive takes the copy off the reMarkable into this server's Archive; the note stays in the vault.{s.paused ? " Everything is paused: turn Pause everything off to switch a note." : ""}</p>
             <ul className="ob-list">
               {o.sent.map((n) => (
                 <li key={n.note}>
                   <span><strong>{n.note.split("/").pop().replace(/\.md$/, "")}</strong><small>{n.path}{n.notebook ? ", open as a notebook" : ""}</small></span>
                   <span className="ob-row-control">
-                    <button className="btn small" onClick={() => act({ type: "switch", target: n.note, to: n.notebook ? "pdf" : "notebook" })}>{n.notebook ? "Back to PDF" : "Edit as notebook"}</button>
-                    <button className="btn small" onClick={() => archive(n.note)}>Archive</button>
+                    <button className="btn small" disabled={!!pending[n.note] || s.paused} onClick={() => actOn(n.note, { type: "switch", target: n.note, to: n.notebook ? "pdf" : "notebook" })}>{pending[n.note] === "switch" ? "Switching..." : n.notebook ? "Back to PDF" : "Edit as notebook"}</button>
+                    <button className="btn small" disabled={!!pending[n.note]} onClick={() => archive(n.note)}>{pending[n.note] === "archive" ? "Archiving..." : "Archive"}</button>
                   </span>
                 </li>
               ))}
@@ -565,7 +577,7 @@ export default function Obsidian() {
         </Row>
       </Group>
     ),
-    switch: o.switch ? <SwitchPage url={o.switch.url} /> : <p className="muted">Not available on this server.</p>,
+    switch: o.switch ? <SwitchPage url={o.switch.url} hasToken={o.switch.token} lastAsked={o.switch.lastAsked} /> : <p className="muted">Not available on this server.</p>,
     vault: (
       <>
         <Group>

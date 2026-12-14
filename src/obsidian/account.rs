@@ -43,6 +43,8 @@ pub struct Account {
     /// lists archived documents on the web app's Archive page; without it (tests) they are archived unlisted
     db: Option<Arc<crate::db::Db>>,
     changed: bool,
+    /// what the changes are made for, in the log: a pass, or a request and where it came from
+    pub origin: String,
 }
 
 /// A text of the tablet's: what it writes into a new document's .content.
@@ -120,7 +122,13 @@ pub fn pdf_pages(content: &serde_json::Value) -> Vec<(String, Option<usize>)> {
 
 impl Account {
     pub fn new(st: Arc<Storage>, uid: &str, hub: Arc<crate::hub::Hub>, db: Option<Arc<crate::db::Db>>) -> Account {
-        Account { st, uid: uid.to_string(), hub, db, changed: false }
+        Account { st, uid: uid.to_string(), hub, db, changed: false, origin: "start".into() }
+    }
+
+    /// One line in the log per change to a document, with its id and what it is made for. Names of documents and
+    /// folders are in it, never what they hold.
+    fn audit(&self, what: std::fmt::Arguments) {
+        tracing::info!(target: crate::logging::AUDIT, "obsidian ({}) [{}]: {what}", self.uid, self.origin);
     }
 
     /// Tells the tablets to sync when something was changed since the last call.
@@ -235,6 +243,8 @@ impl Account {
             t.rehash()
         })?;
         self.changed = true;
+        let names: Vec<&str> = files.iter().map(|(n, _)| n.strip_prefix(id).unwrap_or(n).trim_start_matches(['/', '.'])).collect();
+        self.audit(format_args!("document {id}: files written ({})", names.join(", ")));
         Ok(())
     }
 
@@ -249,6 +259,7 @@ impl Account {
                 None => {
                     let d = self.st.create_blob_folder(&self.uid, part, &parent)?;
                     self.changed = true;
+                    self.audit(format_args!("folder {}: made at \"{so_far}\"", d.id));
                     listing.dirs.insert(so_far.clone(), d.id.clone());
                     d.id
                 }
@@ -268,6 +279,7 @@ impl Account {
         let d = res?;
         self.changed = true;
         let path = if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") };
+        self.audit(format_args!("document {}: made, a PDF at \"{path}\" ({} bytes)", d.id, pdf.len()));
         let node = Node { id: d.id.clone(), name: name.into(), parent, folder: false, file_type: "pdf".into(), stamp: String::new() };
         listing.by_id.insert(d.id.clone(), node.clone());
         listing.docs.insert(path, node);
@@ -313,6 +325,7 @@ impl Account {
         let d = self.st.create_from_rmdoc(&self.uid, &parent, zip.get_ref(), None)?;
         self.changed = true;
         let path = if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") };
+        self.audit(format_args!("document {}: made, a notebook at \"{path}\"", d.id));
         let node = Node { id: d.id.clone(), name: name.into(), parent, folder: false, file_type: "notebook".into(), stamp: String::new() };
         listing.by_id.insert(d.id.clone(), node.clone());
         listing.docs.insert(path, node);
@@ -327,6 +340,7 @@ impl Account {
             db.archive_add(&self.uid, id, &name, &typ, size)?;
         }
         self.changed = true;
+        self.audit(format_args!("document {id}: moved to this server's archive (\"{name}\")"));
         listing.docs.retain(|_, n| n.id != id);
         listing.by_id.remove(id);
         Ok(name)
@@ -342,6 +356,7 @@ impl Account {
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
         let parent = self.ensure_dir(listing, dir)?;
         self.st.update_blob_document(&self.uid, &doc.id, name, &parent)?;
+        self.audit(format_args!("document {}: back from this server's archive, at \"{path}\"", doc.id));
         let node = Node { id: doc.id.clone(), name: name.into(), parent, folder: false, file_type: "notebook".into(), stamp: String::new() };
         listing.by_id.insert(doc.id.clone(), node.clone());
         listing.docs.insert(path.to_string(), node);
@@ -355,6 +370,7 @@ impl Account {
         let parent = self.ensure_dir(listing, dir)?;
         self.st.update_blob_document(&self.uid, &node.id, name, &parent)?;
         self.changed = true;
+        self.audit(format_args!("document {}: moved from \"{from}\" to \"{to}\"", node.id));
         listing.docs.remove(from);
         listing.docs.insert(to.to_string(), Node { name: name.into(), parent, ..node });
         Ok(())
@@ -365,6 +381,7 @@ impl Account {
         let node = listing.docs.get(path).cloned().ok_or_else(|| anyhow!("{path} is not on the reMarkable"))?;
         self.st.update_blob_document(&self.uid, &node.id, &node.name, TRASH)?;
         self.changed = true;
+        self.audit(format_args!("document {}: moved to the reMarkable's trash (\"{path}\")", node.id));
         listing.docs.remove(path);
         Ok(())
     }
@@ -373,6 +390,7 @@ impl Account {
         let node = listing.docs.get(path).cloned().ok_or_else(|| anyhow!("{path} is not on the reMarkable"))?;
         self.st.delete_blob_document(&self.uid, &node.id)?;
         self.changed = true;
+        self.audit(format_args!("document {}: deleted (\"{path}\")", node.id));
         listing.docs.remove(path);
         listing.by_id.remove(&node.id);
         Ok(())
@@ -382,6 +400,7 @@ impl Account {
         let Some(id) = listing.dirs.get(path).cloned() else { return Ok(()) };
         self.st.delete_blob_document(&self.uid, &id)?;
         self.changed = true;
+        self.audit(format_args!("folder {id}: deleted (\"{path}\", empty)"));
         listing.dirs.remove(path);
         Ok(())
     }

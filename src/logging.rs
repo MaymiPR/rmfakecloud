@@ -11,6 +11,21 @@ use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, MakeWriter};
 use tracing_subscriber::registry::LookupSpan;
 
+/// The target of lines that say what an integration changed, and for which request. They are written at info and
+/// shown also with `LOGLEVEL=warn`, so a later look at the log can tell which request made which change. They name
+/// documents, notes and folders; never a token, an address with a key in it, or what a note holds.
+pub const AUDIT: &str = "rmfakecloud::audit";
+
+/// The level the audit lines are shown at: info, or the chosen level when that shows more. `LOGLEVEL=error` is the
+/// one way to silence them.
+fn audit_level(level: Level) -> Level {
+    if level == Level::ERROR {
+        Level::ERROR
+    } else {
+        level.max(Level::INFO)
+    }
+}
+
 struct Logrus {
     json: bool,
 }
@@ -124,10 +139,26 @@ pub fn init() {
     };
     let json = std::env::var(ENV_LOG_FORMAT).map(|f| f == "json").unwrap_or(false);
     // our own events at the chosen level, dependencies only when they have something to complain about
-    let filter = tracing_subscriber::filter::Targets::new().with_target("rmfakecloud", level).with_default(Level::WARN);
+    let filter = tracing_subscriber::filter::Targets::new().with_target("rmfakecloud", level).with_target(AUDIT, audit_level(level)).with_default(Level::WARN);
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
     let _ = tracing_subscriber::registry().with(tracing_subscriber::fmt::layer().event_format(Logrus { json }).with_writer(Tee { file }).with_filter(filter)).try_init();
 }
 
 use tracing_subscriber::Layer;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_lines_show_at_warn() {
+        assert_eq!(audit_level(Level::WARN), Level::INFO, "LOGLEVEL=warn still shows what an integration changed");
+        assert_eq!(audit_level(Level::INFO), Level::INFO);
+        assert_eq!(audit_level(Level::DEBUG), Level::DEBUG);
+        assert_eq!(audit_level(Level::ERROR), Level::ERROR, "LOGLEVEL=error silences them");
+        let filter = tracing_subscriber::filter::Targets::new().with_target("rmfakecloud", Level::WARN).with_target(AUDIT, audit_level(Level::WARN)).with_default(Level::WARN);
+        assert!(filter.would_enable(AUDIT, &Level::INFO));
+        assert!(!filter.would_enable("rmfakecloud::obsidian::engine", &Level::INFO));
+    }
+}

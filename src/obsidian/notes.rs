@@ -252,37 +252,47 @@ impl Engine {
         let first = defer_formatting(&remarkable_md, "");
         let page = rmtext::page_with_text(&first, &uuid::Uuid::parse_str(&author)?)?;
         let id = self.listing.docs.get(&old).map(|n| n.id.clone()).ok_or_else(|| anyhow!("the reMarkable does not have this note"))?;
-        let shelf = known.shelf.take();
+        // the notebook Back to PDF put away comes back while the note is as it was then. The note is read for that
+        // before the PDF leaves the reMarkable: a vault that fails to answer must not leave the note without a copy.
+        let shelf = match known.shelf.take() {
+            Some(s) if s.hash == self.note_hash(rel).await? => Some(s),
+            _ => None,
+        };
         let note_kept = if self.acc.annotated(&id) {
             format!("; {}", self.put_away(&old, &id, false).await?)
         } else {
             self.acc.delete(&mut self.listing, &old)?;
             String::new()
         };
-        // the notebook Back to PDF put away, with its handwriting, while the note is as it was then
         if let Some(shelf) = shelf {
-            if shelf.hash == self.note_hash(rel).await? {
-                match self.acc.restore(&mut self.listing, &shelf.notebook, &old) {
-                    Ok(back) => {
-                        // its ink comes back under the live name at the next look; the dated copy drawn from it goes
-                        for f in shelf.ink.iter().filter(|f| self.exists(f)).cloned().collect::<Vec<_>>() {
-                            self.delete(&f).await?;
+            match self.acc.restore(&mut self.listing, &shelf.notebook, &old) {
+                Ok(back) => {
+                    let mut record = shelf.record.clone();
+                    record.id = Some(back);
+                    record.path = old.clone();
+                    record.shelf = None;
+                    record.replaced = Some(id.clone());
+                    self.state.edit_base.insert(rel.to_string(), shelf.base.clone());
+                    self.state.sent.insert(rel.to_string(), record);
+                    // its ink comes back under the live name at the next look; the dated copy drawn from it goes
+                    for f in shelf.ink.iter().filter(|f| self.exists(f)).cloned().collect::<Vec<_>>() {
+                        if let Err(e) = self.delete(&f).await {
+                            self.say(format!("Edit: {rel}: {f} could not be taken away ({e}); it can be deleted by hand"));
                         }
-                        let mut record = shelf.record.clone();
-                        record.id = Some(back);
-                        record.path = old.clone();
-                        record.shelf = None;
-                        record.replaced = Some(id.clone());
-                        self.state.edit_base.insert(rel.to_string(), shelf.base.clone());
-                        self.state.sent.insert(rel.to_string(), record);
-                        self.say(format!("Edit: {rel}: your notebook is back on the reMarkable, with its handwriting{note_kept}"));
-                        return Ok(());
                     }
-                    Err(e) => self.say(format!("Edit: {rel}: the notebook put away before can not come back ({e}); a new one is made")),
+                    self.say(format!("Edit: {rel}: your notebook is back on the reMarkable, with its handwriting{note_kept}"));
+                    return Ok(());
                 }
+                Err(e) => self.say(format!("Edit: {rel}: the notebook put away before can not come back ({e}); a new one is made")),
             }
         }
-        let new_id = self.acc.put_notebook(&mut self.listing, &dest, &name, &page, &author, by == "tag")?;
+        let new_id = match self.acc.put_notebook(&mut self.listing, &dest, &name, &page, &author, by == "tag") {
+            Ok(id) => id,
+            Err(e) => {
+                self.send_again(rel);
+                return Err(e.context("the notebook could not be made; the PDF is sent again at the next sync"));
+            }
+        };
         self.state.edit_base.insert(rel.to_string(), md.clone());
         known.mode = Some("notebook".into());
         known.by = Some(by.into());
@@ -306,19 +316,24 @@ impl Engine {
 
     /// Swaps the notebook on the reMarkable for the PDF, drawn from the note as it is now.
     async fn make_pdf(&mut self, rel: &str, ink: bool) -> Result<()> {
-        let mut known = self.state.sent.get(rel).cloned().ok_or_else(|| anyhow!("not sent"))?;
+        let known = self.state.sent.get(rel).cloned().ok_or_else(|| anyhow!("not sent"))?;
         let path = known.path.clone();
         let folder = parent_of(&path).get(SEND_ROOT.len()..).unwrap_or("").trim_matches('/').to_string();
         let node = known.id.as_ref().and_then(|id| self.listing.by_id.get(id)).filter(|n| n.parent != super::account::TRASH).cloned().or_else(|| self.listing.docs.get(&path).cloned());
         let hash = self.note_hash(rel).await?;
         let was = node.as_ref().map(|n| n.id.clone());
-        let mut drawn = None;
         let mut shelf = None;
+        // the PDF is drawn before the notebook leaves the reMarkable: a note that cannot be read or drawn just now
+        // must not leave the note without a copy
+        let pdf = match node.as_ref().filter(|_| ink) {
+            // the notebook as it looks, typed text and handwriting
+            Some(node) => self.acc.pdf_with_ink(&node.id)?,
+            None => self.note_pdf(rel).await?,
+        };
         let note_kept = match node.filter(|_| ink) {
             Some(node) => {
-                // the PDF is the notebook as it looks, typed text and handwriting; the notebook goes to this server's
-                // archive (and comes back when switched again), its handwriting into the vault
-                drawn = Some(self.acc.pdf_with_ink(&node.id)?);
+                // the notebook goes to this server's archive (and comes back when switched again), its handwriting
+                // into the vault
                 let record = known.clone();
                 let base = self.state.edit_base.get(rel).cloned().unwrap_or_default();
                 let (said, files) = self.put_away_with(&path, &node.id, true).await?;
@@ -332,13 +347,8 @@ impl Engine {
                 String::new()
             }
         };
-        known.clear_edit();
-        known.hash = String::new();
-        self.state.sent.insert(rel.to_string(), known);
-        let pdf = match drawn {
-            Some(p) => p,
-            None => self.note_pdf(rel).await?,
-        };
+        // from here the notebook is gone: should the PDF not arrive, the note is sent again at the next pass
+        self.send_again(rel);
         let (new_path, _) = self.send_pdf(rel, &folder, pdf).await?;
         let id = self.listing.docs.get(&new_path).map(|n| n.id.clone());
         let k = self.state.sent.get_mut(rel).unwrap();
@@ -350,6 +360,19 @@ impl Engine {
         self.state.edit_base.remove(rel);
         self.say(format!("Edit: {rel}: a PDF again{note_kept}"));
         Ok(())
+    }
+
+    /// The note's copy left the reMarkable for a switch that did not finish: its record says so, and the next pass
+    /// sends the PDF again. With the gone document's id left in it, the pass would take the copy for deleted on the
+    /// reMarkable and stop syncing the note.
+    pub(super) fn send_again(&mut self, rel: &str) {
+        if let Some(k) = self.state.sent.get_mut(rel) {
+            k.clear_edit();
+            k.id = None;
+            k.hash = String::new();
+        }
+        self.state.edit_base.remove(rel);
+        self.save_state();
     }
 
     /// Keeps a note and its notebook in step; switches back to the PDF when asked (`back`), or when a notebook asked
@@ -688,6 +711,10 @@ impl Engine {
         }
         if !self.exists(rel) {
             bail!("the note is no longer in the vault");
+        }
+        if self.settings.paused {
+            // a notebook made now would not be kept in step with its note
+            bail!("syncing is paused; turn Pause everything off, then switch");
         }
         let is_notebook = known.notebook();
         // what the reMarkable holds decides: a notebook whose record says PDF (one restored from an archive made

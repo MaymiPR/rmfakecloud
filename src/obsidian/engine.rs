@@ -72,6 +72,7 @@ pub struct Engine {
     status_lines: usize,
     pub status: Value,
     pub ok: bool,
+    passes: u64,
 }
 
 /// `[\\/:*?"<>|#^\[\]]` become "-", spaces and dots at the ends go.
@@ -137,12 +138,25 @@ impl Engine {
             status_lines: 0,
             status: Value::Null,
             ok: true,
+            passes: 0,
         })
     }
 
+    /// Names what the changes from here on are made for (a pass, or a request and where it came from); every line
+    /// of the log carries it, so each change can be traced to what asked for it.
+    pub fn begin(&mut self, origin: impl Into<String>) {
+        self.acc.origin = origin.into();
+    }
+
+    /// A line for the log only: a request as it came in, or how it was answered.
+    pub fn audit(&self, msg: impl std::fmt::Display) {
+        tracing::info!(target: crate::logging::AUDIT, "obsidian ({}) [{}]: {msg}", self.uid, self.acc.origin);
+    }
+
+    /// A line for the recent activity the user reads, and for the log.
     pub fn say(&mut self, msg: impl Into<String>) {
         let msg = msg.into();
-        tracing::info!("obsidian ({}): {msg}", self.uid);
+        self.audit(&msg);
         let line = format!("{} {msg}", chrono::Local::now().format("%H:%M:%S"));
         self.log.push_back(line);
         while self.log.len() > 30 {
@@ -728,8 +742,11 @@ impl Engine {
             if self.state.done.contains(&r.id) {
                 continue;
             }
+            let pass = std::mem::replace(&mut self.acc.origin, format!("plugin request {}", r.id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(40).collect::<String>()));
+            self.audit(format!("asked for: {}{}{}", r.typ, r.target.as_ref().map(|t| format!(" \"{t}\"")).unwrap_or_default(), r.to.as_ref().map(|t| format!(" to {t}")).unwrap_or_default()));
             self.request(&r.typ, r.target.as_deref(), r.kind.as_deref(), r.to.as_deref(), "the plugin").await;
             self.state.done.push(r.id);
+            self.acc.origin = pass;
         }
         let n = self.state.done.len();
         if n > 50 {
@@ -899,6 +916,8 @@ impl Engine {
     }
 
     pub async fn run_once(&mut self) -> Result<()> {
+        self.passes += 1;
+        self.begin(format!("pass {}", self.passes));
         self.refresh_index().await?;
         self.listing = self.acc.list()?;
         self.revive_restored();
