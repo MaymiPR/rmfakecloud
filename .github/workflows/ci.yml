@@ -87,6 +87,9 @@ jobs:
       - name: Unit tests
         run: cargo test --locked
 
+      - name: The client files the web ui offers can be fetched
+        run: scripts/check_client_pins.sh
+
   parity:
     name: Parity with the Go server
     needs: changes
