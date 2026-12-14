@@ -352,14 +352,15 @@ A vault the server cannot read, for example after the passphrase changed, is ref
 
 ## The Home cloud panel on the reMarkable
 
-[`tablet/homecloud-3.29.qmd`](../../tablet/homecloud-3.29.qmd) adds a panel at the end of the reMarkable's
-**Settings**, **Cloud**, for software 3.29.1 with [xovi](https://github.com/asivery/xovi) and its
-qt-resource-rebuilder. It reads the address and token of the menu entry's `config.qml` and shows:
+[`tablet/homecloud-3.29.qmd`](../../tablet/homecloud-3.29.qmd) changes the reMarkable's **Settings**, **Cloud**,
+for software 3.29.1 with [xovi](https://github.com/asivery/xovi) and its qt-resource-rebuilder. The page reads:
 
-- whether this server answers, with its version, or that it refused the token or cannot be reached;
-- whether the reMarkable is syncing, or that its last sync check failed;
-- **Sync now**, the reMarkable's own sync check, as **Check sync** above it;
-- **Pause Obsidian sync**, the switch for **Pause everything**.
+1. **Home cloud**: the reMarkable's own **Cloud connection** panel under this name, its **Check sync** button
+   labelled **Sync now**. What the button does and the sync result it shows stay the reMarkable's.
+2. **Server**: whether this server answers, with its version, or that it refused the token or cannot be reached.
+3. **Obsidian sync**: the switch for **Pause everything**.
+
+The two panels below read the address and token of the menu entry's `config.qml`.
 
 It asks the server when the page opens and every 30 seconds while it stays open. To install it, copy it next to
 the menu entry's patch and restart xovi:
