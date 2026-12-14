@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useHistory, useParams } from "react-router-dom";
 import apiService from "../services/api.service";
 import Icon from "../ui/Icon";
@@ -193,7 +193,7 @@ function Status({ o, st }) {
     ...(counts.asNotebook > 0 ? [[counts.asNotebook, "open as a notebook"]] : []),
   ] : [];
   return (
-    <StatusCard mood={state.mood} title={state.title} line={line} error={o.error} chips={chips}>
+    <StatusCard mood={state.mood} line={line} error={o.error} chips={chips}>
       {st?.log?.length > 0 && (
         <details className="ob-log">
           <summary>Recent activity</summary>
@@ -257,7 +257,6 @@ function MenuGuide({ url, hasToken, lastAsked, open, server }) {
     setBusy(false);
   };
   const commands = [
-    `cd ~/Downloads`,
     `ssh ${at} "mkdir -p ${CONFIG_DIR} ${QMD_DIR}"`,
     `scp config.qml archive-cloud.svg archive-server.svg ${QMD} ${at}:/tmp/`,
     `ssh ${at} "cd /tmp && mv config.qml archive-cloud.svg archive-server.svg ${CONFIG_DIR}/ && chmod 600 ${CONFIG_DIR}/config.qml && mv ${QMD} ${QMD_DIR}/"`,
@@ -278,7 +277,7 @@ function MenuGuide({ url, hasToken, lastAsked, open, server }) {
         <More label="Without the menu entry">Tag a sent document <strong>Edit</strong> on the reMarkable for a notebook, and remove the tag for the PDF. Or use the buttons under {PAGES.notes}, Sent notes.</More>
         </Mores>
       </>}>
-      <Step n={1} name="Download the files" done={has} desc={`config.qml, two icons and ${QMD}, into your downloads folder.`}
+      <Step n={1} name="Download the files" done={has} desc={`config.qml, two icons and ${QMD}.`}
         more={<>
           <p>config.qml holds this server's address and a token for the switch only. The two icons are for the archive entries in the More menu.</p>
           <p>{QMD} is rMObsidian's menu entry at the version this server ({server || "rmfakecloud"}) answers, commit <code>{RMOBSIDIAN.ref.slice(0, 8)}</code>. It is fetched from GitHub, or <a href={RMOBSIDIAN.url} target="_blank" rel="noopener noreferrer">open {QMD}</a> and save it under that name.</p>
@@ -310,11 +309,9 @@ export default function Obsidian() {
   const [compare, setCompare] = useState(null);
   const [list, setList] = useState(null);
   const [chooser, setChooser] = useState(null);
-  const [busy, setBusy] = useState(false);
   // sent notes with a switch or an archive under way: their buttons wait for the answer
   const [pending, setPending] = useState({});
   const [foldPlan, setFoldPlan] = useState(null);
-  const fileRef = useRef(null);
   const load = useCallback(() => {
     apiService.obsidian()
       // during a sync the server sends only the status: the settings shown stay as they were
@@ -376,12 +373,7 @@ export default function Obsidian() {
       history.push("/integrations");
     }).catch((e) => toast.error(reason(e)));
   };
-  const migrate = async (file) => {
-    if (!file) return;
-    setBusy(true);
-    const text = await file.text();
-    run(apiService.obsidianMigrate(text), (r) => `Brought over ${r.notebooks} notebook(s) and ${r.notes} note(s)`).finally(() => { setBusy(false); if (fileRef.current) fileRef.current.value = ""; });
-  };
+
   const choosePermanent = async (v) => {
     if (v === "trash") return change({ deletions: { removal: "trash", agreed: false } });
     if (await confirm({ title: "Delete for good?", text: "Anything removed is deleted at once, on the reMarkable and in the vault. There is no trash and no way to bring it back. Documents with your handwriting are still kept, and large removals still wait for your OK.", action: "Delete for good", danger: true })) {
@@ -447,6 +439,9 @@ export default function Obsidian() {
       )}
       <Group>
         <Toggle label="Pause everything" help="Nothing syncs until you turn this off." more="Nothing is sent to the reMarkable or brought into the vault. Use it while you reorganize folders." checked={s.paused} onChange={(v) => change({ paused: v })} />
+      </Group>
+      {o.switch && <MenuGuide url={o.switch.url} hasToken={o.switch.token} lastAsked={o.switch.lastAsked} open={route === "switch"} server={st?.server} />}
+      <Group>
         <Row name="Send to the reMarkable" desc={summary(explicitOf("send"), foldersOf("send"))}>
           <button type="button" className="btn" onClick={() => setChooser("send")}>Choose folders</button>
         </Row>
@@ -454,7 +449,6 @@ export default function Obsidian() {
           <button type="button" className="btn" onClick={() => setChooser("import")}>Choose folders</button>
         </Row>
       </Group>
-      {o.switch && <MenuGuide url={o.switch.url} hasToken={o.switch.token} lastAsked={o.switch.lastAsked} open={route === "switch"} server={st?.server} />}
       {o.fold?.count > 0 && (
         <div className="ob-alert ob-note" role="status">
           <strong>Handwriting is shown inside each note now</strong>
@@ -477,10 +471,6 @@ export default function Obsidian() {
         {!o.switch && <Row name="Switch notes on the reMarkable" desc="Not available on this server." />}
         <Monitor label="Call an address after every good sync" value={o.heartbeat} more="At most once a minute, for a monitor that warns when the calls stop (an Uptime Kuma push monitor, for example)."
           onSave={(url) => run(apiService.obsidianHeartbeat(url), url ? "Saved: it is called after the next good sync" : "No address is called")} />
-        <Row name="Bring over rMObsidian's state" desc="For a move from the rMObsidian Server." more="Stop it, then bring over its state.json once, before the first sync, so nothing is brought in or sent twice.">
-          <button className="btn" disabled={busy} onClick={() => fileRef.current?.click()}>Choose state.json</button>
-          <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={(e) => migrate(e.target.files[0])} />
-        </Row>
         {o.fold?.saved?.length > 0 && (
           <Row name="What the fold took out of the vault" desc={`Saved on this server: ${o.fold.saved.length === 1 ? "1 zip" : `${o.fold.saved.length} zips`}, each file at the path it had.`} more="Unzipped into the vault, the files are back where they were.">
             <button className="btn" onClick={() => apiService.obsidianFolded(o.fold.saved[0]).then((blob) => saveBlob(blob, `folded ${o.fold.saved[0]}`)).catch((x) => toast.error(reason(x)))}>Download</button>
@@ -551,7 +541,7 @@ export default function Obsidian() {
   };
 
   return (
-    <IntegrationPage title={page ? PAGES[page] : "Obsidian"} onBack={page ? () => go(null) : null}
+    <IntegrationPage title={page ? PAGES[page] : "Obsidian"} status={page ? null : obsidianState(o)} onBack={page ? () => go(null) : null}
       trail={page ? [{ to: "/integrations/obsidian", label: "Obsidian" }, { label: PAGES[page] }] : [{ label: "Obsidian" }]}
       actions={!page && <button className="btn" onClick={() => act({ type: "sync" }, "Syncing now")}><Icon name="refresh" />Sync now</button>}>
       {!s && <Status o={o} st={st} />}

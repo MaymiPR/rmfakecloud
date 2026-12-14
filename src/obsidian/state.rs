@@ -329,39 +329,6 @@ pub struct State {
     pub note_folders: BTreeSet<String>,
 }
 
-impl State {
-    /// rMObsidian's state.json brought over. Its folder choices lived in the settings file already; what it knew
-    /// of notebooks, ink, the trash and conflicts carries over; its sent notes go to the note records
-    /// (`sent_from_rmobsidian`).
-    pub fn from_rmobsidian(v: &Value) -> anyhow::Result<State> {
-        let mut s: State = serde_json::from_value(json!({
-            "notebooks": v.get("notebooks").cloned().unwrap_or(json!({})),
-            "ink": v.get("ink").cloned().unwrap_or(json!({})),
-            "trash": v.get("trash").cloned().unwrap_or(json!([])),
-            "conflicts": v.get("conflicts").cloned().unwrap_or(json!([])),
-            "done": v.get("done").cloned().unwrap_or(json!([])),
-        }))?;
-        // the stamps were rmapi's ("version|modified"): every notebook and ink note is looked at again once
-        for nb in s.notebooks.values_mut() {
-            nb.stamp = None;
-        }
-        for ink in s.ink.values_mut() {
-            ink.stamp.clear();
-        }
-        Ok(s)
-    }
-
-    /// rMObsidian's sent notes, put into the note records.
-    pub fn sent_from_rmobsidian(v: &Value, notes: &mut Notes) -> anyhow::Result<usize> {
-        let n = notes.take_old(v.get("sent"), None)?;
-        // a notebook being edited is compared again with the note as it is now
-        for r in notes.values_mut().filter(|r| r.notebook()) {
-            r.seen = None;
-        }
-        Ok(n)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,21 +353,6 @@ mod tests {
         let explicit: BTreeMap<String, bool> = [("A".to_string(), true), ("A/B/C".to_string(), false)].into();
         let got = chosen(&explicit, ["A", "A/B", "A/B/C", "A/B/C/D", "Z"].map(String::from));
         assert_eq!(got.into_iter().collect::<Vec<_>>(), ["A", "A/B"]);
-    }
-
-    #[test]
-    fn rmobsidian_state_carries_over() {
-        let old = json!({"folders": {}, "notebooks": {"n1": {"stamp": "3|x", "dir": "reMarkable/Nb", "pages": {"p": {"name": "Page 01", "text": "t", "written": "w"}}, "on": true}},
-            "sent": {"a.md": {"hash": "h", "path": "Obsidian/a", "mode": "notebook", "seen": "1|y"}}, "trash": [{"id": "t", "where": "vault", "path": "p", "from": "f", "at": 1}]});
-        let s = State::from_rmobsidian(&old).unwrap();
-        assert_eq!(s.notebooks["n1"].dir.as_deref(), Some("reMarkable/Nb"));
-        assert_eq!(s.notebooks["n1"].stamp, None);
-        assert_eq!(s.notebooks["n1"].pages["p"].text, "t");
-        let dir = tempfile::tempdir().unwrap();
-        let mut notes = Notes::open(Notes::file(dir.path()), "obsidian");
-        assert_eq!(State::sent_from_rmobsidian(&old, &mut notes).unwrap(), 1);
-        assert!(notes["a.md"].notebook() && notes["a.md"].seen.is_none() && notes["a.md"].path == "Obsidian/a");
-        assert_eq!(s.trash.len(), 1);
     }
 
     #[test]

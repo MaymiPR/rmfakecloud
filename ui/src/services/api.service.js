@@ -212,10 +212,6 @@ class ApiServices {
     return fetch(`${constants.ROOT_URL}/obsidian/folded/${encodeURIComponent(name)}`, { headers: this.header() })
       .then(async (r) => { await handleError(r); return r.blob(); });
   }
-  obsidianMigrate(text) {
-    return fetch(`${constants.ROOT_URL}/obsidian/migrate`, { method: "POST", headers: this.header(), body: text })
-      .then(async (r) => { await handleError(r); return r.json(); });
-  }
   searchText(q) { return this.getJson(`search?q=${encodeURIComponent(q)}`); }
   startOAuth(provider, body) {
     return fetch(`${constants.ROOT_URL}/integrations/oauth/${provider}/start`, { method: "POST", headers: this.header(), body: JSON.stringify(body) })

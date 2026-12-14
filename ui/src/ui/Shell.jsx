@@ -7,7 +7,7 @@ import Icon from "./Icon";
 import Logo from "./Logo";
 import Menu from "./Menu";
 import { useLiveReload } from "./live";
-import { ago } from "./time";
+import { ago, fullDate } from "./time";
 import { confirm } from "./Dialog";
 import { toast, reason } from "./toast";
 
@@ -31,8 +31,9 @@ function useTheme() {
   return [theme, cycle];
 }
 
-// The tablet that talked to the server last, with how long ago that was.
-function TabletStatus() {
+// The tablet that talked to the server last, as a dot by the version: filled when it synced in the last 15 minutes,
+// hollow otherwise. Its words, with the exact time, are its title and its label; it opens Devices.
+function TabletDot() {
   const [devices, setDevices] = useState(null);
   const [, tick] = useState(0);
   const load = useCallback(() => {
@@ -47,23 +48,11 @@ function TabletStatus() {
   if (devices === null) return null;
   const seen = (d) => new Date(d.lastSeen || d.pairedAt || 0).getTime();
   const latest = [...devices].sort((a, b) => seen(b) - seen(a))[0];
-  if (!latest) {
-    return (
-      <Link className="tablet" to="/devices">
-        <span className="dot" />
-        <strong>No tablet paired</strong>
-        <small>Pair one to start syncing</small>
-      </Link>
-    );
-  }
-  const fresh = Date.now() - seen(latest) < 15 * 60 * 1000;
-  return (
-    <Link className="tablet" to="/devices">
-      <span className={`dot ${fresh ? "fresh" : ""}`} />
-      <strong>{latest.description || "Tablet"}</strong>
-      <small>{latest.lastSeen ? `Synced ${ago(latest.lastSeen)}` : "Paired, not synced yet"}</small>
-    </Link>
-  );
+  const fresh = !!latest?.lastSeen && Date.now() - seen(latest) < 15 * 60 * 1000;
+  const label = !latest ? "No tablet paired"
+    : latest.lastSeen ? `${latest.description || "Tablet"}: synced ${ago(latest.lastSeen)}, ${fullDate(latest.lastSeen)}`
+      : `${latest.description || "Tablet"}: paired, not synced yet`;
+  return <Link className={`tablet-dot${fresh ? " fresh" : ""}`} to="/devices" aria-label={label} title={label} />;
 }
 
 // Passcode resets asked for on a tablet wait here until someone approves them.
@@ -90,21 +79,25 @@ function PasscodeResets() {
   ));
 }
 
-// Which server runs, at a glance: the version, and the commit for a build between releases.
+// Which server runs, at a glance: the version, and the commit for a build between releases; before it, whether the
+// tablet synced lately.
 function ServerVersion() {
   const [v, setV] = useState(null);
   useEffect(() => {
     apiService.version().then(setV).catch(() => setV(null));
   }, []);
-  if (!v) return null;
+  if (!v) return <div className="server-line"><TabletDot /></div>;
   const built = v.built && !Number.isNaN(Date.parse(v.built)) ? new Date(v.built) : null;
   const release = `https://github.com/MaymiPR/rmfakecloud-rs/releases/tag/${v.version}`;
   return (
+    <div className="server-line">
+    <TabletDot />
     <a className="server-version" href={release} target="_blank" rel="noopener noreferrer"
       title={`${v.name} ${v.version}${v.channel ? `, the ${v.channel} image` : ""}${v.revision ? `, build ${v.revision}` : ""}${built ? `, made ${built.toLocaleString()}` : ""}: opens the release notes of ${v.version}`}>
       {v.version}
       {v.channel && <span className="server-channel">{v.channel}{built ? `, ${built.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${built.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}` : v.revision ? ` ${v.revision}` : ""}</span>}
     </a>
+    </div>
   );
 }
 
@@ -144,7 +137,6 @@ export default function Shell({ children }) {
         </nav>
         {admin && <nav aria-label="Server">{item("/admin", "users", "Users and server")}</nav>}
         <div className="side-end">
-          <TabletStatus />
           <ServerVersion />
           <div className="who">
             <Menu up className="btn quiet" label="Account menu" button={<><Icon name="user" />{user.UserID}</>}

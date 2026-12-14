@@ -25,9 +25,19 @@ export function Mores({ children }) {
   return <div className="ig-mores">{children}</div>;
 }
 
-// The page of an integration: where it is, its name, and what can be done with all of it.
+// How an integration is doing, as one dot before its name: filled when it runs, a ring when it is paused, a square
+// when something needs a look, hollow and grey while it starts or is off. The words are in its title and its label,
+// so the dot never says it by colour alone. `state` is { mood, title } (see integrationStates.js), or { mood: "off" }.
+const DOT = { ok: "on", paused: "paused", warn: "error", off: "off", "": "off" };
+export function StatusDot({ state, className = "" }) {
+  const kind = DOT[state?.mood || ""] || "off";
+  const label = `Status: ${state?.title || "off"}`;
+  return <span className={`ig-dot ${kind} ${className}`} role="img" aria-label={label} title={label} />;
+}
+
+// The page of an integration: where it is, its name with how it is doing, and what can be done with all of it.
 // `trail` is the way back: [{ to, label }, ...], the last one being this page.
-export function IntegrationPage({ title, trail, onBack, actions, children }) {
+export function IntegrationPage({ title, status, trail, onBack, actions, children }) {
   return (
     <div className="page ob">
       <nav className="crumbs" aria-label="You are here">
@@ -42,7 +52,7 @@ export function IntegrationPage({ title, trail, onBack, actions, children }) {
       <div className="page-head">
         <div>
           {onBack && <button type="button" className="btn quiet ob-back" onClick={onBack}><Icon name="left" />Back</button>}
-          <h1>{title}</h1>
+          <h1>{status && <StatusDot state={status} />}{title}</h1>
         </div>
         {actions && <div className="actions">{actions}</div>}
       </div>
@@ -66,18 +76,12 @@ export function NotConnected({ title, heading, text }) {
   );
 }
 
-// How the integration is doing: one word, one line on what it last did, and a few counts.
-// mood: "ok", "warn", "paused" or "" while starting. chips: [[count, text], ...].
-export function StatusCard({ mood = "", title, line, error, chips = [], children }) {
+// What the integration last did, in one line, and a few counts. How it is doing is the dot before the page's title;
+// `mood` ("ok", "warn", "paused" or "" while starting) only marks the card. chips: [[count, text], ...].
+export function StatusCard({ mood = "", line, error, chips = [], children }) {
   return (
     <div className={`ob-status ${mood}`} role="status">
-      <div className="ob-status-head">
-        <span className="ob-status-icon"><Icon name={mood === "ok" ? "check" : "sync"} /></span>
-        <div>
-          <strong>{title}</strong>
-          {line && <div className="muted">{line}</div>}
-        </div>
-      </div>
+      {line && <div className="ob-status-line muted">{line}</div>}
       {error && <div className="notice error">{error}</div>}
       {chips.length > 0 && (
         <ul className="ob-chips">
@@ -234,13 +238,16 @@ export function Advanced({ state, open, children }) {
   );
 }
 
-// Lines for a terminal, with a button that copies them.
-export function Commands({ text, label = "Commands" }) {
+// Lines for a terminal, with a button that copies them, under one line that says where to run them.
+export function Commands({ text, label = "Commands", where = TERMINAL_WHERE }) {
   return (
+    <>
+    {where && <small className="ig-commands-where">{where}</small>}
     <div className="copy-line">
       <pre aria-label={label}>{text}</pre>
       <button type="button" className="btn" onClick={() => copy(text)}>Copy</button>
     </div>
+    </>
   );
 }
 
@@ -255,7 +262,9 @@ export function TabletField({ value, onChange }) {
 }
 
 export const TABLET_HELP = "10.11.99.1 over the USB cable. On Wi-Fi, the address under Settings, Help, About, Copyrights and licenses on the reMarkable. The SSH password is shown there too.";
-export const TERMINAL_HELP = "Run them in a terminal on the computer that downloaded the files (on Windows, PowerShell). Each command asks for the reMarkable's SSH password. Change the first line if your downloads go elsewhere.";
+export const TERMINAL_HELP = "Each command asks for the reMarkable's SSH password. On Windows, use PowerShell.";
+// Said once above the commands: where to run them.
+export const TERMINAL_WHERE = "Open a terminal in the folder the downloaded files are in, then run:";
 
 // A setting that is one line of text, saved with its button: its name, one line about it, the box.
 export function TextSetting({ label, desc, more, value, onSave, type = "text", name, placeholder }) {
@@ -278,16 +287,16 @@ export function Monitor({ label, more, value, onSave }) {
   return <TextSetting label={label} desc="Empty: no address is called." more={more} value={value} onSave={onSave} type="url" placeholder="https://status.example.com/api/push/CHANGE_ME?status=up&msg=OK" />;
 }
 
-// An integration with a page of its own, as a row of the Integrations list.
+// An integration with a page of its own, as a row of the Integrations list, its dot before its name.
 export function IntegrationRow({ to, icon, name, kind, state, className = "", onOpen }) {
   return (
     <tr className={`ob-open ${className}`} onClick={onOpen}>
       <td>
         <Link className="name-cell" to={to} onClick={(e) => e.stopPropagation()}>
-          <Icon name={icon} /><span>{name}</span>
+          <StatusDot state={state} /><Icon name={icon} /><span>{name}</span>
         </Link>
       </td>
-      <td className="num">{kind}{state && <span className={`ig-state ${state.mood}`}>{state.text}</span>}</td>
+      <td className="num">{kind}</td>
       <td className="row-actions"><Icon name="right" /></td>
     </tr>
   );

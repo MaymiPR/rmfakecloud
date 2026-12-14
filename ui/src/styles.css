@@ -401,43 +401,34 @@ input[type="radio"] {
   gap: 0.5rem;
 }
 
-.tablet {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  column-gap: 0.6rem;
+/* the version line, with a dot before it for the tablet's last sync */
+.server-line {
+  display: flex;
   align-items: center;
-  padding: 0.6rem;
-  border-radius: var(--radius);
-  color: var(--ink);
-  text-decoration: none;
-  line-height: 1.3;
+  gap: 0.15rem;
+  padding-left: 0.6rem;
 }
 
-.tablet:hover {
-  background: var(--paper);
+.server-line .server-version {
+  padding-left: 0.3rem;
 }
 
-.tablet .dot {
-  width: 0.5rem;
-  height: 0.5rem;
+.tablet-dot {
+  flex: none;
+  width: 0.55rem;
+  height: 0.55rem;
   border-radius: 50%;
-  background: var(--ink-soft);
+  border: 1.5px solid var(--ink-soft);
 }
 
-.tablet .dot.fresh {
+.tablet-dot.fresh {
+  border-color: var(--ok);
   background: var(--ok);
 }
 
-.tablet strong {
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tablet small {
-  grid-column: 2;
-  color: var(--ink-soft);
+.tablet-dot:focus-visible {
+  outline: 2px solid var(--pen);
+  outline-offset: 2px;
 }
 
 .who {
@@ -1398,32 +1389,10 @@ input.ob-switch:checked::after {
 }
 
 .ob-status {
-  padding: 0.9rem 1rem;
+  padding: 0.75rem 1rem;
   border-radius: var(--radius);
   background: var(--panel);
   max-width: 48rem;
-}
-
-.ob-status-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.6rem;
-}
-
-.ob-status .dot {
-  width: 0.6rem;
-  height: 0.6rem;
-  border-radius: 50%;
-  background: var(--ink-soft);
-}
-
-.ob-status.ok .dot {
-  background: var(--ok);
-}
-
-.ob-status.warn .dot {
-  background: var(--danger);
 }
 
 .ob-status .notice.error {
@@ -1670,29 +1639,6 @@ button.ob-nav .ob-row-text {
 button.ob-nav > svg {
   flex: none;
   color: var(--ink-soft);
-}
-
-.ob-status-head > div {
-  display: grid;
-  gap: 0.1rem;
-}
-
-.ob-status-icon {
-  display: grid;
-  place-items: center;
-  width: 2rem;
-  height: 2rem;
-  border-radius: 50%;
-  background: var(--paper);
-  color: var(--ink-soft);
-}
-
-.ob-status.ok .ob-status-icon {
-  color: var(--ok);
-}
-
-.ob-status.warn .ob-status-icon {
-  color: var(--danger);
 }
 
 .ob-back {
@@ -2032,23 +1978,42 @@ tr.ob-open .row-actions svg {
   background: var(--panel);
 }
 
-/* how an integration is doing, beside its kind in the list */
-.ig-state {
-  margin-left: 0.6rem;
-  padding: 0.1rem 0.5rem;
-  border-radius: 999px;
-  background: var(--panel);
-  color: var(--ink-soft);
-  font-size: 0.85rem;
-  white-space: nowrap;
+/* how an integration is doing: one dot before its name. Each state has its own shape, so colour is not the only
+   sign: on is a filled circle, paused a ring, an error a square, off or starting a dashed ring. */
+.ig-dot {
+  display: inline-block;
+  flex: none;
+  width: 0.6rem;
+  height: 0.6rem;
+  margin-right: 0.55rem;
+  border-radius: 50%;
+  vertical-align: middle;
+  box-sizing: border-box;
 }
 
-.ig-state.ok {
-  color: var(--ok);
+.ig-dot.on {
+  background: var(--ok);
 }
 
-.ig-state.warn {
-  color: var(--danger);
+.ig-dot.paused {
+  border: 2px solid var(--ink-soft);
+}
+
+.ig-dot.error {
+  border-radius: 2px;
+  background: var(--danger);
+}
+
+.ig-dot.off {
+  border: 1.5px dashed var(--ink-soft);
+}
+
+h1 .ig-dot {
+  position: relative;
+  top: -0.15em;
+  width: 0.7rem;
+  height: 0.7rem;
+  margin-right: 0.6rem;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2138,10 +2103,3 @@ tr.ob-open .row-actions svg {
   min-width: 0;
 }
 
-.ob-status-head {
-  flex-wrap: nowrap;
-}
-
-.ob-status-head > div {
-  min-width: 0;
-}
