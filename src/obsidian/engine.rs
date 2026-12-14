@@ -27,6 +27,8 @@ const STATUS_EVERY: f64 = 300.0;
 const STATUS_LOG_EVERY: f64 = 20.0;
 pub const WRITEBACK_SETTLE: f64 = 3.0;
 pub const SEND_SETTLE: f64 = 10.0;
+/// How long a switch asked for from the plugin waits for its note to reach the reMarkable.
+pub const SWITCH_WAIT: f64 = 600.0;
 pub const FORMAT_DELAY: f64 = 10.0;
 pub const OLD_IMAGE_GRACE: f64 = 600.0;
 
@@ -73,6 +75,8 @@ pub struct Engine {
     pub status: Value,
     pub ok: bool,
     passes: u64,
+    /// switches the plugin asked for of notes that are not on the reMarkable yet: request id -> when first seen
+    switch_waits: std::collections::HashMap<String, f64>,
 }
 
 /// `[\\/:*?"<>|#^\[\]]` become "-", spaces and dots at the ends go.
@@ -139,6 +143,7 @@ impl Engine {
             status: Value::Null,
             ok: true,
             passes: 0,
+            switch_waits: Default::default(),
         })
     }
 
@@ -743,7 +748,23 @@ impl Engine {
                 continue;
             }
             let pass = std::mem::replace(&mut self.acc.origin, format!("plugin request {}", r.id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(40).collect::<String>()));
-            self.audit(format!("asked for: {}{}{}", r.typ, r.target.as_ref().map(|t| format!(" \"{t}\"")).unwrap_or_default(), r.to.as_ref().map(|t| format!(" to {t}")).unwrap_or_default()));
+            let waited = self.switch_waits.get(&r.id).copied();
+            if waited.is_none() {
+                self.audit(format!("asked for: {}{}{}", r.typ, r.target.as_ref().map(|t| format!(" \"{t}\"")).unwrap_or_default(), r.to.as_ref().map(|t| format!(" to {t}")).unwrap_or_default()));
+            }
+            // a note the plugin's command was used on before it reached the reMarkable: the plugin has said the
+            // switch follows, so it does, once the note is sent
+            if let Some(t) = r.target.as_deref().filter(|t| r.typ == "switch" && self.switch_waits_for(t)) {
+                if waited.is_none_or(|since| now() - since < SWITCH_WAIT) {
+                    if waited.is_none() {
+                        self.switch_waits.insert(r.id.clone(), now());
+                        self.say(format!("Edit: {t}: not on the reMarkable yet; it is switched as soon as it is sent"));
+                    }
+                    self.acc.origin = pass;
+                    continue;
+                }
+            }
+            self.switch_waits.remove(&r.id);
             self.request(&r.typ, r.target.as_deref(), r.kind.as_deref(), r.to.as_deref(), "the plugin").await;
             self.state.done.push(r.id);
             self.acc.origin = pass;
@@ -751,6 +772,22 @@ impl Engine {
         let n = self.state.done.len();
         if n > 50 {
             self.state.done.drain(..n - 50);
+        }
+    }
+
+    /// A note that is about to be sent (it is in a folder that is sent, and syncing is not paused) and is not on the
+    /// reMarkable yet: a switch of it can only be carried out after the send.
+    fn switch_waits_for(&self, rel: &str) -> bool {
+        if self.settings.paused || !rel.ends_with(".md") || !self.exists(rel) {
+            return false;
+        }
+        let ticked = chosen(&self.settings.send, self.vault_folders());
+        if !ticked.contains(parent_of(rel)) && !ticked.contains(parent_of(parent_of(rel))) {
+            return false;
+        }
+        match self.state.sent.get(rel) {
+            None => true,
+            Some(k) => !k.dropped && !k.archived && !self.listing.docs.contains_key(&k.path),
         }
     }
 
@@ -934,6 +971,10 @@ impl Engine {
         }
         if let Err(e) = self.send_notes().await {
             self.say(format!("Send: ERROR {e}"));
+        }
+        if !self.switch_waits.is_empty() {
+            // what was just sent can be switched now, before the reMarkable has fetched the PDF
+            self.handle_requests().await;
         }
         if let Err(e) = self.edit_switch().await {
             self.say(format!("Edit: ERROR {e}"));

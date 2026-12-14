@@ -109,6 +109,10 @@ a PDF of the notebook as it looks, typed text and handwriting, and the notebook 
 notebook** again, with the note unchanged, brings that same notebook back with its handwriting. A PDF written on goes
 to **Archive** and its handwriting into the vault; the reMarkable never holds a second copy of a note.
 
+The plugin's **Edit as notebook** on a note that is not on the reMarkable yet (one written a moment ago, in a
+folder that is sent) waits for the note to be sent and is carried out in that same pass. A switch that has waited
+ten minutes is refused, and Recent activity says why.
+
 Without the patch, the reMarkable's own tags do the same: tag the sent document `Edit` for a notebook, remove the tag
 for the PDF.
 
