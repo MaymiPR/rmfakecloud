@@ -126,7 +126,7 @@ copied. They are kept in the `templates` folder of the data folder, and they are
 
 Typed text in PDFs is set in free fonts that come with the server. Beside `templates`, the data folder has a `fonts`
 folder where the server's owner may place their own copies of the reMarkable's fonts as `.ttf`, `.otf` or `.ttc`
-files; typed text is then set in them. They are read when the server starts, the log names the folder and how many
+files; typed text is then set in them, and so are the PDFs of notes sent from an Obsidian vault. They are read when the server starts, the log names the folder and how many
 faces it found (`Fonts: /data/fonts (6 faces)`), and **Users and server**, **Page templates** lists them.
 
 **Check:** **Page templates** lists them, and a notebook written on a planner template shows the planner in the web
