@@ -93,6 +93,22 @@ certificate authority, and no device on that network can reach reMarkable's clou
 
 **Check:** **Devices** lists the reMarkable, and the reMarkable's sync status shows no error.
 
+### From a terminal, with "Add a tablet"
+
+On a reMarkable with SSH and rmfakecloud-proxy installed, **Devices**, **Add a tablet** downloads
+`homecloud-setup.sh` from this server ([`tablet/setup.sh`](../../tablet/setup.sh) with the reMarkable patches
+added) and shows two commands for a computer: they copy it to `/home/root/` on the reMarkable and run it there with
+the pairing code. The script prints each change and makes it only after `y`:
+
+1. the Home cloud panel and pairing patches into xovi's `qt-resource-rebuilder` folder, when xovi is there;
+2. the cloud proxy's step, `/home/root/rmfakecloud/install.sh install <address>`, which writes the hosts entries, the
+   certificate authority and the proxy's service, with the address it asks for (this server's, by default);
+3. the pairing code into `/home/root/.config/homecloud/pair-code`, for the pairing patch.
+
+It never touches the bootloader, the partitions, the update mechanism or the firmware. **Repair after update** runs
+step 2 only, `sh /home/root/homecloud-setup.sh --repair`: a software update replaces the hosts file and the
+certificate store, and keeps `/home`.
+
 ### Without typing the code
 
 [`tablet/pairing-3.29.qmd`](../../tablet/pairing-3.29.qmd) lets the reMarkable's **Pair your device** page, on

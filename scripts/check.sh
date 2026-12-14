@@ -21,7 +21,7 @@ run() { # name, tool that must exist, command...
 run markdown npx npx --yes markdownlint-cli2@0.24.1
 run yaml yamllint yamllint --strict -c .yamllint.yaml .
 run workflows actionlint actionlint
-run shell shellcheck shellcheck scripts/*.sh tests/e2e/run.sh tests/parity/run.sh dev.sh
+run shell shellcheck shellcheck scripts/*.sh tests/e2e/run.sh tests/parity/run.sh dev.sh tablet/*.sh
 run ui pnpm sh -c 'cd ui && pnpm install --frozen-lockfile && pnpm build'
 run clippy cargo cargo clippy --locked --all-targets -- -D warnings
 run tests cargo cargo test --locked

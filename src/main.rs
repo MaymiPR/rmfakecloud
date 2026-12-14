@@ -22,6 +22,7 @@ mod s3;
 mod search;
 mod state;
 mod storage;
+mod tablet;
 mod user;
 mod util;
 
