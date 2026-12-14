@@ -60,7 +60,7 @@ impl Engine {
     fn notebook_dir_for(&self, id: &str, name: &str, folder: &str, folders: &[String]) -> String {
         let base = folder.split('/').filter(|p| !p.is_empty()).map(safe_name).fold(IMPORT_DIR.to_string(), |a, p| join(&a, &p));
         let rm: BTreeSet<String> = folders.iter().map(|f| f.split('/').map(safe_name).fold(IMPORT_DIR.to_string(), |a, p| join(&a, &p))).collect();
-        let taken: BTreeSet<String> = self.state.notebooks.iter().filter(|(k, _)| k.as_str() != id).filter_map(|(_, v)| v.dir.clone()).collect();
+        let taken: BTreeSet<String> = self.notes.notebooks.iter().filter(|(k, _)| k.as_str() != id).filter_map(|(_, v)| v.dir.clone()).collect();
         let name = safe_name(name);
         let mut path = join(&base, &name);
         let mut i = 2;
@@ -74,7 +74,7 @@ impl Engine {
     /// Where the notebook lives now; moved when it was renamed or moved on the reMarkable.
     async fn resolve_notebook_dir(&mut self, id: &str, name: &str, folder: &str, folders: &[String]) -> Result<String> {
         let new = self.notebook_dir_for(id, name, folder, folders);
-        if let Some(old) = self.state.notebooks.get(id).and_then(|k| k.dir.clone()) {
+        if let Some(old) = self.notes.notebooks.get(id).and_then(|k| k.dir.clone()) {
             if old != new && self.is_dir(&old) && !self.is_dir(&new) {
                 self.move_path(&old, &new).await?;
                 let (ob, nb) = (base_of(&old).to_string(), base_of(&new).to_string());
@@ -123,7 +123,7 @@ impl Engine {
     pub async fn import_notebook(&mut self, id: &str, name: &str, folder: &str, stamp: &str, folders: &[String]) -> Result<String> {
         // PDFs and ebooks belong to flow 2: their version is remembered, nothing is read
         if self.listing.by_id.get(id).is_some_and(|n| n.file_type != "notebook") {
-            self.state.notebooks.insert(id.to_string(), Notebook { stamp: Some(stamp.into()), kind: Some("other".into()), ..Default::default() });
+            self.notes.notebooks.insert(id.to_string(), Notebook { stamp: Some(stamp.into()), kind: Some("other".into()), ..Default::default() });
             return Ok("skipped (not a notebook)".into());
         }
         let dir = self.resolve_notebook_dir(id, name, folder, folders).await?;
@@ -131,7 +131,7 @@ impl Engine {
         let pdir = pages_dir(&dir);
         let idir = images_dir(&dir);
         let images_on = self.settings.page_images;
-        let previous = self.state.notebooks.get(id).cloned().unwrap_or_default();
+        let previous = self.notes.notebooks.get(id).cloned().unwrap_or_default();
         let record = |files: Vec<String>, count: Option<usize>, pages| Notebook {
             stamp: Some(stamp.to_string()),
             dir: Some(dir.clone()),
@@ -150,14 +150,14 @@ impl Engine {
         if self.cover_frozen(&cover).await {
             let mut nb = record(previous.files.clone(), previous.count, previous.pages.clone());
             nb.files = previous.files.clone();
-            self.state.notebooks.insert(id.to_string(), nb);
+            self.notes.notebooks.insert(id.to_string(), nb);
             return Ok("skipped (frozen)".into());
         }
         let files = self.acc.files(id)?;
         let content: serde_json::Value = files.get(&format!("{id}.content")).and_then(|c| serde_json::from_slice(c).ok()).unwrap_or(serde_json::json!({}));
         let ft = content.get("fileType").and_then(|f| f.as_str()).unwrap_or("");
         if !(ft.is_empty() || ft == "notebook") {
-            self.state.notebooks.insert(id.to_string(), Notebook { stamp: Some(stamp.into()), kind: Some("other".into()), ..Default::default() });
+            self.notes.notebooks.insert(id.to_string(), Notebook { stamp: Some(stamp.into()), kind: Some("other".into()), ..Default::default() });
             return Ok("skipped (not a notebook)".into());
         }
         let paper = {
@@ -313,7 +313,7 @@ impl Engine {
         tracked.push(cover.clone());
         let pages_state = kept.into_iter().filter(|(_, v)| !v.name.is_empty()).collect();
         let nb = record(tracked, Some(pages.len()), pages_state);
-        self.state.notebooks.insert(id.to_string(), nb);
+        self.notes.notebooks.insert(id.to_string(), nb);
         Ok(format!("{}, {changed} page(s) changed", if cover_changed { "cover updated" } else { "cover unchanged" }))
     }
 
@@ -416,7 +416,7 @@ impl Engine {
     /// Looks for page notes edited in Obsidian and sends them to the reMarkable. True while you may still be typing
     /// (the notebook is then not imported over your edit).
     pub async fn check_writeback(&mut self, id: &str, label: &str) -> Result<bool> {
-        let Some(mut known) = self.state.notebooks.get(id).cloned() else { return Ok(false) };
+        let Some(mut known) = self.notes.notebooks.get(id).cloned() else { return Ok(false) };
         let dir = known.dir.clone().unwrap_or_default();
         let pdir = pages_dir(&dir);
         let mut waiting = false;
@@ -438,9 +438,25 @@ impl Engine {
                 info.force = true;
                 self.say(format!("{plabel}: the choice is made; the note goes to the reMarkable"));
             }
+            // found in step with this page text at this revision before: the note is not read again
+            let rev = self.index.get(&path).map(|e| e.rev.clone()).unwrap_or_default();
+            let digest = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                info.text.hash(&mut h);
+                h.finish()
+            };
+            if !info.force && !rev.is_empty() && self.seen.lock().unwrap().pages.get(&path).is_some_and(|(r, d)| *r == rev && *d == digest) {
+                info.format_after = None;
+                known.pages.insert(pid, info);
+                continue;
+            }
             let raw = self.read(&path).await?;
             let mut md = note_text(&String::from_utf8_lossy(&raw));
             if md == info.text && !info.force {
+                if !rev.is_empty() {
+                    self.seen.lock().unwrap().pages.insert(path.clone(), (rev, digest));
+                }
                 info.format_after = None;
                 known.pages.insert(pid, info);
                 continue;
@@ -527,7 +543,7 @@ impl Engine {
                 }
                 Err(PushError::Other(e)) => {
                     known.pages.insert(pid, info);
-                    self.state.notebooks.insert(id.to_string(), known);
+                    self.notes.notebooks.insert(id.to_string(), known);
                     return Err(e);
                 }
             }
@@ -548,7 +564,7 @@ impl Engine {
             .collect();
         new.sort();
         if !new.is_empty() && new.iter().any(|(_, p)| self.age(p) < WRITEBACK_SETTLE) {
-            self.state.notebooks.insert(id.to_string(), known);
+            self.notes.notebooks.insert(id.to_string(), known);
             return Ok(true);
         }
         if !new.is_empty() {
@@ -557,7 +573,7 @@ impl Engine {
             if !taken.is_empty() {
                 self.say(format!("{label}: new page notes not added yet ({} already exist)", taken.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
                 known.stamp = None;
-                self.state.notebooks.insert(id.to_string(), known);
+                self.notes.notebooks.insert(id.to_string(), known);
                 return Ok(waiting);
             }
             let mut raws = Vec::new();
@@ -584,12 +600,12 @@ impl Engine {
             }
             known.count = Some(count + ids.len());
             if firsts != texts {
-                self.state.notebooks.insert(id.to_string(), known);
+                self.notes.notebooks.insert(id.to_string(), known);
                 return Ok(true);
             }
             known.stamp = None;
         }
-        self.state.notebooks.insert(id.to_string(), known);
+        self.notes.notebooks.insert(id.to_string(), known);
         Ok(waiting)
     }
 
@@ -599,9 +615,9 @@ impl Engine {
         let listed: HashMap<&str, &NotebookRow> = notebooks.iter().map(|n| (n.0.as_str(), n)).collect();
         let empty = self.listing.docs.is_empty();
         // notebooks whose folder was switched off, or that were deleted on the reMarkable
-        let known_ids: Vec<String> = self.state.notebooks.keys().cloned().collect();
+        let known_ids: Vec<String> = self.notes.notebooks.keys().cloned().collect();
         for nid in known_ids {
-            let k = self.state.notebooks[&nid].clone();
+            let k = self.notes.notebooks[&nid].clone();
             let Some(dir) = k.dir.clone() else { continue };
             match listed.get(nid.as_str()) {
                 None => {
@@ -611,14 +627,14 @@ impl Engine {
                     }
                 }
                 Some(nb) if ticked.contains(&nb.2) => {
-                    let e = self.state.notebooks.get_mut(&nid).unwrap();
+                    let e = self.notes.notebooks.get_mut(&nid).unwrap();
                     e.on = true;
                     e.name = Some(format!("{}/{}", if nb.2.is_empty() { TOP_LEVEL } else { &nb.2 }, nb.1));
                 }
                 Some(_) if k.on => match self.remove_vault_path(&dir).await {
                     Ok(w) => {
                         self.say(format!("{dir}: its folder is no longer imported; the notes: {w}"));
-                        self.state.notebooks.remove(&nid);
+                        self.notes.notebooks.remove(&nid);
                     }
                     Err(e) => self.say(format!("{dir}: ERROR {e}")),
                 },
@@ -630,7 +646,7 @@ impl Engine {
                 continue;
             }
             let label = format!("{}/{name}", if folder.is_empty() { TOP_LEVEL } else { folder });
-            let known = self.state.notebooks.get(id).cloned().unwrap_or_default();
+            let known = self.notes.notebooks.get(id).cloned().unwrap_or_default();
             if known.dropped {
                 continue;
             }
@@ -662,7 +678,7 @@ impl Engine {
                 }
                 self.save_state();
             }
-            let known = self.state.notebooks.get(id).cloned().unwrap_or_default();
+            let known = self.notes.notebooks.get(id).cloned().unwrap_or_default();
             let unchanged = known.stamp.as_deref() == Some(stamp.as_str())
                 && (known.kind.as_deref() == Some("other") || (known.dir.is_some() && !known.files.is_empty() && known.files.iter().all(|f| self.exists(f))))
                 && (known.kind.as_deref() == Some("other") || known.images.unwrap_or(true) == self.settings.page_images)
@@ -672,7 +688,7 @@ impl Engine {
             }
             match self.import_notebook(id, name, folder, stamp, folders).await {
                 Ok(result) => {
-                    if let Some(k) = self.state.notebooks.get_mut(id) {
+                    if let Some(k) = self.notes.notebooks.get_mut(id) {
                         if k.dir.is_some() {
                             k.on = true;
                             k.name = Some(label.clone());
