@@ -396,6 +396,56 @@ async fn the_flows_against_couchdb() {
     assert_eq!(e.switch_note("Notes/Empty.md", "notebook").await.map_err(|x| format!("{x} {:?}", e.log)).unwrap().0, "notebook");
     e.run_once().await.unwrap();
     assert!(!e.log.iter().any(|l| l.contains("Empty.md") && l.contains("ERROR")), "{:?}", e.log);
+
+    // Back to PDF asked for before a pass has brought the notebook's handwriting back: the switch brings it, which
+    // moves the note into a folder of its own, and the switch still finishes on the moved note's record
+    e.vault.write("Notes/Quick.md", b"Quick", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    assert_eq!(e.switch_note("Notes/Quick.md", "notebook").await.unwrap().0, "notebook");
+    let quick = e.acc.list().unwrap().docs["Obsidian/Notes/Quick"].clone();
+    let mut content = e.acc.content(&quick.id).unwrap();
+    let pid3 = "dddddddd-0000-0000-0000-000000000003";
+    content["cPages"]["pages"].as_array_mut().unwrap().push(serde_json::json!({"id": pid3, "idx": {"timestamp": "1:2", "value": "bz"}}));
+    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    e.acc.put_files(&quick.id, &[(format!("{}/{pid3}.rm", quick.id), ink), (format!("{}.content", quick.id), content.to_string().into_bytes())]).unwrap();
+    e.refresh_index().await.unwrap();
+    e.listing = e.acc.list().unwrap();
+    let (to, _, changed) = e.switch_document(&quick.id, "pdf").await.unwrap().expect("the notebook of a sent note");
+    assert!(to == "pdf" && changed, "{:?}", e.log);
+    let moved = "Notes/Quick/Quick.md";
+    assert!(e.exists(moved) && !e.state.sent.contains_key("Notes/Quick.md"), "{:?} {:?}", e.log, e.state.sent.keys().collect::<Vec<_>>());
+    let record = e.state.sent[moved].clone();
+    assert!(record.shelf.as_ref().is_some_and(|s| s.notebook == quick.id) && record.replaced.as_deref() == Some(quick.id.as_str()), "the moved note's record has the switch: {:?}", e.log);
+    let as_pdf = e.acc.list().unwrap().docs["Obsidian/Notes/Quick"].clone();
+    assert!(as_pdf.file_type == "pdf" && record.id.as_deref() == Some(as_pdf.id.as_str()), "{:?}", e.log);
+    assert!(e.log.iter().any(|l| l.contains("Notes/Quick/Quick.md: a PDF again with your handwriting on it")), "{:?}", e.log);
+    // a second tap on the notebook, still shown by a reMarkable that has not synced: nothing is put away again, and
+    // the PDF with the handwriting stays
+    let (to, _, changed) = e.switch_document(&quick.id, "pdf").await.unwrap().expect("the replaced notebook is known");
+    assert!(to == "pdf" && !changed, "{:?}", e.log);
+    e.run_once().await.unwrap();
+    assert_eq!(e.acc.list().unwrap().docs["Obsidian/Notes/Quick"].id, as_pdf.id, "{:?}", e.log);
+    assert!(!e.log.iter().any(|l| l.contains("Quick") && (l.contains("no longer sent") || l.contains("ERROR"))), "{:?}", e.log);
+    // the same for a PDF written on, switched to a notebook before a pass has brought its handwriting back
+    e.vault.write("Notes/Swift.md", b"Swift", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let swift = e.acc.list().unwrap().docs["Obsidian/Notes/Swift"].clone();
+    let mut content = e.acc.content(&swift.id).unwrap();
+    let pid4 = "dddddddd-0000-0000-0000-000000000004";
+    content["cPages"] = serde_json::json!({"pages": [{"id": pid4, "idx": {"timestamp": "1:2", "value": "ba"}, "redir": {"timestamp": "1:1", "value": 0}}]});
+    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    e.acc.put_files(&swift.id, &[(format!("{}/{pid4}.rm", swift.id), ink), (format!("{}.content", swift.id), content.to_string().into_bytes())]).unwrap();
+    e.refresh_index().await.unwrap();
+    e.listing = e.acc.list().unwrap();
+    let (to, _, changed) = e.switch_document(&swift.id, "notebook").await.unwrap().expect("the PDF of a sent note");
+    assert!(to == "notebook" && changed, "{:?}", e.log);
+    let moved = "Notes/Swift/Swift.md";
+    assert!(e.exists(moved) && e.state.sent.keys().filter(|k| k.contains("Swift")).count() == 1 && e.state.sent[moved].notebook(), "one record, on the moved note: {:?} {:?}", e.log, e.state.sent.keys().collect::<Vec<_>>());
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    assert_eq!(e.acc.list().unwrap().docs["Obsidian/Notes/Swift"].file_type, "notebook", "{:?}", e.log);
+    assert!(!e.log.iter().any(|l| l.contains("Swift") && (l.contains("no longer sent") || l.contains("ERROR"))), "{:?}", e.log);
 }
 
 #[tokio::test]

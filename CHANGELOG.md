@@ -77,6 +77,12 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- One document whose files cannot be read (a missing blob, an unreadable `.metadata`) no longer blocks every web
+  ui, Obsidian and Paprika change of its user: it is kept as it is, and the log names it with the reason.
+- **Obsidian:** **Back to PDF** or **Edit as notebook** on a document written on, asked for before the server has
+  brought that handwriting into the vault, finishes the switch. It stopped halfway before (the note had just moved
+  into a folder of its own), so a second tap replaced the PDF that showed the handwriting with a plain one and left
+  the notebook in the archive with nothing to bring it back.
 - **Accounts:** a reMarkable paired with an account name as typed ("Admin Example") keeps syncing when the account
   is saved under its kept characters (`AdminExample`): its token opens that account instead of being refused, which
   signed the reMarkable out.
