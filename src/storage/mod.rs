@@ -91,8 +91,9 @@ pub struct Storage {
     /// Former user names and the account each one belongs to now (`users/.renamed.json`). Tokens are
     /// signed with the name an account had at the time, so paired tablets keep working after a rename.
     renamed: std::sync::RwLock<HashMap<String, String>>,
-    /// One lock per user guards the refresh of the `.tree` cache.
-    tree_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// One lock per user guards the refresh of the `.tree` cache, and holds the tree as it was last read or written,
+    /// with the size and modification time the file had then.
+    tree_locks: Mutex<HashMap<String, Arc<Mutex<KeptTree>>>>,
     /// Each user's library as the last commit left it (see `remote`).
     libraries: Mutex<HashMap<String, Arc<Mutex<rmapi::sync::Tree>>>>,
     /// Each user's blob crcs, read from `.crc32c` when first needed (see `crc`).
@@ -100,6 +101,17 @@ pub struct Storage {
 }
 
 const RENAMED_FILE: &str = ".renamed.json";
+
+/// A file's size and modification time: while both are unchanged, a copy read from it is still the file.
+pub(crate) type FileStamp = (u64, std::time::SystemTime);
+
+/// A user's tree as `.tree` held it when it was last read or written here.
+pub(crate) type KeptTree = Option<(FileStamp, tree::HashTree)>;
+
+pub(crate) fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
 
 pub fn ext_of(name: &str) -> &str {
     let base = name.rsplit('/').next().unwrap_or(name);
@@ -229,7 +241,7 @@ impl Storage {
         Ok(self.user_path(uid)?.join("archive"))
     }
 
-    pub(crate) fn tree_lock(&self, uid: &str) -> Arc<Mutex<()>> {
+    pub(crate) fn tree_lock(&self, uid: &str) -> Arc<Mutex<KeptTree>> {
         self.tree_locks.lock().unwrap().entry(uid.to_string()).or_default().clone()
     }
 
