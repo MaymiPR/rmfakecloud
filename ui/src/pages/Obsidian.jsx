@@ -311,6 +311,7 @@ export default function Obsidian() {
   const [chooser, setChooser] = useState(null);
   // sent notes with a switch or an archive under way: their buttons wait for the answer
   const [pending, setPending] = useState({});
+  const [busy, setBusy] = useState(false);
   const [foldPlan, setFoldPlan] = useState(null);
   const load = useCallback(() => {
     apiService.obsidian()
