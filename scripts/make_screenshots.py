@@ -187,6 +187,22 @@ def shoot_integrations(page):
     page.wait_for_timeout(300)
     save(page, "obsidian-guide.png")
     page.set_viewport_size(SIZE)
+    page.goto(BASE + "/integrations/paprika")
+    page.wait_for_selector(".ob-status.ok")
+    page.wait_for_timeout(300)
+    save(page, "paprika.png")
+    # before the app is set up, the guide is open
+    fresh = sample_paprika(now)
+    fresh["token"] = False
+    fresh["status"].update(appOpen=False, appSeen=0)
+    page.unroute("**/ui/api/paprika")
+    page.route("**/ui/api/paprika", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(fresh)))
+    page.set_viewport_size({"width": SIZE["width"], "height": 1420})
+    page.reload()
+    page.wait_for_selector("details.ig-guide[open]")
+    page.wait_for_timeout(300)
+    save(page, "paprika-guide.png")
+    page.set_viewport_size(SIZE)
     for path in ("obsidian", "paprika"):
         page.unroute(f"**/ui/api/{path}")
 

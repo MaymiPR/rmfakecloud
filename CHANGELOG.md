@@ -35,6 +35,12 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Paprika page:** the page is shorter and says first how the sync with Paprika is doing. Putting the app on the
+  reMarkable is a guide in four steps that offers the app from the rMPaprika release this server is made for and
+  `config.qml` with its token, gives one block of commands for both, marks what is done and closes itself once the
+  app has asked. The lists as a document and the login follow; how often Paprika is asked, the pen's handwriting
+  keys, the monitor's address and **Disconnect** are under **Advanced**. A setting says itself in one line and
+  **More** opens the rest. Nothing is removed.
 - **Obsidian settings:** the page is shorter and says first how the sync is doing and what it last did. A setting
   says itself in one line and **More** opens the rest. The reMarkable's menu entries are a guide in three steps
   that marks what is done and closes itself once the reMarkable has used an entry; **Download the files** fetches
