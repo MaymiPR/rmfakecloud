@@ -1,11 +1,12 @@
 //! Pages and PDFs as this server draws them with the rmapi library (`rmapi::lines` reads `.rm` pages,
-//! `rmapi::export` draws them): the templates folder, the paper set by `RM_PAGE_SIZE`, and the PDF export with the
-//! options the web ui and the integrations use.
+//! `rmapi::export` draws them): the templates folder, the fonts folder, the paper set by `RM_PAGE_SIZE`, and the PDF
+//! export with the options the web ui and the integrations use.
 
 use crate::storage::blob::UserBlobs;
 use crate::storage::tree::HashDoc;
 use anyhow::Result;
 use rmapi::export::{Archive, Options, Paper};
+use rmapi::fonts::Fonts;
 use rmapi::lines::Page;
 use rmapi::templates::Templates;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,50 @@ pub fn templates_dir() -> PathBuf {
     templates().dir().map(Path::to_path_buf).unwrap_or_default()
 }
 
+static FONTS: OnceLock<(PathBuf, Fonts)> = OnceLock::new();
+
+/// Set once at start: `fonts` in the data folder, beside `templates`. The owner may place their own copies of the
+/// reMarkable's fonts there; typed text is then set in them instead of the free fonts the rmapi library ships.
+pub fn init_fonts(data_dir: &Path) {
+    let dir = data_dir.join("fonts");
+    let _ = FONTS.set((dir.clone(), Fonts::from_dir(dir)));
+}
+
+fn fonts_set() -> &'static (PathBuf, Fonts) {
+    FONTS.get_or_init(|| {
+        let dir = PathBuf::from(std::env::var("DATADIR").unwrap_or_else(|_| "data".into())).join("fonts");
+        (dir.clone(), Fonts::from_dir(dir))
+    })
+}
+
+/// The fonts typed text is set in: the free fonts, with the owner's own in their place.
+pub fn fonts() -> &'static Fonts {
+    &fonts_set().1
+}
+
+/// The fonts folder.
+pub fn fonts_dir() -> &'static Path {
+    &fonts_set().0
+}
+
+/// A face as people name it: `SansMedium` is "Sans Medium".
+pub fn face_name(face: rmapi::fonts::Face) -> String {
+    let debug = format!("{face:?}");
+    let mut name = String::new();
+    for c in debug.chars() {
+        if c.is_uppercase() && !name.is_empty() {
+            name.push(' ');
+        }
+        name.push(c);
+    }
+    name
+}
+
+/// Reads a `.rm` page with its typed text laid out in [`fonts`].
+pub fn parse_page(data: &[u8]) -> rmapi::Result<Page> {
+    rmapi::lines::parse_with(data, fonts())
+}
+
 /// `RM_PAGE_SIZE=954x1696`: the paper assumed for pages and documents that do not state theirs.
 pub fn configured_paper() -> Option<Paper> {
     std::env::var("RM_PAGE_SIZE").ok().and_then(|v| Paper::parse(&v))
@@ -46,7 +91,7 @@ pub fn sheet_ops(template: &str, paper: Paper, page: Option<&Page>, landscape: b
 
 /// The document as a PDF with everything drawn on it, every page kept.
 pub fn render_pdf(a: &Archive) -> Result<Vec<u8>> {
-    Ok(rmapi::export::render(a, templates(), &Options { all_pages: true, paper: configured_paper(), ..Default::default() })?)
+    Ok(rmapi::export::render_with(a, templates(), fonts(), &Options { all_pages: true, paper: configured_paper(), ..Default::default() })?)
 }
 
 /// The files of a synced document that the export reads.
@@ -68,6 +113,23 @@ pub fn archive_of(doc: &HashDoc, blobs: &UserBlobs) -> Result<Archive> {
 #[cfg(test)]
 pub(crate) mod tests {
     use lopdf::{dictionary, Dictionary, Document, Object, Stream};
+
+    #[test]
+    fn a_face_is_named_as_people_name_it() {
+        use rmapi::fonts::Face;
+        assert_eq!(super::face_name(Face::Sans), "Sans");
+        assert_eq!(super::face_name(Face::SansBoldItalic), "Sans Bold Italic");
+        assert_eq!(super::face_name(Face::SerifItalic), "Serif Italic");
+    }
+
+    #[test]
+    fn a_fonts_folder_without_fonts_leaves_the_free_fonts() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
+        std::fs::write(dir.path().join("Broken-Regular.ttf"), b"not a font").unwrap();
+        assert!(rmapi::fonts::Fonts::from_dir(dir.path()).found().is_empty());
+        assert!(rmapi::fonts::Fonts::from_dir(dir.path().join("missing")).found().is_empty());
+    }
 
     /// A version 5 `.rm` page with these strokes (brush, points).
     pub fn rm_v5(lines: &[(i32, &[(f32, f32)])]) -> Vec<u8> {

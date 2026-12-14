@@ -685,6 +685,13 @@ with sync_playwright() as p:
     page.locator("dialog").get_by_role("button", name="Remove").click()
     page.wait_for_selector("text=No templates added yet", timeout=15000)
     check(True, "a template is removed")
+    # the fonts typed text is set in: none of the owner's own on a new server, and the folder they go in
+    fonts = page.locator("section.fonts")
+    check(fonts.get_by_role("heading", name="Fonts").is_visible() and "No fonts of your own" in fonts.inner_text(),
+          "the templates tab says typed text is set in the free fonts")
+    folder = page.evaluate("async () => (await (await fetch('/ui/api/templates')).json()).fonts")
+    check(folder["found"] == [] and folder["folder"].endswith("fonts") and folder["folder"] in fonts.inner_text(),
+          "the fonts folder is named on the tab: %s" % folder)
     # files dropped on the tab are added; what is not a .template file in a dropped folder is left out
     dropped = page.evaluate("""async (text) => {
         const dt = new DataTransfer();

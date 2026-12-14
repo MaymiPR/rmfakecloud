@@ -1244,7 +1244,7 @@ pub fn page_with_text(md: &str, author: &uuid::Uuid) -> Result<Vec<u8>> {
 pub fn page_text(raw: &[u8]) -> Result<(String, bool)> {
     let f = RmFile::parse(raw)?;
     let text = f.text()?.map(|t| t.markdown()).unwrap_or_default();
-    let ink = match rmapi::lines::parse(raw) {
+    let ink = match crate::pages::parse_page(raw) {
         Ok(p) => p.lines.iter().any(|l| !l.points.is_empty() && l.brush != 6 && l.brush != 8) || !p.rects.is_empty(),
         Err(_) => false,
     };

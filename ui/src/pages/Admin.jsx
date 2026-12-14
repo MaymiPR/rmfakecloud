@@ -242,8 +242,33 @@ function Templates() {
             </tbody>
           </table>
         ))}
+      {data?.fonts && <Fonts fonts={data.fonts} />}
       {over && <div className="drop-hint" role="status">Drop to add the templates in it</div>}
     </div>
+  );
+}
+
+// The fonts typed text is set in: the free fonts that come with the server, or the owner's own copies of the
+// reMarkable's, which are placed in the server's fonts folder and read when it starts.
+function Fonts({ fonts }) {
+  return (
+    <section className="fonts" aria-labelledby="fonts-heading">
+      <h2 id="fonts-heading">Fonts</h2>
+      <p className="muted">
+        Typed text in PDFs is set in free fonts close to the reMarkable's own. The server's owner may place their own
+        copies of the reMarkable's fonts in <code>{fonts.folder}</code>; they are read when the server starts.
+      </p>
+      {fonts.found.length === 0
+        ? <div className="empty"><strong>No fonts of your own</strong>Typed text is set in the free fonts.</div>
+        : (
+          <table className="ruled">
+            <thead><tr><th>{fonts.found.length} {fonts.found.length === 1 ? "face" : "faces"}</th><th>File</th></tr></thead>
+            <tbody>
+              {fonts.found.map((f) => <tr key={f.face}><td>{f.face}</td><td>{f.file}</td></tr>)}
+            </tbody>
+          </table>
+        )}
+    </section>
   );
 }
 
