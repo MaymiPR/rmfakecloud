@@ -7,6 +7,7 @@
 //! the token the reMarkable's menu switch uses) and `state.json` (what was synced).
 
 pub mod account;
+mod anydoc;
 mod carry;
 pub mod difflib;
 pub mod engine;
@@ -645,7 +646,7 @@ async fn new_token(State(app): State<S>, web: Web) -> Response {
 /// The `config.qml` of rMObsidian's menu patch on the reMarkable: this server's address, the token, and the vault
 /// address its "Send to vault" sends to (without it the entry is not shown).
 fn config_qml(url: &str, token: &str, vault: &str) -> String {
-    format!("import QtQuick 2.5\n\nQtObject {{\n    property string url: \"{url}\"\n    property string token: \"{token}\"\n    property string vaultAddress: \"{vault}\"\n}}\n")
+    format!("import QtQuick 2.5\n\nQtObject {{\n    property string url: \"{url}\"\n    property string token: \"{token}\"\n    property string vaultAddress: \"{vault}\"\n    property bool everyDocument: true\n}}\n")
 }
 
 /// The two versions of a conflict, for comparing them.
@@ -791,11 +792,10 @@ async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) ->
         e.switch_document(&id, &s.to).await
     }
     .await;
-    let seen = e.listing.has_id(&id);
     match &res {
         Ok(Some((mode, _, true))) => e.audit(format!("answered: document {id} is switched to {mode}")),
         Ok(Some((mode, message, false))) => e.audit(format!("answered: nothing changes, {mode} already ({message})")),
-        Ok(None) => e.audit(format!("refused: document {id} is {}", if seen { "not a note sent from Obsidian" } else { "not known to the server" })),
+        Ok(None) => e.audit(format!("refused: document {id} is not known to the server")),
         Err(x) => e.say(format!("Edit: the switch asked for from the reMarkable did not go through: {x:#}")),
     }
     e.save_state();
@@ -806,7 +806,7 @@ async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) ->
     r.wake.notify_one();
     match res {
         Ok(Some((mode, message, changed))) => switched(&mode, &message, changed),
-        Ok(None) => err(StatusCode::NOT_FOUND, if seen { "this document is not a note sent from Obsidian" } else { "the server has not seen this document yet; let the reMarkable sync and try again" }),
+        Ok(None) => err(StatusCode::NOT_FOUND, "the server has not seen this document yet; let the reMarkable sync and try again"),
         Err(x) => err(StatusCode::NOT_FOUND, format!("{x:#}")),
     }
 }
@@ -968,6 +968,7 @@ mod tests {
         assert!(q.contains("property string url: \"https://cloud.example.com/obsidian\""));
         assert!(q.contains("property string token: \"CHANGE_ME\""));
         assert!(q.contains("property string vaultAddress: \"obsidian@vault.invalid\""));
+        assert!(q.contains("property bool everyDocument: true"), "{q}");
     }
 
     #[test]
