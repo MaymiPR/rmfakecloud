@@ -607,6 +607,24 @@ async fn conflict(State(app): State<S>, web: Web, axum::extract::Path(id): axum:
     }
 }
 
+#[derive(Deserialize)]
+struct KeptOf {
+    note: String,
+}
+
+/// GET /ui/api/obsidian/kept/{name}?note=<vault path>: a form kept with a sent note's record, as the .rmdoc it is
+/// kept in. `name` is one the overview lists for the note.
+async fn kept(State(app): State<S>, web: Web, axum::extract::Path(name): axum::extract::Path<String>, axum::extract::Query(q): axum::extract::Query<KeptOf>) -> Response {
+    let res = with_engine(&app, &web.uid, &format!("download what is kept with \"{}\" ({name})", q.note), async |e| {
+        e.kept_file(&q.note, &name)
+    })
+    .await;
+    match res {
+        Ok((file, data)) => ([(axum::http::header::CONTENT_TYPE, "application/zip".to_string()), (axum::http::header::CONTENT_DISPOSITION, format!("attachment; filename=\"{file}\""))], data).into_response(),
+        Err(r) => r,
+    }
+}
+
 /// GET /ui/api/obsidian/fold: what folding the vault into one note per note would change. Changes nothing.
 async fn fold_plan(State(app): State<S>, web: Web) -> Response {
     let res = with_engine(&app, &web.uid, "what a fold of the vault would change", async |e| {
@@ -792,6 +810,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/obsidian/heartbeat", axum::routing::put(put_heartbeat))
         .route("/ui/api/obsidian/migrate", post(migrate))
         .route("/ui/api/obsidian/conflicts/{id}", get(conflict))
+        .route("/ui/api/obsidian/kept/{name}", get(kept))
         .route("/ui/api/obsidian/fold", get(fold_plan).post(fold_run))
         .route("/ui/api/obsidian/folded/{name}", get(folded))
         .route("/obsidian/api/switch", post(tablet_switch))
