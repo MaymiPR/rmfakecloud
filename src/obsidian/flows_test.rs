@@ -446,6 +446,27 @@ async fn the_flows_against_couchdb() {
     }
     assert_eq!(e.acc.list().unwrap().docs["Obsidian/Notes/Swift"].file_type, "notebook", "{:?}", e.log);
     assert!(!e.log.iter().any(|l| l.contains("Swift") && (l.contains("no longer sent") || l.contains("ERROR"))), "{:?}", e.log);
+
+    // the plugin's Edit as notebook on a note written a moment ago, which is not sent yet: the switch waits for the
+    // send and follows it in the same pass, and the request is done only then
+    let fresh = (super::state::now() * 1000.0) as i64;
+    e.vault.write("Notes/Late.md", b"Late", fresh).await.unwrap();
+    let mut settings: serde_json::Value = serde_json::from_slice(&e.read(SETTINGS_FILE).await.unwrap()).unwrap();
+    settings["requests"] = serde_json::json!([{"id": "late-1", "type": "switch", "target": "Notes/Late.md", "to": "notebook"}, {"id": "far-1", "type": "switch", "target": "Elsewhere/Far.md", "to": "notebook"}]);
+    e.vault.write(SETTINGS_FILE, settings.to_string().as_bytes(), OLD + 1).await.unwrap();
+    e.vault.write("Elsewhere/Far.md", b"Far", OLD).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    assert!(!e.state.done.iter().any(|d| d == "late-1") && !e.state.sent.contains_key("Notes/Late.md"), "{:?}", e.log);
+    assert_eq!(e.log.iter().filter(|l| l.contains("Notes/Late.md: not on the reMarkable yet")).count(), 1, "said once: {:?}", e.log);
+    // a note in a folder that is not sent does not wait: it is refused at once
+    assert!(e.state.done.iter().any(|d| d == "far-1") && e.log.iter().any(|l| l.contains("Elsewhere/Far.md: could not be switched")), "{:?}", e.log);
+    e.vault.write("Notes/Late.md", b"Late, settled", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    assert!(e.state.done.iter().any(|d| d == "late-1"), "{:?}", e.log);
+    assert_eq!(e.acc.list().unwrap().docs["Obsidian/Notes/Late"].file_type, "notebook", "{:?}", e.log);
+    assert!(e.state.sent["Notes/Late.md"].notebook() && e.log.iter().any(|l| l.contains("Notes/Late.md: a notebook on the reMarkable, asked for from the plugin")), "{:?}", e.log);
 }
 
 #[tokio::test]

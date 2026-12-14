@@ -79,6 +79,9 @@ content. The history of the original project before this fork is in its
 
 - One document whose files cannot be read (a missing blob, an unreadable `.metadata`) no longer blocks every web
   ui, Obsidian and Paprika change of its user: it is kept as it is, and the log names it with the reason.
+- **Obsidian:** the plugin's **Edit as notebook** on a note that has not reached the reMarkable yet (one written a
+  moment ago) is carried out as soon as the note is sent, as the plugin says. It was refused before, and the note
+  arrived as a PDF.
 - **Obsidian:** **Back to PDF** or **Edit as notebook** on a document written on, asked for before the server has
   brought that handwriting into the vault, finishes the switch. It stopped halfway before (the note had just moved
   into a folder of its own), so a second tap replaced the PDF that showed the handwriting with a plain one and left
