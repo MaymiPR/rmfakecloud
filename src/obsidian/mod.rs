@@ -64,6 +64,12 @@ pub struct Runner {
     error: Mutex<Option<String>>,
     status: Mutex<Value>,
     beat: Mutex<Option<std::time::Instant>>,
+    /// a pass is running
+    passing: AtomicBool,
+    /// when the last pass finished without an error
+    last_ok: Mutex<Option<std::time::Instant>>,
+    /// the database generation of the open vault, once it is open
+    generation: Mutex<Option<i64>>,
     /// documents the reMarkable's menu asked to switch, until their switch is done
     switching: Mutex<HashSet<String>>,
     /// when the reMarkable's menu last asked this server, and for what (since the server started)
@@ -75,7 +81,7 @@ struct Switching<'a>(&'a Runner, String);
 
 impl Runner {
     fn new(uid: &str) -> Runner {
-        Runner { uid: uid.to_string(), engine: tokio::sync::Mutex::new(None), wake: tokio::sync::Notify::new(), stop: AtomicBool::new(false), error: Mutex::new(None), status: Mutex::new(Value::Null), beat: Mutex::new(None), switching: Mutex::new(HashSet::new()), menu: Mutex::new(None) }
+        Runner { uid: uid.to_string(), engine: tokio::sync::Mutex::new(None), wake: tokio::sync::Notify::new(), stop: AtomicBool::new(false), error: Mutex::new(None), status: Mutex::new(Value::Null), beat: Mutex::new(None), passing: AtomicBool::new(false), last_ok: Mutex::new(None), generation: Mutex::new(None), switching: Mutex::new(HashSet::new()), menu: Mutex::new(None) }
     }
 
     fn menu_asked(&self, what: &'static str) {
@@ -264,7 +270,10 @@ impl Manager {
                     let Some(cfg) = self.config(&r.uid) else { break };
                     let state = self.dir(&r.uid).map(|d| d.join("state.json")).unwrap_or_default();
                     match Engine::open(self.st.clone(), self.hub.clone(), Some(self.db.clone()), &r.uid, cfg.link, state).await {
-                        Ok(e) => *guard = Some(e),
+                        Ok(e) => {
+                            *r.generation.lock().unwrap() = Some(e.vault.generation).filter(|g| *g > 0);
+                            *guard = Some(e);
+                        }
                         Err(e) => {
                             *r.error.lock().unwrap() = Some(format!("the vault cannot be reached: {e}"));
                             drop(guard);
@@ -274,9 +283,13 @@ impl Manager {
                     }
                 }
                 let e = guard.as_mut().unwrap();
-                match e.run_once().await {
+                r.passing.store(true, Ordering::SeqCst);
+                let res = e.run_once().await;
+                r.passing.store(false, Ordering::SeqCst);
+                match res {
                     Ok(()) => {
                         *r.error.lock().unwrap() = None;
+                        *r.last_ok.lock().unwrap() = Some(std::time::Instant::now());
                         let url = self.config(&r.uid).map(|c| c.heartbeat).unwrap_or_default();
                         let due = r.beat.lock().unwrap().is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
                         if !url.is_empty() && due {
@@ -816,24 +829,60 @@ struct ArchiveReq {
     id: String,
 }
 
-/// GET /api/v1/status (also /obsidian/api/status): what the reMarkable's Home cloud panel shows. Anyone learns that
-/// the server answers and its version, nothing more; with the menu's token (`Authorization: Bearer <token>`) also
-/// whether the account's Obsidian sync is paused. A token that is sent and refused is a 401, so the panel can say so.
+/// GET /api/v1/status (also /obsidian/api/status): what the reMarkable's Home cloud page shows. Anyone learns that
+/// the server answers, its version and the commit it was built from (as `/ui/api/version` tells), nothing more. With
+/// the menu's token (`Authorization: Bearer <token>`), which only an account with a linked vault has, also how its
+/// Obsidian sync stands: `paused`, and `livesync` with `state` ("syncing": a pass is running, "connected", "failed":
+/// the last pass failed, "unreachable": the vault's database cannot be opened, or "starting"), `lastSyncAgo` (seconds since the last pass
+/// that finished without an error, while the server runs) and `generation` (the database generation LiveSync marked
+/// the database with, once it is open). For an account with Paprika connected also `paprika`, as
+/// `paprika::Manager::home_cloud` tells. A token that is sent and refused is a 401, so the page can say so.
 async fn tablet_status(State(app): State<S>, headers: HeaderMap) -> Response {
     let mut v = json!({"ok": true, "version": env!("CARGO_PKG_VERSION")});
+    if let Some(rev) = crate::api::REVISION.filter(|r| !r.is_empty()) {
+        v["revision"] = rev.into();
+    }
     if headers.contains_key("authorization") {
-        let (_, r) = match menu_user(&app, &headers) {
+        let (uid, r) = match menu_user(&app, &headers) {
             Ok(x) => x,
             Err(resp) => return resp,
         };
-        // the engine when it is free, else what the last pass wrote: a pass in progress never holds the panel up
-        let paused = match r.engine.try_lock() {
-            Ok(g) => g.as_ref().map(|e| e.settings.paused),
-            Err(_) => r.status.lock().unwrap()["paused"].as_bool(),
+        // the engine when it is free, else what the last pass wrote: a pass in progress never holds the page up
+        let (paused, open) = match r.engine.try_lock() {
+            Ok(g) => (g.as_ref().map(|e| e.settings.paused), g.is_some()),
+            // a pass, or the first opening of the vault: open once a pass has told how things stand
+            Err(_) => {
+                let status = r.status.lock().unwrap();
+                (status["paused"].as_bool(), !status.is_null())
+            }
         };
         v["paused"] = paused.unwrap_or(false).into();
+        v["livesync"] = livesync_state(open, r.passing.load(Ordering::SeqCst), r.error.lock().unwrap().is_some(), *r.last_ok.lock().unwrap(), *r.generation.lock().unwrap());
+        if let Some(p) = app.paprika.home_cloud(&uid) {
+            v["paprika"] = p;
+        }
     }
     no_store(Json(v).into_response())
+}
+
+/// How an account's Obsidian sync stands, for the Home cloud page: whether its vault is open, whether a pass is
+/// running, whether the last pass failed, when the last good pass finished and the database's LiveSync generation.
+fn livesync_state(open: bool, passing: bool, failed: bool, last_ok: Option<std::time::Instant>, generation: Option<i64>) -> Value {
+    let state = match (open, passing, failed) {
+        (false, _, true) => "unreachable",
+        (false, _, false) => "starting",
+        (true, true, _) => "syncing",
+        (true, false, true) => "failed",
+        (true, false, false) => "connected",
+    };
+    let mut l = json!({"state": state});
+    if let Some(t) = last_ok {
+        l["lastSyncAgo"] = t.elapsed().as_secs().into();
+    }
+    if let Some(g) = generation {
+        l["generation"] = g.into();
+    }
+    l
 }
 
 fn no_store(mut r: Response) -> Response {
@@ -969,6 +1018,16 @@ mod tests {
         assert!(q.contains("property string token: \"CHANGE_ME\""));
         assert!(q.contains("property string vaultAddress: \"obsidian@vault.invalid\""));
         assert!(q.contains("property bool everyDocument: true"), "{q}");
+    }
+
+    #[test]
+    fn the_home_cloud_page_reads_how_the_sync_stands() {
+        assert_eq!(livesync_state(false, false, false, None, None), json!({"state": "starting"}));
+        assert_eq!(livesync_state(false, false, true, None, None), json!({"state": "unreachable"}));
+        let then = std::time::Instant::now() - Duration::from_secs(125);
+        assert_eq!(livesync_state(true, false, true, Some(then), Some(13)), json!({"state": "failed", "lastSyncAgo": 125, "generation": 13}));
+        assert_eq!(livesync_state(true, true, true, Some(then), None), json!({"state": "syncing", "lastSyncAgo": 125}));
+        assert_eq!(livesync_state(true, false, false, Some(then), None), json!({"state": "connected", "lastSyncAgo": 125}));
     }
 
     #[test]

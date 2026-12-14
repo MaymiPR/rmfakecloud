@@ -68,6 +68,30 @@ struct Config {
     heartbeat: String,
 }
 
+/// `state`: "syncing" (Paprika is being asked or sent changes), "refused" (Paprika refused the login), "waiting"
+/// (Paprika asked for fewer requests), "unreachable" (the last check failed otherwise), "connected", or "starting"
+/// (no check yet); `lastSyncAgo`: seconds since the last good check.
+fn home_cloud_state(busy: bool, refused: bool, waiting: bool, failed: bool, ago: Option<f64>) -> Value {
+    let state = if busy {
+        "syncing"
+    } else if refused {
+        "refused"
+    } else if waiting {
+        "waiting"
+    } else if failed {
+        "unreachable"
+    } else if ago.is_some() {
+        "connected"
+    } else {
+        "starting"
+    };
+    let mut v = json!({"state": state});
+    if let Some(a) = ago {
+        v["lastSyncAgo"] = (a.max(0.0) as u64).into();
+    }
+    v
+}
+
 /// A number of seconds: 0 means never, anything else is at least `least`.
 fn pace(value: u64, least: u64) -> u64 {
     if value == 0 {
@@ -102,6 +126,8 @@ pub struct Runner {
     /// after a failure: no check, and no sending, before these times
     retry_at: Mutex<(f64, f64)>,
     beat: Mutex<Option<std::time::Instant>>,
+    /// when the last check finished without an error (since the server started)
+    synced: Mutex<Option<f64>>,
     /// the number of the last `state.json` written, so an older one never overwrites a newer one
     written: Mutex<u64>,
 }
@@ -229,6 +255,7 @@ impl Runner {
         match &res {
             Ok(()) => {
                 *self.error.lock().unwrap() = None;
+                *self.synced.lock().unwrap() = Some(now());
                 self.login_refused.store(false, Ordering::SeqCst);
             }
             Err(Error::RateLimited) => {
@@ -342,6 +369,18 @@ impl Manager {
         self.runners.lock().unwrap().get(uid).cloned()
     }
 
+    /// How the account's Paprika sync stands, for the reMarkable's Home cloud page; None without Paprika connected.
+    /// Kinds of state only, never Paprika's own words, so nothing in it names the account.
+    pub fn home_cloud(&self, uid: &str) -> Option<Value> {
+        let r = self.runner(uid)?;
+        let t = now();
+        let pause_until = r.core.lock().unwrap().state.pause_until;
+        let failed = r.error.lock().unwrap().is_some();
+        let synced = *r.synced.lock().unwrap();
+        let busy = r.net.try_lock().is_err();
+        Some(home_cloud_state(busy, r.login_refused.load(Ordering::SeqCst), t < pause_until, failed, synced.map(|s| t - s)))
+    }
+
     /// The account whose app token this is.
     fn by_token(&self, token: &str) -> Option<Arc<Runner>> {
         if token.len() < 32 {
@@ -377,6 +416,7 @@ impl Manager {
             login_refused: AtomicBool::new(false),
             retry_at: Mutex::new((0.0, 0.0)),
             beat: Mutex::new(None),
+            synced: Mutex::new(None),
             written: Mutex::new(0),
         });
         if let Some(old) = self.runners.lock().unwrap().insert(uid.to_string(), r.clone()) {
