@@ -70,10 +70,12 @@ impl Remote for StoreRemote<'_> {
     }
 
     fn put_blob(&self, hash: &str, filename: &str, data: &[u8]) -> rmapi::Result<()> {
-        // A file blob is named by the SHA-256 of its bytes: one already there with the same size is the same blob, and
-        // writing it again only costs a flush. An index is always written: a schema 3 index is named by the hash of its
-        // rows' hashes, which leaves out the sizes, so a root that heals a wrong size has the name of the one it replaces.
-        if !filename.ends_with(".docSchema") && self.st.blob_size(self.uid, hash) == Some(data.len() as u64) {
+        // A file blob is named by the SHA-256 of its bytes, so one already there with these bytes need not be written
+        // again. It is skipped only when its kept crc says so; a blob with the right size and other bytes (a write cut
+        // off by a crash before uploads were synced) is written again. An index is always written: a schema 3 index is
+        // named by the hash of its rows' hashes, which leaves out the sizes, so a root that heals a wrong size has the
+        // name of the one it replaces.
+        if !filename.ends_with(".docSchema") && self.st.holds_blob(self.uid, hash, data) {
             return Ok(());
         }
         self.st.store_blob(self.uid, hash, data).map_err(|e| store_error(e, "PUT", &format!("{hash} ({filename})")))
@@ -248,10 +250,22 @@ mod tests {
         let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
         std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
         let modified = || std::fs::metadata(&path).unwrap().modified().unwrap();
+        // changed behind the server's back (here only its time): its crc is not known, so it is written again
         r.put_blob(&id, "x.metadata", b"same bytes").unwrap();
-        assert_eq!(modified(), old, "the same blob is left as it is");
+        assert_ne!(modified(), old);
+        // the blob as the server wrote it, with its crc kept: left as it is
+        let written = modified();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        r.put_blob(&id, "x.metadata", b"same bytes").unwrap();
+        assert_eq!(modified(), written, "the same blob is left as it is");
         // a short one (a write cut off) is written again
         std::fs::write(&path, b"same").unwrap();
+        r.put_blob(&id, "x.metadata", b"same bytes").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"same bytes");
+        // the right size with other bytes, whose crc a download worked out from those bytes: written again
+        std::fs::write(&path, b"sane bytes").unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        s.blob_crc("u", &id, &path, &meta).unwrap();
         r.put_blob(&id, "x.metadata", b"same bytes").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"same bytes");
         // an index is always written: its name leaves out the sizes
