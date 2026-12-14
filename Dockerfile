@@ -23,8 +23,9 @@ COPY src ./src
 COPY assets ./assets
 # the web ui is embedded into the program at compile time
 COPY --from=uibuilder /src/dist ./ui/dist
-# the crates and the build folder are kept between builds on the same machine
+# the crates, the git dependencies (rmapi) and the build folder are kept between builds on the same machine
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked && cp target/release/rmfakecloud /rmfakecloud
 

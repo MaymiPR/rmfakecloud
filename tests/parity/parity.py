@@ -586,6 +586,7 @@ KNOWN = {
     "put root gen 1": "same as above",
     "root v3": "same as above",
     "root after edits": "same as above",
+    "tree after delete": "a root the server writes gives every document the sum of its files as its size, which the reMarkable checks; the scenario's tablet wrote the PDF's size",
 }
 
 

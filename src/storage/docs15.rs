@@ -206,40 +206,21 @@ impl Storage {
         Ok(Document { id: doc_id, typ: tree::COLLECTION_TYPE.into(), parent: parent.into(), name: name.into(), version: 0 })
     }
 
-    /// Rename and/or move. Unknown fields of the tablet's metadata are preserved.
+    /// Rename and/or move. Unknown fields of the tablet's metadata are preserved, and so is `lastModified`.
     pub fn update_blob_document(&self, uid: &str, doc_id: &str, name: &str, parent: &str) -> Result<()> {
-        let mut tree = self.cached_tree(uid)?;
-        let blobs = self.blobs(uid);
-        update_tree(&mut tree, &blobs, |t| {
-            let doc = t.find_doc_mut(doc_id)?;
-            doc.meta.document_name = name.to_string();
-            doc.meta.parent = parent.to_string();
-            doc.meta.version += 1;
-            let idx = doc.files.iter().position(|f| f.is_metadata()).ok_or_else(|| anyhow!("metadata not found"))?;
-            let mut v = blobs
-                .read(&doc.files[idx].hash)
-                .ok()
-                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-                .filter(|v| v.is_object())
-                .unwrap_or_else(|| serde_json::to_value(&doc.meta).unwrap());
-            v["visibleName"] = name.into();
-            v["parent"] = parent.into();
-            v["version"] = doc.meta.version.into();
-            let json = serde_json::to_vec(&v)?;
-            let hash = sha256_hex(&json);
-            blobs.write(&hash, &json)?;
-            doc.files[idx].hash = hash;
-            doc.files[idx].size = json.len() as i64;
-            doc.rehash()?;
-            blobs.write(&doc.entry.hash, &doc.index()?)?;
-            t.rehash()
+        self.commit(uid, None, |t, r| {
+            let doc = t.doc_mut(doc_id).ok_or_else(|| rmapi::Error::NotFound(doc_id.to_string()))?;
+            let mut m = doc.metadata.0.clone();
+            m.set("visibleName", name);
+            m.set("parent", parent);
+            m.set("version", doc.metadata.version() + 1);
+            doc.put_file(r, &format!("{doc_id}{}", tree::METADATA_EXT), &serde_json::to_vec(&m.0)?)?;
+            doc.store_index(r)
         })
     }
 
     pub fn delete_blob_document(&self, uid: &str, doc_id: &str) -> Result<()> {
-        let mut tree = self.cached_tree(uid)?;
-        let blobs = self.blobs(uid);
-        update_tree(&mut tree, &blobs, |t| t.remove(doc_id))
+        self.commit(uid, None, |t, _| t.remove(doc_id).map(|_| ()).ok_or_else(|| rmapi::Error::NotFound(doc_id.to_string())))
     }
 
     /// Moves a document out of the synced account into the archive (an `.rmdoc` file on the server).

@@ -10,6 +10,7 @@
 
 pub mod blob;
 pub mod docs15;
+pub mod remote;
 pub mod tree;
 
 use crate::auth::{self, Audience, StorageClaims};
@@ -90,6 +91,8 @@ pub struct Storage {
     /// Former user names and the account each one belongs to now (`users/.renamed.json`). Tokens are
     /// signed with the name an account had at the time, so paired tablets keep working after a rename.
     renamed: std::sync::RwLock<HashMap<String, String>>,
+    /// Each user's library as the last commit left it (see `remote`).
+    libraries: Mutex<HashMap<String, Arc<Mutex<rmapi::sync::Tree>>>>,
 }
 
 const RENAMED_FILE: &str = ".renamed.json";
@@ -174,7 +177,7 @@ fn mkdir_private(p: &Path) -> Result<()> {
 
 impl Storage {
     pub fn new(cfg: Arc<Config>) -> Result<Storage> {
-        let s = Storage { cfg, mirror: Default::default(), root_locks: Mutex::new(HashMap::new()), renamed: Default::default() };
+        let s = Storage { cfg, mirror: Default::default(), root_locks: Mutex::new(HashMap::new()), renamed: Default::default(), libraries: Default::default() };
         let users = s.cfg.data_dir.join(USER_DIR);
         mkdir_private(&users).with_context(|| format!("cannot create the user path {}", users.display()))?;
         if let Ok(data) = std::fs::read(users.join(RENAMED_FILE)) {
