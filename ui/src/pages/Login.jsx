@@ -14,6 +14,7 @@ export default function Login() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
+  const [address, setAddress] = useState("");
   // a server with no account yet asks for the first one, which administers it
   const [creating, setCreating] = useState(false);
   const { state: { user, errorMessage, loading }, dispatch } = useAuthState();
@@ -32,7 +33,7 @@ export default function Login() {
   const submit = async (e) => {
     e.preventDefault();
     if (!ready) return;
-    await loginUser(dispatch, { email: username, password });
+    await loginUser(dispatch, creating ? { email: username, password, address: address.trim() } : { email: username, password });
     if (localStorage.getItem("authToken")) {
       history.push(location.state?.from?.pathname || "/documents");
     } else {
@@ -62,6 +63,14 @@ export default function Login() {
             <small className="field-hint">Your account name will be <strong>{savedName(username)}</strong>: names keep only letters, digits and . @ - _</small>
           )}
         </label>
+        {creating && (
+          <label className="field">
+            <span>Email (optional)</span>
+            <input type="email" id="address" value={address} autoComplete="email" disabled={loading}
+              onChange={(e) => setAddress(e.target.value)} />
+            <small className="field-hint">The reMarkable shows it as your account and sends your documents by email from it. Without one, your user name stands in; you can add it later under Users and server.</small>
+          </label>
+        )}
         <label className="field">
           <span>Password</span>
           <input type="password" id="password" value={password} autoComplete={creating ? "new-password" : "current-password"} disabled={loading}
