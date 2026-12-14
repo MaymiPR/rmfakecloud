@@ -454,11 +454,11 @@ async fn the_flows_against_couchdb() {
     assert!(page["id"] == written && page["redir"]["value"] == 0 && page["verticalScroll"]["value"] == 7 && content["cPages"]["pages"].as_array().unwrap().len() == 1, "{content}");
     assert!(content["cPages"]["uuids"][0]["first"] == "aaaaaaaa-0000-0000-0000-00000000000a" && content["pageCount"] == 1 && content.get("pages").is_none(), "{content}");
     assert!(e.log.iter().any(|l| l.contains("Notes/Carry.md: updated; what you wrote on the PDF is on this one too, page for page")), "{:?}", e.log);
-    // the copy it follows is not deleted: it is set aside as an earlier one, whole (finding 1 of the data-loss review)
+    // the copy it follows holds nothing the new one does not, page file for page file, so it is not kept (one that
+    // does is: see only_earlier_pdfs_with_something_of_their_own_are_kept)
     let aside = e.notes.kept_list(&key);
-    assert!(e.notes.kept(&key, "pdf").is_none() && aside.len() == 1 && aside[0].0.starts_with("pdf-") && st.restore_document(uid, &first.id).is_err(), "{aside:?} {:?}", e.log);
-    let mut zr = zip::ZipArchive::new(std::io::Cursor::new(e.kept_file(note, &aside[0].0).unwrap().1)).unwrap();
-    assert!((0..zr.len()).any(|i| zr.by_index(i).unwrap().name().unwrap() == format!("{}/{written}.rm", first.id)));
+    assert!(e.notes.kept(&key, "pdf").is_none() && aside.is_empty() && st.restore_document(uid, &first.id).is_err(), "{aside:?} {:?}", e.log);
+    assert_eq!(e.acc.files(&second.id).unwrap().get(&format!("{}/{written}.rm", second.id)), Some(&ink));
     let docs = e.acc.list().unwrap().docs;
     assert!(!docs.keys().any(|k| k.contains("Carry") && k != doc_at), "{:?}", docs.keys().collect::<Vec<_>>());
     e.run_once().await.unwrap();
@@ -492,7 +492,8 @@ async fn the_flows_against_couchdb() {
     assert!(text.contains(&format!("PDF, page 1\n![[{on_pdf}#page=1]]")) && text.contains(&format!("Earlier PDF, page 2\n![[{earlier}#page=2]]")) && e.exists(earlier) && e.exists(on_pdf), "{text} {:?}", e.log);
     // what is kept with the note is listed, and goes to the archive when asked
     let list = e.notes.kept_list(&key);
-    assert!(list[0].0 == "pdf" && list.len() > 1 && list[1..].iter().all(|k| k.0.starts_with("pdf-")), "{list:?}");
+    // the PDFs before it are not: all that was written on them is on the ones that followed
+    assert!(list.len() == 1 && list[0].0 == "pdf" && e.log.iter().any(|l| l.contains("Versions: Notes/Carry.md: 1 earlier PDF(s) are no longer kept")), "{list:?} {:?}", e.log);
     assert!(e.kept_to_archive(note, "notebook").is_err() && e.kept_to_archive(note, "../pdf").is_err() && e.kept_to_archive("Notes/Nope.md", "pdf").is_err());
     // downloaded, it is the whole document: an .rmdoc with the PDF and what was written on it
     let (file, data) = e.kept_file(note, "pdf").unwrap();
@@ -834,8 +835,9 @@ async fn nothing_written_is_lost() {
     e.run_once().await.unwrap();
     let second = e.acc.list().unwrap().docs[doc_at].clone();
     assert!(second.id != first.id && e.acc.files(&second.id).unwrap().get(&format!("{}/{page}.rm", second.id)) == Some(&sealed), "{:?}", e.log);
+    // the page file is on the new PDF byte for byte, so the PDF it was on holds nothing more and is not kept
     let list = e.notes.kept_list(&key);
-    assert!(list.len() == 1 && list[0].0.starts_with("pdf-"), "the PDF it was on is still kept: {list:?} {:?}", e.log);
+    assert!(list.is_empty(), "{list:?} {:?}", e.log);
     // whether a document is written on is never guessed (finding 12)
     assert!(e.acc.annotated(&second.id).unwrap() && e.acc.annotated("no-such-document").is_err());
     assert!(e.remove_remarkable_doc(doc_at, true).is_ok());
@@ -1166,4 +1168,99 @@ async fn the_fold_keeps_what_is_linked_and_both_of_two_ink_notes() {
     assert!(refused.contains(super::vault::CHANGED) && e.delete(own).await.is_err() && e.rename(own, "Notes/Own 2.md").await.is_err(), "{refused}");
     e.refresh_index().await.unwrap();
     assert!(e.read_text(own).await.unwrap() == "Typed on the phone since" && !e.exists("Notes/Own 2.md"));
+}
+
+/// Of the earlier PDFs kept with a note, the ones with something of their own stay, and the ones whose every page
+/// file is on the PDF that followed are dropped: at a new PDF, and once for what was kept before.
+#[tokio::test]
+async fn only_earlier_pdfs_with_something_of_their_own_are_kept() {
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, encrypt: true, passphrase: "flow-pass".into(), use_path_obfuscation: true, e2ee_algorithm: "v2".into(), ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "grace";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    e.vault.write(SETTINGS_FILE, serde_json::json!({"send": {"Notes": true}}).to_string().as_bytes(), OLD).await.unwrap();
+
+    let (note, doc_at) = ("Notes/Kept.md", "Obsidian/Notes/Kept");
+    e.vault.write(note, b"Kept", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    assert!(e.state.earlier_sorted, "a new installation has nothing from before to go through");
+    let first = e.acc.list().unwrap().docs[doc_at].clone();
+    let key = e.notes[note].key.clone();
+    let written = "efefefef-0000-0000-0000-000000000001";
+    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let mut content = e.acc.content(&first.id).unwrap();
+    content["cPages"] = serde_json::json!({"pages": [{"id": written, "idx": {"timestamp": "1:2", "value": "ba"}, "redir": {"timestamp": "1:1", "value": 0}}]});
+    e.acc.put_files(&first.id, &[(format!("{}/{written}.rm", first.id), ink.clone()), (format!("{}.content", first.id), content.to_string().into_bytes())]).unwrap();
+    e.run_once().await.unwrap();
+    let earlier = |e: &Engine| e.notes.kept_list(&key).into_iter().map(|k| k.0).collect::<Vec<_>>();
+
+    // the note changes: the handwriting is on the new PDF byte for byte, so the PDF before it is not kept
+    e.vault.write(note, e.read_text(note).await.unwrap().replace("Kept", "Kept, and edited").as_bytes(), OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let second = e.acc.list().unwrap().docs[doc_at].clone();
+    assert!(second.id != first.id && e.acc.files(&second.id).unwrap().get(&format!("{}/{written}.rm", second.id)) == Some(&ink), "{:?}", e.log);
+    assert!(earlier(&e).is_empty() && e.log.iter().any(|l| l.contains("Versions: Notes/Kept.md: 1 earlier PDF(s) are no longer kept")), "{:?} {:?}", earlier(&e), e.log);
+    e.run_once().await.unwrap();
+
+    // what an installation kept before: three earlier PDFs, oldest first. One whose page differs from what
+    // followed, one that cannot be read, and one that is the PDF on the reMarkable page for page.
+    let rmdoc = |page: &[u8]| {
+        use std::io::Write;
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut zw = zip::ZipWriter::new(&mut out);
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, data) in [("old.content".to_string(), b"{}".as_slice()), ("old.pdf".to_string(), b"%PDF".as_slice()), (format!("old/{written}.rm"), page)] {
+            zw.start_file(name, opts).unwrap();
+            zw.write_all(data).unwrap();
+        }
+        zw.finish().unwrap();
+        out.into_inner()
+    };
+    let own = b"strokes that are on no later PDF".to_vec();
+    for kept in [rmdoc(&own), b"not a zip".to_vec(), rmdoc(&ink)] {
+        e.notes.keep(&key, "pdf", &kept).unwrap();
+        e.notes.set_aside(&key, "pdf").unwrap();
+    }
+    let before = earlier(&e);
+    assert!(before.len() == 3 && before.iter().all(|n| n.starts_with("pdf-")), "{before:?}");
+    // nothing is gone through a second time on its own
+    e.run_once().await.unwrap();
+    assert_eq!(earlier(&e), before);
+    // the one pass over what was kept before: the copy of what is on the reMarkable goes, the others stay whole
+    e.state.earlier_sorted = false;
+    e.run_once().await.unwrap();
+    let after = earlier(&e);
+    assert!(e.state.earlier_sorted && after == before[..2], "{after:?} of {before:?} {:?}", e.log);
+    let unique = e.kept_file(note, &after[0]).unwrap().1;
+    assert_eq!(crate::notes::page_files(&unique).unwrap().get(&format!("{written}.rm")), Some(&own));
+    assert_eq!(e.kept_file(note, &after[1]).unwrap().1, b"not a zip");
+    // and they stay through further PDFs of the note
+    e.vault.write(note, e.read_text(note).await.unwrap().replace("and edited", "and edited again").as_bytes(), OLD).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    let third = e.acc.list().unwrap().docs[doc_at].clone();
+    assert!(third.id != second.id && earlier(&e) == after && e.acc.files(&third.id).unwrap().get(&format!("{}/{written}.rm", third.id)) == Some(&ink) && !e.log.iter().any(|l| l.contains("ERROR")), "{:?} {:?}", earlier(&e), e.log);
+
+    // a page erased on the reMarkable since: the PDF before holds what the new one does not, and stays
+    e.acc.change_files(&third.id, &[], &[format!("{}/{written}.rm", third.id)]).unwrap();
+    let rm_page = "efefefef-0000-0000-0000-000000000002";
+    let mut content = e.acc.content(&third.id).unwrap();
+    content["cPages"]["pages"][0]["id"] = rm_page.into();
+    e.acc.put_files(&third.id, &[(format!("{}/{rm_page}.rm", third.id), ink.clone()), (format!("{}.content", third.id), content.to_string().into_bytes())]).unwrap();
+    e.notes.keep(&key, "pdf", &rmdoc(&ink)).unwrap();
+    e.notes.set_aside(&key, "pdf").unwrap();
+    e.state.earlier_sorted = false;
+    e.run_once().await.unwrap();
+    assert_eq!(earlier(&e).len(), 3, "its page file is under a page the PDF on the reMarkable does not have: {:?}", e.log);
 }

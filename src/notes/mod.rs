@@ -213,6 +213,36 @@ pub struct Notebook {
     pub clock_now: Option<u64>,
 }
 
+/// The name a file of a document has among its page files, whatever the document's id: "<page>.rm" for a page's
+/// strokes and typed text, "highlights/<page>.json" for its text highlights. None for any other file.
+pub fn page_file(name: &str) -> Option<String> {
+    let (dir, file) = name.rsplit_once('/')?;
+    if file.ends_with(".rm") {
+        Some(file.to_string())
+    } else if file.ends_with(".json") && dir.ends_with(".highlights") {
+        Some(format!("highlights/{file}"))
+    } else {
+        None
+    }
+}
+
+/// A document's page files, by `page_file`'s names.
+pub type PageFiles = BTreeMap<String, Vec<u8>>;
+
+/// The page files of a document kept as an .rmdoc.
+pub fn page_files(rmdoc: &[u8]) -> anyhow::Result<PageFiles> {
+    let mut zr = zip::ZipArchive::new(std::io::Cursor::new(rmdoc))?;
+    let mut out = BTreeMap::new();
+    for i in 0..zr.len() {
+        let mut f = zr.by_index(i)?;
+        let Some(page) = page_file(f.name()?.as_ref()) else { continue };
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut f, &mut data)?;
+        out.insert(page, data);
+    }
+    Ok(out)
+}
+
 /// The records of one user's notes held by one client, by the note's place in that client (a vault path), with the
 /// text each was last in step with. Records of other clients in the same file are kept as they are.
 pub struct Notes {
@@ -386,6 +416,46 @@ impl Notes {
         Ok(())
     }
 
+    /// Drops every earlier kept document of a form ("pdf-1765600000") that holds nothing of its own: each of its
+    /// page files is, byte for byte and under the same page, in the document that followed it. What followed is the
+    /// next one kept, in the order they were kept, then the one a switch brings back, then `live`: the page files
+    /// of the document of that form now on the reMarkable, when there is one. One that cannot be read is never
+    /// dropped and stands for nothing: the one before it stays too. Returns the names dropped.
+    pub fn drop_covered(&self, key: &str, form: &str, live: Option<&PageFiles>) -> Vec<String> {
+        let Ok(dir) = self.kept_dir(key) else { return Vec::new() };
+        // the earlier ones, oldest first: by the time in the name, then by the number after it
+        let mut earlier: Vec<(u64, u64, String)> = self
+            .kept_list(key)
+            .into_iter()
+            .filter_map(|(name, _, _)| {
+                let mut parts = name.strip_prefix(&format!("{form}-"))?.splitn(2, '-');
+                let at = parts.next()?.parse().ok()?;
+                let n = match parts.next() {
+                    Some(n) => n.parse().ok()?,
+                    None => 1,
+                };
+                Some((at, n, name))
+            })
+            .collect();
+        earlier.sort();
+        let read = |name: &str| std::fs::read(dir.join(format!("{name}.rmdoc"))).map_err(anyhow::Error::from).and_then(|raw| page_files(&raw));
+        let mut chain: Vec<(Option<String>, anyhow::Result<PageFiles>)> = earlier.iter().map(|(_, _, name)| (Some(name.clone()), read(name))).collect();
+        if dir.join(format!("{form}.rmdoc")).exists() {
+            chain.push((None, read(form)));
+        }
+        if let Some(live) = live {
+            chain.push((None, Ok(live.clone())));
+        }
+        let mut dropped = Vec::new();
+        for pair in chain.windows(2) {
+            let ((Some(name), Ok(own)), (_, Ok(next))) = (&pair[0], &pair[1]) else { continue };
+            if own.iter().all(|(page, raw)| next.get(page) == Some(raw)) && std::fs::remove_file(dir.join(format!("{name}.rmdoc"))).is_ok() {
+                dropped.push(name.clone());
+            }
+        }
+        dropped
+    }
+
     /// The kept form of a note, if one is kept.
     pub fn kept(&self, key: &str, form: &str) -> Option<Vec<u8>> {
         std::fs::read(self.kept_dir(key).ok()?.join(format!("{form}.rmdoc"))).ok()
@@ -460,6 +530,85 @@ mod tests {
     /// A state file as the Obsidian integration wrote it before the records, with every kind of note it held.
     pub fn old_state() -> Value {
         serde_json::from_str(include_str!("../../tests/fixtures/obsidian/state-before-records.json")).unwrap()
+    }
+
+    /// A document as an .rmdoc with these page files (name after the document's id, bytes).
+    fn rmdoc(id: &str, pages: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut zw = zip::ZipWriter::new(&mut out);
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, data) in [(format!("{id}.content"), b"{}".as_slice()), (format!("{id}.pdf"), id.as_bytes())] {
+            zw.start_file(name, opts).unwrap();
+            zw.write_all(data).unwrap();
+        }
+        for (name, data) in pages {
+            let name = if name.ends_with(".json") { format!("{id}.highlights/{name}") } else { format!("{id}/{name}") };
+            zw.start_file(name, opts).unwrap();
+            zw.write_all(data).unwrap();
+        }
+        zw.finish().unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn an_earlier_pdf_stays_only_while_it_holds_something_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Notes::open(Notes::file(dir.path()), "obsidian");
+        let key = "note-1";
+        let folder = Notes::file(dir.path()).parent().unwrap().join(key);
+        std::fs::create_dir_all(&folder).unwrap();
+        let put = |name: &str, data: &[u8]| std::fs::write(folder.join(format!("{name}.rmdoc")), data).unwrap();
+        let names = || n.kept_list(key).into_iter().map(|k| k.0).collect::<Vec<_>>();
+        let live = |pages: &[(&str, &[u8])]| pages.iter().map(|(k, v)| (k.to_string(), v.to_vec())).collect::<BTreeMap<String, Vec<u8>>>();
+
+        // the same page files as the PDF on the reMarkable, in a document of another id: dropped
+        put("pdf-100", &rmdoc("a", &[("p1.rm", b"one"), ("p2.rm", b"two"), ("p1.json", b"marked")]));
+        let on_it = live(&[("p1.rm", b"one"), ("p2.rm", b"two"), ("highlights/p1.json", b"marked"), ("p3.rm", b"more")]);
+        assert_eq!(n.drop_covered(key, "pdf", Some(&on_it)), ["pdf-100"]);
+        assert!(names().is_empty());
+
+        // one page file differs, one is missing, one is on another page, one highlights file differs: each stays
+        for (pages, why) in [
+            (vec![("p1.rm", b"one".as_slice()), ("p2.rm", b"TWO")], "differs"),
+            (vec![("p1.rm", b"one".as_slice()), ("p9.rm", b"nine")], "missing"),
+            (vec![("p2.rm", b"one".as_slice())], "on another page"),
+            (vec![("p1.rm", b"one".as_slice()), ("p1.json", b"other")], "highlights differ"),
+        ] {
+            put("pdf-100", &rmdoc("a", &pages));
+            assert!(n.drop_covered(key, "pdf", Some(&on_it)).is_empty() && names() == ["pdf-100"], "{why}");
+        }
+        // with nothing known to follow it, it stays: no PDF on the reMarkable, none kept after it
+        put("pdf-100", &rmdoc("a", &[("p1.rm", b"one")]));
+        assert!(n.drop_covered(key, "pdf", None).is_empty() && names() == ["pdf-100"]);
+
+        // a chain: each is compared with the one kept after it, the last earlier one with the one a switch brings
+        // back, and that one is never dropped
+        put("pdf-100", &rmdoc("a", &[("p1.rm", b"one")]));
+        put("pdf-200", &rmdoc("b", &[("p1.rm", b"one"), ("p2.rm", b"two")]));
+        put("pdf-200-2", &rmdoc("c", &[("p1.rm", b"changed"), ("p2.rm", b"two")]));
+        put("pdf-300", &rmdoc("d", &[("p1.rm", b"changed"), ("p2.rm", b"two")]));
+        put("pdf", &rmdoc("e", &[("p1.rm", b"changed"), ("p2.rm", b"two")]));
+        put("notebook-50", &rmdoc("f", &[("p1.rm", b"one")]));
+        assert_eq!(n.drop_covered(key, "pdf", None), ["pdf-100", "pdf-200-2", "pdf-300"]);
+        assert_eq!(names(), ["pdf", "notebook-50", "pdf-200"]);
+        // the PDF on the reMarkable follows the one a switch brings back, which stays whatever it holds
+        assert!(n.drop_covered(key, "pdf", Some(&live(&[("p1.rm", b"changed"), ("p2.rm", b"two")]))).is_empty());
+        assert_eq!(names(), ["pdf", "notebook-50", "pdf-200"]);
+
+        // one that cannot be read is not dropped, and the one before it is not dropped for being like the one
+        // after it
+        for name in ["pdf", "pdf-200"] {
+            std::fs::remove_file(folder.join(format!("{name}.rmdoc"))).unwrap();
+        }
+        put("pdf-100", &rmdoc("a", &[("p1.rm", b"one")]));
+        put("pdf-200", b"not a zip");
+        put("pdf-300", &rmdoc("d", &[("p1.rm", b"one")]));
+        let same = live(&[("p1.rm", b"one")]);
+        assert_eq!(n.drop_covered(key, "pdf", Some(&same)), ["pdf-300"]);
+        assert_eq!(names(), ["notebook-50", "pdf-100", "pdf-200"]);
+        // a record with no usable key, or nothing kept: nothing happens
+        assert!(n.drop_covered("../x", "pdf", Some(&same)).is_empty() && n.drop_covered("note-2", "pdf", Some(&same)).is_empty());
     }
 
     /// Finding 2 of the data-loss review: a state from before the keys gave the record of a notebook put away a

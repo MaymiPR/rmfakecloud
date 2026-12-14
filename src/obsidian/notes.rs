@@ -164,11 +164,38 @@ impl Engine {
         };
         // a new document: what was written on the PDF it follows goes onto it
         let said = if fresh { self.ink_onto_pdf(rel, &doc_path).await } else { None };
+        if fresh {
+            let id = self.listing.docs.get(&doc_path).map(|n| n.id.clone());
+            self.drop_covered_pdfs(rel, id.as_deref());
+        }
         let what = match said {
             Some(said) => format!("{what}; {said}"),
             None => what,
         };
         Ok((doc_path, what))
+    }
+
+    /// Of the earlier PDFs kept with a note, only the ones with something of their own stay: one whose every page
+    /// file is byte for byte on the PDF that followed it is dropped (see `Notes::drop_covered`). The last of them
+    /// is followed by the note's PDF on the reMarkable, when the note is a PDF there and its files can be read.
+    /// `doc`: the note's document when it was sent a moment ago and the record does not name it yet.
+    pub(super) fn drop_covered_pdfs(&mut self, rel: &str, doc: Option<&str>) {
+        let Some(known) = self.notes.get(rel) else { return };
+        let key = known.key.clone();
+        let node = doc.or(known.id.as_deref()).and_then(|id| self.listing.by_id.get(id)).filter(|n| n.parent != super::account::TRASH);
+        let live = match node {
+            Some(n) if n.file_type == "pdf" => match self.acc.files(&n.id) {
+                Ok(files) => Some(files.iter().filter_map(|(name, raw)| Some((crate::notes::page_file(name)?, raw.clone()))).collect()),
+                // not known what is on it: nothing is compared with it
+                Err(_) => None,
+            },
+            _ => None,
+        };
+        let dropped = self.notes.drop_covered(&key, "pdf", live.as_ref());
+        if !dropped.is_empty() {
+            self.audit(format!("note {rel}: {} earlier PDF(s) dropped ({}): every page file of each is on the PDF that followed it", dropped.len(), dropped.join(", ")));
+            self.say(format!("Versions: {rel}: {} earlier PDF(s) are no longer kept: all that was written on them is on the PDF that followed", dropped.len()));
+        }
     }
 
     /// Puts the handwriting of the PDF kept with a note's record onto the PDF just sent for the note, each page's on

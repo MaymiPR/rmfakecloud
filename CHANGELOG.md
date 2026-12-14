@@ -55,6 +55,9 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Obsidian:** an earlier PDF of a note is kept only while it holds a page file that is not byte for byte on the
+  PDF that followed it. Before, every PDF that was written on stayed under **Versions**, one more with each edit
+  of the note. The first pass after the update drops the ones already kept that hold nothing of their own.
 - **PDF export and Obsidian:** the rmapi library places ink at 227 units an inch, as measured on a reMarkable, so
   ink on a PDF page lands where the tablet shows it (it was 0.4% off). Pens, templates and typed text are drawn as
   the reMarkable's own PDF export draws them: the highlighter at full strength, the mechanical pencil a grain
