@@ -7,6 +7,7 @@
 //! the token the reMarkable's menu switch uses) and `state.json` (what was synced).
 
 pub mod account;
+mod carry;
 pub mod difflib;
 pub mod engine;
 pub mod fold;
