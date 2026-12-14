@@ -1,5 +1,6 @@
-//! The integration's flows end to end, against a CouchDB named in RM_TEST_COUCHDB (as tests/livesync/xcheck.sh runs
-//! it): a server's storage with a notebook and the vault in a new database. Skipped when it is not set.
+//! The integration's flows end to end: a server's storage with a notebook, and the vault in a new database. The
+//! database is in the CouchDB named in RM_TEST_COUCHDB when there is one (CI's "Integrations against real servers"),
+//! and otherwise in the stand-in of `fakecouch`, so the flows run in every test run.
 
 use super::engine::Engine;
 use super::livesync::Settings as Link;
@@ -40,9 +41,11 @@ fn notebook_zip(id: &str, name: &str, parent: &str, page: &[u8]) -> Vec<u8> {
 }
 
 #[tokio::test]
-#[ignore]
 async fn the_flows_against_couchdb() {
-    let Ok(url) = std::env::var("RM_TEST_COUCHDB") else { return };
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
     let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
     let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
     let db = new_db(&url, &user, &pass).await;
@@ -470,9 +473,11 @@ async fn the_flows_against_couchdb() {
 }
 
 #[tokio::test]
-#[ignore]
 async fn folders_and_what_no_longer_syncs() {
-    let Ok(url) = std::env::var("RM_TEST_COUCHDB") else { return };
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
     let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
     let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
     let db = new_db(&url, &user, &pass).await;

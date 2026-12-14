@@ -754,6 +754,8 @@ pub fn routes() -> Router<S> {
 }
 
 #[cfg(test)]
+mod fakecouch;
+#[cfg(test)]
 mod flows_test;
 
 #[cfg(test)]
