@@ -37,6 +37,12 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Obsidian:** the form of a note that a switch takes off the reMarkable (the notebook on **Back to PDF**, a PDF
+  written on at **Edit as notebook**) is kept with the note on the server, and no longer shows up as a document of
+  the same name on the **Archive** page. **Edit as notebook** brings the same notebook back with its handwriting
+  also when the note was edited in Obsidian meanwhile; the edit is typed into it. Before, such a note got a new
+  notebook and the one written in stayed in the archive. What is kept goes to **Archive** when its note is deleted
+  or no longer sent.
 - **Obsidian:** handwriting on a sent note is shown in that same note, in a **Handwriting** section at its end, in
   place of a separate ink note. The note keeps its name and its place: no folder is made for it, and a switch makes
   no dated ink notes. The section shows a notebook's pages as images and a PDF's as pages of the PDF with the

@@ -373,23 +373,30 @@ async fn the_flows_against_couchdb() {
     }
     assert_eq!(e.read_text(note).await.unwrap(), whole, "{:?}", e.log);
     assert!(!e.log.iter().any(|l| l.contains("Draw") && (l.contains("no longer sent") || l.contains("ERROR"))), "{:?}", e.log);
-    // edited in Obsidian meanwhile, a new notebook is made; the handwriting of the one put away stays in the note
+    // while it is put away the notebook is kept with the note's record, not in the archive the user sees
     assert_eq!(e.switch_note(note, "toggle").await.unwrap().0, "pdf");
     e.run_once().await.unwrap();
+    let key = e.notes[note].key.clone();
+    assert!(e.notes.kept(&key, "notebook").is_some() && st.restore_document(uid, &back.id).is_err(), "{:?}", e.log);
+    // edited in Obsidian meanwhile, the same notebook still comes back with its handwriting, and takes the new text
     e.vault.write(note, b"Draw here, and more", OLD).await.unwrap();
     e.run_once().await.unwrap();
     assert_eq!(e.switch_note(note, "notebook").await.unwrap().0, "notebook");
-    for _ in 0..2 {
+    for _ in 0..3 {
         e.run_once().await.unwrap();
     }
+    let again = e.acc.list().unwrap().docs["Obsidian/Notes/Draw"].clone();
+    let files = e.acc.files(&again.id).unwrap();
+    assert!(again.id == back.id && files.keys().any(|k| k.contains(pid)) && e.notes.kept(&key, "notebook").is_none(), "the same notebook, with its handwriting: {:?}", e.log);
+    let typed = files.iter().filter(|(k, _)| k.ends_with(".rm") && !k.contains(pid)).map(|(_, raw)| rmtext::page_text(raw).unwrap().0).collect::<Vec<_>>().join("|");
+    assert_eq!(typed, "Draw here, and more", "{:?}", e.log);
     assert!(e.read_note(note).await.unwrap() == "Draw here, and more" && shows_notebook(&e.read_text(note).await.unwrap(), false) && e.exists(svg), "{:?}", e.log);
-    assert!(e.acc.list().unwrap().docs.contains_key("Obsidian/Notes/Draw"), "the note is still sent: {:?}", e.log);
-    assert!(!e.log.iter().any(|l| l.contains("Draw") && l.contains("no longer sent")), "{:?}", e.log);
+    assert!(!e.index.keys().any(|k| k.contains("Draw (copy")) && !e.log.iter().any(|l| l.contains("Draw") && (l.contains("no longer sent") || l.contains("ERROR"))), "{:?}", e.log);
     assert_eq!(e.switch_note(note, "toggle").await.unwrap().0, "pdf");
-    st.delete_archived(uid, &back.id).expect("the first notebook is in the server's archive");
+    assert!(e.notes.kept(&key, "notebook").is_some(), "{:?}", e.log);
 
-    // a PDF written on, switched to a notebook: the PDF goes to the archive, its handwriting stays in the note beside
-    // the notebook's, and no copy stays on the reMarkable
+    // a PDF written on, switched to a notebook: the PDF is kept with the note's record, its handwriting stays in the
+    // note beside the notebook's, and no copy stays on the reMarkable
     e.run_once().await.unwrap();
     let pdf_doc = e.acc.list().unwrap().docs["Obsidian/Notes/Draw"].clone();
     let mut content = e.acc.content(&pdf_doc.id).unwrap();
@@ -410,7 +417,14 @@ async fn the_flows_against_couchdb() {
     let after = e.read_text(note).await.unwrap();
     assert!(after.contains(on_pdf) && shows_notebook(&after, true) && e.exists("reMarkable/Ink/Notes/Draw/PDF.pdf"), "{after} {:?}", e.log);
     assert!(!e.index.keys().any(|k| k.starts_with("Notes/Draw/") || k.contains("(ink")), "{:?}", e.index.keys().filter(|k| k.contains("Draw")).collect::<Vec<_>>());
-    st.delete_archived(uid, &pdf_doc.id).expect("the PDF written on is in the server's archive");
+    assert!(e.notes.kept(&key, "pdf").is_some() && st.restore_document(uid, &pdf_doc.id).is_err(), "the PDF written on is kept with the note's record: {:?}", e.log);
+    // the note deleted in the vault: what was kept with its record goes to the archive, where it can be restored
+    e.vault.delete(note).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    assert!(!e.notes.contains_key(note) && e.notes.kept(&key, "pdf").is_none(), "{:?}", e.log);
+    st.delete_archived(uid, &pdf_doc.id).expect("the PDF written on is in the server's archive now");
 
     // a note ending in empty lines: the reMarkable shows the page without them
     e.vault.write("Notes/Blank.md", b"Line\n\n", OLD).await.unwrap();

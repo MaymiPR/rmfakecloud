@@ -1011,6 +1011,7 @@ impl Engine {
         self.forget_gone_folders(&folders).await;
         self.settle_conflicts().await;
         self.settle_removals().await;
+        self.sweep_kept();
         self.tidy_trash(false).await;
         self.tidy_remarkable_folders();
         self.acc.notify();
@@ -1018,6 +1019,24 @@ impl Engine {
         self.ok = true;
         self.write_status().await;
         Ok(())
+    }
+
+    /// What was kept for a note whose record is gone (the note was deleted, or is no longer sent) goes to this
+    /// server's archive, so nothing written on is deleted with a record.
+    pub fn sweep_kept(&mut self) {
+        for (dir, files) in self.notes.orphans() {
+            for f in files {
+                let res = std::fs::read(&f).map_err(anyhow::Error::from).and_then(|data| self.acc.archive_kept(&mut self.listing, &data));
+                match res {
+                    Ok(name) => {
+                        let _ = std::fs::remove_file(&f);
+                        self.say(format!("Archive: \"{name}\": it was kept with a note that is no longer sent, and is in Archive now"));
+                    }
+                    Err(e) => self.audit(format!("a document kept with a note that is gone could not go to the archive ({e:#}); it stays in the note records")),
+                }
+            }
+            let _ = std::fs::remove_dir(dir);
+        }
     }
 
     /// A pass failed before it could report: say so, keeping what the status held.

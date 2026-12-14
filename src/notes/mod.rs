@@ -219,6 +219,83 @@ impl Notes {
         crate::storage::write_atomic(&self.path, &serde_json::to_vec_pretty(&self.to_json())?)
     }
 
+    /// The folder of what is kept for one record, beside the records file. A key that is not a plain name is refused.
+    fn kept_dir(&self, key: &str) -> anyhow::Result<PathBuf> {
+        if key.is_empty() || key.len() > 64 || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            anyhow::bail!("this record has no usable key");
+        }
+        Ok(self.path.parent().unwrap_or(Path::new(".")).join(key))
+    }
+
+    /// Keeps the form of a note that left the reMarkable at a switch ("notebook" or "pdf"): the whole document, as
+    /// an .rmdoc, with everything written on it. One of that form kept before stays beside it, under the time it
+    /// was put there, so nothing written on is ever written over.
+    pub fn keep(&self, key: &str, form: &str, data: &[u8]) -> anyhow::Result<()> {
+        let dir = self.kept_dir(key)?;
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("{form}.rmdoc"));
+        if path.exists() {
+            let at = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+            let mut aside = dir.join(format!("{form}-{at}.rmdoc"));
+            let mut n = 1;
+            while aside.exists() {
+                n += 1;
+                aside = dir.join(format!("{form}-{at}-{n}.rmdoc"));
+            }
+            std::fs::rename(&path, aside)?;
+        }
+        crate::storage::write_atomic(&path, data)
+    }
+
+    /// The kept form of a note, if one is kept.
+    pub fn kept(&self, key: &str, form: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.kept_dir(key).ok()?.join(format!("{form}.rmdoc"))).ok()
+    }
+
+    /// Forgets a kept form: it is back on the reMarkable.
+    pub fn drop_kept(&self, key: &str, form: &str) {
+        if let Ok(dir) = self.kept_dir(key) {
+            let _ = std::fs::remove_file(dir.join(format!("{form}.rmdoc")));
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+
+    /// Everything kept for a record: (name, bytes on disk, seconds since 1970 when it was kept), the current one of
+    /// each form first ("notebook", "pdf"), then earlier ones ("notebook-1765600000").
+    pub fn kept_list(&self, key: &str) -> Vec<(String, u64, u64)> {
+        let Ok(dir) = self.kept_dir(key) else { return Vec::new() };
+        let mut out: Vec<(String, u64, u64)> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_str()?.strip_suffix(".rmdoc")?.to_string();
+                let m = e.metadata().ok()?;
+                let at = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+                Some((name, m.len(), at))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.contains('-').cmp(&b.0.contains('-')).then(a.0.cmp(&b.0)));
+        out
+    }
+
+    /// What is kept for records that are gone: (the folder, its .rmdoc files). Whoever removes a record decides
+    /// what becomes of these; nothing is deleted here.
+    pub fn orphans(&self) -> Vec<(PathBuf, Vec<PathBuf>)> {
+        let known: std::collections::BTreeSet<String> = self.records.values().map(|r| r.key.clone()).chain(self.others.iter().filter_map(|r| r.get("key")?.as_str().map(String::from))).collect();
+        let Some(root) = self.path.parent() else { return Vec::new() };
+        std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().is_dir() && !e.file_name().to_str().is_some_and(|n| known.contains(n)))
+            .map(|e| {
+                let files = std::fs::read_dir(e.path()).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|x| x == "rmdoc")).collect();
+                (e.path(), files)
+            })
+            .collect()
+    }
+
     /// Replaces this client's records with what an older state held: `sent` (note -> record, in the layout the
     /// Obsidian integration and rMObsidian kept) and `edit_base` (note -> text). Returns how many came over.
     pub fn take_old(&mut self, sent: Option<&Value>, edit_base: Option<&Value>) -> anyhow::Result<usize> {
@@ -278,6 +355,30 @@ mod tests {
         n.save().unwrap();
         let again = Notes::open(Notes::file(dir.path()), "obsidian");
         assert!(again.iter().all(|(place, r)| n[place] == *r) && again.text == n.text);
+    }
+
+    #[test]
+    fn a_form_put_away_is_kept_and_never_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut n = Notes::open(Notes::file(dir.path()), "obsidian");
+        n.insert("a.md".into(), Record { key: "k-1".into(), ..Default::default() });
+        n.save().unwrap();
+        assert!(n.kept("k-1", "notebook").is_none() && n.kept_list("k-1").is_empty());
+        n.keep("k-1", "notebook", b"first").unwrap();
+        n.keep("k-1", "pdf", b"pdf").unwrap();
+        n.keep("k-1", "notebook", b"second").unwrap();
+        assert_eq!(n.kept("k-1", "notebook").as_deref(), Some(b"second".as_slice()));
+        let list = n.kept_list("k-1");
+        assert!(list.len() == 3 && list[0].0 == "notebook" && list[1].0 == "pdf" && list[2].0.starts_with("notebook-") && list[2].1 == 5, "{list:?}");
+        n.drop_kept("k-1", "notebook");
+        assert!(n.kept("k-1", "notebook").is_none() && n.kept_list("k-1").len() == 2, "what was kept before stays");
+        // a key that could leave the folder is refused
+        assert!(n.keep("../x", "pdf", b"no").is_err() && n.kept("..", "pdf").is_none());
+        // kept for a record that is gone: listed, not deleted
+        assert!(n.orphans().is_empty());
+        n.remove("a.md");
+        let orphans = n.orphans();
+        assert!(orphans.len() == 1 && orphans[0].1.len() == 2 && orphans[0].1.iter().all(|p| p.exists()), "{orphans:?}");
     }
 
     #[test]
