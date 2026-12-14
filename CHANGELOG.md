@@ -55,6 +55,9 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Log:** every sync push says what it was sent for (the web ui, Obsidian, a share, another device's sync) and
+  which devices it reached, and each of those devices' next request for the root hash is logged with how many
+  seconds after the push it came, or as missing after ten minutes. This shows whether a reMarkable acts on the push.
 - **Obsidian:** an earlier PDF of a note is kept only while it holds a page file that is not byte for byte on the
   PDF that followed it. Before, every PDF that was written on stayed under **Versions**, one more with each edit
   of the note. The first pass after the update drops the ones already kept that hold nothing of their own.

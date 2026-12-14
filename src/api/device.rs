@@ -562,6 +562,7 @@ fn load_root(app: &S, uid: &str) -> anyhow::Result<Option<(String, i64)>> {
 }
 
 async fn sync_get_root_v3(State(app): State<S>, d: Device) -> Response {
+    app.hub.root_asked(&d.uid, &d.device_id);
     match load_root(&app, &d.uid) {
         Ok(Some((hash, generation))) => {
             let mut resp = json!({ "generation": generation });
@@ -577,6 +578,7 @@ async fn sync_get_root_v3(State(app): State<S>, d: Device) -> Response {
 
 /// sync v4 answers a new account with an empty root instead of 404, and adds a checksum header.
 async fn sync_get_root_v4(State(app): State<S>, d: Device) -> Response {
+    app.hub.root_asked(&d.uid, &d.device_id);
     let body = match load_root(&app, &d.uid) {
         Ok(Some((hash, generation))) if !hash.is_empty() => json!({"generation": generation, "hash": hash, "schemaVersion": SCHEMA_VERSION}),
         Ok(Some((_, generation))) => json!({"generation": generation, "schemaVersion": SCHEMA_VERSION}),

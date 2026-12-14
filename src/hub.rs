@@ -10,6 +10,10 @@ use tokio::sync::mpsc;
 
 /// Messages queued per device before notifications are dropped (a stuck socket must not block the others).
 const CLIENT_BUFFER: usize = 64;
+/// How long a sync push waits for the devices it reached to ask for the root hash before that is logged as missing.
+const PUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
+/// Sync pushes followed per user; the oldest is given up beyond this.
+const PUSHES_KEPT: usize = 32;
 
 #[allow(clippy::ptr_arg)]
 fn empty(s: &String) -> bool {
@@ -93,10 +97,36 @@ struct Client {
     tx: mpsc::Sender<Arc<String>>,
 }
 
+/// A sync push on its way: the devices it reached that have not asked for the root hash since.
+struct Push {
+    id: String,
+    origin: String,
+    at: std::time::Instant,
+    waiting: Vec<String>,
+}
+
 #[derive(Default)]
 pub struct Hub {
     clients: Mutex<HashMap<String, Vec<Client>>>,
     next_id: AtomicU64,
+    pushes: Mutex<HashMap<String, Vec<Push>>>,
+}
+
+/// A device id short enough for a log line.
+fn short(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
+}
+
+/// Logs and forgets the pushes that waited longer than [`PUSH_WAIT`].
+fn expire(list: &mut Vec<Push>) {
+    list.retain(|p| {
+        let old = p.at.elapsed() >= PUSH_WAIT;
+        if old {
+            let who: Vec<&str> = p.waiting.iter().map(|d| short(d)).collect();
+            tracing::info!("sync push {} ({}): no root request within {} minutes from device {}", p.id, p.origin, PUSH_WAIT.as_secs() / 60, who.join(", "));
+        }
+        !old
+    });
 }
 
 fn nano_id() -> String {
@@ -130,19 +160,59 @@ impl Hub {
         }
     }
 
-    /// Sends to all devices of the user except the sender; `to` narrows it to a single device.
-    fn send(&self, uid: &str, from: &str, to: &str, msg: &WsMessage) {
-        let Ok(text) = serde_json::to_string(msg) else { return };
+    /// Sends to all devices of the user except the sender; `to` narrows it to a single device. The devices it
+    /// reached.
+    fn send(&self, uid: &str, from: &str, to: &str, msg: &WsMessage) -> Vec<String> {
+        let Ok(text) = serde_json::to_string(msg) else { return Vec::new() };
         let text = Arc::new(text);
         let all = self.clients.lock().unwrap();
+        let mut reached = Vec::new();
         for c in all.get(uid).map(|v| v.as_slice()).unwrap_or(&[]) {
             if c.device_id == from || (!to.is_empty() && c.device_id != to) {
                 continue;
             }
             if c.tx.try_send(text.clone()).is_err() {
                 tracing::warn!("dropping notification for device {}", c.device_id);
+            } else if !reached.contains(&c.device_id) {
+                reached.push(c.device_id.clone());
             }
         }
+        reached
+    }
+
+    /// What a sync push was sent for, from the id of the client whose change it announces.
+    fn origin(&self, uid: &str, from: &str) -> String {
+        match from {
+            "" => "the server".into(),
+            "rmfakecloud-obsidian" => "Obsidian".into(),
+            "share" => "a document shared by another user".into(),
+            _ if self.clients.lock().unwrap().get(uid).is_some_and(|l| l.iter().any(|c| c.device_id == from)) => format!("a sync of device {}", short(from)),
+            _ => "the web ui".into(),
+        }
+    }
+
+    /// A device of the user asked for the root hash: logged against each sync push it has not answered yet, with
+    /// how long after the push it came.
+    pub fn root_asked(&self, uid: &str, device_id: &str) {
+        let mut all = self.pushes.lock().unwrap();
+        let Some(list) = all.get_mut(uid) else { return };
+        expire(list);
+        for p in list.iter_mut() {
+            if let Some(i) = p.waiting.iter().position(|d| d == device_id) {
+                p.waiting.remove(i);
+                tracing::info!("sync push {} ({}): device {} asked for the root hash {:.1} s later", p.id, p.origin, short(device_id), p.at.elapsed().as_secs_f64());
+            }
+        }
+        list.retain(|p| !p.waiting.is_empty());
+        if list.is_empty() {
+            all.remove(uid);
+        }
+    }
+
+    /// The sync pushes of the user still waiting for a device to ask for the root hash.
+    #[cfg(test)]
+    fn waiting_pushes(&self, uid: &str) -> usize {
+        self.pushes.lock().unwrap().get(uid).map_or(0, |l| l.len())
     }
 
     pub fn notify_sync(&self, uid: &str, device_id: &str) -> String {
@@ -155,7 +225,19 @@ impl Hub {
             },
             ..Default::default()
         };
-        self.send(uid, device_id, "", &msg);
+        let reached = self.send(uid, device_id, "", &msg);
+        let origin = self.origin(uid, device_id);
+        let who: Vec<&str> = reached.iter().map(|d| short(d)).collect();
+        tracing::info!("sync push {msgid} ({origin}): sent to {}", if who.is_empty() { "no connected device".to_string() } else { format!("device {}", who.join(", ")) });
+        if !reached.is_empty() {
+            let mut all = self.pushes.lock().unwrap();
+            let list = all.entry(uid.to_string()).or_default();
+            expire(list);
+            if list.len() >= PUSHES_KEPT {
+                list.remove(0);
+            }
+            list.push(Push { id: msgid.clone(), origin, at: std::time::Instant::now(), waiting: reached });
+        }
         msgid
     }
 
@@ -288,6 +370,33 @@ mod tests {
 
         hub.disconnect("u", a_id);
         assert_eq!(hub.client_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_sync_push_waits_for_each_device_it_reached_to_ask_for_the_root() {
+        let hub = Hub::new();
+        let (_, _a) = hub.connect("u", "dev-a");
+        let (_, _b) = hub.connect("u", "dev-b");
+        hub.notify_sync("u", "web-browser");
+        hub.notify_sync("u", "dev-a");
+        assert_eq!(hub.origin("u", "dev-a"), "a sync of device dev-a");
+        assert_eq!(hub.origin("u", "rmfakecloud-obsidian"), "Obsidian");
+        assert_eq!(hub.origin("u", "0f0e0d0c-browser"), "the web ui");
+        assert_eq!(hub.waiting_pushes("u"), 2);
+        // dev-b answers both; dev-a was the source of the second, so only the first waits on it
+        hub.root_asked("u", "dev-b");
+        assert_eq!(hub.waiting_pushes("u"), 1);
+        hub.root_asked("u", "dev-a");
+        assert_eq!(hub.waiting_pushes("u"), 0);
+        // a push that reached no device is not followed; another user's request changes nothing
+        hub.notify_sync("nobody", "web");
+        hub.root_asked("other", "dev-a");
+        assert_eq!(hub.waiting_pushes("nobody"), 0);
+        // at most PUSHES_KEPT are followed
+        for _ in 0..PUSHES_KEPT + 5 {
+            hub.notify_sync("u", "web");
+        }
+        assert_eq!(hub.waiting_pushes("u"), PUSHES_KEPT);
     }
 
     #[tokio::test]
