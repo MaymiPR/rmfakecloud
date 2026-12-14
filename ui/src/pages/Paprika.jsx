@@ -225,6 +225,35 @@ function AppSetup({ o, onMade }) {
   );
 }
 
+// The lists as a document in the library: a switch, and the folder the document is kept in.
+function LibraryPage({ o, onChange }) {
+  const [on, setOn] = useState(!!o.page);
+  const [folder, setFolder] = useState(o.folder || "");
+  useEffect(() => setOn(!!o.page), [o.page]);
+  useEffect(() => setFolder(o.folder || ""), [o.folder]);
+  return (
+    <Group heading="A page in the library">
+      <label className="ob-row">
+        <span className="ob-row-text">
+          <strong>Keep the lists as a document</strong>
+          <small>The document {o.pageName} holds the pantry and every grocery list, for the pen and without the app. A tick in a box or a line through an item is a tick in Paprika, and a line written under a grocery list is added to it. The page is drawn again when something changes.</small>
+        </span>
+        <input type="checkbox" className="ob-switch" role="switch" aria-label="Keep the lists as a document" checked={on} onChange={(e) => { setOn(e.target.checked); onChange({ page: e.target.checked }, e.target.checked ? "On: the document is on its way to the reMarkable" : "Off: the document stays where it is and is no longer updated"); }} />
+      </label>
+      <div className="ob-row ob-row-block">
+        <form className="ob-heartbeat" onSubmit={(e) => { e.preventDefault(); onChange({ folder: folder.trim() }, "Saved"); }}>
+          <label className="field">
+            <span>Folder</span>
+            <input name="paprikafolder" value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="Kitchen" spellCheck="false" autoComplete="off" />
+            <small>Where a new document is made; the folder is made when it is missing. Empty: the top of the library. A document that exists can be moved on the reMarkable and is still kept up to date.</small>
+          </label>
+          <button type="submit" className="btn">Save</button>
+        </form>
+      </div>
+    </Group>
+  );
+}
+
 // An address called after every good check: an Uptime Kuma push monitor, for example.
 function Heartbeat({ value, onSave }) {
   const [url, setUrl] = useState(value || "");
@@ -307,6 +336,7 @@ export default function Paprika() {
           ? "Read with the server's MyScript keys, the ones the reMarkable's own handwriting conversion uses. A line that cannot be read with confidence waits in the app under Check these."
           : "Off: this server has no MyScript keys (RMAPI_HWR_APPLICATIONKEY and RMAPI_HWR_HMAC). Items can still be typed in the app."} />
       </Group>
+      <LibraryPage o={o} onChange={change} />
       <Group heading="The connection">
         <div className="ob-row ob-row-block"><Heartbeat value={o.heartbeat} onSave={(url) => change({ heartbeat: url }, url ? "Saved: it is called after the next good check" : "No address is called")} /></div>
         <Row name="Disconnect" desc="The server forgets the Paprika login and the app's token. Nothing changes in Paprika.">

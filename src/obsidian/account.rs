@@ -216,6 +216,11 @@ impl Account {
 
     /// Replaces or adds files inside one document (keeping its id), the way rMObsidian's rmpatch did.
     pub fn put_files(&mut self, id: &str, files: &[(String, Vec<u8>)]) -> Result<()> {
+        self.change_files(id, files, &[])
+    }
+
+    /// The same, with the files named in `remove` taken out of the document.
+    pub fn change_files(&mut self, id: &str, files: &[(String, Vec<u8>)], remove: &[String]) -> Result<()> {
         let blobs = self.st.blobs(&self.uid);
         for (name, data) in files {
             if !name.starts_with(id) {
@@ -227,6 +232,7 @@ impl Account {
         let mut t = self.st.cached_tree(&self.uid)?;
         crate::storage::docs15::update_tree(&mut t, &blobs, |t| {
             let doc = t.find_doc_mut(id)?;
+            doc.files.retain(|f| !remove.contains(&f.entry_name));
             for e in &entries {
                 match doc.files.iter_mut().find(|f| f.entry_name == e.entry_name) {
                     Some(f) => {

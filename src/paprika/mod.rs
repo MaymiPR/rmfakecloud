@@ -7,12 +7,17 @@
 //! `state.json` (lines to check, changes not sent yet, the pace Paprika asked for) and `session` (Paprika's session
 //! token).
 //!
+//! The lists can also be kept as a PDF document in the library, for use with the pen and without the app: see
+//! `library`.
+//!
 //! Paprika's servers refuse clients that ask too often (HTTP 429), so Paprika is asked as little as possible: at the
 //! set pace only while the app is open, at the idle pace otherwise, and not at all for a while after a 429.
 
 pub mod client;
 pub mod common_items;
+mod library;
 pub mod model;
+pub mod page;
 
 use crate::api::{Web, S};
 use axum::body::Bytes;
@@ -23,6 +28,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use client::{Client, Error};
 use model::{now, Core, Line, Mark};
+use page::Stroke;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -66,6 +72,16 @@ struct Config {
     /// an address called after a good check, at most once a minute (an Uptime Kuma push monitor, for example)
     #[serde(default)]
     heartbeat: String,
+    /// keep the lists as a PDF document in the library as well
+    #[serde(default)]
+    page: bool,
+    /// the library folder of that document
+    #[serde(default = "default_folder")]
+    folder: String,
+}
+
+fn default_folder() -> String {
+    library::DEFAULT_FOLDER.to_string()
 }
 
 /// A number of seconds: 0 means never, anything else is at least `least`.
@@ -84,6 +100,12 @@ fn sha256(s: &str) -> String {
 
 pub struct Runner {
     uid: String,
+    st: Arc<crate::storage::Storage>,
+    hub: Arc<crate::hub::Hub>,
+    /// the server's settings: the keys for reading handwriting
+    server: Arc<crate::config::Config>,
+    /// when the library was last looked at
+    page_at: Mutex<f64>,
     client: Client,
     core: Mutex<Core>,
     cfg: Mutex<Config>,
@@ -106,6 +128,8 @@ pub struct Runner {
 
 pub struct Manager {
     st: Arc<crate::storage::Storage>,
+    hub: Arc<crate::hub::Hub>,
+    server: Arc<crate::config::Config>,
     /// Paprika's address; another one only in tests
     api: Mutex<String>,
     runners: Mutex<HashMap<String, Arc<Runner>>>,
@@ -252,7 +276,7 @@ impl Runner {
 
     /// Once a second: queued changes go out when they have waited a moment, so a run of taps is one upload; then
     /// Paprika is asked for changes when that is due.
-    async fn step(&self) {
+    async fn step(self: &Arc<Self>) {
         let t = now();
         let send = {
             let core = self.core.lock().unwrap();
@@ -280,13 +304,14 @@ impl Runner {
                 });
             }
         }
+        self.page_step().await;
     }
 }
 
 impl Manager {
-    pub fn new(st: Arc<crate::storage::Storage>) -> Arc<Manager> {
+    pub fn new(st: Arc<crate::storage::Storage>, hub: Arc<crate::hub::Hub>, server: Arc<crate::config::Config>) -> Arc<Manager> {
         let api = std::env::var("RM_PAPRIKA_API").ok().filter(|a| !a.is_empty()).unwrap_or_else(|| client::DEFAULT_API.to_string());
-        Arc::new(Manager { st, api: Mutex::new(api), runners: Mutex::new(HashMap::new()) })
+        Arc::new(Manager { st, hub, server, api: Mutex::new(api), runners: Mutex::new(HashMap::new()) })
     }
 
     #[cfg(test)]
@@ -344,6 +369,10 @@ impl Manager {
         let client = Client::new(&self.api.lock().unwrap(), &cfg.email, &cfg.password, Some(dir.join("session")));
         let r = Arc::new(Runner {
             uid: uid.to_string(),
+            st: self.st.clone(),
+            hub: self.hub.clone(),
+            server: self.server.clone(),
+            page_at: Mutex::new(0.0),
             client,
             core: Mutex::new(Core::load(dir.join("state.json"))),
             cfg: Mutex::new(cfg),
@@ -430,9 +459,6 @@ fn list_of<'a>(core: &Core, body: &'a Value, key: &str) -> Result<&'a str, ApiEr
     }
     Ok(list)
 }
-
-/// One pen stroke: its points as (x, y, pressure 0..1).
-type Stroke = Vec<(f64, f64, f64)>;
 
 /// The pen strokes of a request: [[[x, y, pressure 0..1], ...], ...].
 fn strokes_of(body: &Value) -> Result<Vec<Stroke>, ApiError> {
@@ -690,6 +716,7 @@ async fn overview(State(app): State<S>, web: Web) -> Response {
     let mut out = json!({
         "connected": true, "email": cfg.email, "token": !cfg.token_sha256.is_empty(), "url": app_url(&app),
         "interval": pace(cfg.interval, 15), "idle": pace(cfg.idle, 60), "heartbeat": cfg.heartbeat, "handwriting": handwriting,
+        "page": cfg.page, "folder": cfg.folder, "pageName": library::DOC_NAME,
     });
     if let Some(r) = app.paprika.runner(&web.uid) {
         let core = r.core.lock().unwrap();
@@ -737,6 +764,8 @@ async fn connect(State(app): State<S>, web: Web, body: Bytes) -> Response {
         interval: old.as_ref().map_or(default_interval(), |o| o.interval),
         idle: old.as_ref().map_or(default_idle(), |o| o.idle),
         heartbeat: old.as_ref().map(|o| o.heartbeat.clone()).unwrap_or_default(),
+        page: old.as_ref().is_some_and(|o| o.page),
+        folder: old.as_ref().map_or(default_folder(), |o| o.folder.clone()),
     };
     // another account's lists must not be mixed with this one's
     if old.is_some_and(|o| o.email != cfg.email) {
@@ -773,9 +802,11 @@ struct Settings {
     interval: Option<u64>,
     idle: Option<u64>,
     heartbeat: Option<String>,
+    page: Option<bool>,
+    folder: Option<String>,
 }
 
-/// How often Paprika is asked, and the address called after a good check.
+/// How often Paprika is asked, the address called after a good check, and the page in the library.
 async fn put_settings(State(app): State<S>, web: Web, body: Bytes) -> Response {
     let s: Settings = match serde_json::from_slice(&body) {
         Ok(s) => s,
@@ -790,12 +821,23 @@ async fn put_settings(State(app): State<S>, web: Web, body: Bytes) -> Response {
         }
         cfg.heartbeat = url;
     }
+    if let Some(folder) = s.folder {
+        let folder = library::tidy_folder(&folder);
+        if folder.chars().count() > 200 || folder.split('/').any(|p| p == "trash" || p.starts_with('.')) {
+            return err(StatusCode::BAD_REQUEST, "that is not a folder of the library");
+        }
+        cfg.folder = folder;
+    }
+    cfg.page = s.page.unwrap_or(cfg.page);
     cfg.interval = pace(s.interval.unwrap_or(cfg.interval), 15);
     cfg.idle = pace(s.idle.unwrap_or(cfg.idle), 60);
     if let Err(e) = m.save_config(&web.uid, &cfg) {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
-    Json(json!({"ok": true, "interval": cfg.interval, "idle": cfg.idle, "heartbeat": cfg.heartbeat})).into_response()
+    if let Some(r) = m.runner(&web.uid) {
+        r.wake.notify_one();
+    }
+    Json(json!({"ok": true, "interval": cfg.interval, "idle": cfg.idle, "heartbeat": cfg.heartbeat, "page": cfg.page, "folder": cfg.folder})).into_response()
 }
 
 /// A new token for the app on the reMarkable: shown once, only its hash is kept. The one before stops working.

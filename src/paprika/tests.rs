@@ -564,7 +564,7 @@ async fn the_web_ui_sets_it_up() {
     assert_eq!(b.ui("POST", "connect", json!({"email": "", "password": ""})).await.0, 400);
     // the pace: 0 is never, anything else has a floor
     let (_, v) = b.ui("PUT", "settings", json!({"interval": 5, "idle": 0, "heartbeat": " https://status.example.com/push "})).await;
-    assert_eq!(v, json!({"ok": true, "interval": 15, "idle": 0, "heartbeat": "https://status.example.com/push"}));
+    assert_eq!(v, json!({"ok": true, "interval": 15, "idle": 0, "heartbeat": "https://status.example.com/push", "page": false, "folder": "Kitchen"}));
     assert_eq!(b.ui("PUT", "settings", json!({"heartbeat": "ftp://x"})).await.0, 400);
     assert_eq!(b.ui("POST", "check", json!({})).await.0, 200);
     // disconnecting forgets the login and ends the token
@@ -663,4 +663,170 @@ fn the_built_in_list_follows_the_accounts_own_aisle_names() {
     assert_eq!(found.get("pepper").map(String::as_str), Some("a"), "the earlier group wins");
     assert_eq!(found.get("cumin").map(String::as_str), Some("b"));
     assert_eq!(found.get("milk"), None, "no aisle of that kind");
+}
+
+// ---------------------------------------------------------------- the page in the library
+
+use super::page::{self, PageLayout, Spot};
+use crate::obsidian::account::Account;
+
+/// A pen stroke through these points of a page (PDF points), as the reMarkable stores it.
+fn pen(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    points.iter().map(|p| page::to_units(p.0, p.1)).collect()
+}
+
+fn account(b: &Bench) -> (Account, String) {
+    let uid = b.app.st.get_users().unwrap()[0].id.clone();
+    (Account::new(b.app.st.clone(), &uid, b.app.hub.clone(), None), uid)
+}
+
+/// The size the library shows for a document is the sum of its files' sizes, and each is the size of its content.
+fn sizes_add_up(b: &Bench, uid: &str, id: &str) {
+    let tree = b.app.st.cached_tree(uid).unwrap();
+    let doc = tree.find_doc(id).unwrap();
+    let blobs = b.app.st.blobs(uid);
+    for f in &doc.files {
+        assert_eq!(blobs.read(&f.hash).unwrap().len() as i64, f.size, "{}", f.entry_name);
+    }
+    assert_eq!(doc.entry.size, doc.files.iter().map(|f| f.size).sum::<i64>());
+}
+
+async fn until<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..200 {
+        if let Some(v) = ready() {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{what}");
+}
+
+#[tokio::test]
+async fn the_page_in_the_library_is_drawn_and_its_pen_marks_reach_paprika() {
+    let b = Bench::start().await;
+    let (mut acc, uid) = account(&b);
+    let (code, v) = b.ui("PUT", "settings", json!({"folder": "trash"})).await;
+    assert_eq!(code, 400, "{v}");
+    let (code, v) = b.ui("PUT", "settings", json!({"page": true, "folder": "/Kitchen/"})).await;
+    assert_eq!((code, &v["page"], &v["folder"]), (200, &json!(true), &json!("Kitchen")), "{v}");
+    assert_eq!(b.ui("GET", "", json!({})).await.1["pageName"], "Pantry and groceries");
+
+    // the document appears in the folder, one PDF page per layout page
+    let id = until("the page was never made", || acc.list().unwrap().docs.get("Kitchen/Pantry and groceries").map(|n| n.id.clone())).await;
+    let runner = b.app.paprika.runner(&uid).unwrap();
+    let layout: Vec<PageLayout> = until("the layout was never kept", || Some(runner.core.lock().unwrap().state.page.layout.clone()).filter(|l| !l.is_empty())).await;
+    let files = acc.files(&id).unwrap();
+    let pdf = lopdf::Document::load_mem(&files[&format!("{id}.pdf")]).unwrap();
+    assert_eq!(pdf.get_pages().len(), layout.len());
+    assert_eq!(layout.iter().map(|p| p.section.as_str()).collect::<Vec<_>>(), ["pantry", "L1", "L2"]);
+    sizes_add_up(&b, &uid, &id);
+
+    // the reMarkable opens it (it makes the page list) and the pen ticks "2 apples" and writes a line
+    let at = layout.iter().position(|p| p.section == "L1").unwrap();
+    let spot: &Spot = layout[at].boxes.iter().find(|s| s.uid == "G1").unwrap();
+    let area = layout[at].write_area.unwrap();
+    let (x, y) = (spot.rect[0], spot.rect[1]);
+    let tick = pen(&[(x + 2.0, y + 5.0), (x + 4.0, y + 8.0), (x + 8.0, y + 2.0)]);
+    let word = pen(&[(area[0] + 5.0, area[1] + 6.0), (area[0] + 30.0, area[1] + 14.0), (area[0] + 60.0, area[1] + 8.0)]);
+    let ids: Vec<String> = (0..layout.len()).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+    let pages: Vec<Value> = ids.iter().enumerate().map(|(i, p)| json!({"id": p, "idx": {"timestamp": "1:2", "value": format!("b{}", (b'a' + i as u8) as char)}, "redir": {"timestamp": "1:2", "value": i}})).collect();
+    let content = json!({"fileType": "pdf", "pageCount": layout.len(), "cPages": {"pages": pages, "uuids": [{"first": "the-tablet", "second": 1}]}});
+    b.fake.lock().unwrap().label = "Bananas".into();
+    acc.put_files(&id, &[(format!("{id}.content"), serde_json::to_vec(&content).unwrap()), (format!("{id}/{}.rm", ids[at]), crate::export::tests::rm_v5(&[(2, &tick), (2, &word)]))]).unwrap();
+
+    let sent = b.uploaded("groceries").await;
+    assert!(sent.iter().any(|g| g["uid"] == "G1" && g["purchased"] == true), "{sent:?}");
+    assert!(sent.iter().any(|g| g["name"] == "Bananas" && g["list_uid"] == "L1" && g["aisle"] == "Produce"), "{sent:?}");
+
+    // the page is drawn again in place: the marks are gone, the page list follows the new PDF
+    let files = until("the page was never drawn again", || Some(acc.files(&id).unwrap()).filter(|f| !f.keys().any(|n| n.ends_with(".rm")))).await;
+    let content: Value = serde_json::from_slice(&files[&format!("{id}.content")]).unwrap();
+    let pages = lopdf::Document::load_mem(&files[&format!("{id}.pdf")]).unwrap().get_pages().len();
+    assert_eq!(crate::obsidian::account::pdf_pages(&content).iter().map(|p| p.1).collect::<Vec<_>>(), (0..pages).map(Some).collect::<Vec<_>>());
+    assert_eq!(content["sizeInBytes"], files[&format!("{id}.pdf")].len().to_string());
+    assert_eq!(content["cPages"]["uuids"].as_array().unwrap().len(), 2);
+    sizes_add_up(&b, &uid, &id);
+    assert_eq!(acc.list().unwrap().docs.len(), 1);
+    let state = b.get("state").await.1;
+    assert!(rows(&state, "L1").iter().any(|r| r.contains("Bananas")), "{state}");
+
+    let (code, v) = b.ui("PUT", "settings", json!({"page": false})).await;
+    assert_eq!((code, &v["page"]), (200, &json!(false)));
+}
+
+#[test]
+fn pen_marks_are_told_apart_by_where_and_how_long_they_are() {
+    let row = |uid: &str, top: f32| Spot { uid: uid.into(), section: "L1".into(), rect: [16.0, top + 5.5, 26.0, top + 15.5], row: [16.0, top, 244.0, top + 21.0] };
+    let layout = PageLayout { section: "L1".into(), boxes: vec![row("a", 60.0), row("b", 81.0), row("c", 102.0)], write_area: Some([16.0, 200.0, 244.0, 410.0]) };
+    let stroke = |pts: &[(f64, f64)]| pts.iter().map(|p| (p.0, p.1, 0.5)).collect::<Vec<_>>();
+    let m = page::classify(
+        &[
+            stroke(&[(18.0, 70.0), (20.0, 74.0), (25.0, 66.0)]),   // a tick in the box of "a"
+            stroke(&[(30.0, 92.0), (120.0, 91.0)]),                // a line through "b"
+            stroke(&[(100.0, 104.0), (110.0, 122.0), (125.0, 104.0)]), // a scribble on the row of "c"
+            stroke(&[(20.0, 205.0), (60.0, 215.0)]),               // writing on the first ruled line
+            stroke(&[(70.0, 208.0), (90.0, 214.0)]),
+            stroke(&[(20.0, 250.0), (60.0, 255.0)]),               // and on the third
+            stroke(&[(100.0, 20.0), (110.0, 25.0)]),               // a doodle in the margin
+        ],
+        &layout,
+    );
+    let mark = |uid: &str| ("L1".to_string(), uid.to_string());
+    assert_eq!(m.ticks, BTreeSet::from([mark("a")]));
+    assert_eq!(m.strikes, BTreeSet::from([mark("b")]));
+    assert_eq!(m.lines.iter().map(|(n, s)| (*n, s.len())).collect::<Vec<_>>(), [(0, 2), (2, 1)]);
+    assert_eq!(m.stray.len(), 2, "{:?}", m.stray);
+}
+
+#[test]
+fn long_lists_run_over_columns_and_pages_with_their_aisle_repeated() {
+    use super::model::{Action, Entry, Group, Section};
+    let items = |n: usize, tag: &str| (0..n).map(|i| Entry { uid: format!("{tag}{i}"), text: format!("Item {tag} {i} with a name that is far too long for its column"), detail: "2 kg".into(), dim: i % 2 == 0, checked: i % 3 == 0 }).collect();
+    let pantry = Section { key: "pantry".into(), kind: "pantry".into(), title: "Pantry".into(), subtitle: "Tick when you run out.".into(), write_in: false, actions: vec![Action { uid: "action:to-groceries".into(), text: "Move 3 out-of-stock items".into() }], groups: vec![Group { name: "Dairy".into(), items: items(70, "p") }] };
+    let list = Section { key: "L1".into(), kind: "list".into(), title: "Groceries".into(), subtitle: String::new(), write_in: true, actions: Vec::new(), groups: vec![Group { name: "Produce".into(), items: items(17, "g") }] };
+    let empty = Section { key: "L2".into(), kind: "list".into(), title: "Costco".into(), subtitle: String::new(), write_in: true, actions: Vec::new(), groups: Vec::new() };
+    let (pdf, layout) = page::render(&[pantry.clone(), list, empty], "2026-01-01 10:00").unwrap();
+    assert_eq!(lopdf::Document::load_mem(&pdf).unwrap().get_pages().len(), layout.len());
+    // every item has one box, inside the page; the action row is the first of its section
+    let boxes: Vec<&Spot> = layout.iter().flat_map(|p| &p.boxes).collect();
+    assert_eq!(boxes.len(), 70 + 1 + 17);
+    assert_eq!(boxes[0].uid, "action:to-groceries");
+    assert!(boxes.iter().all(|s| s.row[0] >= 15.9 && s.row[2] <= page::PAGE_W - 15.9 && s.row[1] > 20.0 && s.row[3] <= page::PAGE_H - 23.9), "a row leaves the page");
+    assert!(layout.iter().filter(|p| p.section == "pantry").count() >= 2);
+    // 17 items leave too little room to write under them: the write-in area moves to a page of its own
+    let l1: Vec<&PageLayout> = layout.iter().filter(|p| p.section == "L1").collect();
+    assert_eq!((l1.len(), l1[0].write_area, l1[1].boxes.len()), (2, None, 0));
+    let area = l1[1].write_area.unwrap();
+    assert!((area[3] - area[1]) / page::ROW >= 5.0);
+    assert!(layout.last().unwrap().write_area.is_some());
+    // the same lists give the same fingerprint, whatever time is printed
+    let same = page::fingerprint(std::slice::from_ref(&pantry));
+    assert_eq!(same, page::fingerprint(std::slice::from_ref(&pantry)));
+    let mut other = pantry;
+    other.groups[0].items[0].dim = false;
+    assert_ne!(same, page::fingerprint(&[other]));
+}
+
+#[test]
+fn the_page_list_follows_a_redrawn_pdf() {
+    let page_of = |id: &str, idx: &str, redir: u64| json!({"id": id, "idx": {"timestamp": "1:2", "value": idx}, "redir": {"timestamp": "1:2", "value": redir}});
+    let mut content = json!({"pageCount": 2, "originalPageCount": 2, "cPages": {"pages": [page_of("two", "bb", 1), page_of("one", "ba", 0)], "uuids": [{"first": "the-tablet", "second": 1}]}});
+    page::fit_pages(&mut content, 3, "the-server", 1234);
+    assert_eq!((&content["pageCount"], &content["originalPageCount"], &content["sizeInBytes"]), (&json!(3), &json!(3), &json!("1234")));
+    assert_eq!(content["cPages"]["uuids"][1], json!({"first": "the-server", "second": 2}));
+    let pages = crate::obsidian::account::pdf_pages(&content);
+    assert_eq!(pages.iter().map(|p| p.1).collect::<Vec<_>>(), [Some(0), Some(1), Some(2)]);
+    assert_eq!((pages[0].0.as_str(), pages[1].0.as_str()), ("one", "two"));
+    assert_eq!(content["cPages"]["pages"][2]["idx"], json!({"timestamp": "2:3", "value": "bc"}));
+
+    // fewer pages: the last ones are marked deleted with a newer timestamp, and the server stays one author
+    page::fit_pages(&mut content, 1, "the-server", 99);
+    assert_eq!(crate::obsidian::account::pdf_pages(&content), [("one".to_string(), Some(0))]);
+    assert_eq!(content["cPages"]["pages"][0]["deleted"], json!({"timestamp": "2:4", "value": 1}));
+    assert_eq!(content["cPages"]["uuids"].as_array().unwrap().len(), 2);
+
+    // a document the reMarkable has not opened yet has no page list to keep
+    let mut plain = json!({"pages": ["a", "b"], "redirectionPageMap": [0, 1]});
+    page::fit_pages(&mut plain, 1, "the-server", 5);
+    assert_eq!(plain, json!({"pageCount": 1, "sizeInBytes": "5"}));
 }

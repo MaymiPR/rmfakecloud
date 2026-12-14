@@ -107,6 +107,25 @@ pub struct State {
     /// changes Paprika has not confirmed yet
     pub pending_groceries: Vec<Value>,
     pub pending_pantry: Vec<Value>,
+    pub page: PageState,
+}
+
+/// What is known about the page in the library.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PageState {
+    /// the document's id
+    pub doc: String,
+    /// what the document shows: `page::fingerprint` of the lists drawn
+    pub drawn: String,
+    pub layout: Vec<super::page::PageLayout>,
+    /// the document's stamp when its pen marks were last read, or when it was last drawn
+    pub read: String,
+    /// a stamp that is newer than that, and when it was first seen: marks are read once it stays
+    pub seen: String,
+    pub seen_at: f64,
+    /// the server's name in the document's page list
+    pub author: String,
 }
 
 /// One handwritten line as MyScript read it.

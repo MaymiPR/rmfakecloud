@@ -101,7 +101,7 @@ impl App {
         let mqtt = Broker::new(Box::new(move |token| validate_mqtt_token(token, &key)), rooms.clone(), cfg.ice_servers.clone());
         let hub = Hub::new();
         let obsidian = crate::obsidian::Manager::new(st.clone(), hub.clone(), db.clone());
-        let paprika = crate::paprika::Manager::new(st.clone());
+        let paprika = crate::paprika::Manager::new(st.clone(), hub.clone(), cfg.clone());
         Ok(Arc::new(App {
             cfg,
             st,
