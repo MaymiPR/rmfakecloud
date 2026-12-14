@@ -1,0 +1,180 @@
+//! The handwriting section of a note: what was written on the note's reMarkable document, shown at the end of the
+//! same note between two marker lines. The section is the server's: it is cut off before the note is hashed, merged,
+//! drawn as a PDF or put into a notebook, and put back when the server writes the note, so it is never taken for
+//! the user's text. Deleting it in Obsidian deletes no handwriting: the next pass writes it again.
+//!
+//! ```text
+//! (the note's own text)
+//!
+//! %% reMarkable handwriting: made by the server, edits here are replaced %%
+//! ## Handwriting
+//!
+//! Page 2
+//! ![[reMarkable/Ink/Notes/Trip/Notebook page 02.svg]]
+//! %% end of reMarkable handwriting %%
+//! ```
+//!
+//! `%% ... %%` is a comment in Obsidian, so the marker lines do not show when the note is read.
+
+/// How every first marker line starts.
+const START: &str = "%% reMarkable handwriting";
+/// The first marker line of a note whose own text ends with a line break, and of one whose text does not: the
+/// section starts on a line of its own either way, and cutting it off gives back the text exactly as it was.
+const START_AFTER_BREAK: &str = "%% reMarkable handwriting: made by the server, edits here are replaced %%";
+const START_NO_BREAK: &str = "%% reMarkable handwriting: made by the server, edits here are replaced; the note ends without a line break %%";
+const END: &str = "%% end of reMarkable handwriting";
+const END_LINE: &str = "%% end of reMarkable handwriting %%";
+
+/// The pages written on in one form of a note's document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    /// "notebook" or "pdf"
+    pub form: String,
+    /// page number -> what the note embeds for it (a vault path, with `#page=N` for a page of a PDF)
+    pub pages: Vec<(usize, String)>,
+}
+
+/// A note's text as it is in the vault, in two parts: the user's own text, and the section as it stands ("" when the
+/// note has none). Text typed below the section belongs to the user and stays in the first part.
+pub fn split(text: &str) -> (String, String) {
+    let mut at = 0;
+    let mut start = None;
+    for line in text.split_inclusive('\n') {
+        if line.trim_end().starts_with(START) {
+            start = Some((at, line.trim_end().to_string()));
+            break;
+        }
+        at += line.len();
+    }
+    let Some((from, first)) = start else { return (text.to_string(), String::new()) };
+    let mut to = text.len();
+    let mut at = from;
+    for line in text[from..].split_inclusive('\n') {
+        at += line.len();
+        if line.trim_end().starts_with(END) {
+            to = at;
+            break;
+        }
+    }
+    // the line break the server put between the text and the section goes with the section
+    let mut body = &text[..from];
+    body = body.strip_suffix('\n').unwrap_or(body);
+    if first == START_NO_BREAK {
+        body = body.strip_suffix('\n').unwrap_or(body);
+    }
+    (format!("{body}{}", &text[to..]), text[from..to].trim_end().to_string())
+}
+
+/// The note's own text, without the section.
+pub fn body(text: &str) -> String {
+    split(text).0
+}
+
+/// The section for these pages, or "" when nothing is written on. `forms` in the order they are shown: the form
+/// that is on the reMarkable first.
+pub fn section(forms: &[Shown]) -> String {
+    let forms: Vec<&Shown> = forms.iter().filter(|f| !f.pages.is_empty()).collect();
+    if forms.is_empty() {
+        return String::new();
+    }
+    let mut out = vec![START_AFTER_BREAK.to_string(), "## Handwriting".to_string()];
+    for f in &forms {
+        for (n, embed) in &f.pages {
+            let page = match (forms.len(), f.form.as_str()) {
+                (1, _) => format!("Page {n}"),
+                (_, "notebook") => format!("Notebook, page {n}"),
+                _ => format!("PDF, page {n}"),
+            };
+            out.push(String::new());
+            out.push(page);
+            out.push(format!("![[{embed}]]"));
+        }
+    }
+    out.push(END_LINE.to_string());
+    out.join("\n")
+}
+
+/// The note as it is written to the vault: the user's text, then the section (as `section` gives it, or as `split`
+/// found it).
+pub fn join(body: &str, section: &str) -> String {
+    if section.is_empty() {
+        return body.to_string();
+    }
+    let (first, rest) = section.split_once('\n').unwrap_or((section, ""));
+    if body.is_empty() || body.ends_with('\n') {
+        format!("{body}\n{START_AFTER_BREAK}\n{rest}\n")
+    } else if first.starts_with(START) {
+        format!("{body}\n\n{START_NO_BREAK}\n{rest}\n")
+    } else {
+        format!("{body}\n\n{section}\n")
+    }
+}
+
+/// True when two sections show the same thing (the first marker line differs with how the note's text ends).
+pub fn same(a: &str, b: &str) -> bool {
+    let rest = |s: &str| s.split_once('\n').map(|x| x.1.trim_end().to_string()).unwrap_or_default();
+    a.is_empty() == b.is_empty() && rest(a) == rest(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pages() -> Vec<Shown> {
+        vec![Shown { form: "notebook".into(), pages: vec![(2, "reMarkable/Ink/Notes/Trip/Notebook page 02.svg".into())] }]
+    }
+
+    #[test]
+    fn a_note_without_a_section_is_all_the_users() {
+        for text in ["", "one line", "# Trip\n\nPack bags\n", "ends in two\n\n"] {
+            assert_eq!(split(text), (text.to_string(), String::new()));
+            assert_eq!(join(text, ""), text);
+        }
+    }
+
+    #[test]
+    fn the_text_comes_back_exactly_as_it_was() {
+        let sec = section(&pages());
+        assert!(sec.starts_with(START_AFTER_BREAK) && sec.ends_with(END_LINE) && sec.contains("\n## Handwriting\n\nPage 2\n![[reMarkable/Ink/Notes/Trip/Notebook page 02.svg]]\n"), "{sec}");
+        for text in ["", "one line", "# Trip\n\nPack bags\n", "ends in two\n\n", "ends in three\n\n\n", "\n"] {
+            let whole = join(text, &sec);
+            let (body, found) = split(&whole);
+            assert_eq!(body, text, "{whole:?}");
+            assert!(same(&found, &sec), "{found:?}");
+            // written again with what was found, nothing moves
+            assert_eq!(join(&body, &found), whole);
+            // the section is on lines of its own
+            assert!(whole.contains(&format!("\n{START}")) || whole.starts_with(START) || text.is_empty(), "{whole:?}");
+        }
+    }
+
+    #[test]
+    fn what_the_user_does_around_the_section() {
+        let sec = section(&pages());
+        let whole = join("Text\n", &sec);
+        // typed above it
+        let edited = whole.replacen("Text\n", "Text\nMore\n", 1);
+        assert_eq!(body(&edited), "Text\nMore\n");
+        // typed below it: the user's, and kept
+        let below = format!("{whole}A line below\n");
+        assert_eq!(split(&below).0, "Text\nA line below\n");
+        // the last marker line deleted: the section runs to the end of the note
+        let open = whole.replace(&format!("{END_LINE}\n"), "");
+        assert_eq!(body(&open), "Text\n");
+        // edits inside it are the server's to replace
+        let inside = whole.replace("Page 2", "Page two");
+        assert_eq!(body(&inside), "Text\n");
+        assert!(!same(&split(&inside).1, &sec));
+        // the whole section deleted: nothing of it is left in the text
+        assert_eq!(split("Text\n"), ("Text\n".to_string(), String::new()));
+    }
+
+    #[test]
+    fn both_forms_are_named_when_both_have_handwriting() {
+        let mut forms = pages();
+        forms.push(Shown { form: "pdf".into(), pages: vec![(1, "reMarkable/Ink/Notes/Trip/PDF.pdf#page=1".into())] });
+        let sec = section(&forms);
+        assert!(sec.contains("Notebook, page 2\n![[reMarkable/Ink/Notes/Trip/Notebook page 02.svg]]") && sec.contains("PDF, page 1\n![[reMarkable/Ink/Notes/Trip/PDF.pdf#page=1]]"), "{sec}");
+        assert_eq!(section(&[Shown { form: "pdf".into(), pages: vec![] }]), "");
+    }
+}

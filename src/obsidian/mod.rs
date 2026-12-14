@@ -9,6 +9,7 @@
 pub mod account;
 pub mod difflib;
 pub mod engine;
+pub mod inknote;
 pub mod livesync;
 pub mod mdline;
 pub mod mdpdf;

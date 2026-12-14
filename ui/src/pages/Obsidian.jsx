@@ -449,7 +449,7 @@ export default function Obsidian() {
       <>
         <Group heading="Notes on the reMarkable">
           <Choice label="Text size" help="How large the text of a sent note is drawn." more="Changing it redraws every sent note. A copy you wrote on is kept beside the new one." value={s.pdf.textSize} options={{ small: "Small", medium: "Medium", large: "Large" }} onChange={(v) => change({ pdf: { textSize: v } })} />
-          <Toggle label="Bring handwriting back" help="Pages you write or highlight on come back as an ink note beside the original." checked={s.ink.bringBack} onChange={(v) => change({ ink: { bringBack: v } })} />
+          <Toggle label="Bring handwriting back" help="Pages you write or highlight on are shown at the end of the same note." checked={s.ink.bringBack} onChange={(v) => change({ ink: { bringBack: v } })} />
         </Group>
         {sentCount > 0 && (
           <Group heading="Sent notes">
