@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 pub const ACTION_TO_GROCERIES: &str = "action:to-groceries";
 pub const ACTION_TO_PANTRY: &str = "action:to-pantry";
@@ -89,7 +90,8 @@ pub struct Section {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
-    /// when Paprika was last asked whether anything changed
+    /// when Paprika was last asked whether anything changed; not kept, since a start reads Paprika at once
+    #[serde(skip)]
     pub checked: f64,
     /// after an HTTP 429: Paprika is left alone until then
     pub pause_until: f64,
@@ -116,6 +118,37 @@ pub struct Core {
     pub sections: Vec<Section>,
     /// what the log last said about the app being open
     pub watched: Option<bool>,
+    /// `state.json` as it was last handed out to be written, and how many times that happened
+    saved: Option<Vec<u8>>,
+    saves: u64,
+}
+
+/// `state.json` as it is to be written. It is written with the lock on the lists let go, so a tablet's request does
+/// not wait for the disk.
+pub struct Unsaved {
+    file: PathBuf,
+    pub seq: u64,
+    data: Vec<u8>,
+}
+
+impl Unsaved {
+    /// Writes it, unless a newer one was written meanwhile. False when the disk refused it.
+    pub fn write(self, written: &Mutex<u64>) -> bool {
+        let mut last = written.lock().unwrap();
+        if self.seq <= *last {
+            return true;
+        }
+        match crate::storage::write_atomic(&self.file, &self.data) {
+            Ok(()) => {
+                *last = self.seq;
+                true
+            }
+            Err(e) => {
+                tracing::warn!("paprika: the state could not be saved: {e}");
+                false
+            }
+        }
+    }
 }
 
 fn aisle_order(aisles: &[Value]) -> HashMap<String, (f64, String)> {
@@ -298,20 +331,40 @@ impl Core {
             }
         }
         core.state = state;
+        // what is on disk already need not be written again
+        core.saved = core.state_file.as_ref().filter(|f| f.exists()).and_then(|_| serde_json::to_vec_pretty(&core.state).ok());
         core
     }
 
-    pub fn save(&mut self) {
+    /// The state to write, or None when it is what was written last.
+    pub fn unsaved(&mut self) -> Option<Unsaved> {
         self.state.pending_groceries = self.pending.get("groceries").map(|m| m.values().cloned().collect()).unwrap_or_default();
         self.state.pending_pantry = self.pending.get("pantry").map(|m| m.values().cloned().collect()).unwrap_or_default();
-        let Some(file) = &self.state_file else { return };
-        match serde_json::to_vec_pretty(&self.state) {
-            Ok(data) => {
-                if let Err(e) = crate::storage::write_atomic(file, &data) {
-                    tracing::warn!("paprika: the state could not be saved: {e}");
-                }
+        let file = self.state_file.clone()?;
+        let data = serde_json::to_vec_pretty(&self.state).map_err(|e| tracing::warn!("paprika: the state could not be saved: {e}")).ok()?;
+        if self.saved.as_ref() == Some(&data) {
+            return None;
+        }
+        self.saves += 1;
+        self.saved = Some(data.clone());
+        Some(Unsaved { file, seq: self.saves, data })
+    }
+
+    /// Writing `seq` failed: the next save tries again.
+    pub fn unwritten(&mut self, seq: u64) {
+        if self.saves == seq {
+            self.saved = None;
+        }
+    }
+
+    /// Writes the state now when it changed. The runner writes through `unsaved` instead, without its lock.
+    #[cfg(test)]
+    pub fn save(&mut self) {
+        if let Some(u) = self.unsaved() {
+            let seq = u.seq;
+            if !u.write(&Mutex::new(0)) {
+                self.unwritten(seq);
             }
-            Err(e) => tracing::warn!("paprika: the state could not be saved: {e}"),
         }
     }
 
@@ -390,7 +443,6 @@ impl Core {
             }
         }
         self.pending_since = if self.pending_count() == 0 { None } else { Some(now()) };
-        self.save();
     }
 
     /// Draws the sections again. True when what the app shows changed.
@@ -570,7 +622,6 @@ impl Core {
         let Work { g_out, p_out, .. } = w;
         self.queue("groceries", g_out.into_iter().map(|(_, v)| v));
         self.queue("pantry", p_out.into_iter().map(|(_, v)| v));
-        self.save();
         LABELS.iter().filter_map(|l| done.get(l).filter(|n| **n > 0).map(|n| format!("{n} {l}"))).collect::<Vec<_>>().join(", ")
     }
 
@@ -605,7 +656,6 @@ impl Core {
             "1 changed"
         };
         self.queue(part, [item]);
-        self.save();
         Some(summary)
     }
 

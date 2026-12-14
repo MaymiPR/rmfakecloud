@@ -30,6 +30,8 @@ struct Fake {
     too_many: bool,
     /// answer the next requests with HTTP 500
     failing: usize,
+    /// answer this list with HTTP 200 and this body
+    odd: Option<(&'static str, Vec<u8>)>,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -85,6 +87,9 @@ async fn fake_list(f: Shared, headers: HeaderMap, name: &'static str) -> Respons
     let mut f = f.lock().unwrap();
     if let Some(r) = gate(&mut f, &headers, name) {
         return r;
+    }
+    if let Some((_, body)) = f.odd.as_ref().filter(|(n, _)| *n == name) {
+        return body.clone().into_response();
     }
     // Paprika compresses its answers
     gzip(&json!({"result": f.lists.get(name).cloned().unwrap_or_default()})).into_response()
@@ -614,6 +619,7 @@ fn changes_not_sent_yet_survive_a_restart() {
     core.rebuild();
     let tick: BTreeSet<_> = [("L1".to_string(), "G1".to_string())].into();
     assert_eq!(core.apply(&tick, &[]), "1 bought");
+    core.save();
     drop(core);
 
     // the server starts again and reads Paprika, which has not heard of the tick
@@ -644,4 +650,58 @@ fn the_built_in_list_follows_the_accounts_own_aisle_names() {
     assert_eq!(found.get("pepper").map(String::as_str), Some("a"), "the earlier group wins");
     assert_eq!(found.get("cumin").map(String::as_str), Some("b"));
     assert_eq!(found.get("milk"), None, "no aisle of that kind");
+}
+
+#[tokio::test]
+async fn the_state_is_written_only_when_it_changed() {
+    let b = Bench::start().await;
+    let r = b.app.paprika.runner("cook").unwrap();
+    let file = b.app.st.user_path("cook").unwrap().join("paprika/state.json");
+    assert!(file.exists(), "the first check writes it once");
+    std::fs::remove_file(&file).unwrap();
+    // a check that finds nothing new leaves the disk alone
+    r.core.lock().unwrap().state.checked -= 10.0;
+    b.ok("refresh", json!({})).await;
+    assert!(b.fake.lock().unwrap().calls.contains(&"status".to_string()));
+    assert!(!file.exists(), "nothing changed, nothing written");
+    // a tap is on disk before the app hears it was taken
+    b.ok("toggle", json!({"section": "L1", "uid": "G1", "value": true})).await;
+    let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(kept["pending_groceries"][0]["uid"], "G1");
+    assert!(kept.get("checked").is_none(), "when Paprika was last asked is not kept");
+    // once Paprika has it the queue on disk is empty again
+    b.uploaded("groceries").await;
+    for _ in 0..100 {
+        let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        if kept["pending_groceries"] == json!([]) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the sent tap stayed in state.json");
+}
+
+#[tokio::test]
+async fn an_unreadable_answer_from_paprika_never_empties_a_list() {
+    let b = Bench::start().await;
+    let r = b.app.paprika.runner("cook").unwrap();
+    let before = b.get("state").await.1;
+    for body in [b"<html>Bad gateway</html>".to_vec(), gzip(&json!({"result": null})), gzip(&json!({"error": "busy"}))] {
+        {
+            let mut f = b.fake.lock().unwrap();
+            f.odd = Some(("groceries", body));
+            *f.counters.entry("groceries").or_default() += 1;
+        }
+        r.core.lock().unwrap().state.checked -= 10.0;
+        r.retry_at.lock().unwrap().0 = 0.0;
+        let (code, v) = b.post("refresh", json!({})).await;
+        assert_eq!(code, 502, "{v}");
+        assert!(v["error"].as_str().unwrap().contains("/v2/sync/groceries/"), "{v}");
+        assert_eq!(rows(&b.get("state").await.1, "L1"), rows(&before, "L1"), "the list kept is still shown");
+    }
+    // the next good answer is taken
+    b.fake.lock().unwrap().odd = None;
+    r.core.lock().unwrap().state.checked -= 10.0;
+    r.retry_at.lock().unwrap().0 = 0.0;
+    b.ok("refresh", json!({})).await;
 }
