@@ -10,7 +10,7 @@ use super::state::*;
 use super::vault::{Entry, Vault};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -54,6 +54,26 @@ pub enum Removal {
     DeleteNotebook { id: String, path: String },
 }
 
+/// What passes remember of vault files between each other, each keyed by the file's revision in the database.
+#[derive(Default)]
+pub struct Seen {
+    /// note -> its hash for sending, with what else the hash depends on
+    pub hashes: HashMap<String, NoteHash>,
+    /// page note -> (its revision, a digest of the page text it was found in step with)
+    pub pages: HashMap<String, (String, u64)>,
+    /// the settings file's revision when it was last read
+    pub settings: String,
+}
+
+pub struct NoteHash {
+    pub rev: String,
+    pub hash: String,
+    pub text_size: String,
+    pub paths_gen: u64,
+    /// the files the note shows, with their times
+    pub used: Vec<(String, i64)>,
+}
+
 pub struct Engine {
     pub uid: String,
     pub acc: Account,
@@ -72,6 +92,15 @@ pub struct Engine {
     state_on_disk: std::sync::Mutex<Option<Vec<u8>>>,
     /// how often the state file was written
     pub state_writes: std::sync::atomic::AtomicUsize,
+    /// how many files were read from the vault
+    pub vault_reads: std::sync::atomic::AtomicUsize,
+    /// counts every change to which files the vault has (not to what they hold): a note's embeds resolve against them
+    pub(super) paths_gen: u64,
+    /// what was worked out from a vault file at one revision of it, so a pass that finds the revision unchanged
+    /// does not read the file again. Kept in memory only.
+    pub(super) seen: std::sync::Mutex<Seen>,
+    #[cfg(test)]
+    pub read_paths: std::sync::Mutex<Vec<String>>,
     pub log: VecDeque<String>,
     pub listing: Listing,
     pub rm_folders: Vec<String>,
@@ -133,6 +162,11 @@ impl Engine {
         Ok(Engine {
             state_on_disk: std::sync::Mutex::new(std::fs::read(&state_path).ok()),
             state_writes: Default::default(),
+            vault_reads: Default::default(),
+            paths_gen: 0,
+            seen: Default::default(),
+            #[cfg(test)]
+            read_paths: Default::default(),
             uid: uid.to_string(),
             acc: Account::new(st, uid, hub, db),
             vault,
@@ -216,6 +250,7 @@ impl Engine {
         if self.since.is_empty() {
             let (all, seq) = self.vault.list().await?;
             self.index = all.into_iter().filter(|e| !e.deleted).map(|e| (e.path.clone(), e)).collect();
+            self.paths_gen += 1;
             self.since = seq;
             return Ok(());
         }
@@ -224,12 +259,14 @@ impl Engine {
             if e.deleted && e.path.is_empty() {
                 // removed from the database altogether: known only by its id
                 self.index.retain(|_, old| old.id != e.id);
+                self.paths_gen += 1;
             } else if e.deleted {
                 if self.index.get(&e.path).is_some_and(|old| old.id == e.id) {
                     self.index.remove(&e.path);
+                    self.paths_gen += 1;
                 }
-            } else {
-                self.index.insert(e.path.clone(), e);
+            } else if self.index.insert(e.path.clone(), e).is_none() {
+                self.paths_gen += 1;
             }
         }
         self.since = seq;
@@ -271,6 +308,9 @@ impl Engine {
 
     pub async fn read(&self, path: &str) -> Result<Vec<u8>> {
         let e = self.index.get(path).ok_or_else(|| anyhow!("{path} is not in the vault"))?;
+        self.vault_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        self.read_paths.lock().unwrap().push(path.to_string());
         self.vault.read(e).await
     }
 
@@ -304,6 +344,9 @@ impl Engine {
         let mtime = chrono::Utc::now().timestamp_millis();
         self.vault.write(path, data, mtime).await?;
         let kind = if super::vault::is_text(path) { "plain" } else { "newnote" };
+        if !self.index.contains_key(path) {
+            self.paths_gen += 1;
+        }
         self.index.insert(path.to_string(), Entry { id: String::new(), rev: String::new(), path: path.to_string(), ctime: mtime, mtime, size: data.len() as i64, kind: kind.into(), children: vec![], deleted: false });
         // the chunk list is read again from the database next time
         if let Ok(Some(e)) = self.vault.find(path).await {
@@ -315,6 +358,7 @@ impl Engine {
     pub async fn delete(&mut self, path: &str) -> Result<()> {
         self.vault.delete(path).await?;
         self.index.remove(path);
+        self.paths_gen += 1;
         Ok(())
     }
 
@@ -388,6 +432,11 @@ impl Engine {
             self.settings_from_file = false;
             return;
         }
+        // read once per revision: what it held is in `settings` already
+        let rev = self.index.get(SETTINGS_FILE).map(|e| e.rev.clone()).unwrap_or_default();
+        if self.settings_from_file && !rev.is_empty() && self.seen.lock().unwrap().settings == rev {
+            return;
+        }
         let raw = match self.read(SETTINGS_FILE).await {
             Ok(r) => r,
             Err(e) => {
@@ -406,6 +455,7 @@ impl Engine {
                 self.settings = s;
                 self.settings_raw = v;
                 self.settings_from_file = true;
+                self.seen.lock().unwrap().settings = rev;
             }
             _ => self.say(format!("{SETTINGS_FILE} cannot be read (not a JSON object); keeping the last settings")),
         }

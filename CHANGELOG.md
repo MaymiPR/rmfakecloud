@@ -44,6 +44,9 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Obsidian:** a pass that finds nothing changed reads no file of the vault. Before, every pass read and hashed
+  every sent note, read every page note of every notebook, and read the settings file. What was worked out from a
+  file is kept per revision of it, in memory.
 - **Obsidian:** notebooks made on the reMarkable have their records in the server's note records too
   (`users/<name>/notes/records.json`), beside the sent notes'. They are moved from the Obsidian state once, at the
   first start, and the state as it was is kept beside it.
