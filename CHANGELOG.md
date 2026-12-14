@@ -158,6 +158,8 @@ content. The history of the original project before this fork is in its
 ### Removed
 
 - **Obsidian:** **Bring over rMObsidian's state** is gone from Advanced, with the server's route for it.
+- **Repository:** the Go reference's unused parts: `cmd/testclient`, the Go unit tests under `internal/` and
+  `scripts/device/automagic.sh`. Nothing ran them; the Go server the parity check builds is unchanged.
 
 ### Fixed
 

@@ -83,7 +83,17 @@ and paired reMarkables depend on them.
 
 - The repository is a fork with one part, a server, not the server, reMarkable and plugin parts of the standard's
   kind; STANDARDS.md is therefore linked, not copied.
-- The Go sources of the original project stay in the tree as the reference of the parity check.
+- The Go sources of the original project stay in the tree as the reference of the parity check, until after the
+  first release: then a Rust test against recorded answers of the Go server replaces the comparison, the two Go
+  tools the documents still use (`history2git15`, `relinkfile15`) are ported to Rust, and the Go code is removed.
+- The web ui (`ui/`) is JavaScript (React), because it runs in a browser.
+- The helm chart (`helm/`) is YAML templates, because Kubernetes reads them.
+- `tests/livesync/*.ts` is TypeScript, because it runs inside LiveSync's own library to check that the server writes
+  what LiveSync reads.
+- `tests/e2e/mqtt.cjs` is JavaScript, because it checks the server with the MQTT library the web ui uses.
+- `tests/e2e/ui.py` and `scripts/make_screenshots.py` are Python, because they drive a browser with Playwright.
+- `tests/e2e/features.py` and `tests/e2e/fake_paprika.py` are Python for now; they become a Rust test after the first
+  release.
 - `latest` is the newest build of `main` that passed CI, not the newest release, so the ready-made image follows the
   code until releases are made regularly.
 - The CI workflow builds Go and rmapi from source and installs playwright from PyPI, for the parity and end-to-end

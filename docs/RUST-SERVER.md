@@ -88,7 +88,7 @@ nothing.
   Screen share signaling uses none of them.
 - After an account is renamed, screen share over MQTT can need the reMarkable's next token refresh (at most three
   hours, or a restart of the reMarkable).
-- Not ported: the Go repository's `history2git15`, `relinkfile15` and `testclient` tools.
+- Not ported yet: the Go repository's `history2git15` and `relinkfile15` tools (planned after the first release).
 - `LOGFORMAT=json` writes `level`, `msg` and `time` only.
 - Calendar feeds: repeating events are expanded by the `rrule` crate; an unusual feed can differ from the Go library.
 
