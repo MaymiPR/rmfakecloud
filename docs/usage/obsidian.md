@@ -128,12 +128,16 @@ reMarkable's Obsidian folder. It asks this server, at your address followed by `
    cd ~/Downloads
    ssh root@10.11.99.1 "mkdir -p /home/root/.config/rmobsidian /home/root/xovi/exthome/qt-resource-rebuilder"
    scp config.qml archive-cloud.svg archive-server.svg rmobsidian-3.29.qmd root@10.11.99.1:/tmp/
-   ssh root@10.11.99.1 "cd /tmp && mv config.qml archive-cloud.svg archive-server.svg /home/root/.config/rmobsidian/ && chmod 600 /home/root/.config/rmobsidian/config.qml && cp /home/root/.config/rmobsidian/archive-cloud.svg /home/root/.config/rmobsidian/archive-cloud && cp /home/root/.config/rmobsidian/archive-server.svg /home/root/.config/rmobsidian/archive-server && mv rmobsidian-3.29.qmd /home/root/xovi/exthome/qt-resource-rebuilder/"
+   ssh root@10.11.99.1 "cd /tmp && mv config.qml archive-cloud.svg archive-server.svg /home/root/.config/rmobsidian/ && chmod 600 /home/root/.config/rmobsidian/config.qml && mv rmobsidian-3.29.qmd /home/root/xovi/exthome/qt-resource-rebuilder/"
    ```
 
 4. Restart xovi.
 
 A new `config.qml` replaces the old one. The server answers the patch at `/obsidian/api/switch`; it needs no other port.
+
+The entry asks for what the document becomes, a notebook or a PDF, so a tap repeated before the reMarkable has synced
+changes nothing more. Each switch puts a new document in the place of the old one, which the reMarkable brings at its
+next sync: close the document that was held.
 
 ## Archiving on the server
 

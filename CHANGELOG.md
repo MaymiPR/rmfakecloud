@@ -46,6 +46,11 @@ content. The history of the original project before this fork is in its
 
 - **Sync:** the replies of `/sync/v3/root` carry the checksum the reMarkable verifies, as `/sync/v4/root` did.
 
+- **Obsidian:** a switch asked for twice happens once. **Edit as notebook** and **Back to PDF** name what the
+  document becomes, so a second tap, one made while the first is carried out, or one on the document the reMarkable
+  still shows before it synced, changes nothing; five quick taps made five new documents before. rMObsidian's menu
+  entry sends the name from its next version on, and the entry installed now is answered as before.
+
 - **Obsidian:** handwriting stays visible across a switch. **Back to PDF** on a notebook written on gives a PDF of
   the notebook as it looks, with its handwriting, and **Edit as notebook** again brings the same notebook back while
   the note is unchanged. A copy written on is no longer left beside the new one on the reMarkable: it goes to
@@ -68,6 +73,9 @@ content. The history of the original project before this fork is in its
 - **Obsidian:** handwriting on a note edited as a notebook comes back to the vault as `<note> (ink notebook)`, and
   **Back to PDF** puts that notebook in **Archive** instead of keeping a copy beside the PDF.
 - **Obsidian:** the Switching page hands over the icons of the two archive entries with `config.qml`.
+- **Obsidian:** the Switching page's commands no longer make a second copy of each icon without `.svg`: the menu
+  entry reads `archive-cloud.svg` and `archive-server.svg`. Copies made before can be deleted from
+  `/home/root/.config/rmobsidian/`.
 - **Obsidian:** a chosen folder that is gone (all its notes deleted in the vault, or the folder deleted on the
   reMarkable) is no longer chosen.
 - **Obsidian:** Back to PDF finds a note by its document, also when the reMarkable holds two documents of its name.
