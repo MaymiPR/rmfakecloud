@@ -1,6 +1,6 @@
 # Lint: the repository's text and workflows. Markdown (markdownlint-cli2 0.24.1, config .markdownlint-cli2.yaml),
 # YAML (yamllint 1.38.0, config .yamllint.yaml), the workflows (actionlint 1.7.12 with shellcheck) and the shell
-# scripts (shellcheck). A warning fails the run.
+# scripts (shellcheck 0.12.0, the version scripts/check.sh compares with). A warning fails the run.
 # Trigger: push to main, pull requests, and by hand. Runner: one ubuntu-24.04 job, Python 3.12.
 # Does not: build or test the code (ci.yml does).
 name: Lint
@@ -43,6 +43,18 @@ jobs:
         run: |
           python -m pip install --quiet yamllint==1.38.0
           yamllint --strict -c .yamllint.yaml .
+
+      # the runner's own shellcheck changes with its image; this one is what scripts/check.sh compares with
+      - name: ShellCheck
+        run: |
+          SHELLCHECK=0.12.0
+          A="shellcheck-v${SHELLCHECK}.linux.x86_64.tar.xz"
+          curl -fsSL -o "$A" "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK}/$A"
+          echo "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754  $A" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xJf "$A" -C "$RUNNER_TEMP/bin" --strip-components=1 "shellcheck-v${SHELLCHECK}/shellcheck"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/shellcheck" --version
 
       - name: Workflows (actionlint with shellcheck)
         run: |
