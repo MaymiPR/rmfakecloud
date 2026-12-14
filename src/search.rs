@@ -24,6 +24,10 @@ use std::time::{Duration, Instant};
 
 /// Recognition is asked for pages written in this language unless `RM_HWR_LANG_OVERRIDE` names another.
 const DEFAULT_LANG: &str = "en_US";
+/// The page's units in an inch, as the rmapi library places ink on paper.
+fn units_per_inch() -> f64 {
+    (rmapi::ink::UNITS_PER_POINT * 72.0).round()
+}
 /// How long after the last change of an account its documents are read again.
 const SETTLE: Duration = Duration::from_secs(20);
 
@@ -67,7 +71,7 @@ pub fn recognition_request(page: &rmapi::lines::Page, lang: &str) -> Option<Valu
     let (w, h) = page.size.unwrap_or((1404.0, 1872.0));
     Some(json!({
         "configuration": {"lang": lang, "export": {"jiix": {"bounding-box": true, "strokes": false, "text": {"chars": false, "words": true}}}},
-        "xDPI": 226, "yDPI": 226,
+        "xDPI": units_per_inch(), "yDPI": units_per_inch(),
         "contentType": "Text",
         "width": w, "height": h.max(page_bottom(page)),
         "strokeGroups": [{"strokes": strokes}],
@@ -119,7 +123,7 @@ pub fn tablet_words(jiix: &[u8], page: &rmapi::lines::Page) -> Result<Option<Val
     let (x0, x1) = pts().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
     let (y0, y1) = pts().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
     // from MyScript's millimetres to page units: by the box of all the text, else by the resolution sent
-    let per_mm = 226.0 / 25.4;
+    let per_mm = (units_per_inch() / 25.4) as f32;
     let (bx, by, sx, sy, ox, oy) = match jiix_box(&v["bounding-box"]) {
         Some((bx, by, bw, bh)) if bw > 0.5 && bh > 0.5 && x1 > x0 && y1 > y0 => (bx, by, (x1 - x0) / bw, (y1 - y0) / bh, x0, y0),
         _ => (0.0, 0.0, per_mm, per_mm, 0.0, 0.0),

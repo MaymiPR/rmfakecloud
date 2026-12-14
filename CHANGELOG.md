@@ -51,6 +51,11 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **PDF export and Obsidian:** the rmapi library places ink at 227 units an inch, as measured on a reMarkable, so
+  ink on a PDF page lands where the tablet shows it (it was 0.4% off). Pens, templates and typed text are drawn as
+  the reMarkable's own PDF export draws them: the highlighter at full strength, the mechanical pencil a grain
+  lighter, and typed text in IBM Plex Sans and Noto Serif, so the PDFs of Obsidian notes change look. Handwriting
+  search sends MyScript the same resolution.
 - **Obsidian:** the vault's changes are read without the files' pieces: the server asks which files changed and
   fetches those files' documents, not every chunk a device wrote. Drawing a PDF or a page's image no longer holds
   up the other requests the server is answering. At debug level each pass ends with
@@ -63,7 +68,7 @@ content. The history of the original project before this fork is in its
   first start, and the state as it was is kept beside it.
 - **Obsidian:** the server writes its state and its note records only when they changed. Before, both files were
   written whole after every note of every pass, which on an SD card is steady wear with nothing to save.
-- **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 226
+- **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 227
   units an inch. New notebook pages are its blank page, byte for byte the Paper Pro Move's.
 - **Integrations:** how an integration is doing is one dot before its name, in the list and on its page: filled when
   it is on, a ring when paused, a square when it needs a look, a dashed ring while it starts or is not connected. Its
