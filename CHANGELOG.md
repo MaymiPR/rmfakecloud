@@ -10,8 +10,8 @@ content. The history of the original project before this fork is in its
 ### New
 
 - **Obsidian:** the settings' **Sent notes** mark a note whose other form is kept on the server (**+ notebook**,
-  **+ PDF**), and **Versions** under its name lists what is kept with it. **Download** saves one as an `.rmdoc`, **To Archive**
-  moves one into **Archive**.
+  **+ PDF**), and **Versions** in its menu lists what is kept with it. **Download** saves one as an `.rmdoc`, **To
+  Archive** moves one into **Archive**.
 - **Obsidian:** a vault that still has ink notes and note folders from before the Handwriting section can be folded
   into one note per note. The Obsidian page says so, lists what would change, and folds on one button: each note's
   earlier handwriting is shown in the note, the note moves back out of its folder, and the ink notes and their

@@ -500,7 +500,7 @@ with sync_playwright() as p:
 
     # Sent notes, made for many: the Obsidian page with a vault's answer put in its place (no vault is needed)
     sent = [{"note": "Notes/Note %02d.md" % i, "path": "Obsidian/Notes/Note %02d" % i, "notebook": i % 4 == 0, "kept": []} for i in range(1, 71)]
-    sent.append({"note": "Garden plan.md", "path": "Obsidian/Garden plan", "notebook": False, "kept": []})
+    sent.append({"note": "Garden plan.md", "path": "Obsidian/Garden plan", "notebook": False, "kept": [{"name": "notebook", "size": 1000, "at": 1767250800}]})
     vault = {"connected": True, "busy": False, "error": None, "heartbeat": "",
              "vault": {"database": "notes", "address": "https://couch.example.com", "encrypted": False, "hiddenPaths": False},
              "settings": {"paused": False, "conflicts": {"mode": "ask"}, "pdf": {"textSize": "medium"}, "ink": {"bringBack": True},
@@ -536,6 +536,17 @@ with sync_playwright() as p:
     page.locator("dialog").get_by_role("button", name="Archive").click()
     page.wait_for_timeout(300)
     check(actions[-1] == {"type": "archive", "target": "Notes/Note 07.md"}, "archive waits in the note's menu, and asks first")
+    sn.get_by_role("searchbox", name="Find a note").fill("garden")
+    row = sn.locator(".sn-list li")
+    check(row.locator(".ob-mark").inner_text() == "+ notebook", "a note whose other form is kept is marked after its name")
+    row.get_by_role("button", name="More for Garden plan").click()
+    page.get_by_role("menuitem", name="Versions").click()
+    versions = page.locator("dialog")
+    check(versions.locator(".ob-list li").count() == 2 and "on the reMarkable" in versions.inner_text(), "Versions lists the form on the reMarkable and the one kept")
+    versions.get_by_role("button", name="To Archive").click()
+    page.wait_for_timeout(300)
+    check(actions[-1] == {"type": "keptToArchive", "target": "Garden plan.md", "id": "notebook"}, "a kept form goes to Archive from Versions")
+    versions.get_by_role("button", name="Close").click()
     page.unroute("**/ui/api/obsidian/action")
     page.unroute("**/ui/api/obsidian")
 
