@@ -80,6 +80,9 @@ struct LoginForm {
     email: String,
     #[serde(default)]
     password: String,
+    /// creating the first account: its e-mail address, the sender of what the tablet e-mails (optional)
+    #[serde(default)]
+    address: String,
 }
 
 async fn register(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
@@ -113,10 +116,17 @@ async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
     let Ok(form) = serde_json::from_slice::<LoginForm>(&body) else { return status(StatusCode::BAD_REQUEST) };
     let ip = client_ip(&app, &addr, &headers);
     // with an empty user directory the first login becomes the admin account
+    let address = form.address.trim().to_string();
+    if !address.is_empty() && crate::email::parse_address(&address).is_err() {
+        return bad_req("email is not a valid address");
+    }
     if app.create_first_user.compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
         tracing::info!("Creating an admin user");
         let created = User::new(&form.email, &form.password).and_then(|mut u| {
             u.is_admin = true;
+            if !address.is_empty() {
+                u.email = address.clone();
+            }
             app.st.register_user(&u)
         });
         if let Err(e) = created {

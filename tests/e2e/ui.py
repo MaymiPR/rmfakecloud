@@ -51,6 +51,7 @@ with sync_playwright() as p:
     check(page.locator("input[type=password]").count() == 2, "with no account the page asks for the password twice")
     page.locator("#username").fill("Admin Test")
     check(page.locator("text=Your account name will be").is_visible() and page.locator(".field-hint strong").inner_text() == "AdminTest", "the page shows the account name as it is saved")
+    check(page.locator("#address[type=email]").count() == 1, "the page asks for an email address too")
     page.locator("#password").fill("one")
     page.locator("#password-again").fill("two")
     check(page.locator("text=The passwords are not the same.").is_visible() and page.locator("button[type=submit]").is_disabled(), "different passwords can't create the account")

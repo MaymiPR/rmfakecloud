@@ -27,11 +27,13 @@ say() { echo "ok   $*"; }
 
 # the first login on an empty data directory creates the admin; the sign-in page asks for it until then
 curl -fs $URL/ui/api/setup | grep -q '"needs_account":true' || fail "an empty server asks for the first account"
-TOK=$(curl -fs -X POST $URL/ui/api/login -H 'content-type: application/json' -d '{"email":"test","password":"testpass"}') || fail "first login"
+curl -fs -o /dev/null -X POST $URL/ui/api/login -H 'content-type: application/json' -d '{"email":"test","password":"testpass","address":"not an address"}' && fail "an invalid email address makes no account"
+TOK=$(curl -fs -X POST $URL/ui/api/login -H 'content-type: application/json' -d '{"email":"test","password":"testpass","address":"test@example.com"}') || fail "first login"
 say "first login creates the admin account"
 curl -fs $URL/ui/api/setup | grep -q '"needs_account":false' || fail "with an account the page signs in"
 curl -fs -o /dev/null -X POST $URL/ui/api/login -H 'content-type: application/json' -d '{"email":"te st","password":"testpass"}' || fail "the account name as typed, with a space, signs in"
 AUTH="Authorization: Bearer $TOK"
+curl -fs -H "$AUTH" $URL/ui/api/users | grep -q '"email":"test@example.com"' || fail "the first account keeps the email address it was created with"
 CODE=$(curl -fs $URL/ui/api/newcode -H "$AUTH" | tr -d '"')
 
 export RMAPI_HOST=$URL RMAPI_CONFIG="$WORK/rmapi.conf"

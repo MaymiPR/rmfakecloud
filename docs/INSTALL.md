@@ -70,7 +70,8 @@ Caddy passes the live connections the server uses (WebSocket and server-sent eve
 
 ## Step 4 `[computer]` The first account
 
-A server with no account opens on **Create your account**: the user name and the password you want, the password twice.
+A server with no account opens on **Create your account**: the user name you want, your email address (the sender of
+what the tablet emails; optional) and the password, twice.
 That account administers the server. Every other account is added under **Users and server**.
 
 **Check:** the sidebar shows **Users and server**.
