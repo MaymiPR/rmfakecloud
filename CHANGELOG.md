@@ -117,6 +117,10 @@ content. The history of the original project before this fork is in its
 - **Obsidian:** a page the server writes names its author in the byte order the reMarkable stores (the order
   `.content` writes), so typing on a new note page finds its author instead of adding it a second time. rmapi is
   pinned at `bdac351`, whose ink writer stores authors that way.
+- **Paprika:** an answer from Paprika that cannot be read (an error page, a list that is not a list) no longer
+  shows that list as empty on the reMarkable: the list kept is shown, and the settings page names the error until
+  the next good answer. `state.json` is written only when it changed, no longer on every check, and while it is
+  written the app's other requests are answered.
 - **Obsidian:** a state or records file that is there and cannot be read no longer counts as empty. The vault's
   sync stops with the file's name and the reason, and the file is left as it is; before, everything was brought
   in and sent again and the file was written over.
