@@ -80,6 +80,7 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-test-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-test-
 
       - name: Clippy, zero warnings
         run: cargo clippy --locked --all-targets -- -D warnings
@@ -111,6 +112,7 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-debug-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-debug-
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5   # v7.1.0
         with:
@@ -153,6 +155,7 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-release-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-release-
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5   # v7.1.0
         with:
@@ -230,6 +233,7 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-debug-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-debug-
 
       - name: Build the tests while the servers start
         run: cargo test --locked --no-run
