@@ -136,6 +136,18 @@ impl Storage {
         self.history_generation(uid)
     }
 
+    /// The root hash and its generation, read together; an empty hash when there is no root yet.
+    pub fn read_root(&self, uid: &str) -> Result<(String, i64)> {
+        let lock = self.root_lock(uid);
+        let _g = lock.lock().unwrap();
+        let generation = self.history_generation(uid)?;
+        match self.read_blob(uid, ROOT_BLOB) {
+            Ok(b) => Ok((String::from_utf8_lossy(&b).trim().to_string(), generation)),
+            Err(e) if e.downcast_ref::<BlobError>() == Some(&BlobError::NotFound) => Ok((String::new(), generation)),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn load_blob(&self, uid: &str, id: &str) -> Result<LoadedBlob> {
         let mut generation = 0;
         if id == ROOT_BLOB {
@@ -246,12 +258,7 @@ pub struct UserBlobs<'a> {
 impl UserBlobs<'_> {
     /// (root hash, generation); an empty hash when there is no root yet.
     pub fn root_index(&self) -> Result<(String, i64)> {
-        let gen = self.st.root_generation(self.uid)?;
-        match self.st.read_blob(self.uid, ROOT_BLOB) {
-            Ok(b) => Ok((String::from_utf8_lossy(&b).into_owned(), gen)),
-            Err(e) if e.downcast_ref::<BlobError>() == Some(&BlobError::NotFound) => Ok((String::new(), gen)),
-            Err(e) => Err(e),
-        }
+        self.st.read_root(self.uid)
     }
     pub fn read(&self, hash: &str) -> Result<Vec<u8>> {
         self.st.read_blob(self.uid, hash)

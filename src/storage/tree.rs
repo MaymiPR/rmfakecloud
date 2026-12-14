@@ -364,12 +364,6 @@ impl HashTree {
         self.rehash()
     }
 
-    pub fn remove(&mut self, id: &str) -> Result<()> {
-        let i = self.docs.iter().position(|d| d.entry.entry_name == id).ok_or_else(|| anyhow!("{id} not found"))?;
-        self.docs.swap_remove(i);
-        self.rehash()
-    }
-
     /// The root index file in the configured schema version.
     pub fn root_index(&self) -> Vec<u8> {
         let version = if self.schema_version.is_empty() { SCHEMA_V4 } else { &self.schema_version };
