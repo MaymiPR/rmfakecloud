@@ -1380,3 +1380,81 @@ async fn the_home_cloud_panel_reads_the_status_and_pauses_the_sync() {
     assert_eq!(get("/api/v1/status", Some(token)).await.1["paused"], json!(false));
     app.obsidian.stop(uid);
 }
+
+#[tokio::test]
+async fn the_vault_is_import_files_storage_and_hides_what_is_its_own() {
+    use crate::integrations::{decode_name, storage_provider, Download, OBSIDIAN_FILES, ROOT_FOLDER};
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    // end-to-end encrypted, with the file names hidden in the database
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, encrypt: true, passphrase: "flow-pass".into(), use_path_obfuscation: true, e2ee_algorithm: "v2".into(), ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "reader";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    {
+        let e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link.clone(), dir.path().join("setup-state.json")).await.unwrap();
+        for (path, data) in [("Books/Guide.pdf", &b"%PDF guide"[..]), (".obsidian/app.json", b"{}"), (".trash/Old.pdf", b"%PDF old"), ("Notes/Plan.md", b"# Plan"), ("Top.pdf", b"%PDF top"), ("Inbox/reMarkable/Scan.pdf", b"%PDF scan")] {
+            e.vault.write(path, data, OLD).await.unwrap();
+        }
+    }
+
+    // a key that is not the vault's: a clear refusal, never the sealed names
+    let wrong = Link { passphrase: "not-the-pass".into(), ..link.clone() };
+    let res = match Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, wrong, dir.path().join("wrong-state.json")).await {
+        Ok(mut e) => e.refresh_index().await.map(|_| e.tablet_listing("").unwrap_or_default()),
+        Err(x) => Err(x),
+    };
+    let message = format!("{:#}", res.map(|l| l.len()).expect_err("a wrong passphrase cannot read the vault"));
+    assert!(message.contains("wrong passphrase") && !message.contains(super::livesync::PREFIX_META), "{message}");
+
+    let m = super::Manager::new(st.clone(), crate::hub::Hub::new(), Arc::new(crate::db::Db::memory()));
+    m.save_config(uid, &super::Config { link, token_sha256: String::new(), heartbeat: String::new() }).unwrap();
+    m.launch(uid);
+    let mut u = st.get_user(uid).unwrap();
+    u.integrations.push(crate::user::IntegrationConfig { id: "vault".into(), provider: OBSIDIAN_FILES.into(), name: "Obsidian".into(), ..Default::default() });
+    let p = storage_provider(&u, "vault", &m).unwrap();
+    // the runner opens the vault in the background
+    let mut top = None;
+    for _ in 0..100 {
+        if let Ok(f) = p.list(ROOT_FOLDER, 2).await {
+            top = Some(f);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let top = top.expect("the vault is listed");
+    assert_eq!(top.name, "Obsidian");
+    let folders: Vec<&str> = top.sub_folders.iter().map(|f| f.name.as_str()).collect();
+    // the vault's own folders are hidden, the names are plain ("reMarkable" is the engine's, made by its first pass)
+    assert!(["Books", "Inbox", "Notes"].iter().all(|f| folders.contains(f)), "{folders:?}");
+    assert!(folders.iter().all(|f| !f.starts_with('.') && !f.starts_with(super::livesync::PREFIX_META)), "{folders:?}");
+    assert_eq!(top.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Top"]);
+    let books = top.sub_folders.iter().find(|f| f.name == "Books").unwrap();
+    let guide = books.files.iter().find(|f| f.name == "Guide").expect("a level deeper");
+    match p.download(&guide.file_id).await.unwrap() {
+        Download::Bytes(b) => assert_eq!(b, b"%PDF guide"),
+        _ => panic!("the vault gives bytes"),
+    }
+    // nothing hidden or outside the vault can be opened or listed
+    for path in ["/.obsidian/app.json", "/.trash/Old.pdf", "/../Top.pdf/../../etc/passwd", "/Books/Missing.pdf"] {
+        assert!(p.download(&crate::integrations::encode_name(path)).await.is_err(), "{path}");
+    }
+    assert!(p.list(&crate::integrations::encode_name("/.obsidian"), 1).await.is_err());
+    // a save from the reMarkable goes to the inbox beside a file of the same name, never over it
+    let id = p.upload(&crate::integrations::encode_name("/Books"), "Scan", "pdf", b"%PDF new".to_vec()).await.unwrap();
+    assert_eq!(decode_name(&id).unwrap(), "/Inbox/reMarkable/Scan 2.pdf");
+    let reread = |path: &'static str| {
+        let (m, uid) = (m.clone(), uid.to_string());
+        async move { m.vault_read(&uid, path).await.unwrap() }
+    };
+    assert_eq!(reread("Inbox/reMarkable/Scan.pdf").await, b"%PDF scan");
+    assert_eq!(reread("Inbox/reMarkable/Scan 2.pdf").await, b"%PDF new");
+    m.stop(uid);
+}
