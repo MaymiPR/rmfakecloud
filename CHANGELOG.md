@@ -212,6 +212,11 @@ content. The history of the original project before this fork is in its
 - **Obsidian:** **Download the files** fetches rMObsidian's menu entry at the commit with **Send to vault** and the
   switch on every document, which the config.qml it writes asks for; it fetched an older one. CI checks the entry's
   sha256 and that it reads every property config.qml holds.
+- **Add a tablet:** the setup script offered `STORAGE_URL` as the cloud proxy's address, which at its default
+  (`https://local.appspot.com`) is a name the proxy answers for itself, so taking it cut the reMarkable off from the
+  server. It now offers the address the web ui was opened at, or `STORAGE_URL`, only when that is not one of
+  reMarkable's cloud names, refuses such a name typed or given with `--upstream`, and runs Vellum's `mount-restore`
+  after the proxy's installer, under the same `y`, where it is installed.
 - **Obsidian:** a fold does exactly what was shown. **Show what would change** lists every drawing taken out by
   path, the drawings that move with a note and the notes whose section is written again, with a token for that
   plan; **Fold into one note each** sends the token, and the server folds nothing when the plan it finds differs.
