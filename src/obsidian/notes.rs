@@ -194,8 +194,10 @@ impl Engine {
                 self.notes.text.remove(&rel);
                 let id = self.listing.docs.get(&path).map(|n| n.id.clone());
                 // the note's record stays the same record: what is filed under its key (its handwriting) is its own
+                // and the notebook put away at the last switch stays with it, to come back at the next
                 let key = known.as_ref().map(|k| k.key.clone()).unwrap_or_else(|| Record::default().key);
-                self.notes.insert(rel.clone(), Record { key, hash: h, path, id, ..Default::default() });
+                let shelf = known.and_then(|k| k.shelf);
+                self.notes.insert(rel.clone(), Record { key, hash: h, path, id, shelf, ..Default::default() });
                 self.say(format!("Send: {rel}: {what}"));
                 Ok(())
             }
@@ -255,12 +257,9 @@ impl Engine {
         let first = defer_formatting(&remarkable_md, "");
         let page = rmtext::page_with_text(&first, &uuid::Uuid::parse_str(&author)?)?;
         let id = self.listing.docs.get(&old).map(|n| n.id.clone()).ok_or_else(|| anyhow!("the reMarkable does not have this note"))?;
-        // the notebook Back to PDF put away comes back while the note is as it was then. The note is read for that
-        // before the PDF leaves the reMarkable: a vault that fails to answer must not leave the note without a copy.
-        let shelf = match known.shelf.take() {
-            Some(s) if s.hash == self.note_hash(rel).await? => Some(s),
-            _ => None,
-        };
+        // the notebook Back to PDF put away comes back, with everything written in it. Has the note changed since,
+        // the edit loop brings the notebook's text in step, as it does for any edit made in Obsidian.
+        let shelf = known.shelf.take();
         let note_kept = if self.acc.annotated(&id) {
             format!("; {}", self.put_away(rel, &id, false).await?)
         } else {
@@ -268,8 +267,14 @@ impl Engine {
             String::new()
         };
         if let Some(shelf) = shelf {
-            match self.acc.restore(&mut self.listing, &shelf.notebook, &old) {
+            // kept with the note's record; one put away by an earlier server is in the archive
+            let back = match self.notes.kept(&known.key, "notebook") {
+                Some(data) => self.acc.bring_in(&mut self.listing, &data, &old),
+                None => self.acc.restore(&mut self.listing, &shelf.notebook, &old),
+            };
+            match back {
                 Ok(back) => {
+                    self.notes.drop_kept(&known.key, "notebook");
                     let mut record = shelf.record.clone();
                     record.id = Some(back);
                     record.path = old.clone();
@@ -776,17 +781,20 @@ impl Engine {
 
     // ---------------------------------------------------------------- handwriting back
 
-    /// Takes a document written on off the reMarkable without losing anything: it goes into this server's archive,
-    /// where it can be restored. What was written on it is in the note's handwriting section already, or is drawn
-    /// into it first.
+    /// Takes a document written on off the reMarkable without losing anything: the whole document is kept with the
+    /// note's record, from where a later switch brings it back. What was written on it is in the note's handwriting
+    /// section already, or is drawn into it first.
     async fn put_away(&mut self, rel: &str, id: &str, notebook: bool) -> Result<String> {
         if self.settings.bring_back {
             if let Err(e) = self.show_ink(rel).await {
                 self.say(format!("Ink: {rel}: its handwriting could not be drawn into the note before the switch ({e})"));
             }
         }
-        self.acc.archive(&mut self.listing, id)?;
-        Ok(format!("{} is in Archive", if notebook { "the notebook" } else { "the copy you wrote on" }))
+        let key = self.notes.get(rel).map(|k| k.key.clone()).ok_or_else(|| anyhow!("not sent"))?;
+        let form = if notebook { "notebook" } else { "pdf" };
+        let notes = &self.notes;
+        self.acc.take_out(&mut self.listing, id, |data| notes.keep(&key, form, data))?;
+        Ok(format!("{} is kept with the note", if notebook { "the notebook" } else { "the copy you wrote on" }))
     }
 
     /// Draws what is written on one form of a note's document into `dir`: a notebook's pages as images, a PDF as

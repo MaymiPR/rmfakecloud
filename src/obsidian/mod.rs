@@ -293,7 +293,7 @@ async fn overview(State(app): State<S>, web: Web) -> Response {
                     "send": engine::folder_rows(&e.settings.send, &e.vault_folders().into_iter().collect::<Vec<_>>()),
                     "import": engine::folder_rows(&e.settings.import, &e.rm_folders),
                 });
-                out["sent"] = e.notes.iter().filter(|(_, k)| !k.dropped && !k.path.is_empty()).map(|(rel, k)| json!({"note": rel, "path": k.path, "notebook": k.notebook()})).collect::<Vec<_>>().into();
+                out["sent"] = e.notes.iter().filter(|(_, k)| !k.dropped && !k.path.is_empty()).map(|(rel, k)| json!({"note": rel, "path": k.path, "notebook": k.notebook(), "kept": e.notes.kept_list(&k.key).into_iter().map(|x| x.0).collect::<Vec<_>>()})).collect::<Vec<_>>().into();
                 out["busy"] = false.into();
             } else {
                 out["busy"] = true.into();

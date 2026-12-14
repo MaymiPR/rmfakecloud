@@ -352,6 +352,41 @@ impl Account {
         Ok(doc.id)
     }
 
+    /// Takes a document off the reMarkable whole: returns it as an .rmdoc, with everything written on it. The caller
+    /// keeps it (with its note's record) before anything else is done.
+    pub fn take_out(&mut self, listing: &mut Listing, id: &str, kept: impl FnOnce(&[u8]) -> Result<()>) -> Result<()> {
+        let data = self.st.export_rmdoc(&self.uid, id)?;
+        kept(&data)?;
+        self.st.delete_blob_document(&self.uid, id)?;
+        self.changed = true;
+        self.audit(format_args!("document {id}: taken off the reMarkable and kept with its note ({} bytes)", data.len()));
+        listing.docs.retain(|_, n| n.id != id);
+        listing.by_id.remove(id);
+        Ok(())
+    }
+
+    /// Puts a document kept as an .rmdoc back at `path` (a folder and a name), under the id it had. Returns its id.
+    pub fn bring_in(&mut self, listing: &mut Listing, data: &[u8], path: &str) -> Result<String> {
+        let doc = self.st.create_from_rmdoc(&self.uid, "", data, None)?;
+        self.changed = true;
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let parent = self.ensure_dir(listing, dir)?;
+        self.st.update_blob_document(&self.uid, &doc.id, name, &parent)?;
+        self.audit(format_args!("document {}: back on the reMarkable from its note's record, at \"{path}\"", doc.id));
+        let node = Node { id: doc.id.clone(), name: name.into(), parent, folder: false, file_type: "notebook".into(), stamp: String::new() };
+        listing.by_id.insert(doc.id.clone(), node.clone());
+        listing.docs.insert(path.to_string(), node);
+        Ok(doc.id)
+    }
+
+    /// A document kept as an .rmdoc goes into this server's archive, where the Archive page restores it. Returns its
+    /// name.
+    pub fn archive_kept(&mut self, listing: &mut Listing, data: &[u8]) -> Result<String> {
+        let doc = self.st.create_from_rmdoc(&self.uid, "", data, None)?;
+        self.changed = true;
+        self.archive(listing, &doc.id)
+    }
+
     /// Moves or renames a document. `to` is its new path.
     pub fn move_doc(&mut self, listing: &mut Listing, from: &str, to: &str) -> Result<()> {
         let node = listing.docs.get(from).cloned().ok_or_else(|| anyhow!("{from} is not on the reMarkable"))?;
