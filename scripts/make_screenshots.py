@@ -176,6 +176,17 @@ def shoot_integrations(page):
     page.wait_for_selector("tr.pk-open")
     page.wait_for_timeout(300)
     save(page, "integrations.png")
+    page.goto(BASE + "/integrations/obsidian")
+    page.wait_for_selector(".ob-status.ok")
+    page.wait_for_timeout(300)
+    save(page, "obsidian.png")
+    # the old address of the switch page opens the guide
+    page.set_viewport_size({"width": SIZE["width"], "height": 1180})
+    page.goto(BASE + "/integrations/obsidian/switch")
+    page.wait_for_selector("details.ig-guide[open]")
+    page.wait_for_timeout(300)
+    save(page, "obsidian-guide.png")
+    page.set_viewport_size(SIZE)
     for path in ("obsidian", "paprika"):
         page.unroute(f"**/ui/api/{path}")
 

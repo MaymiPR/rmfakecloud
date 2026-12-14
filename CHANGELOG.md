@@ -35,6 +35,13 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Obsidian settings:** the page is shorter and says first how the sync is doing and what it last did. A setting
+  says itself in one line and **More** opens the rest. The reMarkable's menu entries are a guide in three steps
+  that marks what is done and closes itself once the reMarkable has used an entry; **Download the files** fetches
+  `config.qml`, the two icons and `rmobsidian-3.29.qmd` together, the menu entry at the version this server is made
+  for. The conflict setting, the database, the monitor's address, bringing over rMObsidian's state and
+  **Disconnect** are under **Advanced**. Nothing is removed; the pages **Switching on the reMarkable** and **The
+  vault** are now parts of the front page, and their old addresses open them.
 - **Integrations:** an integration with a page of its own (Obsidian, Paprika) says how it is doing in a mark beside
   its row.
 - **Obsidian:** the log tells which request made which change. Every document the integration makes, moves,
