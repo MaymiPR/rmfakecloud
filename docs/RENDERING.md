@@ -14,7 +14,7 @@ The server draws with the [rmapi library](https://github.com/MaymiPR/rmapi-rs). 
 without its ink, and the rest of the document is still drawn.
 
 A PDF comes out with its pages in the order the reMarkable shows them: a page added on the reMarkable is a sheet with
-its template, a deleted page is left out. Ink on a PDF page is placed at 226 units an inch, centred on the page
+its template, a deleted page is left out. Ink on a PDF page is placed at 227 units an inch, centred on the page
 horizontally and measured from its top, as the reMarkable places it. A notebook with no ink comes out as its blank sheets.
 
 ## What is drawn
@@ -34,9 +34,11 @@ horizontally and measured from its top, as the reMarkable places it. A notebook 
 ## Where it differs from the reMarkable
 
 - **Text font:** the reMarkable's own fonts (reMarkable Sans and reMarkable Serif) cannot be shipped. Typed text is set
-  in [Noto Sans](https://notofonts.github.io/) and [EB Garamond](https://github.com/octaviopardo/EBGaramond12), both
-  under the SIL Open Font License and shipped with the [rmapi library](https://github.com/MaymiPR/rmapi-rs), which have nearly the same widths at the reMarkable's sizes; lines break where they
-  break on the reMarkable, and the letters differ a little in shape. Measured on a Paper Pro Move with software 3.29.
+  in [IBM Plex Sans](https://github.com/IBM/plex) and [Noto Serif](https://notofonts.github.io/), both under the SIL
+  Open Font License and shipped with the [rmapi library](https://github.com/MaymiPR/rmapi-rs), which chose them by
+  measuring the reMarkable's own PDF export: Plex Sans has its x-height and cap height at its sizes, and second
+  subheadings are Medium as on the reMarkable. Letters these fonts lack come from Noto Sans. The letters differ a
+  little in shape.
 - **Templates:** the reMarkable does not sync its templates. A page on a template whose file has not been added, and
   that is not one of the families above, is drawn on blank paper, and the server log names it:
   `page template "..." is not among the template files, the page stays blank`. Landscape templates are not drawn yet.

@@ -107,6 +107,11 @@ pub fn page_order(content: &serde_json::Value) -> Vec<(String, String)> {
 }
 
 /// (page id, PDF page index) in order: pages added on the reMarkable have no PDF page behind them.
+/// True for a document's file that holds something the user put on a page.
+fn written_on(name: &str) -> bool {
+    name.ends_with(".rm") || (name.ends_with(".json") && name.contains(".highlights/"))
+}
+
 /// A PDF document kept as an .rmdoc, read for what is written on it.
 pub struct KeptPdf {
     /// (page id, the PDF page it shows from 0, its page file, its place among the document's pages from 0) for
@@ -595,12 +600,13 @@ impl Account {
         Ok(())
     }
 
-    /// True when the document has pages written on (any .rm file). An error when that cannot be found out: a
+    /// True when the document has pages written on: any .rm file, or a file of text highlights
+    /// (`<id>.highlights/<page>.json`, which documents from firmware before 3 carry and keep). An error when that cannot be found out: a
     /// document is only deleted or replaced when it is known to hold nothing written.
     pub fn annotated(&self, id: &str) -> Result<bool> {
         let tree = self.st.cached_tree(&self.uid).map_err(|e| anyhow!("the reMarkable's documents cannot be read ({e})"))?;
         let doc = tree.find_doc(id).map_err(|e| anyhow!("document {id} cannot be read ({e})"))?;
-        Ok(doc.files.iter().any(|f| f.entry_name.ends_with(".rm")))
+        Ok(doc.files.iter().any(|f| written_on(&f.entry_name)))
     }
 
     /// The document as a PDF with its handwriting drawn on.
@@ -612,6 +618,12 @@ impl Account {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_file_or_a_highlights_file_is_written_on() {
+        assert!(written_on("doc/page.rm") && written_on("doc.highlights/page.json"));
+        assert!(!written_on("doc.content") && !written_on("doc.pdf") && !written_on("doc/page-metadata.json") && !written_on("doc.pagedata"));
+    }
 
     #[test]
     fn order_keys() {

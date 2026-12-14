@@ -24,6 +24,66 @@ use std::sync::LazyLock;
 static STEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.*) \(ink( notebook)?( [^)]*)?\)$").unwrap());
 static PAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^### Page (\d+)\s*$").unwrap());
 static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[([^\]|#]+)(?:#page=(\d+))?[^\]]*\]\]").unwrap());
+/// A Markdown link or embed: `[text](target)`, `![](<a target> "title")`.
+static MD_LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\]\(\s*(?:<([^>\n]+)>|([^)\s]+))[^)\n]*\)"#).unwrap());
+
+/// The files a text links to or embeds, as the links name them: wikilinks, and Markdown links with their escapes
+/// taken out. A link's heading or page (`#...`) and a query are not part of the file.
+pub fn links(text: &str) -> Vec<String> {
+    let wiki = LINK.captures_iter(text).map(|c| c[1].to_string());
+    let md = MD_LINK.captures_iter(text).filter_map(|c| {
+        let raw = c.get(1).or_else(|| c.get(2))?.as_str();
+        let raw = raw.split(['#', '?']).next().unwrap_or(raw);
+        Some(urlencoding::decode(raw).map(|d| d.into_owned()).unwrap_or_else(|_| raw.to_string()))
+    });
+    wiki.chain(md).map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.contains("://")).collect()
+}
+
+/// The files a canvas shows: its file cards, and what the text of its text cards links to.
+pub fn canvas_links(raw: &[u8]) -> Vec<String> {
+    let Ok(v) = serde_json::from_slice::<Value>(raw) else {
+        // not read as a canvas: every path-like string in it counts, so nothing it may show is taken away
+        return links(&String::from_utf8_lossy(raw));
+    };
+    let mut out = Vec::new();
+    for node in v.get("nodes").and_then(|n| n.as_array()).into_iter().flatten() {
+        if let Some(f) = node.get("file").and_then(|f| f.as_str()) {
+            out.push(f.trim().to_string());
+        }
+        if let Some(t) = node.get("text").and_then(|t| t.as_str()) {
+            out.extend(links(t));
+        }
+    }
+    out
+}
+
+/// True when a link names the file: by its whole path, by its name alone, or by the end of its path (the shortest
+/// path Obsidian writes when two files share a name), from the vault's root or from a note's folder (`./`, `../`).
+/// Letters compare without case, as Obsidian resolves links.
+fn names(link: &str, file: &str) -> bool {
+    let link = link.replace('\\', "/");
+    let link: Vec<String> = link.split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..").map(str::to_lowercase).collect();
+    let file: Vec<String> = file.split('/').map(str::to_lowercase).collect();
+    !link.is_empty() && file.ends_with(&link)
+}
+
+/// The labels of a note's earlier ink notes, in their order: two with the same label (two undated ones of one
+/// form, one of them in the note's Ink folder) get a number, so each has files and a place in the section of its
+/// own.
+pub fn labels(inks: &[InkNote]) -> Vec<String> {
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    inks.iter()
+        .map(|ink| {
+            let (own, mut label, mut n) = (ink.label(), ink.label(), 2);
+            while !used.insert(label.to_lowercase()) {
+                label = format!("{own} {n}");
+                n += 1;
+            }
+            label
+        })
+        .collect()
+}
+
 /// Where the folds' saved files are, in the account's Obsidian folder on the server.
 pub const SAVED_DIR: &str = "folded";
 
@@ -217,14 +277,16 @@ pub fn plan(paths: &BTreeSet<String>, inks: &[InkNote], records: &BTreeMap<Strin
 }
 
 impl Plan {
-    /// Leaves every drawing in the vault that a note staying there still names (`text`: such a note's text). A
-    /// link may name the file by its whole path or by its name alone. Returns how many were spared.
+    /// Leaves every drawing in the vault that a note staying there still names (`text`: such a note's text), as
+    /// a wikilink or a Markdown link. Returns how many were spared.
     pub fn spare_linked(&mut self, text: &str) -> usize {
+        self.spare(&links(text))
+    }
+
+    /// Leaves every drawing in the vault that one of these links names (see `names`). Returns how many.
+    pub fn spare(&mut self, links: &[String]) -> usize {
         let before = self.files.len();
-        self.files.retain(|f| !LINK.captures_iter(text).any(|c| {
-            let link = c[1].trim();
-            link == f || link == base_of(f)
-        }));
+        self.files.retain(|f| !links.iter().any(|l| names(l, f)));
         before - self.files.len()
     }
 }
@@ -311,12 +373,17 @@ impl Engine {
         let paths: BTreeSet<String> = self.index.keys().cloned().collect();
         let drawn: BTreeMap<String, String> = self.state.ink.values().flat_map(|i| i.files.iter().map(|f| (f.clone(), i.id.clone()))).collect();
         let mut plan = plan(&paths, &inks, &records, &self.state.note_folders, &drawn);
-        // a drawing another note still shows stays: every note that stays in the vault is read for its links
+        // a drawing another note or a canvas still shows stays: every note and canvas that stays in the vault is
+        // read for its links
         if !plan.files.is_empty() {
             let leaving = plan.removed();
-            for p in self.index.keys().filter(|p| p.ends_with(".md") && !leaving.contains(*p)) {
-                // the server's own section is written again by the fold: only the user's text counts
-                plan.spare_linked(&inknote::body(&self.read_text(p).await?));
+            for p in self.index.keys().filter(|p| (p.ends_with(".md") || p.ends_with(".canvas")) && !leaving.contains(*p)) {
+                if p.ends_with(".canvas") {
+                    plan.spare(&canvas_links(&self.read(p).await?));
+                } else {
+                    // the server's own section is written again by the fold: only the user's text counts
+                    plan.spare_linked(&inknote::body(&self.read_text(p).await?));
+                }
                 if plan.files.is_empty() {
                     break;
                 }
@@ -358,8 +425,7 @@ impl Engine {
                         }
                     }
                 }
-                for ink in &n.earlier {
-                    let label = ink.label();
+                for (ink, label) in n.earlier.iter().zip(labels(&n.earlier)) {
                     let mut entry = FormInk { label: label.clone(), ..Default::default() };
                     let pdf = ink.pages.iter().all(|p| p.2);
                     for (page, file, _) in &ink.pages {
@@ -629,5 +695,46 @@ mod tests {
         assert_eq!(plan.spare_linked("Nothing here, and [[Notes/Swap/Swap]] is a note\n"), 0);
         assert_eq!(plan.spare_linked("See ![[reMarkable/Ink/Notes/Swap.pdf#page=2]] and [[Blind.pdf]]\n"), 2);
         assert_eq!(plan.files, set(&["reMarkable/Ink/Notes/Same.pdf"]));
+    }
+
+    #[test]
+    fn a_drawing_is_spared_in_every_form_a_link_has() {
+        let all = ["reMarkable/Ink/Notes/Trip.pdf", "reMarkable/Ink/Work/Trip.pdf", "reMarkable/Ink/Notes/My Plan.pdf", "reMarkable/Ink/Notes/Card.pdf", "reMarkable/Ink/Notes/Gone.pdf"];
+        let fresh = || Plan { files: set(&all), ..Default::default() };
+        let spared = |text: &str| {
+            let mut plan = fresh();
+            plan.spare_linked(text);
+            set(&all).difference(&plan.files).cloned().collect::<Vec<_>>()
+        };
+        // Obsidian's shortest path when two files share a name, with an alias and a page
+        assert_eq!(spared("![[Notes/Trip.pdf#page=2|the trip]]"), ["reMarkable/Ink/Notes/Trip.pdf"]);
+        // the name alone names both
+        assert_eq!(spared("[[trip.pdf]]").len(), 2);
+        // Markdown links: plain, escaped, in angle brackets, with a title, with a page, from a note's folder
+        assert_eq!(spared("![](reMarkable/Ink/Notes/Trip.pdf)"), ["reMarkable/Ink/Notes/Trip.pdf"]);
+        assert_eq!(spared("[plan](reMarkable/Ink/Notes/My%20Plan.pdf#page=3)"), ["reMarkable/Ink/Notes/My Plan.pdf"]);
+        assert_eq!(spared("![plan](<reMarkable/Ink/Notes/My Plan.pdf> \"The plan\")"), ["reMarkable/Ink/Notes/My Plan.pdf"]);
+        assert_eq!(spared("see [it](../reMarkable/Ink/Work/Trip.pdf \"t\") and [web](https://example.com/Gone.pdf)"), ["reMarkable/Ink/Work/Trip.pdf"]);
+        // what names something else spares nothing
+        assert!(spared("[[Trip]] [[Notes/Trip]] [x](Trip.png) ![[Ink/Notes/Other.pdf]] [[es/Trip.pdf]]").is_empty());
+        // a canvas: a file card, and a link in a text card
+        let canvas = serde_json::json!({"nodes": [
+            {"id": "1", "type": "file", "file": "reMarkable/Ink/Notes/Card.pdf", "x": 0, "y": 0, "width": 400, "height": 400},
+            {"id": "2", "type": "text", "text": "look at ![[Notes/Trip.pdf]]", "x": 0, "y": 0, "width": 400, "height": 400},
+        ], "edges": []});
+        let mut plan = fresh();
+        assert_eq!(plan.spare(&canvas_links(canvas.to_string().as_bytes())), 2);
+        assert!(!plan.files.contains("reMarkable/Ink/Notes/Card.pdf") && !plan.files.contains("reMarkable/Ink/Notes/Trip.pdf") && plan.files.len() == 3);
+        // a canvas that does not parse is read as text
+        let mut plan = fresh();
+        assert_eq!(plan.spare(&canvas_links(b"{\"nodes\": [ broken ![[Gone.pdf]]")), 1);
+    }
+
+    #[test]
+    fn two_ink_notes_of_one_label_get_names_of_their_own() {
+        let a = parse("Notes/Trip/Trip (ink).md", PDF_INK).unwrap();
+        let b = parse("Notes/Trip/Ink/Trip (ink).md", PDF_INK).unwrap();
+        let c = parse("Notes/Trip/Trip (ink 2026-12-13 1417).md", PDF_INK).unwrap();
+        assert_eq!(labels(&[a.clone(), b.clone(), c, a, b]), ["Older PDF", "Older PDF 2", "Earlier PDF 2026-12-13 1417", "Older PDF 3", "Older PDF 4"]);
     }
 }

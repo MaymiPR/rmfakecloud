@@ -51,6 +51,11 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **PDF export and Obsidian:** the rmapi library places ink at 227 units an inch, as measured on a reMarkable, so
+  ink on a PDF page lands where the tablet shows it (it was 0.4% off). Pens, templates and typed text are drawn as
+  the reMarkable's own PDF export draws them: the highlighter at full strength, the mechanical pencil a grain
+  lighter, and typed text in IBM Plex Sans and Noto Serif, so the PDFs of Obsidian notes change look. Handwriting
+  search sends MyScript the same resolution.
 - **Obsidian:** the vault's changes are read without the files' pieces: the server asks which files changed and
   fetches those files' documents, not every chunk a device wrote. Drawing a PDF or a page's image no longer holds
   up the other requests the server is answering. At debug level each pass ends with
@@ -67,6 +72,7 @@ content. The history of the original project before this fork is in its
   one compact row per note, sorted by name, with its folder beside it and 50 notes at a time. A note's form is a
   two-state switch: click the other side to switch it. **Archive** moved into the note's menu.
 - **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 226
+- **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 227
   units an inch. New notebook pages are its blank page, byte for byte the Paper Pro Move's.
 - **Integrations:** how an integration is doing is one dot before its name, in the list and on its page: filled when
   it is on, a ring when paused, a square when it needs a look, a dashed ring while it starts or is not connected. Its
@@ -137,6 +143,12 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Obsidian:** the fold leaves a drawing in the vault that a note shows as a Markdown link or by a part of its
+  path, or that a canvas has a card for. Before, only a wiki link with the whole path or the name alone counted.
+- **Obsidian:** the fold shows both of two ink notes of one note that have the same name in the section (two
+  without a date). Before, the second one's drawing replaced the first one's.
+- **Obsidian:** an embed you put inside a note's **Handwriting** section stays in the note. A document with text
+  highlights from an older firmware counts as written on.
 - **Obsidian:** an answer of the vault's database that cannot be read ends the pass with what was wrong. Before,
   it was read as an empty list or as "no changes seen yet": files were taken for gone, or the whole database was
   read again. A file whose document cannot be read (another passphrase) is named in the status and stops the

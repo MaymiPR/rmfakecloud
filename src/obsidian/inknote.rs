@@ -116,13 +116,18 @@ pub fn split(text: &str) -> (String, String) {
     (format!("{body}{}", &text[to..]), text[from..to].trim_end().to_string())
 }
 
+/// How an embed the server writes in its section starts: every drawing is under the Ink folder.
+const OWN_EMBED: &str = "![[reMarkable/Ink/";
+
 /// True for a line the server writes inside its section.
 fn own_line(line: &str) -> bool {
     let line = line.strip_suffix(MOVED).unwrap_or(line);
     let page = |s: &str| s.strip_prefix("age ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
     line.is_empty()
         || line == "## Handwriting"
-        || (line.starts_with("![[") && line.ends_with("]]") && !line[3..line.len() - 2].contains("]]"))
+        // an embed of a drawing the server keeps: one the user put between the lines is theirs, and with it the
+        // section is not the server's any more
+        || (line.starts_with(OWN_EMBED) && line.ends_with("]]") && !line[3..line.len() - 2].contains("]]"))
         || line.strip_prefix('P').is_some_and(page)
         || line.rsplit_once(", p").is_some_and(|(label, rest)| !label.is_empty() && page(rest))
 }
@@ -240,6 +245,10 @@ mod tests {
         let sec = section(&forms);
         assert!(sec.contains("Notebook, page 2\n![[reMarkable/Ink/Notes/Trip/Notebook page 02.svg]]") && sec.contains("PDF, page 1\n![[reMarkable/Ink/Notes/Trip/PDF.pdf#page=1]]"), "{sec}");
         assert_eq!(section(&[Shown { form: "pdf".into(), ..Default::default() }]), "");
+        // an embed of the user's own between the section's lines: the text is theirs, none of it is taken away
+        let sec = section(&forms);
+        let theirs = join("Text\n", &sec.replace("\nPDF, page 1\n", "\n![[Holiday.png]]\nPDF, page 1\n"));
+        assert!(theirs.contains("![[Holiday.png]]") && split(&theirs).0 == theirs && stray_marker(&theirs), "{theirs}");
         // a page whose text is mostly other words now says so, and the section is still the server's
         forms[1].moved = vec![1];
         let sec = section(&forms);
