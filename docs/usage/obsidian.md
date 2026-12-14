@@ -135,6 +135,10 @@ reMarkable's Obsidian folder. It asks this server, at your address followed by `
 
 A new `config.qml` replaces the old one. The server answers the patch at `/obsidian/api/switch`; it needs no other port.
 
+The entry asks for what the document becomes, a notebook or a PDF, so a tap repeated before the reMarkable has synced
+changes nothing more. Each switch puts a new document in the place of the old one, which the reMarkable brings at its
+next sync: close the document that was held.
+
 ## Archiving on the server
 
 A document can go to this server's archive (the web app's **Archive**, where **Restore** brings it back), off the

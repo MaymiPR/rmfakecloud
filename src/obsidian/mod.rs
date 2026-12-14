@@ -30,7 +30,7 @@ use axum::{Json, Router};
 use engine::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -60,6 +60,28 @@ pub struct Runner {
     error: Mutex<Option<String>>,
     status: Mutex<Value>,
     beat: Mutex<Option<std::time::Instant>>,
+    /// documents the reMarkable's menu asked to switch, until their switch is done
+    switching: Mutex<HashSet<String>>,
+}
+
+/// One document's place in `Runner::switching`, given up when its switch is over.
+struct Switching<'a>(&'a Runner, String);
+
+impl Runner {
+    fn new(uid: &str) -> Runner {
+        Runner { uid: uid.to_string(), engine: tokio::sync::Mutex::new(None), wake: tokio::sync::Notify::new(), stop: AtomicBool::new(false), error: Mutex::new(None), status: Mutex::new(Value::Null), beat: Mutex::new(None), switching: Mutex::new(HashSet::new()) }
+    }
+
+    /// Marks the document as being switched, until what is returned is dropped. None: it is being switched already.
+    fn begin_switch(&self, id: &str) -> Option<Switching<'_>> {
+        self.switching.lock().unwrap().insert(id.to_string()).then(|| Switching(self, id.to_string()))
+    }
+}
+
+impl Drop for Switching<'_> {
+    fn drop(&mut self) {
+        self.0.switching.lock().unwrap().remove(&self.1);
+    }
 }
 
 pub struct Manager {
@@ -132,7 +154,7 @@ impl Manager {
     }
 
     fn launch(self: &Arc<Self>, uid: &str) {
-        let r = Arc::new(Runner { uid: uid.to_string(), engine: tokio::sync::Mutex::new(None), wake: tokio::sync::Notify::new(), stop: AtomicBool::new(false), error: Mutex::new(None), status: Mutex::new(Value::Null), beat: Mutex::new(None) });
+        let r = Arc::new(Runner::new(uid));
         if let Some(old) = self.runners.lock().unwrap().insert(uid.to_string(), r.clone()) {
             old.stop.store(true, Ordering::SeqCst);
             old.wake.notify_one();
@@ -445,8 +467,12 @@ async fn action(State(app): State<S>, web: Web, body: Bytes) -> Response {
                 "settled".into()
             }
             "switch" => {
-                let (mode, m) = e.switch_note(a.target.as_deref().unwrap_or(""), a.to.as_deref().unwrap_or("toggle")).await?;
-                format!("{} on the reMarkable; {m}", if mode == "notebook" { "a notebook" } else { "a PDF" })
+                let (mode, m, changed) = e.switch_note(a.target.as_deref().unwrap_or(""), a.to.as_deref().unwrap_or("toggle")).await?;
+                if changed {
+                    format!("{} on the reMarkable; {m}", if mode == "notebook" { "a notebook" } else { "a PDF" })
+                } else {
+                    m
+                }
             }
             t @ ("allow" | "resume" | "emptyTrash" | "archive") => {
                 e.request(t, a.target.as_deref(), a.kind.as_deref(), a.to.as_deref(), "the web ui").await;
@@ -549,7 +575,14 @@ struct Switch {
     to: String,
 }
 
+/// The answer to a switch. `changed` is false when the request found the note as it asked for it.
+fn switched(mode: &str, message: &str, changed: bool) -> Response {
+    Json(json!({"ok": true, "mode": mode, "message": message, "changed": changed})).into_response()
+}
+
 /// POST /obsidian/api/switch {"id", "to"} with "Authorization: Bearer <token>": the API of rMObsidian's tablet patch.
+/// "to" names what the document becomes, "notebook" or "pdf", so the same request sent twice changes nothing the
+/// second time. "toggle" (the other one) is what patches before the named form send; it is answered as before.
 async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) -> Response {
     let token = headers.get("authorization").and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("").trim().to_string();
     if token.len() < 32 {
@@ -570,23 +603,28 @@ async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) ->
     }
     let id = s.id.trim_matches(['{', '}']).to_string();
     let Some(r) = m.runner(&uid) else { return err(StatusCode::SERVICE_UNAVAILABLE, "the server is still starting; try again in a moment") };
+    // a second tap while the first is being carried out: a named target is answered at once. A "toggle" waits its
+    // turn, and then finds the document replaced (below).
+    let place = r.begin_switch(&id);
+    if place.is_none() && s.to != "toggle" {
+        return switched(&s.to, "this document is being switched already", false);
+    }
     let mut g = r.engine.lock().await;
     let Some(e) = g.as_mut() else { return err(StatusCode::SERVICE_UNAVAILABLE, "the server is still starting; try again in a moment") };
-    let res: anyhow::Result<Result<(String, String), Response>> = async {
+    let res: anyhow::Result<Option<(String, String, bool)>> = async {
         e.refresh_index().await?;
         e.listing = e.acc.list()?;
         e.revive_restored();
-        let Some(rel) = e.sent_for_doc(&id) else {
-            return Ok(Err(err(StatusCode::NOT_FOUND, if e.listing.has_id(&id) { "this document is not a note sent from Obsidian" } else { "the server has not seen this document yet; let the reMarkable sync and try again" })));
-        };
-        Ok(Ok(e.switch_note(&rel, &s.to).await?))
+        e.switch_document(&id, &s.to).await
     }
     .await;
+    let seen = e.listing.has_id(&id);
     e.save_state();
     drop(g);
+    drop(place);
     match res {
-        Ok(Ok((mode, message))) => Json(json!({"ok": true, "mode": mode, "message": message})).into_response(),
-        Ok(Err(resp)) => resp,
+        Ok(Some((mode, message, changed))) => switched(&mode, &message, changed),
+        Ok(None) => err(StatusCode::NOT_FOUND, if seen { "this document is not a note sent from Obsidian" } else { "the server has not seen this document yet; let the reMarkable sync and try again" }),
         Err(x) => err(StatusCode::NOT_FOUND, format!("{x:#}")),
     }
 }
@@ -652,3 +690,19 @@ pub fn routes() -> Router<S> {
 
 #[cfg(test)]
 mod flows_test;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_document_is_switched_once_at_a_time() {
+        let r = Runner::new("alice");
+        let first = r.begin_switch("doc-1");
+        assert!(first.is_some());
+        assert!(r.begin_switch("doc-1").is_none(), "a second tap while the first is carried out");
+        assert!(r.begin_switch("doc-2").is_some(), "another document is not held up");
+        drop(first);
+        assert!(r.begin_switch("doc-1").is_some(), "free again once the switch is over");
+    }
+}
