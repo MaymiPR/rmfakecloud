@@ -163,7 +163,7 @@ impl Engine {
         let paper = {
             let side = |k: &str| content.get(k).and_then(|v| v.as_f64()).filter(|v| *v >= 200.0);
             match (side("customZoomPageWidth"), side("customZoomPageHeight")) {
-                (Some(w), Some(h)) => Some(crate::export::Paper::of(w, h)),
+                (Some(w), Some(h)) => Some(rmapi::export::Paper::of(w, h)),
                 _ => None,
             }
         };

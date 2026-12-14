@@ -340,23 +340,13 @@ pub fn strokes(files: &HashMap<String, Vec<u8>>, id: &str) -> Vec<(usize, Vec<St
     let mut out = Vec::new();
     for (page_id, index) in crate::obsidian::account::pdf_pages(&content) {
         let (Some(index), Some(raw)) = (index, files.get(&format!("{id}/{page_id}.rm"))) else { continue };
-        let page = match crate::export::parse_rm(raw) {
-            Ok(crate::export::RmPage::Lines(p)) => p,
-            Ok(crate::export::RmPage::Unsupported(v)) => {
-                tracing::warn!("paprika: a page of the library document has pen strokes in a format that is not read (version {})", v as char);
-                continue;
-            }
-            Err(e) => {
-                tracing::warn!("paprika: a page of the library document could not be read: {e}");
-                continue;
-            }
-        };
+        let Some(page) = crate::pages::read_page(raw, "paprika: the library document") else { continue };
         // the parser measures x from the left edge of the paper the page states (1404 units when it states none)
         let half = page.size.map_or(702.0, |s| s.0 as f64 / 2.0);
         let found: Vec<Stroke> = page
             .lines
             .iter()
-            .filter(|l| crate::export::is_writing(l.brush) && !l.points.is_empty())
+            .filter(|l| rmapi::export::is_writing(l.brush) && !l.points.is_empty())
             .map(|l| l.points.iter().map(|p| ((p.x as f64 - half + PDF_UNITS_WIDE / 2.0) * k, (p.y as f64 - PDF_OFFSET_Y) * k, (p.pressure as f64).clamp(0.0, 1.0))).collect())
             .collect();
         if !found.is_empty() {

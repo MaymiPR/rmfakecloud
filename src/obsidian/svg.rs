@@ -2,19 +2,25 @@
 //! same pen models) and its drawing is written out as SVG, so a page looks the same in the vault as in an exported
 //! PDF. Pencil grain is shown as lighter ink.
 
-use crate::export::{self, Page, Paper, RmPage};
+use rmapi::export::Paper;
+use rmapi::lines::Page;
 use anyhow::Result;
 use std::fmt::Write;
 
 /// The page's image, and whether anything is drawn on it (ink or typed text).
 pub fn page_svg(rm: Option<&[u8]>, template: &str, document_paper: Option<Paper>) -> Result<(String, bool)> {
-    let page: Option<Page> = match rm.map(export::parse_rm).transpose()? {
-        Some(RmPage::Lines(p)) => Some(p),
-        _ => None,
+    let page: Option<Page> = match rm.map(rmapi::lines::parse).transpose() {
+        Ok(p) => p,
+        // a page in a format that is not read is shown blank, a broken one is an error
+        Err(e) if rm.and_then(rmapi::lines::version).is_some_and(|v| !matches!(v, 3 | 5 | 6)) => {
+            tracing::debug!("page not drawn: {e}");
+            None
+        }
+        Err(e) => return Err(e.into()),
     };
     let drawn = page.as_ref().is_some_and(|p| !p.lines.is_empty() || !p.text.is_empty() || !p.rects.is_empty());
-    let paper = export::paper_of(page.as_ref(), document_paper);
-    let (w, h, ops) = export::sheet_ops(template, paper, page.as_ref(), false);
+    let paper = crate::pages::paper_of(page.as_ref(), document_paper);
+    let (w, h, ops) = crate::pages::sheet_ops(template, paper, page.as_ref(), false);
     Ok((to_svg(w, h, &ops), drawn))
 }
 
@@ -267,7 +273,7 @@ mod look {
         let Ok(out) = std::env::var("RM_TEST_SVG_OUT") else { return };
         let md = "Create an ios app that track workouts for between two people\nPeer to Peer\nEnd to End encryption\nPhotos for evidence or a less intrusive way for evidence.\nGuided workouts. Like the app I use to use";
         let page = super::super::rmtext::page_with_text(md, &uuid::Uuid::new_v4()).unwrap();
-        let (svg, _) = super::page_svg(Some(&page), "Blank", Some(crate::export::Paper::of(954.0, 1696.0))).unwrap();
+        let (svg, _) = super::page_svg(Some(&page), "Blank", Some(rmapi::export::Paper::of(954.0, 1696.0))).unwrap();
         std::fs::write(out, svg).unwrap();
     }
 }

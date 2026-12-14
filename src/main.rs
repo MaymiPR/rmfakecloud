@@ -7,22 +7,20 @@ mod config;
 mod db;
 mod email;
 mod events;
-mod export;
 mod hub;
 mod hwr;
 mod integrations;
 mod logging;
 mod mqtt;
 mod obsidian;
+mod pages;
 mod paprika;
 #[cfg(test)]
 mod real_services;
-mod rm6;
 mod s3;
 mod search;
 mod state;
 mod storage;
-mod templates;
 mod user;
 mod util;
 
@@ -73,9 +71,9 @@ async fn run(cfg: Arc<config::Config>) -> Result<()> {
         tracing::info!("(Cloud HOST): {}", cfg.cloud_host);
     }
     tracing::info!("Data: {}", cfg.data_dir.display());
-    templates::init(&cfg.data_dir);
-    let count = templates::list().len();
-    tracing::info!("Page templates: {} ({count} files)", templates::dir().display());
+    pages::init_templates(&cfg.data_dir);
+    let count = pages::templates().list().len();
+    tracing::info!("Page templates: {} ({count} files)", pages::templates_dir().display());
 
     let tls = match (&cfg.tls_cert, &cfg.tls_key) {
         (Some(c), Some(k)) => Some(load_tls(c, k)?),

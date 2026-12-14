@@ -13,7 +13,7 @@
 
 use super::difflib::{self, Tag};
 use super::mdline::{self, char_code, code_char};
-use crate::rm6::{sequence, Id};
+use rmapi::lines::{sequence, Id};
 use anyhow::{anyhow, bail, Result};
 use std::collections::{HashMap, HashSet};
 
@@ -1247,9 +1247,9 @@ pub fn page_with_text(md: &str, author: &uuid::Uuid) -> Result<Vec<u8>> {
 pub fn page_text(raw: &[u8]) -> Result<(String, bool)> {
     let f = RmFile::parse(raw)?;
     let text = f.text()?.map(|t| t.markdown()).unwrap_or_default();
-    let ink = match crate::export::parse_rm(raw) {
-        Ok(crate::export::RmPage::Lines(p)) => p.lines.iter().any(|l| !l.points.is_empty() && l.brush != 6 && l.brush != 8) || !p.rects.is_empty(),
-        _ => false,
+    let ink = match rmapi::lines::parse(raw) {
+        Ok(p) => p.lines.iter().any(|l| !l.points.is_empty() && l.brush != 6 && l.brush != 8) || !p.rects.is_empty(),
+        Err(_) => false,
     };
     Ok((text, ink))
 }
@@ -1370,7 +1370,7 @@ mod tests {
         let md = "# Title\nBody with **bold** and *italic*\n- one\n\t- two\n- [ ] open\n- [x] done\n1. first\n2. second\n## Sub one\n### Sub two";
         let raw = page_with_text(md, &author()).unwrap();
         // the page's own parser reads it as well
-        crate::rm6::parse(&raw).unwrap();
+        rmapi::lines::parse(&raw).unwrap();
         let (text, ink) = page_text(&raw).unwrap();
         assert!(!ink);
         // formatting codes arrive with the words when the page is made in one go
@@ -1398,7 +1398,7 @@ mod tests {
         assert_eq!(t.markdown(), "Hello world\nThird");
         assert!(t.items.iter().any(|i| i.deleted > 0));
         // and the page still parses for the exporter
-        crate::rm6::parse(&f.to_bytes()).unwrap();
+        rmapi::lines::parse(&f.to_bytes()).unwrap();
         // the clock moved past everything
         assert!(f.max_clock() >= 10);
     }
@@ -1439,11 +1439,11 @@ mod tests {
     #[test]
     fn a_page_with_ink_takes_text_and_keeps_its_ink() {
         let raw = fixture("writing_tools");
-        let before = crate::rm6::parse(&raw).unwrap();
+        let before = rmapi::lines::parse(&raw).unwrap();
         let mut f = RmFile::parse(&raw).unwrap();
         apply_text(&mut f, "Typed on top", &author()).unwrap();
         let out = f.to_bytes();
-        let after = crate::rm6::parse(&out).unwrap();
+        let after = rmapi::lines::parse(&out).unwrap();
         assert_eq!(before.lines.len(), after.lines.len());
         assert_eq!(page_text(&out).unwrap(), ("Typed on top".to_string(), true));
     }

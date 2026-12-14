@@ -9,8 +9,14 @@ and where it differs from the reMarkable's own screen.
   <img src="screenshots/reader-text.png" alt="A notebook page with typed text: a heading, bold text, a bullet and check boxes" width="49%">
 </p>
 
-The formats `.rm` 3 and 5 (software 2.x) and 6 (software 3.x, every current reMarkable) are read. A page in a
-format the server does not know is left out, and the rest of the document is still drawn.
+The server draws with the [rmapi library](https://github.com/MaymiPR/rmapi-rs). The formats `.rm` 3 and 5 (software
+2.x) and 6 (software 3.x, every current reMarkable) are read. A page in a format the server does not know is drawn
+without its ink, and the rest of the document is still drawn.
+
+A PDF comes out with its pages in the order the reMarkable shows them: a page added on the reMarkable is a sheet with
+its template, a deleted page is left out. Ink on a PDF page is centred on the page horizontally, at the scale that fits
+the reMarkable's paper to the page; this has not been checked against an annotated PDF from a reMarkable yet. A
+notebook with no ink comes out as its blank sheets.
 
 ## What is drawn
 
@@ -34,22 +40,16 @@ format the server does not know is left out, and the rest of the document is sti
   break on the reMarkable, and the letters differ a little in shape. Measured on a Paper Pro Move with software 3.29.
 - **Templates:** the reMarkable does not sync its templates. A page on a template whose file has not been added, and
   that is not one of the families above, is drawn on blank paper, and the server log names it:
-  `page template "..." is not in the templates folder`. Landscape templates are not drawn yet.
+  `page template "..." is not among the template files, the page stays blank`. Landscape templates are not drawn yet.
 - **Numbered lists:** numbers are drawn `1.`, `a.`, `i.` by depth. That is a common convention, not checked against
   the reMarkable's screen.
 - **List codes:** the codes for numbered lists and for indented items (8 to 11) are not in any public description of
   the format; they were read from a page written on a Paper Pro Move with software 3.29. A code the server does not
-  know is drawn as plain text and named in the log: `text style code N is not known`.
+  know is drawn as plain text and named in the log: `text style code N is not known to this server`.
 - **Not drawn:** pictures pasted into a page.
 
 ## Checking a page
 
-The sample pages in [`tests/fixtures/rm6`](../tests/fixtures/rm6) (from rmc's test suite, MIT) are the tests. To look
-at what the server makes of them:
-
-```sh
-RM_VISUAL_OUT=/tmp/pages cargo test visual -- --ignored
-```
-
-It writes one PDF per sample page to `/tmp/pages`. The server log says which paper size each document was drawn on:
-`page 1: paper 820x1458 (from the page)`.
+The reader and the export are tested in the rmapi library, on the sample pages of rmc's test suite (MIT); this server
+keeps the same samples in [`tests/fixtures/rm6`](../tests/fixtures/rm6) for its Obsidian tests. With `LOGLEVEL=debug`
+the server log says which paper size each page was drawn on: `page 1: paper 820x1458`.
