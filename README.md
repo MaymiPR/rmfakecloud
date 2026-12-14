@@ -54,6 +54,8 @@ original Go server stays in the repository as the reference: every change is che
 - **Live.** The page follows every sync as it happens.
 - **Obsidian.** Notes of an Obsidian vault arrive on the reMarkable as PDFs, notebooks come back as notes, and edits
   go both ways, with the vault synced by Self-hosted LiveSync ([usage/obsidian.md](docs/usage/obsidian.md)).
+- **Paprika.** The pantry and grocery lists of a Paprika account in the rMPaprika app on the reMarkable, ticks going
+  both ways ([usage/paprika.md](docs/usage/paprika.md)).
 
 <p align="center">
   <img src="docs/screenshots/reader.png" alt="A notebook open in the web app: one line written with each of the reMarkable's pens" width="49%">

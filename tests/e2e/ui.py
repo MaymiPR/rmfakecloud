@@ -465,6 +465,51 @@ with sync_playwright() as p:
     page.wait_for_selector("text=No integrations yet", timeout=15000)
     check(True, "an integration is removed")
 
+    # Paprika: connected with the account's login (run.sh points the server at fake_paprika.py), then its page
+    # gives the app on the reMarkable its settings file
+    page.get_by_role("button", name="Add integration").click()
+    page.locator("dialog select").select_option("paprika")
+    check(page.locator("dialog input[name=name]").count() == 0 and page.locator("dialog input[name=paprikapassword][type=password]").count() == 1, "Paprika is connected with the account's e-mail address and password")
+    page.locator("dialog input[name=paprikaemail]").fill("cook@example.com")
+    page.locator("dialog input[name=paprikapassword]").fill("not-the-password")
+    page.locator("dialog").get_by_role("button", name="Connect Paprika").click()
+    try:
+        page.wait_for_selector("dialog .notice.error:has-text('Paprika refused')", timeout=15000)
+        check(True, "a login Paprika refuses says so and is not kept")
+    except Exception:
+        check(False, "a login Paprika refuses says so: " + " | ".join(page.locator("dialog .notice").all_inner_texts()))
+    page.locator("dialog input[name=paprikapassword]").fill("CHANGE_ME_e2e_only")
+    page.locator("dialog").get_by_role("button", name="Connect Paprika").click()
+    page.wait_for_url("**/integrations/paprika", timeout=30000)
+    page.wait_for_selector(".ob-status.ok", timeout=30000)
+    chips = page.locator(".ob-chips").inner_text()
+    check("2 in the pantry" in chips and "1 to buy on Groceries" in chips, "the Paprika page reports what it read: " + chips.replace("\n", ", "))
+    shot("paprika")
+    with page.expect_download() as saved:
+        page.get_by_role("button", name="Download config.qml").click()
+    qml = open(saved.value.path(), encoding="utf-8").read()
+    token = page.locator("pre[aria-label=Token]").inner_text().strip()
+    check(len(token) == 40 and ('property string token: "%s"' % token) in qml and ('property string url: "%s/paprika"' % base) in qml, "config.qml for the app is downloaded, with this server's address and a token shown once")
+    check("scp config.qml root@10.11.99.1:/home/root/.config/rmpaprika/config.qml" in page.inner_text("pre[aria-label=Commands]"), "the page gives the commands that put it on the reMarkable")
+    state = page.request.get(base + "/paprika/api/state", headers={"Authorization": "Bearer " + token})
+    check(state.ok and [s["key"] for s in state.json()["sections"]] == ["pantry", "L1"], "the app's token opens the app's api")
+    check(page.request.get(base + "/paprika/api/state", headers={"Authorization": "Bearer " + "x" * 40}).status == 401, "another token does not")
+    page.locator("select[aria-label='While the app is closed']").select_option("0")
+    page.wait_for_selector("text=Saved", timeout=15000)
+    page.reload()
+    page.wait_for_selector(".ob-status.ok", timeout=30000)
+    check(page.locator("select[aria-label='While the app is closed']").input_value() == "0" and page.get_by_role("button", name="Make a new token").count() == 1, "the pace is kept, and a token that exists is only replaced")
+    page.goto(base + "/integrations")
+    page.wait_for_selector("tr.pk-open", timeout=15000)
+    check("cook@example.com" in page.locator("tr.pk-open").inner_text() and "running" in page.locator("tr.pk-open").inner_text(), "Integrations lists Paprika with how it is doing")
+    page.locator("tr.pk-open td.num").click()
+    page.wait_for_url("**/integrations/paprika", timeout=15000)
+    page.get_by_role("button", name="Disconnect").click()
+    page.locator("dialog").get_by_role("button", name="Disconnect").click()
+    page.wait_for_url("**/integrations", timeout=15000)
+    page.wait_for_selector("text=No integrations yet", timeout=15000)
+    check(page.request.get(base + "/paprika/api/state", headers={"Authorization": "Bearer " + token}).status == 401, "disconnecting ends the app's token")
+
     page.goto(base + "/admin")
     page.wait_for_selector("tr:has-text('test')", timeout=15000)
     check(True, "admin page lists the user")
@@ -610,8 +655,8 @@ with sync_playwright() as p:
     page.get_by_role("button", name="Unpair").first.wait_for(timeout=15000)
     check(page.locator("tr", has_text="Work laptop").count() == 1, "paired devices follow the renamed account")
 
-    # refused on purpose above: a local folder from the web ui, a wrong Obsidian setup URI
-    unexpected = [b for b in bad if "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b and "400 " + base + "/ui/api/obsidian/connect" not in b]
+    # refused on purpose above: a local folder from the web ui, a wrong Obsidian setup URI, a wrong Paprika password
+    unexpected = [b for b in bad if "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b and "400 " + base + "/ui/api/obsidian/connect" not in b and "400 " + base + "/ui/api/paprika/connect" not in b]
     check(not unexpected, "no failed requests: %s" % unexpected[:5])
     errors = [e for e in errors if "status of 403" not in e and "status of 401" not in e and "status of 400" not in e]
     check(not errors, "no script errors: %s" % errors[:5])

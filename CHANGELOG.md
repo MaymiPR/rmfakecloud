@@ -19,6 +19,13 @@ content. The history of the original project before this fork is in its
   files stay in use, and the rMObsidian tablet patch's menu switch works with a token made here
   ([usage/obsidian.md](docs/usage/obsidian.md)).
 
+- **Paprika:** the pantry and grocery lists of a Paprika 4 account are on the reMarkable, in the rMPaprika app, as the
+  rMPaprika Server does it, without a server of its own. Connect it under **Integrations** with the Paprika login; its
+  row there opens a page with how the sync is doing, the app's `config.qml` with a token made for it, and how often
+  Paprika is asked. Ticks go both ways, typed and handwritten items are filed under their aisle, handwriting is read
+  with the server's MyScript keys, and taps not sent yet survive a restart
+  ([usage/paprika.md](docs/usage/paprika.md)).
+
 - **Obsidian archive:** a sent note's copy, a notebook, or any document held on the reMarkable (with rMObsidian's menu
   entry) goes to this server's Archive from the Obsidian settings, the rMObsidian plugin or the reMarkable's **More**
   menu; the note stays in the vault and no longer syncs.

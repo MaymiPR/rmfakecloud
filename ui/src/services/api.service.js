@@ -194,6 +194,15 @@ class ApiServices {
     return fetch(`${constants.ROOT_URL}/obsidian/token`, { method: "POST", headers: this.header() })
       .then(async (r) => { await handleError(r); return r.json(); });
   }
+  paprika() { return this.getJson("paprika"); }
+  paprikaConnect(email, password) { return this.send("POST", "paprika/connect", { email, password }); }
+  paprikaDisconnect() { return this.send("DELETE", "paprika"); }
+  paprikaSettings(patch) { return this.send("PUT", "paprika/settings", patch); }
+  paprikaCheck() { return this.send("POST", "paprika/check"); }
+  paprikaToken() {
+    return fetch(`${constants.ROOT_URL}/paprika/token`, { method: "POST", headers: this.header() })
+      .then(async (r) => { await handleError(r); return r.json(); });
+  }
   obsidianMigrate(text) {
     return fetch(`${constants.ROOT_URL}/obsidian/migrate`, { method: "POST", headers: this.header(), body: text })
       .then(async (r) => { await handleError(r); return r.json(); });
