@@ -30,25 +30,30 @@ pub fn templates_dir() -> PathBuf {
     templates().dir().map(Path::to_path_buf).unwrap_or_default()
 }
 
-static FONTS: OnceLock<(PathBuf, Fonts)> = OnceLock::new();
+static FONTS: OnceLock<(PathBuf, Option<Fonts>)> = OnceLock::new();
 
 /// Set once at start: `fonts` in the data folder, beside `templates`. The owner may place their own copies of the
 /// reMarkable's fonts there; typed text is then set in them instead of the free fonts the rmapi library ships.
 pub fn init_fonts(data_dir: &Path) {
     let dir = data_dir.join("fonts");
-    let _ = FONTS.set((dir.clone(), Fonts::from_dir(dir)));
+    let _ = FONTS.set((dir.clone(), own_fonts(&dir)));
 }
 
-fn fonts_set() -> &'static (PathBuf, Fonts) {
+/// The owner's fonts in `dir`; none when there is no such folder, the usual case, which is not worth a warning.
+fn own_fonts(dir: &Path) -> Option<Fonts> {
+    dir.exists().then(|| Fonts::from_dir(dir))
+}
+
+fn fonts_set() -> &'static (PathBuf, Option<Fonts>) {
     FONTS.get_or_init(|| {
         let dir = PathBuf::from(std::env::var("DATADIR").unwrap_or_else(|_| "data".into())).join("fonts");
-        (dir.clone(), Fonts::from_dir(dir))
+        (dir.clone(), own_fonts(&dir))
     })
 }
 
 /// The fonts typed text is set in: the free fonts, with the owner's own in their place.
 pub fn fonts() -> &'static Fonts {
-    &fonts_set().1
+    fonts_set().1.as_ref().unwrap_or_else(|| Fonts::free())
 }
 
 /// The fonts folder.
@@ -172,6 +177,14 @@ pub(crate) mod tests {
         let mut out = Vec::new();
         doc.save_to(&mut out).unwrap();
         out
+    }
+
+    #[test]
+    fn no_fonts_folder_is_the_free_fonts_without_reading_a_folder() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(super::own_fonts(&d.path().join("fonts")).is_none());
+        std::fs::create_dir(d.path().join("fonts")).unwrap();
+        assert!(super::own_fonts(&d.path().join("fonts")).is_some_and(|f| f.found().is_empty()));
     }
 
     #[test]
