@@ -44,6 +44,9 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Obsidian:** notebooks made on the reMarkable have their records in the server's note records too
+  (`users/<name>/notes/records.json`), beside the sent notes'. They are moved from the Obsidian state once, at the
+  first start, and the state as it was is kept beside it.
 - **Obsidian:** the server writes its state and its note records only when they changed. Before, both files were
   written whole after every note of every pass, which on an SD card is steady wear with nothing to save.
 - **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 226

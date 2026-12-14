@@ -96,7 +96,7 @@ async fn the_flows_against_couchdb() {
     let raw = files.iter().find(|(k, _)| k.ends_with(".rm")).unwrap().1;
     assert_eq!(rmtext::page_text(raw).unwrap().0, "# Plan\n- [x] milk\nnew line\nHello **there**", "new words go first, their bold follows");
     // the bold follows once its words are there
-    for nb in e.state.notebooks.values_mut() {
+    for nb in e.notes.notebooks.values_mut() {
         for p in nb.pages.values_mut() {
             p.format_after = Some(1.0);
         }
@@ -309,7 +309,7 @@ async fn the_flows_against_couchdb() {
     st.restore_document(uid, &shelf).expect("the note's copy is in the server's archive");
     e.run_once().await.unwrap();
     assert!(!e.notes["Notes/Shelf.md"].dropped && !e.notes["Notes/Shelf.md"].archived, "{:?}", e.log);
-    assert!(!e.state.notebooks[month].archived && e.exists(month_cover));
+    assert!(!e.notes.notebooks[month].archived && e.exists(month_cover));
     assert_eq!(e.sent_for_doc(&shelf).as_deref(), Some("Notes/Shelf.md"));
     assert_eq!(e.switch_note("Notes/Shelf.md", "toggle").await.unwrap().0, "notebook");
 
