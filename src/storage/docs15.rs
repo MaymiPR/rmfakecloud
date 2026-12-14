@@ -180,8 +180,43 @@ impl Storage {
         })
     }
 
+    /// Deletes a document, or a folder with everything under it at any depth, in one commit: a folder's documents
+    /// never stay behind pointing at a parent that is gone. Each entry removed is logged.
     pub fn delete_blob_document(&self, uid: &str, doc_id: &str) -> Result<()> {
-        self.commit(uid, None, |t, _| t.remove(doc_id).map(|_| ()).ok_or_else(|| rmapi::Error::NotFound(doc_id.to_string())))
+        self.commit(uid, None, |t, _| {
+            if t.doc(doc_id).is_none() {
+                return Err(rmapi::Error::NotFound(doc_id.to_string()));
+            }
+            let mut ids = vec![doc_id.to_string()];
+            ids.extend(subtree(t, doc_id));
+            Ok(remove_logged(t, uid, &ids, "deleted"))
+        })
+        .map(|_: usize| ())
+    }
+
+    /// Deletes a folder only while nothing is in it (on the server's side, not as a caller last listed it): a
+    /// document put there since stays, and so does the folder. Returns whether it was deleted.
+    pub fn delete_empty_folder(&self, uid: &str, folder_id: &str) -> Result<bool> {
+        self.commit(uid, None, |t, _| {
+            if t.doc(folder_id).is_none() {
+                return Err(rmapi::Error::NotFound(folder_id.to_string()));
+            }
+            if !subtree(t, folder_id).is_empty() {
+                return Ok(false);
+            }
+            Ok(remove_logged(t, uid, &[folder_id.to_string()], "deleted, empty") == 1)
+        })
+    }
+
+    /// Empties the trash in one commit: every entry whose parent chain reaches the trash, and every orphan, an entry
+    /// whose parent chain ends at an id that is in no entry (the reMarkable shows those in its trash, and cannot
+    /// delete them). Returns the ids removed; each is logged.
+    pub fn empty_blob_trash(&self, uid: &str) -> Result<Vec<String>> {
+        self.commit(uid, None, |t, _| {
+            let ids: Vec<String> = in_trash(t).into_iter().map(|(id, _)| id).collect();
+            remove_logged(t, uid, &ids, "deleted with the trash");
+            Ok(ids)
+        })
     }
 
     /// Moves a document out of the synced account into the archive (an `.rmdoc` file on the server).
@@ -283,6 +318,71 @@ impl Storage {
     }
 }
 
+/// The parent of an entry in the trash.
+pub const TRASH: &str = "trash";
+
+/// Ids of every entry under `id`, at any depth.
+fn subtree(t: &rmapi::sync::Tree, id: &str) -> Vec<String> {
+    let mut children: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+    for d in &t.docs {
+        children.entry(d.metadata.parent()).or_default().push(d.id());
+    }
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::from([id]);
+    let mut todo = vec![id];
+    while let Some(p) = todo.pop() {
+        for c in children.get(p).into_iter().flatten() {
+            if seen.insert(c) {
+                out.push(c.to_string());
+                todo.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// Why an entry is in the trash, by its parent chain.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trashed {
+    /// The chain reaches the trash.
+    Trash,
+    /// The chain ends at an id no entry has: the reMarkable shows it in its trash.
+    Orphan,
+}
+
+/// Where a parent chain ends: at the top, in the trash, at a missing id, or in a loop.
+pub fn chain_end<'a>(parent_of: impl Fn(&str) -> Option<&'a str>, id: &str) -> Option<Trashed> {
+    let mut at = id.to_string();
+    for _ in 0..4096 {
+        let Some(p) = parent_of(&at) else { return Some(Trashed::Orphan) };
+        match p {
+            "" => return None,
+            TRASH => return Some(Trashed::Trash),
+            p => at = p.to_string(),
+        }
+    }
+    // a loop of parents: not the trash, and not taken as an orphan either; it is left as it is
+    None
+}
+
+/// The entries that are in the trash, with why.
+fn in_trash(t: &rmapi::sync::Tree) -> Vec<(String, Trashed)> {
+    t.docs.iter().filter_map(|d| chain_end(|id| t.doc(id).map(|d| d.metadata.parent()), d.id()).map(|w| (d.id().to_string(), w))).collect()
+}
+
+/// Removes `ids` from the tree, one log line each. Returns how many were there.
+fn remove_logged(t: &mut rmapi::sync::Tree, uid: &str, ids: &[String], what: &str) -> usize {
+    let mut n = 0;
+    for id in ids {
+        if let Some(d) = t.remove(id) {
+            n += 1;
+            let kind = if d.metadata.is_folder() { "folder" } else { "document" };
+            tracing::info!(target: crate::logging::AUDIT, "library ({uid}): {kind} {id} {what} (\"{}\", parent {:?})", d.metadata.visible_name(), d.metadata.parent());
+        }
+    }
+    n
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::testutil::storage;
@@ -320,6 +420,85 @@ mod tests {
             out.push((d.id, meta.unwrap()));
         }
         out
+    }
+
+    /// The ids in the account, as a tablet reads them.
+    fn ids(s: &Storage) -> std::collections::BTreeSet<String> {
+        verify_account(s).into_iter().map(|(id, _)| id).collect()
+    }
+
+    #[test]
+    fn a_folder_goes_with_everything_in_it_in_one_commit() {
+        let (_d, s) = storage();
+        let top = s.create_blob_folder("u", "Old", "").unwrap();
+        let inner = s.create_blob_folder("u", "Inner", &top.id).unwrap();
+        let deep = s.create_blob_folder("u", "Deep", &inner.id).unwrap();
+        let a = upload(&s, "A.pdf", b"%PDF-1.4 a");
+        let b = upload(&s, "B.pdf", b"%PDF-1.4 b");
+        s.update_blob_document("u", &a.id, "A", &inner.id).unwrap();
+        s.update_blob_document("u", &b.id, "B", &deep.id).unwrap();
+        let keep = upload(&s, "Keep.pdf", b"%PDF-1.4 keep");
+        let g = s.root_generation("u").unwrap();
+        s.delete_blob_document("u", &top.id).unwrap();
+        assert_eq!(s.root_generation("u").unwrap(), g + 1, "one root for the folder and all it held");
+        assert_eq!(ids(&s), [keep.id].into(), "nothing is left pointing at a folder that is gone");
+    }
+
+    #[test]
+    fn emptying_the_trash_takes_nested_folders_and_orphans_in_one_commit() {
+        let (_d, s) = storage();
+        // a folder in the trash with a folder and documents in it, two levels deep
+        let trashed = s.create_blob_folder("u", "Trashed", "trash").unwrap();
+        let inner = s.create_blob_folder("u", "Inner", &trashed.id).unwrap();
+        let a = upload(&s, "A.pdf", b"%PDF-1.4 a");
+        let b = upload(&s, "B.pdf", b"%PDF-1.4 b");
+        s.update_blob_document("u", &a.id, "A", &trashed.id).unwrap();
+        s.update_blob_document("u", &b.id, "B", &inner.id).unwrap();
+        let loose = upload(&s, "Loose.pdf", b"%PDF-1.4 loose");
+        s.update_blob_document("u", &loose.id, "Loose", "trash").unwrap();
+        // orphans, as an earlier empty trash left them: a document and a folder with a document, whose parent is gone
+        let orphan = upload(&s, "Orphan.pdf", b"%PDF-1.4 o");
+        s.update_blob_document("u", &orphan.id, "Orphan", "11111111-2222-3333-4444-555555555555").unwrap();
+        let lost = s.create_blob_folder("u", "Lost", "66666666-7777-8888-9999-000000000000").unwrap();
+        let in_lost = upload(&s, "In lost.pdf", b"%PDF-1.4 l");
+        s.update_blob_document("u", &in_lost.id, "In lost", &lost.id).unwrap();
+        // what stays: the top level, a folder and what is in it
+        let folder = s.create_blob_folder("u", "Folder", "").unwrap();
+        let kept = upload(&s, "Kept.pdf", b"%PDF-1.4 k");
+        s.update_blob_document("u", &kept.id, "Kept", &folder.id).unwrap();
+        let top = upload(&s, "Top.pdf", b"%PDF-1.4 t");
+
+        let g = s.root_generation("u").unwrap();
+        let mut removed = s.empty_blob_trash("u").unwrap();
+        removed.sort();
+        let mut want = vec![trashed.id, inner.id, a.id, b.id, loose.id, orphan.id, lost.id, in_lost.id];
+        want.sort();
+        assert_eq!(removed, want);
+        assert_eq!(s.root_generation("u").unwrap(), g + 1, "one root for the whole trash");
+        assert_eq!(ids(&s), [folder.id, kept.id, top.id].into());
+        // emptying an empty trash changes nothing
+        assert!(s.empty_blob_trash("u").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_folder_is_deleted_as_empty_only_while_it_is_empty() {
+        let (_d, s) = storage();
+        let folder = s.create_blob_folder("u", "Obsidian", "").unwrap();
+        let doc = upload(&s, "New.pdf", b"%PDF-1.4 n");
+        s.update_blob_document("u", &doc.id, "New", &folder.id).unwrap();
+        assert!(!s.delete_empty_folder("u", &folder.id).unwrap(), "a document put in it keeps it");
+        assert_eq!(ids(&s).len(), 2);
+        s.delete_blob_document("u", &doc.id).unwrap();
+        assert!(s.delete_empty_folder("u", &folder.id).unwrap());
+        assert!(ids(&s).is_empty());
+    }
+
+    #[test]
+    fn a_parent_chain_ends_at_the_top_the_trash_or_nowhere() {
+        let parents = std::collections::HashMap::from([("a", "f"), ("f", ""), ("t", "trash"), ("u", "t"), ("o", "gone"), ("x", "y"), ("y", "x")]);
+        let end = |id| chain_end(|p| parents.get(p).copied(), id);
+        assert_eq!((end("a"), end("t"), end("u"), end("o")), (None, Some(Trashed::Trash), Some(Trashed::Trash), Some(Trashed::Orphan)));
+        assert_eq!(end("x"), None, "a loop of parents is left as it is");
     }
 
     #[test]

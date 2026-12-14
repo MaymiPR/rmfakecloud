@@ -114,6 +114,11 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Trash:** emptying the trash in the web ui removes a folder with everything in it, at any depth, in one change.
+  Before, it removed each item on its own and a folder's documents stayed behind, pointing at a folder that was
+  gone; the reMarkable showed them in its trash and could not delete them. Such entries, whose folder no longer
+  exists, now show in the web ui's trash, and **Empty trash** removes them. Deleting a folder forever removes what
+  is in it too. The log names every entry removed.
 - **Obsidian:** a page the server writes names its author in the byte order the reMarkable stores (the order
   `.content` writes), so typing on a new note page finds its author instead of adding it a second time. rmapi is
   pinned at `bdac351`, whose ink writer stores authors that way.

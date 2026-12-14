@@ -7,6 +7,7 @@ Expects the admin account test / testpass (first login on an empty data director
 and a document named "paper" uploaded beforehand (see run.sh). Needs `pip install playwright`
 and a Chrome/Chromium on the machine.
 """
+import json
 import os
 import re
 import sys
@@ -334,10 +335,17 @@ with sync_playwright() as p:
     page.locator("dialog").get_by_role("button", name="Delete forever").click()
     page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('pushed-live'))", timeout=15000)
     check(page.locator("tr", has_text="Into-open").count() == 1, "Delete forever removes one item from the trash")
+    # a folder in the trash with a folder in it: emptying the trash takes both, nothing stays behind
+    shelf = page.request.post(base + "/ui/api/folders", data={"name": "Old shelf", "parentId": "trash"}).json()
+    page.request.post(base + "/ui/api/folders", data={"name": "Inner shelf", "parentId": shelf["ID"]})
+    page.reload()
+    page.wait_for_selector("tr:has-text('Old shelf')", timeout=15000)
     page.get_by_role("button", name="Empty trash").click()
     page.locator("dialog").get_by_role("button", name="Empty trash").click()
     page.wait_for_selector("text=The trash is empty", timeout=15000)
     check(page.get_by_role("button", name="Empty trash").is_disabled(), "Empty trash deletes everything in it")
+    listing = json.dumps(page.request.get(base + "/ui/api/documents").json())
+    check("Inner shelf" not in listing and "Old shelf" not in listing, "a folder in the trash goes with what is in it")
 
     page.goto(base + "/activity")
     page.wait_for_selector("text=Archived \"renamed in the browser\"", timeout=15000)
