@@ -163,9 +163,31 @@ async fn the_flows_against_couchdb() {
     e.run_once().await.unwrap();
     let note = e.read_text("Notes/Trip.md").await.unwrap();
     assert!(note.contains("and a hat") && note.contains("| 1 | 2 |"), "{note}");
-    e.switch_note("Notes/Trip.md", "pdf").await.unwrap();
+    // a named target asked for twice changes nothing the second time, and the document stays the one it was
+    let again = e.switch_note("Notes/Trip.md", "notebook").await.unwrap();
+    assert_eq!((again.0.as_str(), again.2), ("notebook", false), "{}", again.1);
+    assert_eq!(e.acc.list().unwrap().docs["Obsidian/Notes/Trip"].id, as_nb.id);
+    // the PDF it replaced is remembered: a tap on it, on a reMarkable that has not synced since, is answered already
+    assert_eq!(e.switched_from(&trip.id), Some(("Notes/Trip.md".to_string(), "notebook")));
+    assert_eq!(e.sent_for_doc(&trip.id), None);
+    assert!(e.switch_note("Notes/Trip.md", "sideways").await.is_err());
+    assert!(e.switch_note("Notes/Trip.md", "pdf").await.unwrap().2);
     let listing = e.acc.list().unwrap();
     assert_eq!(listing.docs.get("Obsidian/Notes/Trip").unwrap().file_type, "pdf");
+    let pdf_id = listing.docs["Obsidian/Notes/Trip"].id.clone();
+    assert!(!e.switch_note("Notes/Trip.md", "pdf").await.unwrap().2, "Back to PDF twice is one switch");
+    assert_eq!(e.acc.list().unwrap().docs["Obsidian/Notes/Trip"].id, pdf_id);
+    assert_eq!(e.switched_from(&as_nb.id), Some(("Notes/Trip.md".to_string(), "pdf")));
+    assert_eq!(e.switched_from(&trip.id), None);
+    // from the reMarkable's menu, by document: the held notebook is gone, so a second tap on it changes nothing,
+    // in the named form and in the older "toggle"; a document that was never a sent note is none
+    for to in ["pdf", "toggle", "notebook"] {
+        let (mode, _, changed) = e.switch_document(&as_nb.id, to).await.unwrap().expect("the replaced notebook is known");
+        assert_eq!((mode.as_str(), changed), ("pdf", false), "asked for {to}");
+    }
+    assert_eq!(e.acc.list().unwrap().docs["Obsidian/Notes/Trip"].id, pdf_id);
+    assert!(e.switch_document(nb_id, "notebook").await.unwrap().is_none());
+    assert!(!e.switch_document(&pdf_id, "pdf").await.unwrap().unwrap().2);
 
     // handwriting on the PDF comes back as an ink note beside it
     let trip = listing.docs.get("Obsidian/Notes/Trip").unwrap().clone();
@@ -282,7 +304,7 @@ async fn the_flows_against_couchdb() {
     let body = e.read_text("Notes/Draw/Draw (ink notebook).md").await.unwrap();
     assert!(e.exists("reMarkable/Ink/Notes/Draw (notebook) Pages/Page 02.svg") && body.contains("![[reMarkable/Ink/Notes/Draw (notebook) Pages/Page 02.svg]]") && body.contains("|As PDF]]"), "{body}");
     // the note moved into a folder of its own, beside its ink note
-    let (to, _) = e.switch_note("Notes/Draw/Draw.md", "toggle").await.unwrap();
+    let (to, _, _) = e.switch_note("Notes/Draw/Draw.md", "toggle").await.unwrap();
     assert_eq!(to, "pdf");
     let docs = e.acc.list().unwrap().docs;
     assert!(docs["Obsidian/Notes/Draw"].file_type == "pdf" && !docs.keys().any(|k| k.contains("Draw (notebook")), "{:?}", docs.keys().collect::<Vec<_>>());

@@ -765,7 +765,8 @@ impl Engine {
                 }
             }
             ("switch", Some(t)) if matches!(to, Some("notebook" | "pdf" | "toggle")) => match self.switch_note(t, to.unwrap()).await {
-                Ok((mode, _)) => self.say(format!("Edit: {t}: {} on the reMarkable, asked for from {from}", if mode == "notebook" { "a notebook" } else { "a document" })),
+                Ok((mode, _, true)) => self.say(format!("Edit: {t}: {} on the reMarkable, asked for from {from}", if mode == "notebook" { "a notebook" } else { "a PDF" })),
+                Ok((mode, _, false)) => self.say(format!("Edit: {t}: already a {}; the request from {from} changes nothing", if mode == "notebook" { "notebook" } else { "PDF" })),
                 Err(e) => self.say(format!("Edit: {t}: could not be switched: {e}")),
             },
             _ => {}

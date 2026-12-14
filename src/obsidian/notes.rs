@@ -272,6 +272,7 @@ impl Engine {
                         record.id = Some(back);
                         record.path = old.clone();
                         record.shelf = None;
+                        record.replaced = Some(id.clone());
                         self.state.edit_base.insert(rel.to_string(), shelf.base.clone());
                         self.state.sent.insert(rel.to_string(), record);
                         self.say(format!("Edit: {rel}: your notebook is back on the reMarkable, with its handwriting{note_kept}"));
@@ -292,6 +293,7 @@ impl Engine {
         known.seen = Some(String::new());
         known.tries = Some(0);
         known.id = Some(new_id);
+        known.replaced = Some(id);
         known.pushed = Some(rmtext::shown_text(&first)?);
         if first != remarkable_md {
             known.format_after = Some(now() + FORMAT_DELAY);
@@ -309,6 +311,7 @@ impl Engine {
         let folder = parent_of(&path).get(SEND_ROOT.len()..).unwrap_or("").trim_matches('/').to_string();
         let node = known.id.as_ref().and_then(|id| self.listing.by_id.get(id)).filter(|n| n.parent != super::account::TRASH).cloned().or_else(|| self.listing.docs.get(&path).cloned());
         let hash = self.note_hash(rel).await?;
+        let was = node.as_ref().map(|n| n.id.clone());
         let mut drawn = None;
         let mut shelf = None;
         let note_kept = match node.filter(|_| ink) {
@@ -343,6 +346,7 @@ impl Engine {
         k.path = new_path;
         k.id = id;
         k.shelf = shelf;
+        k.replaced = was;
         self.state.edit_base.remove(rel);
         self.say(format!("Edit: {rel}: a PDF again{note_kept}"));
         Ok(())
@@ -669,8 +673,15 @@ impl Engine {
         Ok(())
     }
 
-    /// Switches a sent note between document and notebook. Returns (mode, message).
-    pub async fn switch_note(&mut self, rel: &str, to: &str) -> Result<(String, String)> {
+    /// Switches a sent note to a notebook or to its PDF. Returns (mode, message, changed): asking for what the note
+    /// is already changes nothing, so a request sent twice does no harm. `to` is "notebook" or "pdf"; "toggle" (the
+    /// other one, whichever it is now) is what tablet patches before the named form send.
+    ///
+    /// The new document has an id of its own. One id for both is not safe: the reMarkable joins a document's page
+    /// list with its own copy when a sync brings a change, so a PDF's pages and a notebook's would end up in one
+    /// document, and a copy that was written on waits in this server's archive under its id, from where the same
+    /// notebook comes back.
+    pub async fn switch_note(&mut self, rel: &str, to: &str) -> Result<(String, String, bool)> {
         let known = self.state.sent.get(rel).cloned().filter(|k| !k.dropped).ok_or_else(|| anyhow!("this note is not being sent to the reMarkable"))?;
         if !self.listing.docs.contains_key(&known.path) {
             bail!("the reMarkable does not have this note yet; try again after its next sync");
@@ -686,27 +697,46 @@ impl Engine {
         let want = match to {
             "toggle" if is_notebook || holds_notebook => "pdf",
             "toggle" => "notebook",
-            other => other,
+            "notebook" | "pdf" => to,
+            other => bail!("a note is switched to \"notebook\" or \"pdf\", not to \"{other}\""),
         };
+        const DONE: &str = "close the document; the reMarkable brings the new one at its next sync";
         if want == "pdf" && holds_notebook && !is_notebook {
             // drawn on, not merely holding pages: a notebook always has page files
             let ink = node.as_ref().is_some_and(|n| self.acc.files(&n.id).is_ok_and(|files| files.iter().any(|(name, raw)| name.ends_with(".rm") && rmtext::page_text(raw).is_ok_and(|x| x.1))));
             self.make_pdf(rel, ink).await?;
             self.acc.notify();
             self.save_state();
-            return Ok((want.to_string(), "close the document; the reMarkable brings the new one at its next sync".into()));
+            return Ok((want.to_string(), DONE.into(), true));
         }
         let res = match (want, is_notebook) {
             ("notebook", false) => self.make_notebook(rel, "menu").await,
             ("pdf", true) => self.edit_sync(rel, true).await,
             _ => {
-                return Ok((want.to_string(), format!("already a {}", if is_notebook { "notebook" } else { "PDF" })));
+                return Ok((want.to_string(), format!("already a {}", if is_notebook { "notebook" } else { "PDF" }), false));
             }
         };
         self.acc.notify();
         self.save_state();
         res?;
-        Ok((want.to_string(), "close the document; the reMarkable brings the new one at its next sync".into()))
+        Ok((want.to_string(), DONE.into(), true))
+    }
+
+    /// The switch as the reMarkable's menu asks for it, by the held document's id. None: no sent note has this
+    /// document. A document that a switch just replaced, still shown by a reMarkable that has not synced since, is
+    /// answered by that switch: whatever the tap asked for, nothing more changes.
+    pub async fn switch_document(&mut self, id: &str, to: &str) -> Result<Option<(String, String, bool)>> {
+        if let Some(rel) = self.sent_for_doc(id) {
+            return Ok(Some(self.switch_note(&rel, to).await?));
+        }
+        Ok(self.switched_from(id).map(|(_, mode)| (mode.to_string(), "switched already; the reMarkable brings the new document at its next sync".to_string(), false)))
+    }
+
+    /// The sent note whose last switch took `id` off the reMarkable, and what the note is now ("notebook" or "pdf").
+    /// A reMarkable that has not synced since still shows that document, and a tap on it asks for the switch again.
+    pub fn switched_from(&self, id: &str) -> Option<(String, &'static str)> {
+        let (rel, k) = self.state.sent.iter().find(|(_, k)| !k.dropped && k.replaced.as_deref() == Some(id))?;
+        Some((rel.clone(), if k.notebook() { "notebook" } else { "pdf" }))
     }
 
     /// The sent note behind a reMarkable document id.
