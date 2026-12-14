@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useHistory, useParams } from "react-router-dom";
+import { useHistory, useParams } from "react-router-dom";
 import apiService from "../services/api.service";
 import Icon from "../ui/Icon";
 import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
 import { ago } from "../ui/time";
 import { useLiveReload } from "../ui/live";
+import { Advanced, Choice, Commands, Group, Guide, IntegrationPage, Monitor, More, Mores, NavRow, NotConnected, Row, StatusCard, Step, TabletField, Toggle, TABLET_HELP, TERMINAL_HELP } from "../ui/integration";
+import { RMOBSIDIAN, copy, downloadAll, useTablet } from "../ui/clientFiles";
+import { obsidianState } from "./integrationStates";
 
-// The Obsidian integration, opened from its row in Integrations. It is laid out like the rMObsidian plugin's settings
-// screen: a status card, the settings used most on the front page, and rows that open a page of their own. Every
-// change is written to the plugin's settings file in the vault, so the plugin and this page agree.
+// The Obsidian integration, opened from its row in Integrations. The front page says how the sync is doing, then
+// holds what most people change: the pause and the folders. The menu entries of the reMarkable are a guide that
+// opens on demand, the settings of notes and of removing have a page each, and the rest waits under Advanced.
+// Every change is written to the plugin's settings file in the vault, so the plugin and this page agree.
 
 const CONFLICT_MODES = {
   ask: "Always ask me",
@@ -17,37 +21,6 @@ const CONFLICT_MODES = {
   remarkable: "Join, and the reMarkable wins the rest",
   obsidian: "Join, and this vault wins the rest",
 };
-
-function Toggle({ label, help, checked, onChange, disabled }) {
-  // shown at once; the page's next load confirms it
-  const [on, setOn] = useState(!!checked);
-  useEffect(() => setOn(!!checked), [checked]);
-  return (
-    <label className="ob-row">
-      <span className="ob-row-text">
-        <strong>{label}</strong>
-        {help && <small>{help}</small>}
-      </span>
-      <input type="checkbox" className="ob-switch" role="switch" checked={on} disabled={disabled} onChange={(e) => { setOn(e.target.checked); onChange(e.target.checked); }} />
-    </label>
-  );
-}
-
-function Choice({ label, help, value, options, onChange }) {
-  const [v, setV] = useState(value);
-  useEffect(() => setV(value), [value]);
-  return (
-    <label className="ob-row">
-      <span className="ob-row-text">
-        <strong>{label}</strong>
-        {help && <small>{help}</small>}
-      </span>
-      <select value={v} onChange={(e) => { setV(e.target.value); onChange(e.target.value); }}>
-        {Object.entries(options).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-      </select>
-    </label>
-  );
-}
 
 // Lines that differ between the two versions are marked.
 function Compare({ conflict, onClose, onSettle }) {
@@ -99,36 +72,13 @@ function ListDialog({ title, text, items, extra, onClose }) {
   );
 }
 
-// An address called after every good sync: an Uptime Kuma push monitor, for example.
-function Heartbeat({ value, onSaved }) {
-  const [url, setUrl] = useState(value || "");
-  useEffect(() => setUrl(value || ""), [value]);
-  const save = (e) => {
-    e.preventDefault();
-    apiService.obsidianHeartbeat(url.trim()).then(() => { toast.success(url.trim() ? "Saved: it is called after the next good sync" : "No address is called"); onSaved(); }).catch((x) => toast.error(reason(x)));
-  };
-  return (
-    <form className="ob-heartbeat" onSubmit={save}>
-      <label className="field">
-        <span>Call an address after every good sync</span>
-        <input type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://status.example.com/api/push/CHANGE_ME?status=up&msg=OK" spellCheck="false" autoComplete="off" />
-        <small>At most once a minute, for a monitor that warns when the calls stop (an Uptime Kuma push monitor, for example). Empty: none.</small>
-      </label>
-      <button type="submit" className="btn">Save</button>
-    </form>
-  );
-}
-
 const ROOT_NAME = "Root";
+// pages of their own; "switch" and "vault" are the front page with the guide or Advanced open
 const PAGES = {
   notes: "Notes and notebooks",
   removing: "Removing",
-  switch: "Switching on the reMarkable",
-  vault: "The vault",
 };
-const QMD = "rmobsidian-3.29.qmd";
-// the list of releases: "latest" leaves out the release candidates, and is no page at all while there are only those
-const QMD_URL = "https://github.com/MaymiPR/rMObsidian/releases";
+const QMD = RMOBSIDIAN.file;
 const CONFIG_DIR = "/home/root/.config/rmobsidian";
 // the icons of the two archive entries in the reMarkable's More menu, as in rMObsidian's remarkable/ folder: a cloud
 // and a server, each with an arrow into it
@@ -160,36 +110,6 @@ function summary(explicit, folders) {
   if (tops.length === 0) return "Nothing chosen yet";
   const names = tops.map((p) => (p === "" ? ROOT_NAME : p));
   return names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ");
-}
-
-// A titled card of setting rows, as Obsidian draws a settings group.
-function Group({ heading, children }) {
-  return (
-    <section className="ob-group">
-      {heading && <h2>{heading}</h2>}
-      <div className="ob-group-rows">{children}</div>
-    </section>
-  );
-}
-
-function Row({ name, desc, children }) {
-  return (
-    <div className="ob-row">
-      <span className="ob-row-text"><strong>{name}</strong>{desc && <small>{desc}</small>}</span>
-      {children && <span className="ob-row-control">{children}</span>}
-    </div>
-  );
-}
-
-// A row that opens a page of its own, like the settings of a phone.
-function NavRow({ icon, name, desc, onOpen }) {
-  return (
-    <button type="button" className="ob-row ob-nav" onClick={onOpen}>
-      <Icon name={icon} />
-      <span className="ob-row-text"><strong>{name}</strong>{desc && <small>{desc}</small>}</span>
-      <Icon name="right" />
-    </button>
-  );
 }
 
 function buildTree(folders) {
@@ -260,32 +180,20 @@ function FolderDialog({ heading, explain, rootHint, emptyHint, folders, current,
   );
 }
 
-const copy = (text) => navigator.clipboard.writeText(text).then(() => toast.success("Copied")).catch(() => toast.error("The browser did not allow copying. Select the text and copy it instead."));
-
 function Status({ o, st }) {
-  let title = "Starting";
-  let mood = "";
-  if (o.error || (st && !st.ok)) { title = "The last sync failed"; mood = "warn"; }
-  else if (st?.paused) { title = "Paused"; mood = "paused"; }
-  else if (st) { title = "Running"; mood = "ok"; }
+  const state = obsidianState(o);
   const counts = st?.counts || {};
+  const last = st?.log?.length ? st.log[st.log.length - 1] : "";
+  const line = st?.time
+    ? `Last sync ${ago(st.time)}${o.busy ? ", syncing now" : ""}.${last ? ` Last: ${last}` : ""}`
+    : "The first sync starts within a few seconds.";
+  const chips = st ? [
+    [counts.notebooks || 0, counts.notebooks === 1 ? "notebook in the vault" : "notebooks in the vault"],
+    [counts.notes || 0, counts.notes === 1 ? "note on the reMarkable" : "notes on the reMarkable"],
+    ...(counts.asNotebook > 0 ? [[counts.asNotebook, "open as a notebook"]] : []),
+  ] : [];
   return (
-    <div className={`ob-status ${mood}`} role="status">
-      <div className="ob-status-head">
-        <span className="ob-status-icon"><Icon name="sync" /></span>
-        <div>
-          <strong>{title}</strong>
-          <div className="muted">{st?.time ? `Last report ${ago(st.time)}${o.busy ? ", syncing now" : ""}, ${st.server || "rmfakecloud"}` : "The first pass starts within a few seconds."}</div>
-        </div>
-      </div>
-      {o.error && <div className="notice error">{o.error}</div>}
-      {st && (
-        <ul className="ob-chips">
-          <li><b>{counts.notebooks || 0}</b> {counts.notebooks === 1 ? "notebook in the vault" : "notebooks in the vault"}</li>
-          <li><b>{counts.notes || 0}</b> {counts.notes === 1 ? "note on the reMarkable" : "notes on the reMarkable"}</li>
-          {counts.asNotebook > 0 && <li><b>{counts.asNotebook}</b> open as a notebook</li>}
-        </ul>
-      )}
+    <StatusCard mood={state.mood} title={state.title} line={line} error={o.error} chips={chips}>
       {st?.log?.length > 0 && (
         <details className="ob-log">
           <summary>Recent activity</summary>
@@ -293,86 +201,87 @@ function Status({ o, st }) {
           <button type="button" className="btn small ob-copy-log" onClick={() => copy([...st.log].reverse().join("\n"))}>Copy all</button>
         </details>
       )}
-    </div>
+      <More label="How it works">Notes from your vault arrive on the reMarkable in its folder named Obsidian. Notebooks come back as notes in the vault's folder named reMarkable.</More>
+    </StatusCard>
   );
 }
 
-function download(name, text) {
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-}
-
-
-// The menu entry on the reMarkable: the settings file comes from here, and one block of commands puts the files in
-// place from the computer they were downloaded to.
-function SwitchPage({ url, hasToken, lastAsked }) {
-  const [made, setMade] = useState(null);
-  const [tablet, setTablet] = useState(() => { try { return localStorage.getItem("ob-tablet") || "10.11.99.1"; } catch { return "10.11.99.1"; } });
-  useEffect(() => { try { localStorage.setItem("ob-tablet", tablet); } catch { /* the address is only a convenience */ } }, [tablet]);
-  const make = async () => {
+// The menu entries on the reMarkable, as a guide: one button fetches every file, one block of commands puts them in
+// place. A step is marked done when the server has seen it: a config.qml was made, the reMarkable asked.
+function MenuGuide({ url, hasToken, lastAsked, open, server }) {
+  const [made, setMade] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [tablet, setTablet, at] = useTablet();
+  const fetchEntry = () => fetch(RMOBSIDIAN.url).then((r) => (r.ok ? r.text() : Promise.reject(new Error(`GitHub answered ${r.status}`))));
+  // the menu entry and the icons, and with `config` a new config.qml too
+  const get = async (config) => {
     // a file was made before, on this page or earlier: its token stops working the moment a new one is made
-    if ((made || hasToken) && !await confirm({ title: "Make a new config.qml?", text: "The config.qml on the reMarkable stops working: its menu entries answer \"The server refused the token\" until the new file is put in place (step 4). The menu entry and the icons stay as they are.", action: "Make a new file" })) return;
-    apiService.obsidianToken().then((r) => {
-      setMade(r);
-      download("config.qml", r.configQml);
-      // one after the other: a browser may hold back downloads started at the same moment
-      Object.entries(ICONS).forEach(([name, svg], i) => setTimeout(() => download(name, svg), 400 * (i + 1)));
-      toast.success("config.qml and the two icons are downloaded");
-    }).catch((e) => toast.error(reason(e)));
+    if (config && (made || hasToken) && !await confirm({ title: "Make a new config.qml?", text: "The config.qml on the reMarkable stops working: its menu entries answer \"The server refused the token\" until the new file is put in place (step 2). The menu entry and the icons stay as they are.", action: "Make a new file" })) return;
+    setBusy(true);
+    try {
+      const files = {};
+      if (config) files["config.qml"] = (await apiService.obsidianToken()).configQml;
+      Object.assign(files, ICONS);
+      let missing = false;
+      try { files[QMD] = await fetchEntry(); } catch { missing = true; }
+      downloadAll(files);
+      if (config) setMade(true);
+      if (missing) toast.error(`${QMD} could not be fetched from GitHub. Open it from More under step 1 and save it beside the other files.`);
+      else toast.success(config ? `config.qml, the two icons and ${QMD} are downloaded` : `The two icons and ${QMD} are downloaded`);
+    } catch (e) {
+      toast.error(reason(e));
+    }
+    setBusy(false);
   };
-  const at = `root@${tablet.trim() || "10.11.99.1"}`;
   const commands = [
     `cd ~/Downloads`,
     `ssh ${at} "mkdir -p ${CONFIG_DIR} ${QMD_DIR}"`,
     `scp config.qml archive-cloud.svg archive-server.svg ${QMD} ${at}:/tmp/`,
     `ssh ${at} "cd /tmp && mv config.qml archive-cloud.svg archive-server.svg ${CONFIG_DIR}/ && chmod 600 ${CONFIG_DIR}/config.qml && mv ${QMD} ${QMD_DIR}/"`,
   ].join("\n");
+  const has = hasToken || made;
+  const state = lastAsked
+    ? `Works. The reMarkable last asked ${ago(new Date(lastAsked.at * 1000).toISOString())}: ${lastAsked.what}.`
+    : has ? "A config.qml was made. The reMarkable has not asked since this server started." : "Optional. Not set up.";
   return (
-    <>
-      <Group>
-        <p className="ob-text">
-          Hold a document in the reMarkable's Obsidian folder and open More: <strong>Edit as notebook</strong> or <strong>Back to PDF</strong>.
-          This needs rMObsidian's menu entry on the reMarkable (software 3.29.1, with xovi and qt-resource-rebuilder). It asks this server at <code>{url}</code>.
-        </p>
-        {hasToken && (
-          <Row name={lastAsked ? "The menu entry works" : "A config.qml was made"}
-            desc={lastAsked ? `The reMarkable last asked ${ago(new Date(lastAsked.at * 1000).toISOString())}: ${lastAsked.what}.` : "The reMarkable has not asked since this server started. Once the files are in place, use an entry under More and this line says so. Steps 2 to 5 can be done again with the file you have; step 1 makes a new one."} />
-        )}
-        <Row name="1. The settings file and icons" desc="config.qml holds this server's address and a token for the switch only; making a new file stops the old one. Two small icons come with it, for the archive entries in the More menu.">
-          <button type="button" className={`btn${hasToken && !made ? "" : " primary"}`} onClick={make}><Icon name="download" />{made ? "Make and download again" : hasToken ? "Make a new config.qml" : "Download config.qml"}</button>
-        </Row>
-        <Row name="2. The menu entry" desc={`${QMD}, under Assets of the newest release of rMObsidian. Save it in the same folder as config.qml.`}>
-          <a className="btn" href={QMD_URL} target="_blank" rel="noopener noreferrer"><Icon name="download" />Get {QMD}</a>
-        </Row>
-        <Row name="3. The reMarkable's address" desc="10.11.99.1 over the USB cable; on Wi-Fi, the address under Settings, Help, About, Copyrights and licenses. The SSH password is shown there too.">
-          <input type="text" className="ob-tablet" value={tablet} onChange={(e) => setTablet(e.target.value)} aria-label="The reMarkable's address" spellCheck="false" />
-        </Row>
-        <div className="ob-row ob-row-block">
-          <span className="ob-row-text">
-            <strong>4. Put the files in place</strong>
-            <small>In a terminal on the computer that downloaded them (on Windows, PowerShell). Each command asks for the reMarkable's SSH password. Change the first line if your downloads go elsewhere.</small>
-          </span>
-          <div className="copy-line">
-            <pre aria-label="Commands">{commands}</pre>
-            <button type="button" className="btn" onClick={() => copy(commands)}>Copy</button>
-          </div>
-        </div>
-        <Row name="5. Restart xovi" desc="Restart the mods the way you start them (with tripletap, press the power button three times), rebuilding the hashtable when the tool offers it. Then hold a sent document and open More." />
-      </Group>
-      <Group heading="Without the menu entry">
-        <p className="ob-text">Tag a sent document <strong>Edit</strong> on the reMarkable for a notebook, and remove the tag for the PDF. Or use the buttons under {PAGES.notes}, Sent notes.</p>
-      </Group>
-    </>
+    <Guide heading="Switch notes on the reMarkable" state={state} done={!!lastAsked} open={open || made}
+      intro={<>
+        <p>Adds <strong>Edit as notebook</strong> and <strong>Back to PDF</strong> to the More menu of a document in the reMarkable's Obsidian folder.</p>
+        <Mores>
+        <More label="What it needs">
+          <p>The reMarkable's software {RMOBSIDIAN.software}, with xovi and qt-resource-rebuilder. The menu entry asks this server at <code>{url}</code>.</p>
+          <p>Once the files are in place, use an entry under More and this guide says so. Steps 2 and 3 can be done again with the files you have; a new config.qml stops the old one.</p>
+        </More>
+        <More label="Without the menu entry">Tag a sent document <strong>Edit</strong> on the reMarkable for a notebook, and remove the tag for the PDF. Or use the buttons under {PAGES.notes}, Sent notes.</More>
+        </Mores>
+      </>}>
+      <Step n={1} name="Download the files" done={has} desc={`config.qml, two icons and ${QMD}, into your downloads folder.`}
+        more={<>
+          <p>config.qml holds this server's address and a token for the switch only. The two icons are for the archive entries in the More menu.</p>
+          <p>{QMD} is rMObsidian's menu entry at the version this server ({server || "rmfakecloud"}) answers, commit <code>{RMOBSIDIAN.ref.slice(0, 8)}</code>. It is fetched from GitHub, or <a href={RMOBSIDIAN.url} target="_blank" rel="noopener noreferrer">open {QMD}</a> and save it under that name.</p>
+        </>}>
+        {has
+          ? <>
+            <button type="button" className="btn" disabled={busy} onClick={() => get(false)}><Icon name="download" />Download the menu entry and icons</button>
+            <button type="button" className="btn" disabled={busy} onClick={() => get(true)}>Make a new config.qml</button>
+          </>
+          : <button type="button" className="btn primary" disabled={busy} onClick={() => get(true)}><Icon name="download" />Download the files</button>}
+      </Step>
+      <Step n={2} name="Copy them to the reMarkable" done={!!lastAsked} desc="Set the reMarkable's address, then run the commands in a terminal."
+        more={<><p>{TABLET_HELP}</p><p>{TERMINAL_HELP}</p></>}>
+        <TabletField value={tablet} onChange={setTablet} />
+        <Commands text={commands} />
+      </Step>
+      <Step n={3} name="Restart xovi" done={!!lastAsked} desc="Then hold a sent document and open More."
+        more="Restart the mods the way you start them (with tripletap, press the power button three times), rebuilding the hashtable when the tool offers it." />
+    </Guide>
   );
 }
 
 export default function Obsidian() {
-  const { page = null } = useParams();
+  const { page: route = null } = useParams();
+  // "switch" and "vault" were pages once: they are the front page with that part open
+  const page = PAGES[route] ? route : null;
   const history = useHistory();
   const [o, setO] = useState(null);
   const [compare, setCompare] = useState(null);
@@ -408,19 +317,7 @@ export default function Obsidian() {
   };
 
   if (o === null) return <div className="page"><span className="spinner" /></div>;
-  if (!o.connected) {
-    return (
-      <div className="page narrow">
-        <p className="crumbs"><Link to="/integrations">Integrations</Link></p>
-        <h1>Obsidian</h1>
-        <div className="empty">
-          <strong>No vault connected</strong>
-          Connect your Obsidian vault in Integrations: Add integration, then Obsidian vault.
-          <div style={{ marginTop: "1rem" }}><Link className="btn primary" to="/integrations">Go to Integrations</Link></div>
-        </div>
-      </div>
-    );
-  }
+  if (!o.connected) return <NotConnected title="Obsidian" heading="No vault connected" text="Connect your Obsidian vault in Integrations: Add integration, then Obsidian vault." />;
   const s = o.settings;
   const st = o.status && o.status.version ? o.status : null;
   const explicitOf = (kind) => Object.fromEntries((o.folders?.[kind] || []).filter((r) => r.own).map((r) => [r.path, r.on]));
@@ -484,8 +381,11 @@ export default function Obsidian() {
     if (!await confirm({ title: `Archive "${name}"?`, text: "Its copy leaves the reMarkable and waits in Archive, where Restore brings it back. The note stays in the vault and is no longer sent.", action: "Archive" })) return;
     actOn(note, { type: "archive", target: note }, `"${name}" is archived`);
   };
-  const onOff = (v) => (v ? "on" : "off");
   const removal = s && s.deletions.removal === "permanent" && s.deletions.agreed ? "permanent" : "trash";
+
+  const waitingMore = "This many at once can mean a fault, such as the reMarkable being signed out, so nothing was removed. Allow it if you deleted or moved these yourself. If you did not, leave it: the list clears when the items are back.";
+  const sentCount = o.sent?.length || 0;
+  const notSynced = st?.notSynced?.length || 0;
 
   const front = s && (
     <>
@@ -493,7 +393,7 @@ export default function Obsidian() {
       {st?.conflicts?.length > 0 && (
         <div className="ob-alert" role="alert">
           <strong>{st.conflicts.length === 1 ? "1 note was changed in both places" : `${st.conflicts.length} notes were changed in both places`}</strong>
-          <p>The same line was changed on the reMarkable and in the vault. Each note holds the reMarkable's version for now, and the vault's is kept beside it.</p>
+          <p>Each note holds the reMarkable's version for now, and the vault's is kept beside it.</p>
           <ul className="ob-list">
             {st.conflicts.map((c) => (
               <li key={c.id}>
@@ -507,13 +407,14 @@ export default function Obsidian() {
       {st?.waiting && (
         <div className="ob-alert" role="alert">
           <strong>{st.waiting.count} removals are waiting for you</strong>
-          <p>This many at once can mean a fault, such as the reMarkable being signed out, so nothing was removed. Allow it if you deleted or moved these yourself. If you did not, leave it: the list clears when the items are back.</p>
+          <p>Nothing was removed yet. Allow it if you deleted or moved these yourself.</p>
+          <More label="Why it waits">{waitingMore}</More>
           <details className="ob-log"><summary>Show what would be removed</summary><div>{st.waiting.items.map((i) => <div key={i}>{i}</div>)}{st.waiting.count > st.waiting.items.length && <div>and {st.waiting.count - st.waiting.items.length} more</div>}</div></details>
           <button className="btn danger" onClick={() => act({ type: "allow", target: st.waiting.id }, "Allowed: they are removed at the next sync")}>Allow these removals</button>
         </div>
       )}
       <Group>
-        <Toggle label="Pause everything" help="Nothing is sent to the reMarkable or brought into the vault until you turn this off. Use it while you reorganize folders." checked={s.paused} onChange={(v) => change({ paused: v })} />
+        <Toggle label="Pause everything" help="Nothing syncs until you turn this off." more="Nothing is sent to the reMarkable or brought into the vault. Use it while you reorganize folders." checked={s.paused} onChange={(v) => change({ paused: v })} />
         <Row name="Send to the reMarkable" desc={summary(explicitOf("send"), foldersOf("send"))}>
           <button type="button" className="btn" onClick={() => setChooser("send")}>Choose folders</button>
         </Row>
@@ -521,15 +422,25 @@ export default function Obsidian() {
           <button type="button" className="btn" onClick={() => setChooser("import")}>Choose folders</button>
         </Row>
       </Group>
+      {o.switch && <MenuGuide url={o.switch.url} hasToken={o.switch.token} lastAsked={o.switch.lastAsked} open={route === "switch"} server={st?.server} />}
       <Group>
-        <Choice label="When a note is changed on the reMarkable and in the vault" help="About changes made before the two could sync, for example while the reMarkable was offline. Asking keeps both versions for you to compare. Joining keeps both sets of changes when they are in different places, and only the same place changed twice is left to decide." value={s.conflicts.mode} options={CONFLICT_MODES} onChange={(v) => change({ conflicts: { mode: v } })} />
+        <NavRow icon="doc" name={PAGES.notes} desc={`${sentCount === 1 ? "1 sent note" : `${sentCount} sent notes`}, text size ${s.pdf.textSize}`} onOpen={() => go("notes")} />
+        <NavRow icon="trash" name={PAGES.removing} desc={`${removal === "permanent" ? "Deleted for good" : "Moved to the trash"}, ${vaultTrash.length} in the trash${notSynced ? `, ${notSynced} no longer synced` : ""}`} onOpen={() => go("removing")} />
       </Group>
-      <Group>
-        <NavRow icon="doc" name={PAGES.notes} desc={`Text size ${s.pdf.textSize}, handwriting comes back ${onOff(s.ink.bringBack)}, edits in the vault change the reMarkable ${onOff(s.notebooks.writeBack)}, page images ${onOff(s.notebooks.pageImages)}`} onOpen={() => go("notes")} />
-        <NavRow icon="trash" name={PAGES.removing} desc={`${removal === "permanent" ? "Deleted for good" : "Moved to the trash"}, ${vaultTrash.length} in the trash, ${st?.notSynced?.length || 0} no longer synced`} onOpen={() => go("removing")} />
-        <NavRow icon="tablet" name={PAGES.switch} desc="Edit as notebook and Back to PDF in the reMarkable's own menu" onOpen={() => go("switch")} />
-        <NavRow icon="gear" name={PAGES.vault} desc={`${o.vault.database} at ${o.vault.address}${o.heartbeat ? ", reports after every sync" : ""}`} onOpen={() => go("vault")} />
-      </Group>
+      <Advanced state={`Conflicts, the database, a monitor, disconnect${o.heartbeat ? ". Reports after every sync." : ""}`} open={route === "vault"}>
+        <Choice label="When a note changes in both places" help="For changes made before the two could sync." more="For example while the reMarkable was offline. Asking keeps both versions for you to compare. Joining keeps both sets of changes when they are in different places, and only the same place changed twice is left to decide." value={s.conflicts.mode} options={CONFLICT_MODES} onChange={(v) => change({ conflicts: { mode: v } })} />
+        <Row name="Database" desc={`${o.vault.database} at ${o.vault.address}${o.vault.encrypted ? ", end-to-end encrypted" : ""}${o.vault.hiddenPaths ? ", file names hidden" : ""}`} />
+        {!o.switch && <Row name="Switch notes on the reMarkable" desc="Not available on this server." />}
+        <Monitor label="Call an address after every good sync" value={o.heartbeat} more="At most once a minute, for a monitor that warns when the calls stop (an Uptime Kuma push monitor, for example)."
+          onSave={(url) => run(apiService.obsidianHeartbeat(url), url ? "Saved: it is called after the next good sync" : "No address is called")} />
+        <Row name="Bring over rMObsidian's state" desc="For a move from the rMObsidian Server." more="Stop it, then bring over its state.json once, before the first sync, so nothing is brought in or sent twice.">
+          <button className="btn" disabled={busy} onClick={() => fileRef.current?.click()}>Choose state.json</button>
+          <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={(e) => migrate(e.target.files[0])} />
+        </Row>
+        <Row name="Disconnect" desc="Nothing more syncs. Notes and notebooks stay where they are.">
+          <button className="btn danger" onClick={disconnect}>Disconnect</button>
+        </Row>
+      </Advanced>
     </>
   );
 
@@ -537,12 +448,18 @@ export default function Obsidian() {
     notes: (
       <>
         <Group heading="Notes on the reMarkable">
-          <Choice label="Text size" help="How large the text of a sent note is drawn. Changing it redraws every sent note; a copy you wrote on is kept beside the new one." value={s.pdf.textSize} options={{ small: "Small", medium: "Medium", large: "Large" }} onChange={(v) => change({ pdf: { textSize: v } })} />
+          <Choice label="Text size" help="How large the text of a sent note is drawn." more="Changing it redraws every sent note. A copy you wrote on is kept beside the new one." value={s.pdf.textSize} options={{ small: "Small", medium: "Medium", large: "Large" }} onChange={(v) => change({ pdf: { textSize: v } })} />
           <Toggle label="Bring handwriting back" help="Pages you write or highlight on come back as an ink note beside the original." checked={s.ink.bringBack} onChange={(v) => change({ ink: { bringBack: v } })} />
         </Group>
-        {o.sent?.length > 0 && (
+        {sentCount > 0 && (
           <Group heading="Sent notes">
-            <p className="ob-text">Edit as notebook swaps a sent note's PDF for a notebook holding its text, which the reMarkable's keyboard can edit; what you type goes into the note. Tables, images and code show as a one-line stand-in and stay as they are. Archive takes the copy off the reMarkable into this server's Archive; the note stays in the vault.{s.paused ? " Everything is paused: turn Pause everything off to switch a note." : ""}</p>
+            <div className="ob-text">
+              {s.paused ? "Everything is paused: turn Pause everything off to switch a note." : "Switch a note between a PDF and a notebook you can type in, or archive its copy."}
+              <More>
+                <p>Edit as notebook swaps a sent note's PDF for a notebook holding its text, which the reMarkable's keyboard can edit. What you type goes into the note. Tables, images and code show as a one-line stand-in and stay as they are.</p>
+                <p>Archive takes the copy off the reMarkable into this server's Archive. The note stays in the vault.</p>
+              </More>
+            </div>
             <ul className="ob-list">
               {o.sent.map((n) => (
                 <li key={n.note}>
@@ -557,41 +474,25 @@ export default function Obsidian() {
           </Group>
         )}
         <Group heading="Notebooks in the vault">
-          <Toggle label="Let edits in the vault change the reMarkable" help="When you edit the text of a page note, the typed text on that reMarkable page changes too. Handwriting is never touched. A new note named like the next page (Page 05) becomes a new page." checked={s.notebooks.writeBack} onChange={(v) => change({ notebooks: { writeBack: v } })} />
-          <Toggle label="Page images for typed pages" help="Each page note shows the page as an image above its text. Turn this off to keep only the text of typed pages; pages with handwriting always keep their image." checked={s.notebooks.pageImages} onChange={(v) => change({ notebooks: { pageImages: v } })} />
+          <Toggle label="Let edits in the vault change the reMarkable" help="Editing the text of a page note changes the typed text on that page." more="Handwriting is never touched. A new note named like the next page (Page 05) becomes a new page." checked={s.notebooks.writeBack} onChange={(v) => change({ notebooks: { writeBack: v } })} />
+          <Toggle label="Page images for typed pages" help="Each page note shows the page as an image above its text." more="Turn this off to keep only the text of typed pages. Pages with handwriting always keep their image." checked={s.notebooks.pageImages} onChange={(v) => change({ notebooks: { pageImages: v } })} />
         </Group>
         <Group heading="In Obsidian, with the plugin">
-          <Toggle label="Show list numbers as the reMarkable does" help="The reMarkable starts a numbered list again at 1 after any line that is not a list item, where Obsidian carries on counting. With this on, the rMObsidian plugin shows the reMarkable's numbers in Obsidian. Only the display changes: notes keep the numbers you typed." checked={!!s.display?.remarkableNumbers} onChange={(v) => change({ display: { remarkableNumbers: v } })} />
+          <Toggle label="Show list numbers as the reMarkable does" help="The rMObsidian plugin shows the reMarkable's numbers in Obsidian." more="The reMarkable starts a numbered list again at 1 after any line that is not a list item, where Obsidian carries on counting. Only the display changes: notes keep the numbers you typed." checked={!!s.display?.remarkableNumbers} onChange={(v) => change({ display: { remarkableNumbers: v } })} />
         </Group>
       </>
     ),
     removing: (
       <Group>
-        <Choice label="When a synced copy is deleted" help="A copy is the document made from a note, or the notes made from a notebook. Switching a folder off, or deleting an original, always removes the copy." value={s.deletions.copyDeleted} options={{ keep: "Keep the original, stop syncing it", restore: "Bring the copy back", delete: "Delete the original too" }} onChange={(v) => change({ deletions: { copyDeleted: v } })} />
-        <Choice label="How things are removed" help={`On the reMarkable, removed documents go to the reMarkable's own trash. In the vault, removed notes go to the Trash folder inside reMarkable, which is emptied after ${st?.trashDays || 30} days.`} value={removal} options={{ trash: "Move to the trash", permanent: "Delete for good" }} onChange={choosePermanent} />
+        <Choice label="When a synced copy is deleted" help="A copy is the document made from a note, or the notes made from a notebook." more="Switching a folder off, or deleting an original, always removes the copy." value={s.deletions.copyDeleted} options={{ keep: "Keep the original, stop syncing it", restore: "Bring the copy back", delete: "Delete the original too" }} onChange={(v) => change({ deletions: { copyDeleted: v } })} />
+        <Choice label="How things are removed" help="Removed items wait in a trash, or are deleted at once." more={`On the reMarkable, removed documents go to the reMarkable's own trash. In the vault, removed notes go to the Trash folder inside reMarkable, which is emptied after ${st?.trashDays || 30} days.`} value={removal} options={{ trash: "Move to the trash", permanent: "Delete for good" }} onChange={choosePermanent} />
         <Row name="Trash in the vault" desc={st?.trash?.length ? (vaultTrash.length === 1 ? "1 item" : `${vaultTrash.length} items`) : "Empty"}>
           {st?.trash?.length > 0 && <button type="button" className="btn" onClick={showTrash}>Show</button>}
         </Row>
-        <Row name="No longer synced" desc={st?.notSynced?.length ? `${st.notSynced.length} kept on one side only` : "Nothing. Items land here when their copy is deleted and the original is kept."}>
-          {st?.notSynced?.length > 0 && <button type="button" className="btn" onClick={showNotSynced}>Show</button>}
+        <Row name="No longer synced" desc={notSynced ? `${notSynced} kept on one side only` : "Nothing"} more={notSynced ? null : "Items land here when their copy is deleted and the original is kept."}>
+          {notSynced > 0 && <button type="button" className="btn" onClick={showNotSynced}>Show</button>}
         </Row>
       </Group>
-    ),
-    switch: o.switch ? <SwitchPage url={o.switch.url} hasToken={o.switch.token} lastAsked={o.switch.lastAsked} /> : <p className="muted">Not available on this server.</p>,
-    vault: (
-      <>
-        <Group>
-          <Row name="Database" desc={`${o.vault.database} at ${o.vault.address}${o.vault.encrypted ? ", end-to-end encrypted" : ""}${o.vault.hiddenPaths ? ", file names hidden" : ""}`} />
-          <div className="ob-row ob-row-block"><Heartbeat value={o.heartbeat} onSaved={load} /></div>
-          <Row name="Bring over rMObsidian's state" desc="Moving from the rMObsidian Server? Stop it, then bring over its state.json once, before the first sync, so nothing is brought in or sent twice.">
-            <button className="btn" disabled={busy} onClick={() => fileRef.current?.click()}>Choose state.json</button>
-            <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={(e) => migrate(e.target.files[0])} />
-          </Row>
-          <Row name="Disconnect" desc="Nothing more syncs. Notes and notebooks stay where they are, in the vault and on the reMarkable.">
-            <button className="btn danger" onClick={disconnect}>Disconnect</button>
-          </Row>
-        </Group>
-      </>
     ),
   };
 
@@ -601,35 +502,17 @@ export default function Obsidian() {
   };
 
   return (
-    <div className="page ob">
-      <p className="crumbs">
-        <Link to="/integrations">Integrations</Link>
-        <Icon name="right" />
-        {page ? <Link to="/integrations/obsidian">Obsidian</Link> : <span>Obsidian</span>}
-        {page && <><Icon name="right" /><span>{PAGES[page]}</span></>}
-      </p>
-      <div className="page-head">
-        <div>
-          {page ? (
-            <button type="button" className="btn quiet ob-back" onClick={() => go(null)}><Icon name="left" />Back</button>
-          ) : null}
-          <h1>{page ? PAGES[page] : "Obsidian"}</h1>
-          {!page && <p>Notes from your vault arrive on the reMarkable in its folder named Obsidian; notebooks come back as notes in the vault's folder named reMarkable.</p>}
-        </div>
-        {!page && (
-          <div className="actions">
-            <button className="btn" onClick={() => act({ type: "sync" }, "Syncing now")}><Icon name="refresh" />Sync now</button>
-          </div>
-        )}
-      </div>
+    <IntegrationPage title={page ? PAGES[page] : "Obsidian"} onBack={page ? () => go(null) : null}
+      trail={page ? [{ to: "/integrations/obsidian", label: "Obsidian" }, { label: PAGES[page] }] : [{ label: "Obsidian" }]}
+      actions={!page && <button className="btn" onClick={() => act({ type: "sync" }, "Syncing now")}><Icon name="refresh" />Sync now</button>}>
       {!s && <Status o={o} st={st} />}
-      {s && (page ? (pages[page] || <p className="muted">There is no such page. <Link to="/integrations/obsidian">Back to Obsidian</Link></p>) : front)}
+      {s && (page ? pages[page] : front)}
 
       {chooser && (
         <FolderDialog {...kinds[chooser]} folders={foldersOf(chooser)} current={explicitOf(chooser)} onClose={() => setChooser(null)} onSave={(d) => saveFolders(chooser, d)} />
       )}
       {compare && <Compare conflict={compare} onClose={() => setCompare(null)} onSettle={(choice) => { const c = compare; setCompare(null); act({ type: "settle", id: c.id, choice }, "Settled"); }} />}
       {list && <ListDialog title={list.title} text={list.text} items={list.items} extra={list.extra} onClose={() => setList(null)} />}
-    </div>
+    </IntegrationPage>
   );
 }

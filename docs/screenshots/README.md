@@ -2,8 +2,8 @@
 
 The pictures the README and the documents show, made by
 [`scripts/make_screenshots.py`](../../scripts/make_screenshots.py) from a server of this repository with sample
-content: rmc's sample pages as notebooks, PDFs written by the script, an example device. Nothing of a real
-installation is in them.
+content: rmc's sample pages as notebooks, PDFs written by the script, an example device. The integration pages are
+shown with sample answers in place of a vault and a Paprika account. Nothing of a real installation is in them.
 
 | File | Shows |
 |---|---|
@@ -17,3 +17,6 @@ installation is in them.
 | `archive.png` | An archived document |
 | `users.png` | Users and server |
 | `phone.png` | My files on a phone-sized screen |
+| `obsidian.png`, `obsidian-guide.png` | The Obsidian settings, and its guide for the reMarkable's menu entries open |
+| `paprika.png`, `paprika-guide.png` | The Paprika page, and its guide for the app on the reMarkable open |
+| `integrations.png` | Integrations, with an Obsidian vault and Paprika connected |

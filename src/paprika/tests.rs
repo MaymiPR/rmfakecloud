@@ -552,6 +552,7 @@ async fn the_web_ui_sets_it_up() {
     assert_eq!((&v["connected"], &v["email"], &v["token"], &v["url"], &v["handwriting"]), (&json!(true), &json!("cook@example.com"), &json!(true), &json!("https://cloud.example.com/paprika"), &json!(true)));
     assert_eq!((&v["interval"], &v["idle"], &v["status"]["loaded"], &v["status"]["pantry"], &v["status"]["appOpen"]), (&json!(60), &json!(900), &json!(true), &json!(2), &json!(true)));
     assert_eq!(v["status"]["lists"], json!([{"name": "Groceries", "toBuy": 1}, {"name": "Costco", "toBuy": 1}]));
+    assert!(v["status"]["appSeen"].as_f64().unwrap() > 0.0, "when the app last asked is told, for the setup guide's done mark");
     assert!(!v.to_string().contains(PASSWORD), "the password never comes back");
     // the login is kept for this account only, and the token only as a hash
     let saved = std::fs::read_to_string(b.app.st.user_path("cook").unwrap().join("paprika/config.json")).unwrap();
