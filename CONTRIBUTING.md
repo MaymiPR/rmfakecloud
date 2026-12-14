@@ -94,6 +94,8 @@ and paired reMarkables depend on them.
 - `tests/e2e/ui.py` and `scripts/make_screenshots.py` are Python, because they drive a browser with Playwright.
 - `tests/e2e/features.py` and `tests/e2e/fake_paprika.py` are Python for now; they become a Rust test after the first
   release.
+- The reMarkable patches under `tablet/` are qmldiff (`.qmd`) with QML in them, because the reMarkable's interface
+  is QML and xovi's qt-resource-rebuilder changes it that way.
 - `latest` is the newest build of `main` that passed CI, not the newest release, so the ready-made image follows the
   code until releases are made regularly.
 - The CI workflow builds Go and rmapi from source and installs playwright from PyPI, for the parity and end-to-end

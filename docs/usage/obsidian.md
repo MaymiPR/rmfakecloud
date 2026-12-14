@@ -322,6 +322,24 @@ Two more addresses answer a patch on the reMarkable, such as a panel in its clou
   everything** on or off, as the Obsidian settings do, and answers `{"ok": true, "paused": ...}`. The log says it was
   asked for from the reMarkable.
 
+## The Home cloud panel on the reMarkable
+
+[`tablet/homecloud-3.29.qmd`](../../tablet/homecloud-3.29.qmd) adds a panel at the end of the reMarkable's
+**Settings**, **Cloud**, for software 3.29.1 with [xovi](https://github.com/asivery/xovi) and its
+qt-resource-rebuilder. It reads the address and token of the menu entry's `config.qml` and shows:
+
+- whether this server answers, with its version, or that it refused the token or cannot be reached;
+- whether the reMarkable is syncing, or that its last sync check failed;
+- **Sync now**, the reMarkable's own sync check, as **Check sync** above it;
+- **Pause Obsidian sync**, the switch for **Pause everything**.
+
+It asks the server when the page opens and every 30 seconds while it stays open. To install it, copy it next to
+the menu entry's patch and restart xovi:
+
+```sh
+scp homecloud-3.29.qmd root@10.11.99.1:/home/root/xovi/exthome/qt-resource-rebuilder/
+```
+
 ## A state file that cannot be read
 
 The server keeps what it synced in `users/<name>/obsidian/state.json` and `users/<name>/notes/records.json`, and
