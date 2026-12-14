@@ -5,6 +5,7 @@ import Icon from "../ui/Icon";
 import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
 import { useAuthState } from "../common/useAuthContext";
+import { PaprikaFields, paprikaState } from "./Paprika";
 
 const providers = {
   webdav: "WebDAV",
@@ -17,7 +18,11 @@ const providers = {
   webhook: "Messaging webhook",
   ics: "Calendar (ICS)",
   obsidian: "Obsidian vault",
+  paprika: "Paprika (pantry and groceries)",
 };
+
+// set up once per account, with a page of their own instead of a name and an Edit button
+const own = ["obsidian", "paprika"];
 
 // connected by signing in at the provider, not with fields
 const cloud = ["dropbox", "google", "onedrive"];
@@ -153,7 +158,7 @@ function ObsidianFields({ form, set }) {
   );
 }
 
-function IntegrationDialog({ integration, ready, onClose, onSaved, obsidianTaken }) {
+function IntegrationDialog({ integration, ready, onClose, onSaved, taken }) {
   const editing = !!integration;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -172,6 +177,8 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, obsidianTaken
     setupuri: "",
     setuppass: "",
     setupaddress: "",
+    paprikaemail: "",
+    paprikapassword: "",
   }));
   const set = (e) => setForm({ ...form, [e.target.name]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
   const text = (name, label, extra = {}) => (
@@ -182,6 +189,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, obsidianTaken
   );
   const save = async () => {
     if (p === "obsidian") return connectObsidian();
+    if (p === "paprika") return connectPaprika();
     if (!form.name.trim()) return setError("Give the integration a name. It is shown on the tablet.");
     try {
       if (editing) await apiService.updateintegration({ id: integration.ID, ...form });
@@ -209,6 +217,19 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, obsidianTaken
       setBusy(false);
     }
   };
+  const connectPaprika = async () => {
+    if (!form.paprikaemail.trim() || !form.paprikapassword) return setError("Enter the e-mail address and the password of the Paprika account.");
+    setBusy(true);
+    try {
+      await apiService.paprikaConnect(form.paprikaemail.trim(), form.paprikapassword);
+      toast.success("Paprika is connected. Now give the app on the reMarkable its settings file.");
+      onClose();
+      history.push("/integrations/paprika");
+    } catch (e) {
+      setError(reason(e));
+      setBusy(false);
+    }
+  };
   // off to the provider's sign-in; it sends the browser back to the integrations page
   const connect = async () => {
     if (!form.name.trim()) return setError("Give the integration a name. It is shown on the tablet.");
@@ -221,7 +242,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, obsidianTaken
       setBusy(false);
     }
   };
-  const onSubmit = p === "obsidian" ? connectObsidian : isCloud && !editing ? connect : save;
+  const onSubmit = p === "obsidian" ? connectObsidian : p === "paprika" ? connectPaprika : isCloud && !editing ? connect : save;
   return (
     <Dialog title={editing ? `Edit "${integration.Name}"` : "Add an integration"} onClose={onClose} onSubmit={onSubmit}
       footer={<>
@@ -229,19 +250,22 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, obsidianTaken
         {isCloud && editing && <button type="button" className="btn" onClick={connect} disabled={busy || !ready[p]}>Connect again</button>}
         {p === "obsidian"
           ? <button type="submit" className="btn primary" disabled={busy}>{busy ? "Connecting..." : "Connect the vault"}</button>
+          : p === "paprika"
+            ? <button type="submit" className="btn primary" disabled={busy}>{busy ? "Signing in..." : "Connect Paprika"}</button>
           : isCloud && !editing
             ? <button type="submit" className="btn primary" disabled={busy || !ready[p]}>Connect {providers[p]}</button>
             : <button type="submit" className="btn primary">{editing ? "Save changes" : "Add integration"}</button>}
       </>}>
       {error && <div className="notice error" role="alert">{error}</div>}
-      {p !== "obsidian" && text("name", "Name", { autoFocus: !editing })}
+      {!own.includes(p) && text("name", "Name", { autoFocus: !editing })}
       <label className="field">
         <span>Kind</span>
         <select name="provider" value={p} onChange={(e) => { setError(""); set(e); }} disabled={editing && isCloud}>
-          {Object.entries(providers).filter(([id]) => !((editing || obsidianTaken) && id === "obsidian")).map(([id, label]) => (<option key={id} value={id}>{cloud.includes(id) && !ready[id] ? `${label} (needs setup)` : label}</option>))}
+          {Object.entries(providers).filter(([id]) => !(own.includes(id) && (editing || taken[id]))).map(([id, label]) => (<option key={id} value={id}>{cloud.includes(id) && !ready[id] ? `${label} (needs setup)` : label}</option>))}
         </select>
       </label>
       {p === "obsidian" && <ObsidianFields form={form} set={set} />}
+      {p === "paprika" && <PaprikaFields form={form} set={set} />}
       {p === "ics" && text("address", "Calendar address", { placeholder: "https://example.com/calendar.ics" })}
       {(p === "webdav" || p === "ftp") && text("address", "Server address", { placeholder: p === "ftp" ? "ftp.example.com:21" : "https://example.com/dav" })}
       {(p === "webdav" || p === "ftp") && text("username", "User name", { autoComplete: "off" })}
@@ -270,6 +294,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, obsidianTaken
 export default function Integrations() {
   const [list, setList] = useState(null);
   const [obsidian, setObsidian] = useState(null);
+  const [paprika, setPaprika] = useState(null);
   const [dialog, setDialog] = useState(null);
   const [ready, setReady] = useState({});
   const location = useLocation();
@@ -282,6 +307,9 @@ export default function Integrations() {
     apiService.obsidian().then(setObsidian).catch(() => setObsidian(null));
   }, []);
   useEffect(loadObsidian, [loadObsidian]);
+  useEffect(() => {
+    apiService.paprika().then(setPaprika).catch(() => setPaprika(null));
+  }, []);
   useEffect(() => {
     apiService.oauthProviders().then((r) => setReady(r.providers || {})).catch(() => setReady({}));
   }, []);
@@ -306,16 +334,16 @@ export default function Integrations() {
       <div className="page-head">
         <div>
           <h1>Integrations</h1>
-          <p>Storage your tablet can browse and save to (WebDAV, FTP, Dropbox, Google Drive, OneDrive), Slack and webhooks it can send a page to, calendars it shows, and an Obsidian vault kept in step with it.</p>
+          <p>Storage your tablet can browse and save to (WebDAV, FTP, Dropbox, Google Drive, OneDrive), Slack and webhooks it can send a page to, calendars it shows, an Obsidian vault kept in step with it, and the pantry and grocery lists of Paprika.</p>
         </div>
         <div className="actions">
           <button className="btn primary" onClick={() => setDialog({})}><Icon name="plus" />Add integration</button>
         </div>
       </div>
-      {list && list.length === 0 && !obsidian?.connected && (
+      {list && list.length === 0 && !obsidian?.connected && !paprika?.connected && (
         <div className="empty"><strong>No integrations yet</strong>Add one and it shows up in the tablet's menu.</div>
       )}
-      {list && (list.length > 0 || obsidian?.connected) && (
+      {list && (list.length > 0 || obsidian?.connected || paprika?.connected) && (
         <table className="ruled">
           <thead><tr><th>Name</th><th>Kind</th><th /></tr></thead>
           <tbody>
@@ -327,6 +355,17 @@ export default function Integrations() {
                   </Link>
                 </td>
                 <td className="num">Obsidian vault ({obsidian.vault?.database}){obsidianState(obsidian)}</td>
+                <td className="row-actions"><Icon name="right" /></td>
+              </tr>
+            )}
+            {paprika?.connected && (
+              <tr className="ob-open pk-open" onClick={() => history.push("/integrations/paprika")}>
+                <td>
+                  <Link className="name-cell" to="/integrations/paprika" onClick={(e) => e.stopPropagation()}>
+                    <Icon name="plug" /><span>Paprika</span>
+                  </Link>
+                </td>
+                <td className="num">Paprika pantry and groceries ({paprika.email}){paprikaState(paprika)}</td>
                 <td className="row-actions"><Icon name="right" /></td>
               </tr>
             )}
@@ -343,7 +382,7 @@ export default function Integrations() {
           </tbody>
         </table>
       )}
-      {dialog && <IntegrationDialog obsidianTaken={!!obsidian?.connected} integration={dialog.integration} ready={ready} onClose={() => setDialog(null)} onSaved={() => { setDialog(null); load(); }} />}
+      {dialog && <IntegrationDialog taken={{ obsidian: !!obsidian?.connected, paprika: !!paprika?.connected }} integration={dialog.integration} ready={ready} onClose={() => setDialog(null)} onSaved={() => { setDialog(null); load(); }} />}
     </div>
   );
 }

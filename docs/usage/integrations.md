@@ -14,6 +14,7 @@ under **Integrations**; they appear on every reMarkable of the account.
 | Dropbox, Google Drive, OneDrive | Your account there, connected by signing in (see below) |
 | Slack | Posts a page to a channel of your workspace (see below) |
 | Obsidian vault | Keeps the reMarkable and an Obsidian vault in step ([obsidian.md](obsidian.md)) |
+| Paprika | Shows the pantry and grocery lists of a Paprika account in the rMPaprika app on the reMarkable ([paprika.md](paprika.md)) |
 
 WebDAV is tested against Nextcloud, FTP against vsftpd with and without TLS, on every change. For a server with a
 self-signed certificate (a NAS, often), tick **Accept an invalid TLS certificate**.
