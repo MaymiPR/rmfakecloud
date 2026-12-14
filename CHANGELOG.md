@@ -31,6 +31,10 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Accounts:** a reMarkable paired with an account name as typed ("Admin Example") keeps syncing when the account
+  is saved under its kept characters (`AdminExample`): its token opens that account instead of being refused, which
+  signed the reMarkable out.
+
 - **Sign-in:** an account name typed with characters the server leaves out, such as a space, signs in to the account
   saved without them ("Admin Test" to AdminTest), and **Create your account** shows the name as it is saved.
 - **Sync:** a document's size in a root the server writes (web ui edits, Obsidian, Archive) is again the sum of its

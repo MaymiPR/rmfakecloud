@@ -185,7 +185,25 @@ impl Storage {
 
     /// The account a user name from a token stands for today.
     pub fn current_uid(&self, uid: &str) -> String {
-        self.renamed.read().unwrap().get(uid).cloned().unwrap_or_else(|| uid.to_string())
+        if let Some(to) = self.renamed.read().unwrap().get(uid) {
+            return to.clone();
+        }
+        // a token issued for the name as typed ("Admin Test") opens the account saved under its kept characters
+        // (AdminTest) when no account has the typed name
+        let saved = crate::user::sanitize_email(uid);
+        if saved != uid && !saved.is_empty() && !self.user_exists(uid) {
+            if let Some(to) = self.renamed.read().unwrap().get(&saved) {
+                return to.clone();
+            }
+            if self.user_exists(&saved) {
+                return saved;
+            }
+        }
+        uid.to_string()
+    }
+
+    fn user_exists(&self, uid: &str) -> bool {
+        self.path_from_user(uid, PROFILE_NAME).map(|p| p.is_file()).unwrap_or(false)
     }
 
     /// True for a name an account used to have: it stays reserved, or old tokens would open the wrong account.
@@ -538,6 +556,25 @@ mod tests {
         assert!(st.rename_user("ben", "Anabel").is_err());
         st.rename_user("bella", "ana").unwrap();
         assert_eq!((st.current_uid("bella"), st.current_uid("ana")), ("ana".into(), "ana".into()));
+    }
+
+    #[test]
+    fn tokens_for_the_typed_name_open_the_saved_account() {
+        let (_d, st) = storage();
+        // created as "Admin Example", saved as AdminExample; a device paired earlier carries the typed name
+        st.register_user(&User::new("Admin Example", "pass1234").unwrap()).unwrap();
+        assert_eq!(st.current_uid("Admin Example"), "AdminExample");
+        assert_eq!(st.get_user(&st.current_uid("Admin Example")).unwrap().id, "AdminExample");
+        assert_eq!(st.current_uid("AdminExample"), "AdminExample");
+        // the saved account's later renames are followed too
+        st.rename_user("AdminExample", "admin2").unwrap();
+        assert_eq!(st.current_uid("Admin Example"), "admin2");
+        // an account that really has the typed name keeps its tokens, and unknown names stay unknown
+        std::fs::create_dir_all(st.user_path("Odd Name").unwrap()).unwrap();
+        std::fs::write(st.path_from_user("Odd Name", PROFILE_NAME).unwrap(), b"x").unwrap();
+        st.register_user(&User::new("OddName", "pass1234").unwrap()).unwrap();
+        assert_eq!(st.current_uid("Odd Name"), "Odd Name");
+        assert_eq!(st.current_uid("No Body"), "No Body");
     }
 
     #[test]
