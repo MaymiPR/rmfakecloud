@@ -236,6 +236,9 @@ impl Storage {
     /// The user's tree, refreshed from the blobs when the root changed.
     pub fn cached_tree(&self, uid: &str) -> Result<tree::HashTree> {
         let cache = self.tree_cache_path(uid)?;
+        // one refresh at a time per user: after a commit every reader finds the cache behind and would save it
+        let lock = self.tree_lock(uid);
+        let _g = lock.lock().unwrap();
         let mut t = tree::HashTree::load(&cache);
         t.schema_version = self.cfg.hash_schema_version.clone();
         if t.mirror(&self.blobs(uid))? {

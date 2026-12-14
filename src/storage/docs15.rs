@@ -485,4 +485,19 @@ mod tests {
         s.update_blob_document("u", "dev-doc-2", "Renamed", "").unwrap();
         verify_account(&s);
     }
+
+    #[test]
+    fn readers_after_a_commit_refresh_the_cache_together() {
+        let (_d, s) = storage();
+        for i in 0..20 {
+            let folder = s.create_blob_folder("u", &format!("F{i}"), "").unwrap();
+            let names: Vec<String> = std::thread::scope(|sc| {
+                let readers: Vec<_> = (0..8).map(|_| sc.spawn(|| s.cached_tree("u").unwrap())).collect();
+                readers.into_iter().map(|r| r.join().unwrap().find_doc(&folder.id).unwrap().meta.document_name.clone()).collect()
+            });
+            assert!(names.iter().all(|n| *n == format!("F{i}")));
+        }
+        let leftovers = std::fs::read_dir(s.user_path("u").unwrap()).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".tmp")).count();
+        assert_eq!(leftovers, 0);
+    }
 }

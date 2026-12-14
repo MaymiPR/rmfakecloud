@@ -274,7 +274,9 @@ impl HashTree {
     }
 
     pub fn save(&self, cache_file: &Path) -> Result<()> {
-        let tmp = cache_file.with_extension("tmp");
+        // a name of its own, so that two writers never rename each other's file
+        let name = cache_file.file_name().and_then(|n| n.to_str()).unwrap_or(".tree");
+        let tmp = cache_file.with_file_name(format!("{name}.{}.tmp", uuid::Uuid::new_v4()));
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         std::fs::rename(&tmp, cache_file)?;
         Ok(())
