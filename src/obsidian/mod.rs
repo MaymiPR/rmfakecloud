@@ -596,8 +596,14 @@ async fn new_token(State(app): State<S>, web: Web) -> Response {
     }
     tracing::info!(target: crate::logging::AUDIT, "obsidian ({}) [web]: a new token for the reMarkable's menu was made; the one before no longer works", web.uid);
     let url = switch_url(&app);
-    let qml = format!("import QtQuick 2.5\n\nQtObject {{\n    property string url: \"{url}\"\n    property string token: \"{token}\"\n}}\n");
+    let qml = config_qml(&url, &token, &app.cfg.vault_email);
     Json(json!({"token": token, "url": url, "configQml": qml})).into_response()
+}
+
+/// The `config.qml` of rMObsidian's menu patch on the reMarkable: this server's address, the token, and the vault
+/// address its "Send to vault" sends to (without it the entry is not shown).
+fn config_qml(url: &str, token: &str, vault: &str) -> String {
+    format!("import QtQuick 2.5\n\nQtObject {{\n    property string url: \"{url}\"\n    property string token: \"{token}\"\n    property string vaultAddress: \"{vault}\"\n}}\n")
 }
 
 /// The two versions of a conflict, for comparing them.
@@ -831,6 +837,14 @@ mod flows_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_menus_config_carries_the_vault_address() {
+        let q = config_qml("https://cloud.example.com/obsidian", "CHANGE_ME", "obsidian@vault.invalid");
+        assert!(q.contains("property string url: \"https://cloud.example.com/obsidian\""));
+        assert!(q.contains("property string token: \"CHANGE_ME\""));
+        assert!(q.contains("property string vaultAddress: \"obsidian@vault.invalid\""));
+    }
 
     #[test]
     fn a_document_id_is_only_an_id() {

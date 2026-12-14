@@ -957,6 +957,41 @@ fn analytics_summary(body: &[u8]) -> String {
 
 const NO_EMAIL: &str = "email is not set up on this server";
 
+/// The name an attachment sent to the vault gets: its own file name, else the email's subject, else a dated name;
+/// with the extension its content type or its first bytes say when the name has none. rMObsidian's "Send to vault"
+/// sends an empty file name and no subject.
+fn inbox_name(filename: &str, subject: &str, content_type: &str, data: &[u8]) -> String {
+    let own = filename.trim();
+    let base = if !own.is_empty() && own != "attachment" {
+        own.to_string()
+    } else if !subject.trim().is_empty() {
+        subject.trim().to_string()
+    } else {
+        format!("reMarkable {}", chrono::Local::now().format("%Y-%m-%d %H%M%S"))
+    };
+    let known = ["pdf", "png", "svg", "html", "jpg", "jpeg", "zip", "epub", "txt"];
+    if base.rsplit_once('.').is_some_and(|(s, e)| !s.is_empty() && known.contains(&e.to_ascii_lowercase().as_str())) {
+        return base;
+    }
+    let mime = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let ext = match mime.as_str() {
+        "application/pdf" => "pdf",
+        "image/png" => "png",
+        "image/svg+xml" => "svg",
+        "text/html" => "html",
+        "image/jpeg" => "jpg",
+        _ if data.starts_with(b"%PDF") => "pdf",
+        _ if data.starts_with(b"\x89PNG") => "png",
+        _ if data.starts_with(b"<svg") || data.starts_with(b"<?xml") => "svg",
+        _ => "",
+    };
+    if ext.is_empty() {
+        base
+    } else {
+        format!("{base}.{ext}")
+    }
+}
+
 /// The recipients without the vault address, and whether it was one of them.
 fn split_vault(to: Vec<crate::email::Address>, vault: &str) -> (bool, Vec<crate::email::Address>) {
     let before = to.len();
@@ -997,8 +1032,8 @@ async fn send_email(State(app): State<S>, d: Device, mut form: Multipart) -> Res
     let (to_vault, to) = split_vault(to, &app.cfg.vault_email);
     if to_vault {
         let vault = app.cfg.vault_email.clone();
-        let names: Vec<String> = attachments.iter().map(|a| a.filename.clone()).collect();
-        let files: Vec<(String, Vec<u8>)> = attachments.iter().map(|a| (a.filename.clone(), a.data.clone())).collect();
+        let files: Vec<(String, Vec<u8>)> = attachments.iter().map(|a| (inbox_name(&a.filename, &get("subject"), &a.content_type, &a.data), a.data.clone())).collect();
+        let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
         let res = if files.is_empty() {
             Err(anyhow::anyhow!("the email has no attachment"))
         } else {
@@ -1401,6 +1436,18 @@ mod tests {
         assert_eq!(analytics_summary(&[0x1f, 0x8b, 0]), "3 bytes that are not json");
         let long = format!("{{\"a\":\"{}\"}}", "x".repeat(5000));
         assert!(analytics_summary(long.as_bytes()).ends_with("...") && analytics_summary(long.as_bytes()).chars().count() == 4003);
+    }
+
+    #[test]
+    fn an_attachment_without_a_name_still_gets_one() {
+        assert_eq!(inbox_name("Week.pdf", "", "application/pdf", b"%PDF"), "Week.pdf");
+        // "Send to vault": no file name, no subject
+        let dated = inbox_name("", "", "application/pdf", b"%PDF-1.7");
+        assert!(dated.starts_with("reMarkable 20") && dated.ends_with(".pdf"), "{dated}");
+        assert_eq!(inbox_name("attachment", "Trip plan", "", b"%PDF-1.7"), "Trip plan.pdf");
+        assert_eq!(inbox_name("Page 3", "", "image/png; charset=binary", b""), "Page 3.png");
+        assert_eq!(inbox_name("", "Sketch", "", b"<svg xmlns"), "Sketch.svg");
+        assert_eq!(inbox_name("notes.v2", "", "", b"??"), "notes.v2");
     }
 
     #[test]

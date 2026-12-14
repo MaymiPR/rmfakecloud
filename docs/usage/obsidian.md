@@ -266,7 +266,8 @@ reMarkable's Obsidian folder. It asks this server, at your address followed by `
 ![The guide: download the files, copy them to the reMarkable, restart xovi](../screenshots/obsidian-guide.png)
 
 1. In the Obsidian settings, open **Switch notes on the reMarkable** and choose **Download the files**. Four files
-   arrive: `config.qml`, which holds this server's address and a token made for it; `archive-cloud.svg` and
+   arrive: `config.qml`, which holds this server's address, a token made for it and the vault address its
+   **Send to vault** sends to; `archive-cloud.svg` and
    `archive-server.svg`, the icons of the two archive entries in the **More** menu; and `rmobsidian-3.29.qmd`, the
    menu entry itself. The entry is fetched from rMObsidian's repository at the commit this server is made for, so
    the two cannot drift apart; the step names that commit and links the file.
