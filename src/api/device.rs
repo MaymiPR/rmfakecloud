@@ -15,7 +15,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine;
 use chrono::{DateTime, Utc};
@@ -88,7 +88,6 @@ pub fn routes() -> Router<S> {
         .route("/integrations/v2/storage/{integration}/files/{file}", big(get(integration_file).post(integration_upload)))
         .route("/integrations/v2/messaging/{integration}/message", big(post(integration_message)))
         .route("/integrations/v2/calendars/{integration}/events", get(integration_calendar))
-        .route("/integrations/{*rest}", any(integration_unknown))
         .route("/api/v1/signed-urls/downloads", post(blob_url_download))
         .route("/api/v1/signed-urls/uploads", post(blob_url_upload))
         .route("/api/v1/sync-complete", post(sync_complete))
@@ -1292,13 +1291,6 @@ fn shared_text(data: &str) -> String {
     ["text", "message", "comment", "body", "note"].iter().find_map(|k| v.get(*k).and_then(|t| t.as_str()).map(str::to_string)).unwrap_or_default()
 }
 
-/// A request under `/integrations/` that this server does not serve: logged, to learn what the reMarkable asks for.
-async fn integration_unknown(_d: Device, method: axum::http::Method, uri: axum::http::Uri, headers: HeaderMap) -> Response {
-    let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("");
-    tracing::warn!("the reMarkable ({ua}) asked for {method} {}, which this server does not serve", uri.path());
-    status(StatusCode::NOT_FOUND)
-}
-
 async fn integration_calendar(State(app): State<S>, d: Device, Path(integration): Path<String>) -> Response {
     let user = match user_for(&app, &d) {
         Ok(u) => u,
@@ -1419,6 +1411,27 @@ mod tests {
         assert_eq!(missing_blobs(&st, "u", &req.files), ["cd".repeat(32), "../x".to_string()]);
         let none: CheckFiles = serde_json::from_str(r#"{"files":null}"#).unwrap();
         assert!(missing_blobs(&st, "u", &none.files).is_empty());
+    }
+
+    /// The web ui's pages under /integrations/ are pages, not the reMarkable's API: only what is under
+    /// /integrations/v1/ and v2/ and not served is a 404.
+    #[tokio::test]
+    async fn only_the_remarkable_s_integration_paths_need_a_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = super::super::router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        for page in ["/integrations/obsidian", "/integrations/obsidian/vault", "/integrations/paprika", "/integrations"] {
+            assert_eq!(http.get(format!("{base}{page}")).send().await.unwrap().status(), 200, "{page}");
+        }
+        for api in ["/integrations/v1/x/unknown", "/integrations/v2/unknown/thing"] {
+            assert_eq!(http.get(format!("{base}{api}")).bearer_auth("x").send().await.unwrap().status(), 404, "{api}");
+        }
     }
 
     #[tokio::test]
