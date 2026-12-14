@@ -207,6 +207,8 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Image:** the image builds again. Its build stage did not copy `tablet/`, whose setup script and patches the
+  server takes in when it compiles; a check in CI now compiles the server from what the Dockerfile copies.
 - **Web ui:** a folder made at the top level of My files is at the top level. The web ui sent the top level as
   `root`, which the server wrote into the folder's metadata as its parent, a folder that does not exist: the web ui
   then listed it in the trash, where emptying the trash removed it, and the reMarkable saw it as an orphan. The

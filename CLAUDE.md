@@ -8,7 +8,7 @@ whose Go server stays in `cmd/` and `internal/` as the reference. Read this page
 ## The check
 
 ```text
-scripts/check.sh                       lint, clippy, unit tests, the web ui build
+scripts/check.sh                       lint, clippy, unit tests, the web ui build, the image build's files
 scripts/check.sh --e2e /path/to/rmapi  also the end-to-end run (rmapi, the web ui in headless Chrome)
 tests/parity/run.sh /tmp/rmfakecloud-go  the answers compared with the Go server
 ```

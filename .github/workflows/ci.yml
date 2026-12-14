@@ -88,6 +88,9 @@ jobs:
       - name: Unit tests
         run: cargo test --locked
 
+      - name: The server compiles from what the Dockerfile copies
+        run: scripts/check_image_inputs.sh
+
       - name: The client files the web ui offers can be fetched
         run: scripts/check_client_pins.sh
 
