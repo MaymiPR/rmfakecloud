@@ -330,7 +330,7 @@ function SwitchPage({ url, hasToken, lastAsked }) {
     `cd ~/Downloads`,
     `ssh ${at} "mkdir -p ${CONFIG_DIR} ${QMD_DIR}"`,
     `scp config.qml archive-cloud.svg archive-server.svg ${QMD} ${at}:/tmp/`,
-    `ssh ${at} "cd /tmp && mv config.qml archive-cloud.svg archive-server.svg ${CONFIG_DIR}/ && chmod 600 ${CONFIG_DIR}/config.qml && cp ${CONFIG_DIR}/archive-cloud.svg ${CONFIG_DIR}/archive-cloud && cp ${CONFIG_DIR}/archive-server.svg ${CONFIG_DIR}/archive-server && mv ${QMD} ${QMD_DIR}/"`,
+    `ssh ${at} "cd /tmp && mv config.qml archive-cloud.svg archive-server.svg ${CONFIG_DIR}/ && chmod 600 ${CONFIG_DIR}/config.qml && mv ${QMD} ${QMD_DIR}/"`,
   ].join("\n");
   return (
     <>

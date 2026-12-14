@@ -2542,6 +2542,7 @@ dependencies = [
  "chrono",
  "chrono-tz 0.10.4",
  "crc32c",
+ "flate2",
  "futures",
  "hex",
  "hkdf",
