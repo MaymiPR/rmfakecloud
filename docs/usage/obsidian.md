@@ -40,12 +40,12 @@ Nothing syncs until you choose folders there.
 
 ## The Obsidian settings
 
-![The Obsidian settings: the status, the pause, the folders, and the closed guide and Advanced section](../screenshots/obsidian.png)
+![The Obsidian settings: the status, the pause and the folders](../screenshots/obsidian.png)
 
-The page opens with what the sync last did, then **Pause everything**, a guide for the reMarkable's menu entries,
-which opens on demand, and the folders. Below are two rows that open a page of their own (**Notes and
-notebooks**, **Removing**), and **Advanced**, closed until asked for. A setting says itself in one line; **More**
-opens the rest. **Choose folders** opens the folder tree; nothing changes until **Save**. A vault folder is listed
+The page opens with what the sync last did, then **Pause everything** and the folders. Below are two rows that open a
+page of their own (**Notes and notebooks**, **Removing**), the guide for the reMarkable's menu entries, and
+**Advanced** last. Every part is shown open, as a titled group, and a setting says itself in one line. **Recent
+activity** and the lists behind an alert open in a dialog. **Choose folders** opens the folder tree; nothing changes until **Save**. A vault folder is listed
 once it holds a note, since LiveSync syncs notes, not empty folders.
 
 | Part | What it does |
@@ -251,13 +251,13 @@ rMObsidian's patch for reMarkable software 3.29.1 (it needs [xovi](https://githu
 qt-resource-rebuilder) adds **Edit as notebook** and **Back to PDF** under **More** for a document held in the
 reMarkable's Obsidian folder. It asks this server, at your address followed by `/obsidian`.
 
-![The guide open: download the files, copy them to the reMarkable, restart xovi](../screenshots/obsidian-guide.png)
+![The guide: download the files, copy them to the reMarkable, restart xovi](../screenshots/obsidian-guide.png)
 
 1. In the Obsidian settings, open **Switch notes on the reMarkable** and choose **Download the files**. Four files
    arrive: `config.qml`, which holds this server's address and a token made for it; `archive-cloud.svg` and
    `archive-server.svg`, the icons of the two archive entries in the **More** menu; and `rmobsidian-3.29.qmd`, the
    menu entry itself. The entry is fetched from rMObsidian's repository at the commit this server is made for, so
-   the two cannot drift apart; **More** under the step names that commit and links the file.
+   the two cannot drift apart; the step names that commit and links the file.
 2. Give the reMarkable's address (`10.11.99.1` over the USB cable), open a terminal in the folder the four files are
    in, and run the commands shown. They use [ssh](https://man.openbsd.org/ssh) and [scp](https://man.openbsd.org/scp)
    and ask for the reMarkable's SSH password (under **Settings**, **Help**, **About**, **Copyrights and licenses**):
@@ -271,7 +271,7 @@ reMarkable's Obsidian folder. It asks this server, at your address followed by `
 3. Restart xovi.
 
 A step is marked done when the server has seen it: a `config.qml` was made, the reMarkable asked. Once the reMarkable
-has used an entry the guide closes itself and its heading says when. **Download the menu entry and icons** fetches
+has used an entry the guide is marked done and says when. **Download the menu entry and icons** fetches
 those three files again without touching the token. A new `config.qml` replaces the old one: the page asks before it
 makes one, since the file on the reMarkable stops working until the new one is in its place. The
 server answers the patch at `/obsidian/api/switch`; it needs no other port.

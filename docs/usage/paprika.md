@@ -32,11 +32,11 @@ password is never shown again and never written to the log. The Paprika page ope
 The app needs a reMarkable in developer mode with [xovi](https://github.com/asivery/xovi) and AppLoad. The Paprika
 page walks through putting it there, in the guide **The app on the reMarkable**:
 
-![The Paprika page with the guide for the app open](../screenshots/paprika-guide.png)
+![The guide for the app on the Paprika page](../screenshots/paprika-guide.png)
 
 1. **Download rMPaprika** saves the app's zip from the release of
    [rMPaprika](https://github.com/MaymiPR/rMPaprika/releases) this server is made for, so the app and the server
-   cannot drift apart. **More** under the step links the release's page, with its notes and checksums.
+   cannot drift apart. The step links the release's page, with its notes and checksums.
 2. **Download config.qml** saves the app's settings file. It holds this server's address followed by `/paprika`, and
    a token made for the app. The token is shown once; the server keeps a fingerprint of it, not the token.
 3. Give the reMarkable's address (`10.11.99.1` over the USB cable), open a terminal in the folder the two files are
@@ -58,7 +58,7 @@ page walks through putting it there, in the guide **The app on the reMarkable**:
 4. Open rMPaprika from AppLoad on the reMarkable. If it was open, close it and open it again.
 
 A step is marked done when the server has seen it: a token was made, the app asked. Once the app has asked, the guide
-closes itself and its heading says when.
+is marked done and says when.
 
 **Make a new token** replaces the token: the app then needs the new `config.qml`. The file's `tickedLast` and
 `scrolling` are the starting values of the two choices on the app's own settings screen (ticked items go to the
@@ -71,10 +71,10 @@ pen was removed when it sends a written line; everything else in it keeps workin
 
 ## The Paprika page
 
-![The Paprika page: the status, the closed guide, the login and Advanced](../screenshots/paprika.png)
+![The Paprika page: the status, the login, the guide and Advanced](../screenshots/paprika.png)
 
-The page opens with how the sync with Paprika is doing, then the guide for the app (closed once the app works), the
-login, and **Advanced**, closed until asked for. A setting says itself in one line; **More** opens the rest.
+The page opens with how the sync with Paprika is doing, then the login, the guide for the app, and **Advanced** last.
+Every part is shown open, as a titled group, and a setting says itself in one line.
 
 | Part | What it does |
 |---|---|

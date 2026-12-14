@@ -180,10 +180,10 @@ def shoot_integrations(page):
     page.wait_for_selector(".ob-status.ok")
     page.wait_for_timeout(300)
     save(page, "obsidian.png")
-    # the old address of the switch page opens the guide
+    # the old address of the switch page scrolls to the guide
     page.set_viewport_size({"width": SIZE["width"], "height": 1180})
     page.goto(BASE + "/integrations/obsidian/switch")
-    page.wait_for_selector("details.ig-guide[open]")
+    page.wait_for_selector("section.ig-guide")
     page.wait_for_timeout(300)
     save(page, "obsidian-guide.png")
     page.set_viewport_size(SIZE)
@@ -191,7 +191,7 @@ def shoot_integrations(page):
     page.wait_for_selector(".ob-status.ok")
     page.wait_for_timeout(300)
     save(page, "paprika.png")
-    # before the app is set up, the guide is open
+    # the guide before the app is set up
     fresh = sample_paprika(now)
     fresh["token"] = False
     fresh["status"].update(appOpen=False, appSeen=0)
@@ -199,7 +199,9 @@ def shoot_integrations(page):
     page.route("**/ui/api/paprika", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(fresh)))
     page.set_viewport_size({"width": SIZE["width"], "height": 1420})
     page.reload()
-    page.wait_for_selector("details.ig-guide[open]")
+    page.wait_for_selector("section.ig-guide")
+    page.locator("section.ig-guide").scroll_into_view_if_needed()
+    page.evaluate("document.querySelector('section.ig-guide').scrollIntoView()")
     page.wait_for_timeout(300)
     save(page, "paprika-guide.png")
     page.set_viewport_size(SIZE)

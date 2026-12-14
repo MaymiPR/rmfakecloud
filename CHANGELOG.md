@@ -68,6 +68,9 @@ content. The history of the original project before this fork is in its
   first start, and the state as it was is kept beside it.
 - **Obsidian:** the server writes its state and its note records only when they changed. Before, both files were
   written whole after every note of every pass, which on an SD card is steady wear with nothing to save.
+- **Integrations:** the Obsidian and Paprika pages fold nothing: the setup guide and Advanced are titled groups like
+  the others, the guide after the everyday settings and Advanced last, and the text behind each **More** is cut to
+  the line under its setting. **Recent activity** and the lists behind an alert open in a dialog.
 - **Integrations:** no setting uses a dropdown any more. Short choices (Obsidian's text size, Paprika's paces) are
   one segmented control beside the setting; longer ones (what happens when a note changes in both places, when a
   synced copy is deleted, how things are removed) are radio rows below it; **Add integration** shows every kind at

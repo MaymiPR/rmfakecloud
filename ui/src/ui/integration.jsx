@@ -4,26 +4,9 @@ import Icon from "./Icon";
 import { copy } from "./clientFiles";
 
 // The parts every integration's own page is made of, in the order a page shows them: how it is doing (StatusCard),
-// the few settings most people change (Group with Row, Toggle, Choice), a setup guide that closes itself once its
-// steps are seen to be done (Guide, Step), and what is rarely needed (Advanced). A setting says itself in one line;
-// a longer explanation waits behind More.
-
-// A longer explanation, closed until asked for.
-export { Hint };
-
-export function More({ label = "More", children }) {
-  return (
-    <details className="ig-more">
-      <summary>{label}</summary>
-      <div>{children}</div>
-    </details>
-  );
-}
-
-// Several More links side by side.
-export function Mores({ children }) {
-  return <div className="ig-mores">{children}</div>;
-}
+// the few settings most people change (Group with Row, Toggle, Choice), a setup guide with its steps marked done once
+// they are seen to be done (Guide, Step), and what is rarely needed (Advanced). Every part is shown open, as a titled
+// group; a setting says itself in one line.
 
 // How an integration is doing, as one dot before its name: filled when it runs, a ring when it is paused, a square
 // when something needs a look, hollow and grey while it starts or is off. The words are in its title and its label,
@@ -88,7 +71,7 @@ export function StatusCard({ mood = "", line, error, chips = [], children }) {
           {chips.map(([n, text]) => <li key={text}><b>{n}</b> {text}</li>)}
         </ul>
       )}
-      {children && <Mores>{children}</Mores>}
+      {children && <div className="ig-status-links">{children}</div>}
     </div>
   );
 }
@@ -103,59 +86,48 @@ export function Group({ heading, children }) {
   );
 }
 
-// The one line under a name, and behind More the longer explanation.
-function Hint({ desc, more }) {
-  const id = useId();
-  const [open, setOpen] = useState(false);
-  if (!desc && !more) return null;
-  return (
-    <>
-      <small>
-        {desc}
-        {more && <>{desc && " "}<button type="button" className="ig-more-button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>{open ? "Less" : "More"}</button></>}
-      </small>
-      {more && open && <div className="ig-more-text" id={id}>{more}</div>}
-    </>
-  );
+// The one line under a name.
+export function Hint({ desc }) {
+  return desc ? <small>{desc}</small> : null;
 }
 
-function RowText({ name, htmlFor, desc, more }) {
+function RowText({ name, htmlFor, desc }) {
   return (
     <span className="ob-row-text">
       {htmlFor ? <label htmlFor={htmlFor}><strong>{name}</strong></label> : <strong>{name}</strong>}
-      <Hint desc={desc} more={more} />
+      <Hint desc={desc} />
     </span>
   );
 }
 
 // One setting or fact: its name, one line about it, and its control on the right.
-export function Row({ name, desc, more, children }) {
+export function Row({ name, desc, children }) {
   return (
     <div className="ob-row">
-      <RowText name={name} desc={desc} more={more} />
+      <RowText name={name} desc={desc} />
       {children && <span className="ob-row-control">{children}</span>}
     </div>
   );
 }
 
 // A row whose content takes the whole width under its name: a form, a block of commands.
-export function BlockRow({ name, desc, more, children }) {
+export function BlockRow({ name, desc, children }) {
   return (
     <div className="ob-row ob-row-block">
-      {name && <RowText name={name} desc={desc} more={more} />}
+      {name && <RowText name={name} desc={desc} />}
       {children}
     </div>
   );
 }
 
-export function Toggle({ label, help, more, checked, onChange, disabled }) {
+export function Toggle({ label, help, checked, onChange, disabled }) {
   const id = useId();
   // shown at once; the page's next load confirms it
   const [on, setOn] = useState(!!checked);
   useEffect(() => setOn(!!checked), [checked]);
   return (
     <div className="ob-row">
-      <RowText name={label} htmlFor={id} desc={help} more={more} />
+      <RowText name={label} htmlFor={id} desc={help} />
       <input id={id} type="checkbox" className="ob-switch" role="switch" checked={on} disabled={disabled} onChange={(e) => { setOn(e.target.checked); onChange(e.target.checked); }} />
     </div>
   );
@@ -192,7 +164,7 @@ export function Options({ label, labelledBy, value, options, order, stacked, chi
 }
 
 // A setting with a few values. Short texts sit beside the name as pills; long ones go below it as radio rows.
-export function Choice({ label, help, more, value, options, order, onChange }) {
+export function Choice({ label, help, value, options, order, onChange }) {
   const id = useId();
   const [v, setV] = useState(value);
   useEffect(() => setV(value), [value]);
@@ -202,7 +174,7 @@ export function Choice({ label, help, more, value, options, order, onChange }) {
     <div className={stacked ? "ob-row ob-row-stacked" : "ob-row"}>
       <span className="ob-row-text">
         <strong id={id}>{label}</strong>
-        <Hint desc={help} more={more} />
+        <Hint desc={help} />
       </span>
       <Options labelledBy={id} value={v} options={options} order={keys} stacked={stacked} onChange={(k) => { setV(k); onChange(k); }} />
     </div>
@@ -220,53 +192,41 @@ export function NavRow({ icon, name, desc, onOpen }) {
   );
 }
 
-// A section that starts closed and says in its heading how it stands. It opens itself when `open` turns true and
-// closes itself when it turns false; in between it is the reader's.
-function Fold({ className, heading, state, mark, done, open, children }) {
-  const [isOpen, setOpen] = useState(!!open);
-  useEffect(() => setOpen(!!open), [open]);
+// A short numbered guide, as a titled group: its heading says how it stands, with a mark once every step is seen to
+// be done. `id` lets a link scroll to it.
+export function Guide({ id, heading, state, done, intro, children }) {
   return (
-    <details className={`ig-fold ${className}${done ? " is-done" : ""}`} open={isOpen} onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>
-        {mark && <span className="ig-fold-mark">{done && <Icon name="check" label="Done" />}</span>}
-        <span className="ig-fold-head"><strong>{heading}</strong>{state && <small>{state}</small>}</span>
-        <span className="ig-fold-arrow"><Icon name="down" /></span>
-      </summary>
-      <div className="ig-fold-body">{children}</div>
-    </details>
+    <section id={id} className={`ob-group ig-guide${done ? " is-done" : ""}`}>
+      <h2>{heading}{done && <Icon name="check" label="Done" />}</h2>
+      {state && <p className="ig-group-state">{state}</p>}
+      <div className="ob-group-rows">
+        {intro && <div className="ig-guide-intro">{intro}</div>}
+        <ol className="ig-steps">{children}</ol>
+      </div>
+    </section>
   );
 }
 
-// A short numbered guide. It is open while there is something left to do and `open` says so, and closed, with a
-// mark, once every step is seen to be done.
-export function Guide({ heading, state, done, open, intro, children }) {
-  return (
-    <Fold className="ig-guide" mark heading={heading} state={state} done={done} open={open && !done}>
-      {intro && <div className="ig-guide-intro">{intro}</div>}
-      <ol className="ig-steps">{children}</ol>
-    </Fold>
-  );
-}
-
-export function Step({ n, name, desc, more, done, children }) {
+export function Step({ n, name, desc, done, children }) {
   return (
     <li className={`ig-step${done ? " is-done" : ""}`}>
       <span className="ig-step-mark">{done ? <Icon name="check" label="Done" /> : <span aria-hidden="true">{n}</span>}</span>
       <div className="ig-step-body">
         <strong>{name}</strong>
-        <Hint desc={desc} more={more} />
+        <Hint desc={desc} />
         {children && <div className="ig-step-control">{children}</div>}
       </div>
     </li>
   );
 }
 
-// What is rarely needed, closed until asked for.
-export function Advanced({ state, open, children }) {
+// What is rarely needed, last on the page.
+export function Advanced({ id, children }) {
   return (
-    <Fold className="ig-advanced" heading="Advanced" state={state} open={open}>
+    <section id={id} className="ob-group ig-advanced">
+      <h2>Advanced</h2>
       <div className="ob-group-rows">{children}</div>
-    </Fold>
+    </section>
   );
 }
 
@@ -293,19 +253,18 @@ export function TabletField({ value, onChange }) {
   );
 }
 
-export const TABLET_HELP = "10.11.99.1 over the USB cable. On Wi-Fi, the address under Settings, Help, About, Copyrights and licenses on the reMarkable. The SSH password is shown there too.";
-export const TERMINAL_HELP = "Each command asks for the reMarkable's SSH password. On Windows, use PowerShell.";
+export const TABLET_HELP = "10.11.99.1 over USB. On Wi-Fi, the address and the SSH password are under Settings, Help, About, Copyrights and licenses.";
 // Said once above the commands: where to run them.
-export const TERMINAL_WHERE = "Open a terminal in the folder the downloaded files are in, then run:";
+export const TERMINAL_WHERE = "In a terminal (PowerShell on Windows), in the folder of the downloaded files, run:";
 
 // A setting that is one line of text, saved with its button: its name, one line about it, the box.
-export function TextSetting({ label, desc, more, value, onSave, type = "text", name, placeholder }) {
+export function TextSetting({ label, desc, value, onSave, type = "text", name, placeholder }) {
   const id = useId();
   const [text, setText] = useState(value || "");
   useEffect(() => setText(value || ""), [value]);
   return (
     <div className="ob-row ob-row-block">
-      <RowText name={label} htmlFor={id} desc={desc} more={more} />
+      <RowText name={label} htmlFor={id} desc={desc} />
       <form className="ig-inline-form" onSubmit={(e) => { e.preventDefault(); onSave(text.trim()); }}>
         <input id={id} type={type} name={name} value={text} onChange={(e) => setText(e.target.value)} placeholder={placeholder} spellCheck="false" autoComplete="off" />
         <button type="submit" className="btn">Save</button>
@@ -315,8 +274,8 @@ export function TextSetting({ label, desc, more, value, onSave, type = "text", n
 }
 
 // An address called after every good pass, for a monitor that warns when the calls stop.
-export function Monitor({ label, more, value, onSave }) {
-  return <TextSetting label={label} desc="Empty: no address is called." more={more} value={value} onSave={onSave} type="url" placeholder="https://status.example.com/api/push/CHANGE_ME?status=up&msg=OK" />;
+export function Monitor({ label, value, onSave }) {
+  return <TextSetting label={label} desc="At most once a minute, for a monitor that warns when the calls stop. Empty: none is called." value={value} onSave={onSave} type="url" placeholder="https://status.example.com/api/push/CHANGE_ME?status=up&msg=OK" />;
 }
 
 // An integration with a page of its own, as a row of the Integrations list, its dot before its name.
