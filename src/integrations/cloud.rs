@@ -170,12 +170,13 @@ pub async fn exchange_code(kind: Kind, app: &OAuthApp, code: &str, redirect: &st
 // ---------------------------------------------------------------- tokens kept while the server runs
 
 type Saver = Box<dyn Fn(&str, &str, &str) + Send + Sync>;
-static SAVE_REFRESH: OnceLock<Saver> = OnceLock::new();
+static SAVE_REFRESH: Mutex<Vec<Saver>> = Mutex::new(Vec::new());
 
 /// Called with (user, integration id, refresh token) when a provider hands out a new refresh token; the server
-/// writes it into the user's profile (Microsoft replaces them as they are used).
+/// writes it into the user's profile (Microsoft replaces them as they are used). Every function given is called, so
+/// a second server in the same process (as in the tests) does not take the place of the first.
 pub fn on_new_refresh_token(f: impl Fn(&str, &str, &str) + Send + Sync + 'static) {
-    let _ = SAVE_REFRESH.set(Box::new(f));
+    SAVE_REFRESH.lock().unwrap().push(Box::new(f));
 }
 
 struct Cached {
@@ -225,7 +226,7 @@ impl CloudDrive {
         let t = token_request(self.kind, &app, &[("grant_type", "refresh_token"), ("refresh_token", &refresh)]).await?;
         let newest = t.refresh.clone().unwrap_or(refresh.clone());
         if newest != refresh {
-            if let Some(save) = SAVE_REFRESH.get() {
+            for save in SAVE_REFRESH.lock().unwrap().iter() {
                 save(&self.uid, &self.integration_id, &newest);
             }
         }
