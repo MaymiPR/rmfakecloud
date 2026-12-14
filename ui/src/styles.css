@@ -2279,3 +2279,122 @@ h1 .ig-dot {
 .ob-list li > .ob-row-control {
   display: flex;
 }
+
+/* ---------------------------------------------------------------- choices shown at once (no dropdowns) */
+
+.ig-options {
+  display: inline-flex;
+  flex-shrink: 0;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--paper);
+}
+
+.ig-options button {
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.25rem 0.75rem;
+  cursor: pointer;
+}
+
+.ig-options button + button {
+  border-left: 1px solid var(--rule);
+}
+
+.ig-options button:hover:not(.is-on) {
+  color: var(--ink);
+}
+
+.ig-options button.is-on {
+  background: var(--pen-soft);
+  color: var(--pen);
+  font-weight: 500;
+  cursor: default;
+}
+
+.ig-options button:focus-visible {
+  outline: 2px solid var(--pen);
+  outline-offset: -2px;
+}
+
+.ig-options.chips {
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+  background: none;
+}
+
+.ig-options.chips button {
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: var(--paper);
+}
+
+.ig-options.chips button.is-on {
+  border-color: var(--pen);
+  background: var(--pen-soft);
+}
+
+.ig-options button small {
+  color: var(--ink-soft);
+  font-weight: 400;
+}
+
+.ig-options.stacked {
+  display: grid;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.ig-options.stacked button + button {
+  border-left: 0;
+}
+
+.ig-options.stacked button {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--ink);
+  text-align: left;
+  padding: 0.35rem 0.4rem;
+}
+
+.ig-options.stacked button::before {
+  content: "";
+  flex: none;
+  width: 0.85rem;
+  height: 0.85rem;
+  border: 1.5px solid var(--ink-soft);
+  border-radius: 50%;
+}
+
+.ig-options.stacked button.is-on {
+  background: none;
+  color: var(--ink);
+  font-weight: 400;
+}
+
+.ig-options.stacked button.is-on::before {
+  border-color: var(--pen);
+  background: radial-gradient(var(--pen) 0 45%, transparent 50%);
+}
+
+.ob-row-stacked {
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+}
+
+.ob-row-stacked .ig-options {
+  flex-basis: 100%;
+}

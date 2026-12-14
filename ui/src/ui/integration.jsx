@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import Icon from "./Icon";
 import { copy } from "./clientFiles";
@@ -161,18 +161,50 @@ export function Toggle({ label, help, more, checked, onChange, disabled }) {
   );
 }
 
-// `options` is { value: text }; `order` names the values in the order to show them, when that is not the object's.
+// Every choice shown at once, the picked one marked: one segmented pill, or with `stacked` a list of radio rows for
+// longer texts, or with `chips` separate pills that wrap, for many choices. It is a radio group: the arrow keys move the choice. `options` is { value: text or element };
+// `order` names the values in the order to show them, when that is not the object's.
+export function Options({ label, labelledBy, value, options, order, stacked, chips, onChange }) {
+  const keys = order || Object.keys(options);
+  const refs = useRef({});
+  const known = keys.some((k) => String(k) === String(value));
+  const move = (e, i) => {
+    const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    const k = keys[(i + d + keys.length) % keys.length];
+    onChange(k);
+    refs.current[k]?.focus();
+  };
+  return (
+    <span role="radiogroup" aria-label={label} aria-labelledby={labelledBy} className={`ig-options${stacked ? " stacked" : chips ? " chips" : ""}`}>
+      {keys.map((k, i) => {
+        const on = String(k) === String(value);
+        return (
+          <button key={k} type="button" role="radio" aria-checked={on} tabIndex={on || (!known && i === 0) ? 0 : -1} className={on ? "is-on" : ""}
+            ref={(el) => { refs.current[k] = el; }} onClick={() => { if (!on) onChange(k); }} onKeyDown={(e) => move(e, i)}>
+            {options[k]}
+          </button>
+        );
+      })}
+    </span>
+  );
+}
+
+// A setting with a few values. Short texts sit beside the name as pills; long ones go below it as radio rows.
 export function Choice({ label, help, more, value, options, order, onChange }) {
   const id = useId();
   const [v, setV] = useState(value);
   useEffect(() => setV(value), [value]);
   const keys = order || Object.keys(options);
+  const stacked = keys.some((k) => String(options[k]).length > 16);
   return (
-    <div className="ob-row">
-      <RowText name={label} htmlFor={id} desc={help} more={more} />
-      <select id={id} value={v} onChange={(e) => { setV(e.target.value); onChange(e.target.value); }}>
-        {keys.map((k) => <option key={k} value={k}>{options[k]}</option>)}
-      </select>
+    <div className={stacked ? "ob-row ob-row-stacked" : "ob-row"}>
+      <span className="ob-row-text">
+        <strong id={id}>{label}</strong>
+        <Hint desc={help} more={more} />
+      </span>
+      <Options labelledBy={id} value={v} options={options} order={keys} stacked={stacked} onChange={(k) => { setV(k); onChange(k); }} />
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useHistory } from "react-router-dom";
 import apiService from "../services/api.service";
 import Icon from "../ui/Icon";
@@ -6,7 +6,7 @@ import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
 import { ago } from "../ui/time";
 import { useLiveReload } from "../ui/live";
-import { Advanced, Commands, Group, Guide, Hint, IntegrationPage, Monitor, More, NotConnected, Row, StatusCard, Step, TabletField, TABLET_HELP, TERMINAL_HELP } from "../ui/integration";
+import { Advanced, Choice, Commands, Group, Guide, IntegrationPage, Monitor, More, NotConnected, Row, StatusCard, Step, TabletField, TABLET_HELP, TERMINAL_HELP } from "../ui/integration";
 import { RMPAPRIKA, copy, download, useTablet } from "../ui/clientFiles";
 import { paprikaState } from "./integrationStates";
 
@@ -15,26 +15,17 @@ import { paprikaState } from "./integrationStates";
 
 const CONFIG_DIR = "/home/root/.config/rmpaprika";
 const APP_DIR = "/home/root/xovi/exthome/appload";
-const OPEN_PACES = { 15: "Every 15 seconds", 30: "Every 30 seconds", 60: "Every minute", 120: "Every 2 minutes", 300: "Every 5 minutes", 0: "Only when I tap refresh in the app" };
-const IDLE_PACES = { 300: "Every 5 minutes", 900: "Every 15 minutes", 3600: "Every hour", 0: "Never" };
+const OPEN_PACES = { 15: "15 s", 30: "30 s", 60: "1 min", 120: "2 min", 300: "5 min", 0: "On refresh" };
+const IDLE_PACES = { 300: "5 min", 900: "15 min", 3600: "1 hour", 0: "Never" };
 
 const when = (seconds) => ago(new Date(seconds * 1000).toISOString());
 
-// A pace that is not one of the choices (set by hand) is shown as it is.
+// A pace that is not one of the choices (set by hand) is shown as it is. "On refresh" asks only when refresh is
+// tapped in the app.
 function Pace({ label, help, more, value, options, onChange }) {
-  const id = useId();
-  const all = value in options ? options : { ...options, [value]: `Every ${value} seconds` };
-  return (
-    <div className="ob-row">
-      <span className="ob-row-text">
-        <label htmlFor={id}><strong>{label}</strong></label>
-        <Hint desc={help} more={more} />
-      </span>
-      <select id={id} value={value} aria-label={label} onChange={(e) => onChange(Number(e.target.value))}>
-        {Object.entries(all).sort((a, b) => (Number(a[0]) || 1e9) - (Number(b[0]) || 1e9)).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-      </select>
-    </div>
-  );
+  const all = value in options ? options : { ...options, [value]: `${value} s` };
+  const order = Object.keys(all).sort((a, b) => (Number(a) || 1e9) - (Number(b) || 1e9));
+  return <Choice label={label} help={help} more={more} value={String(value)} options={all} order={order} onChange={(v) => onChange(Number(v))} />;
 }
 
 // The e-mail address and password of Paprika's cloud sync. The server signs in before it keeps them.

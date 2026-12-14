@@ -11,6 +11,9 @@ it is paused, a square when it needs a look, a dashed ring while it starts or is
 dot's tooltip. An integration with a page of its own ([Obsidian](obsidian.md), [Paprika](paprika.md)) opens its page
 from its row.
 
+The settings have no dropdowns: every choice is shown at once and the one in use is marked. A few short choices
+sit beside the setting's name; longer ones are listed below it.
+
 | Kind | What it connects to |
 |---|---|
 | WebDAV | Any WebDAV server, for example Nextcloud or ownCloud: `https://cloud.example.com/remote.php/dav/files/<user>/` |
