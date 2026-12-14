@@ -9,9 +9,12 @@ import { toast } from "./toast";
 // client it does not understand.
 
 // rMObsidian's menu entry for the reMarkable's software 3.29: the commit of MaymiPR/rMObsidian whose entry names the
-// target of a switch ("notebook" or "pdf") and reads the answers "already switched" and "paused".
+// target of a switch ("notebook" or "pdf"), reads the answers "already switched" and "paused", sends a document to the
+// vault (vaultAddress) and offers the switch on every document (everyDocument), as this server's config.qml says.
+// scripts/check_client_pins.sh checks the file's sha256 and that it reads every property config.qml holds.
 export const RMOBSIDIAN = {
-  ref: "402c81e9de7a889864bbe8d2af3f8bb0cd0d26bbcf2475019838cd8144aedc0c",
+  ref: "837bac4aa2543027a06c75c2ea05d2a200201de8e0f189b6925b3a577ea5c2d7",
+  sha256: "5891d6ad33dd45807727c448e7a2705e0ddb2d15d9cde7c0f840071b9bdbf346",
   file: "rmobsidian-3.29.qmd",
   software: "3.29.1",
   page: "https://github.com/MaymiPR/rMObsidian",
