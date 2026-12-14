@@ -70,8 +70,12 @@ impl Remote for StoreRemote<'_> {
     }
 
     fn put_blob(&self, hash: &str, filename: &str, data: &[u8]) -> rmapi::Result<()> {
-        // always written: a schema 3 index is named by the hash of its rows' hashes, which leaves out the sizes, so
-        // a root that heals a wrong size has the name of the root it replaces
+        // A file blob is named by the SHA-256 of its bytes: one already there with the same size is the same blob, and
+        // writing it again only costs a flush. An index is always written: a schema 3 index is named by the hash of its
+        // rows' hashes, which leaves out the sizes, so a root that heals a wrong size has the name of the one it replaces.
+        if !filename.ends_with(".docSchema") && self.st.blob_size(self.uid, hash) == Some(data.len() as u64) {
+            return Ok(());
+        }
         self.st.store_blob(self.uid, hash, data).map_err(|e| store_error(e, "PUT", &format!("{hash} ({filename})")))
     }
 }
@@ -232,6 +236,31 @@ mod tests {
         assert!(b.broken.is_some(), "and marked broken");
         let (_, rows) = root_rows(&s);
         assert!(rows.iter().any(|row| row.id == "b"), "its row stays in the root");
+    }
+
+    #[test]
+    fn a_file_blob_that_is_there_is_not_written_again() {
+        let (_d, s) = storage();
+        let r = StoreRemote::new(&s, "u", None);
+        let id = "ab".repeat(32);
+        r.put_blob(&id, "x.metadata", b"same bytes").unwrap();
+        let path = s.blob_file("u", &id).unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        let modified = || std::fs::metadata(&path).unwrap().modified().unwrap();
+        r.put_blob(&id, "x.metadata", b"same bytes").unwrap();
+        assert_eq!(modified(), old, "the same blob is left as it is");
+        // a short one (a write cut off) is written again
+        std::fs::write(&path, b"same").unwrap();
+        r.put_blob(&id, "x.metadata", b"same bytes").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"same bytes");
+        // an index is always written: its name leaves out the sizes
+        let index = "cd".repeat(32);
+        r.put_blob(&index, "x.docSchema", b"3\n").unwrap();
+        let ipath = s.blob_file("u", &index).unwrap();
+        std::fs::File::options().write(true).open(&ipath).unwrap().set_modified(old).unwrap();
+        r.put_blob(&index, "x.docSchema", b"3\n").unwrap();
+        assert_ne!(std::fs::metadata(&ipath).unwrap().modified().unwrap(), old);
     }
 
     #[test]
