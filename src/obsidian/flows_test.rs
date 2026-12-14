@@ -575,15 +575,18 @@ async fn the_flows_against_couchdb() {
     }
     assert!(!e.exists(earlier), "{:?}", e.log);
 
-    // passes that find nothing changed write neither the state nor the note records
+    // passes that find nothing changed write neither the state nor the note records, and read no vault file
     for _ in 0..2 {
         e.run_once().await.unwrap();
     }
     let written = |e: &Engine| (e.state_writes.load(std::sync::atomic::Ordering::Relaxed), e.notes.writes.load(std::sync::atomic::Ordering::Relaxed));
     let before = written(&e);
+    e.read_paths.lock().unwrap().clear();
     for _ in 0..3 {
         e.run_once().await.unwrap();
     }
+    let read: Vec<String> = e.read_paths.lock().unwrap().clone();
+    assert!(read.is_empty() && e.notes.notebooks.values().any(|n| !n.pages.is_empty()), "passes that find nothing changed read no file of the vault: {read:?}");
     assert!(!e.notes.is_empty() && written(&e) == before, "{:?} then {:?}: {:?}", before, written(&e), e.log.iter().rev().take(6).collect::<Vec<_>>());
 
     // a notebook page waiting for its formatting step is in the records, and the next pass is timed by it
@@ -597,6 +600,40 @@ async fn the_flows_against_couchdb() {
     let want = waits.map_or(0.5, |w| w.min(0.5));
     assert!(e.next_due().is_some_and(|s| (s - want).abs() < 0.1), "{waits:?} {:?}", e.next_due());
     e.notes.notebooks.insert(id, was);
+
+    // a note's hash is worked out once per revision, and again when what it depends on changes
+    let (note, image) = ("Notes/Hashed.md", "Notes/pic.png");
+    e.vault.write(note, b"Look\n\n![[pic.png]]\n", OLD).await.unwrap();
+    e.refresh_index().await.unwrap();
+    let reads = |e: &Engine| e.vault_reads.load(std::sync::atomic::Ordering::Relaxed);
+    let first = e.note_hash(note).await.unwrap();
+    let n = reads(&e);
+    assert!(e.note_hash(note).await.unwrap() == first && reads(&e) == n, "the same revision is not read again");
+    // the image it shows arrives
+    e.vault.write(image, b"\x89PNG one", OLD).await.unwrap();
+    e.refresh_index().await.unwrap();
+    let with_image = e.note_hash(note).await.unwrap();
+    assert!(with_image != first && reads(&e) > n);
+    let n = reads(&e);
+    assert!(e.note_hash(note).await.unwrap() == with_image && reads(&e) == n);
+    // the image changes
+    e.vault.write(image, b"\x89PNG two, larger", OLD + 5000).await.unwrap();
+    e.refresh_index().await.unwrap();
+    let changed_image = e.note_hash(note).await.unwrap();
+    assert_ne!(changed_image, with_image);
+    // the text size changes
+    e.settings.text_size = "large".into();
+    let large = e.note_hash(note).await.unwrap();
+    assert_ne!(large, changed_image);
+    e.settings.text_size = "medium".into();
+    assert_eq!(e.note_hash(note).await.unwrap(), changed_image);
+    // the note changes
+    e.vault.write(note, b"Look again\n\n![[pic.png]]\n", OLD).await.unwrap();
+    e.refresh_index().await.unwrap();
+    assert_ne!(e.note_hash(note).await.unwrap(), changed_image);
+    e.vault.delete(note).await.unwrap();
+    e.vault.delete(image).await.unwrap();
+    e.refresh_index().await.unwrap();
 
     // a note ending in empty lines: the reMarkable shows the page without them
     e.vault.write("Notes/Blank.md", b"Line\n\n", OLD).await.unwrap();
