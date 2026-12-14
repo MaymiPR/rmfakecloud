@@ -208,7 +208,8 @@ async fn new_user_token(State(app): State<S>, headers: HeaderMap) -> Response {
     if crate::search::handwriting_enabled(&app.cfg) {
         scopes.push("hws".into());
     }
-    if app.cfg.smtp.is_some() {
+    // "Send by email": mailed through SMTP, or written into the user's Obsidian vault when sent to the vault address
+    if app.cfg.smtp.is_some() || app.obsidian.connected(uid) {
         scopes.push("mail:-1".into());
     }
     scopes.push(if user.sync15 { auth::SYNC_NEW } else { auth::SYNC_DEFAULT }.into());
@@ -956,9 +957,18 @@ fn analytics_summary(body: &[u8]) -> String {
 
 const NO_EMAIL: &str = "email is not set up on this server";
 
+/// The recipients without the vault address, and whether it was one of them.
+fn split_vault(to: Vec<crate::email::Address>, vault: &str) -> (bool, Vec<crate::email::Address>) {
+    let before = to.len();
+    let rest: Vec<_> = to.into_iter().filter(|a| !a.address.eq_ignore_ascii_case(vault)).collect();
+    (rest.len() < before, rest)
+}
+
 async fn send_email(State(app): State<S>, d: Device, mut form: Multipart) -> Response {
     let mut fields: HashMap<String, String> = HashMap::new();
     let mut attachments = Vec::new();
+    // the names of the form's fields as they came, for the log: never what is in them
+    let mut seen: Vec<String> = Vec::new();
     loop {
         let field = match form.next_field().await {
             Ok(Some(f)) => f,
@@ -969,19 +979,51 @@ async fn send_email(State(app): State<S>, d: Device, mut form: Multipart) -> Res
         if name == "attachment" {
             let filename = field.file_name().unwrap_or("attachment").to_string();
             let content_type = field.content_type().unwrap_or("").to_string();
+            seen.push(format!("attachment ({})", if content_type.is_empty() { "no type" } else { content_type.as_str() }));
             match field.bytes().await {
                 Ok(data) => attachments.push(crate::email::Attachment { filename, content_type, data: data.to_vec() }),
                 Err(_) => return bad_req("cant open attachment"),
             }
-        } else if let Ok(text) = field.text().await {
-            fields.insert(name, text);
+        } else {
+            seen.push(if name.is_empty() { "(no name)".into() } else { name.clone() });
+            if let Ok(text) = field.text().await {
+                fields.insert(name, text);
+            }
         }
     }
+    tracing::info!("the reMarkable sent an email with the fields: {}", seen.join(", "));
     let get = |k: &str| fields.get(k).cloned().unwrap_or_default();
+    let Ok(to) = crate::email::parse_address_list(&get("to")) else { return status(StatusCode::BAD_REQUEST) };
+    let (to_vault, to) = split_vault(to, &app.cfg.vault_email);
+    if to_vault {
+        let vault = app.cfg.vault_email.clone();
+        let names: Vec<String> = attachments.iter().map(|a| a.filename.clone()).collect();
+        let files: Vec<(String, Vec<u8>)> = attachments.iter().map(|a| (a.filename.clone(), a.data.clone())).collect();
+        let res = if files.is_empty() {
+            Err(anyhow::anyhow!("the email has no attachment"))
+        } else {
+            app.obsidian.save_to_inbox(&d.uid, &files, &format!("an email to the vault with {} attachment(s)", files.len())).await
+        };
+        let error = res.as_ref().err().map(|e| format!("{e:#}"));
+        if let Err(e) = app.db.add_email(&d.uid, std::slice::from_ref(&vault), &get("subject"), &names, error.as_deref()) {
+            tracing::error!("cannot record email: {e}");
+        }
+        match res {
+            Ok(paths) => app.events.publish(&d.uid, "email.sent", json!({"to": [vault], "subject": get("subject"), "vault": paths})),
+            Err(e) => {
+                tracing::warn!("the reMarkable sent an email to the vault address, but it could not be written into the vault: {e:#}");
+                app.events.publish(&d.uid, "email.failed", json!({"to": [vault], "subject": get("subject")}));
+                return bad_req("cant write into the vault");
+            }
+        }
+        if to.is_empty() {
+            return status(StatusCode::OK);
+        }
+    }
     let Some(smtp) = app.cfg.smtp.clone() else {
         // a server error makes the tablet retry for ever ("Sending..."); a refusal ends it
         tracing::warn!("the reMarkable sent an email, but email is not set up on this server (RM_SMTP_SERVER): refused");
-        let recipients: Vec<String> = crate::email::parse_address_list(&get("to")).map(|l| l.into_iter().map(|a| a.address).collect()).unwrap_or_default();
+        let recipients: Vec<String> = to.into_iter().map(|a| a.address).collect();
         let files: Vec<String> = attachments.iter().map(|a| a.filename.clone()).collect();
         if let Err(e) = app.db.add_email(&d.uid, &recipients, &get("subject"), &files, Some(NO_EMAIL)) {
             tracing::error!("cannot record email: {e}");
@@ -1000,7 +1042,6 @@ async fn send_email(State(app): State<S>, d: Device, mut form: Multipart) -> Res
         Some(f) => (f, Some(user_email)),
         None => (user_email, None),
     };
-    let Ok(to) = crate::email::parse_address_list(&get("to")) else { return status(StatusCode::BAD_REQUEST) };
     let mail = crate::email::Email { from, to, reply_to, subject: get("subject"), body: crate::email::strip_ads(&get("html")).to_string(), attachments };
     let recipients: Vec<String> = mail.to.iter().map(|a| a.address.clone()).collect();
     let files: Vec<String> = mail.attachments.iter().map(|a| a.filename.clone()).collect();
@@ -1360,6 +1401,16 @@ mod tests {
         assert_eq!(analytics_summary(&[0x1f, 0x8b, 0]), "3 bytes that are not json");
         let long = format!("{{\"a\":\"{}\"}}", "x".repeat(5000));
         assert!(analytics_summary(long.as_bytes()).ends_with("...") && analytics_summary(long.as_bytes()).chars().count() == 4003);
+    }
+
+    #[test]
+    fn the_vault_address_is_taken_out_of_the_recipients() {
+        let to = crate::email::parse_address_list("a@example.com, Vault <OBSIDIAN@vault.invalid>").unwrap();
+        let (vault, rest) = split_vault(to, crate::config::VAULT_EMAIL);
+        assert!(vault);
+        assert_eq!(rest.iter().map(|a| a.address.as_str()).collect::<Vec<_>>(), ["a@example.com"]);
+        let (vault, rest) = split_vault(crate::email::parse_address_list("a@example.com").unwrap(), crate::config::VAULT_EMAIL);
+        assert!(!vault && rest.len() == 1);
     }
 
     #[test]

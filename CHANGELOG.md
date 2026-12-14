@@ -9,6 +9,12 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **Obsidian:** "Send by email" on the reMarkable puts the PDF it draws itself into the vault. An email to the vault
+  address (`obsidian@vault.invalid`, or `RM_VAULT_EMAIL`) is written into `Inbox/reMarkable/` of the linked vault
+  instead of being mailed; the Obsidian page shows the address with a copy button. The reMarkable is offered "Send by
+  email" when SMTP is set up or the account has a vault linked. The log names the fields of each email the
+  reMarkable sends, without what is in them.
+
 - **Fonts:** the data folder has a `fonts` folder beside `templates`, where the server's owner may place their own
   copies of the reMarkable's fonts; typed text in PDFs is then set in them instead of the free fonts. The log names
   the folder and how many faces it found, and **Users and server**, **Page templates** lists them. Without the

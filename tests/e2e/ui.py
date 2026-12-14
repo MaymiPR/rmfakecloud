@@ -465,6 +465,8 @@ with sync_playwright() as p:
         check(page.locator(".page details, .page summary, .page [aria-expanded]").count() == 0, "nothing on the page folds")
         check("Not set up" in guide.locator(".ig-group-state").inner_text() and "Optional" in guide.inner_text(), "the guide says it is optional and not set up")
         check("reorganize folders" in page.locator(".ob-row small").first.inner_text(), "a setting says itself in one line")
+        inbox = page.locator(".ob-row", has_text="Send by email to the vault")
+        check("obsidian@vault.invalid" in inbox.inner_text() and "Inbox/reMarkable" in inbox.inner_text() and inbox.get_by_role("button", name="Copy").count() == 1, "the vault address for Send by email is shown with a copy button")
         check([s.strip() for s in guide.locator(".ig-step > .ig-step-body > strong").all_inner_texts()] == ["Download the files", "Copy them to the reMarkable", "Restart xovi"], "the menu entry is set up in three steps")
         commands = guide.locator("pre[aria-label=Commands]").inner_text()
         check("config.qml" in commands, "the guide gives the commands that put its files on the reMarkable")

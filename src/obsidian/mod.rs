@@ -140,6 +140,32 @@ impl Manager {
         self.runners.lock().unwrap().get(uid).cloned()
     }
 
+    /// Whether the user linked a vault.
+    pub fn connected(&self, uid: &str) -> bool {
+        self.config(uid).is_some()
+    }
+
+    /// Writes files the reMarkable sent into the user's vault inbox (`Inbox/reMarkable/`), waiting up to two minutes
+    /// for a pass in progress, then wakes the runner. The paths written.
+    pub async fn save_to_inbox(&self, uid: &str, files: &[(String, Vec<u8>)], asked: &str) -> anyhow::Result<Vec<String>> {
+        let r = self.runner(uid).ok_or_else(|| anyhow::anyhow!("Obsidian is not set up for this account"))?;
+        let mut g = tokio::time::timeout(Duration::from_secs(120), r.engine.lock()).await.map_err(|_| anyhow::anyhow!("the Obsidian sync is busy; try again in a moment"))?;
+        let Some(e) = g.as_mut() else {
+            anyhow::bail!("{}", r.error.lock().unwrap().clone().unwrap_or_else(|| "the vault is not open yet".into()))
+        };
+        e.begin(format!("email {}", request_id()));
+        e.audit(format!("asked for: {asked}"));
+        let out = e.save_to_inbox(files).await;
+        if let Err(x) = &out {
+            e.say(format!("Inbox: what the reMarkable sent could not be written: {x:#}"));
+        }
+        e.save_state();
+        *r.status.lock().unwrap() = e.status.clone();
+        drop(g);
+        r.wake.notify_one();
+        out
+    }
+
     /// Starts the integration of every user who set it up, and wakes them when their tablets sync.
     pub fn start(self: &Arc<Self>, events: &crate::events::Events) {
         for u in self.st.get_users().unwrap_or_default() {
@@ -281,6 +307,7 @@ async fn overview(State(app): State<S>, web: Web) -> Response {
         "switch": {"url": switch_url(&app), "token": !cfg.token_sha256.is_empty(),
             "lastAsked": r.as_ref().and_then(|r| *r.menu.lock().unwrap()).map(|(at, what)| json!({"at": at, "what": what}))},
         "heartbeat": cfg.heartbeat,
+        "inbox": {"email": app.cfg.vault_email, "folder": engine::INBOX},
         "error": r.as_ref().and_then(|r| r.error.lock().unwrap().clone()),
     });
     let Some(r) = r else { return Json(out).into_response() };
