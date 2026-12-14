@@ -246,7 +246,7 @@ impl Engine {
         let young = self.index.values().map(|e| t - e.mtime as f64 / 1000.0).filter(|a| *a >= 0.0 && *a < SEND_SETTLE + 1.0).fold(f64::MAX, f64::min);
         let settle = if young < f64::MAX { Some(SEND_SETTLE + 1.0 - young) } else { None };
         let steps = self
-            .state
+            .notes
             .notebooks
             .values()
             .flat_map(|n| n.pages.values().filter_map(|p| p.format_after))
@@ -437,7 +437,7 @@ impl Engine {
             .iter()
             .filter(|(_, k)| k.dropped)
             .map(|(rel, k)| json!({"kind": "note", "target": rel, "name": rel, "archived": k.archived}))
-            .chain(self.state.notebooks.iter().filter(|(_, k)| k.dropped || k.archived).map(|(id, k)| json!({"kind": "notebook", "target": id, "name": k.name.clone().or(k.dir.clone()).unwrap_or(id.clone()), "archived": k.archived})))
+            .chain(self.notes.notebooks.iter().filter(|(_, k)| k.dropped || k.archived).map(|(id, k)| json!({"kind": "notebook", "target": id, "name": k.name.clone().or(k.dir.clone()).unwrap_or(id.clone()), "archived": k.archived})))
             .take(100)
             .collect();
         let as_notebook: Vec<&String> = self.notes.iter().filter(|(_, k)| k.notebook()).map(|(r, _)| r).collect();
@@ -451,7 +451,7 @@ impl Engine {
             "vaultFolders": vault_folders,
             "choices": {"send": explicit(&self.settings.send), "import": explicit(&self.settings.import)},
             "counts": {
-                "notebooks": self.state.notebooks.values().filter(|k| k.dir.is_some()).count(),
+                "notebooks": self.notes.notebooks.values().filter(|k| k.dir.is_some()).count(),
                 "notes": self.notes.len(),
                 "asNotebook": as_notebook.len(),
             },
@@ -579,17 +579,17 @@ impl Engine {
                 }
             }
             Removal::NotebookNotes { id, dir } => {
-                self.state.notebooks.remove(&id);
+                self.notes.notebooks.remove(&id);
                 self.remove_vault_path(&dir).await
             }
             Removal::DropNotebook(id) => {
-                if let Some(k) = self.state.notebooks.get_mut(&id) {
+                if let Some(k) = self.notes.notebooks.get_mut(&id) {
                     k.dropped = true;
                 }
                 Ok("the notebook is kept and no longer imported".into())
             }
             Removal::DeleteNotebook { id, path } => {
-                self.state.notebooks.remove(&id);
+                self.notes.notebooks.remove(&id);
                 self.remove_remarkable_doc(&path, false)
             }
         }
@@ -840,9 +840,9 @@ impl Engine {
                 self.say(format!("Removal: allowed from {from}"));
             }
             ("resume", Some(t)) => {
-                if kind == Some("notebook") && self.state.notebooks.contains_key(t) {
-                    let name = self.state.notebooks[t].dir.clone().unwrap_or(t.to_string());
-                    self.state.notebooks.insert(t.to_string(), Notebook::default());
+                if kind == Some("notebook") && self.notes.notebooks.contains_key(t) {
+                    let name = self.notes.notebooks[t].dir.clone().unwrap_or(t.to_string());
+                    self.notes.notebooks.insert(t.to_string(), Notebook::default());
                     self.say(format!("{name}: syncing again"));
                 } else if self.notes.contains_key(t) {
                     let key = self.notes[t].key.clone();
@@ -878,7 +878,7 @@ impl Engine {
         if let Some(k) = self.notes.get(rel) {
             return k.id.clone().or_else(|| self.listing.docs.get(&k.path).map(|n| n.id.clone()));
         }
-        self.state.notebooks.iter().find(|(_, n)| n.dir.as_deref().is_some_and(|d| rel.starts_with(&format!("{d}/")))).map(|(id, _)| id.clone())
+        self.notes.notebooks.iter().find(|(_, n)| n.dir.as_deref().is_some_and(|d| rel.starts_with(&format!("{d}/")))).map(|(id, _)| id.clone())
     }
 
     /// A chosen folder that is gone (every note in it deleted in the vault, or the folder deleted on the reMarkable)
@@ -933,7 +933,7 @@ impl Engine {
                 back.push(rel.clone());
             }
         }
-        for (id, n) in self.state.notebooks.iter_mut() {
+        for (id, n) in self.notes.notebooks.iter_mut() {
             if n.archived && self.listing.by_id.get(id).is_some_and(|x| x.parent != super::account::TRASH) {
                 n.archived = false;
                 back.push(n.dir.clone().unwrap_or(id.clone()));
@@ -963,7 +963,7 @@ impl Engine {
             }
             self.notes.text.remove(&rel);
         }
-        if let Some(n) = self.state.notebooks.get_mut(id) {
+        if let Some(n) = self.notes.notebooks.get_mut(id) {
             n.archived = true;
             if let Some(dir) = n.dir.clone() {
                 return Ok(format!("\"{name}\" is in this server's archive; its notes stay in {dir}"));
@@ -998,6 +998,14 @@ impl Engine {
     pub async fn run_once(&mut self) -> Result<()> {
         self.passes += 1;
         self.begin(format!("pass {}", self.passes));
+        // a state brought over while running still holds its notebooks: the records take them, saved first
+        if !self.state.notebooks.is_empty() {
+            adopt_notebooks(&mut self.state, &mut self.notes);
+            if let Err(e) = self.notes.save() {
+                tracing::warn!("obsidian ({}): the note records cannot be saved: {e}", self.uid);
+            }
+            self.save_state();
+        }
         self.refresh_index().await?;
         self.listing = self.acc.list()?;
         self.revive_restored();
@@ -1070,7 +1078,7 @@ impl Engine {
 
 }
 
-/// Reads the state file. One from before the note records has its sent notes moved into `notes`, once: the records
+/// Reads the state file. One from before the note records has its sent notes and its notebooks moved into `notes`, once: the records
 /// are saved first, then the state without them, and the file as it was stays beside it.
 pub fn load_state(state_path: &std::path::Path, notes: &mut Notes, uid: &str) -> Result<State> {
     // a file that is there and cannot be read is not taken for an empty state: with one, every notebook would be
@@ -1083,19 +1091,45 @@ pub fn load_state(state_path: &std::path::Path, notes: &mut Notes, uid: &str) ->
         Ok(data) => Some(serde_json::from_slice::<Value>(&data).ok().filter(|v| v.is_object()).ok_or_else(|| unread("it is not a state file".into()))?),
         Err(_) => None,
     };
-    let state: State = match raw.clone() {
+    let mut state: State = match raw.clone() {
         Some(v) => serde_json::from_value(v).map_err(|e| unread(e.to_string()))?,
         None => State::default(),
     };
+    let mut kept_whole = false;
     if let Some(old) = raw.as_ref().filter(|v| !notes.exists() && v.get("sent").is_some()) {
         let n = notes.take_old(old.get("sent"), old.get("edit_base"))?;
         notes.save()?;
         let kept = state_path.with_file_name("state-before-records.json");
         std::fs::copy(state_path, &kept)?;
+        kept_whole = true;
         crate::storage::write_atomic(state_path, &serde_json::to_vec_pretty(&state)?)?;
         tracing::info!(target: crate::logging::AUDIT, "obsidian ({uid}) [start]: {n} sent note(s) of the state moved to the server's note records; the state as it was is kept as {}", kept.file_name().and_then(|f| f.to_str()).unwrap_or_default());
     }
+    // and so have its notebooks: the records first, then the state without them
+    if !state.notebooks.is_empty() {
+        let n = adopt_notebooks(&mut state, notes);
+        notes.save()?;
+        let kept = state_path.with_file_name("state-before-notebook-records.json");
+        if !kept_whole {
+            std::fs::copy(state_path, &kept)?;
+        }
+        crate::storage::write_atomic(state_path, &serde_json::to_vec_pretty(&state)?)?;
+        tracing::info!(target: crate::logging::AUDIT, "obsidian ({uid}) [start]: {n} notebook(s) of the state moved to the server's note records");
+    }
     Ok(state)
+}
+
+/// Moves the notebooks a state still holds into the note records. One the records know already stays as the records
+/// have it. Returns how many were moved.
+pub fn adopt_notebooks(state: &mut State, notes: &mut Notes) -> usize {
+    let mut n = 0;
+    for (id, nb) in std::mem::take(&mut state.notebooks) {
+        if let std::collections::btree_map::Entry::Vacant(e) = notes.notebooks.entry(id) {
+            e.insert(nb);
+            n += 1;
+        }
+    }
+    n
 }
 
 /// The note's own folder layout for an imported notebook.
