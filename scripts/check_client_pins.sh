@@ -11,7 +11,10 @@ value() { # object, key
 ref=$(value RMOBSIDIAN ref)
 file=$(value RMOBSIDIAN file)
 version=$(value RMPAPRIKA version)
-[ -n "$ref" ] && [ -n "$file" ] && [ -n "$version" ] || { echo "FAIL: could not read the pins from $js"; exit 1; }
+if [ -z "$ref" ] || [ -z "$file" ] || [ -z "$version" ]; then
+    echo "FAIL: could not read the pins from $js"
+    exit 1
+fi
 urls=(
     "https://raw.githubusercontent.com/MaymiPR/rMObsidian/$ref/remarkable/$file"
     "https://github.com/MaymiPR/rMPaprika/releases/download/$version/rmpaprika-$version-remarkable.zip"
