@@ -209,6 +209,9 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Obsidian:** a fold does exactly what was shown. **Show what would change** lists every drawing taken out by
+  path, the drawings that move with a note and the notes whose section is written again, with a token for that
+  plan; **Fold into one note each** sends the token, and the server folds nothing when the plan it finds differs.
 - **Image:** the image builds again. Its build stage did not copy `tablet/`, whose setup script and patches the
   server takes in when it compiles; a check in CI now compiles the server from what the Dockerfile copies.
 - **Web ui:** a folder made at the top level of My files is at the top level. The web ui sent the top level as

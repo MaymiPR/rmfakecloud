@@ -707,12 +707,22 @@ async fn fold_plan(State(app): State<S>, web: Web) -> Response {
     }
 }
 
-/// POST /ui/api/obsidian/fold: folds the vault. What leaves the vault is saved on the server first.
-async fn fold_run(State(app): State<S>, web: Web) -> Response {
+#[derive(Deserialize)]
+struct FoldReq {
+    token: String,
+}
+
+/// POST /ui/api/obsidian/fold {"token"}: folds the vault, when it would do what the listing with this token showed.
+/// What leaves the vault is saved on the server first.
+async fn fold_run(State(app): State<S>, web: Web, body: Bytes) -> Response {
+    let req: FoldReq = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(_) => return err(StatusCode::BAD_REQUEST, "show what the fold would change first: the fold needs the token of that listing"),
+    };
     let res = with_engine(&app, &web.uid, "fold the vault into one note per note", async |e| {
         e.refresh_index().await?;
         e.listing = e.acc.list()?;
-        let done = e.fold().await?;
+        let done = e.fold(&req.token).await?;
         e.write_status().await;
         Ok(done)
     })
