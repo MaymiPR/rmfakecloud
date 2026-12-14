@@ -177,8 +177,11 @@ Earlier versions of this server brought handwriting back as notes of their own: 
 as the note, into which the note itself was moved. Their drawings were files directly under `reMarkable/Ink/`.
 
 A vault that still has them shows **Handwriting is shown inside each note now** on the Obsidian page.
-**Show what would change** lists, note by note, what the fold does, and changes nothing. **Fold into one note
-each** does it:
+**Show what would change** lists, note by note, what the fold does, and changes nothing: the notes moved, the ink
+notes and drawings taken out by path, the drawings that move with a note and the notes whose section is written
+again. **Fold into one note each** asks the server for that list, says how many notes and drawings it holds, and
+folds exactly that: when the vault changed in between, so that the fold would do something else, the server does
+nothing and says to look again. It does:
 
 | Before | After |
 |---|---|

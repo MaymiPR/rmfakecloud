@@ -212,8 +212,9 @@ class ApiServices {
       .then(async (r) => { await handleError(r); return r.blob(); });
   }
   obsidianFoldPlan() { return this.getJson("obsidian/fold"); }
-  obsidianFold() {
-    return fetch(`${constants.ROOT_URL}/obsidian/fold`, { method: "POST", headers: this.header() })
+  // the token of the listing shown: the server folds only when it would still do what that listing said
+  obsidianFold(token) {
+    return fetch(`${constants.ROOT_URL}/obsidian/fold`, { method: "POST", headers: { ...this.header(), "Content-Type": "application/json" }, body: JSON.stringify({ token }) })
       .then(async (r) => { await handleError(r); return r.json(); });
   }
   obsidianFolded(name) {
