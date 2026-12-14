@@ -191,7 +191,12 @@ export default function Documents() {
     emptyTrash: async () => {
       const all = tree.Trash || [];
       const yes = await confirm({ title: "Empty the trash?", text: `${all.length === 1 ? "1 item is" : `${all.length} items are`} deleted forever. This can not be undone.`, action: "Empty trash", danger: true });
-      if (yes) return each(all, (it) => apiService.deleteDocument(it.id), () => "Emptied the trash", "Could not delete");
+      if (!yes) return 0;
+      // one request: the server removes everything in the trash, folders with what is in them, in one change
+      return apiService.emptyTrash()
+        .then((r) => toast.success(r.removed === 1 ? "Emptied the trash: 1 item deleted" : `Emptied the trash: ${r.removed} items deleted`))
+        .catch((e) => toast.error(`Could not empty the trash: ${reason(e)}`))
+        .finally(() => { setPicked([]); setDialog(null); load(); });
     },
     move: (items) => setDialog({ kind: "move", items }),
     share: (items) => setDialog({ kind: "share", items }),

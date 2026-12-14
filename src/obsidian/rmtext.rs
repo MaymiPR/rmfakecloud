@@ -263,22 +263,23 @@ impl RmFile {
     /// The author number of `uuid` on this page, added when the page does not have it.
     pub fn author_number(&mut self, uuid: &uuid::Uuid) -> Result<u8> {
         let mut authors = self.authors()?;
-        let le = uuid.to_bytes_le();
-        if let Some((n, _)) = authors.iter().find(|(_, u)| *u == le) {
+        // the page keeps the uuid's 16 bytes in the order .content writes them (as rmapi's ink does)
+        let bytes = *uuid.as_bytes();
+        if let Some((n, _)) = authors.iter().find(|(_, u)| *u == bytes) {
             return Ok(*n as u8);
         }
         let n = authors.iter().map(|a| a.0).max().unwrap_or(0) + 1;
         if n > 255 {
             bail!("the page has too many authors");
         }
-        authors.push((n, le));
+        authors.push((n, bytes));
         self.set_authors(&authors);
         Ok(n as u8)
     }
 
     fn find_author(&self, uuid: &str) -> Option<u8> {
-        let le = uuid::Uuid::parse_str(uuid).ok()?.to_bytes_le();
-        self.authors().ok()?.into_iter().find(|(_, u)| *u == le).map(|(n, _)| n as u8)
+        let bytes = *uuid::Uuid::parse_str(uuid).ok()?.as_bytes();
+        self.authors().ok()?.into_iter().find(|(_, u)| *u == bytes).map(|(n, _)| n as u8)
     }
 
     /// The reMarkable keeps a count of the page's characters and lines: kept right after an edit.
@@ -1368,8 +1369,25 @@ mod tests {
         assert_eq!(raw, rmapi::ink::blank_page(820, 1458, a), "the page is written back as rmapi made it");
         let p = rmapi::lines::parse(&raw).unwrap();
         assert_eq!(p.size, Some((820.0, 1458.0)));
-        assert_eq!(p.authors.len(), 1, "one author");
+        assert_eq!(p.authors, [(1, a.to_string())], "one author, read back as the uuid it was made with");
         assert!(p.lines.is_empty() && p.text.is_empty());
+        // the bytes are the uuid's own order, the one .content writes
+        assert_eq!(blank_page(&a).authors().unwrap(), [(1, *a.as_bytes())]);
+    }
+
+    #[test]
+    fn typed_text_on_a_blank_page_keeps_one_author() {
+        let a = author();
+        let raw = page_with_text("Hello\n- one", &a).unwrap();
+        let p = rmapi::lines::parse(&raw).unwrap();
+        assert_eq!(p.authors, [(1, a.to_string())], "the page's author is found, not added a second time");
+        let mut f = RmFile::parse(&raw).unwrap();
+        assert_eq!(f.author_number(&a).unwrap(), 1);
+        assert_eq!(f.authors().unwrap().len(), 1);
+        // another author is added as the second
+        let b = uuid::Uuid::parse_str("01234567-89ab-cdef-0123-456789abcdef").unwrap();
+        assert_eq!(f.author_number(&b).unwrap(), 2);
+        assert_eq!(rmapi::lines::parse(&f.to_bytes()).unwrap().authors, [(1, a.to_string()), (2, b.to_string())]);
     }
 
     #[test]

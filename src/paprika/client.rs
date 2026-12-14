@@ -43,10 +43,11 @@ pub struct Client {
     pub retry: Duration,
 }
 
-fn decode(raw: &[u8]) -> Value {
+/// The JSON of an answer, gzip-compressed or not. None when it cannot be read.
+fn decode(raw: &[u8]) -> Option<Value> {
     let mut plain = Vec::new();
     let raw = if raw.starts_with(&[0x1f, 0x8b]) && flate2::read::GzDecoder::new(raw).read_to_end(&mut plain).is_ok() { &plain[..] } else { raw };
-    serde_json::from_slice(raw).unwrap_or(Value::Null)
+    serde_json::from_slice(raw).ok()
 }
 
 impl Client {
@@ -55,7 +56,8 @@ impl Client {
         Client { api: api.trim_end_matches('/').to_string(), email: email.to_string(), password: password.to_string(), token: Mutex::new(token), token_file, http: reqwest::Client::new(), retry: Duration::from_secs(5) }
     }
 
-    /// One request: the status and the decoded body. A server error or no answer is tried again three times.
+    /// One request: the status and the decoded body. A server error, no answer or an answer cut short is tried again
+    /// three times; a 200 whose body is not JSON is an error, never an empty list.
     async fn send(&self, method: reqwest::Method, path: &str, body: Option<(Vec<u8>, String)>, auth: Option<String>) -> Result<(u16, Value), Error> {
         for attempt in 1..=4u32 {
             let mut req = self.http.request(method.clone(), format!("{}{path}", self.api)).header("User-Agent", AGENT).timeout(Duration::from_secs(60));
@@ -71,11 +73,18 @@ impl Client {
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     if status < 500 || attempt == 4 {
-                        let raw = resp.bytes().await.unwrap_or_default();
-                        let value = if status == 200 { decode(&raw) } else { serde_json::json!({"error": String::from_utf8_lossy(&raw).chars().take(300).collect::<String>()}) };
-                        return Ok((status, value));
+                        match resp.bytes().await {
+                            Ok(raw) if status == 200 => match decode(&raw) {
+                                Some(value) => return Ok((status, value)),
+                                None => return Err(Error::Other(format!("Paprika's answer for {path} could not be read"))),
+                            },
+                            Ok(raw) => return Ok((status, serde_json::json!({"error": String::from_utf8_lossy(&raw).chars().take(300).collect::<String>()}))),
+                            Err(e) if attempt == 4 => return Err(Error::Other(format!("Paprika's answer for {path} was cut short: {}", e.without_url()))),
+                            Err(e) => e.without_url().to_string(),
+                        }
+                    } else {
+                        format!("HTTP {status}")
                     }
-                    format!("HTTP {status}")
                 }
                 Err(e) => e.without_url().to_string(),
             };
@@ -129,10 +138,11 @@ impl Client {
     }
 
     async fn list(&self, path: &str) -> Result<Vec<Value>, Error> {
-        Ok(match self.call(reqwest::Method::GET, path, None).await? {
-            Value::Array(a) => a,
-            _ => Vec::new(),
-        })
+        match self.call(reqwest::Method::GET, path, None).await? {
+            Value::Array(a) => Ok(a),
+            // kept lists are never replaced by nothing because an answer had another shape
+            _ => Err(Error::Other(format!("Paprika's answer for {path} is not a list"))),
+        }
     }
 
     async fn upload(&self, path: &str, records: &[Value]) -> Result<(), Error> {
@@ -148,7 +158,10 @@ impl Client {
 
     /// The change counters: one small request that says which lists changed.
     pub async fn status(&self) -> Result<Value, Error> {
-        self.call(reqwest::Method::GET, "/v2/sync/status/", None).await
+        match self.call(reqwest::Method::GET, "/v2/sync/status/", None).await? {
+            v @ Value::Object(_) => Ok(v),
+            _ => Err(Error::Other("Paprika's answer for /v2/sync/status/ has no change counters".into())),
+        }
     }
 
     /// One of the lists, by the name the model gives it.

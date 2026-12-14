@@ -4,7 +4,7 @@
 //!
 //! The state has rMObsidian's shape, so a state file of the rMObsidian Server can be brought over as it is.
 
-pub use crate::notes::{Notes, Record, Shelf};
+pub use crate::notes::{Notebook, Notes, PageState, Record, Shelf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -186,64 +186,6 @@ pub fn chosen(explicit: &BTreeMap<String, bool>, paths: impl IntoIterator<Item =
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-pub struct PageState {
-    pub name: String,
-    pub text: String,
-    pub written: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hold: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub format_after: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub before: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub clock_from: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub clock_to: Option<u64>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub force: bool,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Notebook {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stamp: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dir: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub layout: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub view: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub images: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub folder: Option<String>,
-    pub files: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub author: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub count: Option<usize>,
-    pub pages: BTreeMap<String, PageState>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub on: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub dropped: bool,
-    /// put in the server's archive: off the reMarkable for now, its notes kept; it syncs again once restored
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub archived: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub clock_was: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub clock_now: Option<u64>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
 pub struct Ink {
     pub stamp: String,
     pub files: Vec<String>,
@@ -311,6 +253,8 @@ pub struct Waiting {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct State {
+    /// notebooks of a state from before their records: moved to the note records when the state is read
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub notebooks: BTreeMap<String, Notebook>,
     /// ink notes of the layout before the handwriting section: read when a vault is folded, no longer written
     pub ink: BTreeMap<String, Ink>,
@@ -392,10 +336,11 @@ mod tests {
         let state = super::super::engine::load_state(&state_path, &mut notes, "alice").unwrap();
         // the sent notes are records now, saved; what the vault side alone knows stays in the state
         assert!(notes.len() == 5 && notes.exists() && notes.text.len() == 1);
-        assert!(state.notebooks.len() == 1 && state.ink.len() == 2 && state.note_folders.len() == 2 && state.trash.len() == 1 && state.done.len() == 1);
+        assert!(state.notebooks.is_empty() && notes.notebooks.len() == 1 && notes.notebooks.values().all(|n| n.dir.is_some() && !n.pages.is_empty()) && state.ink.len() == 2 && state.note_folders.len() == 2 && state.trash.len() == 1 && state.done.len() == 1);
         assert!(state.conflicts.len() == 1 && state.conflicts[0].copy == "Notes/Trip (copy).md" && state.approved == ["w1a2b3c4d5"]);
         let now: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-        assert!(now.get("sent").is_none() && now.get("edit_base").is_none() && now["notebooks"].as_object().unwrap().len() == 1, "{now}");
+        assert!(now.get("sent").is_none() && now.get("edit_base").is_none() && now.get("notebooks").is_none() && now["ink"].as_object().unwrap().len() == 2, "{now}");
+        assert!(!state_path.with_file_name("state-before-notebook-records.json").exists(), "one copy of the state as it was is enough");
         // the file as it was is kept
         let kept = state_path.with_file_name("state-before-records.json");
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), fixture);
@@ -409,5 +354,45 @@ mod tests {
         let mut third = Notes::open(Notes::file(dir.path()), "obsidian");
         super::super::engine::load_state(&state_path, &mut third, "alice").unwrap();
         assert!(third["Notes/Trip.md"].key == key && !kept.exists());
+        assert_eq!(third.notebooks, again.notebooks);
+    }
+
+    #[test]
+    fn notebooks_of_a_state_with_records_are_moved_once() {
+        // a state as the server wrote it between the note records and the notebooks' records
+        let dir = tempfile::tempdir().unwrap();
+        let mut old: Value = serde_json::from_str(include_str!("../../tests/fixtures/obsidian/state-before-records.json")).unwrap();
+        let mut notes = Notes::open(Notes::file(dir.path()), "obsidian");
+        notes.take_old(old.get("sent"), old.get("edit_base")).unwrap();
+        notes.save().unwrap();
+        old.as_object_mut().unwrap().remove("sent");
+        old.as_object_mut().unwrap().remove("edit_base");
+        let before = serde_json::to_string_pretty(&old).unwrap();
+        let state_path = dir.path().join("obsidian").join("state.json");
+        std::fs::create_dir_all(state_path.parent().unwrap()).unwrap();
+        std::fs::write(&state_path, &before).unwrap();
+        let mut notes = Notes::open(Notes::file(dir.path()), "obsidian");
+        let state = super::super::engine::load_state(&state_path, &mut notes, "alice").unwrap();
+        let id = old["notebooks"].as_object().unwrap().keys().next().unwrap().clone();
+        assert!(state.notebooks.is_empty() && notes.len() == 5 && notes.notebooks.len() == 1, "{:?}", notes.notebooks.keys());
+        assert_eq!(serde_json::to_value(&notes.notebooks[&id]).unwrap(), serde_json::to_value(serde_json::from_value::<Notebook>(old["notebooks"][&id].clone()).unwrap()).unwrap());
+        assert_eq!(std::fs::read_to_string(state_path.with_file_name("state-before-notebook-records.json")).unwrap(), before);
+        assert!(!state_path.with_file_name("state-before-records.json").exists());
+        let now: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert!(now.get("notebooks").is_none() && now["trash"].as_array().unwrap().len() == 1, "{now}");
+        // the next start changes nothing
+        let written = std::fs::read(&state_path).unwrap();
+        let mut again = Notes::open(Notes::file(dir.path()), "obsidian");
+        assert_eq!(super::super::engine::load_state(&state_path, &mut again, "alice").unwrap(), state);
+        assert!(again.notebooks == notes.notebooks && std::fs::read(&state_path).unwrap() == written);
+        // a notebook the records know is not replaced by one of a state put back by hand
+        let mut changed = again.notebooks[&id].clone();
+        changed.name = Some("Renamed since".into());
+        again.notebooks.insert(id.clone(), changed.clone());
+        again.save().unwrap();
+        std::fs::write(&state_path, &before).unwrap();
+        let mut third = Notes::open(Notes::file(dir.path()), "obsidian");
+        super::super::engine::load_state(&state_path, &mut third, "alice").unwrap();
+        assert_eq!(third.notebooks[&id], changed);
     }
 }

@@ -138,6 +138,69 @@ impl Record {
     }
 }
 
+// ---------------------------------------------------------------- notebooks made on the reMarkable
+
+/// What is in step of one page of a notebook that has notes in the vault.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PageState {
+    pub name: String,
+    pub text: String,
+    pub written: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format_after: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_from: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_to: Option<u64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
+}
+
+/// One notebook made on the reMarkable that has notes in the vault: where they are, and what of each page both
+/// sides last agreed on.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Notebook {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub images: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    pub files: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+    pub pages: BTreeMap<String, PageState>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub on: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dropped: bool,
+    /// put in the server's archive: off the reMarkable for now, its notes kept; it syncs again once restored
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_was: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_now: Option<u64>,
+}
+
 /// The records of one user's notes held by one client, by the note's place in that client (a vault path), with the
 /// text each was last in step with. Records of other clients in the same file are kept as they are.
 pub struct Notes {
@@ -146,6 +209,8 @@ pub struct Notes {
     records: BTreeMap<String, Record>,
     /// the note text each record's notebook was last in step with: the middle of every merge
     pub text: BTreeMap<String, String>,
+    /// document id -> the record of a notebook made on the reMarkable
+    pub notebooks: BTreeMap<String, Notebook>,
     others: Vec<Value>,
     /// the file is a later server's: nothing is written
     newer: bool,
@@ -178,7 +243,7 @@ impl Notes {
 
     /// The records of `client` in the file at `path`. A missing or unreadable file gives none.
     pub fn open(path: PathBuf, client: &str) -> Notes {
-        let mut n = Notes { path, client: client.to_string(), records: BTreeMap::new(), text: BTreeMap::new(), others: Vec::new(), newer: false, unreadable: None, on_disk: Default::default(), writes: Default::default() };
+        let mut n = Notes { path, client: client.to_string(), records: BTreeMap::new(), text: BTreeMap::new(), notebooks: BTreeMap::new(), others: Vec::new(), newer: false, unreadable: None, on_disk: Default::default(), writes: Default::default() };
         let Ok(data) = std::fs::read(&n.path) else { return n };
         let v = match serde_json::from_slice::<Value>(&data) {
             Ok(v) if v.get("records").is_some_and(|r| r.is_array()) => v,
@@ -194,6 +259,14 @@ impl Notes {
         n.on_disk = std::sync::Mutex::new(Some(data));
         n.newer = v.get("version").and_then(|x| x.as_u64()).unwrap_or(VERSION) > VERSION;
         for r in v.get("records").and_then(|r| r.as_array()).cloned().unwrap_or_default() {
+            // a notebook made on the reMarkable: named by its document, with no "note", so that a server from
+            // before these records keeps it among the records it does not know
+            if let Some(id) = r.get("notebook").and_then(|p| p.as_str()).filter(|_| r.get("client").and_then(|c| c.as_str()) == Some(client) && r.get("note").is_none()) {
+                if let Ok(nb) = serde_json::from_value::<Notebook>(r.clone()) {
+                    n.notebooks.insert(id.to_string(), nb);
+                    continue;
+                }
+            }
             let place = r.get("note").and_then(|p| p.as_str()).map(String::from);
             match (r.get("client").and_then(|c| c.as_str()) == Some(client), place, serde_json::from_value::<Record>(r.clone())) {
                 (true, Some(place), Ok(rec)) => {
@@ -222,6 +295,12 @@ impl Notes {
             if let Some(t) = self.text.get(place) {
                 r["agreed"] = t.clone().into();
             }
+            all.push(r);
+        }
+        for (id, nb) in &self.notebooks {
+            let mut r = serde_json::to_value(nb).unwrap_or_else(|_| json!({}));
+            r["client"] = self.client.clone().into();
+            r["notebook"] = id.clone().into();
             all.push(r);
         }
         json!({"version": VERSION, "records": all})
@@ -415,6 +494,29 @@ mod tests {
         n.remove("a.md");
         let orphans = n.orphans();
         assert!(orphans.len() == 1 && orphans[0].1.len() == 2 && orphans[0].1.iter().all(|p| p.exists()), "{orphans:?}");
+    }
+
+    #[test]
+    fn notebooks_have_records_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = old_state();
+        let mut n = Notes::open(Notes::file(dir.path()), "obsidian");
+        n.take_old(old.get("sent"), old.get("edit_base")).unwrap();
+        n.notebooks = serde_json::from_value(old["notebooks"].clone()).unwrap();
+        let (id, nb) = n.notebooks.iter().next().map(|(k, v)| (k.clone(), v.clone())).unwrap();
+        assert!(nb.dir.is_some() && !nb.pages.is_empty(), "the fixture's notebook has pages: {nb:?}");
+        n.save().unwrap();
+        let file: Value = serde_json::from_slice(&std::fs::read(Notes::file(dir.path())).unwrap()).unwrap();
+        let rec = file["records"].as_array().unwrap().iter().find(|r| r["notebook"] == id.as_str()).unwrap();
+        assert!(rec["client"] == "obsidian" && rec.get("note").is_none() && rec["dir"] == nb.dir.clone().unwrap().as_str(), "{rec}");
+        let again = Notes::open(Notes::file(dir.path()), "obsidian");
+        assert!(again.notebooks == n.notebooks && again.len() == 5 && again.notebooks[&id] == nb);
+        // another client does not see them, and keeps them
+        let mut other = Notes::open(Notes::file(dir.path()), "paprika");
+        assert!(other.notebooks.is_empty() && other.is_empty());
+        other.insert("Recipes/Soup".into(), Record::default());
+        other.save().unwrap();
+        assert_eq!(Notes::open(Notes::file(dir.path()), "obsidian").notebooks, n.notebooks);
     }
 
     #[test]
