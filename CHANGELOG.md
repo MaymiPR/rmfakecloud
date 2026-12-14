@@ -25,6 +25,17 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Obsidian:** the log tells which request made which change. Every document the integration makes, moves,
+  archives, trashes or deletes is a line with its id, and each line names the sync pass or the request it belongs
+  to (the reMarkable's menu, the web app or the plugin), which is logged as it comes in and as it is answered. These
+  lines are written with `LOGLEVEL=warn` too, and never hold a token, a key or what a note says
+  ([the log](docs/usage/obsidian.md#the-log)).
+- **Obsidian:** the Switching page says whether a `config.qml` was made and when the reMarkable's menu last asked
+  the server, and asks before making a new file, since the one on the reMarkable then stops working; before, the
+  button made a new one without a word after the page was opened again.
+- **Obsidian:** **Edit as notebook**, **Back to PDF** and **Archive** in the settings wait for their answer
+  ("Switching..."), so a second click cannot start a second one.
+
 - The sidebar shows which server version runs, and for a `latest` image the date it was built (the commit in the
   tooltip), so one `latest` can be told from the next.
 - **My files:** folders stand out from files: a tinted folder, the name in bold and an arrow showing it opens.
@@ -45,6 +56,16 @@ content. The history of the original project before this fork is in its
   the checksum it verifies, so it no longer logs "Checkmissing checksum failed" and re-uploads what is missing.
 
 - **Sync:** the replies of `/sync/v3/root` carry the checksum the reMarkable verifies, as `/sync/v4/root` did.
+
+- **Obsidian:** a switch that cannot finish no longer stops a note from syncing. The PDF or notebook is drawn before
+  the copy it replaces leaves the reMarkable, and when the new one still cannot be put there the note is sent again
+  at the next sync; before, the note was taken for deleted on the reMarkable and listed under **No longer synced**.
+- **Obsidian:** nothing is switched while **Pause everything** is on; a notebook made then was not kept in step with
+  its note.
+- **Obsidian:** **Get rmobsidian-3.29.qmd** on the Switching page opens rMObsidian's releases; the link to the
+  latest release led nowhere while rMObsidian had release candidates only.
+- **Obsidian:** after a request from the reMarkable's menu the settings show the new state at once, and a switch
+  that did not go through is in **Recent activity** with its reason.
 
 - **Obsidian:** a switch asked for twice happens once. **Edit as notebook** and **Back to PDF** name what the
   document becomes, so a second tap, one made while the first is carried out, or one on the document the reMarkable
