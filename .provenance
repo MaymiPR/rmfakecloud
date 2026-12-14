@@ -5,16 +5,15 @@
 from: cmd/, internal/, go.mod, go.sum, ui/assets.go  the original Go server of rmfakecloud (github.com/ddvk/rmfakecloud), AGPL-3.0; kept unchanged as the reference of the parity check
 from: src/  written for this fork after the behaviour of the original Go server (github.com/ddvk/rmfakecloud), AGPL-3.0
 from: ui/  begun as the web ui of the original project (github.com/ddvk/rmfakecloud), AGPL-3.0, and rewritten for this fork; ui/src/pages/ScreenShare.jsx and firefoxUsb.js keep the original's screen share logic
-from: helm/, scripts/generate_remarkable_chrome_extension.sh, scripts/device/automagic.sh  the original project, AGPL-3.0
+from: helm/, scripts/generate_remarkable_chrome_extension.sh  the original project, AGPL-3.0
 from: docs/install/, docs/remarkable/, docs/usage/  begun as the documentation of the original project, AGPL-3.0, and rewritten for this fork; external-access.md and desktop-client.md keep the original's text
 from: tests/fixtures/rm6/  sample pages from the test suite of rmc (github.com/ricklupton/rmc), MIT, except move_lists.rm, written for this repository on the maintainer's own reMarkable
 from: tests/fixtures/go_*  files written by the original Go server, for compatibility tests
 from: docs/screenshots/  made by scripts/make_screenshots.py from a server of this repository; the notebooks in them are rmc's sample pages
 from: CODE_OF_CONDUCT.md  Contributor Covenant 2.1 (contributor-covenant.org), CC BY 4.0
 from: LICENSE  GNU Affero General Public License v3, verbatim
-from: assets/fonts/NotoSans-*.ttf  Noto Sans 2.015 (github.com/notofonts/latin-greek-cyrillic), SIL Open Font License 1.1 (assets/fonts/OFL-NotoSans.txt), unmodified, from the npm package @expo-google-fonts/noto-sans 0.4.2
-from: assets/fonts/EBGaramond-*.ttf  EB Garamond 1.003 (github.com/octaviopardo/EBGaramond12), SIL Open Font License 1.1 (assets/fonts/OFL-EBGaramond.txt), unmodified, from the npm package @expo-google-fonts/eb-garamond 0.4.3
 #
 # Not in the tree, built into the image and the program under their own licences: the Rust crates in Cargo.lock,
-# the npm packages in ui/pnpm-lock.yaml, and the fonts IBM Plex Sans and Source Serif 4 (SIL Open Font License 1.1),
-# bundled into the web ui from npm. Nothing of reMarkable's is in the tree or the image.
+# among them the rmapi library with the fonts it sets typed text in (IBM Plex Sans, Noto Serif and Noto Sans, SIL Open
+# Font License 1.1), the npm packages in ui/pnpm-lock.yaml, and the fonts IBM Plex Sans and Source Serif 4, bundled
+# into the web ui from npm. Nothing of reMarkable's is in the tree or the image.
