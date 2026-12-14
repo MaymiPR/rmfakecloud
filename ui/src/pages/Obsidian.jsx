@@ -299,7 +299,7 @@ function MenuGuide({ url, hasToken, lastAsked, open, server }) {
           </>
           : <button type="button" className="btn primary" disabled={busy} onClick={() => get(true)}><Icon name="download" />Download the files</button>}
       </Step>
-      <Step n={2} name="Copy them to the reMarkable" done={!!lastAsked} desc="Set the reMarkable's address, then run the commands in a terminal."
+      <Step n={2} name="Copy them to the reMarkable" done={!!lastAsked} desc="Set the reMarkable's address."
         more={<><p>{TABLET_HELP}</p><p>{TERMINAL_HELP}</p></>}>
         <TabletField value={tablet} onChange={setTablet} />
         <Commands text={commands} />

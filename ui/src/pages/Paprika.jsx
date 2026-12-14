@@ -165,7 +165,7 @@ function AppGuide({ o, onMade }) {
         )}
         {made && <small className="muted">The new token, shown this once. It is in the config.qml just downloaded.</small>}
       </Step>
-      <Step n={3} name="Copy both to the reMarkable" done={seen} desc="Set the reMarkable's address, then run the commands in a terminal."
+      <Step n={3} name="Copy both to the reMarkable" done={seen} desc="Set the reMarkable's address."
         more={<><p>{TABLET_HELP}</p><p>{TERMINAL_HELP}</p><p>On Linux, use <code>unzip {RMPAPRIKA.file}</code> in place of the first line.</p></>}>
         <TabletField value={tablet} onChange={setTablet} />
         <Commands text={commands} />
