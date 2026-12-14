@@ -908,7 +908,7 @@ impl Engine {
             }
             let paper = {
                 let side = |k: &str| content.get(k).and_then(|v| v.as_f64()).filter(|v| *v >= 200.0);
-                side("customZoomPageWidth").zip(side("customZoomPageHeight")).map(|(w, h)| crate::export::Paper::of(w, h))
+                side("customZoomPageWidth").zip(side("customZoomPageHeight")).map(|(w, h)| rmapi::export::Paper::of(w, h))
             };
             for (n, (pid, template)) in page_order(&content).into_iter().enumerate() {
                 if !pages.contains(&(n + 1)) {

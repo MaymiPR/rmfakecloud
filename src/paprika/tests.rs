@@ -732,7 +732,7 @@ async fn the_page_in_the_library_is_drawn_and_its_pen_marks_reach_paprika() {
     let pages: Vec<Value> = ids.iter().enumerate().map(|(i, p)| json!({"id": p, "idx": {"timestamp": "1:2", "value": format!("b{}", (b'a' + i as u8) as char)}, "redir": {"timestamp": "1:2", "value": i}})).collect();
     let content = json!({"fileType": "pdf", "pageCount": layout.len(), "cPages": {"pages": pages, "uuids": [{"first": "the-tablet", "second": 1}]}});
     b.fake.lock().unwrap().label = "Bananas".into();
-    acc.put_files(&id, &[(format!("{id}.content"), serde_json::to_vec(&content).unwrap()), (format!("{id}/{}.rm", ids[at]), crate::export::tests::rm_v5(&[(2, &tick), (2, &word)]))]).unwrap();
+    acc.put_files(&id, &[(format!("{id}.content"), serde_json::to_vec(&content).unwrap()), (format!("{id}/{}.rm", ids[at]), crate::pages::tests::rm_v5(&[(2, &tick), (2, &word)]))]).unwrap();
 
     let sent = b.uploaded("groceries").await;
     assert!(sent.iter().any(|g| g["uid"] == "G1" && g["purchased"] == true), "{sent:?}");

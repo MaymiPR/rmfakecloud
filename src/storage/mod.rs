@@ -36,7 +36,6 @@ pub const PDF_EXT: &str = ".pdf";
 pub const EPUB_EXT: &str = ".epub";
 pub const RMDOC_EXT: &str = ".rmdoc";
 pub const PAGE_EXT: &str = ".pagedata";
-pub const RM_EXT: &str = ".rm";
 
 /// A document as the legacy (sync 1.0) api sees it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -489,8 +488,8 @@ impl Storage {
                 return Ok(out);
             }
         }
-        let archive = crate::export::Archive::from_zip(&zip_path)?;
-        write_atomic(&out, &crate::export::render_pdf(&archive)?)?;
+        let archive = rmapi::export::Archive::from_zip(&zip_path)?;
+        write_atomic(&out, &crate::pages::render_pdf(&archive)?)?;
         Ok(out)
     }
 

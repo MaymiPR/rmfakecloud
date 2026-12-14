@@ -278,8 +278,8 @@ impl Storage {
     pub fn export_blob_pdf(&self, uid: &str, doc_id: &str) -> Result<Vec<u8>> {
         let tree = self.cached_tree(uid)?;
         let doc = tree.find_doc(doc_id)?;
-        let archive = crate::export::Archive::from_hash_doc(doc, &self.blobs(uid))?;
-        crate::export::render_pdf(&archive)
+        let archive = crate::pages::archive_of(doc, &self.blobs(uid))?;
+        crate::pages::render_pdf(&archive)
     }
 }
 

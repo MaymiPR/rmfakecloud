@@ -239,14 +239,14 @@ const TEMPLATE_MAX: usize = 4 << 20;
 
 /// The templates the server draws pages over, and where they are kept.
 async fn templates_list(_w: Web) -> Response {
-    let list: Vec<_> = crate::templates::list().into_iter().map(|(name, size)| json!({"name": name, "size": size})).collect();
-    Json(json!({"folder": crate::templates::dir().display().to_string(), "templates": list})).into_response()
+    let list: Vec<_> = crate::pages::templates().list().into_iter().map(|(name, size)| json!({"name": name, "size": size})).collect();
+    Json(json!({"folder": crate::pages::templates_dir().display().to_string(), "templates": list})).into_response()
 }
 
 /// Adds `.template` files (the field `file`, any number). Each is checked; one that is not a template is refused
 /// and the others are still saved. A file with the same name is replaced.
 async fn templates_upload(_a: Admin, mut form: axum::extract::Multipart) -> Response {
-    let dir = crate::templates::dir();
+    let dir = crate::pages::templates_dir();
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return err500(e);
     }
@@ -265,7 +265,7 @@ async fn templates_upload(_a: Admin, mut form: axum::extract::Multipart) -> Resp
             Ok(d) => d,
             Err(e) => return bad_req(format!("cannot read {file}: {e}")),
         };
-        let Some(name) = file.strip_suffix(".template").filter(|n| crate::templates::valid_name(n)) else {
+        let Some(name) = file.strip_suffix(".template").filter(|n| rmapi::templates::valid_name(n)) else {
             refused.push(json!({"file": file, "reason": "not a .template file"}));
             continue;
         };
@@ -273,7 +273,7 @@ async fn templates_upload(_a: Admin, mut form: axum::extract::Multipart) -> Resp
             refused.push(json!({"file": file, "reason": "larger than 4 MB"}));
             continue;
         }
-        if let Err(e) = crate::templates::validate(&data) {
+        if let Err(e) = rmapi::templates::validate(&data) {
             refused.push(json!({"file": file, "reason": e.to_string()}));
             continue;
         }
@@ -287,10 +287,10 @@ async fn templates_upload(_a: Admin, mut form: axum::extract::Multipart) -> Resp
 }
 
 async fn templates_delete(_a: Admin, Path(name): Path<String>) -> Response {
-    if !crate::templates::valid_name(&name) {
+    if !rmapi::templates::valid_name(&name) {
         return bad_req("not a template name");
     }
-    match std::fs::remove_file(crate::templates::dir().join(format!("{name}.template"))) {
+    match std::fs::remove_file(crate::pages::templates_dir().join(format!("{name}.template"))) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => status(StatusCode::NOT_FOUND),
         Err(e) => err500(e),

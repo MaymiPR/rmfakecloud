@@ -28,7 +28,7 @@ fn unique(prefix: &str) -> String {
 
 /// A small but real pdf.
 fn pdf() -> Vec<u8> {
-    crate::export::tests::tiny_pdf(2)
+    crate::pages::tests::tiny_pdf(2)
 }
 
 async fn bytes_of(d: Download) -> Vec<u8> {

@@ -14,7 +14,7 @@
 
 use crate::config::Config;
 use crate::db::Db;
-use crate::export::{parse_rm, Archive, RmPage};
+use rmapi::export::Archive;
 use crate::storage::Storage;
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
@@ -45,13 +45,13 @@ pub fn handwriting_enabled(cfg: &Config) -> bool {
 }
 
 /// The strokes sent for recognition: writing, of two points or more.
-fn writing(page: &crate::export::Page) -> Vec<&crate::export::Line> {
-    page.lines.iter().filter(|l| crate::export::is_writing(l.brush) && l.points.len() >= 2).collect()
+fn writing(page: &rmapi::lines::Page) -> Vec<&rmapi::lines::Line> {
+    page.lines.iter().filter(|l| rmapi::export::is_writing(l.brush) && l.points.len() >= 2).collect()
 }
 
 /// The MyScript request for a page's ink: one group of strokes, in the tablet's units. The answer holds the text and
 /// the box of every word.
-pub fn recognition_request(page: &crate::export::Page, lang: &str) -> Option<Value> {
+pub fn recognition_request(page: &rmapi::lines::Page, lang: &str) -> Option<Value> {
     let mut strokes = Vec::new();
     let mut t = 0u64;
     for line in writing(page) {
@@ -74,7 +74,7 @@ pub fn recognition_request(page: &crate::export::Page, lang: &str) -> Option<Val
     }))
 }
 
-fn page_bottom(page: &crate::export::Page) -> f32 {
+fn page_bottom(page: &rmapi::lines::Page) -> f32 {
     page.lines.iter().flat_map(|l| l.points.iter().map(|p| p.y)).fold(0.0, f32::max)
 }
 
@@ -109,7 +109,7 @@ fn stroke_ranges(ids: &[(u8, u64)]) -> Vec<String> {
 /// maps them onto the strokes sent. A stroke belongs to the word whose box holds most of its points. Words are cut
 /// where the tablet cuts them (spaces and hyphens), each part keeping the strokes of its word. None when the page's
 /// strokes have no ids (pages of software 2.x) or no word is matched.
-pub fn tablet_words(jiix: &[u8], page: &crate::export::Page) -> Result<Option<Value>> {
+pub fn tablet_words(jiix: &[u8], page: &rmapi::lines::Page) -> Result<Option<Value>> {
     let v: Value = serde_json::from_slice(jiix)?;
     let lines = writing(page);
     if lines.is_empty() || lines.iter().any(|l| l.id.is_none()) {
@@ -163,7 +163,7 @@ pub fn tablet_words(jiix: &[u8], page: &crate::export::Page) -> Result<Option<Va
 }
 
 /// The authors of a page as the tablet's search takes them: number -> uuid.
-fn author_map(page: &crate::export::Page) -> String {
+fn author_map(page: &rmapi::lines::Page) -> String {
     let m: serde_json::Map<String, Value> = page.authors.iter().map(|(n, u)| (n.to_string(), Value::String(u.clone()))).collect();
     Value::Object(m).to_string()
 }
@@ -188,7 +188,7 @@ pub fn tablet_page(words: Option<&str>, digital: Option<&str>, authors: &str) ->
 }
 
 /// Typed text of a page, in reading order.
-fn typed_text(page: &crate::export::Page) -> String {
+fn typed_text(page: &rmapi::lines::Page) -> String {
     let mut out = String::new();
     let mut last_y = f32::MIN;
     for run in &page.text {
@@ -249,9 +249,9 @@ pub async fn index_user(st: &Storage, db: &Db, cfg: &Config, uid: &str, budget: 
         let mut keep = HashSet::new();
         for (n, (page_id, hash, data)) in pages.iter().enumerate() {
             keep.insert(page_id.clone());
-            let Ok(RmPage::Lines(page)) = parse_rm(data) else { continue };
+            let Ok(page) = rmapi::lines::parse(data) else { continue };
             let typed = typed_text(&page);
-            let has_ink = page.lines.iter().any(|l| crate::export::is_writing(l.brush));
+            let has_ink = page.lines.iter().any(|l| rmapi::export::is_writing(l.brush));
             let (old_hash, old_hw, old_words) = known.get(page_id).cloned().unwrap_or_default();
             let same = old_hash == *hash;
             let mut written = if same { old_hw } else { None };
@@ -400,7 +400,7 @@ fn snippet(text: &str, lower: &str, at: usize, len: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export::{Line, Page, Point};
+    use rmapi::lines::{Line, Page, Point};
 
     fn stroke(brush: i32, pts: &[(f32, f32)]) -> Line {
         Line { brush, color: 0, rgb: None, alpha: None, id: None, scale: 1.0, points: pts.iter().map(|&(x, y)| Point { x, y, ..Default::default() }).collect() }

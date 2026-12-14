@@ -52,6 +52,11 @@ content. The history of the original project before this fork is in its
   line uses, so the server and rmapi change a library the same way; the root keeps the schema the reMarkable wrote.
 - Typed text in PDFs is drawn with the Noto Sans and EB Garamond fonts the rmapi library ships, the same files as
   before; the server no longer keeps its own copy.
+- **PDF export:** a downloaded document, Obsidian's **Back to PDF** and the ink PDFs under `reMarkable/Ink` are drawn
+  by the rmapi library. A PDF's pages come in the order the reMarkable shows them: pages added on the reMarkable are
+  in it as sheets with their template, and deleted pages are left out. Ink on a PDF page is centred on the page
+  (about 18 points further left on A4 than before). A notebook without ink downloads as its blank sheets instead of
+  failing.
 
 ### Fixed
 
