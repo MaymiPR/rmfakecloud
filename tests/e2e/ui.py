@@ -550,6 +550,7 @@ with sync_playwright() as p:
     versions.get_by_role("button", name="Close").click()
     page.unroute("**/ui/api/obsidian/action")
     page.unroute("**/ui/api/obsidian")
+    page.goto(base + "/integrations")
 
     # Paprika: connected with the account's login (run.sh points the server at fake_paprika.py), then its page
     # gives the app on the reMarkable its settings file
