@@ -499,14 +499,15 @@ with sync_playwright() as p:
     check(True, "an integration is removed")
 
     # Sent notes, made for many: the Obsidian page with a vault's answer put in its place (no vault is needed)
-    sent = [{"note": "Notes/Note %02d.md" % i, "path": "Obsidian/Notes/Note %02d" % i, "notebook": i % 4 == 0, "kept": []} for i in range(1, 71)]
-    sent.append({"note": "Garden plan.md", "path": "Obsidian/Garden plan", "notebook": False, "kept": [{"name": "notebook", "size": 1000, "at": 1767250800}]})
+    # its own name: `sent` above is still filled by a request listener, which would add the page's requests to the list
+    notes = [{"note": "Notes/Note %02d.md" % i, "path": "Obsidian/Notes/Note %02d" % i, "notebook": i % 4 == 0, "kept": []} for i in range(1, 71)]
+    notes.append({"note": "Garden plan.md", "path": "Obsidian/Garden plan", "notebook": False, "kept": [{"name": "notebook", "size": 1000, "at": 1767250800}]})
     vault = {"connected": True, "busy": False, "error": None, "heartbeat": "",
              "vault": {"database": "notes", "address": "https://couch.example.com", "encrypted": False, "hiddenPaths": False},
              "settings": {"paused": False, "conflicts": {"mode": "ask"}, "pdf": {"textSize": "medium"}, "ink": {"bringBack": True},
                           "notebooks": {"writeBack": True, "pageImages": True}, "display": {"remarkableNumbers": False},
                           "deletions": {"removal": "trash", "agreed": False, "copyDeleted": "keep"}},
-             "folders": {"send": [], "import": []}, "sent": sent,
+             "folders": {"send": [], "import": []}, "sent": notes,
              "status": {"version": 1, "ok": True, "paused": False, "time": "2026-01-01T09:00:00", "counts": {}, "trashDays": 30,
                         "trash": [], "notSynced": [], "conflicts": [], "log": []}}
     actions = []
