@@ -99,7 +99,7 @@ impl Storage {
         // the payload is moved into the store, not read into memory
         let (payload_hash, size) = hash_file(payload)?;
         self.store_blob_file(uid, &payload_hash, payload)?;
-        doc.files.push(Entry { hash: payload_hash, kind: FILE_TYPE.into(), id: format!("{doc_id}{ext}"), subfiles: 0, size: size as u64 });
+        doc.add_stored(Entry { hash: payload_hash, kind: FILE_TYPE.into(), id: format!("{doc_id}{ext}"), subfiles: 0, size: size as u64 })?;
         doc.store_index(&r)?;
         self.insert_doc(uid, doc)?;
         Ok(Document { id: doc_id, typ: tree::DOCUMENT_TYPE.into(), parent: parent.into(), name: doc_name.into(), version: 1 })

@@ -77,6 +77,8 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- One document whose files cannot be read (a missing blob, an unreadable `.metadata`) no longer blocks every web
+  ui, Obsidian and Paprika change of its user: it is kept as it is, and the log names it with the reason.
 - **Accounts:** a reMarkable paired with an account name as typed ("Admin Example") keeps syncing when the account
   is saved under its kept characters (`AdminExample`): its token opens that account instead of being refused, which
   signed the reMarkable out.
