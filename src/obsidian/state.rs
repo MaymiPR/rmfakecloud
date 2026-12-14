@@ -404,6 +404,32 @@ mod tests {
     }
 
     #[test]
+    fn a_state_that_cannot_be_read_stops_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join("obsidian").join("state.json");
+        std::fs::create_dir_all(state_path.parent().unwrap()).unwrap();
+        for broken in ["{\"notebooks\": {\"a\": {\"stamp\"", "", "[1]", "{\"notebooks\": 7}"] {
+            std::fs::write(&state_path, broken).unwrap();
+            let mut notes = Notes::open(Notes::file(dir.path()), "obsidian");
+            let err = super::super::engine::load_state(&state_path, &mut notes, "alice").unwrap_err().to_string();
+            assert!(err.contains("state.json") && err.contains("left as it is"), "{broken}: {err}");
+            assert!(std::fs::read_to_string(&state_path).unwrap() == broken && !notes.exists());
+        }
+        // and so do records that cannot be read, beside a good state
+        std::fs::write(&state_path, "{}").unwrap();
+        let records = Notes::file(dir.path());
+        std::fs::create_dir_all(records.parent().unwrap()).unwrap();
+        std::fs::write(&records, "{\"version\": 1, \"rec").unwrap();
+        let mut notes = Notes::open(records.clone(), "obsidian");
+        assert!(super::super::engine::load_state(&state_path, &mut notes, "alice").unwrap_err().to_string().contains("records.json"));
+        // no files at all is a new start
+        std::fs::remove_file(&state_path).unwrap();
+        std::fs::remove_file(&records).unwrap();
+        let mut notes = Notes::open(records, "obsidian");
+        assert_eq!(super::super::engine::load_state(&state_path, &mut notes, "alice").unwrap(), State::default());
+    }
+
+    #[test]
     fn a_state_from_before_the_records_is_moved_once() {
         let dir = tempfile::tempdir().unwrap();
         let fixture = include_str!("../../tests/fixtures/obsidian/state-before-records.json");
@@ -415,6 +441,7 @@ mod tests {
         // the sent notes are records now, saved; what the vault side alone knows stays in the state
         assert!(notes.len() == 5 && notes.exists() && notes.text.len() == 1);
         assert!(state.notebooks.len() == 1 && state.ink.len() == 2 && state.note_folders.len() == 2 && state.trash.len() == 1 && state.done.len() == 1);
+        assert!(state.conflicts.len() == 1 && state.conflicts[0].copy == "Notes/Trip (copy).md" && state.approved == ["w1a2b3c4d5"]);
         let now: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
         assert!(now.get("sent").is_none() && now.get("edit_base").is_none() && now["notebooks"].as_object().unwrap().len() == 1, "{now}");
         // the file as it was is kept

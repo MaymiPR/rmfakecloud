@@ -149,6 +149,12 @@ pub struct Notes {
     others: Vec<Value>,
     /// the file is a later server's: nothing is written
     newer: bool,
+    /// why the file could not be read, when it is there and is not a records file: nothing is written over it
+    unreadable: Option<String>,
+    /// the file as it was last read or written: a save that would write the same bytes writes nothing
+    on_disk: std::sync::Mutex<Option<Vec<u8>>>,
+    /// how often the file was written
+    pub writes: std::sync::atomic::AtomicUsize,
 }
 
 impl std::ops::Deref for Notes {
@@ -172,8 +178,20 @@ impl Notes {
 
     /// The records of `client` in the file at `path`. A missing or unreadable file gives none.
     pub fn open(path: PathBuf, client: &str) -> Notes {
-        let mut n = Notes { path, client: client.to_string(), records: BTreeMap::new(), text: BTreeMap::new(), others: Vec::new(), newer: false };
-        let Some(v) = std::fs::read(&n.path).ok().and_then(|d| serde_json::from_slice::<Value>(&d).ok()) else { return n };
+        let mut n = Notes { path, client: client.to_string(), records: BTreeMap::new(), text: BTreeMap::new(), others: Vec::new(), newer: false, unreadable: None, on_disk: Default::default(), writes: Default::default() };
+        let Ok(data) = std::fs::read(&n.path) else { return n };
+        let v = match serde_json::from_slice::<Value>(&data) {
+            Ok(v) if v.get("records").is_some_and(|r| r.is_array()) => v,
+            Ok(_) => {
+                n.unreadable = Some("it has no list of records".into());
+                return n;
+            }
+            Err(e) => {
+                n.unreadable = Some(e.to_string());
+                return n;
+            }
+        };
+        n.on_disk = std::sync::Mutex::new(Some(data));
         n.newer = v.get("version").and_then(|x| x.as_u64()).unwrap_or(VERSION) > VERSION;
         for r in v.get("records").and_then(|r| r.as_array()).cloned().unwrap_or_default() {
             let place = r.get("note").and_then(|p| p.as_str()).map(String::from);
@@ -209,14 +227,32 @@ impl Notes {
         json!({"version": VERSION, "records": all})
     }
 
+    /// Why the records file cannot be used, when it is there and could not be read. With records taken for empty,
+    /// every note would be sent again and the file written over: whoever opens the records stops instead.
+    pub fn unreadable(&self) -> Option<String> {
+        self.unreadable.as_ref().map(|why| format!("{} cannot be read ({why}). It is left as it is. Put a good copy in its place, or move it away to start without records", self.path.display()))
+    }
+
+    /// Writes the records, when they differ from what the file holds.
     pub fn save(&self) -> anyhow::Result<()> {
         if self.newer {
             anyhow::bail!("{} was written by a later server and is left as it is", self.path.display());
         }
+        if let Some(why) = self.unreadable() {
+            anyhow::bail!(why);
+        }
+        let data = serde_json::to_vec_pretty(&self.to_json())?;
+        let mut on_disk = self.on_disk.lock().unwrap();
+        if on_disk.as_deref() == Some(data.as_slice()) {
+            return Ok(());
+        }
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        crate::storage::write_atomic(&self.path, &serde_json::to_vec_pretty(&self.to_json())?)
+        crate::storage::write_atomic(&self.path, &data)?;
+        self.writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        *on_disk = Some(data);
+        Ok(())
     }
 
     /// The folder of what is kept for one record, beside the records file. A key that is not a plain name is refused.
@@ -379,6 +415,44 @@ mod tests {
         n.remove("a.md");
         let orphans = n.orphans();
         assert!(orphans.len() == 1 && orphans[0].1.len() == 2 && orphans[0].1.iter().all(|p| p.exists()), "{orphans:?}");
+    }
+
+    #[test]
+    fn records_are_written_only_when_they_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let writes = |n: &Notes| n.writes.load(std::sync::atomic::Ordering::Relaxed);
+        let mut n = Notes::open(Notes::file(dir.path()), "obsidian");
+        n.insert("a.md".into(), Record { key: "k-1".into(), hash: "1".into(), ..Default::default() });
+        n.save().unwrap();
+        n.save().unwrap();
+        assert_eq!(writes(&n), 1);
+        n.get_mut("a.md").unwrap().hash = "2".into();
+        n.save().unwrap();
+        assert_eq!(writes(&n), 2);
+        // opened again, the file as it is counts as written
+        let mut again = Notes::open(Notes::file(dir.path()), "obsidian");
+        again.save().unwrap();
+        assert!(writes(&again) == 0 && again["a.md"].hash == "2");
+        again.text.insert("a.md".into(), "agreed".into());
+        again.save().unwrap();
+        assert_eq!(writes(&again), 1);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_taken_for_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Notes::file(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for broken in ["{\"version\": 1, \"records\": [{\"client\"", "", "[]", "{\"version\": 1}"] {
+            std::fs::write(&path, broken).unwrap();
+            let mut n = Notes::open(path.clone(), "obsidian");
+            assert!(n.unreadable().is_some_and(|why| why.contains("records.json") && why.contains("left as it is")), "{broken}");
+            n.insert("a.md".into(), Record::default());
+            assert!(n.save().is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), broken, "the file is not written over");
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(Notes::open(path, "obsidian").unreadable().is_none(), "no file is a new start");
     }
 
     #[test]

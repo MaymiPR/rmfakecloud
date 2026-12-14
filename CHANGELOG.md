@@ -10,7 +10,8 @@ content. The history of the original project before this fork is in its
 ### New
 
 - **Obsidian:** the settings' **Sent notes** mark a note whose other form is kept on the server (**+ notebook**,
-  **+ PDF**), and **Versions** under its name lists what is kept with it. **To Archive** moves one into **Archive**.
+  **+ PDF**), and **Versions** under its name lists what is kept with it. **Download** saves one as an `.rmdoc`, **To Archive**
+  moves one into **Archive**.
 - **Obsidian:** a vault that still has ink notes and note folders from before the Handwriting section can be folded
   into one note per note. The Obsidian page says so, lists what would change, and folds on one button: each note's
   earlier handwriting is shown in the note, the note moves back out of its folder, and the ink notes and their
@@ -43,6 +44,8 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Obsidian:** the server writes its state and its note records only when they changed. Before, both files were
+  written whole after every note of every pass, which on an SD card is steady wear with nothing to save.
 - **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 226
   units an inch. New notebook pages are its blank page, byte for byte the Paper Pro Move's.
 - **Obsidian:** what is written on a note's PDF stays on the PDF. When the note changes, and at **Back to PDF**
@@ -109,6 +112,9 @@ content. The history of the original project before this fork is in its
   shows that list as empty on the reMarkable: the list kept is shown, and the settings page names the error until
   the next good answer. `state.json` is written only when it changed, no longer on every check, and while it is
   written the app's other requests are answered.
+- **Obsidian:** a state or records file that is there and cannot be read no longer counts as empty. The vault's
+  sync stops with the file's name and the reason, and the file is left as it is; before, everything was brought
+  in and sent again and the file was written over.
 - One document whose files cannot be read (a missing blob, an unreadable `.metadata`) no longer blocks every web
   ui, Obsidian and Paprika change of its user: it is kept as it is, and the log names it with the reason.
 - **Obsidian:** the plugin's **Edit as notebook** on a note that has not reached the reMarkable yet (one written a

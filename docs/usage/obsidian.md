@@ -179,7 +179,8 @@ deleted or is no longer sent, so that nothing written on is deleted with a note.
 In the Obsidian settings, **Notes and notebooks**, **Sent notes**, a note whose other form is kept is marked
 **+ notebook** or **+ PDF**, and **Versions** under its name lists what is kept with it and since when: the notebook
 that **Edit as notebook** brings back, the PDF whose handwriting goes onto the next PDF, and any put away earlier.
-**To Archive** moves one into **Archive**, where **Restore** puts it on the reMarkable as a document of its own;
+**Download** saves one as an `.rmdoc` file, which the web app's upload takes. **To Archive** moves one into
+**Archive**, where **Restore** puts it on the reMarkable as a document of its own;
 it then no longer comes back with a switch.
 
 The plugin's **Edit as notebook** on a note that is not on the reMarkable yet (one written a moment ago, in a
@@ -242,6 +243,14 @@ reMarkable:
 
 The note it came from or went to stays in the vault and no longer syncs; it is listed under **Removing**, **No longer
 synced**, where **Sync again** sends a new copy.
+
+## A state file that cannot be read
+
+The server keeps what it synced in `users/<name>/obsidian/state.json` and `users/<name>/notes/records.json`, and
+writes each only when it changed. When one of them is there and cannot be read (a cut-off write, a damaged disk),
+the vault's sync does not start: the Obsidian page shows the file's name and the reason, and the file is left as it
+is. Put a good copy in its place, or move the file away to start without it; without it every note is sent and
+every notebook brought in again.
 
 ## The log
 
