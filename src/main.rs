@@ -12,6 +12,7 @@ mod hwr;
 mod integrations;
 mod logging;
 mod mqtt;
+mod notes;
 mod obsidian;
 mod pages;
 mod paprika;

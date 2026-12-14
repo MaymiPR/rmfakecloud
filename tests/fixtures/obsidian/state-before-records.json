@@ -1,0 +1,131 @@
+{
+  "notebooks": {
+    "11111111-0000-4000-8000-000000000020": {
+      "stamp": "9|1765500000",
+      "dir": "reMarkable/Work/Week",
+      "layout": 3,
+      "files": [
+        "reMarkable/Work/Week/Week.md"
+      ],
+      "pages": {
+        "p1": {
+          "name": "Page 01",
+          "text": "# Plan",
+          "written": "# Plan"
+        }
+      },
+      "on": true,
+      "name": "Week"
+    }
+  },
+  "sent": {
+    "Notes/Plain.md": {
+      "hash": "3f1c",
+      "path": "Obsidian/Notes/Plain",
+      "id": "11111111-0000-4000-8000-000000000001"
+    },
+    "Notes/Trip.md": {
+      "hash": "9b20",
+      "path": "Obsidian/Notes/Trip",
+      "id": "11111111-0000-4000-8000-000000000003",
+      "mode": "notebook",
+      "author": "aaaaaaaa-0000-4000-8000-000000000000",
+      "by": "menu",
+      "text": "Trip\nPack bags",
+      "md": "5e11",
+      "seen": "7|1765600000",
+      "tries": 0,
+      "fresh": false,
+      "pushed": "Trip\nPack bags",
+      "bases": [
+        "# Trip\nPack bags\n",
+        "# Trip\nPack **bags**\n"
+      ],
+      "clock_from": 40,
+      "clock_to": 41,
+      "replaced": "11111111-0000-4000-8000-000000000002"
+    },
+    "Notes/Draw/Draw.md": {
+      "hash": "77aa",
+      "path": "Obsidian/Notes/Draw",
+      "id": "11111111-0000-4000-8000-000000000006",
+      "replaced": "11111111-0000-4000-8000-000000000005",
+      "shelf": {
+        "notebook": "11111111-0000-4000-8000-000000000005",
+        "hash": "77aa",
+        "record": {
+          "hash": "77aa",
+          "path": "Obsidian/Notes/Draw",
+          "id": "11111111-0000-4000-8000-000000000005",
+          "mode": "notebook",
+          "author": "aaaaaaaa-0000-4000-8000-000000000000",
+          "by": "menu",
+          "text": "Draw here",
+          "md": "0c1d",
+          "seen": "4|1765590000",
+          "tries": 0,
+          "fresh": false,
+          "pushed": "Draw here",
+          "replaced": "11111111-0000-4000-8000-000000000004"
+        },
+        "base": "Draw here",
+        "ink": [
+          "reMarkable/Ink/Notes/Draw (notebook 2026-12-13 2115).pdf",
+          "Notes/Draw/Draw (ink notebook 2026-12-13 2115).md"
+        ]
+      }
+    },
+    "Journal/Dropped.md": {
+      "hash": "aa01",
+      "path": "Obsidian/Journal/Dropped",
+      "id": "11111111-0000-4000-8000-000000000007",
+      "dropped": true
+    },
+    "Notes/Archived.md": {
+      "hash": "aa02",
+      "path": "Obsidian/Notes/Archived",
+      "id": "11111111-0000-4000-8000-000000000008",
+      "dropped": true,
+      "archived": true
+    }
+  },
+  "ink": {
+    "Obsidian/Notes/Plain": {
+      "stamp": "2|1765580000",
+      "files": [
+        "reMarkable/Ink/Notes/Plain.pdf",
+        "Notes/Plain/Plain (ink).md"
+      ],
+      "v": 6,
+      "id": "11111111-0000-4000-8000-000000000001"
+    },
+    "Obsidian/Notes/Draw#notebook": {
+      "stamp": "4|1765590000",
+      "files": [],
+      "v": 6,
+      "id": "11111111-0000-4000-8000-000000000005"
+    }
+  },
+  "trash": [
+    {
+      "id": "t1",
+      "where": "vault",
+      "path": "reMarkable/Trash/Old.md",
+      "from": "Notes/Old.md",
+      "at": 1765000000
+    }
+  ],
+  "conflicts": [],
+  "done": [
+    "mxmrqd4ecjw9kv"
+  ],
+  "edit_base": {
+    "Notes/Trip.md": "# Trip\nPack **bags**\n",
+    "Notes/Gone.md": "left behind"
+  },
+  "approved": [],
+  "note_folders": [
+    "Notes/Draw",
+    "Notes/Plain"
+  ]
+}

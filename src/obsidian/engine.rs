@@ -26,6 +26,8 @@ pub const REMOVAL_BRAKE: usize = 5;
 const STATUS_EVERY: f64 = 300.0;
 const STATUS_LOG_EVERY: f64 = 20.0;
 pub const WRITEBACK_SETTLE: f64 = 3.0;
+/// The name this integration's records carry in the server's note records.
+pub const CLIENT: &str = "obsidian";
 pub const SEND_SETTLE: f64 = 10.0;
 /// How long a switch asked for from the plugin waits for its note to reach the reMarkable.
 pub const SWITCH_WAIT: f64 = 600.0;
@@ -63,6 +65,8 @@ pub struct Engine {
     pub settings_raw: Value,
     pub settings_from_file: bool,
     pub state: State,
+    /// the sent notes: one record each in the server's note records
+    pub notes: Notes,
     state_path: PathBuf,
     pub log: VecDeque<String>,
     pub listing: Listing,
@@ -120,7 +124,8 @@ fn stamp_now() -> String {
 impl Engine {
     pub async fn open(st: Arc<crate::storage::Storage>, hub: Arc<crate::hub::Hub>, db: Option<Arc<crate::db::Db>>, uid: &str, link: Link, state_path: PathBuf) -> Result<Engine> {
         let vault = Vault::open(link).await?;
-        let state: State = std::fs::read(&state_path).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+        let mut notes = Notes::open(Notes::file(&st.user_path(uid)?), CLIENT);
+        let state = load_state(&state_path, &mut notes, uid)?;
         Ok(Engine {
             uid: uid.to_string(),
             acc: Account::new(st, uid, hub, db),
@@ -131,6 +136,7 @@ impl Engine {
             settings_raw: json!({}),
             settings_from_file: false,
             state,
+            notes,
             state_path,
             log: VecDeque::new(),
             listing: Listing::default(),
@@ -178,6 +184,9 @@ impl Engine {
                 tracing::warn!("obsidian ({}): the state cannot be saved: {e}", self.uid);
             }
         }
+        if let Err(e) = self.notes.save() {
+            tracing::warn!("obsidian ({}): the note records cannot be saved: {e}", self.uid);
+        }
     }
 
     // ---------------------------------------------------------------- the vault
@@ -221,7 +230,7 @@ impl Engine {
             .notebooks
             .values()
             .flat_map(|n| n.pages.values().filter_map(|p| p.format_after))
-            .chain(self.state.sent.values().filter_map(|k| k.format_after))
+            .chain(self.notes.values().filter_map(|k| k.format_after))
             .map(|f| (f - t).max(0.5))
             .fold(f64::MAX, f64::min);
         let steps = if steps < f64::MAX { Some(steps) } else { None };
@@ -390,15 +399,14 @@ impl Engine {
         rm.sort_by_key(|a| a.to_lowercase());
         let explicit = |m: &BTreeMap<String, bool>| json!(m);
         let not_synced: Vec<Value> = self
-            .state
-            .sent
+            .notes
             .iter()
             .filter(|(_, k)| k.dropped)
             .map(|(rel, k)| json!({"kind": "note", "target": rel, "name": rel, "archived": k.archived}))
             .chain(self.state.notebooks.iter().filter(|(_, k)| k.dropped || k.archived).map(|(id, k)| json!({"kind": "notebook", "target": id, "name": k.name.clone().or(k.dir.clone()).unwrap_or(id.clone()), "archived": k.archived})))
             .take(100)
             .collect();
-        let as_notebook: Vec<&String> = self.state.sent.iter().filter(|(_, k)| k.notebook()).map(|(r, _)| r).collect();
+        let as_notebook: Vec<&String> = self.notes.iter().filter(|(_, k)| k.notebook()).map(|(r, _)| r).collect();
         json!({
             "version": 1,
             "server": VERSION,
@@ -410,7 +418,7 @@ impl Engine {
             "choices": {"send": explicit(&self.settings.send), "import": explicit(&self.settings.import)},
             "counts": {
                 "notebooks": self.state.notebooks.values().filter(|k| k.dir.is_some()).count(),
-                "notes": self.state.sent.len(),
+                "notes": self.notes.len(),
                 "asNotebook": as_notebook.len(),
             },
             "waiting": self.state.waiting,
@@ -517,19 +525,19 @@ impl Engine {
     async fn carry_out(&mut self, what: Removal) -> Result<String> {
         match what {
             Removal::DropNote(rel) => {
-                if let Some(k) = self.state.sent.get_mut(&rel) {
+                if let Some(k) = self.notes.get_mut(&rel) {
                     k.dropped = true;
                 }
                 Ok("the note is kept and no longer sent".into())
             }
             Removal::DeleteNote(rel) => {
-                self.state.sent.remove(&rel);
-                self.state.edit_base.remove(&rel);
+                self.notes.remove(&rel);
+                self.notes.text.remove(&rel);
                 self.remove_vault_path(&rel).await
             }
             Removal::Copy { rel, path } => {
-                self.state.sent.remove(&rel);
-                self.state.edit_base.remove(&rel);
+                self.notes.remove(&rel);
+                self.notes.text.remove(&rel);
                 if path.is_empty() {
                     Ok("nothing on the reMarkable".into())
                 } else {
@@ -785,7 +793,7 @@ impl Engine {
         if !ticked.contains(parent_of(rel)) && !ticked.contains(parent_of(parent_of(rel))) {
             return false;
         }
-        match self.state.sent.get(rel) {
+        match self.notes.get(rel) {
             None => true,
             Some(k) => !k.dropped && !k.archived && !self.listing.docs.contains_key(&k.path),
         }
@@ -802,8 +810,9 @@ impl Engine {
                     let name = self.state.notebooks[t].dir.clone().unwrap_or(t.to_string());
                     self.state.notebooks.insert(t.to_string(), Notebook::default());
                     self.say(format!("{name}: syncing again"));
-                } else if self.state.sent.contains_key(t) {
-                    self.state.sent.insert(t.to_string(), Sent::default());
+                } else if self.notes.contains_key(t) {
+                    let key = self.notes[t].key.clone();
+                    self.notes.insert(t.to_string(), Record { key, ..Default::default() });
                     self.say(format!("Send: {t}: syncing again"));
                 }
             }
@@ -832,7 +841,7 @@ impl Engine {
     /// The reMarkable document a vault note belongs to: the copy of a sent note, or the notebook a page note or
     /// cover note was made from.
     pub fn doc_for_note(&self, rel: &str) -> Option<String> {
-        if let Some(k) = self.state.sent.get(rel) {
+        if let Some(k) = self.notes.get(rel) {
             return k.id.clone().or_else(|| self.listing.docs.get(&k.path).map(|n| n.id.clone()));
         }
         self.state.notebooks.iter().find(|(_, n)| n.dir.as_deref().is_some_and(|d| rel.starts_with(&format!("{d}/")))).map(|(id, _)| id.clone())
@@ -877,7 +886,7 @@ impl Engine {
     /// id: their sent notes and notebooks sync again, as they did before.
     pub fn revive_restored(&mut self) {
         let mut back = Vec::new();
-        for (rel, k) in self.state.sent.iter_mut() {
+        for (rel, k) in self.notes.iter_mut() {
             // archived, or no longer synced after its copy was deleted: the same document back (restored from Archive
             // or from the reMarkable's trash) means it is wanted again
             if (k.archived || k.dropped) && k.id.as_ref().is_some_and(|id| self.listing.by_id.get(id).is_some_and(|n| n.parent != super::account::TRASH)) {
@@ -914,11 +923,11 @@ impl Engine {
         let sent = self.sent_for_doc(id);
         let name = self.acc.archive(&mut self.listing, id)?;
         if let Some(rel) = sent {
-            if let Some(k) = self.state.sent.get_mut(&rel) {
+            if let Some(k) = self.notes.get_mut(&rel) {
                 k.dropped = true;
                 k.archived = true;
             }
-            self.state.edit_base.remove(&rel);
+            self.notes.text.remove(&rel);
         }
         if let Some(n) = self.state.notebooks.get_mut(id) {
             n.archived = true;
@@ -1009,6 +1018,22 @@ impl Engine {
         self.write_status().await;
     }
 
+}
+
+/// Reads the state file. One from before the note records has its sent notes moved into `notes`, once: the records
+/// are saved first, then the state without them, and the file as it was stays beside it.
+pub fn load_state(state_path: &std::path::Path, notes: &mut Notes, uid: &str) -> Result<State> {
+    let raw: Option<Value> = std::fs::read(state_path).ok().and_then(|d| serde_json::from_slice(&d).ok());
+    let state: State = raw.clone().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    if let Some(old) = raw.as_ref().filter(|v| !notes.exists() && v.get("sent").is_some()) {
+        let n = notes.take_old(old.get("sent"), old.get("edit_base"))?;
+        notes.save()?;
+        let kept = state_path.with_file_name("state-before-records.json");
+        std::fs::copy(state_path, &kept)?;
+        crate::storage::write_atomic(state_path, &serde_json::to_vec_pretty(&state)?)?;
+        tracing::info!(target: crate::logging::AUDIT, "obsidian ({uid}) [start]: {n} sent note(s) of the state moved to the server's note records; the state as it was is kept as {}", kept.file_name().and_then(|f| f.to_str()).unwrap_or_default());
+    }
+    Ok(state)
 }
 
 /// The note's own folder layout for an imported notebook.
