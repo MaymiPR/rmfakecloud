@@ -92,6 +92,9 @@ pub struct Engine {
     state_on_disk: std::sync::Mutex<Option<Vec<u8>>>,
     /// how often the state file was written
     pub state_writes: std::sync::atomic::AtomicUsize,
+    pub state_bytes: std::sync::atomic::AtomicU64,
+    /// the files and bytes written up to the last pass's end, for the pass's line in the log
+    written_before: (usize, u64),
     /// how many files were read from the vault
     pub vault_reads: std::sync::atomic::AtomicUsize,
     /// counts every change to which files the vault has (not to what they hold): a note's embeds resolve against them
@@ -150,6 +153,16 @@ pub fn join(a: &str, b: &str) -> String {
     }
 }
 
+/// Runs drawing work (a PDF, a page's image) so that it does not hold up the other requests the server answers on
+/// the same worker threads: the worker it runs on is handed over for the time it takes. On a runtime with one
+/// thread (the tests) it runs in place.
+pub fn heavy<T>(work: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()) {
+        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(work),
+        _ => work(),
+    }
+}
+
 fn stamp_now() -> String {
     chrono::Local::now().format("%Y-%m-%d %H%M").to_string()
 }
@@ -162,6 +175,8 @@ impl Engine {
         Ok(Engine {
             state_on_disk: std::sync::Mutex::new(std::fs::read(&state_path).ok()),
             state_writes: Default::default(),
+            state_bytes: Default::default(),
+            written_before: (0, 0),
             vault_reads: Default::default(),
             paths_gen: 0,
             seen: Default::default(),
@@ -232,6 +247,7 @@ impl Engine {
                 match crate::storage::write_atomic(&self.state_path, &data) {
                     Ok(()) => {
                         self.state_writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        self.state_bytes.fetch_add(data.len() as u64, std::sync::atomic::Ordering::Relaxed);
                         *on_disk = Some(data);
                     }
                     Err(e) => tracing::warn!("obsidian ({}): the state cannot be saved: {e}", self.uid),
@@ -1059,7 +1075,23 @@ impl Engine {
         (folders, notebooks)
     }
 
+    /// How many of its own files (the state, the note records) the server has written, and their bytes.
+    pub fn written(&self) -> (usize, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.state_writes.load(Relaxed) + self.notes.writes.load(Relaxed), self.state_bytes.load(Relaxed) + self.notes.bytes.load(Relaxed))
+    }
+
+    /// One pass. Its last act is a line at debug level saying what it wrote of its own files: a pass that found
+    /// nothing changed writes none.
     pub async fn run_once(&mut self) -> Result<()> {
+        let res = self.pass().await;
+        let now = self.written();
+        tracing::debug!("obsidian ({}): pass {}: wrote {} files, {} bytes", self.uid, self.passes, now.0 - self.written_before.0, now.1 - self.written_before.1);
+        self.written_before = now;
+        res
+    }
+
+    async fn pass(&mut self) -> Result<()> {
         self.passes += 1;
         self.begin(format!("pass {}", self.passes));
         // a state brought over while running still holds its notebooks: the records take them, saved first

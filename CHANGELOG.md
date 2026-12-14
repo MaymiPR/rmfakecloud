@@ -44,6 +44,10 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Obsidian:** the vault's changes are read without the files' pieces: the server asks which files changed and
+  fetches those files' documents, not every chunk a device wrote. Drawing a PDF or a page's image no longer holds
+  up the other requests the server is answering. At debug level each pass ends with
+  `pass N: wrote K files, B bytes` for the server's own state files; a pass that found nothing changed writes 0.
 - **Obsidian:** a pass that finds nothing changed reads no file of the vault. Before, every pass read and hashed
   every sent note, read every page note of every notebook, and read the settings file. What was worked out from a
   file is kept per revision of it, in memory.
@@ -123,6 +127,10 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Obsidian:** an answer of the vault's database that cannot be read ends the pass with what was wrong. Before,
+  it was read as an empty list or as "no changes seen yet": files were taken for gone, or the whole database was
+  read again. A file whose document cannot be read (another passphrase) is named in the status and stops the
+  pass, and a piece of a file the database refuses stops that file from being written.
 - **Obsidian:** nothing written on a note's document is deleted when the note's PDF is drawn again. The PDF it was
   on stays with the note as an earlier version, and a page file the server cannot read goes onto the new PDF with
   the rest. Before, the kept PDF was deleted once its handwriting was on the new one, and a page holding only typed
