@@ -294,6 +294,10 @@ pub struct Sent {
     /// back while the note is unchanged
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shelf: Option<Box<Shelf>>,
+    /// the document this one took the place of at the last switch: a request that still names it (a second tap
+    /// before the reMarkable synced) was answered by that switch already
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<String>,
 }
 
 /// A notebook put away by Back to PDF, with what is needed to take it up again.
@@ -315,7 +319,7 @@ pub struct Shelf {
 impl Sent {
     /// Forgets everything about editing as a notebook.
     pub fn clear_edit(&mut self) {
-        let keep = Sent { hash: self.hash.clone(), path: self.path.clone(), id: self.id.clone(), dropped: self.dropped, archived: self.archived, ..Default::default() };
+        let keep = Sent { hash: self.hash.clone(), path: self.path.clone(), id: self.id.clone(), dropped: self.dropped, archived: self.archived, replaced: self.replaced.clone(), ..Default::default() };
         *self = keep;
     }
     pub fn notebook(&self) -> bool {
