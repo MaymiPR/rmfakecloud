@@ -211,6 +211,9 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **PDFs:** ink on a PDF page turned by `/Rotate` (90, 180 or 270) or cut by a `CropBox` lands where the tablet
+  showed it, in an annotated export and in a PDF switched to a notebook and back; it was drawn as if the page were
+  upright and uncropped (rmapi-rs).
 - **Obsidian:** **Download the files** fetches rMObsidian's menu entry at the commit with **Send to vault** and the
   switch on every document, which the config.qml it writes asks for; it fetched an older one. CI checks the entry's
   sha256 and that it reads every property config.qml holds.
