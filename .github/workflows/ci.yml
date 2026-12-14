@@ -260,6 +260,7 @@ jobs:
         run: |
           export RM_IT_WEBDAV_PASS="$PASS" RM_IT_FTP_PASS="$PASS" RM_IT_S3_SECRET_KEY="$PASS" RM_IT_NATS_URL="nats://$PASS@127.0.0.1:4222"
           cargo test --locked real_ -- --ignored --test-threads=1
+          RM_TEST_COUCHDB=http://localhost:5984 RM_TEST_COUCHDB_USER=tester RM_TEST_COUCHDB_PASSWORD="$PASS" cargo test --locked obsidian::flows_test
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce   # v7.2.0
         with:
