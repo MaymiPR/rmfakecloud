@@ -171,7 +171,7 @@ def shoot_integrations(page):
     answers the pages read are sample ones; the pages themselves are the server's."""
     now = time.time()
     for path, body in (("obsidian", sample_obsidian(now)), ("paprika", sample_paprika(now))):
-        page.route(f"**/ui/api/{path}", lambda route, body=body: route.fulfill(status=200, content_type="application/json", body=json.dumps(body)))
+        page.route(f"**/ui/api/{path}", lambda route, *, body=body: route.fulfill(status=200, content_type="application/json", body=json.dumps(body)))
     page.goto(BASE + "/integrations")
     page.wait_for_selector("tr.pk-open")
     page.wait_for_timeout(300)
@@ -180,12 +180,14 @@ def shoot_integrations(page):
     page.wait_for_selector(".ob-status.ok")
     page.wait_for_timeout(300)
     save(page, "obsidian.png")
-    # the old address of the switch page scrolls to the guide
+    # the guide for the menu entries: done, so one line whose Steps open it in a dialog
     page.set_viewport_size({"width": SIZE["width"], "height": 1180})
     page.goto(BASE + "/integrations/obsidian/switch")
-    page.wait_for_selector("section.ig-guide")
+    page.locator("section.ig-guide").get_by_role("button", name="Steps").click()
+    page.wait_for_selector("dialog .ig-guide-dialog")
     page.wait_for_timeout(300)
     save(page, "obsidian-guide.png")
+    page.keyboard.press("Escape")
     page.set_viewport_size(SIZE)
     page.goto(BASE + "/integrations/paprika")
     page.wait_for_selector(".ob-status.ok")
