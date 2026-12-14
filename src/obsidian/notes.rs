@@ -264,6 +264,7 @@ impl Engine {
             self.acc.delete(&mut self.listing, &old)?;
             String::new()
         };
+        let rel = &self.rel_after(rel, &old);
         if let Some(shelf) = shelf {
             match self.acc.restore(&mut self.listing, &shelf.notebook, &old) {
                 Ok(back) => {
@@ -347,11 +348,12 @@ impl Engine {
                 String::new()
             }
         };
+        let rel = &self.rel_after(rel, &path);
         // from here the notebook is gone: should the PDF not arrive, the note is sent again at the next pass
         self.send_again(rel);
         let (new_path, _) = self.send_pdf(rel, &folder, pdf).await?;
         let id = self.listing.docs.get(&new_path).map(|n| n.id.clone());
-        let k = self.state.sent.get_mut(rel).unwrap();
+        let k = self.state.sent.get_mut(rel).ok_or_else(|| anyhow!("the note's record is gone"))?;
         k.hash = hash;
         k.path = new_path;
         k.id = id;
@@ -360,6 +362,15 @@ impl Engine {
         self.state.edit_base.remove(rel);
         self.say(format!("Edit: {rel}: a PDF again{note_kept}"));
         Ok(())
+    }
+
+    /// Where a sent note's record is now. Putting a document away brings its handwriting into the vault, which moves
+    /// the note into a folder of its own, and its record with it: what follows in a switch must write to that record.
+    fn rel_after(&self, rel: &str, path: &str) -> String {
+        if self.state.sent.contains_key(rel) {
+            return rel.to_string();
+        }
+        self.state.sent.iter().find(|(r, k)| k.path == path && base_of(r) == base_of(rel)).map(|(r, _)| r.clone()).unwrap_or_else(|| rel.to_string())
     }
 
     /// The note's copy left the reMarkable for a switch that did not finish: its record says so, and the next pass
