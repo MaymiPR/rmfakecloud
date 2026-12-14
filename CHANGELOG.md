@@ -164,6 +164,11 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Web ui:** a folder made at the top level of My files is at the top level. The web ui sent the top level as
+  `root`, which the server wrote into the folder's metadata as its parent, a folder that does not exist: the web ui
+  then listed it in the trash, where emptying the trash removed it, and the reMarkable saw it as an orphan. The
+  server now writes no parent, and a folder that already has `root` is listed at the top level; moving or renaming
+  it writes no parent.
 - **Obsidian:** the fold leaves a drawing in the vault that a note shows as a Markdown link or by a part of its
   path, or that a canvas has a card for. Before, only a wiki link with the whole path or the name alone counted.
 - **Obsidian:** the fold shows both of two ink notes of one note that have the same name in the section (two

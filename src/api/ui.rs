@@ -26,6 +26,13 @@ use std::time::Duration;
 
 const WEB_DEVICE: &str = "web";
 const TRASH_ID: &str = "trash";
+/// What the web ui calls the top level, which the metadata spells "".
+const TOP_ID: &str = "root";
+
+/// A parent as the web ui sends it, as the metadata spells it: the top level is "".
+fn parent_id(p: &str) -> &str {
+    if p == TOP_ID { "" } else { p }
+}
 
 pub fn routes() -> Router<S> {
     Router::new()
@@ -279,7 +286,8 @@ fn document_tree(mut docs: Vec<InternalDoc>) -> Value {
     for (i, d) in docs.iter().enumerate() {
         match d.parent.as_str() {
             TRASH_ID => trash.push(i),
-            "" => root.push(i),
+            // "root": written by this server's web ui for a folder made at the top level before that was fixed
+            "" | TOP_ID => root.push(i),
             p if folders.contains(p) && p != d.id => children.entry(p).or_default().push(i),
             // an orphan: its parent is in no entry. The reMarkable shows it in its trash, and emptying the trash
             // removes it
@@ -436,6 +444,7 @@ async fn move_document(State(app): State<S>, web: Web, Path(docid): Path<String>
         Err(r) => return r,
     };
     let Ok((name, _)) = name_and_parent(&app, &web, &docid) else { return status(StatusCode::NOT_FOUND) };
+    let req = MoveRequest { parent: parent_id(&req.parent).to_string() };
     // a folder can not go into itself or one of its own subfolders, and the target must be a folder
     if !req.parent.is_empty() && req.parent != "trash" {
         let mut at = req.parent.clone();
@@ -464,7 +473,8 @@ async fn update_document(State(app): State<S>, web: Web, body: Bytes) -> Respons
     apply_update(&app, &web, upd)
 }
 
-fn apply_update(app: &S, web: &Web, upd: UpdateDoc) -> Response {
+fn apply_update(app: &S, web: &Web, mut upd: UpdateDoc) -> Response {
+    upd.parent_id = parent_id(&upd.parent_id).to_string();
     let res: anyhow::Result<()> = if web.sync15 {
         app.st.update_blob_document(&web.uid, &upd.document_id, &upd.name, &upd.parent_id).map(|()| {
             app.hub.notify_sync(&web.uid, &web.browser_id);
@@ -544,10 +554,11 @@ struct NewFolder {
 }
 
 async fn create_folder(State(app): State<S>, web: Web, body: Bytes) -> Response {
-    let req: NewFolder = match parse_json(&body) {
+    let mut req: NewFolder = match parse_json(&body) {
         Ok(u) => u,
         Err(r) => return r,
     };
+    req.parent_id = parent_id(&req.parent_id).to_string();
     let res = if web.sync15 {
         app.st.create_blob_folder(&web.uid, &req.name, &req.parent_id).inspect(|f| {
             app.hub.notify_sync(&web.uid, &web.browser_id);
@@ -972,6 +983,14 @@ mod tests {
     }
 
     #[test]
+    fn the_web_uis_top_level_is_no_parent() {
+        assert_eq!(parent_id("root"), "");
+        assert_eq!(parent_id(""), "");
+        assert_eq!(parent_id("trash"), "trash");
+        assert_eq!(parent_id("f1"), "f1");
+    }
+
+    #[test]
     fn tree_layout() {
         let c = tree::COLLECTION_TYPE;
         let d = tree::DOCUMENT_TYPE;
@@ -984,17 +1003,19 @@ mod tests {
             doc("4", "gone", d, "trash"),
             doc("5", "orphan", d, "missing-folder"),
             doc("loop", "Loop", c, "loop"),
+            doc("f3", "Top", c, "root"),
         ]);
         let names = |v: &Value| v.as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         // an orphan's parent is in no entry: the reMarkable shows it in its trash, and so does the web ui
-        assert_eq!(names(&t["Entries"]), ["Folder", "Loop", "zeta"]);
+        // a folder the web ui made at the top level with the parent "root" is at the top level, not an orphan
+        assert_eq!(names(&t["Entries"]), ["Folder", "Loop", "Top", "zeta"]);
         assert_eq!(names(&t["Trash"]), ["gone", "orphan"]);
         let folder = &t["Entries"][0];
         assert_eq!(folder["isFolder"], true);
         assert_eq!(names(&folder["children"]), ["Sub", "inner"]);
         assert_eq!(folder["children"][0]["children"][0]["name"], "deep");
-        assert_eq!(t["Entries"][2]["type"], "pdf");
-        assert_eq!(t["Entries"][2]["size"], 1);
+        assert_eq!(t["Entries"][3]["type"], "pdf");
+        assert_eq!(t["Entries"][3]["size"], 1);
     }
 
     #[test]
