@@ -240,7 +240,17 @@ const TEMPLATE_MAX: usize = 4 << 20;
 /// The templates the server draws pages over, and where they are kept.
 async fn templates_list(_w: Web) -> Response {
     let list: Vec<_> = crate::pages::templates().list().into_iter().map(|(name, size)| json!({"name": name, "size": size})).collect();
-    Json(json!({"folder": crate::pages::templates_dir().display().to_string(), "templates": list})).into_response()
+    let fonts: Vec<_> = crate::pages::fonts()
+        .found()
+        .iter()
+        .map(|(face, path)| json!({"face": crate::pages::face_name(*face), "file": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()}))
+        .collect();
+    Json(json!({
+        "folder": crate::pages::templates_dir().display().to_string(),
+        "templates": list,
+        "fonts": {"folder": crate::pages::fonts_dir().display().to_string(), "found": fonts},
+    }))
+    .into_response()
 }
 
 /// Adds `.template` files (the field `file`, any number). Each is checked; one that is not a template is refused

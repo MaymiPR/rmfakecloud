@@ -253,7 +253,7 @@ pub async fn index_user(st: &Storage, db: &Db, cfg: &Config, uid: &str, budget: 
         let mut keep = HashSet::new();
         for (n, (page_id, hash, data)) in pages.iter().enumerate() {
             keep.insert(page_id.clone());
-            let Ok(page) = rmapi::lines::parse(data) else { continue };
+            let Ok(page) = crate::pages::parse_page(data) else { continue };
             let typed = typed_text(&page);
             let has_ink = page.lines.iter().any(|l| rmapi::export::is_writing(l.brush));
             let (old_hash, old_hw, old_words) = known.get(page_id).cloned().unwrap_or_default();

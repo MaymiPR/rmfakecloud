@@ -238,7 +238,8 @@ impl Account {
             let mut seen = HashSet::new();
             loop {
                 parts.push(cur.name.clone());
-                if cur.parent.is_empty() {
+                // "root": what an older web ui of this server wrote for the top level
+                if cur.parent.is_empty() || cur.parent == crate::storage::docs15::OLD_TOP {
                     break;
                 }
                 if cur.parent == TRASH || !seen.insert(cur.parent.clone()) {
@@ -618,6 +619,17 @@ impl Account {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_with_the_parent_root_is_at_the_top_level() {
+        let (_d, s) = crate::storage::testutil::storage();
+        let st = Arc::new(s);
+        let work = st.create_blob_folder("u", "Work", "root").unwrap();
+        st.create_blob_folder("u", "Inner", &work.id).unwrap();
+        let listing = Account::new(st, "u", crate::hub::Hub::new(), None).list().unwrap();
+        assert_eq!(listing.dirs.get("Work"), Some(&work.id));
+        assert!(listing.dirs.contains_key("Work/Inner"));
+    }
 
     #[test]
     fn a_page_file_or_a_highlights_file_is_written_on() {
