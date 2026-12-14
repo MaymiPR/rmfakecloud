@@ -542,7 +542,7 @@ with sync_playwright() as p:
     row.get_by_role("button", name="More for Garden plan").click()
     page.get_by_role("menuitem", name="Versions").click()
     versions = page.locator("dialog")
-    check(versions.locator(".ob-list li").count() == 2 and "on the reMarkable" in versions.inner_text(), "Versions lists the form on the reMarkable and the one kept")
+    check(versions.locator(".ob-list li").count() == 2 and "on the reMarkable" in versions.inner_text() and versions.get_by_role("button", name="Download").count() == 1, "Versions lists the form on the reMarkable and the one kept, to download")
     versions.get_by_role("button", name="To Archive").click()
     page.wait_for_timeout(300)
     check(actions[-1] == {"type": "keptToArchive", "target": "Garden plan.md", "id": "notebook"}, "a kept form goes to Archive from Versions")

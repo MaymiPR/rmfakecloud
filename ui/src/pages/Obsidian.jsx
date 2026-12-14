@@ -64,7 +64,11 @@ function ListDialog({ title, text, items, extra, onClose }) {
           {items.map((it) => (
             <li key={it.key}>
               <span><strong>{it.title}</strong><small>{it.detail}</small></span>
-              {it.action && <button type="button" className="btn small" onClick={it.action.run}>{it.action.label}</button>}
+              {(it.actions || (it.action ? [it.action] : [])).length > 0 && (
+                <span className="ob-row-control">
+                  {(it.actions || [it.action]).map((x) => <button key={x.label} type="button" className="btn small" disabled={x.disabled} onClick={x.run}>{x.label}</button>)}
+                </span>
+              )}
             </li>
           ))}
         </ul>
@@ -213,6 +217,8 @@ function Status({ o, st }) {
 // What is kept with a sent note on the server: "notebook", "pdf", or one put away earlier ("pdf-1765600000").
 const versionName = (name) => (name.startsWith("notebook") ? "Notebook" : "PDF");
 const versionNote = (name) => (name.includes("-") ? "put away earlier" : name === "notebook" ? "comes back with Edit as notebook" : "its handwriting goes onto the next PDF");
+// A note's name without its folder and .md.
+const nameOf = (note) => note.split("/").pop().replace(/\.md$/, "");
 // The mark on a note whose other form is kept.
 const otherForm = (n) => {
   const other = n.notebook ? "pdf" : "notebook";
@@ -555,10 +561,13 @@ export default function Obsidian() {
           { key: "now", title: n.notebook ? "Notebook" : "PDF", detail: "on the reMarkable" },
           ...(n.kept || []).map((k) => ({
             key: k.name, title: versionName(k.name), detail: `${versionNote(k.name)}, kept ${ago(new Date(k.at * 1000).toISOString())}`,
-            action: pending[n.note] ? null : { label: "To Archive", run: () => actOn(n.note, { type: "keptToArchive", target: n.note, id: k.name }) },
+            actions: [
+              { label: "Download", run: () => apiService.obsidianKept(n.note, k.name).then((blob) => saveBlob(blob, `${nameOf(n.note)} (${k.name}).rmdoc`)).catch((x) => toast.error(reason(x))) },
+              { label: "To Archive", disabled: !!pending[n.note], run: () => actOn(n.note, { type: "keptToArchive", target: n.note, id: k.name }) },
+            ],
           })),
         ];
-        return <ListDialog title={`Versions of ${n.note.split("/").pop().replace(/\.md$/, "")}`} text="To Archive moves a kept form into Archive, where Restore puts it on the reMarkable as a document of its own. It then no longer comes back with a switch." items={items} onClose={() => setVersions(null)} />;
+        return <ListDialog title={`Versions of ${nameOf(n.note)}`} text="Download saves a kept form as an .rmdoc file, which the web app's upload takes. To Archive moves a kept form into Archive, where Restore puts it on the reMarkable as a document of its own. It then no longer comes back with a switch." items={items} onClose={() => setVersions(null)} />;
       })()}
       {list && <ListDialog title={list.title} text={list.text} items={list.items} extra={list.extra} onClose={() => setList(null)} />}
     </IntegrationPage>

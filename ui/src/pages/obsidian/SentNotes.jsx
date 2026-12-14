@@ -63,7 +63,7 @@ export default function SentNotes({ sent, paused, pending, onSwitch, onArchive, 
         <More label="How it works">
           <p>Each note is on the reMarkable as a PDF or as a notebook you can type in. Click the other form to switch: what you type in the notebook goes into the note. Tables, images and code show as a one-line stand-in and stay as they are.</p>
           <p>Archive, in a note's menu, takes its copy off the reMarkable into this server's Archive. The note stays in the vault.</p>
-          <p>A note marked "+ notebook" or "+ PDF" has its other form kept on this server: a switch took it off the reMarkable with everything written on it. Versions, in its menu, lists what is kept.</p>
+          <p>A note marked "+ notebook" or "+ PDF" has its other form kept on this server: a switch took it off the reMarkable with everything written on it. Versions, in its menu, lists what is kept, to download or to move into Archive.</p>
         </More>
       </div>
       {paused && <p className="sn-paused muted">Everything is paused: turn Pause everything off to switch a note.</p>}
