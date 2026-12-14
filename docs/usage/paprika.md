@@ -81,7 +81,7 @@ login, and **Advanced**, closed until asked for. A setting says itself in one li
 | Status | A dot before the page's name: filled while it runs, a ring when Paprika asked for a pause, a square when the last check failed (its words are in its tooltip). Below it: why a check failed, or until when Paprika asked for a pause; when Paprika was last asked; whether the app is open; how many items the pantry and each list hold; changes on their way to Paprika. **Check now** asks Paprika at once |
 | The app on the reMarkable | The guide above: the app, `config.qml` with a token, and the commands that put both on the reMarkable. Its heading says whether the app has asked |
 | Account | The Paprika login. **Change the login** signs in again; another account replaces the lists of this one |
-| Advanced: While the app is open | How often Paprika is asked whether something changed: every minute unless set otherwise, or only when the app's refresh button is tapped |
+| Advanced: While the app is open | How often Paprika is asked whether something changed: every minute unless set otherwise, or **On refresh**: only when the app's refresh button is tapped |
 | Advanced: While the app is closed | The same while nobody looks: every 15 minutes unless set otherwise, or never. The app asks Paprika when it opens |
 | Advanced: the monitor and Disconnect | An address called after every good check, at most once a minute (an [Uptime Kuma](https://github.com/louislam/uptime-kuma) push monitor, for example); **Disconnect** |
 
