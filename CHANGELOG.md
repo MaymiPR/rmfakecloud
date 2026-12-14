@@ -9,6 +9,10 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **Obsidian:** a vault that still has ink notes and note folders from before the Handwriting section can be folded
+  into one note per note. The Obsidian page says so, lists what would change, and folds on one button: each note's
+  earlier handwriting is shown in the note, the note moves back out of its folder, and the ink notes and their
+  drawings leave the vault. What leaves is saved on the server first as one zip, offered under **Advanced**.
 - `LISTEN_ADDRESS` sets the address the HTTP and MQTT listeners bind (default `0.0.0.0`, as before). The end to
   end and parity runs and the screenshot script bind `127.0.0.1`, so a check run does not open ports to the network.
 - **Create your account:** a server with no account opens on a page that makes the first one, its administrator,

@@ -263,9 +263,13 @@ pub struct FormInk {
     pub pages: Vec<usize>,
     /// the files drawn for it in the vault: a notebook's page images in page order, or the PDF
     pub files: Vec<String>,
+    /// what the section calls it, for handwriting of a document that is no longer on the reMarkable ("Earlier PDF")
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub label: String,
 }
 
-/// A note's handwriting section: what it shows of each form ("notebook", "pdf").
+/// A note's handwriting section: what it shows of each form ("notebook", "pdf"), and of documents that are no
+/// longer on the reMarkable (any other name, each with a label).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct NoteInk {
