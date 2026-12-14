@@ -774,6 +774,85 @@ struct ArchiveReq {
     id: String,
 }
 
+/// GET /api/v1/status (also /obsidian/api/status): what the reMarkable's Home cloud panel shows. Anyone learns that
+/// the server answers and its version, nothing more; with the menu's token (`Authorization: Bearer <token>`) also
+/// whether the account's Obsidian sync is paused. A token that is sent and refused is a 401, so the panel can say so.
+async fn tablet_status(State(app): State<S>, headers: HeaderMap) -> Response {
+    let mut v = json!({"ok": true, "version": env!("CARGO_PKG_VERSION")});
+    if headers.contains_key("authorization") {
+        let (_, r) = match menu_user(&app, &headers) {
+            Ok(x) => x,
+            Err(resp) => return resp,
+        };
+        // the engine when it is free, else what the last pass wrote: a pass in progress never holds the panel up
+        let paused = match r.engine.try_lock() {
+            Ok(g) => g.as_ref().map(|e| e.settings.paused),
+            Err(_) => r.status.lock().unwrap()["paused"].as_bool(),
+        };
+        v["paused"] = paused.unwrap_or(false).into();
+    }
+    no_store(Json(v).into_response())
+}
+
+fn no_store(mut r: Response) -> Response {
+    r.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+    r
+}
+
+#[derive(Deserialize)]
+struct PauseReq {
+    paused: bool,
+}
+
+/// POST /obsidian/api/pause {"paused": true|false} with the menu's token: the Home cloud panel's "Pause Obsidian sync",
+/// the same setting as "Pause everything" on the web ui's Obsidian page. Answers {"ok", "paused"}.
+async fn tablet_pause(State(app): State<S>, headers: HeaderMap, body: Bytes) -> Response {
+    let (_, r) = match menu_user(&app, &headers) {
+        Ok(x) => x,
+        Err(resp) => return resp,
+    };
+    let p: PauseReq = match serde_json::from_slice(&body) {
+        Ok(p) => p,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
+    r.menu_asked("Pause from the Home cloud panel");
+    let mut g = match tokio::time::timeout(Duration::from_secs(60), r.engine.lock()).await {
+        Ok(g) => g,
+        Err(_) => return err(StatusCode::SERVICE_UNAVAILABLE, "the Obsidian sync is busy; try again in a moment"),
+    };
+    let Some(e) = g.as_mut() else { return err(StatusCode::SERVICE_UNAVAILABLE, "the server is still starting; try again in a moment") };
+    e.begin(format!("menu {}", request_id()));
+    e.audit(format!("asked for: {} from the reMarkable", if p.paused { "pause" } else { "resume" }));
+    let res = set_paused(e, p.paused).await;
+    if let Err(x) = &res {
+        e.audit(format!("refused: {x:#}"));
+    }
+    e.save_state();
+    *r.status.lock().unwrap() = e.status.clone();
+    drop(g);
+    r.wake.notify_one();
+    match res {
+        Ok(paused) => no_store(Json(json!({"ok": true, "paused": paused})).into_response()),
+        Err(x) => err(StatusCode::BAD_GATEWAY, format!("{x:#}")),
+    }
+}
+
+/// Turns "Pause everything" on or off in the vault's settings, keeping every other setting as it is.
+async fn set_paused(e: &mut Engine, paused: bool) -> anyhow::Result<bool> {
+    e.refresh_index().await?;
+    e.read_settings().await;
+    if e.settings.paused == paused {
+        return Ok(paused);
+    }
+    let mut v = e.settings.to_json(&e.settings_raw);
+    v["paused"] = paused.into();
+    let s = state::Settings::from_json(&v);
+    e.settings_raw = v;
+    e.write_settings(s).await?;
+    e.say(if paused { "Settings: paused from the reMarkable" } else { "Settings: no longer paused, from the reMarkable" });
+    Ok(e.settings.paused)
+}
+
 /// POST /obsidian/api/archive {"id"} with "Authorization: Bearer <token>": "Archive" in the reMarkable's More menu.
 /// Any document goes to this server's archive; a note or notebook it belongs to stays in the vault and stops syncing.
 async fn tablet_archive(State(app): State<S>, headers: HeaderMap, body: Bytes) -> Response {
@@ -826,6 +905,9 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/obsidian/folded/{name}", get(folded))
         .route("/obsidian/api/switch", post(tablet_switch))
         .route("/obsidian/api/archive", post(tablet_archive))
+        .route("/obsidian/api/pause", post(tablet_pause))
+        .route("/obsidian/api/status", get(tablet_status))
+        .route("/api/v1/status", get(tablet_status))
         .route("/obsidian/api/health", get(|| async { Json(json!({"ok": true})) }))
 }
 

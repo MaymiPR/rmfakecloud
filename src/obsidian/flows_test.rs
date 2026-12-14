@@ -1293,3 +1293,82 @@ async fn what_the_tablet_emails_to_the_vault_lands_in_the_inbox() {
     let found = e.vault.find("Inbox/reMarkable/Week- plan 2.pdf").await.unwrap().unwrap();
     assert_eq!(e.vault.read(&found).await.unwrap(), b"%PDF-1.4 newer");
 }
+
+#[tokio::test]
+async fn the_home_cloud_panel_reads_the_status_and_pauses_the_sync() {
+    use serde_json::{json, Value};
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url, couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, ..Default::default() };
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = crate::config::Config::for_tests();
+    cfg.data_dir = dir.path().to_path_buf();
+    let app = crate::api::App::new(Arc::new(cfg)).unwrap();
+    let uid = "panel";
+    app.st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    app.st.create_empty_root(uid).unwrap();
+    let token = "t".repeat(40);
+    app.obsidian.save_config(uid, &super::Config { link, token_sha256: super::sha256(&token), heartbeat: String::new() }).unwrap();
+    app.obsidian.launch(uid);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = crate::api::router(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let http = reqwest::Client::new();
+    let get = |path: &'static str, token: Option<String>| {
+        let (http, base) = (http.clone(), base.clone());
+        async move {
+            let mut rq = http.get(format!("{base}{path}"));
+            if let Some(t) = token {
+                rq = rq.bearer_auth(t);
+            }
+            let r = rq.send().await.unwrap();
+            if r.status() == 200 {
+                assert_eq!(r.headers()["cache-control"], "no-store");
+            }
+            (r.status().as_u16(), r.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    let pause = |to: bool, token: String| {
+        let (http, base) = (http.clone(), base.clone());
+        async move {
+            let r = http.post(format!("{base}/obsidian/api/pause")).bearer_auth(token).json(&json!({"paused": to})).send().await.unwrap();
+            (r.status().as_u16(), r.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+
+    // anyone: that it answers and its version, nothing of an account
+    let (code, v) = get("/api/v1/status", None).await;
+    assert_eq!(code, 200);
+    assert_eq!(v, json!({"ok": true, "version": env!("CARGO_PKG_VERSION")}));
+    // a token that is refused says so
+    assert_eq!(get("/api/v1/status", Some("x".repeat(40))).await.0, 401);
+    assert_eq!(pause(true, "x".repeat(40)).await.0, 401);
+    // with the menu's token: the pause state, from either address
+    let mut opened = false;
+    for _ in 0..100 {
+        if app.obsidian.runner(uid).is_some_and(|r| r.engine.try_lock().is_ok_and(|g| g.is_some())) {
+            opened = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(opened, "the vault opens");
+    let (code, v) = get("/obsidian/api/status", Some(token.clone())).await;
+    assert_eq!((code, &v["paused"]), (200, &json!(false)), "{v}");
+    let (code, v) = pause(true, token.clone()).await;
+    assert_eq!((code, &v), (200, &json!({"ok": true, "paused": true})), "{v}");
+    assert_eq!(get("/api/v1/status", Some(token.clone())).await.1["paused"], json!(true));
+    // the same setting as the web ui's "Pause everything", kept in the vault's settings
+    let r = app.obsidian.runner(uid).unwrap();
+    assert!(r.engine.lock().await.as_ref().unwrap().settings.paused);
+    let (code, v) = pause(false, token.clone()).await;
+    assert_eq!((code, &v["paused"]), (200, &json!(false)), "{v}");
+    assert_eq!(get("/api/v1/status", Some(token)).await.1["paused"], json!(false));
+    app.obsidian.stop(uid);
+}
