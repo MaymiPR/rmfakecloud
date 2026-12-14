@@ -96,7 +96,7 @@ async fn the_flows_against_couchdb() {
     let raw = files.iter().find(|(k, _)| k.ends_with(".rm")).unwrap().1;
     assert_eq!(rmtext::page_text(raw).unwrap().0, "# Plan\n- [x] milk\nnew line\nHello **there**", "new words go first, their bold follows");
     // the bold follows once its words are there
-    for nb in e.state.notebooks.values_mut() {
+    for nb in e.notes.notebooks.values_mut() {
         for p in nb.pages.values_mut() {
             p.format_after = Some(1.0);
         }
@@ -309,7 +309,7 @@ async fn the_flows_against_couchdb() {
     st.restore_document(uid, &shelf).expect("the note's copy is in the server's archive");
     e.run_once().await.unwrap();
     assert!(!e.notes["Notes/Shelf.md"].dropped && !e.notes["Notes/Shelf.md"].archived, "{:?}", e.log);
-    assert!(!e.state.notebooks[month].archived && e.exists(month_cover));
+    assert!(!e.notes.notebooks[month].archived && e.exists(month_cover));
     assert_eq!(e.sent_for_doc(&shelf).as_deref(), Some("Notes/Shelf.md"));
     assert_eq!(e.switch_note("Notes/Shelf.md", "toggle").await.unwrap().0, "notebook");
 
@@ -585,6 +585,18 @@ async fn the_flows_against_couchdb() {
         e.run_once().await.unwrap();
     }
     assert!(!e.notes.is_empty() && written(&e) == before, "{:?} then {:?}: {:?}", before, written(&e), e.log.iter().rev().take(6).collect::<Vec<_>>());
+
+    // a notebook page waiting for its formatting step is in the records, and the next pass is timed by it
+    let waits = e.next_due();
+    let (id, mut nb) = e.notes.notebooks.iter().find(|(_, n)| !n.pages.is_empty()).map(|(k, v)| (k.clone(), v.clone())).expect("a notebook with pages is recorded");
+    assert!(e.state.notebooks.is_empty());
+    let page = nb.pages.keys().next().unwrap().clone();
+    nb.pages.get_mut(&page).unwrap().format_after = Some(super::state::now());
+    let was = e.notes.notebooks.insert(id.clone(), nb).unwrap();
+    // a step that is due makes the next pass come in half a second (sooner only when something else is due sooner)
+    let want = waits.map_or(0.5, |w| w.min(0.5));
+    assert!(e.next_due().is_some_and(|s| (s - want).abs() < 0.1), "{waits:?} {:?}", e.next_due());
+    e.notes.notebooks.insert(id, was);
 
     // a note ending in empty lines: the reMarkable shows the page without them
     e.vault.write("Notes/Blank.md", b"Line\n\n", OLD).await.unwrap();
