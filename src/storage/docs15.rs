@@ -666,6 +666,27 @@ mod tests {
     }
 
     #[test]
+    fn the_tree_is_read_from_disk_only_when_the_file_changed() {
+        let (_d, s) = storage();
+        let doc = upload(&s, "a.pdf", b"%PDF a");
+        let path = s.user_path("u").unwrap().join(".tree");
+        let first = s.cached_tree("u").unwrap();
+        // the same size and time: the copy in memory is used, and the file is left as it is
+        let meta = std::fs::metadata(&path).unwrap();
+        std::fs::write(&path, vec![b'x'; meta.len() as usize]).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(meta.modified().unwrap()).unwrap();
+        assert_eq!(s.cached_tree("u").unwrap().find_doc(&doc.id).unwrap().meta.document_name, "a");
+        assert!(std::fs::read(&path).unwrap().iter().all(|&b| b == b'x'));
+        // a file changed by someone else is read again (here: damaged, so it is rebuilt from the blobs)
+        std::fs::write(&path, b"x").unwrap();
+        assert_eq!(s.cached_tree("u").unwrap().hash, first.hash);
+        assert!(std::fs::read(&path).unwrap().starts_with(b"{"));
+        // a change of the library is seen at once
+        s.update_blob_document("u", &doc.id, "b", "").unwrap();
+        assert_eq!(s.cached_tree("u").unwrap().find_doc(&doc.id).unwrap().meta.document_name, "b");
+    }
+
+    #[test]
     fn readers_after_a_commit_refresh_the_cache_together() {
         let (_d, s) = storage();
         for i in 0..20 {

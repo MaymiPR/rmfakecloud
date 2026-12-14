@@ -3,7 +3,7 @@
 //! The generation is derived from the size of `.root.history`: every root update appends one
 //! 86 byte line (`<RFC3339 time> <64 hex hash>\n`).
 
-use super::{tree, write_atomic, Storage};
+use super::{file_stamp, tree, write_atomic, Storage};
 use crate::config::STORAGE_EXPIRATION_MINUTES;
 use crate::util::{crc_to_b64, sanitize};
 use anyhow::{anyhow, bail, Result};
@@ -251,16 +251,27 @@ impl Storage {
         Ok(self.user_path(uid)?.join(CACHED_TREE))
     }
 
-    /// The user's tree, refreshed from the blobs when the root changed.
+    /// The user's tree, refreshed from the blobs when the root changed. It is kept in memory, and read from `.tree`
+    /// again only when that file is not the one last read or written here.
     pub fn cached_tree(&self, uid: &str) -> Result<tree::HashTree> {
         let cache = self.tree_cache_path(uid)?;
         // one refresh at a time per user: after a commit every reader finds the cache behind and would save it
         let lock = self.tree_lock(uid);
-        let _g = lock.lock().unwrap();
-        let mut t = tree::HashTree::load(&cache);
+        let mut kept = lock.lock().unwrap();
+        let stamp = file_stamp(&cache);
+        let mut t = match kept.take() {
+            Some((s, t)) if Some(s) == stamp => t,
+            _ => tree::HashTree::load(&cache),
+        };
         t.schema_version = self.cfg.hash_schema_version.clone();
-        if t.mirror(&self.blobs(uid))? {
+        let stamp = if t.mirror(&self.blobs(uid))? {
             t.save(&cache)?;
+            file_stamp(&cache)
+        } else {
+            stamp
+        };
+        if let Some(s) = stamp {
+            *kept = Some((s, t.clone()));
         }
         Ok(t)
     }
