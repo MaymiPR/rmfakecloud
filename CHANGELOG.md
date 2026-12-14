@@ -9,6 +9,8 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **reMarkable:** `tablet/pairing-3.29.qmd` pairs the reMarkable with a code from
+  `/home/root/.config/homecloud/pair-code` when it shows **Pair your device**, so no code is typed.
 - **Obsidian:** `GET /api/v1/status` tells a patch on the reMarkable that the server answers and its version, and,
   with the menu's token, whether the Obsidian sync is paused; `POST /obsidian/api/pause` turns **Pause everything**
   on or off from the reMarkable.

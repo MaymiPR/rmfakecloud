@@ -1,0 +1,61 @@
+; Pairing without typing: when the reMarkable shows "Pair your device" and the file
+; /home/root/.config/homecloud/pair-code holds a code, the page pairs with it at once, as if it had been typed. The
+; setup script of the web ui's "Add a tablet" page writes the file. The patch empties it before it tries, so a code
+; is never tried twice; the server's codes also work only once and only for five minutes. Typing a code works as
+; before.
+;
+; For reMarkable software 3.29.1.0 only. Needs xovi with qt-resource-rebuilder (its drop-in allows XHR on file://).
+; Install: copy this file to /home/root/xovi/exthome/qt-resource-rebuilder/ and restart xovi.
+; Remove:  delete the file and restart xovi.
+;
+; Hook points, checked against 3.29.1's OneTimeCodeSetupPageBase.qml: SetupBasePage#root with its states in
+; QtObject#internal, Component#pairingCodeInput > ArkControls.SetupPage, whose OneTimeCodeDisplay sets
+; root.state = internal.state_pairing and calls Authentication.legacyLogin(code); LinkProvider.isOnline (pageReady).
+; SPDX-License-Identifier: AGPL-3.0-only
+
+AFFECT /qt/qml/xofm/modules/userfrontend/qml/OneTimeCodeSetupPageBase.qml
+    TRAVERSE SetupBasePage#root
+        LOCATE AFTER ALL
+        INSERT {
+            // the code last read from the file, so a page shown again never tries the same one
+            QtObject {
+                id: homeCloudPairing
+                property string tried: ""
+                readonly property string path: "file:///home/root/.config/homecloud/pair-code"
+            }
+        }
+
+        TRAVERSE Component#pairingCodeInput
+            TRAVERSE ArkControls.SetupPage
+                LOCATE AFTER ALL
+                INSERT {
+                    Timer {
+                        interval: 1000
+                        repeat: true
+                        running: true
+                        onTriggered: {
+                            if (!LinkProvider.isOnline) return;
+                            stop();
+                            var read = new XMLHttpRequest();
+                            read.onreadystatechange = function () {
+                                if (read.readyState !== XMLHttpRequest.DONE) return;
+                                var code = String(read.responseText || "").trim().toLowerCase();
+                                if (!/^[a-z]{8}$/.test(code) || code === homeCloudPairing.tried) return;
+                                homeCloudPairing.tried = code;
+                                // emptied first: a code is never tried twice, even if pairing stops halfway
+                                var clear = new XMLHttpRequest();
+                                clear.open("PUT", homeCloudPairing.path);
+                                clear.send("");
+                                console.log("Home cloud: pairing with the code from pair-code");
+                                root.state = internal.state_pairing;
+                                Authentication.legacyLogin(code);
+                            };
+                            read.open("GET", homeCloudPairing.path);
+                            read.send();
+                        }
+                    }
+                }
+            END TRAVERSE
+        END TRAVERSE
+    END TRAVERSE
+END AFFECT
