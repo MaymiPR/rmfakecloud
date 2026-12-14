@@ -12,7 +12,7 @@
 //! Letters are drawn as outlines (Noto Sans), each one once per document and reused, with an invisible copy of the
 //! text on top so the reMarkable can search it. Code is set in the PDF standard font Courier.
 
-use crate::fonts::{self, Face};
+use rmapi::fonts::{self, Face};
 use anyhow::Result;
 use lopdf::{dictionary, Dictionary, Document, Object, Stream};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag as MdTag, TagEnd};

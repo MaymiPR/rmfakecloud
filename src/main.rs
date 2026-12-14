@@ -8,7 +8,6 @@ mod db;
 mod email;
 mod events;
 mod export;
-mod fonts;
 mod hub;
 mod hwr;
 mod integrations;
