@@ -31,6 +31,8 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Sign-in:** an account name typed with characters the server leaves out, such as a space, signs in to the account
+  saved without them ("Admin Test" to AdminTest), and **Create your account** shows the name as it is saved.
 - **Sync:** a document's size in a root the server writes (web ui edits, Obsidian, Archive) is again the sum of its
   files, as the reMarkable counts it, so the reMarkable no longer finds "mismatched size" and uploads its whole
   library after each of them.
