@@ -311,6 +311,17 @@ reMarkable:
 The note it came from or went to stays in the vault and no longer syncs; it is listed under **Removing**, **No longer
 synced**, where **Sync again** sends a new copy.
 
+## Status and pause for the reMarkable
+
+Two more addresses answer a patch on the reMarkable, such as a panel in its cloud settings:
+
+- `GET /api/v1/status` (also `/obsidian/api/status`) answers `{"ok": true, "version": "..."}` to anyone, and nothing
+  about an account. With the switch's token as `Authorization: Bearer <token>` it adds `"paused"`: whether
+  **Pause everything** is on. A token the server refuses gets 401.
+- `POST /obsidian/api/pause` with `{"paused": true}` or `{"paused": false}` and the same token turns **Pause
+  everything** on or off, as the Obsidian settings do, and answers `{"ok": true, "paused": ...}`. The log says it was
+  asked for from the reMarkable.
+
 ## A state file that cannot be read
 
 The server keeps what it synced in `users/<name>/obsidian/state.json` and `users/<name>/notes/records.json`, and
