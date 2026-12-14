@@ -37,6 +37,8 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 226
+  units an inch. New notebook pages are its blank page, byte for byte the Paper Pro Move's.
 - **Obsidian:** what is written on a note's PDF stays on the PDF. When the note changes, and at **Back to PDF**
   after **Edit as notebook**, the new PDF gets the handwriting of the one before, each page's on the page of the
   same number. Before, the new PDF was blank and the one written on left the reMarkable. Handwriting whose page the

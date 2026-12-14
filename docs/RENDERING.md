@@ -14,9 +14,8 @@ The server draws with the [rmapi library](https://github.com/MaymiPR/rmapi-rs). 
 without its ink, and the rest of the document is still drawn.
 
 A PDF comes out with its pages in the order the reMarkable shows them: a page added on the reMarkable is a sheet with
-its template, a deleted page is left out. Ink on a PDF page is centred on the page horizontally, at the scale that fits
-the reMarkable's paper to the page; this has not been checked against an annotated PDF from a reMarkable yet. A
-notebook with no ink comes out as its blank sheets.
+its template, a deleted page is left out. Ink on a PDF page is placed at 226 units an inch, centred on the page
+horizontally and measured from its top, as the reMarkable places it. A notebook with no ink comes out as its blank sheets.
 
 ## What is drawn
 
