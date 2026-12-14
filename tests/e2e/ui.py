@@ -42,7 +42,7 @@ with sync_playwright() as p:
         return page.locator("tr", has_text=name).first
 
     def kind(name):
-        page.locator("dialog").get_by_role("radio", name=name).click()
+        page.locator("dialog").get_by_role("radio", name=name, exact=True).click()
 
     def row_action(name, action):
         row(name).get_by_role("button", name="Actions for " + name).click()
@@ -514,6 +514,10 @@ with sync_playwright() as p:
     page.locator("dialog").get_by_role("button", name="Remove").click()
     page.wait_for_selector("text=No integrations yet", timeout=15000)
     check(True, "an integration is removed")
+    page.get_by_role("button", name="Add integration").click()
+    kind("Obsidian vault inbox")
+    check("Inbox/reMarkable" in page.locator("dialog p.muted").inner_text() and page.locator("dialog input[name=endpoint]").count() == 0, "the vault inbox needs no address and says where a shared page goes")
+    page.locator("dialog").get_by_role("button", name="Cancel").click()
 
     # Sent notes, made for many: the Obsidian page with a vault's answer put in its place (no vault is needed)
     # its own name: `sent` above is still filled by a request listener, which would add the page's requests to the list

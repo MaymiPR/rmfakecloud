@@ -18,6 +18,7 @@ const providers = {
   localfs: "Folder on the server",
   slack: "Slack",
   webhook: "Messaging webhook",
+  vaultinbox: "Obsidian vault inbox",
   ics: "Calendar (ICS)",
   obsidian: "Obsidian vault",
   paprika: "Paprika (pantry and groceries)",
@@ -282,6 +283,11 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, taken }) {
       {p === "slack" && text("accesstoken", "Bot token", { type: "password", autoComplete: "off", placeholder: "xoxb-..." })}
       {p === "slack" && text("channel", "Channel ID", { placeholder: "C0123456789" })}
       {p === "webhook" && text("endpoint", "Webhook address", { placeholder: "https://automation.example.com/webhook/123" })}
+      {p === "vaultinbox" && (
+        <p className="muted">{taken.obsidian
+          ? "A page shared to it on the reMarkable goes into Inbox/reMarkable in your Obsidian vault, with a note that shows it."
+          : "Connect Obsidian first: a page shared to it goes into Inbox/reMarkable in your vault."}</p>
+      )}
     </Dialog>
   );
 }

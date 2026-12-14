@@ -21,6 +21,9 @@ pub const GOOGLE: &str = "google";
 pub const ONEDRIVE: &str = "onedrive";
 pub const LOCALFS: &str = "localfs";
 pub const ICS: &str = "ics";
+/// Messaging into the user's Obsidian vault: a shared page goes into `Inbox/reMarkable/` (served by the API, which
+/// reaches the vault).
+pub const VAULT_INBOX: &str = "vaultinbox";
 pub(crate) const ROOT_FOLDER: &str = "root";
 
 #[derive(Clone, Debug, Serialize)]
@@ -92,7 +95,7 @@ pub struct IntegrationMetadata {
 /// The tablet only knows the official providers, so ours are reported under their names.
 fn tablet_provider_name(n: &str) -> &str {
     match n {
-        WEBHOOK | SLACK => "Slack",
+        WEBHOOK | SLACK | VAULT_INBOX => "Slack",
         FTP | DROPBOX => "Dropbox",
         GOOGLE | LOCALFS | WEBDAV => "GoogleDrive",
         ONEDRIVE => "OneDrive",
@@ -103,7 +106,7 @@ fn tablet_provider_name(n: &str) -> &str {
 
 pub fn provider_type(n: &str) -> &str {
     match n {
-        WEBHOOK | SLACK => "Messaging",
+        WEBHOOK | SLACK | VAULT_INBOX => "Messaging",
         FTP | DROPBOX | LOCALFS | WEBDAV | GOOGLE | ONEDRIVE => "Storage",
         ICS => "Calendar",
         other => other,
@@ -851,12 +854,12 @@ mod tests {
     #[test]
     fn provider_names_for_the_tablet() {
         let mut u = User::new("u", "p").unwrap();
-        for (i, p) in [WEBDAV, FTP, LOCALFS, WEBHOOK, ICS].iter().enumerate() {
+        for (i, p) in [WEBDAV, FTP, LOCALFS, WEBHOOK, ICS, VAULT_INBOX].iter().enumerate() {
             u.integrations.push(IntegrationConfig { id: i.to_string(), provider: p.to_string(), name: p.to_string(), ..Default::default() });
         }
         let l = list(&u);
         let got: Vec<(&str, &str)> = l.iter().map(|i| (i.provider.as_str(), i.provider_type.as_str())).collect();
-        assert_eq!(got, [("GoogleDrive", "Storage"), ("Dropbox", "Storage"), ("GoogleDrive", "Storage"), ("Slack", "Messaging"), ("IcsCalendar", "Calendar")]);
+        assert_eq!(got, [("GoogleDrive", "Storage"), ("Dropbox", "Storage"), ("GoogleDrive", "Storage"), ("Slack", "Messaging"), ("IcsCalendar", "Calendar"), ("Slack", "Messaging")]);
         assert_eq!(serde_json::to_value(&l[0]).unwrap()["added"], "0001-01-01T00:00:00Z");
     }
 }

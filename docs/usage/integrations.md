@@ -20,6 +20,7 @@ sit beside the setting's name; longer ones are listed below it.
 | FTP | An FTP server: `ftp.example.com:21`, `ftpes://ftp.example.com` for TLS on the same port, `ftps://ftp.example.com` for TLS on port 990. Active transfers if the server needs them |
 | Folder on the server | A folder on the server's machine (see below) |
 | Messaging webhook | Sends a page to an address of yours (see below) |
+| Obsidian vault inbox | Puts a page into `Inbox/reMarkable/` of your linked Obsidian vault ([obsidian.md](obsidian.md#from-the-remarkable-into-the-vaults-inbox)) |
 | Calendar (ICS) | Shows the events of a calendar feed on the reMarkable |
 | Dropbox, Google Drive, OneDrive | Your account there, connected by signing in (see below) |
 | Slack | Posts a page to a channel of your workspace (see below) |

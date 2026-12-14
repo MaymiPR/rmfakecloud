@@ -15,7 +15,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{any, get, post, put};
 use axum::{Json, Router};
 use base64::Engine;
 use chrono::{DateTime, Utc};
@@ -88,6 +88,7 @@ pub fn routes() -> Router<S> {
         .route("/integrations/v2/storage/{integration}/files/{file}", big(get(integration_file).post(integration_upload)))
         .route("/integrations/v2/messaging/{integration}/message", big(post(integration_message)))
         .route("/integrations/v2/calendars/{integration}/events", get(integration_calendar))
+        .route("/integrations/{*rest}", any(integration_unknown))
         .route("/api/v1/signed-urls/downloads", post(blob_url_download))
         .route("/api/v1/signed-urls/uploads", post(blob_url_upload))
         .route("/api/v1/sync-complete", post(sync_complete))
@@ -1135,6 +1136,9 @@ async fn integrations_list(State(app): State<S>, d: Device, headers: HeaderMap) 
     if !supports_calendar(ua) {
         list.retain(|i| i.provider_type != "Calendar");
     }
+    // what the reMarkable is shown, to tell why an integration it should list does not appear
+    let kinds: Vec<String> = list.iter().map(|i| format!("{} {}", i.provider_type, i.provider)).collect();
+    tracing::info!("the reMarkable ({ua}) asked for its integrations: {}", if kinds.is_empty() { "none".to_string() } else { kinds.join(", ") });
     Json(json!({ "integrations": if list.is_empty() { Value::Null } else { json!(list) } })).into_response()
 }
 
@@ -1224,18 +1228,27 @@ async fn integration_message(State(app): State<S>, d: Device, Path(integration):
         _ => return err500("can't get integration"),
     };
     let (mut attachment, mut data) = (None, None);
+    let mut seen: Vec<String> = Vec::new();
     loop {
         let field = match form.next_field().await {
             Ok(Some(f)) => f,
             Ok(None) => break,
             Err(_) => return bad_req("not multiform"),
         };
-        match field.name().unwrap_or("") {
+        let name = field.name().unwrap_or("").to_string();
+        seen.push(match field.content_type() {
+            Some(t) => format!("{name} ({t})"),
+            None => name.clone(),
+        });
+        match name.as_str() {
             "attachment" if attachment.is_none() => attachment = field.bytes().await.ok(),
             "data" if data.is_none() => data = field.text().await.ok(),
             _ => {}
         }
     }
+    // names only, never what is in them: the form and the keys of its data, as the reMarkable sends them
+    let keys: Vec<String> = data.as_deref().and_then(|d| serde_json::from_str::<Value>(d).ok()).and_then(|v| v.as_object().map(|o| o.keys().cloned().collect())).unwrap_or_default();
+    tracing::info!("the reMarkable shared a page to the {} integration with the fields: {}; data keys: {}", cfg.provider, seen.join(", "), if keys.is_empty() { "none".to_string() } else { keys.join(", ") });
     let Some(attachment) = attachment else { return bad_req("no attachment") };
     // the screenshot is forwarded as png, whatever (decodable) image the tablet sent
     let png = match image::load_from_memory(&attachment) {
@@ -1249,6 +1262,18 @@ async fn integration_message(State(app): State<S>, d: Device, Path(integration):
         Err(_) => return bad_req("unable to decode attachment"),
     };
     let Some(data) = data else { return bad_req("missing data") };
+    if cfg.provider == integrations::VAULT_INBOX {
+        return match app.obsidian.save_page_to_inbox(&d.uid, &png, &shared_text(&data)).await {
+            Ok((image, _note)) => {
+                app.events.publish(&d.uid, "obsidian.inbox", json!({"path": image}));
+                Json(json!({ "id": image })).into_response()
+            }
+            Err(e) => {
+                tracing::warn!("the reMarkable shared a page to the vault inbox, but it could not be written: {e:#}");
+                bad_req("unable to send the message")
+            }
+        };
+    }
     // normalize to the shape the Go server forwarded: {"destinations": [...]}
     let destinations = serde_json::from_str::<Value>(&data).ok().and_then(|v| v.get("destinations").cloned()).unwrap_or(Value::Null);
     match integrations::send_message(&cfg, json!({ "destinations": destinations }).to_string(), png).await {
@@ -1258,6 +1283,20 @@ async fn integration_message(State(app): State<S>, d: Device, Path(integration):
             bad_req("unable to send the message")
         }
     }
+}
+
+/// The text that came with a shared page, if its data carries one: the reMarkable's form is not known yet, so the
+/// usual names are tried.
+fn shared_text(data: &str) -> String {
+    let Ok(v) = serde_json::from_str::<Value>(data) else { return String::new() };
+    ["text", "message", "comment", "body", "note"].iter().find_map(|k| v.get(*k).and_then(|t| t.as_str()).map(str::to_string)).unwrap_or_default()
+}
+
+/// A request under `/integrations/` that this server does not serve: logged, to learn what the reMarkable asks for.
+async fn integration_unknown(_d: Device, method: axum::http::Method, uri: axum::http::Uri, headers: HeaderMap) -> Response {
+    let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("");
+    tracing::warn!("the reMarkable ({ua}) asked for {method} {}, which this server does not serve", uri.path());
+    status(StatusCode::NOT_FOUND)
 }
 
 async fn integration_calendar(State(app): State<S>, d: Device, Path(integration): Path<String>) -> Response {
@@ -1448,6 +1487,14 @@ mod tests {
         assert_eq!(inbox_name("Page 3", "", "image/png; charset=binary", b""), "Page 3.png");
         assert_eq!(inbox_name("", "Sketch", "", b"<svg xmlns"), "Sketch.svg");
         assert_eq!(inbox_name("notes.v2", "", "", b"??"), "notes.v2");
+    }
+
+    #[test]
+    fn the_text_of_a_shared_page_is_found_under_the_usual_names() {
+        assert_eq!(shared_text(r#"{"destinations":["a"],"message":"hello"}"#), "hello");
+        assert_eq!(shared_text(r#"{"text":"t","message":"m"}"#), "t");
+        assert_eq!(shared_text(r#"{"destinations":["a"]}"#), "");
+        assert_eq!(shared_text("not json"), "");
     }
 
     #[test]

@@ -824,6 +824,20 @@ impl Engine {
         Ok(out)
     }
 
+    /// A page the reMarkable shared to the vault inbox: its image, and a note beside it that shows it, with the
+    /// text that came with it. The paths of the image and the note.
+    pub async fn save_page_to_inbox(&mut self, png: &[u8], text: &str) -> Result<(String, String)> {
+        let stem = format!("reMarkable {}", chrono::Local::now().format("%Y-%m-%d %H%M%S"));
+        let image = self.save_to_inbox(&[(format!("{stem}.png"), png.to_vec())]).await?.remove(0);
+        let mut note = format!("![[{}]]\n", base_of(&image));
+        if !text.trim().is_empty() {
+            note = format!("{}\n\n{note}", text.trim());
+        }
+        let name = format!("{}.md", base_of(&image).trim_end_matches(".png"));
+        let note = self.save_to_inbox(&[(name, note.into_bytes())]).await?.remove(0);
+        Ok((image, note))
+    }
+
     // ---------------------------------------------------------------- conflicts
 
     /// Keeps the Obsidian side of a conflict beside the note, which holds the reMarkable's.
