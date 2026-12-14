@@ -5,7 +5,9 @@ import Icon from "../ui/Icon";
 import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
 import { useAuthState } from "../common/useAuthContext";
-import { PaprikaFields, paprikaState } from "./Paprika";
+import { IntegrationRow } from "../ui/integration";
+import { PaprikaFields } from "./Paprika";
+import { obsidianState, paprikaState } from "./integrationStates";
 
 const providers = {
   webdav: "WebDAV",
@@ -113,15 +115,6 @@ function SetupGuide({ provider }) {
       {g.note && <p className="muted">{g.note}</p>}
     </div>
   );
-}
-
-// A word on how the Obsidian sync is doing, beside its row.
-function obsidianState(o) {
-  const st = o.status && o.status.version ? o.status : null;
-  if (o.error || (st && !st.ok)) return ", the last sync failed";
-  if (st?.paused) return ", paused";
-  if (st?.waiting || st?.conflicts?.length) return ", waiting for you";
-  return st ? ", running" : "";
 }
 
 // Obsidian connects with Self-hosted LiveSync's setup URI: the vault's address and keys in one line.
@@ -334,7 +327,7 @@ export default function Integrations() {
       <div className="page-head">
         <div>
           <h1>Integrations</h1>
-          <p>Storage your tablet can browse and save to (WebDAV, FTP, Dropbox, Google Drive, OneDrive), Slack and webhooks it can send a page to, calendars it shows, an Obsidian vault kept in step with it, and the pantry and grocery lists of Paprika.</p>
+          <p>Storage your tablet browses and saves to, places it sends a page to, calendars it shows, an Obsidian vault and Paprika.</p>
         </div>
         <div className="actions">
           <button className="btn primary" onClick={() => setDialog({})}><Icon name="plus" />Add integration</button>
@@ -348,26 +341,12 @@ export default function Integrations() {
           <thead><tr><th>Name</th><th>Kind</th><th /></tr></thead>
           <tbody>
             {obsidian?.connected && (
-              <tr className="ob-open" onClick={() => history.push("/integrations/obsidian")}>
-                <td>
-                  <Link className="name-cell" to="/integrations/obsidian" onClick={(e) => e.stopPropagation()}>
-                    <Icon name="folder" /><span>Obsidian</span>
-                  </Link>
-                </td>
-                <td className="num">Obsidian vault ({obsidian.vault?.database}){obsidianState(obsidian)}</td>
-                <td className="row-actions"><Icon name="right" /></td>
-              </tr>
+              <IntegrationRow to="/integrations/obsidian" icon="folder" name="Obsidian" kind={`Obsidian vault (${obsidian.vault?.database})`}
+                state={{ mood: obsidianState(obsidian).mood, text: obsidianState(obsidian).word }} onOpen={() => history.push("/integrations/obsidian")} />
             )}
             {paprika?.connected && (
-              <tr className="ob-open pk-open" onClick={() => history.push("/integrations/paprika")}>
-                <td>
-                  <Link className="name-cell" to="/integrations/paprika" onClick={(e) => e.stopPropagation()}>
-                    <Icon name="plug" /><span>Paprika</span>
-                  </Link>
-                </td>
-                <td className="num">Paprika pantry and groceries ({paprika.email}){paprikaState(paprika)}</td>
-                <td className="row-actions"><Icon name="right" /></td>
-              </tr>
+              <IntegrationRow className="pk-open" to="/integrations/paprika" icon="plug" name="Paprika" kind={`Paprika pantry and groceries (${paprika.email})`}
+                state={{ mood: paprikaState(paprika).mood, text: paprikaState(paprika).word }} onOpen={() => history.push("/integrations/paprika")} />
             )}
             {list.map((i) => (
               <tr key={i.ID}>

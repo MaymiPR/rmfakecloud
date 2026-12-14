@@ -516,7 +516,7 @@ with sync_playwright() as p:
     check(page.get_by_role("switch", name="Keep the lists as a document").is_checked() and page.locator("input[name=paprikafolder]").input_value() == "Kitchen/Lists", "the page in the library stays on")
     page.goto(base + "/integrations")
     page.wait_for_selector("tr.pk-open", timeout=15000)
-    check("cook@example.com" in page.locator("tr.pk-open").inner_text() and "running" in page.locator("tr.pk-open").inner_text(), "Integrations lists Paprika with how it is doing")
+    check("cook@example.com" in page.locator("tr.pk-open").inner_text() and page.locator("tr.pk-open .ig-state.ok").inner_text() == "running", "Integrations lists Paprika with how it is doing")
     page.locator("tr.pk-open td.num").click()
     page.wait_for_url("**/integrations/paprika", timeout=15000)
     page.get_by_role("button", name="Disconnect").click()

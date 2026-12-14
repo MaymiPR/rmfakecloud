@@ -35,6 +35,8 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Integrations:** an integration with a page of its own (Obsidian, Paprika) says how it is doing in a mark beside
+  its row.
 - **Obsidian:** the log tells which request made which change. Every document the integration makes, moves,
   archives, trashes or deletes is a line with its id, and each line names the sync pass or the request it belongs
   to (the reMarkable's menu, the web app or the plugin), which is logged as it comes in and as it is answered. These

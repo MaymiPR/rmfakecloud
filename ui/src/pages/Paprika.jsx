@@ -120,15 +120,6 @@ function LoginDialog({ email, onClose, onSaved }) {
   );
 }
 
-// One line on how it is doing, for the row in Integrations too.
-export function paprikaState(o) {
-  const st = o.status;
-  if (!st) return "";
-  if (st.error) return ", the last check failed";
-  if (st.pausedUntil * 1000 > Date.now()) return ", paused by Paprika";
-  return st.loaded ? ", running" : ", starting";
-}
-
 function Status({ o }) {
   const st = o.status || {};
   const paused = st.pausedUntil * 1000 > Date.now();
