@@ -92,3 +92,11 @@ certificate authority, and no device on that network can reach reMarkable's clou
    to pair or connect, and type the code.
 
 **Check:** **Devices** lists the reMarkable, and the reMarkable's sync status shows no error.
+
+### Without typing the code
+
+[`tablet/pairing-3.29.qmd`](../../tablet/pairing-3.29.qmd) lets the reMarkable's **Pair your device** page, on
+software 3.29.1 with xovi, pair with a code from the file `/home/root/.config/homecloud/pair-code` instead of one
+typed in. The page reads the file when it opens and the reMarkable is online, empties it, and pairs with the code
+as if it had been typed; a code is tried once. The web ui's codes work once and for five minutes, so a code left
+in the file after that does nothing. Typing a code works as before.
