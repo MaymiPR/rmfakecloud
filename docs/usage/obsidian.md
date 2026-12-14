@@ -118,6 +118,29 @@ Handwriting has no page on the new PDF when its page lies past the new PDF's end
 between the PDF's own pages. That handwriting stays in the note, under **Earlier PDF, page N**, and the PDF it is on
 is kept with the note on this server. The log's line for the note says which pages.
 
+### A vault from before the Handwriting section
+
+Earlier versions of this server brought handwriting back as notes of their own: `<note> (ink).md`,
+`<note> (ink notebook).md` and one with a date for each document a switch or a change put away, in a folder named
+as the note, into which the note itself was moved. Their drawings were files directly under `reMarkable/Ink/`.
+
+A vault that still has them shows **Handwriting is shown inside each note now** on the Obsidian page.
+**Show what would change** lists, note by note, what the fold does, and changes nothing. **Fold into one note
+each** does it:
+
+| Before | After |
+|---|---|
+| `<folders>/<note>/<note>.md` | `<folders>/<note>.md`, when nothing else of yours is in the folder and no other note has that name |
+| `<note> (ink).md` or `<note> (ink notebook).md` of the document on the reMarkable | taken out; the note's section draws that document itself |
+| An ink note with a date, or one of a document that is no longer on the reMarkable | taken out; its pages are shown in the note's section as **Earlier notebook 2026-12-13 1417, page 2** (or **Earlier PDF**, **Older PDF**, **Older notebook**) |
+| The drawings those ink notes showed, under `reMarkable/Ink/` | taken out; the ones still shown move to `reMarkable/Ink/<folders>/<note>/` |
+| An ink note whose note is gone or is no longer sent | left as it is, with its drawings |
+
+Everything the fold takes out of the vault is saved first, as one zip on this server with each file at the path it
+had and a list of what was done (`FOLDED.txt`). **Advanced** offers it as a download: unzipped into the vault, the
+files are back where they were. The fold writes one line per note to the server's log. A note that stays in its
+folder keeps syncing there.
+
 The reMarkable folders **Obsidian** and **Kitchen** (rMPaprika's recipes) are never brought into the vault. A notebook
 whose note starts with the front matter `remarkable: frozen` is left as it is.
 
@@ -152,6 +175,12 @@ same way, and **Back to PDF** puts what was written on it onto the new PDF, page
 a second copy of a note. The handwriting of either form stays in the note's
 **Handwriting** section. A form kept this way is not listed on the **Archive** page. It goes there when its note is
 deleted or is no longer sent, so that nothing written on is deleted with a note.
+
+In the Obsidian settings, **Notes and notebooks**, **Sent notes**, a note whose other form is kept is marked
+**+ notebook** or **+ PDF**, and **Versions** under its name lists what is kept with it and since when: the notebook
+that **Edit as notebook** brings back, the PDF whose handwriting goes onto the next PDF, and any put away earlier.
+**To Archive** moves one into **Archive**, where **Restore** puts it on the reMarkable as a document of its own;
+it then no longer comes back with a switch.
 
 The plugin's **Edit as notebook** on a note that is not on the reMarkable yet (one written a moment ago, in a
 folder that is sent) waits for the note to be sent and is carried out in that same pass. A switch that has waited

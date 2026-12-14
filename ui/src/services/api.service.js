@@ -207,6 +207,15 @@ class ApiServices {
     return fetch(`${constants.ROOT_URL}/paprika/token`, { method: "POST", headers: this.header() })
       .then(async (r) => { await handleError(r); return r.json(); });
   }
+  obsidianFoldPlan() { return this.getJson("obsidian/fold"); }
+  obsidianFold() {
+    return fetch(`${constants.ROOT_URL}/obsidian/fold`, { method: "POST", headers: this.header() })
+      .then(async (r) => { await handleError(r); return r.json(); });
+  }
+  obsidianFolded(name) {
+    return fetch(`${constants.ROOT_URL}/obsidian/folded/${encodeURIComponent(name)}`, { headers: this.header() })
+      .then(async (r) => { await handleError(r); return r.blob(); });
+  }
   obsidianMigrate(text) {
     return fetch(`${constants.ROOT_URL}/obsidian/migrate`, { method: "POST", headers: this.header(), body: text })
       .then(async (r) => { await handleError(r); return r.json(); });

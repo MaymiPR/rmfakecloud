@@ -26,7 +26,7 @@ const INK_PDF: &str = "PDF.pdf";
 /// A kept PDF whose handwriting found no page on the PDF that followed it.
 const INK_EARLIER: &str = "Earlier PDF.pdf";
 const INK_VERSION: u32 = 7;
-static INK_NOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" \(ink( [^)]*)?\)$").unwrap());
+pub(super) static INK_NOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" \(ink( [^)]*)?\)$").unwrap());
 
 impl Engine {
     /// The note prepared for drawing, with every vault file it shows fetched.
@@ -159,7 +159,7 @@ impl Engine {
         let data = self.read(&file).await?;
         self.write(&to, &data).await?;
         self.delete(&file).await?;
-        shown.forms.insert("earlier".into(), FormInk { id: was.id, pages: left.to_vec(), files: vec![to] });
+        shown.forms.insert("earlier".into(), FormInk { id: was.id, pages: left.to_vec(), files: vec![to], label: "Earlier PDF".into() });
         shown.looked.remove("pdf");
         self.state.shown.insert(key.to_string(), shown);
         Ok(())
@@ -848,6 +848,21 @@ impl Engine {
         Ok(format!("{} is kept with the note", if notebook { "the notebook" } else { "the copy you wrote on" }))
     }
 
+    /// A form kept with a note's record (as the record lists it: "notebook", "pdf", or an earlier one with its time)
+    /// goes to this server's archive, where Restore puts it on the reMarkable as a document of its own. Returns the
+    /// document's name.
+    pub fn kept_to_archive(&mut self, rel: &str, name: &str) -> Result<String> {
+        let key = self.notes.get(rel).map(|k| k.key.clone()).ok_or_else(|| anyhow!("this note is not sent"))?;
+        if !self.notes.kept_list(&key).iter().any(|k| k.0 == name) {
+            bail!("nothing of that name is kept with this note");
+        }
+        let data = self.notes.kept(&key, name).ok_or_else(|| anyhow!("it cannot be read"))?;
+        let doc = self.acc.archive_kept(&mut self.listing, &data)?;
+        self.notes.drop_kept(&key, name);
+        self.say(format!("Archive: {rel}: \"{doc}\", kept with the note, is in this server's archive now"));
+        Ok(doc)
+    }
+
     /// Draws what is written on one form of a note's document into `dir`: a notebook's pages as images, a PDF as
     /// the PDF with the handwriting on it. Returns the pages written on and the files, a notebook's in page order.
     async fn draw_ink(&mut self, dir: &str, id: &str, form: &str) -> Result<(Vec<usize>, Vec<String>)> {
@@ -890,6 +905,11 @@ impl Engine {
     /// has there, drawn into the note's own folder under reMarkable/Ink and shown at the end of the note. The
     /// handwriting of the form that was put away at the last switch stays in the section beside it.
     pub async fn show_ink(&mut self, rel: &str) -> Result<()> {
+        self.show_ink_with(rel, false).await
+    }
+
+    /// `now`: the section is written in this pass also when the note was changed a moment ago (by the server itself).
+    pub async fn show_ink_with(&mut self, rel: &str, now: bool) -> Result<()> {
         let Some(k) = self.notes.get(rel).cloned() else { return Ok(()) };
         if k.dropped || k.path.is_empty() || !self.exists(rel) {
             return Ok(());
@@ -911,7 +931,7 @@ impl Engine {
                     for f in have.iter().flat_map(|h| h.files.iter()).filter(|f| !files.contains(f) && self.exists(f)).cloned().collect::<Vec<_>>() {
                         self.delete(&f).await?;
                     }
-                    shown.forms.insert(form.clone(), FormInk { id: node.id.clone(), pages, files });
+                    shown.forms.insert(form.clone(), FormInk { id: node.id.clone(), pages, files, label: String::new() });
                     self.say(format!("Ink: {rel}: handwriting brought into the note"));
                 } else if let Some(h) = have.filter(|h| h.id == node.id) {
                     // this document's handwriting was erased. What an earlier document of this form held (one put
@@ -926,24 +946,27 @@ impl Engine {
             }
         }
         shown.v = INK_VERSION;
-        // the form on the reMarkable first
+        // the form on the reMarkable first, then the other, then what earlier documents held
         let mut forms: Vec<inknote::Shown> = Vec::new();
-        for form in live.iter().map(String::as_str).chain(["notebook", "pdf", "earlier"]) {
+        let earlier: Vec<String> = shown.forms.keys().filter(|k| !matches!(k.as_str(), "notebook" | "pdf")).cloned().collect();
+        for form in live.iter().map(String::as_str).chain(["notebook", "pdf"]).chain(earlier.iter().map(String::as_str)) {
             if forms.iter().any(|f| f.form == form) {
                 continue;
             }
             if let Some(f) = shown.forms.get(form) {
-                let pages = match form {
-                    "notebook" => f.pages.iter().cloned().zip(f.files.iter().cloned()).collect(),
-                    _ => f.pages.iter().map(|n| (*n, format!("{}#page={n}", f.files.first().cloned().unwrap_or_default()))).collect(),
+                // one PDF shows its pages by number; images are one file a page
+                let one_pdf = f.files.len() == 1 && f.files[0].ends_with(".pdf");
+                let pages = match one_pdf {
+                    true => f.pages.iter().map(|n| (*n, format!("{}#page={n}", f.files[0]))).collect(),
+                    false => f.pages.iter().cloned().zip(f.files.iter().cloned()).collect(),
                 };
-                forms.push(inknote::Shown { form: form.to_string(), pages });
+                forms.push(inknote::Shown { form: form.to_string(), label: f.label.clone(), pages });
             }
         }
         let want = inknote::section(&forms);
         let mtime = self.index.get(rel).map(|e| e.mtime).unwrap_or(0);
-        if shown != before || mtime != before.mtime {
-            if mtime != before.mtime && self.age(rel) < SEND_SETTLE {
+        if now || shown != before || mtime != before.mtime {
+            if !now && mtime != before.mtime && self.age(rel) < SEND_SETTLE {
                 // the note is being written in right now: its section waits for a later pass
                 shown.mtime = before.mtime;
             } else {
