@@ -440,8 +440,15 @@ impl Vault {
         )
     }
 
-    /// Writes a file (made or replaced). `mtime` in milliseconds.
+    /// Writes a file (made or replaced), whatever the vault holds there. `mtime` in milliseconds.
+    #[cfg(test)]
     pub async fn write(&self, path: &str, data: &[u8], mtime: i64) -> Result<()> {
+        self.write_over(path, data, mtime, Over::Any).await
+    }
+
+    /// Writes a file over what the writer knows to be there, and nothing else: with a file in the vault that the
+    /// writer has not seen (an edit that arrived a moment ago), nothing is written and the error says so.
+    pub async fn write_over(&self, path: &str, data: &[u8], mtime: i64, over: Over<'_>) -> Result<()> {
         let text = is_text(path);
         let pieces: Vec<String> = if text {
             split_text(&String::from_utf8_lossy(data), TEXT_CHUNK)
@@ -476,6 +483,7 @@ impl Vault {
         let kind = if text { "plain" } else { "newnote" };
         for _ in 0..3 {
             let old = self.find(path).await?;
+            over.check(path, old.as_ref())?;
             let ctime = old
                 .as_ref()
                 .filter(|o| !o.deleted)
@@ -489,6 +497,7 @@ impl Vault {
             if self.put_json(&id, &doc).await?.is_some() {
                 return Ok(());
             }
+            // it changed between the look and the write: the next look says whether that is one the writer knows
         }
         bail!("{path}: the vault kept changing while it was being written")
     }
@@ -516,7 +525,14 @@ impl Vault {
     }
 
     /// Deletes a file as LiveSync does: the document stays, marked deleted.
+    #[cfg(test)]
     pub async fn delete(&self, path: &str) -> Result<bool> {
+        self.delete_over(path, Over::Any).await
+    }
+
+    /// Deletes a file as LiveSync does (the document stays, marked deleted), when it is the one the caller knows
+    /// to be there: one that changed since is left.
+    pub async fn delete_over(&self, path: &str, over: Over<'_>) -> Result<bool> {
         for _ in 0..3 {
             let Some(old) = self.find(path).await? else {
                 return Ok(false);
@@ -524,6 +540,7 @@ impl Vault {
             if old.deleted {
                 return Ok(false);
             }
+            over.check(path, Some(&old))?;
             let now = chrono::Utc::now().timestamp_millis();
             let mut doc = json!({"_id": old.id, "_rev": old.rev, "path": old.path, "children": old.children, "ctime": old.ctime, "mtime": now, "size": old.size, "type": old.kind, "eden": {}, "deleted": true});
             self.seal_meta(&mut doc)?;
@@ -532,6 +549,35 @@ impl Vault {
             }
         }
         bail!("{path}: the vault kept changing while it was being deleted")
+    }
+}
+
+/// What a writer knows of the file it is about to write over or delete.
+#[derive(Clone, Copy, Debug)]
+pub enum Over<'a> {
+    /// nothing: whatever is there is replaced
+    Any,
+    /// the revision it read
+    Rev(&'a str),
+    /// that the vault has no file there
+    Absent,
+}
+
+/// How the error of a write that found a newer file starts.
+pub const CHANGED: &str = "changed in the vault a moment ago";
+
+impl Over<'_> {
+    pub fn check(&self, path: &str, now: Option<&Entry>) -> Result<()> {
+        let there = now.filter(|e| !e.deleted);
+        let same = match self {
+            Over::Any => true,
+            Over::Rev(rev) => there.is_some_and(|e| e.rev == *rev),
+            Over::Absent => there.is_none(),
+        };
+        if !same {
+            bail!("{path} {CHANGED}: it is left as it is there, and read again at the next pass");
+        }
+        Ok(())
     }
 }
 

@@ -453,7 +453,11 @@ async fn the_flows_against_couchdb() {
     assert!(page["id"] == written && page["redir"]["value"] == 0 && page["verticalScroll"]["value"] == 7 && content["cPages"]["pages"].as_array().unwrap().len() == 1, "{content}");
     assert!(content["cPages"]["uuids"][0]["first"] == "aaaaaaaa-0000-0000-0000-00000000000a" && content["pageCount"] == 1 && content.get("pages").is_none(), "{content}");
     assert!(e.log.iter().any(|l| l.contains("Notes/Carry.md: updated; what you wrote on the PDF is on this one too, page for page")), "{:?}", e.log);
-    assert!(e.notes.kept(&key, "pdf").is_none() && st.restore_document(uid, &first.id).is_err(), "the copy it follows is let go: {:?}", e.log);
+    // the copy it follows is not deleted: it is set aside as an earlier one, whole (finding 1 of the data-loss review)
+    let aside = e.notes.kept_list(&key);
+    assert!(e.notes.kept(&key, "pdf").is_none() && aside.len() == 1 && aside[0].0.starts_with("pdf-") && st.restore_document(uid, &first.id).is_err(), "{aside:?} {:?}", e.log);
+    let mut zr = zip::ZipArchive::new(std::io::Cursor::new(e.kept_file(note, &aside[0].0).unwrap().1)).unwrap();
+    assert!((0..zr.len()).any(|i| zr.by_index(i).unwrap().name().unwrap() == format!("{}/{written}.rm", first.id)));
     let docs = e.acc.list().unwrap().docs;
     assert!(!docs.keys().any(|k| k.contains("Carry") && k != doc_at), "{:?}", docs.keys().collect::<Vec<_>>());
     e.run_once().await.unwrap();
@@ -486,7 +490,8 @@ async fn the_flows_against_couchdb() {
     let earlier = "reMarkable/Ink/Notes/Carry/Earlier PDF.pdf";
     assert!(text.contains(&format!("PDF, page 1\n![[{on_pdf}#page=1]]")) && text.contains(&format!("Earlier PDF, page 2\n![[{earlier}#page=2]]")) && e.exists(earlier) && e.exists(on_pdf), "{text} {:?}", e.log);
     // what is kept with the note is listed, and goes to the archive when asked
-    assert_eq!(e.notes.kept_list(&key).iter().map(|k| k.0.as_str()).collect::<Vec<_>>(), ["pdf"]);
+    let list = e.notes.kept_list(&key);
+    assert!(list[0].0 == "pdf" && list.len() > 1 && list[1..].iter().all(|k| k.0.starts_with("pdf-")), "{list:?}");
     assert!(e.kept_to_archive(note, "notebook").is_err() && e.kept_to_archive(note, "../pdf").is_err() && e.kept_to_archive("Notes/Nope.md", "pdf").is_err());
     // downloaded, it is the whole document: an .rmdoc with the PDF and what was written on it
     let (file, data) = e.kept_file(note, "pdf").unwrap();
@@ -495,14 +500,16 @@ async fn the_flows_against_couchdb() {
     assert!(file == "Carry (pdf).rmdoc" && inside.contains(&format!("{}.pdf", third.id)) && inside.contains(&format!("{}/{added}.rm", third.id)), "{file} {inside:?}");
     assert!(e.kept_file(note, "notebook").is_err() && e.kept_file(note, "../../config").is_err() && e.kept_file("Notes/Nope.md", "pdf").is_err());
     assert_eq!(e.kept_to_archive(note, "pdf").unwrap(), "Carry");
-    assert!(e.notes.kept_list(&key).is_empty() && e.acc.list().unwrap().docs[doc_at].id == fourth.id, "{:?}", e.log);
+    assert!(e.notes.kept_list(&key).iter().all(|k| k.0.starts_with("pdf-")) && e.acc.list().unwrap().docs[doc_at].id == fourth.id, "{:?}", e.log);
     st.delete_archived(uid, &third.id).expect("the PDF with the added page is in the server's archive");
-    // the note deleted: its files leave the vault
+    // the note deleted: the drawing of its document leaves the vault with it. What an earlier document held stays:
+    // it is the only copy that can be looked at (finding 4)
     e.vault.delete(note).await.unwrap();
     for _ in 0..2 {
         e.run_once().await.unwrap();
     }
-    assert!(!e.exists(earlier) && !e.exists(on_pdf), "{:?}", e.log);
+    assert!(e.exists(earlier) && !e.exists(on_pdf) && !e.state.shown.contains_key(&key), "{:?}", e.log);
+    assert!(e.log.iter().any(|l| l.contains("the 1 drawing(s) of earlier documents stay in the vault")), "{:?}", e.log);
 
     // a vault of the layout before the handwriting section is folded into one note per note
     let (note, old_place) = ("Notes/Fold.md", "Notes/Fold/Fold.md");
@@ -573,7 +580,9 @@ async fn the_flows_against_couchdb() {
     for _ in 0..2 {
         e.run_once().await.unwrap();
     }
-    assert!(!e.exists(earlier), "{:?}", e.log);
+    // handwriting folded into a note stays in the vault when the note goes: the fold took its ink note out, so
+    // this is the copy that can be looked at (finding 4)
+    assert!(e.exists(earlier) && e.read_text(earlier).await.unwrap() == "<svg>page two</svg>", "{:?}", e.log);
 
     // passes that find nothing changed write neither the state nor the note records, and read no vault file
     for _ in 0..2 {
@@ -784,4 +793,121 @@ async fn folders_and_what_no_longer_syncs() {
     st.delete_blob_document(uid, &work.id).unwrap();
     e.run_once().await.unwrap();
     assert!(!e.settings.import.contains_key("Work"), "{:?}", e.settings.import);
+}
+
+/// What the data-loss review of the one-note layout found, each as the flow that lost something.
+#[tokio::test]
+async fn nothing_written_is_lost() {
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, encrypt: true, passphrase: "flow-pass".into(), use_path_obfuscation: true, e2ee_algorithm: "v2".into(), ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "carol";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    let settings = serde_json::json!({"send": {"Notes": true}});
+    e.vault.write(SETTINGS_FILE, settings.to_string().as_bytes(), OLD).await.unwrap();
+    // a note that stays, so the folder is never empty
+    e.vault.write("Notes/Stays.md", b"Stays", OLD).await.unwrap();
+
+    // a page file this server cannot read, on a note's PDF, goes onto the next PDF as it is and stays kept
+    // (finding 1: it was in neither list, and the only copy was deleted)
+    let (note, doc_at) = ("Notes/Sealed.md", "Obsidian/Notes/Sealed");
+    e.vault.write(note, b"Sealed", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let first = e.acc.list().unwrap().docs[doc_at].clone();
+    let key = e.notes[note].key.clone();
+    let page = "dddddddd-0000-0000-0000-000000000001";
+    let sealed = b"reMarkable .lines file, version=9          and what follows no server reads".to_vec();
+    let mut content = e.acc.content(&first.id).unwrap();
+    content["cPages"] = serde_json::json!({"pages": [{"id": page, "idx": {"timestamp": "1:2", "value": "ba"}, "redir": {"timestamp": "1:1", "value": 0}}]});
+    e.acc.put_files(&first.id, &[(format!("{}/{page}.rm", first.id), sealed.clone()), (format!("{}.content", first.id), content.to_string().into_bytes())]).unwrap();
+    e.vault.write(note, b"Sealed, and edited", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let second = e.acc.list().unwrap().docs[doc_at].clone();
+    assert!(second.id != first.id && e.acc.files(&second.id).unwrap().get(&format!("{}/{page}.rm", second.id)) == Some(&sealed), "{:?}", e.log);
+    let list = e.notes.kept_list(&key);
+    assert!(list.len() == 1 && list[0].0.starts_with("pdf-"), "the PDF it was on is still kept: {list:?} {:?}", e.log);
+    // whether a document is written on is never guessed (finding 12)
+    assert!(e.acc.annotated(&second.id).unwrap() && e.acc.annotated("no-such-document").is_err());
+    assert!(e.remove_remarkable_doc(doc_at, true).is_ok());
+    e.vault.delete(note).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+
+    // a note keeps its key through Edit as notebook, also when the record of the notebook put away carries another
+    // (finding 2: a state from before the keys gave each a new one, and what was kept under the note's was swept)
+    let note = "Notes/Keyed.md";
+    e.vault.write(note, b"Keyed", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let key = e.notes[note].key.clone();
+    assert_eq!(e.switch_note(note, "notebook").await.unwrap().0, "notebook");
+    e.run_once().await.unwrap();
+    let nb = e.acc.list().unwrap().docs["Obsidian/Notes/Keyed"].clone();
+    let mut content = e.acc.content(&nb.id).unwrap();
+    let pid = "eeeeeeee-0000-0000-0000-000000000001";
+    content["cPages"]["pages"].as_array_mut().unwrap().push(serde_json::json!({"id": pid, "idx": {"timestamp": "1:2", "value": "bz"}}));
+    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    e.acc.put_files(&nb.id, &[(format!("{}/{pid}.rm", nb.id), ink), (format!("{}.content", nb.id), content.to_string().into_bytes())]).unwrap();
+    e.run_once().await.unwrap();
+    assert_eq!(e.switch_note(note, "toggle").await.unwrap().0, "pdf");
+    e.run_once().await.unwrap();
+    let svg = "reMarkable/Ink/Notes/Keyed/Notebook page 02.svg";
+    assert!(e.exists(svg) && e.notes.kept(&key, "notebook").is_some(), "{:?}", e.log);
+    e.notes.get_mut(note).unwrap().shelf.as_mut().expect("the notebook is put away").record.key = "11111111-2222-4333-8444-555555555555".into();
+    assert_eq!(e.switch_note(note, "notebook").await.unwrap().0, "notebook");
+    assert!(e.notes[note].key == key && e.notes[note].notebook() && e.log.iter().any(|l| l.contains("Keyed.md: your notebook is back")), "{:?}", e.log);
+    e.run_once().await.unwrap();
+    // what the note's section shows is still looked after under the same key
+    assert!(e.notes[note].key == key && e.exists(svg) && e.state.shown.contains_key(&key) && e.state.shown.len() == e.notes.len().min(e.state.shown.len()), "{:?}", e.log);
+    assert!(e.acc.files(&e.notes[note].id.clone().unwrap()).unwrap().keys().any(|k| k.ends_with(&format!("{pid}.rm"))), "the notebook that came back is the one written in");
+    e.vault.delete(note).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+
+    // an edit that reached the vault after the pass read the note is never written over (finding 5)
+    let note = "Notes/Raced.md";
+    e.vault.write(note, b"As the pass read it", OLD).await.unwrap();
+    e.refresh_index().await.unwrap();
+    e.vault.write(note, b"Typed on the phone a moment ago", OLD + 1000).await.unwrap();
+    let refused = e.write(note, b"What the server made of the old text").await.unwrap_err().to_string();
+    assert!(refused.contains(super::vault::CHANGED), "{refused}");
+    assert!(e.delete(note).await.is_err() && e.rename(note, "Notes/Raced 2.md").await.is_err());
+    e.refresh_index().await.unwrap();
+    assert!(e.read_text(note).await.unwrap() == "Typed on the phone a moment ago" && !e.exists("Notes/Raced 2.md"));
+    // a file made there since the pass looked is not written over either; read again, it is the server's to write
+    e.vault.write("Notes/Raced new.md", b"Made on the phone", OLD).await.unwrap();
+    assert!(e.write("Notes/Raced new.md", b"The server's").await.is_err());
+    e.refresh_index().await.unwrap();
+    assert!(e.read_text("Notes/Raced new.md").await.unwrap() == "Made on the phone" && e.write(note, b"Read, then written").await.unwrap());
+    e.delete(note).await.unwrap();
+    e.delete("Notes/Raced new.md").await.unwrap();
+
+    // a fold cut short after it moved a note is finished at the next pass: the note at its new place is the same
+    // sent note, not a new one (finding 6)
+    let (note, old_place) = ("Notes/Cut.md", "Notes/Cut/Cut.md");
+    e.vault.write(old_place, b"Cut short", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let (key, doc) = (e.notes[old_place].key.clone(), e.notes[old_place].id.clone());
+    e.state.note_folders.insert("Notes/Cut".into());
+    std::fs::write(e.data_dir().join(super::fold::JOURNAL), serde_json::json!({"moves": [{"from": old_place, "to": note}, {"from": "Notes/Never/Never.md", "to": "Notes/Never.md"}]}).to_string()).unwrap();
+    e.vault.write(note, b"Cut short", OLD).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    assert!(!e.exists(old_place) && !e.notes.contains_key(old_place) && e.notes[note].key == key && e.notes[note].id == doc && doc.is_some(), "{:?}", e.log);
+    assert!(!e.data_dir().join(super::fold::JOURNAL).exists() && !e.state.note_folders.contains("Notes/Cut") && !e.log.iter().any(|l| l.starts_with("Send: Notes/Cut")), "{:?}", e.log);
+    e.vault.delete(note).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
 }

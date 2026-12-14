@@ -395,7 +395,8 @@ impl Account {
             }
         }
         let old_content: serde_json::Value = old.iter().find(|(k, _)| k.ends_with(".content") && !k.contains('/')).and_then(|(_, c)| serde_json::from_slice(c).ok()).ok_or_else(|| anyhow!("the kept document has no description file"))?;
-        let ink_of = |pid: &str| old.iter().find(|(k, _)| k.ends_with(&format!("/{pid}.rm"))).map(|(_, raw)| raw).filter(|raw| super::rmtext::page_text(raw).map(|x| x.1).unwrap_or(false));
+        // every page file goes over as it is, whatever it holds: strokes, typed text, or what this server cannot read
+        let ink_of = |pid: &str| old.iter().find(|(k, _)| k.ends_with(&format!("/{pid}.rm"))).map(|(_, raw)| raw);
         let files = self.files(id)?;
         let mut content: serde_json::Value = files.get(&format!("{id}.content")).and_then(|c| serde_json::from_slice(c).ok()).unwrap_or(serde_json::json!({}));
         let count = files.get(&format!("{id}.pdf")).and_then(|pdf| lopdf::Document::load_mem(pdf).ok()).map(|d| d.get_pages().len()).unwrap_or(0);
@@ -404,7 +405,13 @@ impl Account {
         let (mut on, mut left) = (Vec::new(), Vec::new());
         let mut put: Vec<(String, Vec<u8>)> = Vec::new();
         let mut at: HashMap<usize, serde_json::Value> = HashMap::new();
-        for (n, (pid, behind)) in pdf_pages(&old_content).into_iter().enumerate() {
+        let listed = pdf_pages(&old_content);
+        // a page file the kept document's description does not list has no page to go to
+        let unlisted = old.keys().filter(|k| k.ends_with(".rm")).filter(|k| !listed.iter().any(|(pid, _)| k.ends_with(&format!("/{pid}.rm")))).count();
+        if unlisted > 0 {
+            bail!("{unlisted} of its page files belong to no page it lists");
+        }
+        for (n, (pid, behind)) in listed.into_iter().enumerate() {
             let Some(raw) = ink_of(&pid) else { continue };
             match behind.filter(|b| *b < count && !at.contains_key(b)) {
                 Some(b) => {
@@ -493,9 +500,12 @@ impl Account {
         Ok(())
     }
 
-    /// True when the document has pages written on (any .rm file).
-    pub fn annotated(&self, id: &str) -> bool {
-        self.st.cached_tree(&self.uid).ok().and_then(|t| t.find_doc(id).ok().map(|d| d.files.iter().any(|f| f.entry_name.ends_with(".rm")))).unwrap_or(false)
+    /// True when the document has pages written on (any .rm file). An error when that cannot be found out: a
+    /// document is only deleted or replaced when it is known to hold nothing written.
+    pub fn annotated(&self, id: &str) -> Result<bool> {
+        let tree = self.st.cached_tree(&self.uid).map_err(|e| anyhow!("the reMarkable's documents cannot be read ({e})"))?;
+        let doc = tree.find_doc(id).map_err(|e| anyhow!("document {id} cannot be read ({e})"))?;
+        Ok(doc.files.iter().any(|f| f.entry_name.ends_with(".rm")))
     }
 
     /// The document as a PDF with its handwriting drawn on.
