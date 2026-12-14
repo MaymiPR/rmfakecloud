@@ -15,7 +15,7 @@ runs on a device before it is released; the tests prove the logic, only a reMark
 The tools and commands are in [docs/BUILDING.md](docs/BUILDING.md). In short:
 
 ```sh
-scripts/check.sh                       # lint, clippy, unit tests, the web ui build
+scripts/check.sh                       # lint, clippy, unit tests, the web ui build, the image build's files
 scripts/check.sh --e2e /path/to/rmapi  # also the end-to-end run
 ```
 
