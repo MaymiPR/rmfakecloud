@@ -2275,3 +2275,7 @@ h1 .ig-dot {
     gap: 0;
   }
 }
+
+.ob-list li > .ob-row-control {
+  display: flex;
+}

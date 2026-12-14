@@ -99,7 +99,7 @@ export default function SentNotes({ sent, paused, pending, onSwitch, onArchive, 
                 {busy && <span className="sn-busy muted" role="status">{busy === "archive" ? "Archiving..." : "Switching..."}</span>}
                 <FormSwitch name={name} notebook={!!n.notebook} busy={!!busy} disabled={paused}
                   onSwitch={(to) => onSwitch(n.note, to)} />
-                <Menu label={`More for ${name}`} button={<Icon name="more" />} items={more} />
+                <Menu floating label={`More for ${name}`} button={<Icon name="more" />} items={more} />
               </li>
             );
           })}
