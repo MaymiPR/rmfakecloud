@@ -80,6 +80,19 @@ impl Storage {
         }
     }
 
+    /// Whether blob `id` on disk holds exactly `data`, as far as is known without reading it: its crc is kept for the
+    /// file as it is now, and it is the crc of `data`. A blob with no crc kept (one from before crcs were kept, or one
+    /// changed behind the server's back) counts as not known.
+    pub(crate) fn holds_blob(&self, uid: &str, id: &str, data: &[u8]) -> bool {
+        let Ok(path) = self.blob_file(uid, id) else { return false };
+        let Some(s) = std::fs::metadata(&path).ok().filter(|m| m.is_file()).as_ref().and_then(stamp) else { return false };
+        if s.0 != data.len() as u64 {
+            return false;
+        }
+        let kept = self.with_crcs(uid, |crcs, _| crcs.get(id).filter(|(k, _)| *k == s).map(|(_, c)| *c));
+        matches!(kept, Ok(Some(crc)) if crc == crc32c::crc32c(data))
+    }
+
     /// The crc32c of the blob at `path`: the one kept for it while the file is unchanged, else computed from the
     /// file (and kept).
     pub(crate) fn blob_crc(&self, uid: &str, id: &str, path: &Path, meta: &std::fs::Metadata) -> anyhow::Result<u32> {
