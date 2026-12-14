@@ -145,6 +145,26 @@ impl Manager {
         self.config(uid).is_some()
     }
 
+    /// A page the reMarkable shared to the vault inbox, with its text: see [`Engine::save_page_to_inbox`].
+    pub async fn save_page_to_inbox(&self, uid: &str, png: &[u8], text: &str) -> anyhow::Result<(String, String)> {
+        let r = self.runner(uid).ok_or_else(|| anyhow::anyhow!("Obsidian is not set up for this account"))?;
+        let mut g = tokio::time::timeout(Duration::from_secs(120), r.engine.lock()).await.map_err(|_| anyhow::anyhow!("the Obsidian sync is busy; try again in a moment"))?;
+        let Some(e) = g.as_mut() else {
+            anyhow::bail!("{}", r.error.lock().unwrap().clone().unwrap_or_else(|| "the vault is not open yet".into()))
+        };
+        e.begin(format!("share {}", request_id()));
+        e.audit("asked for: a page shared to the vault inbox");
+        let out = e.save_page_to_inbox(png, text).await;
+        if let Err(x) = &out {
+            e.say(format!("Inbox: the page the reMarkable shared could not be written: {x:#}"));
+        }
+        e.save_state();
+        *r.status.lock().unwrap() = e.status.clone();
+        drop(g);
+        r.wake.notify_one();
+        out
+    }
+
     /// Writes files the reMarkable sent into the user's vault inbox (`Inbox/reMarkable/`), waiting up to two minutes
     /// for a pass in progress, then wakes the runner. The paths written.
     pub async fn save_to_inbox(&self, uid: &str, files: &[(String, Vec<u8>)], asked: &str) -> anyhow::Result<Vec<String>> {

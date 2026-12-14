@@ -353,8 +353,17 @@ fn asset(path: &str) -> Response {
     }
 }
 
-async fn fallback(method: Method, uri: Uri) -> Response {
+async fn fallback(method: Method, uri: Uri, headers: axum::http::HeaderMap) -> Response {
     let path = uri.path();
+    // the reMarkable's integrations API (/integrations/<kind> is a page of the web ui): what it asks for and this
+    // server does not serve is logged as a warning, when it comes with a token as the reMarkable's requests do
+    if path.starts_with("/integrations/v1/") || path.starts_with("/integrations/v2/") {
+        if headers.contains_key(header::AUTHORIZATION) {
+            let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("");
+            tracing::warn!("the reMarkable ({ua}) asked for {method} {path}, which this server does not serve");
+        }
+        return status(StatusCode::NOT_FOUND);
+    }
     if method != Method::GET || path.starts_with("/api") || path.starts_with("/ui/api") {
         // the tablet asking for something new (a feature of a newer software version): logged, so a device test shows it
         if !path.starts_with("/ui/") {

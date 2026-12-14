@@ -41,8 +41,8 @@ with sync_playwright() as p:
     def row(name):
         return page.locator("tr", has_text=name).first
 
-    def kind(name):
-        page.locator("dialog").get_by_role("radio", name=name).click()
+    def kind(name, exact=False):
+        page.locator("dialog").get_by_role("radio", name=name, exact=exact).click()
 
     def row_action(name, action):
         row(name).get_by_role("button", name="Actions for " + name).click()
@@ -425,7 +425,7 @@ with sync_playwright() as p:
     check(page.locator("dialog").get_by_role("button", name="Connect Google Drive").is_disabled(), "and it can not be connected yet")
     kind("Slack")
     check(page.locator("dialog input[name=accesstoken]").count() == 1 and page.locator("dialog input[name=channel]").count() == 1, "Slack asks for a bot token and a channel")
-    kind("Obsidian vault")
+    kind("Obsidian vault", exact=True)  # not "Obsidian vault inbox"
     check(page.locator("dialog input[name=name]").count() == 0 and page.locator("dialog .setup .setup-steps li").count() == 3, "an Obsidian vault is connected with LiveSync's setup URI, explained in three steps")
     page.locator("dialog textarea[name=setupuri]").fill("https://example.com/not-a-setup-uri")
     page.locator("dialog").get_by_role("button", name="Connect the vault").click()
@@ -514,6 +514,10 @@ with sync_playwright() as p:
     page.locator("dialog").get_by_role("button", name="Remove").click()
     page.wait_for_selector("text=No integrations yet", timeout=15000)
     check(True, "an integration is removed")
+    page.get_by_role("button", name="Add integration").click()
+    kind("Obsidian vault inbox")
+    check("Inbox/reMarkable" in page.locator("dialog p.muted").inner_text() and page.locator("dialog input[name=endpoint]").count() == 0, "the vault inbox needs no address and says where a shared page goes")
+    page.locator("dialog").get_by_role("button", name="Cancel").click()
 
     # Sent notes, made for many: the Obsidian page with a vault's answer put in its place (no vault is needed)
     # its own name: `sent` above is still filled by a request listener, which would add the page's requests to the list

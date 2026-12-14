@@ -21,6 +21,10 @@ content. The history of the original project before this fork is in its
 - **Obsidian:** the menu entry's `config.qml` carries the vault address (`vaultAddress`), for rMObsidian's "Send to
   vault". A file sent to the vault with no name of its own is named after the email's subject, else
   `reMarkable <date time>`, with the extension its type says.
+- **Obsidian:** a messaging integration of the kind **Obsidian vault inbox**: a page shared to it on the reMarkable
+  goes into `Inbox/reMarkable/` of the linked vault as an image, with a note that shows it. The log names the
+  fields and data keys of every shared page, says which integrations the reMarkable was shown, and names any
+  `/integrations/` request the server does not serve.
 
 - **Fonts:** the data folder has a `fonts` folder beside `templates`, where the server's owner may place their own
   copies of the reMarkable's fonts; typed text in PDFs is then set in them instead of the free fonts. The log names
