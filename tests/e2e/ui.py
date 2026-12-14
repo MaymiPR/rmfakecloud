@@ -745,8 +745,8 @@ with sync_playwright() as p:
     page.wait_for_timeout(500)
     check(page.evaluate("() => !!document.querySelector('#root')"), "deep links are served the app")
 
-    # the bundle, worker and static files come with the right types
-    for path, ctype in (("/favicon.ico", "image/"), ("/robots.txt", "text/plain"), ("/pdf.worker.js", "javascript")):
+    # the static files come with the right types; pdf.js's worker is bundled under /assets/ (checked with the reader)
+    for path, ctype in (("/favicon.ico", "image/"), ("/robots.txt", "text/plain")):
         r = page.request.get(base + path)
         check(r.status == 200 and ctype in r.headers.get("content-type", ""), "%s is served as %s" % (path, ctype))
 
