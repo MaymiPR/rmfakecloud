@@ -158,7 +158,8 @@ impl Storage {
             Ok(m) if m.is_file() => m,
             _ => return Err(BlobError::NotFound.into()),
         };
-        let crc = file_crc32c(&path)?;
+        // the root changes in place; every other blob is content addressed, and its crc is kept
+        let crc = if id == ROOT_BLOB { file_crc32c(&path)? } else { self.blob_crc(uid, id, &path, &meta)? };
         Ok(LoadedBlob { path, generation, size: meta.len(), hash: format!("crc32c={}", crc_to_b64(crc)) })
     }
 
@@ -179,17 +180,26 @@ impl Storage {
         std::fs::create_dir_all(self.blob_dir(uid)?)?;
         let p = self.blob_path(uid, id)?;
         write_atomic(&p, data)?;
+        self.remember_crc(uid, id, &p, crc32c::crc32c(data));
         self.mirrored(&p);
         Ok(())
     }
 
     /// Stores a (non root) blob by moving an uploaded temp file in place.
     pub fn store_blob_file(&self, uid: &str, id: &str, tmp: &Path) -> Result<()> {
+        self.store_blob_file_crc(uid, id, tmp, None)
+    }
+
+    /// The same, with the crc32c of the file when the caller computed it while writing it.
+    pub fn store_blob_file_crc(&self, uid: &str, id: &str, tmp: &Path, crc: Option<u32>) -> Result<()> {
         if id == ROOT_BLOB {
             bail!("the root needs a generation");
         }
         let p = self.blob_path(uid, id)?;
         move_file(tmp, &p)?;
+        if let Some(crc) = crc {
+            self.remember_crc(uid, id, &p, crc);
+        }
         self.mirrored(&p);
         Ok(())
     }

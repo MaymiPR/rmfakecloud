@@ -9,6 +9,7 @@
 //! ```
 
 pub mod blob;
+mod crc;
 pub mod docs15;
 pub mod remote;
 pub mod tree;
@@ -94,6 +95,8 @@ pub struct Storage {
     tree_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Each user's library as the last commit left it (see `remote`).
     libraries: Mutex<HashMap<String, Arc<Mutex<rmapi::sync::Tree>>>>,
+    /// Each user's blob crcs, read from `.crc32c` when first needed (see `crc`).
+    crcs: Mutex<HashMap<String, crc::Crcs>>,
 }
 
 const RENAMED_FILE: &str = ".renamed.json";
@@ -178,7 +181,7 @@ fn mkdir_private(p: &Path) -> Result<()> {
 
 impl Storage {
     pub fn new(cfg: Arc<Config>) -> Result<Storage> {
-        let s = Storage { cfg, mirror: Default::default(), root_locks: Mutex::new(HashMap::new()), renamed: Default::default(), tree_locks: Default::default(), libraries: Default::default() };
+        let s = Storage { cfg, mirror: Default::default(), root_locks: Mutex::new(HashMap::new()), renamed: Default::default(), tree_locks: Default::default(), libraries: Default::default(), crcs: Default::default() };
         let users = s.cfg.data_dir.join(USER_DIR);
         mkdir_private(&users).with_context(|| format!("cannot create the user path {}", users.display()))?;
         if let Ok(data) = std::fs::read(users.join(RENAMED_FILE)) {
