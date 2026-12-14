@@ -236,6 +236,9 @@ impl Storage {
     /// The user's tree, refreshed from the blobs when the root changed.
     pub fn cached_tree(&self, uid: &str) -> Result<tree::HashTree> {
         let cache = self.tree_cache_path(uid)?;
+        // one refresh at a time per user: after a commit every reader finds the cache behind and would save it
+        let lock = self.tree_lock(uid);
+        let _g = lock.lock().unwrap();
         let mut t = tree::HashTree::load(&cache);
         t.schema_version = self.cfg.hash_schema_version.clone();
         if t.mirror(&self.blobs(uid))? {
@@ -244,9 +247,6 @@ impl Storage {
         Ok(t)
     }
 
-    pub fn save_cached_tree(&self, uid: &str, t: &tree::HashTree) -> Result<()> {
-        t.save(&self.tree_cache_path(uid)?)
-    }
 }
 
 /// One user's view of the blob store.
@@ -262,12 +262,6 @@ impl UserBlobs<'_> {
     }
     pub fn read(&self, hash: &str) -> Result<Vec<u8>> {
         self.st.read_blob(self.uid, hash)
-    }
-    pub fn write(&self, hash: &str, data: &[u8]) -> Result<()> {
-        self.st.store_blob(self.uid, hash, data)
-    }
-    pub fn write_root_index(&self, generation: i64, hash: &str) -> Result<i64> {
-        self.st.store_root(self.uid, hash.as_bytes(), generation)
     }
 }
 

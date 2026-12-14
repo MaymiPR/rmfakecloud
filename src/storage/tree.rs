@@ -5,14 +5,11 @@ use super::blob::UserBlobs;
 use crate::util::{lenient_bool, lenient_i64, lenient_string, null_default};
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 pub const SCHEMA_V3: &str = "3";
 pub const SCHEMA_V4: &str = "4";
-const DOC_TYPE: &str = "80000000";
-const FILE_TYPE: &str = "0";
 
 pub const DOCUMENT_TYPE: &str = "DocumentType";
 pub const COLLECTION_TYPE: &str = "CollectionType";
@@ -35,17 +32,11 @@ pub struct HashEntry {
 }
 
 impl HashEntry {
-    pub fn new(hash: &str, name: &str, size: i64) -> Self {
-        HashEntry { hash: hash.into(), typ: FILE_TYPE.into(), entry_name: name.into(), subfiles: 0, size }
-    }
     pub fn is_metadata(&self) -> bool {
         self.entry_name.ends_with(METADATA_EXT)
     }
     pub fn is_content(&self) -> bool {
         self.entry_name.ends_with(CONTENT_EXT)
-    }
-    pub fn line(&self) -> String {
-        format!("{}:{}:{}:0:{}", self.hash, FILE_TYPE, self.entry_name, self.size)
     }
 }
 
@@ -152,21 +143,6 @@ impl std::fmt::Display for DocumentExists {
 }
 impl std::error::Error for DocumentExists {}
 
-pub fn sha256_hex(data: &[u8]) -> String {
-    hex::encode(Sha256::digest(data))
-}
-
-/// Hash of an index: sha256 over the raw entry hashes, ordered by entry name.
-pub fn hash_entries<'a>(entries: impl Iterator<Item = &'a HashEntry>) -> Result<String> {
-    let mut v: Vec<&HashEntry> = entries.collect();
-    v.sort_by(|a, b| a.entry_name.cmp(&b.entry_name));
-    let mut h = Sha256::new();
-    for e in v {
-        h.update(hex::decode(&e.hash).map_err(|e| anyhow!("bad hash in index: {e}"))?);
-    }
-    Ok(hex::encode(h.finalize()))
-}
-
 fn fields(line: &str) -> Vec<&str> {
     line.split(':').filter(|f| !f.is_empty()).collect()
 }
@@ -219,33 +195,6 @@ pub fn parse_index(data: &[u8]) -> Result<Vec<HashEntry>> {
 }
 
 impl HashDoc {
-    /// Recomputes the document's hash and size from its files. Every server-side edit ends here: the tablet checks
-    /// that a document's size in the root index is the sum of its files' sizes and uploads its whole tree when not.
-    pub fn rehash(&mut self) -> Result<()> {
-        self.files.sort_by(|a, b| a.entry_name.cmp(&b.entry_name));
-        self.entry.hash = hash_entries(self.files.iter())?;
-        self.entry.size = self.files.iter().map(|f| f.size).sum();
-        Ok(())
-    }
-
-    /// The document's index file (always schema 3).
-    pub fn index(&self) -> Result<Vec<u8>> {
-        if self.files.is_empty() {
-            bail!("no files");
-        }
-        let mut s = String::from(SCHEMA_V3);
-        s.push('\n');
-        for f in &self.files {
-            s.push_str(&f.line());
-            s.push('\n');
-        }
-        Ok(s.into_bytes())
-    }
-
-    pub fn line(&self) -> String {
-        format!("{}:{}:{}:{}:{}", self.entry.hash, DOC_TYPE, self.entry.entry_name, self.files.len(), self.entry.size)
-    }
-
     /// Size shown to users: the index size, or the sum of the files when the tablet wrote 0 (upstream issue #349).
     pub fn display_size(&self) -> i64 {
         if self.entry.size > 0 {
@@ -325,7 +274,9 @@ impl HashTree {
     }
 
     pub fn save(&self, cache_file: &Path) -> Result<()> {
-        let tmp = cache_file.with_extension("tmp");
+        // a name of its own, so that two writers never rename each other's file
+        let name = cache_file.file_name().and_then(|n| n.to_str()).unwrap_or(".tree");
+        let tmp = cache_file.with_file_name(format!("{name}.{}.tmp", uuid::Uuid::new_v4()));
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         std::fs::rename(&tmp, cache_file)?;
         Ok(())
@@ -333,30 +284,6 @@ impl HashTree {
 
     pub fn find_doc(&self, id: &str) -> Result<&HashDoc> {
         self.docs.iter().find(|d| d.entry.entry_name == id).ok_or_else(|| anyhow!("treedoc '{id}' not found"))
-    }
-
-    pub fn find_doc_mut(&mut self, id: &str) -> Result<&mut HashDoc> {
-        self.docs.iter_mut().find(|d| d.entry.entry_name == id).ok_or_else(|| anyhow!("treedoc '{id}' not found"))
-    }
-
-    pub fn rehash(&mut self) -> Result<()> {
-        self.hash = hash_entries(self.docs.iter().map(|d| &d.entry))?;
-        Ok(())
-    }
-
-    /// The root index file in the configured schema version.
-    pub fn root_index(&self) -> Vec<u8> {
-        let version = if self.schema_version.is_empty() { SCHEMA_V4 } else { &self.schema_version };
-        let mut s = format!("{version}\n");
-        if version == SCHEMA_V4 {
-            let total: i64 = self.docs.iter().map(|d| d.entry.size).sum();
-            s.push_str(&format!("{FILE_TYPE}:.:{}:{total}\n", self.docs.len()));
-        }
-        for d in &self.docs {
-            s.push_str(&d.line());
-            s.push('\n');
-        }
-        s.into_bytes()
     }
 
     /// Updates the cached tree from what the devices uploaded. Returns true when something changed.
@@ -429,32 +356,6 @@ mod tests {
         assert_eq!(parse_index(v4.as_bytes()).unwrap(), e);
         assert!(parse_index(format!("4\n0:.:2:10\n{h}:0:x:0:1\n").as_bytes()).is_err());
         assert!(parse_index(b"5\n").is_err());
-    }
-
-    #[test]
-    fn root_index_schemas() {
-        let mut d = HashDoc { files: vec![HashEntry::new(&"b".repeat(64), "doc.metadata", 7)], ..Default::default() };
-        d.entry.entry_name = "doc".into();
-        d.rehash().unwrap();
-        let mut t = HashTree { schema_version: "3".into(), docs: vec![d.clone()], ..Default::default() };
-        t.rehash().unwrap();
-        let text = String::from_utf8(t.root_index()).unwrap();
-        assert_eq!(text, format!("3\n{}:80000000:doc:1:7\n", d.entry.hash));
-        t.schema_version = "4".into();
-        assert!(String::from_utf8(t.root_index()).unwrap().starts_with("4\n0:.:1:7\n"));
-    }
-
-    #[test]
-    fn hash_is_order_independent_and_matches_go() {
-        // sha256 of the two raw hashes concatenated in entry-name order
-        let a = HashEntry::new(&"00".repeat(32), "a", 0);
-        let b = HashEntry::new(&"ff".repeat(32), "b", 0);
-        let h1 = hash_entries([&a, &b].into_iter()).unwrap();
-        let h2 = hash_entries([&b, &a].into_iter()).unwrap();
-        assert_eq!(h1, h2);
-        let mut raw = vec![0u8; 32];
-        raw.extend(vec![0xffu8; 32]);
-        assert_eq!(h1, sha256_hex(&raw));
     }
 
     #[test]

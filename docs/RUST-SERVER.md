@@ -69,7 +69,7 @@ Other changes:
 - `/sync/v3/check-files` reports the listed files this server does not have, and its reply carries the
   `x-goog-hash: crc32c=` header the reMarkable verifies; Go reports nothing missing and sends no checksum.
 - `GET` and `PUT /sync/v3/root` answer with the same `x-goog-hash: crc32c=` header as `GET /sync/v4/root`.
-- A change the server makes to a library (a new folder, an upload, a rename, move or delete in the web ui, Archive and Share) is committed with the rmapi
+- A change the server makes to a library (the web ui's new folders, uploads, renames, moves and deletes, Archive, Share, Obsidian, Paprika and a new account's empty root) is committed with the rmapi
   library: the root keeps the schema it has, and `HASH_SCHEMA_VERSION` sets the schema of a new account's first root;
   every document in it gets the sum of its files as its size, a row a tablet wrote with another size included. Go
   writes every root in `HASH_SCHEMA_VERSION` and keeps the other documents' sizes as they were.
@@ -94,7 +94,7 @@ nothing.
 |---|---|
 | `src/main.rs`, `cli.rs`, `logging.rs`, `config.rs` | Start, the command line (`setuser`, `listusers`, `s3push`, `s3pull`), the log, the settings |
 | `src/auth.rs`, `user.rs` | The four kinds of token (device, user, web, storage address); accounts, passwords (argon2), revoked devices |
-| `src/storage/` | Everything on disk: accounts, sync 1.0 documents (`mod.rs`), sync 1.5 blobs and the root (`blob.rs`), the hash tree (`tree.rs`), changes made from the web ui (`docs15.rs`), one account's blobs as the store of the [rmapi library](https://github.com/MaymiPR/rmapi-rs) through which the server commits its changes (`remote.rs`) |
+| `src/storage/` | Everything on disk: accounts, sync 1.0 documents (`mod.rs`), sync 1.5 blobs and the root (`blob.rs`), the hash tree, a read-only mirror of the library and its Go-compatible cache (`tree.rs`), changes made from the web ui (`docs15.rs`), one account's blobs as the store of the [rmapi library](https://github.com/MaymiPR/rmapi-rs) through which the server commits its changes (`remote.rs`) |
 | `src/export.rs`, `rm6.rs` | PDF export; reading `.rm` 6 pages |
 | `src/db.rs`, `events.rs`, `s3.rs` | The SQLite database of history, emails, shares, devices and the archive; the events behind the live web ui and NATS; the S3 backup |
 | `src/hub.rs`, `mqtt.rs`, `state.rs` | Notifications to the reMarkables; the MQTT broker for screen share; pairing codes, passcode resets and screen share sessions, in memory |
