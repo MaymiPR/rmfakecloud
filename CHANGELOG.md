@@ -12,6 +12,10 @@ content. The history of the original project before this fork is in its
 - **Obsidian:** `GET /api/v1/status` tells a patch on the reMarkable that the server answers and its version, and,
   with the menu's token, whether the Obsidian sync is paused; `POST /obsidian/api/pause` turns **Pause everything**
   on or off from the reMarkable.
+- **Obsidian:** a storage integration of the kind **Obsidian vault files** lists the linked vault under **Import
+  files** on the reMarkable: its folders and PDF and EPUB files, end-to-end encrypted vaults included, without
+  `.obsidian/`, `.trash/` or other dot folders. What the reMarkable saves to it goes into `Inbox/reMarkable/`, never
+  over a file there.
 
 - **Obsidian:** "Send by email" on the reMarkable puts the PDF it draws itself into the vault. An email to the vault
   address (`obsidian@vault.invalid`, or `RM_VAULT_EMAIL`) is written into `Inbox/reMarkable/` of the linked vault

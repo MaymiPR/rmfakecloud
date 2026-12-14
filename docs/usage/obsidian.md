@@ -335,6 +335,21 @@ already there is never written over: the new one gets a number.
 - **A messaging integration:** in **Integrations**, **Add integration**, **Obsidian vault inbox**. A page shared to
   it on the reMarkable arrives as an image, with a note of the same name that shows it.
 
+## The vault under Import files
+
+In **Integrations**, **Add integration**, **Obsidian vault files**, with a name such as "Obsidian". The reMarkable
+then lists the vault under **Import files**, read through the same link as the sync, an end-to-end encrypted vault
+included:
+
+- its folders and the PDF and EPUB files in them, which open and import like any other; notes are not listed;
+- nothing in `.obsidian/`, `.trash/` or any other folder or file whose name starts with a dot, and nothing outside
+  the vault: such a path is refused;
+- what the reMarkable saves to it goes into `Inbox/reMarkable/`, whichever folder was open, under its own name; a
+  file of that name already there is kept and the new one gets a number.
+
+A vault the server cannot read, for example after the passphrase changed, is refused with the reason, such as
+"cannot decrypt: wrong passphrase, or damaged data".
+
 ## A state file that cannot be read
 
 The server keeps what it synced in `users/<name>/obsidian/state.json` and `users/<name>/notes/records.json`, and

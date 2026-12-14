@@ -19,6 +19,7 @@ const providers = {
   slack: "Slack",
   webhook: "Messaging webhook",
   vaultinbox: "Obsidian vault inbox",
+  obsidianfiles: "Obsidian vault files",
   ics: "Calendar (ICS)",
   obsidian: "Obsidian vault",
   paprika: "Paprika (pantry and groceries)",
@@ -282,6 +283,11 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, taken }) {
       {isCloud && !ready[p] && <SetupGuide provider={p} />}
       {p === "slack" && text("accesstoken", "Bot token", { type: "password", autoComplete: "off", placeholder: "xoxb-..." })}
       {p === "slack" && text("channel", "Channel ID", { placeholder: "C0123456789" })}
+      {p === "obsidianfiles" && (
+        <p className="muted">{taken.obsidian
+          ? "The reMarkable lists your Obsidian vault under Import files: its PDFs and ebooks, without .obsidian and .trash. What the reMarkable saves to it goes into Inbox/reMarkable."
+          : "Connect Obsidian first: then the reMarkable lists your vault under Import files."}</p>
+      )}
       {p === "webhook" && text("endpoint", "Webhook address", { placeholder: "https://automation.example.com/webhook/123" })}
       {p === "vaultinbox" && (
         <p className="muted">{taken.obsidian

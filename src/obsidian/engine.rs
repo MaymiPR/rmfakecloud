@@ -838,6 +838,46 @@ impl Engine {
         Ok((image, note))
     }
 
+    // ---------------------------------------------------------------- the vault as a tablet's storage
+
+    /// Whether the reMarkable may see a vault path: nothing in a folder or a file whose name starts with a dot
+    /// (`.obsidian/`, `.trash/`).
+    pub fn shown_to_tablet(path: &str) -> bool {
+        !path.is_empty() && path.split('/').all(|c| !c.is_empty() && !c.starts_with('.'))
+    }
+
+    /// What is directly in the vault folder `dir` ("" for the top), as the reMarkable's "Import files" lists it:
+    /// (name, is a folder, size, last change in ms), folders first, then by name. Hidden paths are left out.
+    pub fn tablet_listing(&self, dir: &str) -> Result<Vec<(String, bool, i64, i64)>> {
+        if !dir.is_empty() && (!Self::shown_to_tablet(dir) || !self.is_dir(dir)) {
+            anyhow::bail!("{dir} is not a folder of the vault");
+        }
+        let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+        let mut files: BTreeMap<String, (i64, i64)> = BTreeMap::new();
+        let mut folders: BTreeMap<String, i64> = BTreeMap::new();
+        for (path, e) in self.index.iter().filter(|(p, _)| Self::shown_to_tablet(p)) {
+            let Some(rest) = path.strip_prefix(&prefix) else { continue };
+            match rest.split_once('/') {
+                Some((folder, _)) => {
+                    let at = folders.entry(folder.to_string()).or_insert(0);
+                    *at = (*at).max(e.mtime);
+                }
+                None => {
+                    files.insert(rest.to_string(), (e.size, e.mtime));
+                }
+            }
+        }
+        Ok(folders.into_iter().map(|(n, m)| (n, true, 0, m)).chain(files.into_iter().map(|(n, (s, m))| (n, false, s, m))).collect())
+    }
+
+    /// A vault file the reMarkable opens from "Import files": only a path it may see.
+    pub async fn tablet_read(&self, path: &str) -> Result<Vec<u8>> {
+        if !Self::shown_to_tablet(path) || !self.exists(path) {
+            anyhow::bail!("{path} is not a file of the vault");
+        }
+        self.read(path).await
+    }
+
     // ---------------------------------------------------------------- conflicts
 
     /// Keeps the Obsidian side of a conflict beside the note, which holds the reMarkable's.

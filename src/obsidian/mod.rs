@@ -165,6 +165,28 @@ impl Manager {
         out
     }
 
+    /// Runs `f` on the user's engine with its list of files brought up to date, for the reMarkable's "Import files".
+    /// Waits up to two minutes for a pass in progress. Changes nothing in the vault.
+    async fn on_vault<T>(&self, uid: &str, f: impl AsyncFnOnce(&mut Engine) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let r = self.runner(uid).ok_or_else(|| anyhow::anyhow!("Obsidian is not set up for this account"))?;
+        let mut g = tokio::time::timeout(Duration::from_secs(120), r.engine.lock()).await.map_err(|_| anyhow::anyhow!("the Obsidian sync is busy; try again in a moment"))?;
+        let Some(e) = g.as_mut() else {
+            anyhow::bail!("{}", r.error.lock().unwrap().clone().unwrap_or_else(|| "the vault is not open yet".into()))
+        };
+        e.refresh_index().await.map_err(|x| anyhow::anyhow!("the Obsidian vault cannot be read: {x:#}"))?;
+        f(e).await
+    }
+
+    /// What is in a vault folder, for the reMarkable: see [`Engine::tablet_listing`].
+    pub async fn vault_listing(&self, uid: &str, dir: &str) -> anyhow::Result<Vec<(String, bool, i64, i64)>> {
+        self.on_vault(uid, async |e| e.tablet_listing(dir)).await
+    }
+
+    /// A vault file, for the reMarkable: see [`Engine::tablet_read`].
+    pub async fn vault_read(&self, uid: &str, path: &str) -> anyhow::Result<Vec<u8>> {
+        self.on_vault(uid, async |e| e.tablet_read(path).await).await
+    }
+
     /// Writes files the reMarkable sent into the user's vault inbox (`Inbox/reMarkable/`), waiting up to two minutes
     /// for a pass in progress, then wakes the runner. The paths written.
     pub async fn save_to_inbox(&self, uid: &str, files: &[(String, Vec<u8>)], asked: &str) -> anyhow::Result<Vec<String>> {

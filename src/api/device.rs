@@ -1147,7 +1147,7 @@ async fn integration_folder(State(app): State<S>, d: Device, Path((integration, 
         Ok(u) => u,
         Err(r) => return r,
     };
-    let provider = match integrations::storage_provider(&user, &sanitize(&integration)) {
+    let provider = match integrations::storage_provider(&user, &sanitize(&integration), &app.obsidian) {
         Ok(p) => p,
         Err(e) => return err500(e),
     };
@@ -1162,7 +1162,7 @@ async fn integration_metadata(State(app): State<S>, d: Device, Path((integration
         Ok(u) => u,
         Err(r) => return r,
     };
-    match integrations::storage_provider(&user, &sanitize(&integration)).and_then(|p| p.metadata(&sanitize(&file))) {
+    match integrations::storage_provider(&user, &sanitize(&integration), &app.obsidian).and_then(|p| p.metadata(&sanitize(&file))) {
         Ok(m) => Json(m).into_response(),
         Err(e) => err500(e),
     }
@@ -1190,7 +1190,7 @@ async fn integration_file(State(app): State<S>, d: Device, Path((integration, fi
         Ok(u) => u,
         Err(r) => return r,
     };
-    let provider = match integrations::storage_provider(&user, &sanitize(&integration)) {
+    let provider = match integrations::storage_provider(&user, &sanitize(&integration), &app.obsidian) {
         Ok(p) => p,
         Err(e) => return err500(e),
     };
@@ -1207,7 +1207,7 @@ async fn integration_upload(State(app): State<S>, d: Device, Path((integration, 
         Ok(u) => u,
         Err(r) => return r,
     };
-    let provider = match integrations::storage_provider(&user, &sanitize(&integration)) {
+    let provider = match integrations::storage_provider(&user, &sanitize(&integration), &app.obsidian) {
         Ok(p) => p,
         Err(e) => return err500(e),
     };

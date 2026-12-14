@@ -24,6 +24,9 @@ pub const ICS: &str = "ics";
 /// Messaging into the user's Obsidian vault: a shared page goes into `Inbox/reMarkable/` (served by the API, which
 /// reaches the vault).
 pub const VAULT_INBOX: &str = "vaultinbox";
+/// The user's Obsidian vault as storage: "Import files" lists and opens its files through the Obsidian engine,
+/// and what the reMarkable saves to it goes into `Inbox/reMarkable/`.
+pub const OBSIDIAN_FILES: &str = "obsidianfiles";
 pub(crate) const ROOT_FOLDER: &str = "root";
 
 #[derive(Clone, Debug, Serialize)]
@@ -97,7 +100,7 @@ fn tablet_provider_name(n: &str) -> &str {
     match n {
         WEBHOOK | SLACK | VAULT_INBOX => "Slack",
         FTP | DROPBOX => "Dropbox",
-        GOOGLE | LOCALFS | WEBDAV => "GoogleDrive",
+        GOOGLE | LOCALFS | WEBDAV | OBSIDIAN_FILES => "GoogleDrive",
         ONEDRIVE => "OneDrive",
         ICS => "IcsCalendar",
         other => other,
@@ -107,7 +110,7 @@ fn tablet_provider_name(n: &str) -> &str {
 pub fn provider_type(n: &str) -> &str {
     match n {
         WEBHOOK | SLACK | VAULT_INBOX => "Messaging",
-        FTP | DROPBOX | LOCALFS | WEBDAV | GOOGLE | ONEDRIVE => "Storage",
+        FTP | DROPBOX | LOCALFS | WEBDAV | GOOGLE | ONEDRIVE | OBSIDIAN_FILES => "Storage",
         ICS => "Calendar",
         other => other,
     }
@@ -250,11 +253,13 @@ pub enum StorageProvider {
     WebDav(WebDav),
     Ftp(IntegrationConfig),
     Cloud(cloud::CloudDrive),
+    Vault { obsidian: std::sync::Arc<crate::obsidian::Manager>, uid: String },
 }
 
-pub fn storage_provider(user: &User, id: &str) -> Result<StorageProvider> {
+pub fn storage_provider(user: &User, id: &str, obsidian: &std::sync::Arc<crate::obsidian::Manager>) -> Result<StorageProvider> {
     let cfg = find(user, id)?;
     Ok(match cfg.provider.as_str() {
+        OBSIDIAN_FILES => StorageProvider::Vault { obsidian: obsidian.clone(), uid: user.id.clone() },
         LOCALFS => StorageProvider::LocalFs { root: PathBuf::from(&cfg.path) },
         WEBDAV => StorageProvider::WebDav(WebDav::new(cfg)?),
         FTP => StorageProvider::Ftp(cfg.clone()),
@@ -303,6 +308,12 @@ impl StorageProvider {
                 tokio::task::spawn_blocking(move || ftp::read_dir(&cfg, &path)).await?
             }
             StorageProvider::Cloud(c) => c.read_dir(path).await,
+            StorageProvider::Vault { obsidian, uid } => Ok(obsidian
+                .vault_listing(uid, clean_rooted(path).trim_start_matches('/'))
+                .await?
+                .into_iter()
+                .map(|(name, is_dir, size, mtime)| DirEntry { name, is_dir, size, modified: DateTime::from_timestamp_millis(mtime).unwrap_or(zero_time()), key: None })
+                .collect()),
         }
     }
 
@@ -311,6 +322,7 @@ impl StorageProvider {
             StorageProvider::LocalFs { .. } => "LocalFS root",
             StorageProvider::WebDav(_) => "WebDav root",
             StorageProvider::Ftp(_) => "FTP root",
+            StorageProvider::Vault { .. } => "Obsidian",
             StorageProvider::Cloud(c) => match c.kind {
                 cloud::Kind::Dropbox => "Dropbox",
                 cloud::Kind::Google => "Google Drive",
@@ -353,6 +365,7 @@ impl StorageProvider {
                 Ok(Download::Bytes(tokio::task::spawn_blocking(move || ftp::download(&cfg, &path)).await??))
             }
             StorageProvider::Cloud(c) => c.download(&path).await,
+            StorageProvider::Vault { obsidian, uid } => Ok(Download::Bytes(obsidian.vault_read(uid, path.trim_start_matches('/')).await?)),
         }
     }
 
@@ -363,6 +376,12 @@ impl StorageProvider {
             let file = format!("{}.{}", name.replace(['/', '\\'], "_"), file_type.replace(['/', '\\'], "_"));
             return Ok(encode_name(&c.upload(&folder, &file, data).await?));
         }
+        if let StorageProvider::Vault { obsidian, uid } = self {
+            // whatever folder the reMarkable chose: the inbox, under a name of its own, never over a file
+            let file = format!("{}.{}", name.replace(['/', '\\'], "_"), file_type.replace(['/', '\\'], "_"));
+            let written = obsidian.save_to_inbox(uid, &[(file, data)], "a document the reMarkable saved to the vault").await?;
+            return Ok(encode_name(&format!("/{}", written.first().cloned().unwrap_or_default())));
+        }
         let target = upload_target(folder_id, name, file_type)?;
         match self {
             StorageProvider::LocalFs { root } => crate::storage::write_atomic(&local_path(root, &target), &data)?,
@@ -371,7 +390,7 @@ impl StorageProvider {
                 let (cfg, t) = (cfg.clone(), target.clone());
                 tokio::task::spawn_blocking(move || ftp::upload(&cfg, &t, data)).await??
             }
-            StorageProvider::Cloud(_) => unreachable!("handled above"),
+            StorageProvider::Cloud(_) | StorageProvider::Vault { .. } => unreachable!("handled above"),
         }
         Ok(encode_name(&target))
     }

@@ -517,6 +517,8 @@ with sync_playwright() as p:
     page.get_by_role("button", name="Add integration").click()
     kind("Obsidian vault inbox")
     check("Inbox/reMarkable" in page.locator("dialog p.muted").inner_text() and page.locator("dialog input[name=endpoint]").count() == 0, "the vault inbox needs no address and says where a shared page goes")
+    kind("Obsidian vault files")
+    check("Import files" in page.locator("dialog p.muted").inner_text(), "the vault as storage says where it shows on the reMarkable")
     page.locator("dialog").get_by_role("button", name="Cancel").click()
 
     # Sent notes, made for many: the Obsidian page with a vault's answer put in its place (no vault is needed)

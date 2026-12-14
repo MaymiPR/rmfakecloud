@@ -877,7 +877,7 @@ async fn delete_integration(State(app): State<S>, web: Web, Path(intid): Path<St
 
 fn provider_for(app: &S, web: &Web, intid: &str) -> Result<integrations::StorageProvider, Response> {
     let user = app.st.get_user(&web.uid).map_err(err500)?;
-    integrations::storage_provider(&user, &sanitize(intid)).map_err(err500)
+    integrations::storage_provider(&user, &sanitize(intid), &app.obsidian).map_err(err500)
 }
 
 async fn explore_integration(State(app): State<S>, web: Web, Path((intid, path)): Path<(String, String)>) -> Response {
