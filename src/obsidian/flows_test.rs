@@ -575,6 +575,17 @@ async fn the_flows_against_couchdb() {
     }
     assert!(!e.exists(earlier), "{:?}", e.log);
 
+    // passes that find nothing changed write neither the state nor the note records
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    let written = |e: &Engine| (e.state_writes.load(std::sync::atomic::Ordering::Relaxed), e.notes.writes.load(std::sync::atomic::Ordering::Relaxed));
+    let before = written(&e);
+    for _ in 0..3 {
+        e.run_once().await.unwrap();
+    }
+    assert!(!e.notes.is_empty() && written(&e) == before, "{:?} then {:?}: {:?}", before, written(&e), e.log.iter().rev().take(6).collect::<Vec<_>>());
+
     // a note ending in empty lines: the reMarkable shows the page without them
     e.vault.write("Notes/Blank.md", b"Line\n\n", OLD).await.unwrap();
     e.run_once().await.unwrap();
