@@ -75,6 +75,8 @@ async fn run(cfg: Arc<config::Config>) -> Result<()> {
     pages::init_templates(&cfg.data_dir);
     let count = pages::templates().list().len();
     tracing::info!("Page templates: {} ({count} files)", pages::templates_dir().display());
+    pages::init_fonts(&cfg.data_dir);
+    tracing::info!("Fonts: {} ({} faces)", pages::fonts_dir().display(), pages::fonts().found().len());
 
     let tls = match (&cfg.tls_cert, &cfg.tls_key) {
         (Some(c), Some(k)) => Some(load_tls(c, k)?),
