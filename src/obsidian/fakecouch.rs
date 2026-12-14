@@ -135,7 +135,10 @@ async fn changes(State(dbs): State<Dbs>, Path(db): Path<String>, Query(q): Query
                     .take(limit)
                     .map(|(id, seq)| {
                         let doc = &d.docs[id];
-                        let mut row = json!({"seq": seq.to_string(), "id": id, "changes": [{"rev": doc["_rev"]}], "doc": doc});
+                        let mut row = json!({"seq": seq.to_string(), "id": id, "changes": [{"rev": doc["_rev"]}]});
+                        if q.get("include_docs").map(String::as_str) == Some("true") {
+                            row["doc"] = doc.clone();
+                        }
                         if doc["_deleted"] == true {
                             row["deleted"] = true.into();
                         }

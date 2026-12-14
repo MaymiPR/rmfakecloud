@@ -228,6 +228,8 @@ pub struct Notes {
     on_disk: std::sync::Mutex<Option<Vec<u8>>>,
     /// how often the file was written
     pub writes: std::sync::atomic::AtomicUsize,
+    /// and how many bytes that was
+    pub bytes: std::sync::atomic::AtomicU64,
 }
 
 impl std::ops::Deref for Notes {
@@ -251,7 +253,7 @@ impl Notes {
 
     /// The records of `client` in the file at `path`. A missing or unreadable file gives none.
     pub fn open(path: PathBuf, client: &str) -> Notes {
-        let mut n = Notes { path, client: client.to_string(), records: BTreeMap::new(), text: BTreeMap::new(), notebooks: BTreeMap::new(), others: Vec::new(), newer: false, unreadable: None, on_disk: Default::default(), writes: Default::default() };
+        let mut n = Notes { path, client: client.to_string(), records: BTreeMap::new(), text: BTreeMap::new(), notebooks: BTreeMap::new(), others: Vec::new(), newer: false, unreadable: None, on_disk: Default::default(), writes: Default::default(), bytes: Default::default() };
         let Ok(data) = std::fs::read(&n.path) else { return n };
         let v = match serde_json::from_slice::<Value>(&data) {
             Ok(v) if v.get("records").is_some_and(|r| r.is_array()) => v,
@@ -339,6 +341,7 @@ impl Notes {
         }
         crate::storage::write_atomic(&self.path, &data)?;
         self.writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.bytes.fetch_add(data.len() as u64, std::sync::atomic::Ordering::Relaxed);
         *on_disk = Some(data);
         Ok(())
     }

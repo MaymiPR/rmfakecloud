@@ -84,7 +84,7 @@ impl Engine {
     async fn note_pdf(&self, rel: &str) -> Result<Vec<u8>> {
         let text = self.read_note(rel).await?;
         let (p, paths, data) = self.prepared(rel, &text).await?;
-        mdpdf::render(&p, &mdpdf::Files { paths: &paths, data: &data }, stem_of(rel), &self.settings.text_size)
+        super::engine::heavy(|| mdpdf::render(&p, &mdpdf::Files { paths: &paths, data: &data }, stem_of(rel), &self.settings.text_size))
     }
 
     /// Draws the note and puts it on the reMarkable. Returns its path there and what was done.
@@ -404,7 +404,7 @@ impl Engine {
         // must not leave the note without a copy
         let pdf = match node.as_ref().filter(|_| ink) {
             // the notebook as it looks, typed text and handwriting
-            Some(node) => self.acc.pdf_with_ink(&node.id)?,
+            Some(node) => super::engine::heavy(|| self.acc.pdf_with_ink(&node.id))?,
             None => self.note_pdf(rel).await?,
         };
         let note_kept = match node.filter(|_| ink) {
@@ -912,7 +912,7 @@ impl Engine {
                 return Ok((pages, vec![]));
             }
             let path = format!("{dir}/{INK_PDF}");
-            let pdf = self.acc.pdf_with_ink(id)?;
+            let pdf = super::engine::heavy(|| self.acc.pdf_with_ink(id))?;
             self.write(&path, &pdf).await?;
             return Ok((pages, vec![path]));
         }
@@ -926,7 +926,7 @@ impl Engine {
                 continue;
             }
             if let Some(raw) = files.get(&format!("{id}/{pid}.rm")) {
-                let (svg, _) = super::svg::page_svg(Some(raw), &template, paper)?;
+                let (svg, _) = super::engine::heavy(|| super::svg::page_svg(Some(raw), &template, paper))?;
                 images.push((n + 1, format!("{dir}/Notebook page {:02}.svg", n + 1), svg));
             }
         }

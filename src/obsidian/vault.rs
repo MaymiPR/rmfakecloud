@@ -188,7 +188,7 @@ impl Vault {
             .send()
             .await?;
         let status = r.status();
-        let v: Value = r.json().await.unwrap_or(Value::Null);
+        let v = answer(status, &r.bytes().await?)?;
         if !status.is_success() {
             bail!(
                 "{} {}",
@@ -209,7 +209,7 @@ impl Vault {
             .send()
             .await?;
         let status = r.status();
-        let v: Value = r.json().await.unwrap_or(Value::Null);
+        let v = answer(status, &r.bytes().await?)?;
         if status.as_u16() == 409 {
             return Ok(None);
         }
@@ -232,7 +232,7 @@ impl Vault {
             .send()
             .await?;
         let status = r.status();
-        let v: Value = r.json().await.unwrap_or(Value::Null);
+        let v = answer(status, &r.bytes().await?)?;
         if !status.is_success() {
             bail!(
                 "{} {}",
@@ -304,7 +304,7 @@ impl Vault {
     /// Every file of the vault, deleted ones included (with `deleted`), and the database's sequence to follow
     /// changes from.
     pub async fn list(&self) -> Result<(Vec<Entry>, String)> {
-        let seq = self.get_json("").await?["update_seq"].clone();
+        let seq = seq_of(&self.get_json("").await?["update_seq"])?;
         let mut out = Vec::new();
         // chunks ("h:...") are left out: every key below "h:" and every key above its range
         for range in [json!({"endkey": "h:"}), json!({"startkey": "h:\u{fff0}"})] {
@@ -319,43 +319,65 @@ impl Vault {
             let v = self
                 .get_json(&format!("_all_docs?{}", qs.join("&")))
                 .await?;
-            for row in v["rows"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-                match self.entry_of(&row["doc"]) {
-                    Ok(Some(e)) => out.push(e),
-                    Ok(None) => {}
-                    Err(e) => tracing::warn!("obsidian: a vault document cannot be read: {e}"),
+            // a list that cannot be read is not an empty vault, and a file that cannot be read is not a deleted one
+            for row in rows_of(&v, "rows")? {
+                if let Some(e) = self.readable(&row["doc"])? {
+                    out.push(e);
                 }
             }
         }
-        Ok((out, seq_string(&seq)))
+        Ok((out, seq))
+    }
+
+    /// A file's entry, or an error that names the document: one that cannot be read (another passphrase, a format
+    /// this server does not know) must not be taken for a file that is gone. A deleted one is passed over.
+    fn readable(&self, doc: &Value) -> Result<Option<Entry>> {
+        match self.entry_of(doc) {
+            Ok(e) => Ok(e),
+            Err(_) if doc["deleted"].as_bool() == Some(true) || doc["_deleted"].as_bool() == Some(true) => Ok(None),
+            Err(e) => bail!("a file of the vault cannot be read (document {}): {e}", doc["_id"].as_str().unwrap_or("?")),
+        }
     }
 
     /// Files changed since `since`, and the sequence to ask from next time. With `wait`, waits up to that many
-    /// seconds for a change first (long polling).
+    /// seconds for a change first (long polling). The feed is asked for names only, and the changed files'
+    /// documents are fetched after it: the pieces of the files (most of what changes) are never downloaded here.
     pub async fn changes(&self, since: &str, wait: Option<u64>) -> Result<(Vec<Entry>, String)> {
-        let mut url = format!(
-            "_changes?include_docs=true&since={}",
-            urlencoding::encode(since)
-        );
+        let mut url = format!("_changes?since={}", urlencoding::encode(since));
         if let Some(s) = wait {
             url.push_str(&format!("&feed=longpoll&timeout={}", s * 1000));
         }
         let v = self.get_json(&url).await?;
+        let seq = seq_of(&v["last_seq"])?;
         let mut out = Vec::new();
-        for row in v["results"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-            if row["deleted"].as_bool() == Some(true) {
-                // removed from the database (not LiveSync's own way of deleting): known only by its id
-                let id = row["id"].as_str().unwrap_or("").to_string();
-                if !id.starts_with("h:") {
-                    out.push(Entry { id, rev: String::new(), path: String::new(), ctime: 0, mtime: 0, size: 0, kind: String::new(), children: vec![], deleted: true });
-                }
+        let mut ids: Vec<String> = Vec::new();
+        let gone = |id: &str| Entry { id: id.to_string(), rev: String::new(), path: String::new(), ctime: 0, mtime: 0, size: 0, kind: String::new(), children: vec![], deleted: true };
+        for row in rows_of(&v, "results")? {
+            let id = row["id"].as_str().unwrap_or("");
+            if id.is_empty() || id.starts_with("h:") || id.starts_with('_') {
                 continue;
             }
-            if let Ok(Some(e)) = self.entry_of(&row["doc"]) {
-                out.push(e);
+            if row["deleted"].as_bool() == Some(true) {
+                // removed from the database (not LiveSync's own way of deleting): known only by its id
+                out.push(gone(id));
+            } else if !ids.iter().any(|i| i == id) {
+                ids.push(id.to_string());
             }
         }
-        Ok((out, seq_string(&v["last_seq"])))
+        for part in ids.chunks(500) {
+            let v = self.post_json("_all_docs?include_docs=true", &json!({"keys": part})).await?;
+            for row in rows_of(&v, "rows")? {
+                if row["doc"].is_object() {
+                    if let Some(e) = self.readable(&row["doc"])? {
+                        out.push(e);
+                    }
+                } else if let Some(id) = row["key"].as_str().or(row["id"].as_str()) {
+                    // removed between the two requests
+                    out.push(gone(id));
+                }
+            }
+        }
+        Ok((out, seq))
     }
 
     async fn chunks(&self, ids: &[String]) -> Result<Vec<String>> {
@@ -371,7 +393,7 @@ impl Vault {
                 .post_json("_all_docs?include_docs=true", &json!({"keys": missing}))
                 .await?;
             let mut got = HashMap::new();
-            for row in v["rows"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            for row in rows_of(&v, "rows")? {
                 let doc = &row["doc"];
                 let Some(id) = doc["_id"].as_str() else {
                     continue;
@@ -472,8 +494,14 @@ impl Vault {
             children.push(id);
         }
         if !docs.is_empty() {
-            // a chunk that exists already has the same content: its conflict is ignored
-            self.post_json("_bulk_docs", &json!({"docs": docs})).await?;
+            // a chunk that exists already has the same content: its conflict is ignored. Any other refusal means a
+            // piece of the file is not in the vault, and the file is not written
+            let v = self.post_json("_bulk_docs", &json!({"docs": docs})).await?;
+            for row in rows_of(&v, "")? {
+                if let Some(error) = row["error"].as_str().filter(|e| *e != "conflict") {
+                    bail!("{path}: the vault refused a piece of the file ({error}: {})", row["reason"].as_str().unwrap_or(""));
+                }
+            }
             let mut cache = self.chunks.lock().unwrap();
             for (id, p) in children.iter().zip(&pieces) {
                 cache.insert(id.clone(), p.clone());
@@ -581,11 +609,28 @@ impl Over<'_> {
     }
 }
 
-fn seq_string(v: &Value) -> String {
+/// An answer's body as JSON. An answer that says it went well and is not JSON is an error, never "nothing there".
+fn answer(status: reqwest::StatusCode, body: &[u8]) -> Result<Value> {
+    match serde_json::from_slice(body) {
+        Ok(v) => Ok(v),
+        Err(_) if !status.is_success() => Ok(Value::Null),
+        Err(e) => bail!("the vault's database answered {} with something that is not JSON ({} bytes: {e})", status.as_u16(), body.len()),
+    }
+}
+
+/// The list an answer must hold (`key` "" for an answer that is the list itself).
+fn rows_of<'a>(v: &'a Value, key: &str) -> Result<&'a [Value]> {
+    let list = if key.is_empty() { v } else { &v[key] };
+    list.as_array().map(|a| a.as_slice()).ok_or_else(|| anyhow!("the vault's database answered without its list{}", if key.is_empty() { String::new() } else { format!(" of {key}") }))
+}
+
+/// Where the database's changes stand. An answer without it is an error: read as "from the start", it would bring
+/// the whole database again.
+fn seq_of(v: &Value) -> Result<String> {
     match v {
-        Value::String(s) => s.clone(),
-        Value::Null => "0".into(),
-        other => other.to_string(),
+        Value::String(s) if !s.is_empty() => Ok(s.clone()),
+        Value::Number(n) => Ok(n.to_string()),
+        _ => bail!("the vault's database did not say where its changes stand"),
     }
 }
 
@@ -617,6 +662,55 @@ fn split_text(text: &str, max: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file whose document cannot be read is not taken for a file that is gone: the listing and the change feed
+    /// stop with its name. The feed brings the changed files without their documents in it.
+    #[tokio::test]
+    async fn a_file_that_cannot_be_read_stops_the_listing() {
+        let url = super::super::fakecouch::start().await;
+        let db = format!("unreadable-{}", uuid::Uuid::new_v4().simple());
+        reqwest::Client::new().put(format!("{url}/{db}")).basic_auth("admin", Some("admin")).send().await.unwrap();
+        // as LiveSync marks a database it sets up
+        reqwest::Client::new().put(format!("{url}/{db}/obsydian_livesync_version")).basic_auth("admin", Some("admin")).json(&json!({"version": 12, "type": "versioninfo"})).send().await.unwrap();
+        let s = Settings { couchdb_uri: url, couchdb_user: "admin".into(), couchdb_password: "admin".into(), couchdb_dbname: db, encrypt: true, passphrase: "vault-pass".into(), use_path_obfuscation: true, e2ee_algorithm: "v2".into(), ..Default::default() };
+        let v = Vault::open(s).await.unwrap();
+        v.write("Notes/Good.md", b"good", 1_700_000_000_000).await.unwrap();
+        let (files, since) = v.list().await.unwrap();
+        assert_eq!(files.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["Notes/Good.md"]);
+        // the feed: the file that changed, with its pieces, and nothing for the pieces themselves
+        v.write("Notes/Good.md", b"good, and changed", 1_700_000_001_000).await.unwrap();
+        let (changed, next) = v.changes(&since, None).await.unwrap();
+        assert!(changed.len() == 1 && v.read(&changed[0]).await.unwrap() == b"good, and changed" && next != since, "{changed:?}");
+        assert!(v.changes(&next, None).await.unwrap().0.is_empty());
+        // written with another passphrase
+        let mut doc = json!({"_id": "f:0123", "type": "plain", "path": format!("{PREFIX_META}not what this passphrase opens"), "children": [], "ctime": 0, "mtime": 0, "size": 0, "eden": {}});
+        let rev = v.put_json("f:0123", &doc).await.unwrap().unwrap();
+        let said = v.list().await.unwrap_err().to_string();
+        assert!(said.contains("cannot be read") && said.contains("f:0123"), "{said}");
+        assert!(v.changes(&next, None).await.unwrap_err().to_string().contains("f:0123"));
+        // deleted, it is passed over
+        doc["_rev"] = rev.into();
+        doc["deleted"] = true.into();
+        v.put_json("f:0123", &doc).await.unwrap().unwrap();
+        assert_eq!(v.list().await.unwrap().0.len(), 1);
+        assert!(v.changes(&next, None).await.unwrap().0.is_empty());
+    }
+
+    /// An answer that cannot be read is an error, never an empty vault or "from the start".
+    #[test]
+    fn answers_that_cannot_be_read_are_errors() {
+        let ok = reqwest::StatusCode::OK;
+        assert_eq!(answer(ok, br#"{"rows": []}"#).unwrap(), json!({"rows": []}));
+        assert!(answer(ok, b"<html>the proxy is restarting</html>").unwrap_err().to_string().contains("not JSON"));
+        assert!(answer(ok, b"").is_err());
+        // a refusal keeps its own status and reason, with or without a body that reads
+        assert_eq!(answer(reqwest::StatusCode::BAD_GATEWAY, b"<html>").unwrap(), Value::Null);
+        assert!(rows_of(&json!({"rows": [1, 2]}), "rows").unwrap().len() == 2 && rows_of(&json!([{"ok": true}]), "").unwrap().len() == 1);
+        assert!(rows_of(&json!({}), "rows").is_err() && rows_of(&Value::Null, "results").is_err() && rows_of(&json!({"error": "x"}), "").is_err());
+        assert_eq!(seq_of(&json!("12-abc")).unwrap(), "12-abc");
+        assert_eq!(seq_of(&json!(7)).unwrap(), "7");
+        assert!(seq_of(&Value::Null).is_err() && seq_of(&json!("")).is_err());
+    }
 
     #[test]
     fn newer_vaults_are_refused() {
