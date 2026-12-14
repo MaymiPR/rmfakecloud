@@ -534,7 +534,7 @@ with sync_playwright() as p:
     check(page.locator(".ob-row small", has_text="cook@example.com").inner_text().strip().endswith("More") and page.locator(".ig-more-text").count() == 0, "a setting says itself in one line")
     page.locator(".ob-row", has_text="cook@example.com").locator(".ig-more-button").click()
     check("for your account only" in page.locator(".ig-more-text").inner_text(), "More opens the longer explanation")
-    check(page.get_by_role("switch").count() == 0 and page.locator("input[name=paprikafolder]").count() == 0 and "pen" not in page.locator(".page").inner_text(), "the page offers neither a document in the library nor the pen")
+    check(page.get_by_role("switch").count() == 0 and page.locator("input[name=paprikafolder]").count() == 0 and not re.search(r"\bpen\b|handwrit", page.locator(".page").inner_text()), "the page offers neither a document in the library nor the pen")
     page.goto(base + "/integrations")
     page.wait_for_selector("tr.pk-open", timeout=15000)
     check("cook@example.com" in page.locator("tr.pk-open").inner_text() and page.locator("tr.pk-open .ig-state.ok").inner_text() == "running", "Integrations lists Paprika with how it is doing")
