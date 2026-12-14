@@ -119,7 +119,8 @@ reMarkable's Obsidian folder. It asks this server, at your address followed by `
 1. In the Obsidian settings, **Switching on the reMarkable**, **Download config.qml**. It holds this server's address
    and a token made for it; `archive-cloud.svg` and `archive-server.svg` come with it, the icons of the two archive
    entries in the **More** menu.
-2. **Get rmobsidian-3.29.qmd** from rMObsidian's latest release, into the same folder.
+2. **Get rmobsidian-3.29.qmd** opens rMObsidian's releases: the file is under **Assets** of the newest one. Save it
+   into the same folder.
 3. Give the reMarkable's address (`10.11.99.1` over the USB cable), and copy the commands shown. They run on the
    computer with the two files, with [ssh](https://man.openbsd.org/ssh) and [scp](https://man.openbsd.org/scp), and
    ask for the reMarkable's SSH password (under **Settings**, **Help**, **About**, **Copyrights and licenses**):
@@ -133,11 +134,17 @@ reMarkable's Obsidian folder. It asks this server, at your address followed by `
 
 4. Restart xovi.
 
-A new `config.qml` replaces the old one. The server answers the patch at `/obsidian/api/switch`; it needs no other port.
+A new `config.qml` replaces the old one: the page asks before it makes one, since the file on the reMarkable stops
+working until the new one is in its place. Once a file was made, the page says when the reMarkable last used it. The
+server answers the patch at `/obsidian/api/switch`; it needs no other port.
 
 The entry asks for what the document becomes, a notebook or a PDF, so a tap repeated before the reMarkable has synced
 changes nothing more. Each switch puts a new document in the place of the old one, which the reMarkable brings at its
 next sync: close the document that was held.
+
+While **Pause everything** is on, nothing is switched, since a notebook made then would not be kept in step with its
+note. A switch that cannot finish, for example because the vault does not answer, leaves the note as it was, or sends
+its PDF again at the next sync.
 
 ## Archiving on the server
 
@@ -152,6 +159,25 @@ reMarkable:
 
 The note it came from or went to stays in the vault and no longer syncs; it is listed under **Removing**, **No longer
 synced**, where **Sync again** sends a new copy.
+
+## The log
+
+Every change the integration makes is a line in the server's log, also with `LOGLEVEL=warn`, and each line names what
+it was made for in square brackets: `pass 12` (a sync pass), `menu 3f9a1c` (a request from the reMarkable's menu),
+`web 77b0e2` (the web app) or `plugin request <id>` (the plugin). A request is logged as it comes in (`asked for:`)
+and as it is answered, and every document made, moved, archived, trashed or deleted between the two is logged with
+its id:
+
+```text
+obsidian (alice) [menu 3f9a1c]: asked for: switch document 0f3a9c1e-... to notebook
+obsidian (alice) [menu 3f9a1c]: document 0f3a9c1e-...: deleted ("Obsidian/Notes/Trip")
+obsidian (alice) [menu 3f9a1c]: document 5b7d2e40-...: made, a notebook at "Obsidian/Notes/Trip"
+obsidian (alice) [menu 3f9a1c]: Edit: Notes/Trip.md: now a notebook on the reMarkable (0 table(s), image(s) or other blocks shown as stand-ins)
+obsidian (alice) [menu 3f9a1c]: answered: document 0f3a9c1e-... is switched to notebook
+```
+
+The lines hold the names of notes, documents and folders. They never hold a token, the address called after a sync,
+the vault's keys or what a note says. `LOGLEVEL=error` leaves them out.
 
 ## Moving from the rMObsidian Server
 

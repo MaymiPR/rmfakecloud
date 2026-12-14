@@ -62,6 +62,8 @@ pub struct Runner {
     beat: Mutex<Option<std::time::Instant>>,
     /// documents the reMarkable's menu asked to switch, until their switch is done
     switching: Mutex<HashSet<String>>,
+    /// when the reMarkable's menu last asked this server, and for what (since the server started)
+    menu: Mutex<Option<(i64, &'static str)>>,
 }
 
 /// One document's place in `Runner::switching`, given up when its switch is over.
@@ -69,7 +71,11 @@ struct Switching<'a>(&'a Runner, String);
 
 impl Runner {
     fn new(uid: &str) -> Runner {
-        Runner { uid: uid.to_string(), engine: tokio::sync::Mutex::new(None), wake: tokio::sync::Notify::new(), stop: AtomicBool::new(false), error: Mutex::new(None), status: Mutex::new(Value::Null), beat: Mutex::new(None), switching: Mutex::new(HashSet::new()) }
+        Runner { uid: uid.to_string(), engine: tokio::sync::Mutex::new(None), wake: tokio::sync::Notify::new(), stop: AtomicBool::new(false), error: Mutex::new(None), status: Mutex::new(Value::Null), beat: Mutex::new(None), switching: Mutex::new(HashSet::new()), menu: Mutex::new(None) }
+    }
+
+    fn menu_asked(&self, what: &'static str) {
+        *self.menu.lock().unwrap() = Some((chrono::Utc::now().timestamp(), what));
     }
 
     /// Marks the document as being switched, until what is returned is dropped. None: it is being switched already.
@@ -89,6 +95,11 @@ pub struct Manager {
     db: Arc<crate::db::Db>,
     hub: Arc<crate::hub::Hub>,
     runners: Mutex<HashMap<String, Arc<Runner>>>,
+}
+
+/// A short name for one request, so its lines in the log can be told from another's.
+fn request_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..6].to_string()
 }
 
 fn sha256(s: &str) -> String {
@@ -264,7 +275,8 @@ async fn overview(State(app): State<S>, web: Web) -> Response {
     let mut out = json!({
         "connected": true,
         "vault": {"address": host_of(&cfg.link.couchdb_uri), "database": cfg.link.couchdb_dbname, "encrypted": cfg.link.encrypt, "hiddenPaths": cfg.link.use_path_obfuscation},
-        "switch": {"url": switch_url(&app), "token": !cfg.token_sha256.is_empty()},
+        "switch": {"url": switch_url(&app), "token": !cfg.token_sha256.is_empty(),
+            "lastAsked": r.as_ref().and_then(|r| *r.menu.lock().unwrap()).map(|(at, what)| json!({"at": at, "what": what}))},
         "heartbeat": cfg.heartbeat,
         "error": r.as_ref().and_then(|r| r.error.lock().unwrap().clone()),
     });
@@ -329,6 +341,7 @@ async fn connect(State(app): State<S>, web: Web, body: Bytes) -> Response {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     m.launch(&web.uid);
+    tracing::info!(target: crate::logging::AUDIT, "obsidian ({}) [web]: the vault was connected", web.uid);
     app.events.publish(&web.uid, "obsidian.connected", json!({}));
     Json(json!({"ok": true})).into_response()
 }
@@ -339,21 +352,28 @@ async fn disconnect(State(app): State<S>, web: Web) -> Response {
     if let Ok(dir) = m.dir(&web.uid) {
         let _ = std::fs::remove_file(dir.join("config.json"));
     }
+    tracing::info!(target: crate::logging::AUDIT, "obsidian ({}) [web]: the vault was disconnected", web.uid);
     app.events.publish(&web.uid, "obsidian.disconnected", json!({}));
     Json(json!({"ok": true})).into_response()
 }
 
-/// Runs `f` on the user's engine (waiting for a pass in progress), then wakes the runner for a pass.
-async fn with_engine<T>(app: &S, uid: &str, f: impl AsyncFnOnce(&mut Engine) -> anyhow::Result<T>) -> Result<T, Response> {
+/// Runs `f` on the user's engine (waiting for a pass in progress), then wakes the runner for a pass. `asked` is the
+/// request in words, for the log: every change `f` makes is logged with the same request name.
+async fn with_engine<T>(app: &S, uid: &str, asked: &str, f: impl AsyncFnOnce(&mut Engine) -> anyhow::Result<T>) -> Result<T, Response> {
     let Some(r) = app.obsidian.runner(uid) else { return Err(err(StatusCode::CONFLICT, "Obsidian is not set up")) };
     let mut g = r.engine.lock().await;
     let Some(e) = g.as_mut() else { return Err(err(StatusCode::SERVICE_UNAVAILABLE, r.error.lock().unwrap().clone().unwrap_or_else(|| "the vault is not open yet".into()))) };
-    let out = f(e).await.map_err(|x| err(StatusCode::BAD_REQUEST, format!("{x:#}")));
+    e.begin(format!("web {}", request_id()));
+    e.audit(format!("asked for: {asked}"));
+    let out = f(e).await;
+    if let Err(x) = &out {
+        e.audit(format!("refused: {x:#}"));
+    }
     e.save_state();
     *r.status.lock().unwrap() = e.status.clone();
     drop(g);
     r.wake.notify_one();
-    out
+    out.map_err(|x| err(StatusCode::BAD_REQUEST, format!("{x:#}")))
 }
 
 /// Changes settings: the body is part of the plugin's settings file, laid over the settings as they are.
@@ -362,7 +382,9 @@ async fn put_settings(State(app): State<S>, web: Web, body: Bytes) -> Response {
         Ok(v) => v,
         Err(e) => return err(StatusCode::BAD_REQUEST, e),
     };
-    let res = with_engine(&app, &web.uid, async |e| {
+    // the settings named, not their values
+    let keys = |v: &Value| v.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    let res = with_engine(&app, &web.uid, &format!("settings ({})", keys(&patch)), async |e| {
         e.refresh_index().await?;
         e.read_settings().await;
         let mut v = e.settings.to_json(&e.settings_raw);
@@ -409,7 +431,8 @@ async fn put_folder(State(app): State<S>, web: Web, body: Bytes) -> Response {
         Ok(c) => c,
         Err(e) => return err(StatusCode::BAD_REQUEST, e),
     };
-    let res = with_engine(&app, &web.uid, async |e| {
+    let asked = format!("{} \"{}\" {}", c.kind, if c.path.trim_matches('/').is_empty() { state::TOP_LEVEL } else { c.path.trim_matches('/') }, c.on.map(|v| if v { "on" } else { "off" }).unwrap_or("as its parent"));
+    let res = with_engine(&app, &web.uid, &asked, async |e| {
         e.refresh_index().await?;
         e.read_settings().await;
         let mut s = e.settings.clone();
@@ -423,6 +446,7 @@ async fn put_folder(State(app): State<S>, web: Web, body: Bytes) -> Response {
             None => map.remove(c.path.trim_matches('/')),
         };
         e.write_settings(s).await?;
+        e.say(format!("Settings: {asked}, changed in the web ui"));
         Ok(())
     })
     .await;
@@ -457,7 +481,14 @@ async fn action(State(app): State<S>, web: Web, body: Bytes) -> Response {
             None => err(StatusCode::CONFLICT, "Obsidian is not set up"),
         };
     }
-    let res = with_engine(&app, &web.uid, async |e| {
+    let asked = format!(
+        "{}{}{}{}",
+        a.r#type,
+        a.target.as_ref().map(|t| format!(" \"{t}\"")).unwrap_or_default(),
+        a.to.as_ref().map(|t| format!(" to {t}")).unwrap_or_default(),
+        a.id.as_ref().map(|t| format!(" ({t}{})", a.choice.as_ref().map(|c| format!(": {c}")).unwrap_or_default())).unwrap_or_default()
+    );
+    let res = with_engine(&app, &web.uid, &asked, async |e| {
         e.refresh_index().await?;
         e.listing = e.acc.list()?;
         let msg = match a.r#type.as_str() {
@@ -467,11 +498,12 @@ async fn action(State(app): State<S>, web: Web, body: Bytes) -> Response {
                 "settled".into()
             }
             "switch" => {
-                let (mode, m, changed) = e.switch_note(a.target.as_deref().unwrap_or(""), a.to.as_deref().unwrap_or("toggle")).await?;
+                let (mode, _, changed) = e.switch_note(a.target.as_deref().unwrap_or(""), a.to.as_deref().unwrap_or("toggle")).await?;
+                let what = if mode == "notebook" { "a notebook" } else { "a PDF" };
                 if changed {
-                    format!("{} on the reMarkable; {m}", if mode == "notebook" { "a notebook" } else { "a PDF" })
+                    format!("Now {what}. The reMarkable brings it at its next sync.")
                 } else {
-                    m
+                    format!("Already {what}.")
                 }
             }
             t @ ("allow" | "resume" | "emptyTrash" | "archive") => {
@@ -508,6 +540,8 @@ async fn put_heartbeat(State(app): State<S>, web: Web, body: Bytes) -> Response 
     }
     let m = &app.obsidian;
     let Some(mut cfg) = m.config(&web.uid) else { return err(StatusCode::CONFLICT, "Obsidian is not set up") };
+    // the address may carry a key: only whether there is one is logged
+    tracing::info!(target: crate::logging::AUDIT, "obsidian ({}) [web]: the address called after a sync was {}", web.uid, if url.is_empty() { "taken away" } else { "set" });
     cfg.heartbeat = url;
     if let Err(e) = m.save_config(&web.uid, &cfg) {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
@@ -528,6 +562,7 @@ async fn new_token(State(app): State<S>, web: Web) -> Response {
     if let Err(e) = m.save_config(&web.uid, &cfg) {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
+    tracing::info!(target: crate::logging::AUDIT, "obsidian ({}) [web]: a new token for the reMarkable's menu was made; the one before no longer works", web.uid);
     let url = switch_url(&app);
     let qml = format!("import QtQuick 2.5\n\nQtObject {{\n    property string url: \"{url}\"\n    property string token: \"{token}\"\n}}\n");
     Json(json!({"token": token, "url": url, "configQml": qml})).into_response()
@@ -539,7 +574,7 @@ async fn migrate(State(app): State<S>, web: Web, body: Bytes) -> Response {
         Ok(v) => v,
         Err(e) => return err(StatusCode::BAD_REQUEST, format!("this is not rMObsidian's state.json: {e}")),
     };
-    let res = with_engine(&app, &web.uid, async |e| {
+    let res = with_engine(&app, &web.uid, "bring over the rMObsidian Server's state", async |e| {
         let s = state::State::from_rmobsidian(&v)?;
         let (n, k) = (s.notebooks.len(), s.sent.len());
         e.state = s;
@@ -556,7 +591,7 @@ async fn migrate(State(app): State<S>, web: Web, body: Bytes) -> Response {
 
 /// The two versions of a conflict, for comparing them.
 async fn conflict(State(app): State<S>, web: Web, axum::extract::Path(id): axum::extract::Path<String>) -> Response {
-    let res = with_engine(&app, &web.uid, async |e| {
+    let res = with_engine(&app, &web.uid, "the two versions of a conflict", async |e| {
         let c = e.state.conflicts.iter().find(|c| c.id == id).cloned().ok_or_else(|| anyhow::anyhow!("that conflict is settled already"))?;
         Ok(json!({"note": c.note, "remarkable": e.read_text(&c.note).await?, "obsidian": e.read_text(&c.copy).await?}))
     })
@@ -580,19 +615,36 @@ fn switched(mode: &str, message: &str, changed: bool) -> Response {
     Json(json!({"ok": true, "mode": mode, "message": message, "changed": changed})).into_response()
 }
 
-/// POST /obsidian/api/switch {"id", "to"} with "Authorization: Bearer <token>": the API of rMObsidian's tablet patch.
-/// "to" names what the document becomes, "notebook" or "pdf", so the same request sent twice changes nothing the
-/// second time. "toggle" (the other one) is what patches before the named form send; it is answered as before.
-async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) -> Response {
+/// The account a request from the reMarkable's menu is for, by its bearer token. Only the token's hash is kept, and
+/// the token is never logged.
+fn menu_user(app: &S, headers: &HeaderMap) -> Result<(String, Arc<Runner>), Response> {
     let token = headers.get("authorization").and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("").trim().to_string();
     if token.len() < 32 {
-        return err(StatusCode::UNAUTHORIZED, "the token is missing or too short");
+        return Err(err(StatusCode::UNAUTHORIZED, "the token is missing or too short"));
     }
     let hash = sha256(&token);
     let m = &app.obsidian;
     let users: Vec<String> = m.runners.lock().unwrap().keys().cloned().collect();
     let Some(uid) = users.into_iter().find(|u| m.config(u).is_some_and(|c| !c.token_sha256.is_empty() && c.token_sha256 == hash)) else {
-        return err(StatusCode::UNAUTHORIZED, "the server refused the token");
+        return Err(err(StatusCode::UNAUTHORIZED, "the server refused the token"));
+    };
+    let Some(r) = m.runner(&uid) else { return Err(err(StatusCode::SERVICE_UNAVAILABLE, "the server is still starting; try again in a moment")) };
+    Ok((uid, r))
+}
+
+/// A document id as the reMarkable sends it, without its braces; anything that is not an id's characters is left
+/// out, so a made-up one cannot write into the log.
+fn document_id(raw: &str) -> String {
+    raw.chars().filter(|c| c.is_ascii_hexdigit() || *c == '-').take(36).collect()
+}
+
+/// POST /obsidian/api/switch {"id", "to"} with "Authorization: Bearer <token>": the API of rMObsidian's tablet patch.
+/// "to" names what the document becomes, "notebook" or "pdf", so the same request sent twice changes nothing the
+/// second time. "toggle" (the other one) is what patches before the named form send; it is answered as before.
+async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) -> Response {
+    let (uid, r) = match menu_user(&app, &headers) {
+        Ok(x) => x,
+        Err(resp) => return resp,
     };
     let s: Switch = match serde_json::from_slice(&body) {
         Ok(s) => s,
@@ -601,16 +653,20 @@ async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) ->
     if !["notebook", "pdf", "toggle"].contains(&s.to.as_str()) {
         return err(StatusCode::BAD_REQUEST, "\"to\" must be \"notebook\", \"pdf\" or \"toggle\"");
     }
-    let id = s.id.trim_matches(['{', '}']).to_string();
-    let Some(r) = m.runner(&uid) else { return err(StatusCode::SERVICE_UNAVAILABLE, "the server is still starting; try again in a moment") };
+    let id = document_id(&s.id);
+    let rid = format!("menu {}", request_id());
+    r.menu_asked(if s.to == "pdf" { "Back to PDF" } else if s.to == "notebook" { "Edit as notebook" } else { "a switch" });
     // a second tap while the first is being carried out: a named target is answered at once. A "toggle" waits its
-    // turn, and then finds the document replaced (below).
+    // turn, and then finds the document replaced.
     let place = r.begin_switch(&id);
     if place.is_none() && s.to != "toggle" {
+        tracing::info!(target: crate::logging::AUDIT, "obsidian ({uid}) [{rid}]: asked for: switch document {id} to {}; it is being switched already, nothing changes", s.to);
         return switched(&s.to, "this document is being switched already", false);
     }
     let mut g = r.engine.lock().await;
     let Some(e) = g.as_mut() else { return err(StatusCode::SERVICE_UNAVAILABLE, "the server is still starting; try again in a moment") };
+    e.begin(rid);
+    e.audit(format!("asked for: switch document {id} to {}", s.to));
     let res: anyhow::Result<Option<(String, String, bool)>> = async {
         e.refresh_index().await?;
         e.listing = e.acc.list()?;
@@ -619,9 +675,18 @@ async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) ->
     }
     .await;
     let seen = e.listing.has_id(&id);
+    match &res {
+        Ok(Some((mode, _, true))) => e.audit(format!("answered: document {id} is switched to {mode}")),
+        Ok(Some((mode, message, false))) => e.audit(format!("answered: nothing changes, {mode} already ({message})")),
+        Ok(None) => e.audit(format!("refused: document {id} is {}", if seen { "not a note sent from Obsidian" } else { "not known to the server" })),
+        Err(x) => e.say(format!("Edit: the switch asked for from the reMarkable did not go through: {x:#}")),
+    }
     e.save_state();
+    e.write_status().await;
+    *r.status.lock().unwrap() = e.status.clone();
     drop(g);
     drop(place);
+    r.wake.notify_one();
     match res {
         Ok(Some((mode, message, changed))) => switched(&mode, &message, changed),
         Ok(None) => err(StatusCode::NOT_FOUND, if seen { "this document is not a note sent from Obsidian" } else { "the server has not seen this document yet; let the reMarkable sync and try again" }),
@@ -637,24 +702,20 @@ struct ArchiveReq {
 /// POST /obsidian/api/archive {"id"} with "Authorization: Bearer <token>": "Archive" in the reMarkable's More menu.
 /// Any document goes to this server's archive; a note or notebook it belongs to stays in the vault and stops syncing.
 async fn tablet_archive(State(app): State<S>, headers: HeaderMap, body: Bytes) -> Response {
-    let token = headers.get("authorization").and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("").trim().to_string();
-    if token.len() < 32 {
-        return err(StatusCode::UNAUTHORIZED, "the token is missing or too short");
-    }
-    let hash = sha256(&token);
-    let m = &app.obsidian;
-    let users: Vec<String> = m.runners.lock().unwrap().keys().cloned().collect();
-    let Some(uid) = users.into_iter().find(|u| m.config(u).is_some_and(|c| !c.token_sha256.is_empty() && c.token_sha256 == hash)) else {
-        return err(StatusCode::UNAUTHORIZED, "the server refused the token");
+    let (uid, r) = match menu_user(&app, &headers) {
+        Ok(x) => x,
+        Err(resp) => return resp,
     };
     let a: ArchiveReq = match serde_json::from_slice(&body) {
         Ok(a) => a,
         Err(e) => return err(StatusCode::BAD_REQUEST, e),
     };
-    let id = a.id.trim_matches(['{', '}']).to_string();
-    let Some(r) = m.runner(&uid) else { return err(StatusCode::SERVICE_UNAVAILABLE, "the server is still starting; try again in a moment") };
+    let id = document_id(&a.id);
+    r.menu_asked("Archive on the server");
     let mut g = r.engine.lock().await;
     let Some(e) = g.as_mut() else { return err(StatusCode::SERVICE_UNAVAILABLE, "the server is still starting; try again in a moment") };
+    e.begin(format!("menu {}", request_id()));
+    e.audit(format!("asked for: archive document {id}"));
     let res = e.archive_doc(&id);
     match &res {
         Ok(msg) => e.say(format!("Archive: {msg}, asked for from the reMarkable")),
@@ -662,7 +723,10 @@ async fn tablet_archive(State(app): State<S>, headers: HeaderMap, body: Bytes) -
     }
     e.save_state();
     e.acc.notify();
+    e.write_status().await;
+    *r.status.lock().unwrap() = e.status.clone();
     drop(g);
+    r.wake.notify_one();
     match res {
         Ok(message) => {
             app.events.publish(&uid, "doc.archived", json!({"id": id}));
@@ -694,6 +758,12 @@ mod flows_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_document_id_is_only_an_id() {
+        assert_eq!(document_id("{0f3a9c1e-1111-2222-3333-444455556666}"), "0f3a9c1e-1111-2222-3333-444455556666");
+        assert_eq!(document_id("abc\" level=error msg=\"made up"), "abceeeade", "nothing that could start a log line of its own");
+    }
 
     #[test]
     fn a_document_is_switched_once_at_a_time() {
