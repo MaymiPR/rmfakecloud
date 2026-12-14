@@ -76,11 +76,17 @@ impl Remote for StoreRemote<'_> {
     }
 }
 
+/// An empty library as the server keeps one: lenient, so that one document whose files cannot be read is kept as it
+/// is (and logged) instead of blocking every change of its user.
+fn server_tree() -> Tree {
+    Tree { lenient: true, ..Default::default() }
+}
+
 impl Storage {
     /// The library of user `uid` as rmapi mirrors it, kept in memory between commits so that a commit reads only
     /// the documents that changed since the last one. One lock per user: commits of one user run one at a time.
     fn library(&self, uid: &str) -> Arc<Mutex<Tree>> {
-        self.libraries.lock().unwrap().entry(uid.to_string()).or_default().clone()
+        self.libraries.lock().unwrap().entry(uid.to_string()).or_insert_with(|| Arc::new(Mutex::new(server_tree()))).clone()
     }
 
     /// Changes the library of user `uid` with rmapi's `Tree::commit`: `change` runs on the current library and runs
@@ -97,6 +103,9 @@ impl Storage {
         let remote = StoreRemote::new(self, uid, broadcast);
         let mut out = None;
         let result = tree.mirror(&remote, MIRROR_THREADS).and_then(|_| {
+            for (id, why) in tree.broken() {
+                tracing::warn!("document {id} cannot be read and is kept as it is: {why}");
+            }
             tree.commit(&remote, broadcast.is_some(), MIRROR_THREADS, |t, r| {
                 out = Some(change(t, r)?);
                 Ok(())
@@ -106,7 +115,7 @@ impl Storage {
             Ok(()) => Ok(out.expect("a commit runs its change")),
             Err(e) => {
                 // the copy may hold a change that was not committed; the next commit reads the library again
-                *tree = Tree::default();
+                *tree = server_tree();
                 Err(e.into())
             }
         }
@@ -202,6 +211,27 @@ mod tests {
         let b = view.find_doc("b").unwrap();
         assert_eq!((b.meta.document_name.as_str(), b.meta.parent.as_str()), ("B moved", ""));
         assert_eq!(b.entry.size, b.files.iter().map(|f| f.size).sum::<i64>());
+    }
+
+    #[test]
+    fn a_document_with_a_missing_blob_does_not_block_a_rename() {
+        let (_d, s) = storage();
+        library(&s);
+        s.commit("u", None, |t, r| t.insert(Doc::from_files(r, "c", vec![("c.metadata".into(), meta("C", "DocumentType", ""))])?)).unwrap();
+        // the blob of b's .metadata is gone, and the server's library is read again from the store
+        let t = fresh(&s);
+        let lost = t.doc("b").unwrap().file(".metadata").unwrap().hash.clone();
+        std::fs::remove_file(s.blob_dir("u").unwrap().join(&lost)).unwrap();
+        s.libraries.lock().unwrap().clear();
+        // a web ui rename of c
+        s.update_blob_document("u", "c", "C renamed", "").unwrap();
+        let mut t = Tree { lenient: true, ..Default::default() };
+        t.mirror(&StoreRemote::new(&s, "u", None), 1).unwrap();
+        assert_eq!(t.doc("c").unwrap().metadata.visible_name(), "C renamed");
+        let b = t.doc("b").expect("the broken document is kept");
+        assert!(b.broken.is_some(), "and marked broken");
+        let (_, rows) = root_rows(&s);
+        assert!(rows.iter().any(|row| row.id == "b"), "its row stays in the root");
     }
 
     #[test]
