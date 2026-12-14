@@ -52,6 +52,9 @@ content. The history of the original project before this fork is in its
   first start, and the state as it was is kept beside it.
 - **Obsidian:** the server writes its state and its note records only when they changed. Before, both files were
   written whole after every note of every pass, which on an SD card is steady wear with nothing to save.
+- **Obsidian, Sent notes:** made for many notes. A search box, a filter by form (**All**, **PDF**, **Notebook**) and
+  one compact row per note, sorted by name, with its folder beside it and 50 notes at a time. A note's form is a
+  two-state switch: click the other side to switch it. **Archive** moved into the note's menu.
 - **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 226
   units an inch. New notebook pages are its blank page, byte for byte the Paper Pro Move's.
 - **Integrations:** how an integration is doing is one dot before its name, in the list and on its page: filled when

@@ -176,12 +176,17 @@ a second copy of a note. The handwriting of either form stays in the note's
 **Handwriting** section. A form kept this way is not listed on the **Archive** page. It goes there when its note is
 deleted or is no longer sent, so that nothing written on is deleted with a note.
 
-In the Obsidian settings, **Notes and notebooks**, **Sent notes**, a note whose other form is kept is marked
-**+ notebook** or **+ PDF**, and **Versions** under its name lists what is kept with it and since when: the notebook
-that **Edit as notebook** brings back, the PDF whose handwriting goes onto the next PDF, and any put away earlier.
-**Download** saves one as an `.rmdoc` file, which the web app's upload takes. **To Archive** moves one into
-**Archive**, where **Restore** puts it on the reMarkable as a document of its own;
-it then no longer comes back with a switch.
+**Sent notes**, under **Notes and notebooks** on the Obsidian page, lists every sent note by name, with its folder
+beside it. **Find a note** searches names and folders, **All**, **PDF** and **Notebook** show one form at a time, and
+the list shows 50 notes at a time. Each note has a switch with its two forms, **PDF** and **Notebook**: the pressed
+side is the form the note has on the reMarkable, and clicking the other side switches it (the same as **Edit as
+notebook** and **Back to PDF**). **Archive** is in the note's menu.
+
+A note whose other form is kept is marked **+ notebook** or **+ PDF** after its name. **Versions**, in the note's
+menu, lists what is kept with it and since when: the notebook that **Edit as notebook** brings back, the PDF whose
+handwriting goes onto the next PDF, and any put away earlier. **Download** saves one as an `.rmdoc` file, which the
+web app's upload takes. **To Archive** moves one into **Archive**, where
+**Restore** puts it on the reMarkable as a document of its own; it then no longer comes back with a switch.
 
 The plugin's **Edit as notebook** on a note that is not on the reMarkable yet (one written a moment ago, in a
 folder that is sent) waits for the note to be sent and is carried out in that same pass. A switch that has waited
@@ -234,7 +239,7 @@ its PDF again at the next sync.
 A document can go to this server's archive (the web app's **Archive**, where **Restore** brings it back), off the
 reMarkable:
 
-- in the Obsidian settings, **Notes and notebooks**, **Sent notes**, **Archive** beside a note;
+- in the Obsidian settings, **Notes and notebooks**, **Sent notes**, **Archive** in a note's menu;
 - in Obsidian with the rMObsidian plugin, **Archive on the server** in a note's right-click menu or the command
   palette, for a sent note or a note made from a notebook;
 - on the reMarkable with rMObsidian's menu entry, **Archive on the server** under **More**, for any one held document.
