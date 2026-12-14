@@ -37,7 +37,7 @@ quick-xml = "0.37"
 rand = "0.8"
 regex = "1"
 # the sync 1.5 formats and library model shared with the rmapi command line (formats only, no HTTP client)
-rmapi = { git = "https://github.com/MaymiPR/rmapi-rs", rev = "988cb01851475a41bb04aed232938b36e2e7122b", default-features = false }
+rmapi = { git = "https://github.com/MaymiPR/rmapi-rs", rev = "ffe9be73a759de05b6bd28601145bd10e1de9c25", default-features = false }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "multipart", "stream", "json"] }
 rrule = "0.13"
 rust-embed = { version = "8", features = ["include-exclude"] }
