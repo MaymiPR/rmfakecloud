@@ -573,28 +573,6 @@ async fn new_token(State(app): State<S>, web: Web) -> Response {
     Json(json!({"token": token, "url": url, "configQml": qml})).into_response()
 }
 
-/// Brings over the state of an rMObsidian Server (its state.json), so nothing is imported or sent twice.
-async fn migrate(State(app): State<S>, web: Web, body: Bytes) -> Response {
-    let v: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(e) => return err(StatusCode::BAD_REQUEST, format!("this is not rMObsidian's state.json: {e}")),
-    };
-    let res = with_engine(&app, &web.uid, "bring over the rMObsidian Server's state", async |e| {
-        let s = state::State::from_rmobsidian(&v)?;
-        let k = state::State::sent_from_rmobsidian(&v, &mut e.notes)?;
-        let n = s.notebooks.len();
-        e.state = s;
-        e.save_state();
-        e.say(format!("Moved over from the rMObsidian Server: {n} notebook(s), {k} note(s)"));
-        Ok(json!({"notebooks": n, "notes": k}))
-    })
-    .await;
-    match res {
-        Ok(v) => Json(v).into_response(),
-        Err(r) => r,
-    }
-}
-
 /// The two versions of a conflict, for comparing them.
 async fn conflict(State(app): State<S>, web: Web, axum::extract::Path(id): axum::extract::Path<String>) -> Response {
     let res = with_engine(&app, &web.uid, "the two versions of a conflict", async |e| {
@@ -809,7 +787,6 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/obsidian/action", post(action))
         .route("/ui/api/obsidian/token", post(new_token))
         .route("/ui/api/obsidian/heartbeat", axum::routing::put(put_heartbeat))
-        .route("/ui/api/obsidian/migrate", post(migrate))
         .route("/ui/api/obsidian/conflicts/{id}", get(conflict))
         .route("/ui/api/obsidian/kept/{name}", get(kept))
         .route("/ui/api/obsidian/fold", get(fold_plan).post(fold_run))

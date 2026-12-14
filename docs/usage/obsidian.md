@@ -42,22 +42,22 @@ Nothing syncs until you choose folders there.
 
 ![The Obsidian settings: the status, the pause, the folders, and the closed guide and Advanced section](../screenshots/obsidian.png)
 
-The page opens with how the sync is doing and what it last did, then the pause and the folders. Below are a guide
-for the reMarkable's menu entries, which opens on demand, two rows that open a page of their own (**Notes and
+The page opens with what the sync last did, then **Pause everything**, a guide for the reMarkable's menu entries,
+which opens on demand, and the folders. Below are two rows that open a page of their own (**Notes and
 notebooks**, **Removing**), and **Advanced**, closed until asked for. A setting says itself in one line; **More**
 opens the rest. **Choose folders** opens the folder tree; nothing changes until **Save**. A vault folder is listed
 once it holds a note, since LiveSync syncs notes, not empty folders.
 
 | Part | What it does |
 |---|---|
-| Status | Running, paused, or the last sync failed and why; when it last synced and its last line; how many notebooks and notes sync; the recent activity. **Sync now** starts a pass at once |
+| Status | A dot before the page's name: filled while it runs, a ring when paused, a square when the last sync failed or something waits for you, dashed while it starts (its words are in its tooltip). Below it: why a sync failed; when it last synced and its last line; how many notebooks and notes sync; the recent activity. **Sync now** starts a pass at once |
 | Removals waiting | More than five removals at once wait for **Allow these removals**: so many can be a fault (a vault briefly empty) rather than your doing |
 | Changed in both places | Notes changed on the reMarkable and in the vault before the two met. **Compare** shows both; keep one, or keep both (every line of either version, once, in order) |
 | What syncs | **Pause everything**; the vault folders to send and the reMarkable folders to bring in. A folder follows its parent until you choose for it |
 | Notes and notebooks | Text size of the PDFs; whether handwriting comes back; switching a sent note to a notebook and back; whether edits in the vault change the reMarkable; whether typed pages get an image; whether the plugin shows list numbers as the reMarkable does |
 | Removing | What happens when a copy is deleted (keep the original, bring the copy back, or delete the original too); trash or delete for good; the vault's trash with **Restore**; what no longer syncs, with **Sync again** |
 | Switch notes on the reMarkable | A guide in three steps: the files of rMObsidian's tablet patch, the commands that put them on the reMarkable, the restart. Its heading says whether the reMarkable has used the menu entry |
-| Advanced | When a note changes in both places: always ask; join what can be joined and ask about the rest; or join and let the reMarkable or the vault win the rest. The database; an address called after every good sync, at most once a minute (an [Uptime Kuma](https://github.com/louislam/uptime-kuma) push monitor, for example); bringing over the rMObsidian Server's state; **Disconnect** |
+| Advanced | When a note changes in both places: always ask; join what can be joined and ask about the rest; or join and let the reMarkable or the vault win the rest. The database; an address called after every good sync, at most once a minute (an [Uptime Kuma](https://github.com/louislam/uptime-kuma) push monitor, for example); **Disconnect** |
 
 Every setting is written to the rMObsidian plugin's settings file in the vault (`reMarkable/rMObsidian settings.json`),
 and the status to `reMarkable/rMObsidian status.json`, so the plugin, when installed, shows and changes the same
@@ -99,6 +99,12 @@ Page 2
   server's: it is written again whenever the handwriting changes, and it is never sent to the reMarkable, drawn into
   the PDF or taken for an edit of the note.
 - Text above the section is the note. Text typed below it is the note's too, and is kept.
+- Only a section as the server wrote it is replaced. One that was written in, or whose last `%%` line was deleted
+  or retyped, is yours from then on: it stays in the note as text, and the handwriting is written in a new section
+  at the end. The same goes for a line of your own that starts as a `%%` line of the section does, and for the
+  lines quoted in a code block. The log says when a note has such a section.
+- The server writes a note only over the text it read. A note that changed in the vault a moment before is left as
+  it is and gets its section at the next pass.
 - Deleting the section deletes no handwriting. The next pass writes it again while the document is written on.
   Erasing the handwriting on the reMarkable takes it out of the note.
 - A notebook's pages are shown as images, a PDF's as the page of a PDF with the handwriting drawn on it. The files
@@ -118,6 +124,15 @@ Handwriting has no page on the new PDF when its page lies past the new PDF's end
 between the PDF's own pages. That handwriting stays in the note, under **Earlier PDF, page N**, and the PDF it is on
 is kept with the note on this server. The log's line for the note says which pages.
 
+The PDF the handwriting was on is never deleted. With all of its handwriting on the new PDF, it stays with the note
+as an earlier version, which **Versions** lists by the time it was kept. A page file the server cannot read (one
+that holds only typed text, or one in a format newer than the server) goes onto the new PDF as it is, like any
+other.
+
+When a note is deleted, renamed or no longer sent, the drawing of its document leaves the vault with it. What its
+section showed of earlier documents (**Earlier PDF**, **Earlier notebook**) stays in `reMarkable/Ink/`, and the
+documents kept with the note go to **Archive**.
+
 ### A vault from before the Handwriting section
 
 Earlier versions of this server brought handwriting back as notes of their own: `<note> (ink).md`,
@@ -131,15 +146,20 @@ each** does it:
 | Before | After |
 |---|---|
 | `<folders>/<note>/<note>.md` | `<folders>/<note>.md`, when nothing else of yours is in the folder and no other note has that name |
-| `<note> (ink).md` or `<note> (ink notebook).md` of the document on the reMarkable | taken out; the note's section draws that document itself |
-| An ink note with a date, or one of a document that is no longer on the reMarkable | taken out; its pages are shown in the note's section as **Earlier notebook 2026-12-13 1417, page 2** (or **Earlier PDF**, **Older PDF**, **Older notebook**) |
+| `<note> (ink).md` or `<note> (ink notebook).md` that the earlier version drew from the document now on the reMarkable | taken out; the note's section draws that document itself |
+| An ink note with a date, one of another document, or one whose document the earlier version did not record | taken out; its pages are shown in the note's section as **Earlier notebook 2026-12-13 1417, page 2** (or **Earlier PDF**, **Older PDF**, **Older notebook**) |
 | The drawings those ink notes showed, under `reMarkable/Ink/` | taken out; the ones still shown move to `reMarkable/Ink/<folders>/<note>/` |
-| An ink note whose note is gone or is no longer sent | left as it is, with its drawings |
+| An ink note whose note is gone or is no longer sent, or whose pages the server cannot read | left as it is, with its drawings |
+| A drawing under `reMarkable/Ink/` that another note of yours still shows | left where it is |
 
 Everything the fold takes out of the vault is saved first, as one zip on this server with each file at the path it
 had and a list of what was done (`FOLDED.txt`). **Advanced** offers it as a download: unzipped into the vault, the
 files are back where they were. The fold writes one line per note to the server's log. A note that stays in its
 folder keeps syncing there.
+
+A fold that is cut short (the server stops, or the vault cannot be reached) is finished at the next pass: the moves
+it planned are on the server's disk before the first of them, so a note that was already moved is the same sent
+note at its new place.
 
 The reMarkable folders **Obsidian** and **Kitchen** (rMPaprika's recipes) are never brought into the vault. A notebook
 whose note starts with the front matter `remarkable: frozen` is left as it is.
@@ -203,12 +223,11 @@ reMarkable's Obsidian folder. It asks this server, at your address followed by `
    `archive-server.svg`, the icons of the two archive entries in the **More** menu; and `rmobsidian-3.29.qmd`, the
    menu entry itself. The entry is fetched from rMObsidian's repository at the commit this server is made for, so
    the two cannot drift apart; **More** under the step names that commit and links the file.
-2. Give the reMarkable's address (`10.11.99.1` over the USB cable), and copy the commands shown. They run on the
-   computer with the four files, with [ssh](https://man.openbsd.org/ssh) and [scp](https://man.openbsd.org/scp), and
-   ask for the reMarkable's SSH password (under **Settings**, **Help**, **About**, **Copyrights and licenses**):
+2. Give the reMarkable's address (`10.11.99.1` over the USB cable), open a terminal in the folder the four files are
+   in, and run the commands shown. They use [ssh](https://man.openbsd.org/ssh) and [scp](https://man.openbsd.org/scp)
+   and ask for the reMarkable's SSH password (under **Settings**, **Help**, **About**, **Copyrights and licenses**):
 
    ```sh
-   cd ~/Downloads
    ssh root@10.11.99.1 "mkdir -p /home/root/.config/rmobsidian /home/root/xovi/exthome/qt-resource-rebuilder"
    scp config.qml archive-cloud.svg archive-server.svg rmobsidian-3.29.qmd root@10.11.99.1:/tmp/
    ssh root@10.11.99.1 "cd /tmp && mv config.qml archive-cloud.svg archive-server.svg /home/root/.config/rmobsidian/ && chmod 600 /home/root/.config/rmobsidian/config.qml && mv rmobsidian-3.29.qmd /home/root/xovi/exthome/qt-resource-rebuilder/"
@@ -273,16 +292,9 @@ the vault's keys or what a note says. `LOGLEVEL=error` leaves them out.
 
 ## Moving from the rMObsidian Server
 
-The rMObsidian Server and this integration must not run at the same time on one vault.
-
-1. Stop the rMObsidian Server.
-2. Connect the vault here, and before choosing any folder, open **Advanced** and **Bring over rMObsidian's state**
-   with its `state.json`.
-   Notebooks, sent notes, ink, the trash and conflicts carry over, so nothing is brought in or sent twice; the folder
-   choices are in the plugin's settings file already.
-3. The first pass looks at every notebook and ink note once more and draws their images again.
-
-The tablet patch keeps working with a token made here.
+The rMObsidian Server and this integration must not run at the same time on one vault: stop the rMObsidian Server
+before you connect the vault here. Its state is not brought over: this integration keeps its own from the first
+sync. The tablet patch keeps working with a token made here.
 
 ## Removing
 

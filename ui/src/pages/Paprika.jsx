@@ -101,14 +101,14 @@ function Status({ o }) {
   const st = o.status || {};
   const state = paprikaState(o);
   const lists = st.lists || [];
-  const line = `${st.checked ? `Paprika was asked ${when(st.checked)}.` : "Paprika is read within a few seconds."} ${st.appOpen ? "The app on the reMarkable is open." : "The app on the reMarkable is closed."}`;
+  const line = `${state.mood === "paused" ? `${state.title}. ` : ""}${st.checked ? `Paprika was asked ${when(st.checked)}.` : "Paprika is read within a few seconds."} ${st.appOpen ? "The app on the reMarkable is open." : "The app on the reMarkable is closed."}`;
   const chips = st.loaded ? [
     [st.pantry, "in the pantry"],
     ...lists.map((l) => [l.toBuy, `to buy on ${l.name}`]),
     ...(st.waiting > 0 ? [[st.waiting, `${st.waiting === 1 ? "change" : "changes"} on the way to Paprika`]] : []),
   ] : [];
   return (
-    <StatusCard mood={state.mood} title={state.title} line={line} error={st.error} chips={chips}>
+    <StatusCard mood={state.mood} line={line} error={st.error} chips={chips}>
       <More label="How it works">The pantry and grocery lists of your Paprika account show in the rMPaprika app on the reMarkable. A tick there is a tick in Paprika, and the other way round.</More>
     </StatusCard>
   );
@@ -132,7 +132,6 @@ function AppGuide({ o, onMade }) {
     }).catch((e) => toast.error(reason(e)));
   };
   const commands = [
-    `cd ~/Downloads`,
     `tar -xf ${RMPAPRIKA.file}`,
     `ssh ${at} "mkdir -p ${CONFIG_DIR} ${APP_DIR}"`,
     `scp -r rmpaprika ${at}:${APP_DIR}/`,
@@ -151,7 +150,7 @@ function AppGuide({ o, onMade }) {
           <p>Steps 3 and 4 can be done again with the files you have. A new token stops the old one.</p>
         </More>
       </>}>
-      <Step n={1} name="Download the app" done={seen} desc={`rMPaprika ${RMPAPRIKA.version}, into your downloads folder.`}
+      <Step n={1} name="Download the app" done={seen} desc={`rMPaprika ${RMPAPRIKA.version}.`}
         more={<p>This is the release of rMPaprika whose app speaks this server's Paprika API, so the two cannot drift apart. Its notes and checksums are on <a href={RMPAPRIKA.page} target="_blank" rel="noopener noreferrer">the release's page</a>.</p>}>
         <a className="btn" href={RMPAPRIKA.url}><Icon name="download" />Download rMPaprika {RMPAPRIKA.version}</a>
       </Step>
@@ -167,7 +166,7 @@ function AppGuide({ o, onMade }) {
         {made && <small className="muted">The new token, shown this once. It is in the config.qml just downloaded.</small>}
       </Step>
       <Step n={3} name="Copy both to the reMarkable" done={seen} desc="Set the reMarkable's address, then run the commands in a terminal."
-        more={<><p>{TABLET_HELP}</p><p>{TERMINAL_HELP}</p><p>On Linux, use <code>unzip {RMPAPRIKA.file}</code> in place of the second line.</p></>}>
+        more={<><p>{TABLET_HELP}</p><p>{TERMINAL_HELP}</p><p>On Linux, use <code>unzip {RMPAPRIKA.file}</code> in place of the first line.</p></>}>
         <TabletField value={tablet} onChange={setTablet} />
         <Commands text={commands} />
       </Step>
@@ -204,7 +203,7 @@ export default function Paprika() {
     }).catch((e) => toast.error(reason(e)));
   };
   return (
-    <IntegrationPage title="Paprika" trail={[{ label: "Paprika" }]}
+    <IntegrationPage title="Paprika" status={paprikaState(o)} trail={[{ label: "Paprika" }]}
       actions={<button className="btn" onClick={check}><Icon name="refresh" />Check now</button>}>
       <Status o={o} />
       <AppGuide o={o} onMade={load} />

@@ -5,6 +5,7 @@ use super::{bad_req, big, bytes_response, err500, file_response, parse_json, sta
 use crate::auth::{self, Audience, WebUserClaims};
 use crate::hub::{DocumentNotification, DOC_ADDED, DOC_DELETED};
 use crate::integrations;
+use crate::storage::docs15::chain_end;
 use crate::storage::tree::{self, DocumentExists, HashTree};
 use crate::storage::Document;
 use crate::user::{IntegrationConfig, User};
@@ -43,6 +44,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/documents/upload", big(post(create_document)))
         .route("/ui/api/documents/{docid}", get(get_document).delete(delete_document).patch(rename_document))
         .route("/ui/api/documents/{docid}/parent", axum::routing::patch(move_document))
+        .route("/ui/api/trash/empty", post(empty_trash))
         .route("/ui/api/documents/{docid}/metadata", get(|_: Web| async { Json("TODO") }))
         .route("/ui/api/folders", post(create_folder))
         .route("/ui/api/integrations", get(list_integrations).post(create_integration))
@@ -267,10 +269,11 @@ fn millis_to_time(ms: &str) -> String {
     ms.parse::<i64>().ok().and_then(DateTime::<Utc>::from_timestamp_millis).filter(|t| chrono::Datelike::year(t) <= 9999).map(rfc3339nano).unwrap_or_else(zero_time)
 }
 
-/// Builds the nested tree the ui renders: folders first, then by name; orphans go to the root.
+/// Builds the nested tree the ui renders: folders first, then by name; orphans go to the trash.
 fn document_tree(mut docs: Vec<InternalDoc>) -> Value {
     docs.sort_by(|a, b| (a.typ != tree::COLLECTION_TYPE).cmp(&(b.typ != tree::COLLECTION_TYPE)).then_with(|| a.name.cmp(&b.name)));
     let folders: std::collections::HashSet<&str> = docs.iter().filter(|d| d.typ == tree::COLLECTION_TYPE).map(|d| d.id.as_str()).collect();
+    let ids: std::collections::HashSet<&str> = docs.iter().map(|d| d.id.as_str()).collect();
     let mut children: HashMap<&str, Vec<usize>> = HashMap::new();
     let (mut root, mut trash) = (Vec::new(), Vec::new());
     for (i, d) in docs.iter().enumerate() {
@@ -278,6 +281,9 @@ fn document_tree(mut docs: Vec<InternalDoc>) -> Value {
             TRASH_ID => trash.push(i),
             "" => root.push(i),
             p if folders.contains(p) && p != d.id => children.entry(p).or_default().push(i),
+            // an orphan: its parent is in no entry. The reMarkable shows it in its trash, and emptying the trash
+            // removes it
+            p if !ids.contains(p) => trash.push(i),
             _ => root.push(i),
         }
     }
@@ -477,6 +483,37 @@ fn apply_update(app: &S, web: &Web, upd: UpdateDoc) -> Response {
     };
     match res {
         Ok(()) => status(StatusCode::OK),
+        Err(e) => bad_req(e),
+    }
+}
+
+/// Empties the trash in one go: everything whose parent chain reaches the trash, and the orphans (entries whose
+/// parent is in no entry), which the reMarkable shows in its trash but cannot delete.
+async fn empty_trash(State(app): State<S>, web: Web) -> Response {
+    let res = if web.sync15 {
+        app.st.empty_blob_trash(&web.uid).map(|ids| {
+            if !ids.is_empty() {
+                app.hub.notify_sync(&web.uid, &web.browser_id);
+                for id in &ids {
+                    app.events.publish(&web.uid, "doc.deleted", json!({ "id": id }));
+                }
+            }
+            ids.len()
+        })
+    } else {
+        app.st.get_all_metadata(&web.uid).and_then(|docs| {
+            let parent: HashMap<&str, &str> = docs.iter().map(|d| (d.id.as_str(), d.parent.as_str())).collect();
+            let ids: Vec<String> = docs.iter().filter(|d| chain_end(|id| parent.get(id).copied(), &d.id).is_some()).map(|d| d.id.clone()).collect();
+            for id in &ids {
+                app.st.remove_document(&web.uid, id)?;
+                tracing::info!(target: crate::logging::AUDIT, "library ({}): {id} deleted with the trash", web.uid);
+                app.hub.notify(&web.uid, WEB_DEVICE, &DocumentNotification { id: id.clone(), ..Default::default() }, DOC_DELETED);
+            }
+            Ok(ids.len())
+        })
+    };
+    match res {
+        Ok(n) => Json(json!({ "removed": n })).into_response(),
         Err(e) => bad_req(e),
     }
 }
@@ -949,14 +986,15 @@ mod tests {
             doc("loop", "Loop", c, "loop"),
         ]);
         let names = |v: &Value| v.as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(names(&t["Entries"]), ["Folder", "Loop", "orphan", "zeta"]);
-        assert_eq!(names(&t["Trash"]), ["gone"]);
+        // an orphan's parent is in no entry: the reMarkable shows it in its trash, and so does the web ui
+        assert_eq!(names(&t["Entries"]), ["Folder", "Loop", "zeta"]);
+        assert_eq!(names(&t["Trash"]), ["gone", "orphan"]);
         let folder = &t["Entries"][0];
         assert_eq!(folder["isFolder"], true);
         assert_eq!(names(&folder["children"]), ["Sub", "inner"]);
         assert_eq!(folder["children"][0]["children"][0]["name"], "deep");
-        assert_eq!(t["Entries"][3]["type"], "pdf");
-        assert_eq!(t["Entries"][3]["size"], 1);
+        assert_eq!(t["Entries"][2]["type"], "pdf");
+        assert_eq!(t["Entries"][2]["size"], 1);
     }
 
     #[test]

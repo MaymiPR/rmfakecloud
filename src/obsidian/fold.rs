@@ -11,6 +11,7 @@
 //! the web ui lists it before the fold is run.
 
 use super::engine::{base_of, join, parent_of, stem_of, Engine};
+use super::inknote;
 use super::notes::{ink_dir, INK_DIR, INK_NOTE};
 use super::state::FormInk;
 use anyhow::Result;
@@ -91,6 +92,8 @@ pub fn parse(path: &str, text: &str) -> Option<InkNote> {
 pub struct Known {
     /// the form of the note's document on the reMarkable right now (true: a notebook); None with no document there
     pub live: Option<bool>,
+    /// that document's id
+    pub id: String,
 }
 
 /// What the fold does with one note.
@@ -144,8 +147,9 @@ impl Plan {
 }
 
 /// Decides what the fold does. `paths`: every file in the vault. `folders`: the folders the server made for a note.
-/// `drawn`: the files the layout before drew (from the state). Changes nothing.
-pub fn plan(paths: &BTreeSet<String>, inks: &[InkNote], records: &BTreeMap<String, Known>, folders: &BTreeSet<String>, drawn: &BTreeSet<String>) -> Plan {
+/// `drawn`: the files the layout before drew, each with the document it was drawn from (from the state; "" when
+/// the state does not say). Changes nothing.
+pub fn plan(paths: &BTreeSet<String>, inks: &[InkNote], records: &BTreeMap<String, Known>, folders: &BTreeSet<String>, drawn: &BTreeMap<String, String>) -> Plan {
     let mut out = Plan::default();
     let mut by_note: BTreeMap<String, NoteFold> = BTreeMap::new();
     let mut spared: BTreeSet<String> = BTreeSet::new();
@@ -166,8 +170,19 @@ pub fn plan(paths: &BTreeSet<String>, inks: &[InkNote], records: &BTreeMap<Strin
             spared.extend(ink.files.iter().cloned());
             continue;
         };
+        // an ink note whose pages cannot be read is not understood: it stays, with the drawings it names
+        if ink.pages.is_empty() {
+            out.left.push((ink.path.clone(), "its pages cannot be read".to_string()));
+            spared.extend(ink.files.iter().cloned());
+            continue;
+        }
         let fold = by_note.entry(note.clone()).or_insert_with(|| NoteFold { note, ..Default::default() });
-        if ink.when.is_empty() && known.live == Some(ink.notebook) || ink.pages.is_empty() {
+        // The note's section draws the document on the reMarkable itself: an ink note is only taken for a drawing
+        // of that document when the state says its files were drawn from it. One drawn from another document of
+        // the same form, or from one the state does not name, is shown as earlier handwriting.
+        let from: BTreeSet<&str> = ink.files.iter().filter_map(|f| drawn.get(f)).map(String::as_str).collect();
+        let same_doc = !known.id.is_empty() && from.len() == 1 && from.contains(known.id.as_str());
+        if ink.when.is_empty() && known.live == Some(ink.notebook) && same_doc {
             fold.redrawn.push(ink.path.clone());
         } else {
             fold.earlier.push(ink.clone());
@@ -194,14 +209,74 @@ pub fn plan(paths: &BTreeSet<String>, inks: &[InkNote], records: &BTreeMap<Strin
             fold.to = Some(to);
         }
     }
-    out.files.extend(drawn.iter().filter(|f| f.starts_with(&format!("{INK_DIR}/")) && paths.contains(*f) && !INK_NOTE.is_match(stem_of(f))).cloned());
+    out.files.extend(drawn.keys().filter(|f| f.starts_with(&format!("{INK_DIR}/")) && paths.contains(*f) && !INK_NOTE.is_match(stem_of(f))).cloned());
     out.files.retain(|f| !spared.contains(f));
     // a note with nothing to do is not listed
     out.notes = by_note.into_values().filter(|n| n.to.is_some() || !n.redrawn.is_empty() || !n.earlier.is_empty()).collect();
     out
 }
 
+impl Plan {
+    /// Leaves every drawing in the vault that a note staying there still names (`text`: such a note's text). A
+    /// link may name the file by its whole path or by its name alone. Returns how many were spared.
+    pub fn spare_linked(&mut self, text: &str) -> usize {
+        let before = self.files.len();
+        self.files.retain(|f| !LINK.captures_iter(text).any(|c| {
+            let link = c[1].trim();
+            link == f || link == base_of(f)
+        }));
+        before - self.files.len()
+    }
+}
+
+/// The moves of a fold that is under way, written before the first of them: a fold that was cut short is finished
+/// from it at the next start, so a note is never left at its new place with its record at the old one.
+pub const JOURNAL: &str = "fold-journal.json";
+
 impl Engine {
+    fn journal(&self) -> std::path::PathBuf {
+        self.data_dir().join(JOURNAL)
+    }
+
+    /// Finishes the moves of a fold that was cut short (the server stopped, or the vault could not be reached).
+    /// A note found at its new place gets its record there; one still at both gets the old copy taken away when
+    /// the two are the same. Nothing is done for a note still only at its old place: it is folded at the next fold.
+    pub async fn fold_resume(&mut self) -> Result<()> {
+        let path = self.journal();
+        let Ok(raw) = std::fs::read(&path) else { return Ok(()) };
+        let moves: Vec<(String, String)> = serde_json::from_slice::<Value>(&raw)
+            .ok()
+            .and_then(|v| v.get("moves").and_then(|m| m.as_array()).cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|m| Some((m.get("from")?.as_str()?.to_string(), m.get("to")?.as_str()?.to_string())))
+            .collect();
+        for (from, to) in moves {
+            if !self.exists(&to) {
+                continue;
+            }
+            if self.exists(&from) {
+                if self.read(&from).await? != self.read(&to).await? {
+                    self.say(format!("Fold: {from} and {to} are both in the vault and differ: both stay, look at them"));
+                    continue;
+                }
+                self.delete(&from).await?;
+            }
+            if let Some(k) = self.notes.remove(&from) {
+                self.notes.insert(to.clone(), k);
+                if let Some(b) = self.notes.text.remove(&from) {
+                    self.notes.text.insert(to.clone(), b);
+                }
+                self.audit(format!("fold: note {from}: its move to {to} was cut short and is finished now"));
+                self.say(format!("Fold: {from}: its move to {to} is finished"));
+            }
+            self.state.note_folders.remove(parent_of(&from));
+            self.save_state();
+        }
+        std::fs::remove_file(&path)?;
+        Ok(())
+    }
+
     /// How much of the layout before is in the vault: ink notes and folders made for a note. 0: nothing to fold.
     pub fn fold_count(&self) -> usize {
         let inks = self.index.keys().filter(|p| p.ends_with(".md") && !p.starts_with("reMarkable/") && INK_NOTE.is_match(stem_of(p))).count();
@@ -230,17 +305,30 @@ impl Engine {
             .filter(|(_, k)| !k.dropped && !k.path.is_empty())
             .map(|(rel, k)| {
                 let node = k.id.as_ref().and_then(|id| self.listing.by_id.get(id)).filter(|n| n.parent != super::account::TRASH).or_else(|| self.listing.docs.get(&k.path));
-                (rel.clone(), Known { live: node.map(|n| n.file_type == "notebook") })
+                (rel.clone(), Known { live: node.map(|n| n.file_type == "notebook"), id: node.map(|n| n.id.clone()).unwrap_or_default() })
             })
             .collect();
         let paths: BTreeSet<String> = self.index.keys().cloned().collect();
-        let drawn: BTreeSet<String> = self.state.ink.values().flat_map(|i| i.files.iter().cloned()).collect();
-        Ok(plan(&paths, &inks, &records, &self.state.note_folders, &drawn))
+        let drawn: BTreeMap<String, String> = self.state.ink.values().flat_map(|i| i.files.iter().map(|f| (f.clone(), i.id.clone()))).collect();
+        let mut plan = plan(&paths, &inks, &records, &self.state.note_folders, &drawn);
+        // a drawing another note still shows stays: every note that stays in the vault is read for its links
+        if !plan.files.is_empty() {
+            let leaving = plan.removed();
+            for p in self.index.keys().filter(|p| p.ends_with(".md") && !leaving.contains(*p)) {
+                // the server's own section is written again by the fold: only the user's text counts
+                plan.spare_linked(&inknote::body(&self.read_text(p).await?));
+                if plan.files.is_empty() {
+                    break;
+                }
+            }
+        }
+        Ok(plan)
     }
 
     /// Folds the vault: saves what leaves it, then shows each note's earlier handwriting in the note, takes the ink
     /// notes and their drawings out, and moves each note back beside the folder made for it. Returns what was done.
     pub async fn fold(&mut self) -> Result<Value> {
+        self.fold_resume().await?;
         let plan = self.fold_plan().await?;
         if plan.is_empty() {
             return Ok(json!({"notes": [], "files": 0, "left": plan.listing()["left"], "saved": Value::Null}));
@@ -248,6 +336,9 @@ impl Engine {
         // first the copy: nothing leaves the vault before it is on the server's disk
         let saved = self.fold_save(&plan).await?;
         self.audit(format!("fold: {} note(s), {} file(s) leaving the vault, saved as {SAVED_DIR}/{saved}", plan.notes.len(), plan.removed().len()));
+        // then the moves, on disk before the first of them is made
+        let moves: Vec<Value> = plan.notes.iter().filter_map(|n| n.to.as_ref().map(|to| json!({"from": n.note, "to": to}))).collect();
+        crate::storage::write_atomic(&self.journal(), &serde_json::to_vec_pretty(&json!({"moves": moves}))?)?;
         for n in &plan.notes {
             let to = n.to.clone().unwrap_or_else(|| n.note.clone());
             let key = self.notes.get(&n.note).map(|k| k.key.clone());
@@ -288,6 +379,8 @@ impl Engine {
                     }
                 }
                 self.state.shown.insert(key.clone(), shown);
+                // what the section shows from now on is on disk before the ink notes it came from leave the vault
+                self.save_state();
             }
             for p in n.redrawn.iter().chain(n.earlier.iter().map(|i| &i.path)) {
                 if self.exists(p) {
@@ -295,7 +388,9 @@ impl Engine {
                 }
             }
             if to != n.note {
-                self.rename(&n.note, &to).await?;
+                // the note at its new place, its record there and on disk, and only then the old copy away
+                let data = self.read(&n.note).await?;
+                self.write(&to, &data).await?;
                 if let Some(k) = self.notes.remove(&n.note) {
                     self.notes.insert(to.clone(), k);
                 }
@@ -303,6 +398,8 @@ impl Engine {
                     self.notes.text.insert(to.clone(), b);
                 }
                 self.state.note_folders.remove(parent_of(&n.note));
+                self.save_state();
+                self.delete(&n.note).await?;
             }
             let moved = if to != n.note { format!("moved to {to}; ") } else { n.stays.as_ref().map(|why| format!("stays in its folder ({why}); ")).unwrap_or_default() };
             let line = format!("{moved}{} ink note(s) taken out, {} of them shown in the note as earlier handwriting", n.redrawn.len() + n.earlier.len(), n.earlier.len());
@@ -330,6 +427,7 @@ impl Engine {
             }
         }
         self.save_state();
+        let _ = std::fs::remove_file(self.journal());
         self.say(format!("Fold: done. What left the vault is saved on the server as {saved}"));
         let mut out = plan.listing();
         out["saved"] = saved.into();
@@ -450,9 +548,9 @@ mod tests {
             ink("Notes/Old/Old (ink).md", &PDF_INK.replace("Trip", "Old")),
             ink("Notes/Gone/Gone (ink).md", &PDF_INK.replace("Trip", "Gone")),
         ];
-        let known = |live: Option<bool>| Known { live };
+        let known = |live: Option<bool>| Known { live, id: String::new() };
         let records: BTreeMap<String, Known> = [
-            ("Notes/Trip/Trip.md", known(Some(false))),
+            ("Notes/Trip/Trip.md", Known { live: Some(false), id: "doc-trip".into() }),
             // its document is a notebook now: the PDF's ink note shows a document that is gone
             ("Notes/Plan/Plan.md", known(Some(true))),
             ("Notes/Bare/Bare.md", known(Some(false))),
@@ -462,7 +560,8 @@ mod tests {
         .map(|(k, v)| (k.to_string(), v))
         .collect();
         let folders = set(&["Notes/Trip", "Notes/Bare", "Notes/Twin", "Notes/Lost"]);
-        let drawn = set(&["reMarkable/Ink/Notes/Trip.pdf", "Notes/Trip/Trip (ink).md", "reMarkable/Ink/Notes/Old.pdf", "reMarkable/Ink/Notes/Missing.pdf"]);
+        let drawn: BTreeMap<String, String> =
+            [("reMarkable/Ink/Notes/Trip.pdf", "doc-trip"), ("Notes/Trip/Trip (ink).md", "doc-trip"), ("reMarkable/Ink/Notes/Old.pdf", ""), ("reMarkable/Ink/Notes/Missing.pdf", "")].into_iter().map(|(f, id)| (f.to_string(), id.to_string())).collect();
         let plan = plan(&paths, &inks, &records, &folders, &drawn);
         let by: BTreeMap<&str, &NoteFold> = plan.notes.iter().map(|n| (n.note.as_str(), n)).collect();
         assert_eq!(by.keys().cloned().collect::<Vec<_>>(), ["Notes/Bare/Bare.md", "Notes/Plan/Plan.md", "Notes/Trip/Trip.md"]);
@@ -483,6 +582,52 @@ mod tests {
         assert!(listing["notes"][2]["to"] == "Notes/Trip.md" && listing["notes"][2]["shown"][0] == "Earlier notebook 2026-12-13 1417" && listing["files"] == 4 && listing["left"][0]["why"] == "its note is not sent to the reMarkable", "{listing}");
         // folded once, there is nothing more to do
         let after = set(&["Notes/Trip.md", "Notes/Bare.md", "Notes/Twin/Twin.md", "Notes/Twin.md", "Journal/Journal.md"]);
-        assert!(super::plan(&after, &[], &BTreeMap::new(), &set(&["Notes/Twin"]), &BTreeSet::new()).is_empty());
+        assert!(super::plan(&after, &[], &BTreeMap::new(), &set(&["Notes/Twin"]), &BTreeMap::new()).is_empty());
+    }
+
+    /// Findings 7 and 8 of the data-loss review.
+    #[test]
+    fn handwriting_no_section_shows_is_not_taken_out() {
+        let paths = set(&[
+            // its PDF was sent anew since the ink note was drawn: the ink note shows another document
+            "Notes/Swap/Swap.md",
+            "Notes/Swap/Swap (ink).md",
+            "reMarkable/Ink/Notes/Swap.pdf",
+            // the state does not say which document its ink note was drawn from
+            "Notes/Blind/Blind.md",
+            "Notes/Blind/Blind (ink).md",
+            "reMarkable/Ink/Notes/Blind.pdf",
+            // an ink note in a form this server does not read, with a link in it
+            "Notes/Odd/Odd.md",
+            "Notes/Odd/Odd (ink).md",
+            "reMarkable/Ink/Notes/Odd.pdf",
+            // the one the section does draw again
+            "Notes/Same/Same.md",
+            "Notes/Same/Same (ink).md",
+            "reMarkable/Ink/Notes/Same.pdf",
+        ]);
+        let ink = |name: &str| parse(&format!("Notes/{name}/{name} (ink).md"), &PDF_INK.replace("Trip", name)).unwrap();
+        let odd = parse("Notes/Odd/Odd (ink).md", "My handwriting, 3 pages\n\n![[reMarkable/Ink/Notes/Odd.pdf]]\n").unwrap();
+        assert!(odd.pages.is_empty() && odd.files.len() == 1);
+        let inks = vec![ink("Swap"), ink("Blind"), odd, ink("Same")];
+        let records: BTreeMap<String, Known> = ["Swap", "Blind", "Odd", "Same"].iter().map(|n| (format!("Notes/{n}/{n}.md"), Known { live: Some(false), id: format!("doc-{n}") })).collect();
+        let drawn: BTreeMap<String, String> = [("reMarkable/Ink/Notes/Swap.pdf", "doc-before"), ("reMarkable/Ink/Notes/Same.pdf", "doc-Same")].into_iter().map(|(f, id)| (f.to_string(), id.to_string())).collect();
+        let mut plan = plan(&paths, &inks, &records, &BTreeSet::new(), &drawn);
+        let by: BTreeMap<&str, &NoteFold> = plan.notes.iter().map(|n| (n.note.as_str(), n)).collect();
+        // shown as earlier handwriting, not dropped as a drawing the section makes again
+        for name in ["Swap", "Blind"] {
+            let n = by[format!("Notes/{name}/{name}.md").as_str()];
+            assert!(n.redrawn.is_empty() && n.earlier.len() == 1 && n.earlier[0].label() == "Older PDF", "{n:?}");
+        }
+        let same = by["Notes/Same/Same.md"];
+        assert!(same.redrawn.len() == 1 && same.earlier.is_empty(), "{same:?}");
+        // not understood: it stays, with its drawing, and so its note stays in its folder
+        assert_eq!(plan.left, [("Notes/Odd/Odd (ink).md".to_string(), "its pages cannot be read".to_string())]);
+        assert!(!plan.files.contains("reMarkable/Ink/Notes/Odd.pdf") && !plan.removed().contains("Notes/Odd/Odd (ink).md") && !by.contains_key("Notes/Odd/Odd.md"), "{plan:?}");
+        // a drawing another note still shows stays in the vault: named by its path, or by its name alone
+        assert_eq!(plan.files, set(&["reMarkable/Ink/Notes/Swap.pdf", "reMarkable/Ink/Notes/Blind.pdf", "reMarkable/Ink/Notes/Same.pdf"]));
+        assert_eq!(plan.spare_linked("Nothing here, and [[Notes/Swap/Swap]] is a note\n"), 0);
+        assert_eq!(plan.spare_linked("See ![[reMarkable/Ink/Notes/Swap.pdf#page=2]] and [[Blind.pdf]]\n"), 2);
+        assert_eq!(plan.files, set(&["reMarkable/Ink/Notes/Same.pdf"]));
     }
 }

@@ -5,7 +5,7 @@ import Icon from "../ui/Icon";
 import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
 import { useAuthState } from "../common/useAuthContext";
-import { IntegrationRow } from "../ui/integration";
+import { IntegrationRow, StatusDot } from "../ui/integration";
 import { PaprikaFields } from "./Paprika";
 import { obsidianState, paprikaState } from "./integrationStates";
 
@@ -342,16 +342,16 @@ export default function Integrations() {
           <tbody>
             {obsidian?.connected && (
               <IntegrationRow to="/integrations/obsidian" icon="folder" name="Obsidian" kind={`Obsidian vault (${obsidian.vault?.database})`}
-                state={{ mood: obsidianState(obsidian).mood, text: obsidianState(obsidian).word }} onOpen={() => history.push("/integrations/obsidian")} />
+                state={obsidianState(obsidian)} onOpen={() => history.push("/integrations/obsidian")} />
             )}
             {paprika?.connected && (
               <IntegrationRow className="pk-open" to="/integrations/paprika" icon="plug" name="Paprika" kind={`Paprika pantry and groceries (${paprika.email})`}
-                state={{ mood: paprikaState(paprika).mood, text: paprikaState(paprika).word }} onOpen={() => history.push("/integrations/paprika")} />
+                state={paprikaState(paprika)} onOpen={() => history.push("/integrations/paprika")} />
             )}
             {list.map((i) => (
               <tr key={i.ID}>
-                <td><span className="name-cell"><Icon name="plug" /><span>{i.Name}</span></span></td>
-                <td className="num">{providers[i.Provider] || i.Provider}{cloud.includes(i.Provider) && !i.Connected ? " (not connected)" : ""}</td>
+                <td><span className="name-cell"><StatusDot state={cloud.includes(i.Provider) && !i.Connected ? { mood: "off", title: "Not connected" } : { mood: "ok", title: "On" }} /><Icon name="plug" /><span>{i.Name}</span></span></td>
+                <td className="num">{providers[i.Provider] || i.Provider}</td>
                 <td className="row-actions">
                   <button className="btn small" onClick={() => setDialog({ integration: i })}>Edit</button>
                   <button className="btn small danger" onClick={() => remove(i)}>Remove</button>

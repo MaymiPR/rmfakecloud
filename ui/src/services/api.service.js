@@ -129,6 +129,10 @@ class ApiServices {
     });
   }
 
+  emptyTrash() {
+    return fetch(`${constants.ROOT_URL}/trash/empty`, { method: "POST", headers: this.header() })
+      .then(async (r) => { await handleError(r); return r.json(); });
+  }
   deleteDocument(id) {
     return fetch(`${constants.ROOT_URL}/documents/${id}`, {
       method: "DELETE",
@@ -215,10 +219,6 @@ class ApiServices {
   obsidianFolded(name) {
     return fetch(`${constants.ROOT_URL}/obsidian/folded/${encodeURIComponent(name)}`, { headers: this.header() })
       .then(async (r) => { await handleError(r); return r.blob(); });
-  }
-  obsidianMigrate(text) {
-    return fetch(`${constants.ROOT_URL}/obsidian/migrate`, { method: "POST", headers: this.header(), body: text })
-      .then(async (r) => { await handleError(r); return r.json(); });
   }
   searchText(q) { return this.getJson(`search?q=${encodeURIComponent(q)}`); }
   startOAuth(provider, body) {

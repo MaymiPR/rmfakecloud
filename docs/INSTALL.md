@@ -105,7 +105,8 @@ the installer changes.
 2. On the reMarkable, open **Settings**, then **Account** (on older software: **General**, then **Account**), choose
    to pair or connect, and type the code.
 
-**Check:** **Devices** lists the reMarkable, and the sidebar says **Synced just now** under its name.
+**Check:** **Devices** lists the reMarkable, and the dot before the version at the bottom of the sidebar is filled;
+its tooltip says **synced just now**.
 
 ## Page templates
 
