@@ -14,6 +14,9 @@ content. The history of the original project before this fork is in its
   instead of being mailed; the Obsidian page shows the address with a copy button. The reMarkable is offered "Send by
   email" when SMTP is set up or the account has a vault linked. The log names the fields of each email the
   reMarkable sends, without what is in them.
+- **Obsidian:** the menu entry's `config.qml` carries the vault address (`vaultAddress`), for rMObsidian's "Send to
+  vault". A file sent to the vault with no name of its own is named after the email's subject, else
+  `reMarkable <date time>`, with the extension its type says.
 
 - **Fonts:** the data folder has a `fonts` folder beside `templates`, where the server's owner may place their own
   copies of the reMarkable's fonts; typed text in PDFs is then set in them instead of the free fonts. The log names
