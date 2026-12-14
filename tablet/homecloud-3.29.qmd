@@ -1,8 +1,9 @@
 ; Home cloud: the reMarkable's Settings, Cloud, for a tablet that syncs with rmfakecloud-rs. The reMarkable's own
 ; "Cloud connection" panel is titled "Home cloud", its "Check sync" button "Sync now", and its description is the
 ; server's line ("rmfakecloud: online (1.1.0, 450659f)"); what the button does and the result it shows stay the
-; reMarkable's. Under it, a panel "Obsidian sync" says how the server's Obsidian sync stands and holds its switch
-; (on while it runs, off while it is paused); it shows only for an account with a linked vault.
+; reMarkable's. While the reMarkable syncs it reads "rmfakecloud: syncing (...)". Under it, a panel "Obsidian sync"
+; says how the server's Obsidian sync stands and holds its switch (on while it runs, off while it is paused), and a
+; panel "Paprika sync" how the Paprika sync stands. Each shows only when the account has that sync set up.
 ;
 ; For reMarkable software 3.29.1.0 only. Needs xovi with qt-resource-rebuilder.
 ; Install: copy this file to /home/root/xovi/exthome/qt-resource-rebuilder/ and restart xovi.
@@ -16,9 +17,11 @@
 ; ColumnLayout, whose children are the Connect information, the panel "Cloud connection" (ArkControls.Panel with
 ; the id syncPanel), the "Sync without Connect" message and the Repeater of further panels. The panel's label and
 ; description are plain properties, and its action is an ArkControls.Button with the id button; both ids are in the
-; scope of the whole file. They are set with Binding elements (Qt 6, as the file's "import QtQuick" is): a Binding
-; that no longer applies gives the property its own binding back. ArkControls.Panel with label, description and
-; action (Cloud.qml), and ArkControls.Toggle bound to a value its onClicked flips (DisplayVisibleContent.qml).
+; scope of the whole file. They are set with Binding elements (Qt 6, as the file's "import QtQuick" is) that give
+; nothing back at teardown. When the page is torn down the timer stops and requests in flight are aborted, and no
+; answer that arrives late changes anything. ArkControls.Panel with label, description and action (Cloud.qml),
+; ArkControls.Toggle bound to a value its onClicked flips (DisplayVisibleContent.qml), and DocumentSync.isSyncing
+; (ContentHeader.qml).
 ; SPDX-License-Identifier: AGPL-3.0-only
 
 AFFECT /qml/device/view/settings/Cloud.qml
@@ -31,64 +34,83 @@ AFFECT /qml/device/view/settings/Cloud.qml
                         Item {
                             id: homeCloud
 
-                            property var settings: null
+                            // the menu entry's address and token, copied out of its config.qml
+                            property string url: ""
+                            property string token: ""
                             property bool loaded: false
+                            // false from the moment the page is torn down: nothing is asked or changed after that
+                            property bool alive: true
+                            // the requests in flight, aborted at teardown
+                            property var requests: []
                             // "" while asking, then "online", "refused", "offline" or "error"
                             property string server: ""
                             property string version: ""
                             property bool paused: false
-                            // what the server says of the account's Obsidian sync; null without a linked vault
+                            // what the server says of the account's Obsidian and Paprika sync; null when it has none
                             property var livesync: null
+                            property var paprika: null
                             property bool busy: false
 
                             visible: false
                             Layout.preferredHeight: 0
 
+                            // reads the settings once; the object made from config.qml is gone again at once
                             function loadSettings() {
-                                if (loaded) return settings !== null;
+                                if (loaded) return url !== "";
                                 loaded = true;
                                 var component = Qt.createComponent("file:///home/root/.config/rmobsidian/config.qml");
                                 if (component.status !== Component.Ready) {
                                     console.log("Home cloud: " + component.errorString());
                                     return false;
                                 }
-                                var s = component.createObject(homeCloud);
-                                if (!s || !s.url || !s.token) return false;
-                                settings = s;
+                                var s = component.createObject(null);
+                                if (!s) return false;
+                                var u = s.url ? String(s.url) : "";
+                                var t = s.token ? String(s.token) : "";
+                                s.destroy();
+                                if (!u || !t) return false;
+                                token = t;
+                                url = u;
                                 return true;
                             }
 
                             function ask(method, path, body, done) {
+                                if (!alive) return;
                                 var xhr = new XMLHttpRequest();
+                                requests = requests.concat([xhr]);
                                 xhr.onreadystatechange = function () {
                                     if (xhr.readyState !== XMLHttpRequest.DONE) return;
+                                    if (!homeCloud || !homeCloud.alive) return;
+                                    homeCloud.requests = homeCloud.requests.filter(function (x) { return x !== xhr; });
                                     var answer = null;
                                     try { answer = JSON.parse(xhr.responseText); } catch (e) {}
                                     done(xhr.status, answer);
                                 };
-                                xhr.open(method, settings.url + path);
-                                xhr.setRequestHeader("Authorization", "Bearer " + settings.token);
+                                xhr.open(method, url + path);
+                                xhr.setRequestHeader("Authorization", "Bearer " + token);
                                 if (body) xhr.setRequestHeader("Content-Type", "application/json");
                                 xhr.send(body ? JSON.stringify(body) : null);
                             }
 
                             function refresh() {
-                                if (!loadSettings() || busy) return;
+                                if (!alive || !loadSettings() || busy) return;
                                 ask("GET", "/api/status", null, function (code, answer) {
                                     if (code === 200 && answer && answer.ok) {
                                         server = "online";
                                         version = (answer.version || "") + (answer.revision ? ", " + answer.revision : "");
                                         paused = answer.paused === true;
                                         livesync = answer.livesync || null;
+                                        paprika = answer.paprika || null;
                                     } else {
                                         server = code === 401 ? "refused" : code === 0 ? "offline" : "error";
                                         livesync = null;
+                                        paprika = null;
                                     }
                                 });
                             }
 
                             function setPaused(to) {
-                                if (!loadSettings() || busy) return;
+                                if (!alive || !loadSettings() || busy) return;
                                 busy = true;
                                 ask("POST", "/api/pause", { "paused": to }, function (code, answer) {
                                     busy = false;
@@ -97,8 +119,14 @@ AFFECT /qml/device/view/settings/Cloud.qml
                                 });
                             }
 
+                            // the reMarkable's own sync, live: it needs no question to the server
+                            function tabletSyncing() {
+                                return typeof DocumentSync !== "undefined" && DocumentSync !== null && DocumentSync.isSyncing === true;
+                            }
+
                             function serverLine() {
-                                if (server === "online") return qsTr("rmfakecloud: online") + (version ? " (" + version + ")" : "");
+                                var v = version ? " (" + version + ")" : "";
+                                if (server === "online") return (tabletSyncing() ? qsTr("rmfakecloud: syncing") : qsTr("rmfakecloud: online")) + v;
                                 if (server === "refused") return qsTr("rmfakecloud: refused the token");
                                 if (server === "offline") return qsTr("rmfakecloud: offline");
                                 if (server === "error") return qsTr("rmfakecloud: error");
@@ -114,30 +142,58 @@ AFFECT /qml/device/view/settings/Cloud.qml
                                 return t.toDateString() === today.toDateString() ? Qt.formatTime(t, "hh:mm") : Qt.formatDateTime(t, "d MMM hh:mm");
                             }
 
-                            function livesyncLine() {
-                                if (!livesync) return "";
-                                var last = livesync.lastSyncAgo !== undefined ? qsTr("last sync %1").arg(when(livesync.lastSyncAgo)) : "";
-                                var state;
-                                if (livesync.state === "unreachable") state = qsTr("cannot reach the database");
-                                else if (livesync.state === "starting") state = qsTr("starting");
-                                else if (paused) state = qsTr("paused");
-                                else if (livesync.state === "failed") state = qsTr("the last sync failed");
-                                else state = qsTr("connected") + (livesync.generation ? " " + qsTr("(database generation %1)").arg(livesync.generation) : "");
-                                return qsTr("LiveSync: ") + state + (last ? ", " + last : "");
+                            function lastSync(s) {
+                                return s.lastSyncAgo !== undefined ? ", " + qsTr("last sync %1").arg(when(s.lastSyncAgo)) : "";
                             }
 
-                            // the reMarkable's own panel above, under the names it has here, with the server's line
-                            Binding { target: syncPanel; property: "label"; value: qsTr("Home cloud") }
-                            Binding { target: button; property: "text"; value: qsTr("Sync now") }
-                            Binding { target: syncPanel; property: "description"; value: homeCloud.serverLine(); when: homeCloud.settings !== null }
+                            function livesyncLine() {
+                                if (!livesync) return "";
+                                var s = livesync.state;
+                                if (s === "unreachable") return qsTr("LiveSync: cannot reach the database");
+                                if (s === "starting") return qsTr("LiveSync: starting");
+                                if (paused) return qsTr("LiveSync: paused") + lastSync(livesync);
+                                if (s === "syncing") return qsTr("LiveSync: syncing");
+                                if (s === "failed") return qsTr("LiveSync: the last sync failed") + lastSync(livesync);
+                                var g = livesync.generation ? " " + qsTr("(database generation %1)").arg(livesync.generation) : "";
+                                return qsTr("LiveSync: connected") + g + lastSync(livesync);
+                            }
+
+                            function paprikaLine() {
+                                if (!paprika) return "";
+                                var s = paprika.state;
+                                if (s === "syncing") return qsTr("Paprika: syncing");
+                                if (s === "refused") return qsTr("Paprika: refused the login; enter it again on the server");
+                                if (s === "waiting") return qsTr("Paprika: asked for fewer requests, waiting") + lastSync(paprika);
+                                if (s === "unreachable") return qsTr("Paprika: cannot reach Paprika") + lastSync(paprika);
+                                if (s === "starting") return qsTr("Paprika: starting");
+                                return qsTr("Paprika: connected") + lastSync(paprika);
+                            }
+
+                            // the reMarkable's own panel above, under the names it has here, with the server's line;
+                            // nothing is given back when the page is torn down
+                            Binding { target: syncPanel; property: "label"; value: qsTr("Home cloud"); restoreMode: Binding.RestoreNone }
+                            Binding { target: button; property: "text"; value: qsTr("Sync now"); restoreMode: Binding.RestoreNone }
+                            Binding { target: syncPanel; property: "description"; value: homeCloud.serverLine(); when: homeCloud.url !== ""; restoreMode: Binding.RestoreNone }
 
                             // asks again while the page is open, and at once when it opens
                             Timer {
+                                id: poll
                                 interval: 30000
                                 repeat: true
-                                running: root.visible
+                                running: homeCloud.alive && root.visible
                                 triggeredOnStart: true
                                 onTriggered: homeCloud.refresh()
+                            }
+
+                            Component.onDestruction: {
+                                alive = false;
+                                poll.stop();
+                                var open = requests;
+                                requests = [];
+                                for (var k = 0; k < open.length; k++) {
+                                    open[k].onreadystatechange = function () {};
+                                    open[k].abort();
+                                }
                             }
                         }
 
@@ -152,6 +208,13 @@ AFFECT /qml/device/view/settings/Cloud.qml
                                 enabled: !homeCloud.busy
                                 onClicked: homeCloud.setPaused(!homeCloud.paused)
                             }
+                        }
+
+                        ArkControls.Panel {
+                            visible: !RetailDemo.enabled && homeCloud.server === "online" && homeCloud.paprika !== null
+                            Layout.fillWidth: true
+                            label: qsTr("Paprika sync")
+                            description: homeCloud.paprikaLine()
                         }
                     }
                 END TRAVERSE

@@ -510,6 +510,11 @@ async fn a_waiting_request_answers_when_the_phone_changes_something() {
     b.app.paprika.runner("cook").unwrap().core.lock().unwrap().state.checked -= 10.0;
     let v = b.ok("refresh", json!({})).await;
     assert_eq!(rows(&v["state"], "L2"), ["Dairy: Eggs []", "Other: paper towels []"]);
+    // the reMarkable's Home cloud page: connected, just synced, and nothing that names the account
+    let home = b.app.paprika.home_cloud("cook").unwrap();
+    assert!(home["state"] == "connected" && home["lastSyncAgo"].as_u64().is_some_and(|s| s < 60), "{home}");
+    assert_eq!(home.as_object().unwrap().len(), 2, "{home}");
+    assert!(b.app.paprika.home_cloud("nobody").is_none(), "nothing for an account without Paprika");
     let state = tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("the waiting request answers").unwrap();
     assert_eq!(state["version"], v["state"]["version"]);
     assert_eq!(b.fake.lock().unwrap().calls, ["status", "groceries"], "one small question, then only the list that changed");
@@ -526,6 +531,7 @@ async fn paprika_is_left_alone_after_too_many_requests() {
     let until = state["paprika_paused_until"].as_f64().unwrap();
     assert!(until > super::model::now() + 290.0, "the app is told until when");
     assert_eq!(r.core.lock().unwrap().state.interval, 75, "and Paprika is asked less often afterwards");
+    assert_eq!(b.app.paprika.home_cloud("cook").unwrap()["state"], "waiting");
     // during the pause nothing is asked or sent, and the app's taps are kept
     let calls = b.fake.lock().unwrap().calls.len();
     assert_eq!(b.post("refresh", json!({})).await, (429, json!({"ok": false, "error": "Paprika asked for a pause; it will be checked again when that ends"})));
@@ -704,4 +710,15 @@ async fn an_unreadable_answer_from_paprika_never_empties_a_list() {
     r.core.lock().unwrap().state.checked -= 10.0;
     r.retry_at.lock().unwrap().0 = 0.0;
     b.ok("refresh", json!({})).await;
+}
+
+#[test]
+fn the_home_cloud_page_reads_how_paprika_stands() {
+    use super::home_cloud_state as h;
+    assert_eq!(h(false, false, false, false, None), json!({"state": "starting"}));
+    assert_eq!(h(true, true, true, true, Some(30.0)), json!({"state": "syncing", "lastSyncAgo": 30}));
+    assert_eq!(h(false, true, true, true, None), json!({"state": "refused"}));
+    assert_eq!(h(false, false, true, true, None), json!({"state": "waiting"}));
+    assert_eq!(h(false, false, false, true, Some(90.5)), json!({"state": "unreachable", "lastSyncAgo": 90}));
+    assert_eq!(h(false, false, false, false, Some(5.0)), json!({"state": "connected", "lastSyncAgo": 5}));
 }

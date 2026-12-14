@@ -21,8 +21,8 @@ content. The history of the original project before this fork is in its
   `/home/root/.config/homecloud/pair-code` when it shows **Pair your device**, so no code is typed.
 - **Obsidian:** `GET /api/v1/status` tells a patch on the reMarkable that the server answers, its version and the
   commit it was built from, and, with the menu's token, whether the Obsidian sync is paused, how LiveSync stands, how
-  long ago its last good pass finished and the database's LiveSync generation; `POST /obsidian/api/pause` turns
-  **Pause everything** on or off from the reMarkable.
+  long ago its last good pass finished and the database's LiveSync generation, and how the account's Paprika sync
+  stands; `POST /obsidian/api/pause` turns **Pause everything** on or off from the reMarkable.
 - **Obsidian:** a storage integration of the kind **Obsidian vault files** lists the linked vault under **Import
   files** on the reMarkable: its folders and PDF and EPUB files, end-to-end encrypted vaults included, without
   `.obsidian/`, `.trash/` or other dot folders. What the reMarkable saves to it goes into `Inbox/reMarkable/`, never
@@ -30,7 +30,8 @@ content. The history of the original project before this fork is in its
 
 - **reMarkable:** `tablet/homecloud-3.29.qmd` makes the reMarkable's cloud settings a Home cloud page: its own sync
   panel titled **Home cloud** with **Sync now** and the server's line (online, with the version and the commit), then
-  **Obsidian sync** with how LiveSync stands and when it last synced, and its switch.
+  **Obsidian sync** with how LiveSync stands and when it last synced, and its switch, and **Paprika sync** with how
+  the Paprika sync stands. The patch stops its timer and aborts its requests when the page is torn down.
 - **Obsidian:** "Send by email" on the reMarkable puts the PDF it draws itself into the vault. An email to the vault
   address (`obsidian@vault.invalid`, or `RM_VAULT_EMAIL`) is written into `Inbox/reMarkable/` of the linked vault
   instead of being mailed; the Obsidian page shows the address with a copy button. The reMarkable is offered "Send by
