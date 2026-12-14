@@ -27,7 +27,7 @@ use std::time::Duration;
 const WEB_DEVICE: &str = "web";
 const TRASH_ID: &str = "trash";
 /// What the web ui calls the top level, which the metadata spells "".
-const TOP_ID: &str = "root";
+const TOP_ID: &str = crate::storage::docs15::OLD_TOP;
 
 /// A parent as the web ui sends it, as the metadata spells it: the top level is "".
 fn parent_id(p: &str) -> &str {

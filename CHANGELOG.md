@@ -167,8 +167,11 @@ content. The history of the original project before this fork is in its
 - **Web ui:** a folder made at the top level of My files is at the top level. The web ui sent the top level as
   `root`, which the server wrote into the folder's metadata as its parent, a folder that does not exist: the web ui
   then listed it in the trash, where emptying the trash removed it, and the reMarkable saw it as an orphan. The
-  server now writes no parent, and a folder that already has `root` is listed at the top level; moving or renaming
-  it writes no parent.
+  server now writes no parent. A folder that already has `root` is at the top level for the web ui, for **Empty
+  trash**, which leaves it and what is in it alone, and for Obsidian; moving or renaming it writes no parent.
+- **Import:** an `.rmdoc` added at the top level, or restored from the archive, goes into the folder its metadata
+  names only when that folder is in the library, else to the top level. Before, a folder of the tablet or account it
+  came from made it an orphan, listed in the trash and removed with it.
 - **Obsidian:** the fold leaves a drawing in the vault that a note shows as a Markdown link or by a part of its
   path, or that a canvas has a card for. Before, only a wiki link with the whole path or the name alone counted.
 - **Obsidian:** the fold shows both of two ink notes of one note that have the same name in the section (two

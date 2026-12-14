@@ -107,6 +107,9 @@ impl Storage {
 
     /// Imports an `.rmdoc` archive (a zip of the document's files, as exported by the tablet or this server).
     /// With `new_id` the document is imported as a copy under that id (its files are renamed to match).
+    /// It goes into `parent`; with none, into the folder its own metadata names when that is a folder of the user's
+    /// library, else to the top level (a folder of the tablet or account it came from would make it an orphan, which
+    /// is shown in the trash and removed with it).
     pub fn create_from_rmdoc(&self, uid: &str, parent: &str, data: &[u8], new_id: Option<&str>) -> Result<Document> {
         // unpacked size allowed for an imported archive (guards against decompression bombs)
         const MAX_UNPACKED: u64 = 4 << 30;
@@ -146,11 +149,20 @@ impl Storage {
             .ok_or_else(|| anyhow!("rmdoc: no .metadata file found in archive"))?;
         let doc_id = meta_name.trim_end_matches(tree::METADATA_EXT).to_string();
         let mut metadata: MetadataFile = serde_json::from_slice(&meta_bytes)?;
-        if !parent.is_empty() {
-            metadata.parent = parent.to_string();
+        let parent = if !parent.is_empty() {
+            parent.to_string()
+        } else {
+            let own = metadata.parent.as_str();
+            let known = !own.is_empty()
+                && own != TRASH
+                && self.cached_tree(uid).is_ok_and(|t| t.find_doc(own).is_ok_and(|d| d.meta.collection_type == tree::COLLECTION_TYPE));
+            if known { own.to_string() } else { String::new() }
+        };
+        if parent != metadata.parent {
+            metadata.parent = parent.clone();
             // the stored metadata carries the new parent, so the tablet files it where the user dropped it
             let mut v: serde_json::Value = serde_json::from_slice(&meta_bytes)?;
-            v["parent"] = serde_json::Value::String(parent.to_string());
+            v["parent"] = serde_json::Value::String(parent);
             let out = serde_json::to_vec(&v)?;
             files.iter_mut().find(|(n, _)| *n == meta_name).expect("the metadata is one of the files").1 = out;
         }
@@ -320,6 +332,8 @@ impl Storage {
 
 /// The parent of an entry in the trash.
 pub const TRASH: &str = "trash";
+/// A parent this server's web ui wrote for the top level (as `""`) before that was fixed: still the top level.
+pub const OLD_TOP: &str = "root";
 
 /// Ids of every entry under `id`, at any depth.
 fn subtree(t: &rmapi::sync::Tree, id: &str) -> Vec<String> {
@@ -356,7 +370,7 @@ pub fn chain_end<'a>(parent_of: impl Fn(&str) -> Option<&'a str>, id: &str) -> O
     for _ in 0..4096 {
         let Some(p) = parent_of(&at) else { return Some(Trashed::Orphan) };
         match p {
-            "" => return None,
+            "" | OLD_TOP => return None,
             TRASH => return Some(Trashed::Trash),
             p => at = p.to_string(),
         }
@@ -462,7 +476,10 @@ mod tests {
         let lost = s.create_blob_folder("u", "Lost", "66666666-7777-8888-9999-000000000000").unwrap();
         let in_lost = upload(&s, "In lost.pdf", b"%PDF-1.4 l");
         s.update_blob_document("u", &in_lost.id, "In lost", &lost.id).unwrap();
-        // what stays: the top level, a folder and what is in it
+        // what stays: the top level, a folder and what is in it, and a folder an older web ui made with the parent "root"
+        let old_top = s.create_blob_folder("u", "Old top", "root").unwrap();
+        let in_old_top = upload(&s, "In old top.pdf", b"%PDF-1.4 r");
+        s.update_blob_document("u", &in_old_top.id, "In old top", &old_top.id).unwrap();
         let folder = s.create_blob_folder("u", "Folder", "").unwrap();
         let kept = upload(&s, "Kept.pdf", b"%PDF-1.4 k");
         s.update_blob_document("u", &kept.id, "Kept", &folder.id).unwrap();
@@ -475,7 +492,7 @@ mod tests {
         want.sort();
         assert_eq!(removed, want);
         assert_eq!(s.root_generation("u").unwrap(), g + 1, "one root for the whole trash");
-        assert_eq!(ids(&s), [folder.id, kept.id, top.id].into());
+        assert_eq!(ids(&s), [old_top.id, in_old_top.id, folder.id, kept.id, top.id].into());
         // emptying an empty trash changes nothing
         assert!(s.empty_blob_trash("u").unwrap().is_empty());
     }
@@ -494,10 +511,27 @@ mod tests {
     }
 
     #[test]
+    fn an_imported_rmdoc_whose_folder_is_not_here_goes_to_the_top_level() {
+        let (_d, s) = storage();
+        let folder = s.create_blob_folder("u", "Folder", "").unwrap();
+        let doc = upload(&s, "Paper.pdf", b"%PDF-1.4 p");
+        s.update_blob_document("u", &doc.id, "Paper", &folder.id).unwrap();
+        let rmdoc = s.export_rmdoc("u", &doc.id).unwrap();
+        // another account has no such folder: the top level, not an orphan in the trash
+        let there = s.create_from_rmdoc("v", "", &rmdoc, None).unwrap();
+        assert_eq!(there.parent, "");
+        assert_eq!(s.cached_tree("v").unwrap().find_doc(&there.id).unwrap().meta.parent, "");
+        // the same account still has it: a copy goes into it
+        let copy = s.create_from_rmdoc("u", "", &rmdoc, Some("0f0e0d0c-0b0a-0908-0706-050403020100")).unwrap();
+        assert_eq!(copy.parent, folder.id);
+    }
+
+    #[test]
     fn a_parent_chain_ends_at_the_top_the_trash_or_nowhere() {
-        let parents = std::collections::HashMap::from([("a", "f"), ("f", ""), ("t", "trash"), ("u", "t"), ("o", "gone"), ("x", "y"), ("y", "x")]);
+        let parents = std::collections::HashMap::from([("a", "f"), ("f", ""), ("t", "trash"), ("u", "t"), ("o", "gone"), ("x", "y"), ("y", "x"), ("r", "root"), ("in_r", "r")]);
         let end = |id| chain_end(|p| parents.get(p).copied(), id);
         assert_eq!((end("a"), end("t"), end("u"), end("o")), (None, Some(Trashed::Trash), Some(Trashed::Trash), Some(Trashed::Orphan)));
+        assert_eq!((end("r"), end("in_r")), (None, None), "a parent \"root\" is the top level, not an orphan");
         assert_eq!(end("x"), None, "a loop of parents is left as it is");
     }
 
