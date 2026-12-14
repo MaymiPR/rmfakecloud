@@ -178,6 +178,8 @@ pub struct Plan {
     pub files: BTreeSet<String>,
     /// ink notes left as they are, and why
     pub left: Vec<(String, String)>,
+    /// drawings a note's section shows that move with the note: from, to
+    pub renamed: Vec<(String, String)>,
 }
 
 impl Plan {
@@ -191,7 +193,19 @@ impl Plan {
         notes.chain(self.files.iter().cloned()).collect()
     }
 
-    /// For the web ui: what would change, note by note.
+    /// Names this plan: the same vault and records give the same token, and any change to what the fold would do
+    /// gives another. The fold runs only with the token of the plan it finds (finding 10 of the data-loss review).
+    pub fn token(&self) -> String {
+        use sha2::{Digest, Sha256};
+        hex::encode(&Sha256::digest(format!("{self:?}").as_bytes())[..12])
+    }
+
+    /// The notes whose section the fold writes again, where they are after it.
+    pub fn rewritten(&self) -> Vec<String> {
+        self.notes.iter().map(|n| n.to.clone().unwrap_or_else(|| n.note.clone())).collect()
+    }
+
+    /// For the web ui: what would change, note by note, with every file, and the plan's token.
     pub fn listing(&self) -> Value {
         let notes: Vec<Value> = self
             .notes
@@ -202,7 +216,9 @@ impl Plan {
                     "shown": n.earlier.iter().map(|i| i.label()).collect::<Vec<_>>()})
             })
             .collect();
-        json!({"notes": notes, "files": self.files.len(), "left": self.left.iter().map(|(p, why)| json!({"path": p, "why": why})).collect::<Vec<_>>()})
+        json!({"notes": notes, "files": self.files.len(), "filePaths": self.files, "rewritten": self.rewritten(),
+            "renamed": self.renamed.iter().map(|(from, to)| json!({"from": from, "to": to})).collect::<Vec<_>>(),
+            "left": self.left.iter().map(|(p, why)| json!({"path": p, "why": why})).collect::<Vec<_>>(), "token": self.token()})
     }
 }
 
@@ -373,6 +389,16 @@ impl Engine {
         let paths: BTreeSet<String> = self.index.keys().cloned().collect();
         let drawn: BTreeMap<String, String> = self.state.ink.values().flat_map(|i| i.files.iter().map(|f| (f.clone(), i.id.clone()))).collect();
         let mut plan = plan(&paths, &inks, &records, &self.state.note_folders, &drawn);
+        // the drawings a moved note's section shows move with it
+        for n in &plan.notes {
+            let (Some(to), Some(k)) = (&n.to, self.notes.get(&n.note)) else { continue };
+            let (was, dir) = (ink_dir(&n.note), ink_dir(to));
+            for f in self.state.shown.get(&k.key).into_iter().flat_map(|s| s.forms.values()).flat_map(|f| f.files.iter()) {
+                if let Some(rest) = f.strip_prefix(&format!("{was}/")) {
+                    plan.renamed.push((f.clone(), format!("{dir}/{rest}")));
+                }
+            }
+        }
         // a drawing another note or a canvas still shows stays: every note and canvas that stays in the vault is
         // read for its links
         if !plan.files.is_empty() {
@@ -393,10 +419,15 @@ impl Engine {
     }
 
     /// Folds the vault: saves what leaves it, then shows each note's earlier handwriting in the note, takes the ink
-    /// notes and their drawings out, and moves each note back beside the folder made for it. Returns what was done.
-    pub async fn fold(&mut self) -> Result<Value> {
+    /// notes and their drawings out, and moves each note back beside the folder made for it. `token` is the token of
+    /// the plan that was shown ([`Plan::token`]): when the vault or the records changed since, so that the fold
+    /// would do something else, nothing is done. Returns what was done.
+    pub async fn fold(&mut self, token: &str) -> Result<Value> {
         self.fold_resume().await?;
         let plan = self.fold_plan().await?;
+        if plan.token() != token {
+            anyhow::bail!("the vault changed since what the fold would change was shown; nothing is done: show what would change again, then fold");
+        }
         if plan.is_empty() {
             return Ok(json!({"notes": [], "files": 0, "left": plan.listing()["left"], "saved": Value::Null}));
         }

@@ -40,6 +40,22 @@ fn notebook_zip(id: &str, name: &str, parent: &str, page: &[u8]) -> Vec<u8> {
     out.into_inner()
 }
 
+/// Finding 10 of the data-loss review: a drawing added after the listing with `token` changes what the fold would
+/// take out, and the fold with that token does nothing; taken away again, the plan has that token again.
+async fn a_changed_vault_is_not_folded(e: &mut Engine, token: &str, late: &str) {
+    assert_eq!(e.fold_plan().await.unwrap().token(), token, "the same vault, the same plan");
+    e.vault.write(late, b"<svg>page three</svg>", OLD).await.unwrap();
+    e.state.ink.get_mut("Obsidian/Notes/Fold").unwrap().files.push(late.to_string());
+    e.refresh_index().await.unwrap();
+    let refused = e.fold(token).await.unwrap_err().to_string();
+    assert!(refused.contains("changed") && refused.contains("show what would change again"), "{refused}");
+    assert!(e.exists(late) && e.fold_saved().is_empty(), "nothing is done");
+    e.vault.delete(late).await.unwrap();
+    e.state.ink.get_mut("Obsidian/Notes/Fold").unwrap().files.retain(|f| f != late);
+    e.refresh_index().await.unwrap();
+    assert_eq!(e.fold_plan().await.unwrap().token(), token);
+}
+
 #[tokio::test]
 async fn the_flows_against_couchdb() {
     let url = match std::env::var("RM_TEST_COUCHDB") {
@@ -551,7 +567,13 @@ async fn the_flows_against_couchdb() {
     let listing = e.fold_plan().await.unwrap().listing();
     assert!(listing["notes"].as_array().unwrap().len() == 1 && listing["notes"][0]["to"] == note && listing["notes"][0]["inkNotes"].as_array().unwrap().len() == 2 && listing["files"] == 3, "{listing}");
     assert!(before.iter().all(|(p, _)| e.exists(p)) && e.exists(old_place), "the listing changes nothing");
-    let done = e.fold().await.unwrap();
+    // the listing names every file and the plan's token (finding 10 of the data-loss review)
+    let paths: Vec<&str> = listing["filePaths"].as_array().unwrap().iter().filter_map(|p| p.as_str()).collect();
+    assert!(paths.len() == 3 && paths.contains(&"reMarkable/Ink/Notes/Fold.pdf") && listing["rewritten"] == serde_json::json!([note]), "{listing}");
+    let token = listing["token"].as_str().unwrap().to_string();
+    Box::pin(a_changed_vault_is_not_folded(&mut e, &token, &format!("{dated} Pages/Page 03.svg"))).await;
+    assert!(before.iter().all(|(p, _)| e.exists(p)) && e.exists(old_place) && e.fold_saved().is_empty(), "nothing is done");
+    let done = e.fold(&token).await.unwrap();
     let saved = done["saved"].as_str().unwrap().to_string();
     assert!(e.exists(note) && !e.index.keys().any(|k| k.starts_with("Notes/Fold/") || k.starts_with("reMarkable/Ink/Notes/Fold (") || k == "reMarkable/Ink/Notes/Fold.pdf"), "{:?}", e.index.keys().filter(|k| k.contains("Fold")).collect::<Vec<_>>());
     let text = e.read_text(note).await.unwrap();
@@ -578,7 +600,8 @@ async fn the_flows_against_couchdb() {
     }
     assert!(e.acc.list().unwrap().docs["Obsidian/Notes/Fold"].id == doc.id && e.notes.contains_key(note) && !e.notes.contains_key(old_place), "{:?}", e.log);
     assert!(e.read_text(note).await.unwrap() == text && !e.log.iter().any(|l| l.contains("Fold") && (l.starts_with("Send") || l.contains("Removal") || l.contains("ERROR"))), "{:?}", e.log.iter().filter(|l| l.contains("Fold")).collect::<Vec<_>>());
-    assert!(e.fold().await.unwrap()["saved"].is_null() && e.fold_saved().len() == 1);
+    let token = e.fold_plan().await.unwrap().token();
+    assert!(e.fold(&token).await.unwrap()["saved"].is_null() && e.fold_saved().len() == 1);
     e.vault.delete(note).await.unwrap();
     for _ in 0..2 {
         e.run_once().await.unwrap();
@@ -1136,7 +1159,7 @@ async fn the_fold_keeps_what_is_linked_and_both_of_two_ink_notes() {
 
     let plan = e.fold_plan().await.unwrap();
     assert_eq!(plan.files.iter().map(String::as_str).collect::<Vec<_>>(), ["reMarkable/Ink/Notes/Two.pdf", "reMarkable/Ink/Notes/Two/Two.pdf", "reMarkable/Ink/Notes/Unlinked.pdf"], "{plan:?}");
-    e.fold().await.unwrap();
+    e.fold(&plan.token()).await.unwrap();
     // what a note or a canvas of the user's shows is still in the vault
     for (path, data) in &drawings[2..5] {
         assert!(e.exists(path) && e.read(path).await.unwrap() == data.as_bytes(), "{path} {:?}", e.log);
