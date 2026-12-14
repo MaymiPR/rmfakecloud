@@ -416,6 +416,7 @@ with sync_playwright() as p:
         page.wait_for_selector(".ob-status.ok", timeout=60000)
         check(True, "the first sync reports how it went")
         shot("obsidian")
+        check(page.locator(".ob-note").count() == 0 and page.get_by_role("button", name="Fold into one note each").count() == 0, "a vault with no ink notes from before is not asked to fold")
         page.get_by_role("switch", name="Pause everything").check()
         page.wait_for_selector(".ob-status.paused", timeout=60000)
         check(True, "pausing shows at once")

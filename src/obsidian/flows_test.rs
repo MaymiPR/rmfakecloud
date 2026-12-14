@@ -493,6 +493,77 @@ async fn the_flows_against_couchdb() {
     assert!(!e.exists(earlier) && !e.exists(on_pdf) && e.notes.kept(&key, "pdf").is_none(), "{:?}", e.log);
     st.delete_archived(uid, &third.id).expect("the PDF with the added page is in the server's archive");
 
+    // a vault of the layout before the handwriting section is folded into one note per note
+    let (note, old_place) = ("Notes/Fold.md", "Notes/Fold/Fold.md");
+    e.vault.write(note, b"Fold me", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let doc = e.acc.list().unwrap().docs["Obsidian/Notes/Fold"].clone();
+    let mut content = e.acc.content(&doc.id).unwrap();
+    content["cPages"] = serde_json::json!({"pages": [{"id": "ffffffff-0000-0000-0000-000000000001", "idx": {"timestamp": "1:2", "value": "ba"}, "redir": {"timestamp": "1:1", "value": 0}}]});
+    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    e.acc.put_files(&doc.id, &[(format!("{}/ffffffff-0000-0000-0000-000000000001.rm", doc.id), ink), (format!("{}.content", doc.id), content.to_string().into_bytes())]).unwrap();
+    // as the server before left it: the note in a folder of its name, an ink note for its PDF, a dated one for a
+    // notebook put away, and their drawings under reMarkable/Ink
+    e.vault.write(old_place, b"Fold me", OLD).await.unwrap();
+    e.vault.delete(note).await.unwrap();
+    e.refresh_index().await.unwrap();
+    let record = e.notes.remove(note).unwrap();
+    e.notes.insert(old_place.into(), record);
+    e.state.note_folders.insert("Notes/Fold".into());
+    let dated = "reMarkable/Ink/Notes/Fold (notebook 2026-12-13 1417)";
+    let before: [(&str, String); 5] = [
+        ("Notes/Fold/Fold (ink).md", "Your writing on the reMarkable copy of [[Notes/Fold/Fold|Fold]].\n\n### Page 1\n![[reMarkable/Ink/Notes/Fold.pdf#page=1]]\n".to_string()),
+        ("Notes/Fold/Fold (ink notebook 2026-12-13 1417).md", format!("Your writing on the reMarkable copy of [[Notes/Fold/Fold|Fold]].\n\n### Page 2\n![[{dated} Pages/Page 02.svg]]\n[[{dated}.pdf#page=2|As PDF]]\n")),
+        ("reMarkable/Ink/Notes/Fold.pdf", "%PDF the old drawing".to_string()),
+        (&format!("{dated}.pdf"), "%PDF the notebook put away".to_string()),
+        (&format!("{dated} Pages/Page 02.svg"), "<svg>page two</svg>".to_string()),
+    ];
+    for (path, text) in &before {
+        e.vault.write(path, text.as_bytes(), OLD).await.unwrap();
+    }
+    e.state.ink.insert("Obsidian/Notes/Fold".into(), Ink { stamp: "1".into(), files: vec!["reMarkable/Ink/Notes/Fold.pdf".into(), "Notes/Fold/Fold (ink).md".into()], v: 6, id: doc.id.clone() });
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    // the layout before keeps working until it is folded: the note is still the same sent note
+    assert!(e.acc.list().unwrap().docs["Obsidian/Notes/Fold"].id == doc.id && e.fold_count() == 3 && e.fold_saved().is_empty(), "{:?}", e.log);
+    let listing = e.fold_plan().await.unwrap().listing();
+    assert!(listing["notes"].as_array().unwrap().len() == 1 && listing["notes"][0]["to"] == note && listing["notes"][0]["inkNotes"].as_array().unwrap().len() == 2 && listing["files"] == 3, "{listing}");
+    assert!(before.iter().all(|(p, _)| e.exists(p)) && e.exists(old_place), "the listing changes nothing");
+    let done = e.fold().await.unwrap();
+    let saved = done["saved"].as_str().unwrap().to_string();
+    assert!(e.exists(note) && !e.index.keys().any(|k| k.starts_with("Notes/Fold/") || k.starts_with("reMarkable/Ink/Notes/Fold (") || k == "reMarkable/Ink/Notes/Fold.pdf"), "{:?}", e.index.keys().filter(|k| k.contains("Fold")).collect::<Vec<_>>());
+    let text = e.read_text(note).await.unwrap();
+    let earlier = "reMarkable/Ink/Notes/Fold/Earlier notebook 2026-12-13 1417 page 02.svg";
+    assert!(e.read_note(note).await.unwrap() == "Fold me" && text.contains("PDF, page 1\n![[reMarkable/Ink/Notes/Fold/PDF.pdf#page=1]]") && text.contains(&format!("Earlier notebook 2026-12-13 1417, page 2\n![[{earlier}]]")), "{text}");
+    assert_eq!(e.read_text(earlier).await.unwrap(), "<svg>page two</svg>");
+    assert!(e.exists("reMarkable/Ink/Notes/Fold/PDF.pdf") && !e.index.keys().any(|k| k.starts_with("reMarkable/Ink/Notes/Fold/Fold/")), "{:?}", e.index.keys().filter(|k| k.contains("Fold")).collect::<Vec<_>>());
+    // what left the vault is on the server, at the paths it had
+    let zip_path = e.data_dir().join(super::fold::SAVED_DIR).join(&saved);
+    let mut zr = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
+    let mut names: Vec<String> = (0..zr.len()).map(|i| zr.by_index(i).unwrap().name().unwrap().to_string()).collect();
+    names.sort();
+    let mut want: Vec<String> = before.iter().map(|(p, _)| p.to_string()).chain(["FOLDED.txt".to_string()]).collect();
+    want.sort();
+    assert_eq!(names, want);
+    let mut kept = String::new();
+    std::io::Read::read_to_string(&mut zr.by_name("reMarkable/Ink/Notes/Fold.pdf").unwrap(), &mut kept).unwrap();
+    assert_eq!(kept, "%PDF the old drawing");
+    assert!(e.fold_saved() == [saved.clone()] && e.fold_count() == 0 && e.state.ink.is_empty() && !e.state.note_folders.contains("Notes/Fold"));
+    // the note is the same sent note after it: nothing is sent again or taken for removed, and a second fold has
+    // nothing to do
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    assert!(e.acc.list().unwrap().docs["Obsidian/Notes/Fold"].id == doc.id && e.notes.contains_key(note) && !e.notes.contains_key(old_place), "{:?}", e.log);
+    assert!(e.read_text(note).await.unwrap() == text && !e.log.iter().any(|l| l.contains("Fold") && (l.starts_with("Send") || l.contains("Removal") || l.contains("ERROR"))), "{:?}", e.log.iter().filter(|l| l.contains("Fold")).collect::<Vec<_>>());
+    assert!(e.fold().await.unwrap()["saved"].is_null() && e.fold_saved().len() == 1);
+    e.vault.delete(note).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    assert!(!e.exists(earlier), "{:?}", e.log);
+
     // a note ending in empty lines: the reMarkable shows the page without them
     e.vault.write("Notes/Blank.md", b"Line\n\n", OLD).await.unwrap();
     e.run_once().await.unwrap();

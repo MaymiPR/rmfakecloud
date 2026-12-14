@@ -9,6 +9,7 @@
 pub mod account;
 pub mod difflib;
 pub mod engine;
+pub mod fold;
 pub mod inknote;
 pub mod livesync;
 pub mod mdline;
@@ -294,6 +295,7 @@ async fn overview(State(app): State<S>, web: Web) -> Response {
                     "import": engine::folder_rows(&e.settings.import, &e.rm_folders),
                 });
                 out["sent"] = e.notes.iter().filter(|(_, k)| !k.dropped && !k.path.is_empty()).map(|(rel, k)| json!({"note": rel, "path": k.path, "notebook": k.notebook(), "kept": e.notes.kept_list(&k.key).into_iter().map(|x| x.0).collect::<Vec<_>>()})).collect::<Vec<_>>().into();
+                out["fold"] = json!({"count": e.fold_count(), "saved": e.fold_saved()});
                 out["busy"] = false.into();
             } else {
                 out["busy"] = true.into();
@@ -604,6 +606,46 @@ async fn conflict(State(app): State<S>, web: Web, axum::extract::Path(id): axum:
     }
 }
 
+/// GET /ui/api/obsidian/fold: what folding the vault into one note per note would change. Changes nothing.
+async fn fold_plan(State(app): State<S>, web: Web) -> Response {
+    let res = with_engine(&app, &web.uid, "what a fold of the vault would change", async |e| {
+        e.refresh_index().await?;
+        e.listing = e.acc.list()?;
+        Ok(e.fold_plan().await?.listing())
+    })
+    .await;
+    match res {
+        Ok(v) => Json(v).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// POST /ui/api/obsidian/fold: folds the vault. What leaves the vault is saved on the server first.
+async fn fold_run(State(app): State<S>, web: Web) -> Response {
+    let res = with_engine(&app, &web.uid, "fold the vault into one note per note", async |e| {
+        e.refresh_index().await?;
+        e.listing = e.acc.list()?;
+        let done = e.fold().await?;
+        e.write_status().await;
+        Ok(done)
+    })
+    .await;
+    match res {
+        Ok(v) => Json(v).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// GET /ui/api/obsidian/folded/{name}: what a fold took out of the vault, as the zip it was saved in.
+async fn folded(State(app): State<S>, web: Web, axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    let plain = name.ends_with(".zip") && name.len() < 64 && name.chars().all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-' | '.' | 'z' | 'i' | 'p'));
+    let Some(dir) = app.obsidian.dir(&web.uid).ok().filter(|_| plain) else { return err(StatusCode::NOT_FOUND, "no such file") };
+    match std::fs::read(dir.join(fold::SAVED_DIR).join(&name)) {
+        Ok(data) => ([(axum::http::header::CONTENT_TYPE, "application/zip".to_string()), (axum::http::header::CONTENT_DISPOSITION, format!("attachment; filename=\"folded {name}\""))], data).into_response(),
+        Err(_) => err(StatusCode::NOT_FOUND, "no such file"),
+    }
+}
+
 // ---------------------------------------------------------------- the reMarkable's menu switch
 
 #[derive(Deserialize)]
@@ -749,6 +791,8 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/obsidian/heartbeat", axum::routing::put(put_heartbeat))
         .route("/ui/api/obsidian/migrate", post(migrate))
         .route("/ui/api/obsidian/conflicts/{id}", get(conflict))
+        .route("/ui/api/obsidian/fold", get(fold_plan).post(fold_run))
+        .route("/ui/api/obsidian/folded/{name}", get(folded))
         .route("/obsidian/api/switch", post(tablet_switch))
         .route("/obsidian/api/archive", post(tablet_archive))
         .route("/obsidian/api/health", get(|| async { Json(json!({"ok": true})) }))

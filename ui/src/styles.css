@@ -1473,6 +1473,12 @@ input.ob-switch:checked::after {
   max-width: 48rem;
 }
 
+/* a notice that asks for nothing urgent */
+.ob-alert.ob-note {
+  border-left-color: var(--pen);
+  background: var(--pen-soft);
+}
+
 .ob-alert p {
   margin: 0.3rem 0 0.5rem;
 }

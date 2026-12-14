@@ -160,6 +160,11 @@ impl Engine {
     }
 
     /// A line for the log only: a request as it came in, or how it was answered.
+    /// The folder of this account's Obsidian files on the server (its state and what a fold saved).
+    pub(super) fn data_dir(&self) -> PathBuf {
+        self.state_path.parent().map(PathBuf::from).unwrap_or_default()
+    }
+
     pub fn audit(&self, msg: impl std::fmt::Display) {
         tracing::info!(target: crate::logging::AUDIT, "obsidian ({}) [{}]: {msg}", self.uid, self.acc.origin);
     }

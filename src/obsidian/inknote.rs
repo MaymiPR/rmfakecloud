@@ -28,8 +28,10 @@ const END_LINE: &str = "%% end of reMarkable handwriting %%";
 /// The pages written on in one form of a note's document.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
-    /// "notebook" or "pdf"; "earlier" for a PDF put away whose handwriting has no page on the one that followed
+    /// "notebook" or "pdf"
     pub form: String,
+    /// set for handwriting of a document that is no longer on the reMarkable: what its pages are called
+    pub label: String,
     /// page number -> what the note embeds for it (a vault path, with `#page=N` for a page of a PDF)
     pub pages: Vec<(usize, String)>,
 }
@@ -81,7 +83,7 @@ pub fn section(forms: &[Shown]) -> String {
     for f in &forms {
         for (n, embed) in &f.pages {
             let page = match (forms.len(), f.form.as_str()) {
-                (_, "earlier") => format!("Earlier PDF, page {n}"),
+                _ if !f.label.is_empty() => format!("{}, page {n}", f.label),
                 (1, _) => format!("Page {n}"),
                 (_, "notebook") => format!("Notebook, page {n}"),
                 _ => format!("PDF, page {n}"),
@@ -122,7 +124,7 @@ mod tests {
     use super::*;
 
     fn pages() -> Vec<Shown> {
-        vec![Shown { form: "notebook".into(), pages: vec![(2, "reMarkable/Ink/Notes/Trip/Notebook page 02.svg".into())] }]
+        vec![Shown { form: "notebook".into(), label: String::new(), pages: vec![(2, "reMarkable/Ink/Notes/Trip/Notebook page 02.svg".into())] }]
     }
 
     #[test]
@@ -173,9 +175,9 @@ mod tests {
     #[test]
     fn both_forms_are_named_when_both_have_handwriting() {
         let mut forms = pages();
-        forms.push(Shown { form: "pdf".into(), pages: vec![(1, "reMarkable/Ink/Notes/Trip/PDF.pdf#page=1".into())] });
+        forms.push(Shown { form: "pdf".into(), label: String::new(), pages: vec![(1, "reMarkable/Ink/Notes/Trip/PDF.pdf#page=1".into())] });
         let sec = section(&forms);
         assert!(sec.contains("Notebook, page 2\n![[reMarkable/Ink/Notes/Trip/Notebook page 02.svg]]") && sec.contains("PDF, page 1\n![[reMarkable/Ink/Notes/Trip/PDF.pdf#page=1]]"), "{sec}");
-        assert_eq!(section(&[Shown { form: "pdf".into(), pages: vec![] }]), "");
+        assert_eq!(section(&[Shown { form: "pdf".into(), label: String::new(), pages: vec![] }]), "");
     }
 }
