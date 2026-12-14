@@ -438,9 +438,25 @@ impl Engine {
                 info.force = true;
                 self.say(format!("{plabel}: the choice is made; the note goes to the reMarkable"));
             }
+            // found in step with this page text at this revision before: the note is not read again
+            let rev = self.index.get(&path).map(|e| e.rev.clone()).unwrap_or_default();
+            let digest = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                info.text.hash(&mut h);
+                h.finish()
+            };
+            if !info.force && !rev.is_empty() && self.seen.lock().unwrap().pages.get(&path).is_some_and(|(r, d)| *r == rev && *d == digest) {
+                info.format_after = None;
+                known.pages.insert(pid, info);
+                continue;
+            }
             let raw = self.read(&path).await?;
             let mut md = note_text(&String::from_utf8_lossy(&raw));
             if md == info.text && !info.force {
+                if !rev.is_empty() {
+                    self.seen.lock().unwrap().pages.insert(path.clone(), (rev, digest));
+                }
                 info.format_after = None;
                 known.pages.insert(pid, info);
                 continue;
