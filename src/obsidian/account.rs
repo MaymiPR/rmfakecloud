@@ -489,9 +489,13 @@ impl Account {
 
     pub fn remove_dir(&mut self, listing: &mut Listing, path: &str) -> Result<()> {
         let Some(id) = listing.dirs.get(path).cloned() else { return Ok(()) };
-        self.st.delete_blob_document(&self.uid, &id)?;
-        self.changed = true;
-        self.audit(format_args!("folder {id}: deleted (\"{path}\", empty)"));
+        // only while it is empty on the server: a document put there on the reMarkable since the listing stays
+        if self.st.delete_empty_folder(&self.uid, &id)? {
+            self.changed = true;
+            self.audit(format_args!("folder {id}: deleted (\"{path}\", empty)"));
+        } else {
+            self.audit(format_args!("folder {id}: kept (\"{path}\"), something was put in it"));
+        }
         listing.dirs.remove(path);
         Ok(())
     }

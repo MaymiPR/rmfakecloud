@@ -39,14 +39,13 @@ page walks through putting it there, in the guide **The app on the reMarkable**:
    cannot drift apart. **More** under the step links the release's page, with its notes and checksums.
 2. **Download config.qml** saves the app's settings file. It holds this server's address followed by `/paprika`, and
    a token made for the app. The token is shown once; the server keeps a fingerprint of it, not the token.
-3. Give the reMarkable's address (`10.11.99.1` over the USB cable), and copy the commands shown. They run on the
-   computer with the two files, with [tar](https://man.freebsd.org/cgi/man.cgi?query=bsdtar),
-   [ssh](https://man.openbsd.org/ssh) and [scp](https://man.openbsd.org/scp), and ask for the reMarkable's SSH
+3. Give the reMarkable's address (`10.11.99.1` over the USB cable), open a terminal in the folder the two files are
+   in, and run the commands shown. They use [tar](https://man.freebsd.org/cgi/man.cgi?query=bsdtar),
+   [ssh](https://man.openbsd.org/ssh) and [scp](https://man.openbsd.org/scp) and ask for the reMarkable's SSH
    password (under **Settings**, **Help**, **About**, **Copyrights and licenses**). The zip's version is the one the
    page names:
 
    ```sh
-   cd ~/Downloads
    tar -xf rmpaprika-1.0.0-rc.1-remarkable.zip
    ssh root@10.11.99.1 "mkdir -p /home/root/.config/rmpaprika /home/root/xovi/exthome/appload"
    scp -r rmpaprika root@10.11.99.1:/home/root/xovi/exthome/appload/
@@ -55,7 +54,7 @@ page walks through putting it there, in the guide **The app on the reMarkable**:
    ```
 
    The `tar` of Windows and macOS opens a zip. On Linux, use [unzip](https://linux.die.net/man/1/unzip) for the
-   second line.
+   first line.
 4. Open rMPaprika from AppLoad on the reMarkable. If it was open, close it and open it again.
 
 A step is marked done when the server has seen it: a token was made, the app asked. Once the app has asked, the guide
@@ -79,7 +78,7 @@ login, and **Advanced**, closed until asked for. A setting says itself in one li
 
 | Part | What it does |
 |---|---|
-| Status | Running, the last check failed and why, or Paprika asked for a pause and until when; when Paprika was last asked; whether the app is open; how many items the pantry and each list hold; changes on their way to Paprika. **Check now** asks Paprika at once |
+| Status | A dot before the page's name: filled while it runs, a ring when Paprika asked for a pause, a square when the last check failed (its words are in its tooltip). Below it: why a check failed, or until when Paprika asked for a pause; when Paprika was last asked; whether the app is open; how many items the pantry and each list hold; changes on their way to Paprika. **Check now** asks Paprika at once |
 | The app on the reMarkable | The guide above: the app, `config.qml` with a token, and the commands that put both on the reMarkable. Its heading says whether the app has asked |
 | Account | The Paprika login. **Change the login** signs in again; another account replaces the lists of this one |
 | Advanced: While the app is open | How often Paprika is asked whether something changed: every minute unless set otherwise, or only when the app's refresh button is tapped |

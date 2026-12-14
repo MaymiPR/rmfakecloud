@@ -54,6 +54,13 @@ content. The history of the original project before this fork is in its
   written whole after every note of every pass, which on an SD card is steady wear with nothing to save.
 - **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 226
   units an inch. New notebook pages are its blank page, byte for byte the Paper Pro Move's.
+- **Integrations:** how an integration is doing is one dot before its name, in the list and on its page: filled when
+  it is on, a ring when paused, a square when it needs a look, a dashed ring while it starts or is not connected. Its
+  words are in the dot's tooltip, and "Running" is no longer written out. The setup guides of Obsidian and Paprika
+  say once to open a terminal in the folder the downloaded files are in, and show only the commands. On the Obsidian
+  page the menu guide comes right after **Pause everything**.
+- **Sidebar:** the block with the tablet's name and "Synced ... ago" is now a dot before the version: filled when the
+  tablet synced in the last 15 minutes. Its tooltip names the tablet and the exact time; it opens **Devices**.
 - **Obsidian:** what is written on a note's PDF stays on the PDF. When the note changes, and at **Back to PDF**
   after **Edit as notebook**, the new PDF gets the handwriting of the one before, each page's on the page of the
   same number. Before, the new PDF was blank and the one written on left the reMarkable. Handwriting whose page the
@@ -83,11 +90,9 @@ content. The history of the original project before this fork is in its
   says itself in one line and **More** opens the rest. The reMarkable's menu entries are a guide in three steps
   that marks what is done and closes itself once the reMarkable has used an entry; **Download the files** fetches
   `config.qml`, the two icons and `rmobsidian-3.29.qmd` together, the menu entry at the version this server is made
-  for. The conflict setting, the database, the monitor's address, bringing over rMObsidian's state and
-  **Disconnect** are under **Advanced**. Nothing is removed; the pages **Switching on the reMarkable** and **The
+  for. The conflict setting, the database, the monitor's address and **Disconnect** are under
+  **Advanced**. Nothing is removed; the pages **Switching on the reMarkable** and **The
   vault** are now parts of the front page, and their old addresses open them.
-- **Integrations:** an integration with a page of its own (Obsidian, Paprika) says how it is doing in a mark beside
-  its row.
 - **Obsidian:** the log tells which request made which change. Every document the integration makes, moves,
   archives, trashes or deletes is a line with its id, and each line names the sync pass or the request it belongs
   to (the reMarkable's menu, the web app or the plugin), which is logged as it comes in and as it is answered. These
@@ -112,6 +117,10 @@ content. The history of the original project before this fork is in its
   (about 18 points further left on A4 than before). A notebook without ink downloads as its blank sheets instead of
   failing.
 
+### Removed
+
+- **Obsidian:** **Bring over rMObsidian's state** is gone from Advanced, with the server's route for it.
+
 ### Fixed
 
 - **Obsidian:** nothing written on a note's document is deleted when the note's PDF is drawn again. The PDF it was
@@ -133,6 +142,11 @@ content. The history of the original project before this fork is in its
   shows, and is finished at the next pass when it is cut short.
 - **Obsidian:** a document is deleted or replaced only when it is known to hold nothing written. Before, a
   document whose files could not be read was taken for one with nothing on it.
+- **Trash:** emptying the trash in the web ui removes a folder with everything in it, at any depth, in one change.
+  Before, it removed each item on its own and a folder's documents stayed behind, pointing at a folder that was
+  gone; the reMarkable showed them in its trash and could not delete them. Such entries, whose folder no longer
+  exists, now show in the web ui's trash, and **Empty trash** removes them. Deleting a folder forever removes what
+  is in it too. The log names every entry removed.
 - **Obsidian:** a page the server writes names its author in the byte order the reMarkable stores (the order
   `.content` writes), so typing on a new note page finds its author instead of adding it a second time. rmapi is
   pinned at `bdac351`, whose ink writer stores authors that way.
