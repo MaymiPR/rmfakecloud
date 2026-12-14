@@ -385,13 +385,23 @@ struct InkBack {
 /// A PDF of A4 pages for tests: each page's text (none when empty) and its /Rotate.
 #[cfg(test)]
 pub fn test_pdf(pages: &[(&str, i64)]) -> Vec<u8> {
+    let boxed: Vec<(&str, i64, Option<[f64; 4]>)> = pages.iter().map(|(t, r)| (*t, *r, None)).collect();
+    test_pdf_cropped(&boxed)
+}
+
+/// [`test_pdf`] with a crop box on the pages that have one.
+#[cfg(test)]
+pub fn test_pdf_cropped(pages: &[(&str, i64, Option<[f64; 4]>)]) -> Vec<u8> {
     use lopdf::{dictionary, Object, Stream};
     let mut doc = lopdf::Document::with_version("1.5");
     let tree = doc.new_object_id();
     let font = doc.add_object(dictionary! {"Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"});
     let mut kids = Vec::new();
-    for (text, rotate) in pages {
+    for (text, rotate, crop) in pages {
         let mut page = dictionary! {"Type" => "Page", "Parent" => tree, "Rotate" => *rotate, "Resources" => dictionary! {"Font" => dictionary! {"F1" => font}}};
+        if let Some(c) = crop {
+            page.set("CropBox", c.iter().map(|v| Object::Real(*v)).collect::<Vec<_>>());
+        }
         if !text.is_empty() {
             let ops: String = text.lines().enumerate().map(|(i, l)| format!("BT /F1 12 Tf 72 {} Td ({l}) Tj ET\n", 760 - 16 * i)).collect();
             page.set("Contents", doc.add_object(Stream::new(dictionary! {}, ops.into_bytes())));
@@ -420,6 +430,47 @@ mod tests {
         assert!(read.texts[0].contains("Hello world") && read.texts[0].contains("Second line"), "{:?}", read.texts);
         // a page without text, as a scan has, has none
         assert!(read.texts[1].trim().is_empty() && read.texts[2].contains("Turned"), "{:?}", read.texts);
+    }
+
+    #[test]
+    fn ink_on_turned_and_cropped_pages_goes_to_the_notebook_and_back_in_place() {
+        use rmapi::ink::{blank_page, read_strokes, write_strokes, Frame};
+        let a = uuid::Uuid::parse_str("aaaaaaaa-0000-4000-8000-00000000000a").unwrap();
+        let crop = Some([40.0, 60.0, 540.0, 760.0]);
+        let pages = [("", 0, None), ("", 90, None), ("", 180, None), ("", 270, None), ("", 0, crop), ("", 90, crop), ("", 180, crop), ("", 270, crop)];
+        let sizes = read_pdf(&test_pdf_cropped(&pages), false).unwrap().sizes;
+        // what the tablet shows: A4 (595 x 842) or the crop box (500 x 700), turned a quarter on its side
+        assert_eq!(sizes, vec![(595.0, 842.0), (842.0, 595.0), (595.0, 842.0), (842.0, 595.0), (500.0, 700.0), (700.0, 500.0), (500.0, 700.0), (700.0, 500.0)]);
+        let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let mut stroke = read_strokes(&ink).unwrap().remove(0);
+        stroke.layer = "Layer 1".into();
+        for (n, size) in sizes.iter().enumerate() {
+            // a stroke at 80% across and 30% down the page as the tablet shows it
+            let shown = Frame::pdf_page(size.0, size.1);
+            let mut s = stroke.clone();
+            for p in s.points.iter_mut() {
+                p.x = (shown.x + shown.w * 0.8) as f32;
+                p.y = (shown.y + shown.h * 0.3) as f32;
+            }
+            let pdf_page = write_strokes(&blank_page(1404, 1872, a), "Layer 1", std::slice::from_ref(&s), a).unwrap();
+            let notebook = super::super::carry::onto(&blank_page(1404, 1872, a), &pdf_page, *size, n + 1, a).unwrap();
+            // on the notebook page: 80% across its paper, inside it
+            let paper = Frame::of_page(&notebook);
+            let on = read_strokes(&notebook).unwrap();
+            let (x, y) = (on[0].points[0].x as f64, on[0].points[0].y as f64);
+            assert!(((x - paper.x) / paper.w - 0.8).abs() < 0.002 && y > paper.y && y < paper.y + paper.h, "page {n}: {x} {y} on {paper:?}");
+            // a stroke drawn next to it on the notebook goes back to the same place on the PDF page
+            let mut next = on[0].clone();
+            next.layer = "Layer 1".into();
+            for p in next.points.iter_mut() {
+                p.x += 10.0;
+            }
+            let both = write_strokes(&notebook, "Layer 1", std::slice::from_ref(&next), a).unwrap();
+            let super::super::carry::Back::Changed(back) = super::super::carry::back(&both, &pdf_page, *size, a).unwrap() else { panic!("page {n}: a stroke was added") };
+            let back = read_strokes(&back).unwrap();
+            let original = back.iter().find(|b| (b.points[0].x - s.points[0].x).abs() < 0.5 && (b.points[0].y - s.points[0].y).abs() < 0.5);
+            assert!(original.is_some() && back.len() == 2, "page {n}: {:?}", back.iter().map(|b| (b.points[0].x, b.points[0].y)).collect::<Vec<_>>());
+        }
     }
 
     #[test]
