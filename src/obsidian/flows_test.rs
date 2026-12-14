@@ -211,7 +211,7 @@ async fn the_flows_against_couchdb() {
     assert_eq!(listing.docs.get("Obsidian/Notes/Trip").map(|n| n.file_type.as_str()), Some("pdf"), "{:?}", e.log);
     assert!(!e.notes["Notes/Trip.md"].dropped && e.state.waiting.is_none(), "{:?}", e.log);
 
-    // handwriting on the PDF comes back as an ink note beside it
+    // handwriting on the PDF comes back into the note itself, as a section at its end
     let trip = listing.docs.get("Obsidian/Notes/Trip").unwrap().clone();
     let content = e.acc.content(&trip.id).unwrap();
     let pid = super::account::pdf_pages(&content).first().map(|p| p.0.clone()).unwrap_or_else(|| "p1".into());
@@ -222,9 +222,27 @@ async fn the_flows_against_couchdb() {
     let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
     e.acc.put_files(&trip.id, &[(format!("{}/{pid}.rm", trip.id), ink), (format!("{}.content", trip.id), content.to_string().into_bytes())]).unwrap();
     e.run_once().await.unwrap();
-    assert!(e.exists("Notes/Trip/Trip (ink).md"), "{:?}", e.index.keys().collect::<Vec<_>>());
-    assert!(e.exists("Notes/Trip/Trip.md"), "the original moved in beside its ink");
-    assert!(e.exists("reMarkable/Ink/Notes/Trip.pdf"));
+    let whole = e.read_text("Notes/Trip.md").await.unwrap();
+    assert!(whole.contains("\n## Handwriting\n\nPage 1\n![[reMarkable/Ink/Notes/Trip/PDF.pdf#page=1]]\n"), "{whole} {:?}", e.log);
+    assert!(e.exists("reMarkable/Ink/Notes/Trip/PDF.pdf"));
+    // the note stays where it is, and no other note or folder is made for it
+    assert!(!e.index.keys().any(|k| k.contains("(ink") || k.starts_with("Notes/Trip/")), "{:?}", e.index.keys().collect::<Vec<_>>());
+    // the section is not the note's text: the note is not sent again because of it
+    let own = e.read_note("Notes/Trip.md").await.unwrap();
+    assert!(!own.contains("Handwriting") && whole.starts_with(&own), "{own}");
+    assert_eq!(e.notes["Notes/Trip.md"].hash, e.note_hash("Notes/Trip.md").await.unwrap());
+    let sends = |e: &Engine| e.log.iter().filter(|l| l.contains("Send: Notes/Trip.md")).count();
+    let before = sends(&e);
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    assert!(sends(&e) == before && e.acc.list().unwrap().docs["Obsidian/Notes/Trip"].id == trip.id, "{:?}", e.log);
+    assert_eq!(e.read_text("Notes/Trip.md").await.unwrap(), whole, "written once");
+    // deleted in Obsidian, the section comes back: the handwriting is still on the reMarkable
+    e.vault.write("Notes/Trip.md", own.as_bytes(), OLD + 5).await.unwrap();
+    e.run_once().await.unwrap();
+    assert_eq!(e.read_text("Notes/Trip.md").await.unwrap(), whole, "{:?}", e.log);
+    assert_eq!(e.acc.list().unwrap().docs["Obsidian/Notes/Trip"].id, trip.id, "{:?}", e.log);
 
     // a note deleted in the vault: its copy goes to the reMarkable's trash (it has ink: archived instead)
     e.vault.write("Notes/Gone.md", b"bye", OLD).await.unwrap();
@@ -308,10 +326,13 @@ async fn the_flows_against_couchdb() {
     assert_eq!(e.sent_for_doc(&nb).as_deref(), Some("Notes/Shelf.md"), "{:?}", e.log);
     assert_eq!(e.switch_note("Notes/Shelf.md", "toggle").await.unwrap().0, "pdf");
 
-    // handwriting on a note edited as a notebook comes back too; Back to PDF puts the notebook in the archive
-    e.vault.write("Notes/Draw.md", b"Draw here", OLD).await.unwrap();
+    // handwriting on a note edited as a notebook comes into the note too, as page images
+    let note = "Notes/Draw.md";
+    let svg = "reMarkable/Ink/Notes/Draw/Notebook page 02.svg";
+    let shows_notebook = |text: &str, both: bool| text.contains(&format!("{}age 2\n![[{svg}]]\n", if both { "Notebook, p" } else { "P" }));
+    e.vault.write(note, b"Draw here", OLD).await.unwrap();
     e.run_once().await.unwrap();
-    assert_eq!(e.switch_note("Notes/Draw.md", "notebook").await.unwrap().0, "notebook");
+    assert_eq!(e.switch_note(note, "notebook").await.unwrap().0, "notebook");
     e.run_once().await.unwrap();
     let draw = e.acc.list().unwrap().docs["Obsidian/Notes/Draw"].clone();
     assert_eq!(draw.file_type, "notebook");
@@ -321,24 +342,26 @@ async fn the_flows_against_couchdb() {
     let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
     e.acc.put_files(&draw.id, &[(format!("{}/{pid}.rm", draw.id), ink), (format!("{}.content", draw.id), content.to_string().into_bytes())]).unwrap();
     e.run_once().await.unwrap();
-    assert!(e.exists("Notes/Draw/Draw (ink notebook).md") && e.exists("reMarkable/Ink/Notes/Draw (notebook).pdf"), "{:?} {:?}", e.log, e.index.keys().filter(|k| k.contains("Draw")).collect::<Vec<_>>());
-    // shown as page images the width of the note, with the PDF a link away
-    let body = e.read_text("Notes/Draw/Draw (ink notebook).md").await.unwrap();
-    assert!(e.exists("reMarkable/Ink/Notes/Draw (notebook) Pages/Page 02.svg") && body.contains("![[reMarkable/Ink/Notes/Draw (notebook) Pages/Page 02.svg]]") && body.contains("|As PDF]]"), "{body}");
-    // the note moved into a folder of its own, beside its ink note
-    let (to, _, _) = e.switch_note("Notes/Draw/Draw.md", "toggle").await.unwrap();
+    let whole = e.read_text(note).await.unwrap();
+    assert!(e.exists(svg) && shows_notebook(&whole, false), "{whole} {:?} {:?}", e.log, e.index.keys().filter(|k| k.contains("Draw")).collect::<Vec<_>>());
+    // the note stays where it is, with its own text, and the notebook stays in step with that text
+    assert!(e.read_note(note).await.unwrap() == "Draw here" && !e.index.keys().any(|k| k.starts_with("Notes/Draw/") || k.contains("(ink")), "{:?}", e.index.keys().filter(|k| k.contains("Draw")).collect::<Vec<_>>());
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    assert!(e.read_text(note).await.unwrap() == whole && !e.log.iter().any(|l| l.contains("Draw") && (l.contains("edits are in the note") || l.contains("ERROR"))), "{:?}", e.log);
+
+    // Back to PDF puts the notebook away: the PDF shows it as it was, and its handwriting stays in the note
+    let (to, _, _) = e.switch_note(note, "toggle").await.unwrap();
     assert_eq!(to, "pdf");
     let docs = e.acc.list().unwrap().docs;
     assert!(docs["Obsidian/Notes/Draw"].file_type == "pdf" && !docs.keys().any(|k| k.contains("Draw (notebook")), "{:?}", docs.keys().collect::<Vec<_>>());
     e.run_once().await.unwrap();
-    // the PDF shows the notebook as it was, handwriting and all; the ink is kept under a dated name in the vault
-    let note = "Notes/Draw/Draw.md";
     let pdf_doc = e.acc.list().unwrap().docs["Obsidian/Notes/Draw"].clone();
     let pdf = e.acc.files(&pdf_doc.id).unwrap().into_iter().find(|(k, _)| k.ends_with(".pdf")).unwrap().1;
     assert_eq!(lopdf::Document::load_mem(&pdf).unwrap().get_pages().len(), 2, "the notebook's two pages: {:?}", e.log);
     assert!(e.log.iter().any(|l| l.contains("a PDF again with your handwriting on it")), "{:?}", e.log);
-    let kept = |e: &Engine| e.index.keys().find(|k| k.starts_with("Notes/Draw/Draw (ink notebook ") && k.ends_with(".md")).cloned();
-    assert!(kept(&e).is_some() && !e.exists("Notes/Draw/Draw (ink notebook).md"), "the notebook's handwriting stays in the vault: {:?}", e.log);
+    assert!(e.exists(svg) && shows_notebook(&e.read_text(note).await.unwrap(), false) && !e.index.keys().any(|k| k.contains("(ink")), "the notebook's handwriting stays in the note: {:?}", e.log);
     // the note unchanged, switching again brings the same notebook back, with its ink, and nothing is doubled
     assert_eq!(e.switch_note(note, "notebook").await.unwrap().0, "notebook");
     let docs = e.acc.list().unwrap().docs;
@@ -348,29 +371,25 @@ async fn the_flows_against_couchdb() {
     for _ in 0..2 {
         e.run_once().await.unwrap();
     }
-    assert!(kept(&e).is_none() && e.exists("Notes/Draw/Draw (ink notebook).md"), "{:?}", e.log);
+    assert_eq!(e.read_text(note).await.unwrap(), whole, "{:?}", e.log);
     assert!(!e.log.iter().any(|l| l.contains("Draw") && (l.contains("no longer sent") || l.contains("ERROR"))), "{:?}", e.log);
-    // edited in Obsidian meanwhile, a new notebook is made; the archived notebook's ink note stays
+    // edited in Obsidian meanwhile, a new notebook is made; the handwriting of the one put away stays in the note
     assert_eq!(e.switch_note(note, "toggle").await.unwrap().0, "pdf");
     e.run_once().await.unwrap();
-    let k = kept(&e).expect("dated ink note");
     e.vault.write(note, b"Draw here, and more", OLD).await.unwrap();
     e.run_once().await.unwrap();
     assert_eq!(e.switch_note(note, "notebook").await.unwrap().0, "notebook");
     for _ in 0..2 {
         e.run_once().await.unwrap();
     }
-    assert!(e.exists(&k), "the archived notebook's ink note stays: {:?}", e.log);
+    assert!(e.read_note(note).await.unwrap() == "Draw here, and more" && shows_notebook(&e.read_text(note).await.unwrap(), false) && e.exists(svg), "{:?}", e.log);
     assert!(e.acc.list().unwrap().docs.contains_key("Obsidian/Notes/Draw"), "the note is still sent: {:?}", e.log);
     assert!(!e.log.iter().any(|l| l.contains("Draw") && l.contains("no longer sent")), "{:?}", e.log);
-    // a folder the server made for a note stays the note's, also without an ink note in it
-    e.vault.delete(&k).await.unwrap();
-    e.run_once().await.unwrap();
-    assert!(e.is_note_folder("Notes/Draw") && e.acc.list().unwrap().docs.contains_key("Obsidian/Notes/Draw"), "{:?}", e.log);
     assert_eq!(e.switch_note(note, "toggle").await.unwrap().0, "pdf");
     st.delete_archived(uid, &back.id).expect("the first notebook is in the server's archive");
 
-    // a PDF written on, switched to a notebook: its ink goes to the vault and the PDF to the archive, no copy stays
+    // a PDF written on, switched to a notebook: the PDF goes to the archive, its handwriting stays in the note beside
+    // the notebook's, and no copy stays on the reMarkable
     e.run_once().await.unwrap();
     let pdf_doc = e.acc.list().unwrap().docs["Obsidian/Notes/Draw"].clone();
     let mut content = e.acc.content(&pdf_doc.id).unwrap();
@@ -379,10 +398,18 @@ async fn the_flows_against_couchdb() {
     let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
     e.acc.put_files(&pdf_doc.id, &[(format!("{}/{pid2}.rm", pdf_doc.id), ink), (format!("{}.content", pdf_doc.id), content.to_string().into_bytes())]).unwrap();
     e.run_once().await.unwrap();
+    let on_pdf = "PDF, page 1\n![[reMarkable/Ink/Notes/Draw/PDF.pdf#page=1]]\n";
+    let both = e.read_text(note).await.unwrap();
+    assert!(both.contains(on_pdf) && shows_notebook(&both, true) && both.find("PDF, page 1") < both.find("Notebook, page 2"), "the form on the reMarkable first: {both}");
     assert_eq!(e.switch_note(note, "notebook").await.unwrap().0, "notebook");
     let docs = e.acc.list().unwrap().docs;
     assert!(docs["Obsidian/Notes/Draw"].file_type == "notebook" && !docs.keys().any(|k| k.contains("Draw (")), "{:?} {:?}", docs.keys().collect::<Vec<_>>(), e.log);
-    assert!(e.index.keys().any(|k| k.starts_with("Notes/Draw/Draw (ink 2") && k.ends_with(".md")), "{:?} {:?}", e.log, e.index.keys().filter(|k| k.contains("Draw")).collect::<Vec<_>>());
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    let after = e.read_text(note).await.unwrap();
+    assert!(after.contains(on_pdf) && shows_notebook(&after, true) && e.exists("reMarkable/Ink/Notes/Draw/PDF.pdf"), "{after} {:?}", e.log);
+    assert!(!e.index.keys().any(|k| k.starts_with("Notes/Draw/") || k.contains("(ink")), "{:?}", e.index.keys().filter(|k| k.contains("Draw")).collect::<Vec<_>>());
     st.delete_archived(uid, &pdf_doc.id).expect("the PDF written on is in the server's archive");
 
     // a note ending in empty lines: the reMarkable shows the page without them
@@ -400,8 +427,7 @@ async fn the_flows_against_couchdb() {
     e.run_once().await.unwrap();
     assert!(!e.log.iter().any(|l| l.contains("Empty.md") && l.contains("ERROR")), "{:?}", e.log);
 
-    // Back to PDF asked for before a pass has brought the notebook's handwriting back: the switch brings it, which
-    // moves the note into a folder of its own, and the switch still finishes on the moved note's record
+    // Back to PDF asked for before a pass has brought the notebook's handwriting into the note: the switch brings it
     e.vault.write("Notes/Quick.md", b"Quick", OLD).await.unwrap();
     e.run_once().await.unwrap();
     assert_eq!(e.switch_note("Notes/Quick.md", "notebook").await.unwrap().0, "notebook");
@@ -415,13 +441,15 @@ async fn the_flows_against_couchdb() {
     e.listing = e.acc.list().unwrap();
     let (to, _, changed) = e.switch_document(&quick.id, "pdf").await.unwrap().expect("the notebook of a sent note");
     assert!(to == "pdf" && changed, "{:?}", e.log);
-    let moved = "Notes/Quick/Quick.md";
-    assert!(e.exists(moved) && !e.notes.contains_key("Notes/Quick.md"), "{:?} {:?}", e.log, e.notes.keys().collect::<Vec<_>>());
-    let record = e.notes[moved].clone();
-    assert!(record.shelf.as_ref().is_some_and(|s| s.notebook == quick.id) && record.replaced.as_deref() == Some(quick.id.as_str()), "the moved note's record has the switch: {:?}", e.log);
+    let quick_note = "Notes/Quick.md";
+    assert!(e.exists(quick_note) && !e.index.keys().any(|k| k.starts_with("Notes/Quick/")), "the note stays where it is: {:?}", e.index.keys().filter(|k| k.contains("Quick")).collect::<Vec<_>>());
+    let record = e.notes[quick_note].clone();
+    assert!(record.shelf.as_ref().is_some_and(|s| s.notebook == quick.id) && record.replaced.as_deref() == Some(quick.id.as_str()), "the note's record has the switch: {:?}", e.log);
     let as_pdf = e.acc.list().unwrap().docs["Obsidian/Notes/Quick"].clone();
     assert!(as_pdf.file_type == "pdf" && record.id.as_deref() == Some(as_pdf.id.as_str()), "{:?}", e.log);
-    assert!(e.log.iter().any(|l| l.contains("Notes/Quick/Quick.md: a PDF again with your handwriting on it")), "{:?}", e.log);
+    assert!(e.log.iter().any(|l| l.contains("Notes/Quick.md: a PDF again with your handwriting on it")), "{:?}", e.log);
+    // the handwriting was drawn into the note before the notebook left
+    assert!(e.read_text(quick_note).await.unwrap().contains("![[reMarkable/Ink/Notes/Quick/Notebook page 02.svg]]"), "{:?}", e.log);
     // a second tap on the notebook, still shown by a reMarkable that has not synced: nothing is put away again, and
     // the PDF with the handwriting stays
     let (to, _, changed) = e.switch_document(&quick.id, "pdf").await.unwrap().expect("the replaced notebook is known");
@@ -442,8 +470,8 @@ async fn the_flows_against_couchdb() {
     e.listing = e.acc.list().unwrap();
     let (to, _, changed) = e.switch_document(&swift.id, "notebook").await.unwrap().expect("the PDF of a sent note");
     assert!(to == "notebook" && changed, "{:?}", e.log);
-    let moved = "Notes/Swift/Swift.md";
-    assert!(e.exists(moved) && e.notes.keys().filter(|k| k.contains("Swift")).count() == 1 && e.notes[moved].notebook(), "one record, on the moved note: {:?} {:?}", e.log, e.notes.keys().collect::<Vec<_>>());
+    assert!(e.exists("Notes/Swift.md") && e.notes.keys().filter(|k| k.contains("Swift")).count() == 1 && e.notes["Notes/Swift.md"].notebook(), "one record, on the note where it is: {:?} {:?}", e.log, e.notes.keys().collect::<Vec<_>>());
+    assert!(e.read_text("Notes/Swift.md").await.unwrap().contains("![[reMarkable/Ink/Notes/Swift/PDF.pdf#page=1]]"), "{:?}", e.log);
     for _ in 0..2 {
         e.run_once().await.unwrap();
     }

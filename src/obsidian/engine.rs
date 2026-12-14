@@ -258,6 +258,20 @@ impl Engine {
         Ok(String::from_utf8_lossy(&self.read(path).await?).into_owned())
     }
 
+    /// A note's own text: what is in the vault without the handwriting section the server keeps at its end.
+    pub async fn read_note(&self, path: &str) -> Result<String> {
+        Ok(super::inknote::body(&self.read_text(path).await?))
+    }
+
+    /// Writes a note's own text, keeping the handwriting section the note has.
+    pub async fn write_note(&mut self, path: &str, text: &str) -> Result<bool> {
+        let section = match self.exists(path) {
+            true => super::inknote::split(&self.read_text(path).await?).1,
+            false => String::new(),
+        };
+        self.write(path, super::inknote::join(text, &section).as_bytes()).await
+    }
+
     /// Writes a file when its content differs. True when it was written.
     pub async fn write(&mut self, path: &str, data: &[u8]) -> Result<bool> {
         if self.exists(path) {
@@ -676,8 +690,8 @@ impl Engine {
         if self.exists(&copy) {
             copy = join(dir, &format!("{stem} (copy {}).md", stamp_now()));
         }
-        let text = self.read(note).await?;
-        self.write(&copy, &text).await?;
+        let text = self.read_note(note).await?;
+        self.write(&copy, text.as_bytes()).await?;
         self.found_conflicts.push((note.to_string(), copy.clone()));
         Ok(copy)
     }
@@ -700,10 +714,10 @@ impl Engine {
                     }
                     "obsidian" => {
                         let aside = join(parent_of(&note), &format!("{} (reMarkable version).md", stem_of(&note)));
-                        let rm = self.read(&note).await?;
-                        let mine = self.read(&copy).await?;
-                        self.write(&aside, &rm).await?;
-                        self.write(&note, &mine).await?;
+                        let rm = self.read_note(&note).await?;
+                        let mine = self.read_note(&copy).await?;
+                        self.write(&aside, rm.as_bytes()).await?;
+                        self.write_note(&note, &mine).await?;
                         self.delete(&copy).await?;
                         let w = self.remove_vault_path(&aside).await?;
                         self.say(format!("Conflict: {note}: your Obsidian version is kept and goes to the reMarkable; the reMarkable's version: {w}"));
@@ -727,15 +741,15 @@ impl Engine {
     /// version, once, in order).
     pub async fn settle(&mut self, id: &str, choice: &str) -> Result<()> {
         let c = self.state.conflicts.iter().find(|c| c.id == id).cloned().ok_or_else(|| anyhow!("that conflict is settled already"))?;
-        let rm = self.read_text(&c.note).await?;
-        let mine = self.read_text(&c.copy).await?;
+        let rm = self.read_note(&c.note).await?;
+        let mine = self.read_note(&c.copy).await?;
         match choice {
             "remarkable" => {}
             "obsidian" => {
-                self.write(&c.note, mine.as_bytes()).await?;
+                self.write_note(&c.note, &mine).await?;
             }
             "both" => {
-                self.write(&c.note, keep_both(&rm, &mine).as_bytes()).await?;
+                self.write_note(&c.note, &keep_both(&rm, &mine)).await?;
             }
             _ => return Err(anyhow!("choose remarkable, obsidian or both")),
         }
@@ -990,9 +1004,6 @@ impl Engine {
         }
         if self.settings.bring_back {
             if let Err(e) = self.ink_back().await {
-                self.say(format!("Ink: ERROR {e}"));
-            }
-            if let Err(e) = self.tidy_ink().await {
                 self.say(format!("Ink: ERROR {e}"));
             }
         }

@@ -253,6 +253,30 @@ pub struct Ink {
     pub id: String,
 }
 
+/// What is written on one form of a note's document, as the note's handwriting section shows it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FormInk {
+    /// the document it was drawn from
+    pub id: String,
+    /// the pages written on
+    pub pages: Vec<usize>,
+    /// the files drawn for it in the vault: a notebook's page images in page order, or the PDF
+    pub files: Vec<String>,
+}
+
+/// A note's handwriting section: what it shows of each form ("notebook", "pdf").
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NoteInk {
+    pub forms: BTreeMap<String, FormInk>,
+    /// form -> the document and its stamp at the last look, so an unchanged document is not read again
+    pub looked: BTreeMap<String, String>,
+    /// the note's time in the vault when its section was last checked: a note changed since is checked again
+    pub mtime: i64,
+    pub v: u32,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct TrashItem {
@@ -284,7 +308,11 @@ pub struct Waiting {
 #[serde(default)]
 pub struct State {
     pub notebooks: BTreeMap<String, Notebook>,
+    /// ink notes of the layout before the handwriting section: read when a vault is folded, no longer written
     pub ink: BTreeMap<String, Ink>,
+    /// record key -> the note's handwriting section
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shown: BTreeMap<String, NoteInk>,
     pub trash: Vec<TrashItem>,
     pub conflicts: Vec<Conflict>,
     pub done: Vec<String>,

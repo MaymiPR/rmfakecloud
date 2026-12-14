@@ -35,6 +35,12 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Obsidian:** handwriting on a sent note is shown in that same note, in a **Handwriting** section at its end, in
+  place of a separate ink note. The note keeps its name and its place: no folder is made for it, and a switch makes
+  no dated ink notes. The section shows a notebook's pages as images and a PDF's as pages of the PDF with the
+  handwriting on it, from one folder per note under `reMarkable/Ink/`. It is the server's: it is not sent to the
+  reMarkable or taken for an edit, deleting it deletes no handwriting, and after a switch it shows the handwriting
+  of both forms. Ink notes and note folders made before stay as they are.
 - **Obsidian:** the notes sent to the reMarkable are kept as note records of the server (`notes/records.json` in
   the user's folder), one for each note, in place of a list inside the integration's state. A server that starts
   with the older state moves its notes over once and keeps the state file as it was beside the new one. Nothing
