@@ -28,7 +28,7 @@ const END_LINE: &str = "%% end of reMarkable handwriting %%";
 /// The pages written on in one form of a note's document.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
-    /// "notebook" or "pdf"
+    /// "notebook" or "pdf"; "earlier" for a PDF put away whose handwriting has no page on the one that followed
     pub form: String,
     /// page number -> what the note embeds for it (a vault path, with `#page=N` for a page of a PDF)
     pub pages: Vec<(usize, String)>,
@@ -81,6 +81,7 @@ pub fn section(forms: &[Shown]) -> String {
     for f in &forms {
         for (n, embed) in &f.pages {
             let page = match (forms.len(), f.form.as_str()) {
+                (_, "earlier") => format!("Earlier PDF, page {n}"),
                 (1, _) => format!("Page {n}"),
                 (_, "notebook") => format!("Notebook, page {n}"),
                 _ => format!("PDF, page {n}"),

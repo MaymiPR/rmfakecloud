@@ -426,6 +426,73 @@ async fn the_flows_against_couchdb() {
     assert!(!e.notes.contains_key(note) && e.notes.kept(&key, "pdf").is_none(), "{:?}", e.log);
     st.delete_archived(uid, &pdf_doc.id).expect("the PDF written on is in the server's archive now");
 
+    // handwriting on a note's PDF stays on the PDF: when the note changes, and through a switch and back
+    let note = "Notes/Carry.md";
+    let doc_at = "Obsidian/Notes/Carry";
+    let on_pdf = "reMarkable/Ink/Notes/Carry/PDF.pdf";
+    e.vault.write(note, b"Carry this", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let first = e.acc.list().unwrap().docs[doc_at].clone();
+    let key = e.notes[note].key.clone();
+    let (written, added) = ("cccccccc-0000-0000-0000-000000000001", "cccccccc-0000-0000-0000-000000000002");
+    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let mut content = e.acc.content(&first.id).unwrap();
+    content["cPages"] = serde_json::json!({"pages": [{"id": written, "idx": {"timestamp": "1:2", "value": "ba"}, "redir": {"timestamp": "1:1", "value": 0}, "verticalScroll": {"timestamp": "1:3", "value": 7}}],
+        "uuids": [{"first": "aaaaaaaa-0000-0000-0000-00000000000a", "second": 1}]});
+    e.acc.put_files(&first.id, &[(format!("{}/{written}.rm", first.id), ink.clone()), (format!("{}.content", first.id), content.to_string().into_bytes())]).unwrap();
+    e.run_once().await.unwrap();
+    assert!(e.read_text(note).await.unwrap().contains(&format!("Page 1\n![[{on_pdf}#page=1]]")), "{:?}", e.log);
+    // the note changes: the new PDF has the handwriting, on the same page, and nothing is left behind
+    e.vault.write(note, b"Carry this, and that", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let second = e.acc.list().unwrap().docs[doc_at].clone();
+    let files = e.acc.files(&second.id).unwrap();
+    assert!(second.id != first.id && second.file_type == "pdf" && files.get(&format!("{}/{written}.rm", second.id)) == Some(&ink), "{:?}", e.log);
+    let content = e.acc.content(&second.id).unwrap();
+    let page = &content["cPages"]["pages"][0];
+    assert!(page["id"] == written && page["redir"]["value"] == 0 && page["verticalScroll"]["value"] == 7 && content["cPages"]["pages"].as_array().unwrap().len() == 1, "{content}");
+    assert!(content["cPages"]["uuids"][0]["first"] == "aaaaaaaa-0000-0000-0000-00000000000a" && content["pageCount"] == 1 && content.get("pages").is_none(), "{content}");
+    assert!(e.log.iter().any(|l| l.contains("Notes/Carry.md: updated; what you wrote on the PDF is on this one too, page for page")), "{:?}", e.log);
+    assert!(e.notes.kept(&key, "pdf").is_none() && st.restore_document(uid, &first.id).is_err(), "the copy it follows is let go: {:?}", e.log);
+    let docs = e.acc.list().unwrap().docs;
+    assert!(!docs.keys().any(|k| k.contains("Carry") && k != doc_at), "{:?}", docs.keys().collect::<Vec<_>>());
+    e.run_once().await.unwrap();
+    assert!(e.read_text(note).await.unwrap().contains(&format!("Page 1\n![[{on_pdf}#page=1]]")) && e.read_note(note).await.unwrap() == "Carry this, and that", "{:?}", e.log);
+    // Edit as notebook and Back to PDF: the handwriting is on the PDF again
+    assert_eq!(e.switch_note(note, "notebook").await.unwrap().0, "notebook");
+    assert!(e.notes.kept(&key, "pdf").is_some(), "{:?}", e.log);
+    e.run_once().await.unwrap();
+    assert_eq!(e.switch_note(note, "toggle").await.unwrap().0, "pdf");
+    let third = e.acc.list().unwrap().docs[doc_at].clone();
+    assert!(third.file_type == "pdf" && e.acc.files(&third.id).unwrap().contains_key(&format!("{}/{written}.rm", third.id)) && e.notes.kept(&key, "pdf").is_none(), "{:?}", e.log);
+    assert!(e.log.iter().any(|l| l.contains("Notes/Carry.md: a PDF again; what you wrote on the PDF is on this one too, page for page")), "{:?}", e.log);
+    e.run_once().await.unwrap();
+    // a page added on the reMarkable between the PDF's own has no page on a new PDF: what is written on it stays
+    // in the note, and the PDF it is on stays with the note's record
+    let mut content = e.acc.content(&third.id).unwrap();
+    content["cPages"]["pages"].as_array_mut().unwrap().push(serde_json::json!({"id": added, "idx": {"timestamp": "1:2", "value": "bb"}}));
+    e.acc.put_files(&third.id, &[(format!("{}/{added}.rm", third.id), ink.clone()), (format!("{}.content", third.id), content.to_string().into_bytes())]).unwrap();
+    e.run_once().await.unwrap();
+    assert!(e.read_text(note).await.unwrap().contains(&format!("Page 2\n![[{on_pdf}#page=2]]")), "{:?}", e.log);
+    e.vault.write(note, b"Carry this, that and more", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let fourth = e.acc.list().unwrap().docs[doc_at].clone();
+    let files = e.acc.files(&fourth.id).unwrap();
+    assert!(files.contains_key(&format!("{}/{written}.rm", fourth.id)) && !files.keys().any(|k| k.contains(added)), "{:?}", e.log);
+    assert!(e.notes.kept(&key, "pdf").is_some(), "{:?}", e.log);
+    assert!(e.log.iter().any(|l| l.contains("what you wrote on page 2 has no page on this PDF: it stays in the note under Earlier PDF")), "{:?}", e.log);
+    e.run_once().await.unwrap();
+    let text = e.read_text(note).await.unwrap();
+    let earlier = "reMarkable/Ink/Notes/Carry/Earlier PDF.pdf";
+    assert!(text.contains(&format!("PDF, page 1\n![[{on_pdf}#page=1]]")) && text.contains(&format!("Earlier PDF, page 2\n![[{earlier}#page=2]]")) && e.exists(earlier) && e.exists(on_pdf), "{text} {:?}", e.log);
+    // the note deleted: its files leave the vault, and the PDF kept for it goes to the archive
+    e.vault.delete(note).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    assert!(!e.exists(earlier) && !e.exists(on_pdf) && e.notes.kept(&key, "pdf").is_none(), "{:?}", e.log);
+    st.delete_archived(uid, &third.id).expect("the PDF with the added page is in the server's archive");
+
     // a note ending in empty lines: the reMarkable shows the page without them
     e.vault.write("Notes/Blank.md", b"Line\n\n", OLD).await.unwrap();
     e.run_once().await.unwrap();

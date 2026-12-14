@@ -37,6 +37,10 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Obsidian:** what is written on a note's PDF stays on the PDF. When the note changes, and at **Back to PDF**
+  after **Edit as notebook**, the new PDF gets the handwriting of the one before, each page's on the page of the
+  same number. Before, the new PDF was blank and the one written on left the reMarkable. Handwriting whose page the
+  new PDF does not have stays in the note under **Earlier PDF**, and its PDF stays with the note on the server.
 - **Obsidian:** the form of a note that a switch takes off the reMarkable (the notebook on **Back to PDF**, a PDF
   written on at **Edit as notebook**) is kept with the note on the server, and no longer shows up as a document of
   the same name on the **Archive** page. **Edit as notebook** brings the same notebook back with its handwriting

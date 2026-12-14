@@ -71,7 +71,7 @@ it has been still for 10 seconds, an edited page note after 3 seconds.
 | On the reMarkable | In the vault |
 |---|---|
 | `Obsidian/<folders>/<note>`: a sent note | `<folders>/<note>.md` |
-| A copy you wrote on, replaced because the note changed or was switched: kept with the note on this server, off the reMarkable | its handwriting stays in the note's **Handwriting** section |
+| A PDF you wrote on, replaced because the note changed: the new PDF, with what you wrote on the same pages | the note's **Handwriting** section shows the new PDF |
 | `Obsidian/Archive/...`: copies with handwriting, kept when their note was removed | |
 | `<folders>/<notebook>` | `reMarkable/<folders>/<notebook>/<notebook>.md`: your own text above **## Pages**, the list of pages below it |
 | | `reMarkable/<folders>/<notebook>/<notebook> Pages/Page 01.md`: the page's image, then its typed text |
@@ -108,6 +108,16 @@ Page 2
   `Notebook, page 2`.
 - A note that is being written in Obsidian gets its section once it has been still for 10 seconds.
 
+### Handwriting stays on the PDF
+
+A note's PDF is drawn again whenever the note changes, and at **Back to PDF**. What was written on the PDF before is
+put on the new one, each page's handwriting on the page of the same number. The handwriting does not move with the
+text: where the note grew or shrank above it, it sits over other lines than before.
+
+Handwriting has no page on the new PDF when its page lies past the new PDF's end, or was added on the reMarkable
+between the PDF's own pages. That handwriting stays in the note, under **Earlier PDF, page N**, and the PDF it is on
+is kept with the note on this server. The log's line for the note says which pages.
+
 The reMarkable folders **Obsidian** and **Kitchen** (rMPaprika's recipes) are never brought into the vault. A notebook
 whose note starts with the front matter `remarkable: frozen` is left as it is.
 
@@ -138,7 +148,8 @@ when the stand-in is deleted. **Back to PDF** draws the PDF from the note as it 
 a PDF of the notebook as it looks, typed text and handwriting, and the notebook is kept with the note on this server,
 off the reMarkable. **Edit as notebook** again brings that same notebook back with its handwriting; a note edited in
 Obsidian meanwhile is typed into it, as any edit made in Obsidian is. A PDF written on is kept with the note in the
-same way; the reMarkable never holds a second copy of a note. The handwriting of either form stays in the note's
+same way, and **Back to PDF** puts what was written on it onto the new PDF, page for page; the reMarkable never holds
+a second copy of a note. The handwriting of either form stays in the note's
 **Handwriting** section. A form kept this way is not listed on the **Archive** page. It goes there when its note is
 deleted or is no longer sent, so that nothing written on is deleted with a note.
 
