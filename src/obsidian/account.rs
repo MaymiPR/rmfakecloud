@@ -518,6 +518,48 @@ impl Account {
         Ok((on, left))
     }
 
+    /// The page id of each of the `count` pages of the PDF document `id`, in the PDF's order. A PDF the reMarkable
+    /// never opened lists no pages: they are listed first, as the reMarkable lists them, with `author` as the
+    /// writer the description names.
+    pub fn pdf_page_ids(&mut self, id: &str, count: usize, author: &str) -> Result<Vec<String>> {
+        let mut content = self.content(id)?;
+        let mut ids: Vec<Option<String>> = vec![None; count];
+        for (pid, behind) in pdf_pages(&content) {
+            if let Some(slot) = behind.and_then(|b| ids.get_mut(b)).filter(|s| s.is_none()) {
+                *slot = Some(pid);
+            }
+        }
+        if ids.iter().all(Option::is_some) {
+            return Ok(ids.into_iter().flatten().collect());
+        }
+        if content.pointer("/cPages/pages").and_then(|p| p.as_array()).is_some_and(|a| !a.is_empty()) {
+            bail!("the PDF's description lists some of its pages only");
+        }
+        let ids: Vec<String> = (0..count).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        let pages: Vec<serde_json::Value> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, pid)| serde_json::json!({"id": pid, "idx": {"timestamp": "1:2", "value": next_idx_n(i)}, "redir": {"timestamp": "1:2", "value": i}}))
+            .collect();
+        content["cPages"] = serde_json::json!({"lastOpened": {"timestamp": "0:0", "value": ""}, "original": {"timestamp": "1:1", "value": count}, "pages": pages, "uuids": [{"first": author, "second": 1}]});
+        content["formatVersion"] = 2.into();
+        content["pageCount"] = count.into();
+        content["originalPageCount"] = count.into();
+        content.as_object_mut().map(|c| c.remove("pages"));
+        self.put_files(id, &[(format!("{id}.content"), serde_json::to_vec_pretty(&content)?)])?;
+        Ok(ids)
+    }
+
+    /// Removes a document this server just made, when what it was made for did not go through.
+    pub fn unmake(&mut self, listing: &mut Listing, id: &str) -> Result<()> {
+        self.st.delete_blob_document(&self.uid, id)?;
+        self.changed = true;
+        self.audit(format_args!("document {id}: removed again, what it was made for did not go through"));
+        listing.docs.retain(|_, n| n.id != id);
+        listing.by_id.remove(id);
+        Ok(())
+    }
+
     /// Adds pages after a notebook's last one: (page id, page file).
     pub fn add_pages(&mut self, id: &str, pages: &[(String, Vec<u8>)]) -> Result<()> {
         let mut content = self.content(id)?;

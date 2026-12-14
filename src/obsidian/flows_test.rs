@@ -189,7 +189,8 @@ async fn the_flows_against_couchdb() {
         assert_eq!((mode.as_str(), changed), ("pdf", false), "asked for {to}");
     }
     assert_eq!(e.acc.list().unwrap().docs["Obsidian/Notes/Trip"].id, pdf_id);
-    assert!(e.switch_document(nb_id, "notebook").await.unwrap().is_none());
+    let (mode, _, changed) = e.switch_document(nb_id, "notebook").await.unwrap().unwrap();
+    assert!(mode == "notebook" && !changed, "a notebook asked to be a notebook stays as it is");
     assert!(!e.switch_document(&pdf_id, "pdf").await.unwrap().unwrap().2);
 
     // while everything is paused nothing is switched: a notebook made now would not be kept in step with its note
@@ -1457,4 +1458,217 @@ async fn the_vault_is_import_files_storage_and_hides_what_is_its_own() {
     assert_eq!(reread("Inbox/reMarkable/Scan.pdf").await, b"%PDF scan");
     assert_eq!(reread("Inbox/reMarkable/Scan 2.pdf").await, b"%PDF new");
     m.stop(uid);
+}
+
+/// Any PDF or notebook switches both ways from the reMarkable's menu, as sent notes do, and nothing is lost: the
+/// notebook holds each PDF page's text as typed text and its handwriting, Back to PDF brings the original PDF back
+/// with the old and the new handwriting, and the next Edit as notebook brings the same notebook back.
+#[tokio::test]
+async fn any_pdf_or_notebook_switches_both_ways_losing_nothing() {
+    use rmapi::ink::{read_strokes, write_strokes, Frame};
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "erin";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    let a = uuid::Uuid::parse_str("aaaaaaaa-0000-4000-8000-00000000000a").unwrap();
+
+    // a PDF of three pages: text, a scan without text, and a page turned a quarter, written on twice
+    let pdf = super::anydoc::test_pdf(&[("First page text\n# Not a heading", 0), ("", 0), ("Turned page", 90)]);
+    e.listing = e.acc.list().unwrap();
+    let id = e.acc.put_pdf(&mut e.listing, "Books", "Paper", &pdf).unwrap();
+    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let own = read_strokes(&ink).unwrap();
+    // one stroke near the right edge of the turned page as it is shown: 842 points wide
+    let turned = Frame::pdf_page(842.0, 595.0);
+    let mut edge = own[0].clone();
+    for p in edge.points.iter_mut() {
+        p.x = (turned.x + turned.w * 0.95) as f32;
+        p.y = (turned.h * 0.5) as f32;
+    }
+    let edge_page = write_strokes(&rmapi::ink::blank_page(1404, 1872, a), "Layer 1", std::slice::from_ref(&edge), a).unwrap();
+    let pids = ["c0000000-0000-4000-8000-000000000000", "c0000000-0000-4000-8000-000000000001", "c0000000-0000-4000-8000-000000000002"];
+    let mut content = e.acc.content(&id).unwrap();
+    content["cPages"] = serde_json::json!({"pages": pids.iter().enumerate().map(|(i, p)| serde_json::json!({"id": p, "idx": {"timestamp": "1:2", "value": format!("b{}", (b'a' + i as u8) as char)}, "redir": {"timestamp": "1:1", "value": i}})).collect::<Vec<_>>(), "uuids": [{"first": a.to_string(), "second": 1}]});
+    content.as_object_mut().unwrap().remove("pages");
+    e.acc.put_files(&id, &[(format!("{id}/{}.rm", pids[0]), ink.clone()), (format!("{id}/{}.rm", pids[2]), edge_page.clone()), (format!("{id}.content"), content.to_string().into_bytes())]).unwrap();
+    e.listing = e.acc.list().unwrap();
+
+    // Edit as notebook: a page for each PDF page, its text typed, its handwriting in a layer named after it
+    let (mode, _, changed) = e.switch_document(&id, "notebook").await.unwrap().unwrap();
+    assert!(mode == "notebook" && changed, "{:?}", e.log);
+    let nb = e.listing.docs["Books/Paper"].clone();
+    assert_eq!(nb.file_type, "notebook");
+    let pages: Vec<String> = super::account::pdf_pages(&e.acc.content(&nb.id).unwrap()).into_iter().map(|p| p.0).collect();
+    let files = e.acc.files(&nb.id).unwrap();
+    let page = |n: usize| files[&format!("{}/{}.rm", nb.id, pages[n])].clone();
+    assert_eq!(pages.len(), 3);
+    let texts: Vec<String> = (0..3).map(|n| rmtext::page_text(&page(n)).unwrap().0).collect();
+    assert!(texts[0].contains("First page text") && texts[0].contains("Not a heading") && !texts[0].contains("# Not") && texts[1].trim().is_empty() && texts[2].contains("Turned page"), "{texts:?}");
+    let on_first = read_strokes(&page(0)).unwrap();
+    assert!(on_first.len() == own.len() && on_first.iter().all(|s| s.layer == "From the PDF, page 1"));
+    assert!(read_strokes(&page(1)).unwrap().is_empty());
+    // the turned page's stroke is near the right edge of the notebook page, not past it
+    let paper = Frame::of_page(&page(2));
+    let x = read_strokes(&page(2)).unwrap()[0].points[0].x as f64;
+    assert!(x > paper.x + paper.w * 0.85 && x < paper.x + paper.w, "{x} on {paper:?}");
+    let key = e.state.switched.keys().next().unwrap().clone();
+    assert!(e.state.switched[&key].id == nb.id && e.switched_kept(&key, "pdf").is_some() && !e.listing.has_id(&id), "{:?}", e.state.switched);
+    assert!(e.log.iter().any(|l| l.contains("1 page(s) have no text to read")), "{:?}", e.log);
+    // a reMarkable that has not synced since taps the PDF again: nothing more changes
+    assert!(!e.switch_document(&id, "notebook").await.unwrap().unwrap().2);
+
+    // in the notebook: a stroke erased on the first page, one drawn on the scan's page
+    let erased = write_strokes(&page(0), "From the PDF, page 1", &on_first[1..], a).unwrap();
+    let mut drawn = own[0].clone();
+    drawn.layer = "Layer 1".into();
+    let on_scan = write_strokes(&page(1), "Layer 1", std::slice::from_ref(&drawn), a).unwrap();
+    e.acc.put_files(&nb.id, &[(format!("{}/{}.rm", nb.id, pages[0]), erased), (format!("{}/{}.rm", nb.id, pages[1]), on_scan)]).unwrap();
+
+    // Back to PDF: the original PDF, its pages with the old and the new handwriting
+    let (mode, _, changed) = e.switch_document(&nb.id, "pdf").await.unwrap().unwrap();
+    assert!(mode == "pdf" && changed, "{:?}", e.log);
+    let back = e.listing.docs["Books/Paper"].clone();
+    let pfiles = e.acc.files(&back.id).unwrap();
+    assert!(back.file_type == "pdf" && pfiles[&format!("{}.pdf", back.id)] == pdf, "the PDF is the original");
+    let ids: Vec<String> = super::account::pdf_pages(&e.acc.content(&back.id).unwrap()).into_iter().map(|p| p.0).collect();
+    let pdf_page = |n: usize| pfiles.get(&format!("{}/{}.rm", back.id, ids[n])).cloned();
+    assert_eq!(read_strokes(&pdf_page(0).unwrap()).unwrap().len(), own.len() - 1);
+    assert_eq!(read_strokes(&pdf_page(1).unwrap()).unwrap().len(), 1);
+    assert_eq!(pdf_page(2).unwrap(), edge_page, "a page nothing was changed on keeps its own file");
+    let after_first = (pdf_page(0).unwrap(), pdf_page(1).unwrap());
+    // the notebook is kept, without the strokes that went onto the PDF
+    assert!(e.switched_kept(&key, "notebook").is_some() && e.switched_kept(&key, "pdf").is_none() && !e.listing.has_id(&nb.id));
+
+    // twice more there and back: the same notebook with its text and everything written, then the same PDF
+    for _ in 0..2 {
+        assert_eq!(e.switch_document(&e.listing.docs["Books/Paper"].id.clone(), "notebook").await.unwrap().unwrap().0, "notebook");
+        let nb = e.listing.docs["Books/Paper"].clone();
+        let order: Vec<String> = super::account::pdf_pages(&e.acc.content(&nb.id).unwrap()).into_iter().map(|p| p.0).collect();
+        let files = e.acc.files(&nb.id).unwrap();
+        let counts: Vec<usize> = order.iter().map(|p| read_strokes(&files[&format!("{}/{p}.rm", nb.id)]).unwrap().len()).collect();
+        assert_eq!(counts, vec![own.len() - 1, 1, 1], "{:?}", e.log);
+        assert!(rmtext::page_text(&files[&format!("{}/{}.rm", nb.id, order[0])]).unwrap().0.contains("First page text"));
+        assert_eq!(e.switch_document(&nb.id, "pdf").await.unwrap().unwrap().0, "pdf");
+        let back = e.listing.docs["Books/Paper"].clone();
+        let pfiles = e.acc.files(&back.id).unwrap();
+        let ids: Vec<String> = super::account::pdf_pages(&e.acc.content(&back.id).unwrap()).into_iter().map(|p| p.0).collect();
+        let now: Vec<Vec<u8>> = ids.iter().map(|p| pfiles[&format!("{}/{p}.rm", back.id)].clone()).collect();
+        assert!(now[0] == after_first.0 && now[1] == after_first.1 && now[2] == edge_page, "nothing touched, nothing rewritten: {:?}", e.log);
+    }
+    assert!(!e.log.iter().any(|l| l.contains("ERROR")), "{:?}", e.log);
+}
+
+/// A PDF locked with a password, or one that cannot be read, is refused with the reason, and nothing changes. A
+/// notebook made on the reMarkable becomes a PDF with its handwriting as strokes, and comes back.
+#[tokio::test]
+async fn a_locked_pdf_is_refused_and_a_notebook_of_the_remarkable_s_becomes_a_pdf() {
+    use rmapi::ink::read_strokes;
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "finn";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+
+    let mut doc = lopdf::Document::load_mem(&super::anydoc::test_pdf(&[("Secret", 0)])).unwrap();
+    doc.trailer.set("ID", vec![lopdf::Object::string_literal("0123456789abcdef"), lopdf::Object::string_literal("0123456789abcdef")]);
+    let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V2 { document: &doc, owner_password: "owner", user_password: "user", key_length: 128, permissions: lopdf::Permissions::all() }).unwrap();
+    doc.encrypt(&state).unwrap();
+    let mut locked = Vec::new();
+    doc.save_to(&mut locked).unwrap();
+    e.listing = e.acc.list().unwrap();
+    let id = e.acc.put_pdf(&mut e.listing, "", "Locked", &locked).unwrap();
+    let broken = e.acc.put_pdf(&mut e.listing, "", "Broken", b"%PDF-1.4 not a PDF at all").unwrap();
+    e.listing = e.acc.list().unwrap();
+    let before = e.acc.list().unwrap().docs.len();
+    for (doc, why) in [(&id, "password"), (&broken, "cannot be read")] {
+        let err = e.switch_document(doc, "notebook").await.unwrap_err().to_string();
+        assert!(err.contains(why) && err.contains("nothing is changed"), "{err}");
+    }
+    let after = e.acc.list().unwrap();
+    assert!(after.docs.len() == before && after.docs["Locked"].id == id && after.docs["Locked"].file_type == "pdf" && e.state.switched.is_empty());
+
+    // a notebook written on the reMarkable
+    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let own = read_strokes(&ink).unwrap().len();
+    let nid = "dddddddd-0000-4000-8000-000000000001";
+    st.create_from_rmdoc(uid, "", &notebook_zip(nid, "Sketch", "", &ink), None).unwrap();
+    e.listing = e.acc.list().unwrap();
+    let nb = e.listing.docs["Sketch"].id.clone();
+    assert_eq!(e.switch_document(&nb, "pdf").await.unwrap().unwrap().0, "pdf", "{:?}", e.log);
+    let pdf = e.listing.docs["Sketch"].clone();
+    let files = e.acc.files(&pdf.id).unwrap();
+    let read = super::anydoc::read_pdf(&files[&format!("{}.pdf", pdf.id)], false).unwrap();
+    let ids: Vec<String> = super::account::pdf_pages(&e.acc.content(&pdf.id).unwrap()).into_iter().map(|p| p.0).collect();
+    assert!(pdf.file_type == "pdf" && read.sizes.len() == 1 && ids.len() == 1, "{:?}", e.log);
+    assert_eq!(read_strokes(&files[&format!("{}/{}.rm", pdf.id, ids[0])]).unwrap().len(), own);
+    // and back: the notebook as it was, its strokes back on its page
+    assert_eq!(e.switch_document(&pdf.id, "notebook").await.unwrap().unwrap().0, "notebook");
+    let again = e.listing.docs["Sketch"].clone();
+    let content = e.acc.content(&again.id).unwrap();
+    let pid = super::account::pdf_pages(&content)[0].0.clone();
+    let page = e.acc.files(&again.id).unwrap()[&format!("{}/{pid}.rm", again.id)].clone();
+    assert_eq!(read_strokes(&page).unwrap().len(), own);
+    assert_eq!(content.pointer("/cPages/pages/0/template/value").and_then(|v| v.as_str()), Some("P Lines medium"), "the notebook keeps its template");
+}
+
+/// A notebook brought into the vault, made a PDF from the reMarkable's menu and back: its notes stay in the vault
+/// all along, as an archived notebook's do, and nothing is removed.
+#[tokio::test]
+async fn a_notebook_in_the_vault_keeps_its_notes_while_it_is_a_pdf() {
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "gina";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let work = st.create_blob_folder(uid, "Work", "").unwrap();
+    let nb_id = "44444444-0000-0000-0000-000000000004";
+    let tablet = uuid::Uuid::parse_str("aaaaaaaa-0000-0000-0000-000000000000").unwrap();
+    let page = rmtext::page_with_text("Plan for the week", &tablet).unwrap();
+    st.create_from_rmdoc(uid, &work.id, &notebook_zip(nb_id, "Week", &work.id, &page), None).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    e.vault.write(SETTINGS_FILE, serde_json::json!({"import": {"Work": true}}).to_string().as_bytes(), OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let cover = "reMarkable/Work/Week/Week.md";
+    assert!(e.exists(cover) && e.notes.notebooks.contains_key(nb_id), "{:?}", e.log);
+
+    e.listing = e.acc.list().unwrap();
+    let (mode, _, changed) = e.switch_document(nb_id, "pdf").await.unwrap().unwrap();
+    assert!(mode == "pdf" && changed && e.notes.notebooks[nb_id].archived, "{:?}", e.log);
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    assert!(e.exists(cover) && !e.log.iter().any(|l| l.contains("Removal:")), "{:?}", e.log);
+    let as_pdf = e.acc.list().unwrap().docs["Work/Week"].id.clone();
+    e.listing = e.acc.list().unwrap();
+    assert_eq!(e.switch_document(&as_pdf, "notebook").await.unwrap().unwrap().0, "notebook");
+    assert!(e.acc.list().unwrap().has_id(nb_id), "the notebook is back under its own id");
+    e.run_once().await.unwrap();
+    assert!(e.exists(cover) && !e.notes.notebooks[nb_id].archived && !e.log.iter().any(|l| l.contains("Removal:")), "{:?}", e.log);
 }

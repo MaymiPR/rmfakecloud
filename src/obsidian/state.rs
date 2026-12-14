@@ -281,6 +281,27 @@ pub struct State {
     /// the earlier PDFs kept before only the unique ones were kept have been gone through once
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub earlier_sorted: bool,
+    /// documents that are not sent notes, switched between a PDF and a notebook from the reMarkable's menu: their
+    /// own name -> their record
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub switched: BTreeMap<String, Switched>,
+}
+
+/// A document that is not a sent note, switched between its PDF and its notebook. The form not on the reMarkable
+/// is kept whole in `switched/<key>/` of the account's folder, from where the next switch brings it back.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Switched {
+    /// the document on the reMarkable now
+    pub id: String,
+    /// what it is: "notebook" or "pdf"
+    pub mode: String,
+    /// the document the last switch took off the reMarkable: a reMarkable that has not synced since still shows it
+    pub replaced: String,
+    /// the notebook's page id -> the PDF page (from 0) it stands for
+    pub pages: BTreeMap<String, usize>,
+    /// the writer the server's strokes are by
+    pub author: String,
 }
 
 #[cfg(test)]

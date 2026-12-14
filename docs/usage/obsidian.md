@@ -297,6 +297,32 @@ While **Pause everything** is on, nothing is switched, since a notebook made the
 note. A switch that cannot finish, for example because the vault does not answer, leaves the note as it was, or sends
 its PDF again at the next sync.
 
+### Any PDF or notebook
+
+The same two entries switch every PDF and notebook on the reMarkable, not only the notes sent from the vault.
+`config.qml` holds `property bool everyDocument: true`, which tells the menu entry to show them for any document.
+
+- **Edit as notebook** on a PDF makes a notebook with one page for each PDF page. Each page holds its PDF page's text
+  as typed text, read as it is and never as Markdown. It also holds the PDF page's handwriting in a layer named after
+  that page ("From the PDF, page 2"). A page without text, as a scan has, is blank apart from its handwriting. The
+  PDF leaves the reMarkable and is kept whole on the server.
+- **Back to PDF** brings that same PDF back, with the handwriting of each notebook page on its PDF page: what was
+  there, what was written since, without what was erased. A PDF page that nothing changed on keeps its own file. On
+  a page with highlights of the PDF's text, the notebook's new strokes go into a layer named "From the notebook" and
+  the highlights stay. A stroke of the PDF's own erased in the notebook stays there when it shares a layer with a
+  highlight, and the log says so.
+- The notebook is kept on the server in turn, with what was typed in it, its pages of its own and its hidden layers,
+  without the strokes that went onto the PDF. The next **Edit as notebook** brings it back with the PDF's handwriting
+  as it is then. A switch there and back with nothing changed rewrites nothing.
+- A notebook made on the reMarkable becomes a PDF of its pages, drawn with their templates and typed text. Its strokes
+  are on the PDF's pages as strokes, so they can still be erased and moved; the notebook is kept and comes back the
+  same way. A notebook brought into the vault keeps its notes there while it is a PDF, as an archived notebook does,
+  and is brought in again once it is back.
+
+A PDF locked with a password, or one that cannot be read, is refused with the reason, and nothing changes. Ebooks
+and folders are not switched. The kept forms are in `switched/` of the account's folder on the server. **Pause
+everything** does not hold these switches, as they are not kept in step with the vault.
+
 ## Archiving on the server
 
 A document can go to this server's archive (the web app's **Archive**, where **Restore** brings it back), off the

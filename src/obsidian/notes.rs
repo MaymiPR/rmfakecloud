@@ -1015,14 +1015,18 @@ impl Engine {
         Ok((want.to_string(), DONE.into(), true))
     }
 
-    /// The switch as the reMarkable's menu asks for it, by the held document's id. None: no sent note has this
-    /// document. A document that a switch just replaced, still shown by a reMarkable that has not synced since, is
+    /// The switch as the reMarkable's menu asks for it, by the held document's id: a sent note's, else any PDF or
+    /// notebook's. None: the reMarkable has no such document. A document that a switch just replaced, still shown by a reMarkable that has not synced since, is
     /// answered by that switch: whatever the tap asked for, nothing more changes.
     pub async fn switch_document(&mut self, id: &str, to: &str) -> Result<Option<(String, String, bool)>> {
         if let Some(rel) = self.sent_for_doc(id) {
             return Ok(Some(self.switch_note(&rel, to).await?));
         }
-        Ok(self.switched_from(id).map(|(_, mode)| (mode.to_string(), "switched already; the reMarkable brings the new document at its next sync".to_string(), false)))
+        if let Some((_, mode)) = self.switched_from(id) {
+            return Ok(Some((mode.to_string(), "switched already; the reMarkable brings the new document at its next sync".to_string(), false)));
+        }
+        // any other PDF or notebook
+        self.switch_plain(id, to)
     }
 
     /// The sent note whose last switch took `id` off the reMarkable, and what the note is now ("notebook" or "pdf").
