@@ -848,6 +848,17 @@ impl Engine {
         Ok(format!("{} is kept with the note", if notebook { "the notebook" } else { "the copy you wrote on" }))
     }
 
+    /// A form kept with a note's record, as the .rmdoc it is kept in, with a file name for it.
+    pub fn kept_file(&self, rel: &str, name: &str) -> Result<(String, Vec<u8>)> {
+        let key = self.notes.get(rel).map(|k| k.key.clone()).ok_or_else(|| anyhow!("this note is not sent"))?;
+        if !self.notes.kept_list(&key).iter().any(|k| k.0 == name) {
+            bail!("nothing of that name is kept with this note");
+        }
+        let data = self.notes.kept(&key, name).ok_or_else(|| anyhow!("it cannot be read"))?;
+        let stem: String = stem_of(rel).chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_')).collect();
+        Ok((format!("{} ({name}).rmdoc", if stem.is_empty() { "note" } else { stem.as_str() }), data))
+    }
+
     /// A form kept with a note's record (as the record lists it: "notebook", "pdf", or an earlier one with its time)
     /// goes to this server's archive, where Restore puts it on the reMarkable as a document of its own. Returns the
     /// document's name.

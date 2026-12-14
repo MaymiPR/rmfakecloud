@@ -115,7 +115,14 @@
       "at": 1765000000
     }
   ],
-  "conflicts": [],
+  "conflicts": [
+    {
+      "id": "c1d2e3f4a5",
+      "note": "Notes/Trip.md",
+      "copy": "Notes/Trip (copy).md",
+      "at": 1765590100
+    }
+  ],
   "done": [
     "mxmrqd4ecjw9kv"
   ],
@@ -123,7 +130,9 @@
     "Notes/Trip.md": "# Trip\nPack **bags**\n",
     "Notes/Gone.md": "left behind"
   },
-  "approved": [],
+  "approved": [
+    "w1a2b3c4d5"
+  ],
   "note_folders": [
     "Notes/Draw",
     "Notes/Plain"

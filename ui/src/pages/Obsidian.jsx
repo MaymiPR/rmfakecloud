@@ -516,7 +516,7 @@ export default function Obsidian() {
               <More>
                 <p>Edit as notebook swaps a sent note's PDF for a notebook holding its text, which the reMarkable's keyboard can edit. What you type goes into the note. Tables, images and code show as a one-line stand-in and stay as they are.</p>
                 <p>Archive takes the copy off the reMarkable into this server's Archive. The note stays in the vault.</p>
-                <p>A note marked "+ notebook" or "+ PDF" has its other form kept on this server: a switch took it off the reMarkable with everything written on it. Versions lists what is kept. To Archive moves one into Archive, where Restore puts it on the reMarkable as a document of its own.</p>
+                <p>A note marked "+ notebook" or "+ PDF" has its other form kept on this server: a switch took it off the reMarkable with everything written on it. Versions lists what is kept. Download saves one as an .rmdoc file, which the web app's upload takes. To Archive moves one into Archive, where Restore puts it on the reMarkable as a document of its own.</p>
               </More>
             </div>
             <ul className="ob-list">
@@ -533,7 +533,10 @@ export default function Obsidian() {
                           {n.kept.map((k) => (
                             <li key={k.name}>
                               <span>{versionName(k.name)}<small>{versionNote(k.name)}, kept {ago(new Date(k.at * 1000).toISOString())}</small></span>
-                              <button className="btn small" disabled={!!pending[n.note]} onClick={() => actOn(n.note, { type: "keptToArchive", target: n.note, id: k.name })}>To Archive</button>
+                              <span className="ob-row-control">
+                                <button className="btn small" onClick={() => apiService.obsidianKept(n.note, k.name).then((blob) => saveBlob(blob, `${n.note.split("/").pop().replace(/\.md$/, "")} (${k.name}).rmdoc`)).catch((x) => toast.error(reason(x)))}>Download</button>
+                                <button className="btn small" disabled={!!pending[n.note]} onClick={() => actOn(n.note, { type: "keptToArchive", target: n.note, id: k.name })}>To Archive</button>
+                              </span>
                             </li>
                           ))}
                         </ul>
