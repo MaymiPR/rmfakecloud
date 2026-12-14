@@ -399,7 +399,9 @@ def scenario(base, log):
     docs = [l.split(":") for l in lines[1:] if l]
     s.note("root hash valid", entries_hash([(d[0], d[1], d[2], int(d[3]), int(d[4])) for d in docs]) == root["hash"])
     report = []
-    for d in sorted(docs, key=lambda d: d[2] not in (doc_id,)):
+    # the tablet's document first, then by file count: the order of the rows is that of random ids (sorted by id in
+    # a root rmapi writes, as the cloud requires)
+    for d in sorted(docs, key=lambda d: (d[2] != doc_id, int(d[3]))):
         st, h, data = s.req("doc index", "GET", "/sync/v3/files/" + d[0], headers=A, mode="status")
         fl = [l.split(":") for l in data.decode().split("\n")[1:] if l]
         ok = entries_hash([(f[0], f[1], f[2], int(f[3]), int(f[4])) for f in fl]) == d[0]
