@@ -23,8 +23,6 @@ use std::sync::LazyLock;
 pub const INK_DIR: &str = "reMarkable/Ink";
 /// A note's PDF with the handwriting on it, in the note's folder under reMarkable/Ink.
 const INK_PDF: &str = "PDF.pdf";
-/// A kept PDF whose handwriting found no page on the PDF that followed it.
-const INK_EARLIER: &str = "Earlier PDF.pdf";
 const INK_VERSION: u32 = 7;
 pub(super) static INK_NOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" \(ink( [^)]*)?\)$").unwrap());
 
@@ -86,7 +84,40 @@ impl Engine {
     async fn note_pdf(&self, rel: &str) -> Result<Vec<u8>> {
         let text = self.read_note(rel).await?;
         let (p, paths, data) = self.prepared(rel, &text).await?;
-        mdpdf::render(&p, &mdpdf::Files { paths: &paths, data: &data }, stem_of(rel), &self.settings.text_size)
+        super::engine::heavy(|| mdpdf::render(&p, &mdpdf::Files { paths: &paths, data: &data }, stem_of(rel), &self.settings.text_size))
+    }
+
+    /// The text on each page of the note's PDF, as it is drawn now.
+    async fn note_page_texts(&self, rel: &str) -> Result<Vec<String>> {
+        let text = self.read_note(rel).await?;
+        let (p, paths, data) = self.prepared(rel, &text).await?;
+        Ok(super::engine::heavy(|| mdpdf::render_pages(&p, &mdpdf::Files { paths: &paths, data: &data }, stem_of(rel), &self.settings.text_size))?.1)
+    }
+
+    /// For the handwriting on a note's PDF: the words each page held when it was first seen written on are kept. The
+    /// PDF is drawn again when the note changes and the handwriting stays on its page: a page that holds mostly
+    /// other words by then is marked, so the note says the handwriting may sit over text it was not written on.
+    /// `was` is the form as the section showed it before, `sent` the hash of the note the PDF was drawn from.
+    async fn mark_moved(&self, rel: &str, sent: &str, was: FormInk, entry: &mut FormInk) {
+        entry.under = was.under.into_iter().filter(|(p, _)| entry.pages.contains(p)).collect();
+        entry.moved = was.moved.into_iter().filter(|p| entry.pages.contains(p)).collect();
+        let look = was.id != entry.id || entry.pages.iter().any(|p| !entry.under.contains_key(p));
+        // only while the PDF on the reMarkable is the note as it is now
+        if !look || !self.note_hash(rel).await.is_ok_and(|h| h == sent) {
+            return;
+        }
+        let Ok(texts) = self.note_page_texts(rel).await else { return };
+        entry.moved.clear();
+        for p in entry.pages.clone() {
+            let now = texts.get(p - 1).map(|t| inknote::words(t)).unwrap_or_default();
+            match entry.under.get(&p) {
+                Some(then) if inknote::mostly_other_words(then, &now) => entry.moved.push(p),
+                Some(_) => {}
+                None => {
+                    entry.under.insert(p, now);
+                }
+            }
+        }
     }
 
     /// Draws the note and puts it on the reMarkable. Returns its path there and what was done.
@@ -114,7 +145,7 @@ impl Engine {
             }
             Some(old) => {
                 let id = self.listing.docs[&old].id.clone();
-                if self.acc.annotated(&id) {
+                if self.acc.annotated(&id)? {
                     self.put_away(rel, &id, false).await?;
                     self.acc.put_pdf(&mut self.listing, &dest, &name, &pdf)?;
                 } else {
@@ -141,7 +172,8 @@ impl Engine {
     }
 
     /// Puts the handwriting of the PDF kept with a note's record onto the PDF just sent for the note, each page's on
-    /// the page of the same number. With all of it there, the kept PDF is let go. Handwriting on a page the new PDF
+    /// the page of the same number. With all of it there, the kept PDF is set aside as an earlier one: it stays with the note's
+    /// record, where Versions lists it, and nothing that was written on is deleted here. Handwriting on a page the new PDF
     /// does not have stays in the note, under "Earlier PDF", and the PDF it is on stays with the record.
     async fn ink_onto_pdf(&mut self, rel: &str, doc_path: &str) -> Option<String> {
         let key = self.notes.get(rel)?.key.clone();
@@ -151,7 +183,9 @@ impl Engine {
         match self.acc.carry_ink(&id, &kept) {
             Err(e) => Some(format!("the copy you wrote on is kept with the note (its handwriting could not be put on this one: {e})")),
             Ok((on, left)) if left.is_empty() => {
-                self.notes.drop_kept(&key, "pdf");
+                if let Err(e) = self.notes.set_aside(&key, "pdf") {
+                    self.say(format!("Send: {rel}: the PDF you wrote on stays kept as it is ({e})"));
+                }
                 (!on.is_empty()).then(|| on_it.to_string())
             }
             Ok((on, left)) => {
@@ -170,11 +204,19 @@ impl Engine {
         let Some(mut shown) = self.state.shown.get(key).cloned() else { return Ok(()) };
         let Some(was) = shown.forms.remove("pdf") else { return Ok(()) };
         let Some(file) = was.files.first().filter(|f| self.exists(f)).cloned() else { return Ok(()) };
-        let to = format!("{}/{INK_EARLIER}", ink_dir(rel));
+        // one from before stays as it is: this one is named with the time
+        let (mut name, mut label) = ("earlier".to_string(), "Earlier PDF".to_string());
+        let mut n = 1;
+        while shown.forms.contains_key(&name) || self.exists(&format!("{}/{label}.pdf", ink_dir(rel))) {
+            label = format!("Earlier PDF {}{}", chrono::Local::now().format("%Y-%m-%d %H%M"), if n > 1 { format!(" ({n})") } else { String::new() });
+            name = label.to_lowercase();
+            n += 1;
+        }
+        let to = format!("{}/{label}.pdf", ink_dir(rel));
         let data = self.read(&file).await?;
         self.write(&to, &data).await?;
         self.delete(&file).await?;
-        shown.forms.insert("earlier".into(), FormInk { id: was.id, pages: left.to_vec(), files: vec![to], label: "Earlier PDF".into() });
+        shown.forms.insert(name, FormInk { id: was.id, pages: left.to_vec(), files: vec![to], label, ..Default::default() });
         shown.looked.remove("pdf");
         self.state.shown.insert(key.to_string(), shown);
         Ok(())
@@ -324,7 +366,7 @@ impl Engine {
         // the notebook Back to PDF put away comes back, with everything written in it. Has the note changed since,
         // the edit loop brings the notebook's text in step, as it does for any edit made in Obsidian.
         let shelf = known.shelf.take();
-        let note_kept = if self.acc.annotated(&id) {
+        let note_kept = if self.acc.annotated(&id)? {
             format!("; {}", self.put_away(rel, &id, false).await?)
         } else {
             self.acc.delete(&mut self.listing, &old)?;
@@ -340,13 +382,16 @@ impl Engine {
                 Ok(back) => {
                     self.notes.drop_kept(&known.key, "notebook");
                     let mut record = shelf.record.clone();
+                    // the note stays the note it was: what is kept and shown for it is filed under its key
+                    record.key = known.key.clone();
                     record.id = Some(back);
                     record.path = old.clone();
                     record.shelf = None;
                     record.replaced = Some(id.clone());
                     self.notes.text.insert(rel.to_string(), shelf.base.clone());
                     self.notes.insert(rel.to_string(), record);
-                    self.say(format!("Edit: {rel}: your notebook is back on the reMarkable, with its handwriting{note_kept}"));
+                    let from_pdf = self.pdf_ink_to_pages(rel).await;
+                    self.say(format!("Edit: {rel}: your notebook is back on the reMarkable, with its handwriting{note_kept}{from_pdf}"));
                     return Ok(());
                 }
                 Err(e) => self.say(format!("Edit: {rel}: the notebook put away before can not come back ({e}); a new one is made")),
@@ -375,13 +420,139 @@ impl Engine {
             known.format_after = Some(now() + FORMAT_DELAY);
         }
         self.notes.insert(rel.to_string(), known);
+        let from_pdf = self.pdf_ink_to_pages(rel).await;
         let stand_ins = merge::split(&md).1.iter().filter(|p| p.kind != "text").count();
-        self.say(format!("Edit: {rel}: now a notebook on the reMarkable ({stand_ins} table(s), image(s) or other blocks shown as stand-ins){note_kept}"));
+        self.say(format!("Edit: {rel}: now a notebook on the reMarkable ({stand_ins} table(s), image(s) or other blocks shown as stand-ins){note_kept}{from_pdf}"));
+        Ok(())
+    }
+
+    /// What is written on the PDF kept with a note goes into the note's notebook: a page added after the text for
+    /// each PDF page with strokes on it. Returns what to say of it ("" when the PDF holds no strokes).
+    async fn pdf_ink_to_pages(&mut self, rel: &str) -> String {
+        match self.add_pdf_pages(rel).await {
+            Ok(0) => String::new(),
+            Ok(n) => format!("; what you wrote on the PDF is on {n} page(s) after the text, each in a layer named after its PDF page"),
+            Err(e) => format!("; what you wrote on the PDF could not be put into the notebook ({e}): it stays shown in the note and is on the PDF again at Back to PDF"),
+        }
+    }
+
+    async fn add_pdf_pages(&mut self, rel: &str) -> Result<usize> {
+        let known = self.notes.get(rel).cloned().ok_or_else(|| anyhow!("not sent"))?;
+        let id = known.id.clone().ok_or_else(|| anyhow!("the notebook has no id"))?;
+        let Some(kept) = self.notes.kept(&known.key, "pdf") else { return Ok(0) };
+        let pdf = super::account::KeptPdf::read(&kept)?;
+        let author = uuid::Uuid::parse_str(known.author.as_deref().unwrap_or(""))?;
+        let files = self.acc.files(&id)?;
+        // the notebook's first page gives the paper
+        let first = pdf_pages(&self.acc.content(&id)?).into_iter().next().map(|p| p.0).ok_or_else(|| anyhow!("the notebook has no page"))?;
+        let like = files.get(&format!("{id}/{first}.rm")).ok_or_else(|| anyhow!("the notebook's page has no file"))?;
+        let mut pages = Vec::new();
+        let mut from_pdf = BTreeMap::new();
+        let mut shown_as = Vec::new();
+        for (_, behind, raw, at) in &pdf.pages {
+            // a page file that cannot be read as strokes stays where it is: on the PDF
+            if let Ok(Some(page)) = super::carry::added_page(raw, pdf.sizes[*behind], behind + 1, like, author) {
+                let pid = uuid::Uuid::new_v4().to_string();
+                from_pdf.insert(pid.clone(), behind + 1);
+                pages.push((pid, page));
+                shown_as.push(at + 1);
+            }
+        }
+        if pages.is_empty() {
+            return Ok(0);
+        }
+        self.acc.add_pages(&id, &pages)?;
+        if let Some(k) = self.notes.get_mut(rel) {
+            k.from_pdf = from_pdf;
+        }
+        // the note's section shows those pages as the notebook's from now on, not a second time as the PDF's
+        if let Some(mut shown) = self.state.shown.get(&known.key).cloned() {
+            if let Some(mut form) = shown.forms.remove("pdf") {
+                form.pages.retain(|n| !shown_as.contains(n));
+                if !form.pages.is_empty() {
+                    shown.forms.insert("pdf".into(), form);
+                } else {
+                    for f in form.files.iter().filter(|f| self.exists(f)).cloned().collect::<Vec<_>>() {
+                        self.delete(&f).await?;
+                    }
+                }
+                self.state.shown.insert(known.key.clone(), shown);
+            }
+        }
+        self.save_state();
+        Ok(pages.len())
+    }
+
+    /// Before Back to PDF: what the pages added for the PDF's handwriting hold goes back to the PDF kept with the
+    /// note (a page that was written on or erased in replaces its PDF page's file; the PDF as it was stays kept as
+    /// an earlier version), and the added pages leave the notebook. With no PDF kept any more, the pages stay in
+    /// the notebook as pages of its own.
+    async fn pages_back(&mut self, rel: &str, id: &str) -> Result<()> {
+        let known = self.notes.get(rel).cloned().ok_or_else(|| anyhow!("not sent"))?;
+        if let Some(kept) = self.notes.kept(&known.key, "pdf") {
+            let pdf = super::account::KeptPdf::read(&kept)?;
+            let author = uuid::Uuid::parse_str(known.author.as_deref().unwrap_or(""))?;
+            let files = self.acc.files(id)?;
+            let there: Vec<String> = pdf_pages(&self.acc.content(id)?).into_iter().map(|p| p.0).collect();
+            let mut changed = std::collections::HashMap::new();
+            for (pid, number) in &known.from_pdf {
+                let Some((on_pdf, behind, raw, _)) = pdf.pages.iter().find(|p| p.1 + 1 == *number) else { continue };
+                // a page deleted on the reMarkable says nothing about the PDF page: that stays as it was
+                let Some(added) = files.get(&format!("{id}/{pid}.rm")).filter(|_| there.contains(pid)) else { continue };
+                match super::carry::back(added, raw, pdf.sizes[*behind], author)? {
+                    super::carry::Back::Same => {}
+                    super::carry::Back::Changed(page) => {
+                        changed.insert(on_pdf.clone(), Some(page));
+                    }
+                    super::carry::Back::Erased => {
+                        changed.insert(on_pdf.clone(), None);
+                    }
+                }
+            }
+            if !changed.is_empty() {
+                self.notes.keep(&known.key, "pdf", &super::account::KeptPdf::with(&kept, &changed)?)?;
+                self.say(format!("Edit: {rel}: what you changed on {} page(s) of the PDF's handwriting goes back onto the PDF", changed.len()));
+            }
+            self.acc.drop_pages(id, &known.from_pdf.keys().cloned().collect::<Vec<_>>())?;
+            // the note's section no longer shows them as pages of the notebook: they are the PDF's again
+            let places: Vec<usize> = there.iter().enumerate().filter(|(_, pid)| known.from_pdf.contains_key(*pid)).map(|(at, _)| at + 1).collect();
+            if let Some(mut shown) = self.state.shown.get(&known.key).cloned() {
+                if let Some(form) = shown.forms.remove("notebook") {
+                    let mut left = FormInk { id: form.id.clone(), label: form.label.clone(), ..Default::default() };
+                    for (n, file) in form.pages.iter().zip(&form.files) {
+                        if !places.contains(n) {
+                            left.pages.push(*n);
+                            left.files.push(file.clone());
+                        } else if self.exists(file) {
+                            self.delete(file).await?;
+                        }
+                    }
+                    if !left.pages.is_empty() {
+                        shown.forms.insert("notebook".into(), left);
+                    }
+                    shown.looked.remove("notebook");
+                    self.state.shown.insert(known.key.clone(), shown);
+                }
+            }
+        }
+        if let Some(k) = self.notes.get_mut(rel) {
+            k.from_pdf.clear();
+        }
+        self.save_state();
         Ok(())
     }
 
     /// Swaps the notebook on the reMarkable for the PDF, drawn from the note as it is now.
     async fn make_pdf(&mut self, rel: &str, ink: bool) -> Result<()> {
+        // the pages added for the PDF's handwriting first: they are not part of the notebook that becomes the PDF
+        let added = self.notes.get(rel).filter(|k| !k.from_pdf.is_empty()).and_then(|k| k.id.clone());
+        let ink = match added {
+            Some(id) => {
+                self.pages_back(rel, &id).await?;
+                self.acc.files(&id).is_ok_and(|files| files.iter().any(|(name, raw)| name.ends_with(".rm") && rmtext::page_text(raw).is_ok_and(|x| x.1)))
+            }
+            None => ink,
+        };
         let known = self.notes.get(rel).cloned().ok_or_else(|| anyhow!("not sent"))?;
         let path = known.path.clone();
         let folder = parent_of(&path).get(SEND_ROOT.len()..).unwrap_or("").trim_matches('/').to_string();
@@ -393,7 +564,7 @@ impl Engine {
         // must not leave the note without a copy
         let pdf = match node.as_ref().filter(|_| ink) {
             // the notebook as it looks, typed text and handwriting
-            Some(node) => self.acc.pdf_with_ink(&node.id)?,
+            Some(node) => super::engine::heavy(|| self.acc.pdf_with_ink(&node.id))?,
             None => self.note_pdf(rel).await?,
         };
         let note_kept = match node.filter(|_| ink) {
@@ -901,7 +1072,7 @@ impl Engine {
                 return Ok((pages, vec![]));
             }
             let path = format!("{dir}/{INK_PDF}");
-            let pdf = self.acc.pdf_with_ink(id)?;
+            let pdf = super::engine::heavy(|| self.acc.pdf_with_ink(id))?;
             self.write(&path, &pdf).await?;
             return Ok((pages, vec![path]));
         }
@@ -915,7 +1086,7 @@ impl Engine {
                 continue;
             }
             if let Some(raw) = files.get(&format!("{id}/{pid}.rm")) {
-                let (svg, _) = super::svg::page_svg(Some(raw), &template, paper)?;
+                let (svg, _) = super::engine::heavy(|| super::svg::page_svg(Some(raw), &template, paper))?;
                 images.push((n + 1, format!("{dir}/Notebook page {:02}.svg", n + 1), svg));
             }
         }
@@ -957,7 +1128,11 @@ impl Engine {
                     for f in have.iter().flat_map(|h| h.files.iter()).filter(|f| !files.contains(f) && self.exists(f)).cloned().collect::<Vec<_>>() {
                         self.delete(&f).await?;
                     }
-                    shown.forms.insert(form.clone(), FormInk { id: node.id.clone(), pages, files, label: String::new() });
+                    let mut entry = FormInk { id: node.id.clone(), pages, files, ..Default::default() };
+                    if form == "pdf" {
+                        Box::pin(self.mark_moved(rel, &k.hash, have.clone().unwrap_or_default(), &mut entry)).await;
+                    }
+                    shown.forms.insert(form.clone(), entry);
                     self.say(format!("Ink: {rel}: handwriting brought into the note"));
                 } else if let Some(h) = have.filter(|h| h.id == node.id) {
                     // this document's handwriting was erased. What an earlier document of this form held (one put
@@ -972,32 +1147,19 @@ impl Engine {
             }
         }
         shown.v = INK_VERSION;
-        // the form on the reMarkable first, then the other, then what earlier documents held
-        let mut forms: Vec<inknote::Shown> = Vec::new();
-        let earlier: Vec<String> = shown.forms.keys().filter(|k| !matches!(k.as_str(), "notebook" | "pdf")).cloned().collect();
-        for form in live.iter().map(String::as_str).chain(["notebook", "pdf"]).chain(earlier.iter().map(String::as_str)) {
-            if forms.iter().any(|f| f.form == form) {
-                continue;
-            }
-            if let Some(f) = shown.forms.get(form) {
-                // one PDF shows its pages by number; images are one file a page
-                let one_pdf = f.files.len() == 1 && f.files[0].ends_with(".pdf");
-                let pages = match one_pdf {
-                    true => f.pages.iter().map(|n| (*n, format!("{}#page={n}", f.files[0]))).collect(),
-                    false => f.pages.iter().cloned().zip(f.files.iter().cloned()).collect(),
-                };
-                forms.push(inknote::Shown { form: form.to_string(), label: f.label.clone(), pages });
-            }
-        }
-        let want = inknote::section(&forms);
+        let want = inknote::section(&section_forms(&shown, live.as_deref()));
         let mtime = self.index.get(rel).map(|e| e.mtime).unwrap_or(0);
         if now || shown != before || mtime != before.mtime {
             if !now && mtime != before.mtime && self.age(rel) < SEND_SETTLE {
                 // the note is being written in right now: its section waits for a later pass
                 shown.mtime = before.mtime;
             } else {
-                let (body, has) = inknote::split(&self.read_text(rel).await?);
+                let text = self.read_text(rel).await?;
+                let (body, has) = inknote::split(&text);
                 if !inknote::same(&has, &want) {
+                    if !want.is_empty() && inknote::stray_marker(&text) {
+                        self.say(format!("Ink: {rel}: a handwriting section in it was changed by hand, so it is left as your text; the handwriting is written at the end of the note"));
+                    }
                     self.write(rel, inknote::join(&body, &want).as_bytes()).await?;
                 }
                 shown.mtime = self.index.get(rel).map(|e| e.mtime).unwrap_or(0);
@@ -1018,14 +1180,68 @@ impl Engine {
         }
         let kept: Vec<String> = self.notes.values().map(|k| k.key.clone()).collect();
         for key in self.state.shown.keys().filter(|k| !kept.contains(k)).cloned().collect::<Vec<_>>() {
-            let gone = self.state.shown.remove(&key).unwrap_or_default();
-            for f in gone.forms.values().flat_map(|f| f.files.iter()).filter(|f| self.exists(f)).cloned().collect::<Vec<_>>() {
-                self.delete(&f).await?;
+            // The drawings of the document that was on the reMarkable go: they are drawn from it, and it is kept
+            // when it is written on. Those of earlier documents stay in the vault, where they are the only copy
+            // that can be looked at. A note still there without a record shows what stays, and nothing else.
+            let mut gone = self.state.shown.get(&key).cloned().unwrap_or_default();
+            let dir = gone.forms.values().flat_map(|f| f.files.iter()).next().map(|f| parent_of(f).to_string());
+            let res: Result<()> = async {
+                for name in ["notebook", "pdf"] {
+                    let Some(form) = gone.forms.get(name).filter(|f| f.label.is_empty()).cloned() else { continue };
+                    for f in form.files.iter().filter(|f| self.exists(f)).cloned().collect::<Vec<_>>() {
+                        self.delete(&f).await?;
+                    }
+                    gone.forms.remove(name);
+                }
+                gone.forms.retain(|_, f| f.files.iter().any(|x| self.exists(x)));
+                let note = dir.as_ref().and_then(|d| d.strip_prefix(&format!("{INK_DIR}/"))).map(|d| format!("{d}.md"));
+                if let Some(note) = note.filter(|n| self.exists(n) && !self.notes.contains_key(n)) {
+                    let text = self.read_text(&note).await?;
+                    let (body, has) = inknote::split(&text);
+                    let want = inknote::section(&section_forms(&gone, None));
+                    if !has.is_empty() && !inknote::same(&has, &want) {
+                        self.write(&note, inknote::join(&body, &want).as_bytes()).await?;
+                    }
+                }
+                Ok(())
             }
+            .await;
+            if let Err(e) = res {
+                // tried again at the next pass
+                self.say(format!("Ink: {}: ERROR {e}", dir.unwrap_or_default()));
+                continue;
+            }
+            let left: usize = gone.forms.values().map(|f| f.files.len()).sum();
+            if left > 0 {
+                self.say(format!("Ink: {}: its note is no longer kept in step; the {left} drawing(s) of earlier documents stay in the vault", dir.unwrap_or_default()));
+            }
+            self.state.shown.remove(&key);
             self.save_state();
         }
         Ok(())
     }
+}
+
+/// What a note's section shows, in its order: the form on the reMarkable first (`live`), then the other, then what
+/// earlier documents held.
+fn section_forms(shown: &super::state::NoteInk, live: Option<&str>) -> Vec<inknote::Shown> {
+    let mut forms: Vec<inknote::Shown> = Vec::new();
+    let earlier: Vec<String> = shown.forms.keys().filter(|k| !matches!(k.as_str(), "notebook" | "pdf")).cloned().collect();
+    for form in live.into_iter().chain(["notebook", "pdf"]).chain(earlier.iter().map(String::as_str)) {
+        if forms.iter().any(|f| f.form == form) {
+            continue;
+        }
+        if let Some(f) = shown.forms.get(form) {
+            // one PDF shows its pages by number; images are one file a page
+            let one_pdf = f.files.len() == 1 && f.files[0].ends_with(".pdf");
+            let pages = match one_pdf {
+                true => f.pages.iter().map(|n| (*n, format!("{}#page={n}", f.files[0]))).collect(),
+                false => f.pages.iter().cloned().zip(f.files.iter().cloned()).collect(),
+            };
+            forms.push(inknote::Shown { form: form.to_string(), label: f.label.clone(), pages, moved: f.moved.clone() });
+        }
+    }
+    forms
 }
 
 /// Where the files a note's handwriting section shows are kept: a folder of the note's own under reMarkable/Ink,

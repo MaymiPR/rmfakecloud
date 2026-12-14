@@ -75,6 +75,9 @@ pub struct Record {
     /// before the reMarkable synced) was answered by that switch already
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced: Option<String>,
+    /// pages added to the note's notebook for what is written on its PDF: page id -> the PDF page's number
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub from_pdf: BTreeMap<String, usize>,
 }
 
 impl Default for Record {
@@ -106,6 +109,7 @@ impl Default for Record {
             force: Default::default(),
             shelf: Default::default(),
             replaced: Default::default(),
+            from_pdf: Default::default(),
         }
     }
 }
@@ -128,6 +132,14 @@ pub struct Shelf {
 
 
 impl Record {
+    /// A note has one key, in both of its forms: the record of the notebook put away by Back to PDF carries the
+    /// note's key, not one of its own. (A record read from a state from before the keys got a new key for each.)
+    pub fn one_key(&mut self) {
+        if let Some(shelf) = self.shelf.as_mut() {
+            shelf.record.key = self.key.clone();
+        }
+    }
+
     /// Forgets everything about editing as a notebook.
     pub fn clear_edit(&mut self) {
         let keep = Record { key: self.key.clone(), hash: self.hash.clone(), path: self.path.clone(), id: self.id.clone(), dropped: self.dropped, archived: self.archived, replaced: self.replaced.clone(), ..Default::default() };
@@ -220,6 +232,8 @@ pub struct Notes {
     on_disk: std::sync::Mutex<Option<Vec<u8>>>,
     /// how often the file was written
     pub writes: std::sync::atomic::AtomicUsize,
+    /// and how many bytes that was
+    pub bytes: std::sync::atomic::AtomicU64,
 }
 
 impl std::ops::Deref for Notes {
@@ -243,7 +257,7 @@ impl Notes {
 
     /// The records of `client` in the file at `path`. A missing or unreadable file gives none.
     pub fn open(path: PathBuf, client: &str) -> Notes {
-        let mut n = Notes { path, client: client.to_string(), records: BTreeMap::new(), text: BTreeMap::new(), notebooks: BTreeMap::new(), others: Vec::new(), newer: false, unreadable: None, on_disk: Default::default(), writes: Default::default() };
+        let mut n = Notes { path, client: client.to_string(), records: BTreeMap::new(), text: BTreeMap::new(), notebooks: BTreeMap::new(), others: Vec::new(), newer: false, unreadable: None, on_disk: Default::default(), writes: Default::default(), bytes: Default::default() };
         let Ok(data) = std::fs::read(&n.path) else { return n };
         let v = match serde_json::from_slice::<Value>(&data) {
             Ok(v) if v.get("records").is_some_and(|r| r.is_array()) => v,
@@ -269,7 +283,8 @@ impl Notes {
             }
             let place = r.get("note").and_then(|p| p.as_str()).map(String::from);
             match (r.get("client").and_then(|c| c.as_str()) == Some(client), place, serde_json::from_value::<Record>(r.clone())) {
-                (true, Some(place), Ok(rec)) => {
+                (true, Some(place), Ok(mut rec)) => {
+                    rec.one_key();
                     if let Some(t) = r.get("agreed").and_then(|t| t.as_str()) {
                         n.text.insert(place.clone(), t.to_string());
                     }
@@ -330,6 +345,7 @@ impl Notes {
         }
         crate::storage::write_atomic(&self.path, &data)?;
         self.writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.bytes.fetch_add(data.len() as u64, std::sync::atomic::Ordering::Relaxed);
         *on_disk = Some(data);
         Ok(())
     }
@@ -348,6 +364,14 @@ impl Notes {
     pub fn keep(&self, key: &str, form: &str, data: &[u8]) -> anyhow::Result<()> {
         let dir = self.kept_dir(key)?;
         std::fs::create_dir_all(&dir)?;
+        self.set_aside(key, form)?;
+        crate::storage::write_atomic(&dir.join(format!("{form}.rmdoc")), data)
+    }
+
+    /// The kept form of a note becomes an earlier one: it stays with the record under the time it was kept, and is
+    /// no longer the one a switch brings back.
+    pub fn set_aside(&self, key: &str, form: &str) -> anyhow::Result<()> {
+        let dir = self.kept_dir(key)?;
         let path = dir.join(format!("{form}.rmdoc"));
         if path.exists() {
             let at = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
@@ -359,7 +383,7 @@ impl Notes {
             }
             std::fs::rename(&path, aside)?;
         }
-        crate::storage::write_atomic(&path, data)
+        Ok(())
     }
 
     /// The kept form of a note, if one is kept.
@@ -423,6 +447,7 @@ impl Notes {
             None => BTreeMap::new(),
         };
         self.records = records;
+        self.records.values_mut().for_each(Record::one_key);
         self.text = text.into_iter().filter(|(k, _)| self.records.contains_key(k)).collect();
         Ok(self.records.len())
     }
@@ -435,6 +460,32 @@ mod tests {
     /// A state file as the Obsidian integration wrote it before the records, with every kind of note it held.
     pub fn old_state() -> Value {
         serde_json::from_str(include_str!("../../tests/fixtures/obsidian/state-before-records.json")).unwrap()
+    }
+
+    /// Finding 2 of the data-loss review: a state from before the keys gave the record of a notebook put away a
+    /// key of its own, and Edit as notebook then changed the note's key.
+    #[test]
+    fn a_note_has_one_key_in_both_forms() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = old_state();
+        let mut n = Notes::open(Notes::file(dir.path()), "obsidian");
+        n.take_old(old.get("sent"), old.get("edit_base")).unwrap();
+        let shelved: Vec<&Record> = n.values().filter(|r| r.shelf.is_some()).collect();
+        assert!(!shelved.is_empty() && shelved.iter().all(|r| r.shelf.as_ref().unwrap().record.key == r.key), "the fixture has a note with a notebook put away");
+        n.save().unwrap();
+        // a records file written before this was mended is mended when it is read
+        let mut v: Value = serde_json::from_slice(&std::fs::read(Notes::file(dir.path())).unwrap()).unwrap();
+        let mut bent = 0;
+        for r in v["records"].as_array_mut().unwrap() {
+            if let Some(key) = r.pointer_mut("/shelf/record/key") {
+                *key = "99999999-8888-4777-8666-555555555555".into();
+                bent += 1;
+            }
+        }
+        assert!(bent > 0);
+        std::fs::write(Notes::file(dir.path()), serde_json::to_vec(&v).unwrap()).unwrap();
+        let n = Notes::open(Notes::file(dir.path()), "obsidian");
+        assert!(n.values().filter(|r| r.shelf.is_some()).all(|r| r.shelf.as_ref().unwrap().record.key == r.key && r.key != "99999999-8888-4777-8666-555555555555"));
     }
 
     #[test]

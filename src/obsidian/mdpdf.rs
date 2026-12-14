@@ -1016,6 +1016,8 @@ struct Pdf {
     glyph_list: Vec<(String, Face, char)>,
     images: HashMap<usize, Option<(String, f32, f32)>>,
     image_objs: Vec<(String, Stream, Option<Stream>)>,
+    /// the text put on each page, in the order it was placed
+    texts: Vec<String>,
 }
 
 /// The PDF standard font Symbol's code for letters Noto Sans lacks (maths: ≤ √ ∞ ∑ ∫ and the like).
@@ -1107,6 +1109,7 @@ impl Layout<'_> {
     }
     fn new_page(&mut self) {
         self.pdf.pages.push((String::new(), String::new()));
+        self.pdf.texts.push(String::new());
         self.y = PAGE_H - MARGIN_TOP;
         self.gap = 0.0;
         self.page_top = true;
@@ -1143,6 +1146,10 @@ impl Layout<'_> {
 
     /// Draws text at a baseline: letters as outlines, then an invisible copy for searching.
     fn text(&mut self, x: f32, base: f32, text: &str, face: Face, size: f32, colour: Rgb) {
+        if let Some(page) = self.pdf.texts.last_mut() {
+            page.push_str(text);
+            page.push(' ');
+        }
         let mut s = format!("{:.3} {:.3} {:.3} rg\n", colour.0, colour.1, colour.2);
         let mut cx = x;
         for c in text.chars() {
@@ -1837,9 +1844,14 @@ const HELV: [u16; 95] = [
 
 /// The note as a PDF. `title` is the document title (the note's name), `text_size` small, medium or large.
 pub fn render(prepared: &Prepared, files: &Files, title: &str, text_size: &str) -> Result<Vec<u8>> {
+    Ok(render_pages(prepared, files, title, text_size)?.0)
+}
+
+/// The PDF, and the text that is on each of its pages.
+pub fn render_pages(prepared: &Prepared, files: &Files, title: &str, text_size: &str) -> Result<(Vec<u8>, Vec<String>)> {
     let blocks = parse(&prepared.markdown);
     let mut l = Layout {
-        pdf: Pdf { pages: Vec::new(), glyphs: HashMap::new(), glyph_list: Vec::new(), images: HashMap::new(), image_objs: Vec::new() },
+        pdf: Pdf { pages: Vec::new(), glyphs: HashMap::new(), glyph_list: Vec::new(), images: HashMap::new(), image_objs: Vec::new(), texts: Vec::new() },
         prepared,
         files,
         k: body_size(text_size) / 9.0,
@@ -1850,6 +1862,8 @@ pub fn render(prepared: &Prepared, files: &Files, title: &str, text_size: &str) 
     };
     l.new_page();
     l.blocks(&blocks, MARGIN_LEFT, PAGE_W - MARGIN_LEFT - MARGIN_RIGHT);
+    // the pages' own text is complete here: the page numbers are not part of it
+    let texts = std::mem::take(&mut l.pdf.texts);
     // page numbers: "2 / 5" at the bottom right
     let count = l.pdf.pages.len();
     for p in 0..count {
@@ -1911,7 +1925,7 @@ pub fn render(prepared: &Prepared, files: &Files, title: &str, text_size: &str) 
     doc.trailer.set("Info", info);
     let mut out = Vec::new();
     doc.save_to(&mut out)?;
-    Ok(out)
+    Ok((out, texts))
 }
 
 #[cfg(test)]

@@ -395,8 +395,8 @@ async fn the_flows_against_couchdb() {
     assert_eq!(e.switch_note(note, "toggle").await.unwrap().0, "pdf");
     assert!(e.notes.kept(&key, "notebook").is_some(), "{:?}", e.log);
 
-    // a PDF written on, switched to a notebook: the PDF is kept with the note's record, its handwriting stays in the
-    // note beside the notebook's, and no copy stays on the reMarkable
+    // a PDF written on, switched to a notebook: the PDF is kept with the note's record, its handwriting is in the
+    // notebook on a page of its own, and no copy stays on the reMarkable
     e.run_once().await.unwrap();
     let pdf_doc = e.acc.list().unwrap().docs["Obsidian/Notes/Draw"].clone();
     let mut content = e.acc.content(&pdf_doc.id).unwrap();
@@ -415,7 +415,8 @@ async fn the_flows_against_couchdb() {
         e.run_once().await.unwrap();
     }
     let after = e.read_text(note).await.unwrap();
-    assert!(after.contains(on_pdf) && shows_notebook(&after, true) && e.exists("reMarkable/Ink/Notes/Draw/PDF.pdf"), "{after} {:?}", e.log);
+    // what was written on the PDF is a page of the notebook now, after its own, and is shown as that
+    assert!(!after.contains("PDF.pdf") && shows_notebook(&after, false) && after.contains("Page 3\n![[reMarkable/Ink/Notes/Draw/Notebook page 03.svg]]") && !e.exists("reMarkable/Ink/Notes/Draw/PDF.pdf"), "{after} {:?}", e.log);
     assert!(!e.index.keys().any(|k| k.starts_with("Notes/Draw/") || k.contains("(ink")), "{:?}", e.index.keys().filter(|k| k.contains("Draw")).collect::<Vec<_>>());
     assert!(e.notes.kept(&key, "pdf").is_some() && st.restore_document(uid, &pdf_doc.id).is_err(), "the PDF written on is kept with the note's record: {:?}", e.log);
     // the note deleted in the vault: what was kept with its record goes to the archive, where it can be restored
@@ -453,7 +454,11 @@ async fn the_flows_against_couchdb() {
     assert!(page["id"] == written && page["redir"]["value"] == 0 && page["verticalScroll"]["value"] == 7 && content["cPages"]["pages"].as_array().unwrap().len() == 1, "{content}");
     assert!(content["cPages"]["uuids"][0]["first"] == "aaaaaaaa-0000-0000-0000-00000000000a" && content["pageCount"] == 1 && content.get("pages").is_none(), "{content}");
     assert!(e.log.iter().any(|l| l.contains("Notes/Carry.md: updated; what you wrote on the PDF is on this one too, page for page")), "{:?}", e.log);
-    assert!(e.notes.kept(&key, "pdf").is_none() && st.restore_document(uid, &first.id).is_err(), "the copy it follows is let go: {:?}", e.log);
+    // the copy it follows is not deleted: it is set aside as an earlier one, whole (finding 1 of the data-loss review)
+    let aside = e.notes.kept_list(&key);
+    assert!(e.notes.kept(&key, "pdf").is_none() && aside.len() == 1 && aside[0].0.starts_with("pdf-") && st.restore_document(uid, &first.id).is_err(), "{aside:?} {:?}", e.log);
+    let mut zr = zip::ZipArchive::new(std::io::Cursor::new(e.kept_file(note, &aside[0].0).unwrap().1)).unwrap();
+    assert!((0..zr.len()).any(|i| zr.by_index(i).unwrap().name().unwrap() == format!("{}/{written}.rm", first.id)));
     let docs = e.acc.list().unwrap().docs;
     assert!(!docs.keys().any(|k| k.contains("Carry") && k != doc_at), "{:?}", docs.keys().collect::<Vec<_>>());
     e.run_once().await.unwrap();
@@ -486,7 +491,8 @@ async fn the_flows_against_couchdb() {
     let earlier = "reMarkable/Ink/Notes/Carry/Earlier PDF.pdf";
     assert!(text.contains(&format!("PDF, page 1\n![[{on_pdf}#page=1]]")) && text.contains(&format!("Earlier PDF, page 2\n![[{earlier}#page=2]]")) && e.exists(earlier) && e.exists(on_pdf), "{text} {:?}", e.log);
     // what is kept with the note is listed, and goes to the archive when asked
-    assert_eq!(e.notes.kept_list(&key).iter().map(|k| k.0.as_str()).collect::<Vec<_>>(), ["pdf"]);
+    let list = e.notes.kept_list(&key);
+    assert!(list[0].0 == "pdf" && list.len() > 1 && list[1..].iter().all(|k| k.0.starts_with("pdf-")), "{list:?}");
     assert!(e.kept_to_archive(note, "notebook").is_err() && e.kept_to_archive(note, "../pdf").is_err() && e.kept_to_archive("Notes/Nope.md", "pdf").is_err());
     // downloaded, it is the whole document: an .rmdoc with the PDF and what was written on it
     let (file, data) = e.kept_file(note, "pdf").unwrap();
@@ -495,14 +501,16 @@ async fn the_flows_against_couchdb() {
     assert!(file == "Carry (pdf).rmdoc" && inside.contains(&format!("{}.pdf", third.id)) && inside.contains(&format!("{}/{added}.rm", third.id)), "{file} {inside:?}");
     assert!(e.kept_file(note, "notebook").is_err() && e.kept_file(note, "../../config").is_err() && e.kept_file("Notes/Nope.md", "pdf").is_err());
     assert_eq!(e.kept_to_archive(note, "pdf").unwrap(), "Carry");
-    assert!(e.notes.kept_list(&key).is_empty() && e.acc.list().unwrap().docs[doc_at].id == fourth.id, "{:?}", e.log);
+    assert!(e.notes.kept_list(&key).iter().all(|k| k.0.starts_with("pdf-")) && e.acc.list().unwrap().docs[doc_at].id == fourth.id, "{:?}", e.log);
     st.delete_archived(uid, &third.id).expect("the PDF with the added page is in the server's archive");
-    // the note deleted: its files leave the vault
+    // the note deleted: the drawing of its document leaves the vault with it. What an earlier document held stays:
+    // it is the only copy that can be looked at (finding 4)
     e.vault.delete(note).await.unwrap();
     for _ in 0..2 {
         e.run_once().await.unwrap();
     }
-    assert!(!e.exists(earlier) && !e.exists(on_pdf), "{:?}", e.log);
+    assert!(e.exists(earlier) && !e.exists(on_pdf) && !e.state.shown.contains_key(&key), "{:?}", e.log);
+    assert!(e.log.iter().any(|l| l.contains("the 1 drawing(s) of earlier documents stay in the vault")), "{:?}", e.log);
 
     // a vault of the layout before the handwriting section is folded into one note per note
     let (note, old_place) = ("Notes/Fold.md", "Notes/Fold/Fold.md");
@@ -573,7 +581,9 @@ async fn the_flows_against_couchdb() {
     for _ in 0..2 {
         e.run_once().await.unwrap();
     }
-    assert!(!e.exists(earlier), "{:?}", e.log);
+    // handwriting folded into a note stays in the vault when the note goes: the fold took its ink note out, so
+    // this is the copy that can be looked at (finding 4)
+    assert!(e.exists(earlier) && e.read_text(earlier).await.unwrap() == "<svg>page two</svg>", "{:?}", e.log);
 
     // passes that find nothing changed write neither the state nor the note records, and read no vault file
     for _ in 0..2 {
@@ -784,4 +794,286 @@ async fn folders_and_what_no_longer_syncs() {
     st.delete_blob_document(uid, &work.id).unwrap();
     e.run_once().await.unwrap();
     assert!(!e.settings.import.contains_key("Work"), "{:?}", e.settings.import);
+}
+
+/// What the data-loss review of the one-note layout found, each as the flow that lost something.
+#[tokio::test]
+async fn nothing_written_is_lost() {
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, encrypt: true, passphrase: "flow-pass".into(), use_path_obfuscation: true, e2ee_algorithm: "v2".into(), ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "carol";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    let settings = serde_json::json!({"send": {"Notes": true}});
+    e.vault.write(SETTINGS_FILE, settings.to_string().as_bytes(), OLD).await.unwrap();
+    // a note that stays, so the folder is never empty
+    e.vault.write("Notes/Stays.md", b"Stays", OLD).await.unwrap();
+
+    // a page file this server cannot read, on a note's PDF, goes onto the next PDF as it is and stays kept
+    // (finding 1: it was in neither list, and the only copy was deleted)
+    let (note, doc_at) = ("Notes/Sealed.md", "Obsidian/Notes/Sealed");
+    e.vault.write(note, b"Sealed", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let first = e.acc.list().unwrap().docs[doc_at].clone();
+    let key = e.notes[note].key.clone();
+    let page = "dddddddd-0000-0000-0000-000000000001";
+    let sealed = b"reMarkable .lines file, version=9          and what follows no server reads".to_vec();
+    let mut content = e.acc.content(&first.id).unwrap();
+    content["cPages"] = serde_json::json!({"pages": [{"id": page, "idx": {"timestamp": "1:2", "value": "ba"}, "redir": {"timestamp": "1:1", "value": 0}}]});
+    e.acc.put_files(&first.id, &[(format!("{}/{page}.rm", first.id), sealed.clone()), (format!("{}.content", first.id), content.to_string().into_bytes())]).unwrap();
+    e.vault.write(note, b"Sealed, and edited", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let second = e.acc.list().unwrap().docs[doc_at].clone();
+    assert!(second.id != first.id && e.acc.files(&second.id).unwrap().get(&format!("{}/{page}.rm", second.id)) == Some(&sealed), "{:?}", e.log);
+    let list = e.notes.kept_list(&key);
+    assert!(list.len() == 1 && list[0].0.starts_with("pdf-"), "the PDF it was on is still kept: {list:?} {:?}", e.log);
+    // whether a document is written on is never guessed (finding 12)
+    assert!(e.acc.annotated(&second.id).unwrap() && e.acc.annotated("no-such-document").is_err());
+    assert!(e.remove_remarkable_doc(doc_at, true).is_ok());
+    e.vault.delete(note).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+
+    // a note keeps its key through Edit as notebook, also when the record of the notebook put away carries another
+    // (finding 2: a state from before the keys gave each a new one, and what was kept under the note's was swept)
+    let note = "Notes/Keyed.md";
+    e.vault.write(note, b"Keyed", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let key = e.notes[note].key.clone();
+    assert_eq!(e.switch_note(note, "notebook").await.unwrap().0, "notebook");
+    e.run_once().await.unwrap();
+    let nb = e.acc.list().unwrap().docs["Obsidian/Notes/Keyed"].clone();
+    let mut content = e.acc.content(&nb.id).unwrap();
+    let pid = "eeeeeeee-0000-0000-0000-000000000001";
+    content["cPages"]["pages"].as_array_mut().unwrap().push(serde_json::json!({"id": pid, "idx": {"timestamp": "1:2", "value": "bz"}}));
+    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    e.acc.put_files(&nb.id, &[(format!("{}/{pid}.rm", nb.id), ink), (format!("{}.content", nb.id), content.to_string().into_bytes())]).unwrap();
+    e.run_once().await.unwrap();
+    assert_eq!(e.switch_note(note, "toggle").await.unwrap().0, "pdf");
+    e.run_once().await.unwrap();
+    let svg = "reMarkable/Ink/Notes/Keyed/Notebook page 02.svg";
+    assert!(e.exists(svg) && e.notes.kept(&key, "notebook").is_some(), "{:?}", e.log);
+    e.notes.get_mut(note).unwrap().shelf.as_mut().expect("the notebook is put away").record.key = "11111111-2222-4333-8444-555555555555".into();
+    assert_eq!(e.switch_note(note, "notebook").await.unwrap().0, "notebook");
+    assert!(e.notes[note].key == key && e.notes[note].notebook() && e.log.iter().any(|l| l.contains("Keyed.md: your notebook is back")), "{:?}", e.log);
+    e.run_once().await.unwrap();
+    // what the note's section shows is still looked after under the same key
+    assert!(e.notes[note].key == key && e.exists(svg) && e.state.shown.contains_key(&key) && e.state.shown.len() == e.notes.len().min(e.state.shown.len()), "{:?}", e.log);
+    assert!(e.acc.files(&e.notes[note].id.clone().unwrap()).unwrap().keys().any(|k| k.ends_with(&format!("{pid}.rm"))), "the notebook that came back is the one written in");
+    e.vault.delete(note).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+
+    // an edit that reached the vault after the pass read the note is never written over (finding 5)
+    let note = "Notes/Raced.md";
+    e.vault.write(note, b"As the pass read it", OLD).await.unwrap();
+    e.refresh_index().await.unwrap();
+    e.vault.write(note, b"Typed on the phone a moment ago", OLD + 1000).await.unwrap();
+    let refused = e.write(note, b"What the server made of the old text").await.unwrap_err().to_string();
+    assert!(refused.contains(super::vault::CHANGED), "{refused}");
+    assert!(e.delete(note).await.is_err() && e.rename(note, "Notes/Raced 2.md").await.is_err());
+    e.refresh_index().await.unwrap();
+    assert!(e.read_text(note).await.unwrap() == "Typed on the phone a moment ago" && !e.exists("Notes/Raced 2.md"));
+    // a file made there since the pass looked is not written over either; read again, it is the server's to write
+    e.vault.write("Notes/Raced new.md", b"Made on the phone", OLD).await.unwrap();
+    assert!(e.write("Notes/Raced new.md", b"The server's").await.is_err());
+    e.refresh_index().await.unwrap();
+    assert!(e.read_text("Notes/Raced new.md").await.unwrap() == "Made on the phone" && e.write(note, b"Read, then written").await.unwrap());
+    e.delete(note).await.unwrap();
+    e.delete("Notes/Raced new.md").await.unwrap();
+
+    // a fold cut short after it moved a note is finished at the next pass: the note at its new place is the same
+    // sent note, not a new one (finding 6)
+    let (note, old_place) = ("Notes/Cut.md", "Notes/Cut/Cut.md");
+    e.vault.write(old_place, b"Cut short", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let (key, doc) = (e.notes[old_place].key.clone(), e.notes[old_place].id.clone());
+    e.state.note_folders.insert("Notes/Cut".into());
+    std::fs::write(e.data_dir().join(super::fold::JOURNAL), serde_json::json!({"moves": [{"from": old_place, "to": note}, {"from": "Notes/Never/Never.md", "to": "Notes/Never.md"}]}).to_string()).unwrap();
+    e.vault.write(note, b"Cut short", OLD).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    assert!(!e.exists(old_place) && !e.notes.contains_key(old_place) && e.notes[note].key == key && e.notes[note].id == doc && doc.is_some(), "{:?}", e.log);
+    assert!(!e.data_dir().join(super::fold::JOURNAL).exists() && !e.state.note_folders.contains("Notes/Cut") && !e.log.iter().any(|l| l.starts_with("Send: Notes/Cut")), "{:?}", e.log);
+    e.vault.delete(note).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+}
+
+/// What is written on a note's PDF goes into its notebook as pages added after the text, and back onto the PDF with
+/// what was changed there.
+#[tokio::test]
+async fn pdf_handwriting_goes_into_the_notebook_and_back() {
+    use rmapi::ink::{read_strokes, write_strokes};
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, encrypt: true, passphrase: "flow-pass".into(), use_path_obfuscation: true, e2ee_algorithm: "v2".into(), ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "dave";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    e.vault.write(SETTINGS_FILE, serde_json::json!({"send": {"Notes": true}}).to_string().as_bytes(), OLD).await.unwrap();
+
+    let (note, doc_at) = ("Notes/Pages.md", "Obsidian/Notes/Pages");
+    e.vault.write(note, b"Pages", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let first = e.acc.list().unwrap().docs[doc_at].clone();
+    let key = e.notes[note].key.clone();
+    let written = "abababab-0000-0000-0000-000000000001";
+    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let own = read_strokes(&ink).unwrap().len();
+    let mut content = e.acc.content(&first.id).unwrap();
+    content["cPages"] = serde_json::json!({"pages": [{"id": written, "idx": {"timestamp": "1:2", "value": "ba"}, "redir": {"timestamp": "1:1", "value": 0}}], "uuids": [{"first": "aaaaaaaa-0000-0000-0000-00000000000a", "second": 1}]});
+    e.acc.put_files(&first.id, &[(format!("{}/{written}.rm", first.id), ink.clone()), (format!("{}.content", first.id), content.to_string().into_bytes())]).unwrap();
+    e.run_once().await.unwrap();
+    assert!(e.read_text(note).await.unwrap().contains("Page 1\n![[reMarkable/Ink/Notes/Pages/PDF.pdf#page=1]]"), "{:?}", e.log);
+
+    // Edit as notebook: the text page, then one page for the PDF page that was written on
+    assert_eq!(e.switch_note(note, "notebook").await.unwrap().0, "notebook");
+    let nb = e.acc.list().unwrap().docs[doc_at].clone();
+    let pages: Vec<String> = super::account::pdf_pages(&e.acc.content(&nb.id).unwrap()).into_iter().map(|p| p.0).collect();
+    let from_pdf = e.notes[note].from_pdf.clone();
+    assert!(nb.file_type == "notebook" && pages.len() == 2 && from_pdf.len() == 1 && from_pdf.get(&pages[1]) == Some(&1), "{pages:?} {from_pdf:?} {:?}", e.log);
+    let added_file = format!("{}/{}.rm", nb.id, pages[1]);
+    let added = e.acc.files(&nb.id).unwrap()[&added_file].clone();
+    let on_it = read_strokes(&added).unwrap();
+    assert!(on_it.len() == own && on_it.iter().all(|s| s.layer == "From the PDF, page 1"));
+    assert!(e.log.iter().any(|l| l.contains("what you wrote on the PDF is on 1 page(s) after the text")) && e.notes.kept(&key, "pdf").is_some(), "{:?}", e.log);
+    // the note and its notebook stay in step with the added page there, and the note shows the page once
+    for _ in 0..3 {
+        e.run_once().await.unwrap();
+    }
+    let text = e.read_text(note).await.unwrap();
+    assert!(e.read_note(note).await.unwrap() == "Pages" && text.contains("Page 2\n![[reMarkable/Ink/Notes/Pages/Notebook page 02.svg]]") && !text.contains("PDF.pdf") && !e.exists("reMarkable/Ink/Notes/Pages/PDF.pdf"), "{text} {:?}", e.log);
+    assert!(e.notes[note].from_pdf == from_pdf && e.acc.files(&nb.id).unwrap()[&added_file] == added && !e.log.iter().any(|l| l.contains("ERROR")), "{:?}", e.log);
+
+    // one stroke erased on the added page: Back to PDF puts the rest onto the PDF's page, and the PDF has the
+    // note's pages only
+    let author = uuid::Uuid::parse_str(e.notes[note].author.as_deref().unwrap()).unwrap();
+    let erased = write_strokes(&added, "From the PDF, page 1", &on_it[1..], author).unwrap();
+    e.acc.put_files(&nb.id, &[(added_file.clone(), erased)]).unwrap();
+    e.run_once().await.unwrap();
+    assert_eq!(e.switch_note(note, "toggle").await.unwrap().0, "pdf");
+    let second = e.acc.list().unwrap().docs[doc_at].clone();
+    let files = e.acc.files(&second.id).unwrap();
+    let content = e.acc.content(&second.id).unwrap();
+    assert!(second.file_type == "pdf" && content["pageCount"] == 1 && e.notes[note].from_pdf.is_empty(), "{content} {:?}", e.log);
+    assert_eq!(read_strokes(&files[&format!("{}/{written}.rm", second.id)]).unwrap().len(), own - 1, "{:?}", e.log);
+    assert!(e.log.iter().any(|l| l.contains("what you changed on 1 page(s) of the PDF's handwriting goes back onto the PDF")), "{:?}", e.log);
+    // the PDF as it was before the change is still kept, whole
+    let earlier: Vec<String> = e.notes.kept_list(&key).into_iter().map(|k| k.0).filter(|n| n.starts_with("pdf-")).collect();
+    assert!(earlier.iter().any(|name| {
+        let mut zr = zip::ZipArchive::new(std::io::Cursor::new(e.kept_file(note, name).unwrap().1)).unwrap();
+        let mut raw = Vec::new();
+        zr.by_name(&format!("{}/{written}.rm", first.id)).is_ok_and(|mut f| std::io::Read::read_to_end(&mut f, &mut raw).is_ok()) && raw == ink
+    }), "{earlier:?}");
+    // the notebook held nothing of its own, so none is kept: its added page is not handwriting of the notebook
+    assert!(e.notes.kept(&key, "notebook").is_none() && e.notes[note].shelf.is_none(), "{:?}", e.log);
+    e.run_once().await.unwrap();
+    // and the note shows the handwriting once, as the PDF's
+    let text = e.read_text(note).await.unwrap();
+    assert!(text.contains("Page 1\n![[reMarkable/Ink/Notes/Pages/PDF.pdf#page=1]]") && !text.contains("Notebook") && !e.exists("reMarkable/Ink/Notes/Pages/Notebook page 02.svg"), "{text} {:?}", e.log);
+
+    // there and back again with nothing touched: the PDF page's file is left as it is
+    let before = files[&format!("{}/{written}.rm", second.id)].clone();
+    assert_eq!(e.switch_note(note, "notebook").await.unwrap().0, "notebook");
+    let nb = e.acc.list().unwrap().docs[doc_at].clone();
+    let pages: Vec<String> = super::account::pdf_pages(&e.acc.content(&nb.id).unwrap()).into_iter().map(|p| p.0).collect();
+    assert!(pages.len() == 2 && read_strokes(&e.acc.files(&nb.id).unwrap()[&format!("{}/{}.rm", nb.id, pages[1])]).unwrap().len() == own - 1, "{:?}", e.log);
+    e.run_once().await.unwrap();
+    let said = e.log.iter().filter(|l| l.contains("what you changed on")).count();
+    assert_eq!(e.switch_note(note, "toggle").await.unwrap().0, "pdf");
+    let third = e.acc.list().unwrap().docs[doc_at].clone();
+    assert!(e.acc.files(&third.id).unwrap()[&format!("{}/{written}.rm", third.id)] == before && e.log.iter().filter(|l| l.contains("what you changed on")).count() == said, "{:?}", e.log);
+}
+
+/// Handwriting stays on its page of the PDF when the note is edited. When the page holds mostly other words by
+/// then, the note's section says so beside the page.
+#[tokio::test]
+async fn a_page_whose_text_changed_a_lot_is_marked() {
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, encrypt: true, passphrase: "flow-pass".into(), use_path_obfuscation: true, e2ee_algorithm: "v2".into(), ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "erin";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    e.vault.write(SETTINGS_FILE, serde_json::json!({"send": {"Notes": true}}).to_string().as_bytes(), OLD).await.unwrap();
+
+    let (note, doc_at) = ("Notes/Moved.md", "Obsidian/Notes/Moved");
+    e.vault.write(note, b"Pack the bags, book the train and call the hotel before Friday.", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let first = e.acc.list().unwrap().docs[doc_at].clone();
+    let written = "cdcdcdcd-0000-0000-0000-000000000001";
+    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let mut content = e.acc.content(&first.id).unwrap();
+    content["cPages"] = serde_json::json!({"pages": [{"id": written, "idx": {"timestamp": "1:2", "value": "ba"}, "redir": {"timestamp": "1:1", "value": 0}}]});
+    e.acc.put_files(&first.id, &[(format!("{}/{written}.rm", first.id), ink), (format!("{}.content", first.id), content.to_string().into_bytes())]).unwrap();
+    e.run_once().await.unwrap();
+    let page = "Page 1\n![[reMarkable/Ink/Notes/Moved/PDF.pdf#page=1]]";
+    const SAYS: &str = "Page 1 (the note's text on this page has changed a lot since you wrote on it)\n![[reMarkable/Ink/Notes/Moved/PDF.pdf#page=1]]";
+    assert!(e.read_text(note).await.unwrap().contains(page), "{:?}", e.log);
+
+    // a few words changed: the handwriting is on the new PDF's page, and nothing is said
+    let text = e.read_text(note).await.unwrap();
+    e.vault.write(note, text.replace("before Friday", "before next Friday").as_bytes(), OLD).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    let second = e.acc.list().unwrap().docs[doc_at].clone();
+    let text = e.read_text(note).await.unwrap();
+    assert!(second.id != first.id && e.acc.files(&second.id).unwrap().contains_key(&format!("{}/{written}.rm", second.id)) && text.contains(page) && !text.contains("changed a lot"), "{text} {:?}", e.log);
+
+    // the page's text replaced: the handwriting is still on the page, and the note says what it sits over is other text
+    let section = text[text.find("%% reMarkable handwriting").unwrap()..].to_string();
+    e.vault.write(note, format!("Minutes of the yearly meeting: budget, elections and a new roof for the club house.\n\n{section}").as_bytes(), OLD).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    let third = e.acc.list().unwrap().docs[doc_at].clone();
+    let text = e.read_text(note).await.unwrap();
+    assert!(third.id != second.id && e.acc.files(&third.id).unwrap().contains_key(&format!("{}/{written}.rm", third.id)) && text.contains(SAYS), "{text} {:?}", e.log);
+    assert!(e.read_note(note).await.unwrap().starts_with("Minutes of the yearly meeting"));
+    // it stays said through further passes and a further small edit, and the note's own text is not touched by it
+    e.vault.write(note, text.replace("a new roof", "a new red roof").as_bytes(), OLD).await.unwrap();
+    for _ in 0..3 {
+        e.run_once().await.unwrap();
+    }
+    let text = e.read_text(note).await.unwrap();
+    assert!(text.contains(SAYS) && text.matches("changed a lot").count() == 1 && e.read_note(note).await.unwrap().contains("a new red roof") && !e.log.iter().any(|l| l.contains("ERROR")), "{text} {:?}", e.log);
+
+    // the text as it was when the page was written on: nothing is said any more
+    e.vault.write(note, format!("Pack the bags, book the train and call the hotel before Friday.\n\n{}", &text[text.find("%% reMarkable handwriting").unwrap()..]).as_bytes(), OLD).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    let text = e.read_text(note).await.unwrap();
+    assert!(text.contains(page) && !text.contains("changed a lot"), "{text} {:?}", e.log);
 }

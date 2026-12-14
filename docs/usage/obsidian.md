@@ -99,6 +99,12 @@ Page 2
   server's: it is written again whenever the handwriting changes, and it is never sent to the reMarkable, drawn into
   the PDF or taken for an edit of the note.
 - Text above the section is the note. Text typed below it is the note's too, and is kept.
+- Only a section as the server wrote it is replaced. One that was written in, or whose last `%%` line was deleted
+  or retyped, is yours from then on: it stays in the note as text, and the handwriting is written in a new section
+  at the end. The same goes for a line of your own that starts as a `%%` line of the section does, and for the
+  lines quoted in a code block. The log says when a note has such a section.
+- The server writes a note only over the text it read. A note that changed in the vault a moment before is left as
+  it is and gets its section at the next pass.
 - Deleting the section deletes no handwriting. The next pass writes it again while the document is written on.
   Erasing the handwriting on the reMarkable takes it out of the note.
 - A notebook's pages are shown as images, a PDF's as the page of a PDF with the handwriting drawn on it. The files
@@ -114,9 +120,43 @@ A note's PDF is drawn again whenever the note changes, and at **Back to PDF**. W
 put on the new one, each page's handwriting on the page of the same number. The handwriting does not move with the
 text: where the note grew or shrank above it, it sits over other lines than before.
 
+The note says when that has gone far. The server keeps the words that were on a page when it first saw handwriting
+there. When fewer than half of the words on the page now and then are the same, the page's line in the
+**Handwriting** section reads **Page 2 (the note's text on this page has changed a lot since you wrote on it)**.
+The handwriting itself is not changed or moved. The line loses the remark when the page holds mostly the same
+words again.
+
 Handwriting has no page on the new PDF when its page lies past the new PDF's end, or was added on the reMarkable
 between the PDF's own pages. That handwriting stays in the note, under **Earlier PDF, page N**, and the PDF it is on
 is kept with the note on this server. The log's line for the note says which pages.
+
+The PDF the handwriting was on is never deleted. With all of its handwriting on the new PDF, it stays with the note
+as an earlier version, which **Versions** lists by the time it was kept. A page file the server cannot read (one
+that holds only typed text, or one in a format newer than the server) goes onto the new PDF as it is, like any
+other.
+
+When a note is deleted, renamed or no longer sent, the drawing of its document leaves the vault with it. What its
+section showed of earlier documents (**Earlier PDF**, **Earlier notebook**) stays in `reMarkable/Ink/`, and the
+documents kept with the note go to **Archive**.
+
+### Handwriting from the PDF, in the notebook
+
+**Edit as notebook** puts what is written on the note's PDF into the notebook. The notebook's first page is the
+note's text. After it comes one page for each page of the PDF that has strokes on it, holding those strokes and
+nothing else, at the width of the notebook's page. The reMarkable's layers menu names their layer after the page
+they come from: **From the PDF, page 2**. The strokes are strokes: they can be erased, moved and added to.
+
+**Back to PDF** puts them back onto their page of the PDF, and the PDF has the note's pages only:
+
+- A page left as it was changes nothing on the PDF.
+- A page where something was erased or added replaces the handwriting of its PDF page with what the page shows.
+  The PDF as it was before stays kept with the note, under **Versions**.
+- A page with everything erased leaves its PDF page without handwriting.
+- A page deleted on the reMarkable leaves its PDF page as it was.
+
+While the note is a notebook, its **Handwriting** section shows those pages as the notebook's pages. Typed text on
+a PDF page, and a page file the server cannot read as strokes, do not go into the notebook: they stay on the PDF
+and return with it.
 
 ### A vault from before the Handwriting section
 
@@ -131,15 +171,20 @@ each** does it:
 | Before | After |
 |---|---|
 | `<folders>/<note>/<note>.md` | `<folders>/<note>.md`, when nothing else of yours is in the folder and no other note has that name |
-| `<note> (ink).md` or `<note> (ink notebook).md` of the document on the reMarkable | taken out; the note's section draws that document itself |
-| An ink note with a date, or one of a document that is no longer on the reMarkable | taken out; its pages are shown in the note's section as **Earlier notebook 2026-12-13 1417, page 2** (or **Earlier PDF**, **Older PDF**, **Older notebook**) |
+| `<note> (ink).md` or `<note> (ink notebook).md` that the earlier version drew from the document now on the reMarkable | taken out; the note's section draws that document itself |
+| An ink note with a date, one of another document, or one whose document the earlier version did not record | taken out; its pages are shown in the note's section as **Earlier notebook 2026-12-13 1417, page 2** (or **Earlier PDF**, **Older PDF**, **Older notebook**) |
 | The drawings those ink notes showed, under `reMarkable/Ink/` | taken out; the ones still shown move to `reMarkable/Ink/<folders>/<note>/` |
-| An ink note whose note is gone or is no longer sent | left as it is, with its drawings |
+| An ink note whose note is gone or is no longer sent, or whose pages the server cannot read | left as it is, with its drawings |
+| A drawing under `reMarkable/Ink/` that another note of yours still shows | left where it is |
 
 Everything the fold takes out of the vault is saved first, as one zip on this server with each file at the path it
 had and a list of what was done (`FOLDED.txt`). **Advanced** offers it as a download: unzipped into the vault, the
 files are back where they were. The fold writes one line per note to the server's log. A note that stays in its
 folder keeps syncing there.
+
+A fold that is cut short (the server stops, or the vault cannot be reached) is finished at the next pass: the moves
+it planned are on the server's disk before the first of them, so a note that was already moved is the same sent
+note at its new place.
 
 The reMarkable folders **Obsidian** and **Kitchen** (rMPaprika's recipes) are never brought into the vault. A notebook
 whose note starts with the front matter `remarkable: frozen` is left as it is.

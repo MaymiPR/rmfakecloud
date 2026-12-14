@@ -182,7 +182,7 @@ impl Engine {
             let raw = files.get(&format!("{id}/{pid}.rm"));
             let (mut text, mut image, mut svg_name) = (String::new(), String::new(), None);
             if let Some(raw) = raw {
-                let read = rmtext::page_text(raw).and_then(|(t, ink)| super::svg::page_svg(Some(raw), &template, paper).map(|(svg, _)| (t, ink, svg)));
+                let read = super::engine::heavy(|| rmtext::page_text(raw).and_then(|(t, ink)| super::svg::page_svg(Some(raw), &template, paper).map(|(svg, _)| (t, ink, svg))));
                 match read {
                     Err(e) => {
                         self.say(format!("{name} page {}: could not be read ({e}); kept as it was", n + 1));

@@ -9,6 +9,13 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **Obsidian:** the note says when the text under handwriting has changed a lot. Handwriting stays on its page of
+  the PDF when the note is edited; when fewer than half of that page's words are the ones it was written over, the
+  page's line in the **Handwriting** section says so.
+- **Obsidian:** **Edit as notebook** brings what is written on the note's PDF into the notebook, as strokes: one
+  page after the text for each PDF page that was written on, in a layer named **From the PDF, page N**. **Back to
+  PDF** puts them back onto their PDF page with what was erased or added there, and leaves those pages out of the
+  PDF. Before, the PDF's handwriting was shown in the note and waited on the server until **Back to PDF**.
 - **Obsidian:** the settings' **Sent notes** mark a note whose other form is kept on the server (**+ notebook**,
   **+ PDF**), and **Versions** in its menu lists what is kept with it. **Download** saves one as an `.rmdoc`, **To
   Archive** moves one into **Archive**.
@@ -44,6 +51,10 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Obsidian:** the vault's changes are read without the files' pieces: the server asks which files changed and
+  fetches those files' documents, not every chunk a device wrote. Drawing a PDF or a page's image no longer holds
+  up the other requests the server is answering. At debug level each pass ends with
+  `pass N: wrote K files, B bytes` for the server's own state files; a pass that found nothing changed writes 0.
 - **Obsidian:** a pass that finds nothing changed reads no file of the vault. Before, every pass read and hashed
   every sent note, read every page note of every notebook, and read the settings file. What was worked out from a
   file is kept per revision of it, in memory.
@@ -126,6 +137,29 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Obsidian:** an answer of the vault's database that cannot be read ends the pass with what was wrong. Before,
+  it was read as an empty list or as "no changes seen yet": files were taken for gone, or the whole database was
+  read again. A file whose document cannot be read (another passphrase) is named in the status and stops the
+  pass, and a piece of a file the database refuses stops that file from being written.
+- **Obsidian:** nothing written on a note's document is deleted when the note's PDF is drawn again. The PDF it was
+  on stays with the note as an earlier version, and a page file the server cannot read goes onto the new PDF with
+  the rest. Before, the kept PDF was deleted once its handwriting was on the new one, and a page holding only typed
+  text was deleted with it.
+- **Obsidian:** a note keeps what is kept and shown for it through **Edit as notebook** on a state brought over
+  from before the note records. Before, the note's record got a new key, and the PDF kept under the old one went
+  to Archive instead of coming back.
+- **Obsidian:** only a Handwriting section as the server wrote it is replaced. Before, deleting or retyping its
+  last line, or a line of your own that started as its first line does, made the server replace everything from
+  there to the end of the note.
+- **Obsidian:** the server writes and deletes a vault file only when it is still the one it read. Before, an edit
+  that reached the vault a moment earlier (a phone coming online) was written over.
+- **Obsidian:** what a note's section showed of earlier documents stays in the vault when the note is deleted,
+  renamed or no longer sent. Before, it was deleted.
+- **Obsidian:** folding a vault leaves an ink note whose pages it cannot read, takes an ink note for a drawing of
+  the document on the reMarkable only when the earlier version recorded that, leaves a drawing another note still
+  shows, and is finished at the next pass when it is cut short.
+- **Obsidian:** a document is deleted or replaced only when it is known to hold nothing written. Before, a
+  document whose files could not be read was taken for one with nothing on it.
 - **Trash:** emptying the trash in the web ui removes a folder with everything in it, at any depth, in one change.
   Before, it removed each item on its own and a folder's documents stayed behind, pointing at a folder that was
   gone; the reMarkable showed them in its trash and could not delete them. Such entries, whose folder no longer

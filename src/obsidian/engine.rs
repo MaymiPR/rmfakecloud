@@ -92,6 +92,9 @@ pub struct Engine {
     state_on_disk: std::sync::Mutex<Option<Vec<u8>>>,
     /// how often the state file was written
     pub state_writes: std::sync::atomic::AtomicUsize,
+    pub state_bytes: std::sync::atomic::AtomicU64,
+    /// the files and bytes written up to the last pass's end, for the pass's line in the log
+    written_before: (usize, u64),
     /// how many files were read from the vault
     pub vault_reads: std::sync::atomic::AtomicUsize,
     /// counts every change to which files the vault has (not to what they hold): a note's embeds resolve against them
@@ -150,6 +153,16 @@ pub fn join(a: &str, b: &str) -> String {
     }
 }
 
+/// Runs drawing work (a PDF, a page's image) so that it does not hold up the other requests the server answers on
+/// the same worker threads: the worker it runs on is handed over for the time it takes. On a runtime with one
+/// thread (the tests) it runs in place.
+pub fn heavy<T>(work: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()) {
+        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(work),
+        _ => work(),
+    }
+}
+
 fn stamp_now() -> String {
     chrono::Local::now().format("%Y-%m-%d %H%M").to_string()
 }
@@ -162,6 +175,8 @@ impl Engine {
         Ok(Engine {
             state_on_disk: std::sync::Mutex::new(std::fs::read(&state_path).ok()),
             state_writes: Default::default(),
+            state_bytes: Default::default(),
+            written_before: (0, 0),
             vault_reads: Default::default(),
             paths_gen: 0,
             seen: Default::default(),
@@ -232,6 +247,7 @@ impl Engine {
                 match crate::storage::write_atomic(&self.state_path, &data) {
                     Ok(()) => {
                         self.state_writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        self.state_bytes.fetch_add(data.len() as u64, std::sync::atomic::Ordering::Relaxed);
                         *on_disk = Some(data);
                     }
                     Err(e) => tracing::warn!("obsidian ({}): the state cannot be saved: {e}", self.uid),
@@ -342,7 +358,7 @@ impl Engine {
             }
         }
         let mtime = chrono::Utc::now().timestamp_millis();
-        self.vault.write(path, data, mtime).await?;
+        self.vault.write_over(path, data, mtime, self.known(path)).await?;
         let kind = if super::vault::is_text(path) { "plain" } else { "newnote" };
         if !self.index.contains_key(path) {
             self.paths_gen += 1;
@@ -355,14 +371,28 @@ impl Engine {
         Ok(true)
     }
 
+    /// What this pass knows of a vault file: a write or a delete goes over that and nothing newer, so an edit that
+    /// reached the vault after the pass read it is never written over.
+    fn known(&self, path: &str) -> super::vault::Over<'_> {
+        match self.index.get(path) {
+            Some(e) if !e.rev.is_empty() => super::vault::Over::Rev(&e.rev),
+            // written by this pass, and its new revision could not be read back
+            Some(_) => super::vault::Over::Any,
+            None => super::vault::Over::Absent,
+        }
+    }
+
     pub async fn delete(&mut self, path: &str) -> Result<()> {
-        self.vault.delete(path).await?;
+        self.vault.delete_over(path, self.known(path)).await?;
         self.index.remove(path);
         self.paths_gen += 1;
         Ok(())
     }
 
     pub async fn rename(&mut self, from: &str, to: &str) -> Result<()> {
+        // what is moved is what the vault holds now, not what the pass read a while ago
+        let now = self.vault.find(from).await?;
+        self.known(from).check(from, now.as_ref())?;
         let data = self.read(from).await?;
         self.write(to, &data).await?;
         self.delete(from).await
@@ -552,7 +582,7 @@ impl Engine {
         let top = path.split('/').next().unwrap_or("");
         let folder = parent_of(path);
         let below = if top == SEND_ROOT && folder.starts_with(top) { folder[top.len()..].trim_matches('/').to_string() } else { folder.to_string() };
-        if keep_ink && self.acc.annotated(&node.id) {
+        if keep_ink && self.acc.annotated(&node.id)? {
             let moved = self.remarkable_move(path, &join(ARCHIVE, &below))?;
             return Ok(format!("it has your handwriting, so it is kept in {}", parent_of(&moved)));
         }
@@ -1045,7 +1075,23 @@ impl Engine {
         (folders, notebooks)
     }
 
+    /// How many of its own files (the state, the note records) the server has written, and their bytes.
+    pub fn written(&self) -> (usize, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.state_writes.load(Relaxed) + self.notes.writes.load(Relaxed), self.state_bytes.load(Relaxed) + self.notes.bytes.load(Relaxed))
+    }
+
+    /// One pass. Its last act is a line at debug level saying what it wrote of its own files: a pass that found
+    /// nothing changed writes none.
     pub async fn run_once(&mut self) -> Result<()> {
+        let res = self.pass().await;
+        let now = self.written();
+        tracing::debug!("obsidian ({}): pass {}: wrote {} files, {} bytes", self.uid, self.passes, now.0 - self.written_before.0, now.1 - self.written_before.1);
+        self.written_before = now;
+        res
+    }
+
+    async fn pass(&mut self) -> Result<()> {
         self.passes += 1;
         self.begin(format!("pass {}", self.passes));
         // a state brought over while running still holds its notebooks: the records take them, saved first
@@ -1057,6 +1103,11 @@ impl Engine {
             self.save_state();
         }
         self.refresh_index().await?;
+        // a fold that was cut short is finished before anything looks at where the notes are
+        if let Err(e) = self.fold_resume().await {
+            self.say(format!("Fold: ERROR {e}"));
+            return Err(e.context("a fold of the vault was cut short and could not be finished"));
+        }
         self.listing = self.acc.list()?;
         self.revive_restored();
         let (folders, notebooks) = self.remarkable_notebooks();
@@ -1148,9 +1199,10 @@ pub fn load_state(state_path: &std::path::Path, notes: &mut Notes, uid: &str) ->
     let mut kept_whole = false;
     if let Some(old) = raw.as_ref().filter(|v| !notes.exists() && v.get("sent").is_some()) {
         let n = notes.take_old(old.get("sent"), old.get("edit_base"))?;
-        notes.save()?;
+        // the copy first: a stop between the two leaves the state as it was, to be moved at the next start
         let kept = state_path.with_file_name("state-before-records.json");
         std::fs::copy(state_path, &kept)?;
+        notes.save()?;
         kept_whole = true;
         crate::storage::write_atomic(state_path, &serde_json::to_vec_pretty(&state)?)?;
         tracing::info!(target: crate::logging::AUDIT, "obsidian ({uid}) [start]: {n} sent note(s) of the state moved to the server's note records; the state as it was is kept as {}", kept.file_name().and_then(|f| f.to_str()).unwrap_or_default());
@@ -1158,11 +1210,11 @@ pub fn load_state(state_path: &std::path::Path, notes: &mut Notes, uid: &str) ->
     // and so have its notebooks: the records first, then the state without them
     if !state.notebooks.is_empty() {
         let n = adopt_notebooks(&mut state, notes);
-        notes.save()?;
         let kept = state_path.with_file_name("state-before-notebook-records.json");
         if !kept_whole {
             std::fs::copy(state_path, &kept)?;
         }
+        notes.save()?;
         crate::storage::write_atomic(state_path, &serde_json::to_vec_pretty(&state)?)?;
         tracing::info!(target: crate::logging::AUDIT, "obsidian ({uid}) [start]: {n} notebook(s) of the state moved to the server's note records");
     }
