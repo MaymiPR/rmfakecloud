@@ -102,6 +102,8 @@ pub struct Runner {
     /// after a failure: no check, and no sending, before these times
     retry_at: Mutex<(f64, f64)>,
     beat: Mutex<Option<std::time::Instant>>,
+    /// the number of the last `state.json` written, so an older one never overwrites a newer one
+    written: Mutex<u64>,
 }
 
 pub struct Manager {
@@ -115,6 +117,18 @@ impl Runner {
     fn publish(&self, core: &mut Core) {
         if core.rebuild() {
             self.changed.send_modify(|n| *n += 1);
+        }
+    }
+
+    /// Writes `state.json` when it changed. The lists are locked only while it is put together, not while the disk
+    /// works.
+    fn persist(&self) {
+        let unsaved = self.core.lock().unwrap().unsaved();
+        if let Some(u) = unsaved {
+            let seq = u.seq;
+            if !u.write(&self.written) {
+                self.core.lock().unwrap().unwritten(seq);
+            }
         }
     }
 
@@ -173,11 +187,14 @@ impl Runner {
 
     /// Paprika said HTTP 429: it is left alone for five minutes and asked 15 s less often after that (up to 2 min).
     fn too_many(&self) {
-        let mut core = self.core.lock().unwrap();
-        core.state.pause_until = now() + BACKOFF;
-        core.state.interval = (self.interval(&core) + 15).min(120);
-        core.save();
-        tracing::warn!("paprika ({}): Paprika says too many requests; leaving it alone for 5 minutes, then asking every {}s", self.uid, core.state.interval);
+        let interval = {
+            let mut core = self.core.lock().unwrap();
+            core.state.pause_until = now() + BACKOFF;
+            core.state.interval = (self.interval(&core) + 15).min(120);
+            core.state.interval
+        };
+        self.persist();
+        tracing::warn!("paprika ({}): Paprika says too many requests; leaving it alone for 5 minutes, then asking every {interval}s", self.uid);
     }
 
     /// Asks Paprika what changed and downloads only the lists whose counter moved.
@@ -199,8 +216,10 @@ impl Runner {
         for (part, records) in fetched {
             core.store(part, records, &status);
         }
-        core.save();
         self.publish(&mut core);
+        drop(core);
+        // usually nothing: a check changes the state only when the pace eases off
+        self.persist();
         Ok(())
     }
 
@@ -237,10 +256,12 @@ impl Runner {
         if !groceries.is_empty() {
             self.client.save_groceries(&groceries).await?;
             self.core.lock().unwrap().sent("groceries", &groceries);
+            self.persist();
         }
         if !pantry.is_empty() {
             self.client.save_pantry(&pantry).await?;
             self.core.lock().unwrap().sent("pantry", &pantry);
+            self.persist();
         }
         if !(groceries.is_empty() && pantry.is_empty()) {
             if let Err(e) = self.client.notify().await {
@@ -356,6 +377,7 @@ impl Manager {
             login_refused: AtomicBool::new(false),
             retry_at: Mutex::new((0.0, 0.0)),
             beat: Mutex::new(None),
+            written: Mutex::new(0),
         });
         if let Some(old) = self.runners.lock().unwrap().insert(uid.to_string(), r.clone()) {
             old.stop.store(true, Ordering::SeqCst);
@@ -597,7 +619,10 @@ async fn tablet_post(State(app): State<S>, Path(path): Path<String>, headers: He
         Err(_) => return refuse(StatusCode::BAD_REQUEST, "the body is not valid JSON for this address").into_response(),
     };
     *r.seen.lock().unwrap() = now();
-    match r.post(&path, &body).await {
+    let res = r.post(&path, &body).await;
+    // a change is on disk before the app hears that it was taken
+    r.persist();
+    match res {
         Ok(v) => reply(StatusCode::OK, v),
         Err(e) => e.into_response(),
     }
