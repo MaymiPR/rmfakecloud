@@ -2,7 +2,7 @@
 //! rMObsidian did through rmapi and its rmpatch helper; here no client is needed, and the tablets are told to sync
 //! after every change.
 
-use crate::storage::tree::{self, sha256_hex, HashEntry, COLLECTION_TYPE};
+use crate::storage::tree::{self, COLLECTION_TYPE};
 use crate::storage::Storage;
 use anyhow::{anyhow, bail, Result};
 use std::collections::{HashMap, HashSet};
@@ -219,34 +219,17 @@ impl Account {
         self.change_files(id, files, &[])
     }
 
-    /// The same, with the files named in `remove` taken out of the document.
+    /// The same, with the files named in `remove` taken out of the document (one it no longer has is skipped).
     pub fn change_files(&mut self, id: &str, files: &[(String, Vec<u8>)], remove: &[String]) -> Result<()> {
-        let blobs = self.st.blobs(&self.uid);
-        for (name, data) in files {
+        for (name, _) in files {
             if !name.starts_with(id) {
                 bail!("{name} is not a file of document {id}");
             }
-            blobs.write(&sha256_hex(data), data)?;
         }
-        let entries: Vec<HashEntry> = files.iter().map(|(n, d)| HashEntry::new(&sha256_hex(d), n, d.len() as i64)).collect();
-        let mut t = self.st.cached_tree(&self.uid)?;
-        crate::storage::docs15::update_tree(&mut t, &blobs, |t| {
-            let doc = t.find_doc_mut(id)?;
-            doc.files.retain(|f| !remove.contains(&f.entry_name));
-            for e in &entries {
-                match doc.files.iter_mut().find(|f| f.entry_name == e.entry_name) {
-                    Some(f) => {
-                        f.hash = e.hash.clone();
-                        f.size = e.size;
-                    }
-                    None => doc.files.push(e.clone()),
-                }
-            }
-            doc.files.sort_by(|a, b| a.entry_name.cmp(&b.entry_name));
-            doc.entry.size = doc.files.iter().map(|f| f.size).sum();
-            doc.rehash()?;
-            blobs.write(&doc.entry.hash, &doc.index()?)?;
-            t.rehash()
+        self.st.commit(&self.uid, None, |t, r| {
+            let have = |n: &String| t.doc(id).is_some_and(|d| d.files.iter().any(|f| f.id == *n));
+            let remove: Vec<String> = remove.iter().filter(|n| have(n)).cloned().collect();
+            t.patch(r, id, files, &remove)
         })?;
         self.changed = true;
         let names: Vec<&str> = files.iter().map(|(n, _)| n.strip_prefix(id).unwrap_or(n).trim_start_matches(['/', '.'])).collect();

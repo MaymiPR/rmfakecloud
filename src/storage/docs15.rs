@@ -1,8 +1,7 @@
 //! Server side edits of a sync 1.5 account (uploads, folders, rename/move, delete) done from the web ui.
 
-use super::blob::{BlobError, UserBlobs};
 use super::remote::StoreRemote;
-use super::tree::{self, HashTree, MetadataFile};
+use super::tree::{self, MetadataFile};
 use super::{create_content, ext_of, Document, Storage, EPUB_EXT, PDF_EXT, RMDOC_EXT};
 use rmapi::sync::index::FILE_TYPE;
 use rmapi::sync::{Doc, Entry};
@@ -42,39 +41,22 @@ fn new_metadata(name: &str, typ: &str, parent: &str) -> MetadataFile {
     }
 }
 
-/// Applies `mutation`, writes the new root index and swaps the root; retried when a device synced in between.
-pub(crate) fn update_tree(tree: &mut HashTree, blobs: &UserBlobs, mut mutation: impl FnMut(&mut HashTree) -> Result<()>) -> Result<()> {
-    for _ in 0..3 {
-        mutation(tree)?;
-        blobs.write(&tree.hash, &tree.root_index())?;
-        match blobs.write_root_index(tree.generation, &tree.hash) {
-            Ok(gen) => {
-                tree.generation = gen;
-                return blobs.st.save_cached_tree(blobs.uid, tree);
-            }
-            Err(e) if matches!(e.downcast_ref::<BlobError>(), Some(BlobError::WrongGeneration(_))) => {
-                tree.mirror(blobs)?;
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    bail!("could not update")
-}
-
 impl Storage {
-    /// Gives a new account an empty but valid root index. A root created concurrently is kept.
+    /// Gives a new account an empty but valid root index, in the configured schema. A root created concurrently is
+    /// kept.
     pub fn create_empty_root(&self, uid: &str) -> Result<()> {
-        let mut tree = HashTree { schema_version: self.cfg.hash_schema_version.clone(), ..Default::default() };
-        tree.rehash()?;
-        let blobs = self.blobs(uid);
-        blobs.write(&tree.hash, &tree.root_index())?;
-        match blobs.write_root_index(0, &tree.hash) {
-            Ok(gen) => {
-                tree.generation = gen;
-                self.save_cached_tree(uid, &tree)
+        let mut exists = false;
+        let res = self.commit(uid, None, |t, _| {
+            exists = !t.hash.is_empty();
+            if exists {
+                return Err(rmapi::Error::Invalid("the account has a root".into()));
             }
-            Err(e) if matches!(e.downcast_ref::<BlobError>(), Some(BlobError::WrongGeneration(_))) => Ok(()),
-            Err(e) => Err(e),
+            Ok(())
+        });
+        if exists {
+            Ok(())
+        } else {
+            res
         }
     }
 
@@ -305,7 +287,8 @@ impl Storage {
 mod tests {
     use super::super::testutil::storage;
     use super::*;
-    use crate::storage::tree::{parse_index, sha256_hex, HashDoc, HashEntry};
+    use rmapi::sync::index::{hash_of_hashes, sha256_hex};
+    use rmapi::sync::{Index, Schema};
 
     fn upload(s: &Storage, name: &str, data: &[u8]) -> Document {
         let tmp = s.temp_path("u").unwrap();
@@ -317,24 +300,24 @@ mod tests {
     fn verify_account(s: &Storage) -> Vec<(String, MetadataFile)> {
         let b = s.blobs("u");
         let (root, _) = b.root_index().unwrap();
-        let docs = parse_index(&b.read(&root).unwrap()).unwrap();
-        assert_eq!(tree::hash_entries(docs.iter()).unwrap(), root, "root hash");
+        let mut docs = Index::parse(&b.read(&root).unwrap()).unwrap().entries;
+        assert_eq!(hash_of_hashes(&mut docs).unwrap(), root, "root hash");
         let mut out = Vec::new();
         for d in docs {
-            let files = parse_index(&b.read(&d.hash).unwrap()).unwrap();
-            assert_eq!(tree::hash_entries(files.iter()).unwrap(), d.hash, "doc hash");
-            assert_eq!(files.len() as i64, d.subfiles);
-            assert_eq!(files.iter().map(|f| f.size).sum::<i64>(), d.size, "size of {} is the sum of its files", d.entry_name);
+            let mut files = Index::parse(&b.read(&d.hash).unwrap()).unwrap().entries;
+            assert_eq!(hash_of_hashes(&mut files).unwrap(), d.hash, "doc hash");
+            assert_eq!(files.len() as u32, d.subfiles);
+            assert_eq!(files.iter().map(|f| f.size).sum::<u64>(), d.size, "size of {} is the sum of its files", d.id);
             let mut meta = None;
             for f in files {
                 let data = b.read(&f.hash).unwrap();
-                assert_eq!(sha256_hex(&data), f.hash, "file hash of {}", f.entry_name);
-                assert_eq!(data.len() as i64, f.size, "file size of {}", f.entry_name);
-                if f.is_metadata() {
+                assert_eq!(sha256_hex(&data), f.hash, "file hash of {}", f.id);
+                assert_eq!(data.len() as u64, f.size, "file size of {}", f.id);
+                if f.id.ends_with(tree::METADATA_EXT) {
                     meta = Some(serde_json::from_slice(&data).unwrap());
                 }
             }
-            out.push((d.entry_name, meta.unwrap()));
+            out.push((d.id, meta.unwrap()));
         }
         out
     }
@@ -370,21 +353,9 @@ mod tests {
         let (_d, s) = storage();
         let doc = upload(&s, "a.pdf", b"x");
         // simulate a tablet that wrote extra fields
-        let mut t = s.cached_tree("u").unwrap();
+        let json = br#"{"visibleName":"a","type":"DocumentType","parent":"","version":1,"tags":["x"],"source":"com.remarkable.x"}"#;
+        s.commit("u", None, |t, r| t.patch(r, &doc.id, &[(format!("{}.metadata", doc.id), json.to_vec())], &[])).unwrap();
         let b = s.blobs("u");
-        update_tree(&mut t, &b, |t| {
-            let d = t.find_doc_mut(&doc.id)?;
-            let i = d.files.iter().position(|f| f.is_metadata()).unwrap();
-            let json = br#"{"visibleName":"a","type":"DocumentType","parent":"","version":1,"tags":["x"],"source":"com.remarkable.x"}"#;
-            let h = sha256_hex(json);
-            b.write(&h, json)?;
-            d.files[i].hash = h;
-            d.files[i].size = json.len() as i64;
-            d.rehash()?;
-            b.write(&d.entry.hash, &d.index()?)?;
-            t.rehash()
-        })
-        .unwrap();
         s.update_blob_document("u", &doc.id, "b", "").unwrap();
         let t = s.cached_tree("u").unwrap();
         let d = t.find_doc(&doc.id).unwrap();
@@ -465,7 +436,6 @@ mod tests {
     /// Writes a document the way a tablet does: its files, its index and a root row whose size is the sum of the
     /// files' sizes, while the `.content` names a payload size that differs from it.
     fn device_upload(s: &Storage, id: &str, name: &str) {
-        use rmapi::sync::{Index, Schema};
         let b = s.blobs("u");
         let meta = serde_json::to_vec(&new_metadata(name, tree::DOCUMENT_TYPE, "")).unwrap();
         let content = br#"{"fileType":"pdf","sizeInBytes":"999999"}"#.to_vec();
@@ -473,19 +443,19 @@ mod tests {
         let mut files = Vec::new();
         for (ext, data) in [(".metadata", &meta), (".content", &content), (".pdf", &pdf)] {
             let e = Entry::for_file(&format!("{id}{ext}"), data);
-            b.write(&e.hash, data).unwrap();
+            s.store_blob("u", &e.hash, data).unwrap();
             files.push(e);
         }
         let size = files.iter().map(|f| f.size).sum();
         let (index, hash) = Index::serialize(Schema::V3, &mut files).unwrap();
-        b.write(&hash, &index).unwrap();
+        s.store_blob("u", &hash, &index).unwrap();
         let (root, gen) = b.root_index().unwrap();
         let mut rows = if root.is_empty() { vec![] } else { Index::parse(&b.read(&root).unwrap()).unwrap().entries };
         rows.retain(|r| r.id != id);
         rows.push(Entry { hash, kind: "80000000".into(), id: id.into(), subfiles: 3, size });
         let (index, hash) = Index::serialize(Schema::V3, &mut rows).unwrap();
-        b.write(&hash, &index).unwrap();
-        b.write_root_index(gen, &hash).unwrap();
+        s.store_blob("u", &hash, &index).unwrap();
+        s.store_root("u", hash.as_bytes(), gen).unwrap();
     }
 
     #[test]
@@ -509,34 +479,10 @@ mod tests {
 
         // a cache written by an older version with a wrong size is set right by the next device root
         let mut t = s.cached_tree("u").unwrap();
-        t.find_doc_mut(&folder.id).unwrap().entry.size = 999_999;
-        s.save_cached_tree("u", &t).unwrap();
+        t.docs.iter_mut().find(|d| d.entry.entry_name == folder.id).unwrap().entry.size = 999_999;
+        t.save(&s.user_path("u").unwrap().join(".tree")).unwrap();
         device_upload(&s, "dev-doc-2", "Another");
         s.update_blob_document("u", "dev-doc-2", "Renamed", "").unwrap();
         verify_account(&s);
-    }
-
-    #[test]
-    fn concurrent_device_sync_is_merged() {
-        let (_d, s) = storage();
-        let a = upload(&s, "a.pdf", b"a");
-        let mut stale = s.cached_tree("u").unwrap();
-        // a device syncs another document while we hold the stale tree
-        let b = upload(&s, "b.pdf", b"b");
-        let blobs = s.blobs("u");
-        let folder_meta = serde_json::to_vec(&new_metadata("f", tree::COLLECTION_TYPE, "")).unwrap();
-        let h = sha256_hex(&folder_meta);
-        blobs.write(&h, &folder_meta).unwrap();
-        let mut d = HashDoc { files: vec![HashEntry::new(&h, "folder-id.metadata", folder_meta.len() as i64)], ..Default::default() };
-        d.entry.entry_name = "folder-id".into();
-        d.rehash().unwrap();
-        blobs.write(&d.entry.hash, &d.index().unwrap()).unwrap();
-        update_tree(&mut stale, &blobs, |t| {
-            t.docs.push(d.clone());
-            t.rehash()
-        })
-        .unwrap();
-        let ids: Vec<String> = verify_account(&s).into_iter().map(|x| x.0).collect();
-        assert!(ids.contains(&a.id) && ids.contains(&b.id) && ids.contains(&"folder-id".to_string()));
     }
 }

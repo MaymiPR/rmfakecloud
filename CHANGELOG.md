@@ -47,7 +47,8 @@ content. The history of the original project before this fork is in its
 - The sidebar shows which server version runs, and for a `latest` image the date it was built (the commit in the
   tooltip), so one `latest` can be told from the next.
 - **My files:** folders stand out from files: a tinted folder, the name in bold and an arrow showing it opens.
-- **Sync:** a new folder, an upload, a rename, a move or a delete in the web ui is committed through the rmapi library, the one the rmapi command
+- **Sync:** a new folder, an upload, a rename, a move or a delete in the web ui, and every change Obsidian and
+  Paprika make, is committed through the rmapi library, the one the rmapi command
   line uses, so the server and rmapi change a library the same way; the root keeps the schema the reMarkable wrote.
 
 ### Fixed

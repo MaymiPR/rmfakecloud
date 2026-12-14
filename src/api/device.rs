@@ -1280,7 +1280,7 @@ mod tests {
     fn check_files_lists_the_missing_blobs() {
         let (_d, st) = crate::storage::testutil::storage();
         let have = "ab".repeat(32);
-        st.blobs("u").write(&have, b"data").unwrap();
+        st.store_blob("u", &have, b"data").unwrap();
         let req: CheckFiles = serde_json::from_str(&format!(r#"{{"filename":"x","files":["{have}","{}","../x"],"reason":"t"}}"#, "cd".repeat(32))).unwrap();
         assert_eq!(missing_blobs(&st, "u", &req.files), ["cd".repeat(32), "../x".to_string()]);
         let none: CheckFiles = serde_json::from_str(r#"{"files":null}"#).unwrap();
