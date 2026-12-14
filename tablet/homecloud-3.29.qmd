@@ -1,0 +1,151 @@
+; Home cloud: a panel in the reMarkable's Settings, Cloud, for a tablet that syncs with rmfakecloud-rs. It shows
+; whether the server answers and its version, whether the reMarkable is syncing or its last check failed, a
+; "Sync now" button (the reMarkable's own sync check), and a switch that pauses the server's Obsidian sync.
+;
+; For reMarkable software 3.29.1.0 only. Needs xovi with qt-resource-rebuilder.
+; Install: copy this file to /home/root/xovi/exthome/qt-resource-rebuilder/ and restart xovi.
+; Remove:  delete the file and restart xovi.
+;
+; The server's address and token are those of the Obsidian menu entry, read from
+; /home/root/.config/rmobsidian/config.qml (the web ui's Obsidian page makes it). Without that file the panel shows
+; the reMarkable's own sync state and "Sync now" only.
+;
+; Hook points, checked against 3.29.1's Cloud.qml: Item#root > ScrollArea#flickable > Item#itemWrapper >
+; ColumnLayout, whose children are the Connect information, the panel "Cloud connection" (syncPanel), the
+; "Sync without Connect" message and the Repeater of further panels. DocumentSync.isSyncing (ContentHeader.qml),
+; DocumentSync.syncChecker.running, .error and .startCheck() (Cloud.qml), ArkControls.Panel with label,
+; description and action, ArkControls.Button (Cloud.qml), and ArkControls.Toggle bound to a value its onClicked
+; flips (DisplayVisibleContent.qml).
+; SPDX-License-Identifier: AGPL-3.0-only
+
+AFFECT /qml/device/view/settings/Cloud.qml
+    TRAVERSE Item#root
+        TRAVERSE ScrollArea#flickable
+            TRAVERSE Item#itemWrapper
+                TRAVERSE ColumnLayout
+                    LOCATE AFTER ALL
+                    INSERT {
+                        ArkControls.Panel {
+                            id: homeCloudPanel
+
+                            property var settings: null
+                            property bool loaded: false
+                            // "" while asking, then "online", "refused", "offline" or "error"
+                            property string server: ""
+                            property string version: ""
+                            property bool paused: false
+                            property bool knowsPause: false
+                            property bool busy: false
+
+                            function loadSettings() {
+                                if (loaded) return settings !== null;
+                                loaded = true;
+                                var component = Qt.createComponent("file:///home/root/.config/rmobsidian/config.qml");
+                                if (component.status !== Component.Ready) {
+                                    console.log("Home cloud: " + component.errorString());
+                                    return false;
+                                }
+                                var s = component.createObject(homeCloudPanel);
+                                if (!s || !s.url || !s.token) return false;
+                                settings = s;
+                                return true;
+                            }
+
+                            function ask(method, path, body, done) {
+                                var xhr = new XMLHttpRequest();
+                                xhr.onreadystatechange = function () {
+                                    if (xhr.readyState !== XMLHttpRequest.DONE) return;
+                                    var answer = null;
+                                    try { answer = JSON.parse(xhr.responseText); } catch (e) {}
+                                    done(xhr.status, answer);
+                                };
+                                xhr.open(method, settings.url + path);
+                                xhr.setRequestHeader("Authorization", "Bearer " + settings.token);
+                                if (body) xhr.setRequestHeader("Content-Type", "application/json");
+                                xhr.send(body ? JSON.stringify(body) : null);
+                            }
+
+                            function refresh() {
+                                if (!loadSettings() || busy) return;
+                                ask("GET", "/api/status", null, function (code, answer) {
+                                    if (code === 200 && answer && answer.ok) {
+                                        server = "online";
+                                        version = answer.version || "";
+                                        knowsPause = answer.paused !== undefined;
+                                        paused = answer.paused === true;
+                                    } else if (code === 401) {
+                                        server = "refused";
+                                    } else if (code === 0) {
+                                        server = "offline";
+                                    } else {
+                                        server = "error";
+                                    }
+                                });
+                            }
+
+                            function setPaused(to) {
+                                if (!loadSettings() || busy) return;
+                                busy = true;
+                                ask("POST", "/api/pause", { "paused": to }, function (code, answer) {
+                                    busy = false;
+                                    if (code === 200 && answer && answer.ok) paused = answer.paused === true;
+                                    refresh();
+                                });
+                            }
+
+                            function serverLine() {
+                                if (!settings) return qsTr("No server settings found");
+                                if (server === "online") return qsTr("Server online") + (version ? " (" + version + ")" : "");
+                                if (server === "refused") return qsTr("The server refused the token");
+                                if (server === "offline") return qsTr("Cannot reach the server");
+                                if (server === "error") return qsTr("The server answered with an error");
+                                return qsTr("Asking the server...");
+                            }
+
+                            function syncLine() {
+                                if (DocumentSync.isSyncing || DocumentSync.syncChecker.running) return qsTr("Syncing");
+                                if (DocumentSync.syncChecker.error) return qsTr("The last sync check failed");
+                                return qsTr("Not syncing right now");
+                            }
+
+                            visible: !RetailDemo.enabled
+                            Layout.fillWidth: true
+                            label: qsTr("Home cloud")
+                            description: serverLine() + ". " + syncLine()
+                            action: ArkControls.Button {
+                                type: ArkTokens.Button.secondary
+                                visible: !DocumentSync.syncChecker.running
+                                text: qsTr("Sync now")
+                                onClicked: {
+                                    DocumentSync.syncChecker.startCheck();
+                                    homeCloudPanel.refresh();
+                                }
+                            }
+
+                            // asks again while the page is open, and at once when it opens
+                            Timer {
+                                interval: 30000
+                                repeat: true
+                                running: root.visible
+                                triggeredOnStart: true
+                                onTriggered: homeCloudPanel.refresh()
+                            }
+                        }
+
+                        ArkControls.Panel {
+                            visible: !RetailDemo.enabled && homeCloudPanel.server === "online" && homeCloudPanel.knowsPause
+                            Layout.fillWidth: true
+                            label: qsTr("Pause Obsidian sync")
+                            description: homeCloudPanel.paused ? qsTr("Nothing moves between the vault and the reMarkable.") : qsTr("Notes and notebooks move between the vault and the reMarkable.")
+                            action: ArkControls.Toggle {
+                                checked: homeCloudPanel.paused
+                                enabled: !homeCloudPanel.busy
+                                onClicked: homeCloudPanel.setPaused(!homeCloudPanel.paused)
+                            }
+                        }
+                    }
+                END TRAVERSE
+            END TRAVERSE
+        END TRAVERSE
+    END TRAVERSE
+END AFFECT
