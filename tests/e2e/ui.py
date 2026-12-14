@@ -476,9 +476,9 @@ with sync_playwright() as p:
     chips = page.locator(".ob-chips").inner_text()
     check("2 in the pantry" in chips and "1 to buy on Groceries" in chips, "the Paprika page reports what it read: " + chips.replace("\n", ", "))
     shot("paprika")
-    with page.expect_download() as got:
+    with page.expect_download() as saved:
         page.get_by_role("button", name="Download config.qml").click()
-    qml = open(got.value.path(), encoding="utf-8").read()
+    qml = open(saved.value.path(), encoding="utf-8").read()
     token = page.locator("pre[aria-label=Token]").inner_text().strip()
     check(len(token) == 40 and ('property string token: "%s"' % token) in qml and ('property string url: "%s/paprika"' % base) in qml, "config.qml for the app is downloaded, with this server's address and a token shown once")
     check("scp config.qml root@10.11.99.1:/home/root/.config/rmpaprika/config.qml" in page.inner_text("pre[aria-label=Commands]"), "the page gives the commands that put it on the reMarkable")
