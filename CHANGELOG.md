@@ -105,6 +105,10 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Paprika:** an answer from Paprika that cannot be read (an error page, a list that is not a list) no longer
+  shows that list as empty on the reMarkable: the list kept is shown, and the settings page names the error until
+  the next good answer. `state.json` is written only when it changed, no longer on every check, and while it is
+  written the app's other requests are answered.
 - One document whose files cannot be read (a missing blob, an unreadable `.metadata`) no longer blocks every web
   ui, Obsidian and Paprika change of its user: it is kept as it is, and the log names it with the reason.
 - **Obsidian:** the plugin's **Edit as notebook** on a note that has not reached the reMarkable yet (one written a
