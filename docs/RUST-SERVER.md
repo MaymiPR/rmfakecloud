@@ -96,6 +96,7 @@ nothing.
 | `src/hub.rs`, `mqtt.rs`, `state.rs` | Notifications to the reMarkables; the MQTT broker for screen share; pairing codes, passcode resets and screen share sessions, in memory |
 | `src/integrations/`, `email.rs`, `hwr.rs` | WebDAV, FTP, local folder, webhook and calendar integrations; sending email; the MyScript proxy |
 | `src/obsidian/` | The Obsidian integration, a port of rMObsidian: the LiveSync vault (`livesync.rs`, `vault.rs`), the reMarkable side (`account.rs`), the passes (`engine.rs`, `notebooks.rs`, `notes.rs`), page text read and written (`rmtext.rs`, `mdline.rs`), merges (`merge.rs`, `difflib.rs`), notes as PDF (`mdpdf.rs`), pages as SVG (`svg.rs`), settings and state (`state.rs`), the runner and its api (`mod.rs`) |
+| `src/paprika/` | The Paprika integration, a port of the rMPaprika Server: Paprika's cloud sync (`client.rs`), the lists and the rules of every change (`model.rs`), the aisles of common groceries (`common_items.rs`), the runner, the api of the rMPaprika app on the reMarkable and the web ui's api (`mod.rs`) |
 | `src/api/` | The router and its sign-in checks (`mod.rs`), what the reMarkable calls (`device.rs`), the web ui's api (`ui.rs`, `features.rs`) |
 | `ui/src/pages/` | The web ui's pages; `documents/` holds the reader and the dialogs of My files |
 | `ui/src/ui/` | The web ui's own components: the sidebar shell, dialogs, menus, icons, toasts, the live event stream |
