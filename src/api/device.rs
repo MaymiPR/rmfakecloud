@@ -9,7 +9,7 @@ use crate::integrations::{self, Download};
 use crate::state::PasscodeReset;
 use crate::storage::blob::{verify_url_params, BlobError, READ_SCOPE, ROOT_BLOB, WRITE_SCOPE};
 use crate::storage::{RawMetadata, EPUB_EXT, PDF_EXT};
-use crate::util::{b64, crc32c_b64, rfc3339nano, sanitize};
+use crate::util::{b64, crc32c_b64, crc_to_b64, rfc3339nano, sanitize};
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Multipart, Path, Query, State};
@@ -642,7 +642,7 @@ fn blob_response(app: &S, uid: &str, blob_id: &str, with_generation: bool) -> Re
 }
 
 /// Stores an uploaded blob. The root goes through the generation check, everything else is content addressed.
-async fn store_upload(app: &S, uid: &str, blob_id: &str, body: Body, generation: i64) -> Result<i64, Response> {
+async fn store_upload(app: &S, uid: &str, blob_id: &str, headers: &HeaderMap, body: Body, generation: i64) -> Result<i64, Response> {
     if blob_id == ROOT_BLOB {
         let bytes = axum::body::to_bytes(body, 4096).await.map_err(|_| status(StatusCode::BAD_REQUEST))?;
         return app.st.store_root(uid, &bytes, generation).map_err(|e| {
@@ -654,12 +654,29 @@ async fn store_upload(app: &S, uid: &str, blob_id: &str, body: Body, generation:
         });
     }
     let tmp = app.st.temp_path(uid).map_err(err500)?;
-    body_to_file(body, &tmp).await.map_err(err500)?;
-    app.st.store_blob_file(uid, blob_id, &tmp).map_err(|e| {
+    let (_, crc) = super::body_to_file_crc(body, &tmp).await.map_err(err500)?;
+    // the tablet says the crc of what it sends; a blob that arrived different is refused, as the cloud's storage does
+    if let Some(expected) = sent_crc(headers) {
+        if expected != crc {
+            let _ = std::fs::remove_file(&tmp);
+            let (e, a) = (crc_to_b64(expected), crc_to_b64(crc));
+            tracing::warn!("blob {blob_id}: the upload does not match its {GCP_HASH_HEADER} (sent crc32c={e}, received crc32c={a}); refused");
+            return Err((StatusCode::BAD_REQUEST, format!("Provided CRC32C \"{e}\" doesn't match calculated CRC32C \"{a}\".")).into_response());
+        }
+    }
+    app.st.store_blob_file_crc(uid, blob_id, &tmp, Some(crc)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         err500(e)
     })?;
     Ok(1)
+}
+
+/// The crc32c in an `x-goog-hash` header (`crc32c=<base64>`, maybe beside `md5=...`).
+fn sent_crc(headers: &HeaderMap) -> Option<u32> {
+    let v = headers.get(GCP_HASH_HEADER)?.to_str().ok()?;
+    let b64 = v.split(',').map(str::trim).find_map(|p| p.strip_prefix("crc32c="))?;
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64).ok()?;
+    Some(u32::from_be_bytes(bytes.try_into().ok()?))
 }
 
 /// A blob that is missing locally is looked for in the S3 mirror before answering "not found".
@@ -683,12 +700,12 @@ async fn blob_read(State(app): State<S>, d: Device, Path(file): Path<String>) ->
     blob_response(&app, &d.uid, &blob_id, false)
 }
 
-async fn blob_write(State(app): State<S>, d: Device, Path(file): Path<String>, body: Body) -> Response {
+async fn blob_write(State(app): State<S>, d: Device, Path(file): Path<String>, headers: HeaderMap, body: Body) -> Response {
     let blob_id = sanitize(&file);
     if blob_id.is_empty() {
         return status(StatusCode::BAD_REQUEST);
     }
-    match store_upload(&app, &d.uid, &blob_id, body, 0).await {
+    match store_upload(&app, &d.uid, &blob_id, &headers, body, 0).await {
         Ok(_) => status(StatusCode::OK),
         Err(r) => r,
     }
@@ -739,7 +756,7 @@ async fn blob_upload(State(app): State<S>, Query(p): Query<BlobParams>, headers:
         Err(r) => return r,
     };
     let generation = headers.get(GENERATION_MATCH_HEADER).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-    match store_upload(&app, &p.uid, &blob_id, body, generation).await {
+    match store_upload(&app, &p.uid, &blob_id, &headers, body, generation).await {
         Ok(newgen) => ([(GENERATION_HEADER, newgen.to_string())], Json(json!({}))).into_response(),
         Err(r) => r,
     }
@@ -1285,6 +1302,43 @@ mod tests {
         assert_eq!(missing_blobs(&st, "u", &req.files), ["cd".repeat(32), "../x".to_string()]);
         let none: CheckFiles = serde_json::from_str(r#"{"files":null}"#).unwrap();
         assert!(missing_blobs(&st, "u", &none.files).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_upload_is_checked_against_its_crc() {
+        let (dir, st) = crate::storage::testutil::storage();
+        let app = super::super::App::new(st.cfg.clone()).unwrap();
+        let id = "ab".repeat(32);
+        let with = |crc: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(GCP_HASH_HEADER, HeaderValue::from_str(crc).unwrap());
+            h
+        };
+        // a damaged upload is refused and not kept
+        let wrong = with(&format!("crc32c={},md5=x", crc32c_b64(b"other")));
+        let resp = store_upload(&app, "u", &id, &wrong, Body::from("data"), 0).await.unwrap_err();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert!(!app.st.blob_exists("u", &id));
+        // the right crc, or none, is stored, and the crc is kept for the downloads
+        let right = with(&format!("md5=x, crc32c={}", crc32c_b64(b"data")));
+        store_upload(&app, "u", &id, &right, Body::from("data"), 0).await.unwrap();
+        assert_eq!(app.st.read_blob("u", &id).unwrap(), b"data");
+        assert!(std::fs::read_to_string(app.st.user_path("u").unwrap().join(".crc32c")).unwrap().contains(&id));
+        store_upload(&app, "u", &"cd".repeat(32), &HeaderMap::new(), Body::from("more"), 0).await.unwrap();
+        drop(dir);
+    }
+
+    #[test]
+    fn the_crc_is_read_from_the_hash_header() {
+        let h = |v: &str| {
+            let mut m = HeaderMap::new();
+            m.insert(GCP_HASH_HEADER, HeaderValue::from_str(v).unwrap());
+            m
+        };
+        assert_eq!(sent_crc(&h(&format!("crc32c={}", crc32c_b64(b"x")))), Some(crc32c::crc32c(b"x")));
+        assert_eq!(sent_crc(&h("md5=abc")), None);
+        assert_eq!(sent_crc(&h("crc32c=!!")), None);
+        assert_eq!(sent_crc(&HeaderMap::new()), None);
     }
 
     #[tokio::test]

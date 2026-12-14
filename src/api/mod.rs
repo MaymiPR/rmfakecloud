@@ -183,23 +183,37 @@ pub async fn body_to_file(body: Body, path: &Path) -> anyhow::Result<u64> {
     stream_to_file(body.into_data_stream(), path).await
 }
 
+/// The same, and returns the crc32c of what was written as well as its size.
+pub async fn body_to_file_crc(body: Body, path: &Path) -> anyhow::Result<(u64, u32)> {
+    stream_to_file_crc(body.into_data_stream(), path).await
+}
+
 /// Writes a stream of chunks (request body, multipart field) into `path`.
 pub async fn stream_to_file<St, E>(stream: St, path: &Path) -> anyhow::Result<u64>
 where
     St: futures::Stream<Item = Result<axum::body::Bytes, E>>,
     E: std::fmt::Display,
 {
-    let res: anyhow::Result<u64> = async {
+    stream_to_file_crc(stream, path).await.map(|(n, _)| n)
+}
+
+async fn stream_to_file_crc<St, E>(stream: St, path: &Path) -> anyhow::Result<(u64, u32)>
+where
+    St: futures::Stream<Item = Result<axum::body::Bytes, E>>,
+    E: std::fmt::Display,
+{
+    let res: anyhow::Result<(u64, u32)> = async {
         let mut f = tokio::fs::File::create(path).await?;
         futures::pin_mut!(stream);
-        let mut n = 0u64;
+        let (mut n, mut crc) = (0u64, 0u32);
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|e| anyhow::anyhow!("{e}"))?;
             n += chunk.len() as u64;
+            crc = crc32c::crc32c_append(crc, &chunk);
             f.write_all(&chunk).await?;
         }
         f.flush().await?;
-        Ok(n)
+        Ok((n, crc))
     }
     .await;
     if res.is_err() {

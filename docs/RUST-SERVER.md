@@ -70,6 +70,9 @@ Other changes:
 - `/sync/v3/check-files` reports the listed files this server does not have, and its reply carries the
   `x-goog-hash: crc32c=` header the reMarkable verifies; Go reports nothing missing and sends no checksum.
 - `GET` and `PUT /sync/v3/root` answer with the same `x-goog-hash: crc32c=` header as `GET /sync/v4/root`.
+- An uploaded blob is checked against the `crc32c` of its `x-goog-hash` header and refused with `400` when it
+  differs, as the cloud's storage does; Go stored it unchecked. Each blob's crc is kept in the user's `.crc32c` file
+  (beside `.tree`, a cache the Go server does not read), so a download reads the blob once.
 - A change the server makes to a library (the web ui's new folders, uploads, renames, moves and deletes, Archive, Share, Obsidian and a new account's empty root) is committed with the rmapi
   library: the root keeps the schema it has, and `HASH_SCHEMA_VERSION` sets the schema of a new account's first root;
   every document in it gets the sum of its files as its size, a row a tablet wrote with another size included. Go
