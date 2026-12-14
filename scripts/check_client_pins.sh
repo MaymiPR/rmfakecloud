@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Checks that the two client files the web ui offers (ui/src/ui/clientFiles.js) can be fetched at their pins: rMObsidian's
-# menu entry at its commit, and rMPaprika's release zip. A pin that names a commit or a release that does not exist
-# would leave the integration's guide with a broken download. Needs curl and the network.
+# Checks the two client files the web ui offers (ui/src/ui/clientFiles.js) at their pins: rMObsidian's menu entry at
+# its commit, and rMPaprika's release zip. A pin that names a commit or a release that does not exist would leave the
+# integration's guide with a broken download. The menu entry must also have the sha256 written beside its pin and
+# read every property of the config.qml this server writes (src/obsidian/mod.rs, config_qml), so a server that writes
+# a new setting cannot offer an entry that ignores it. Needs curl, sha256sum and the network.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 js=ui/src/ui/clientFiles.js
@@ -9,18 +11,34 @@ value() { # object, key
     sed -n "/^export const $1 = {/,/^};/s/^ *$2: \"\\([^\"]*\\)\",\$/\\1/p" "$js"
 }
 ref=$(value RMOBSIDIAN ref)
+sum=$(value RMOBSIDIAN sha256)
 file=$(value RMOBSIDIAN file)
 version=$(value RMPAPRIKA version)
-if [ -z "$ref" ] || [ -z "$file" ] || [ -z "$version" ]; then
+if [ -z "$ref" ] || [ -z "$sum" ] || [ -z "$file" ] || [ -z "$version" ]; then
     echo "FAIL: could not read the pins from $js"
     exit 1
 fi
-urls=(
-    "https://raw.githubusercontent.com/MaymiPR/rMObsidian/$ref/remarkable/$file"
-    "https://github.com/MaymiPR/rMPaprika/releases/download/$version/rmpaprika-$version-remarkable.zip"
-)
+# the properties of the server's config.qml: "property string url: ..." and the like
+props=$(grep -o 'property [a-z]* [A-Za-z]*:' src/obsidian/mod.rs | awk '{print $3}' | tr -d ':' | sort -u)
+if [ -z "$props" ]; then
+    echo "FAIL: could not read the properties of config.qml from src/obsidian/mod.rs"
+    exit 1
+fi
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 rc=0
-for url in "${urls[@]}"; do
-    if curl -fsSL --retry 3 --retry-all-errors -o /dev/null "$url"; then echo "ok   $url"; else echo "FAIL $url"; rc=1; fi
-done
+entry="https://raw.githubusercontent.com/MaymiPR/rMObsidian/$ref/remarkable/$file"
+if curl -fsSL --retry 3 --retry-all-errors -o "$tmp/entry" "$entry"; then
+    echo "ok   $entry"
+    got=$(sha256sum "$tmp/entry" | cut -d' ' -f1)
+    if [ "$got" = "$sum" ]; then echo "ok   sha256 $sum"; else echo "FAIL sha256 $got, the pin says $sum"; rc=1; fi
+    for p in $props; do
+        if grep -q "\\.$p\\b" "$tmp/entry"; then echo "ok   the entry reads $p"; else echo "FAIL the entry does not read $p, which config.qml holds"; rc=1; fi
+    done
+else
+    echo "FAIL $entry"
+    rc=1
+fi
+zip="https://github.com/MaymiPR/rMPaprika/releases/download/$version/rmpaprika-$version-remarkable.zip"
+if curl -fsSL --retry 3 --retry-all-errors -o /dev/null "$zip"; then echo "ok   $zip"; else echo "FAIL $zip"; rc=1; fi
 exit $rc

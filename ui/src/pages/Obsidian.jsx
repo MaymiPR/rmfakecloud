@@ -278,7 +278,7 @@ function MenuGuide({ hasToken, lastAsked }) {
     : has ? "A config.qml was made. The reMarkable has not asked since this server started." : "Optional. Not set up.";
   return (
     <Guide id="switch" heading="Switch notes on the reMarkable" state={state} done={!!lastAsked}
-      intro={<p>Optional. Adds <strong>Edit as notebook</strong> and <strong>Back to PDF</strong> to a sent document's More menu, for the reMarkable's software {RMOBSIDIAN.software} with xovi and qt-resource-rebuilder. Without it, tag a document <strong>Edit</strong> for a notebook.</p>}>
+      intro={<p>Optional. Adds <strong>Edit as notebook</strong>, <strong>Back to PDF</strong> and <strong>Send to vault</strong> to a document's More menu, for the reMarkable's software {RMOBSIDIAN.software} with xovi and qt-resource-rebuilder. Without it, tag a document <strong>Edit</strong> for a notebook.</p>}>
       <Step n={1} name="Download the files" done={has}
         desc={<>config.qml (this server's address and a token), two icons and <a href={RMOBSIDIAN.url} target="_blank" rel="noopener noreferrer">{QMD}</a> at commit <code>{RMOBSIDIAN.ref.slice(0, 8)}</code>. A new config.qml stops the old one.</>}>
         {has
