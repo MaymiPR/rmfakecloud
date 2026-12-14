@@ -687,6 +687,21 @@ mod tests {
     }
 
     #[test]
+    fn a_root_that_is_missing_for_a_while_hides_nothing_when_it_is_back() {
+        let (_d, s) = storage();
+        let doc = upload(&s, "a.pdf", b"%PDF a");
+        assert!(s.cached_tree("u").unwrap().find_doc(&doc.id).is_ok());
+        // the root goes away (a restore, a fix by hand): the library reads as empty
+        let root = s.blob_path("u", super::super::blob::ROOT_BLOB).unwrap();
+        let away = root.with_extension("away");
+        std::fs::rename(&root, &away).unwrap();
+        assert!(s.cached_tree("u").unwrap().docs.is_empty());
+        // the same root comes back: its documents are listed again, without a restart
+        std::fs::rename(&away, &root).unwrap();
+        assert_eq!(s.cached_tree("u").unwrap().find_doc(&doc.id).unwrap().meta.document_name, "a");
+    }
+
+    #[test]
     fn readers_after_a_commit_refresh_the_cache_together() {
         let (_d, s) = storage();
         for i in 0..20 {

@@ -88,7 +88,7 @@ pub fn file_crc32c(path: &Path) -> Result<u32> {
 }
 
 impl Storage {
-    fn blob_path(&self, uid: &str, id: &str) -> Result<PathBuf> {
+    pub(crate) fn blob_path(&self, uid: &str, id: &str) -> Result<PathBuf> {
         let id = sanitize(id);
         if id.is_empty() {
             bail!("empty blob id");

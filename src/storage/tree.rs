@@ -291,7 +291,9 @@ impl HashTree {
         let (root_hash, gen) = r.root_index()?;
         if root_hash.is_empty() {
             tracing::debug!("empty root hash, empty cloud?");
+            // an empty tree belongs to no root: a root that comes back is read in full
             self.docs.clear();
+            self.hash.clear();
             self.generation = gen;
             return Ok(false);
         }
