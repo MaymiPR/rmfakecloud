@@ -75,6 +75,9 @@ pub struct Record {
     /// before the reMarkable synced) was answered by that switch already
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced: Option<String>,
+    /// pages added to the note's notebook for what is written on its PDF: page id -> the PDF page's number
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub from_pdf: BTreeMap<String, usize>,
 }
 
 impl Default for Record {
@@ -106,6 +109,7 @@ impl Default for Record {
             force: Default::default(),
             shelf: Default::default(),
             replaced: Default::default(),
+            from_pdf: Default::default(),
         }
     }
 }

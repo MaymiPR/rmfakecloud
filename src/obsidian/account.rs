@@ -107,6 +107,72 @@ pub fn page_order(content: &serde_json::Value) -> Vec<(String, String)> {
 }
 
 /// (page id, PDF page index) in order: pages added on the reMarkable have no PDF page behind them.
+/// A PDF document kept as an .rmdoc, read for what is written on it.
+pub struct KeptPdf {
+    /// (page id, the PDF page it shows from 0, its page file, its place among the document's pages from 0) for
+    /// every page that has a file
+    pub pages: Vec<(String, usize, Vec<u8>, usize)>,
+    /// each PDF page's size in points
+    pub sizes: Vec<(f64, f64)>,
+}
+
+impl KeptPdf {
+    pub fn read(kept: &[u8]) -> Result<KeptPdf> {
+        let mut zr = zip::ZipArchive::new(std::io::Cursor::new(kept))?;
+        let (mut content, mut pdf, mut rm) = (None, None, HashMap::new());
+        for i in 0..zr.len() {
+            let mut f = zr.by_index(i)?;
+            let name = f.name()?.to_string();
+            let top = !name.contains('/');
+            if !(name.ends_with(".rm") || top && (name.ends_with(".content") || name.ends_with(".pdf"))) {
+                continue;
+            }
+            let mut data = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::Read::take(&mut f, 256 << 20), &mut data)?;
+            if name.ends_with(".content") {
+                content = Some(serde_json::from_slice::<serde_json::Value>(&data)?);
+            } else if name.ends_with(".pdf") {
+                pdf = Some(data);
+            } else if let Some(pid) = name.rsplit('/').next().and_then(|n| n.strip_suffix(".rm")) {
+                rm.insert(pid.to_string(), data);
+            }
+        }
+        let content = content.ok_or_else(|| anyhow!("the kept document has no description file"))?;
+        let sizes = rmapi::export::pdf_page_sizes(&pdf.ok_or_else(|| anyhow!("the kept document has no PDF"))?)?;
+        let pages = pdf_pages(&content).into_iter().enumerate().filter_map(|(at, (pid, behind))| Some((pid.clone(), behind.filter(|b| *b < sizes.len())?, rm.remove(&pid)?, at))).collect();
+        Ok(KeptPdf { pages, sizes })
+    }
+
+    /// The kept document again with page files replaced (Some) or taken out (None), by page id.
+    pub fn with(kept: &[u8], changed: &HashMap<String, Option<Vec<u8>>>) -> Result<Vec<u8>> {
+        use std::io::Write;
+        let mut zr = zip::ZipArchive::new(std::io::Cursor::new(kept))?;
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut zw = zip::ZipWriter::new(&mut out);
+        let opts = zip::write::SimpleFileOptions::default();
+        for i in 0..zr.len() {
+            let mut f = zr.by_index(i)?;
+            let name = f.name()?.to_string();
+            if name.ends_with('/') {
+                continue;
+            }
+            let pid = name.rsplit('/').next().and_then(|n| n.strip_suffix(".rm")).filter(|_| name.contains('/'));
+            let mut data = Vec::new();
+            match pid.and_then(|p| changed.get(p)) {
+                Some(None) => continue,
+                Some(Some(new)) => data.clone_from(new),
+                None => {
+                    std::io::Read::read_to_end(&mut std::io::Read::take(&mut f, 256 << 20), &mut data)?;
+                }
+            }
+            zw.start_file(name, opts)?;
+            zw.write_all(&data)?;
+        }
+        zw.finish()?;
+        Ok(out.into_inner())
+    }
+}
+
 pub fn pdf_pages(content: &serde_json::Value) -> Vec<(String, Option<usize>)> {
     let mut cp: Vec<&serde_json::Value> = content.pointer("/cPages/pages").and_then(|p| p.as_array()).map(|a| a.iter().collect()).unwrap_or_default();
     if !cp.is_empty() {
@@ -444,6 +510,35 @@ impl Account {
         self.put_files(id, &put)?;
         self.audit(format_args!("document {id}: handwriting of {} page(s) put on it from the PDF kept with its note", on.len()));
         Ok((on, left))
+    }
+
+    /// Adds pages after a notebook's last one: (page id, page file).
+    pub fn add_pages(&mut self, id: &str, pages: &[(String, Vec<u8>)]) -> Result<()> {
+        let mut content = self.content(id)?;
+        let list = content.pointer_mut("/cPages/pages").and_then(|p| p.as_array_mut()).ok_or_else(|| anyhow!("the notebook lists no pages"))?;
+        let mut last = list.iter().filter_map(|p| p.pointer("/idx/value")?.as_str()).max().unwrap_or("").to_string();
+        let mut files = Vec::new();
+        for (pid, raw) in pages {
+            last = next_idx(&last);
+            list.push(serde_json::json!({"id": pid, "idx": {"timestamp": "1:2", "value": last}, "modifed": tree::now_millis(), "template": {"timestamp": "1:2", "value": "Blank"}}));
+            files.push((format!("{id}/{pid}.rm"), raw.clone()));
+        }
+        let count = list.iter().filter(|p| p.get("deleted").is_none()).count();
+        content["pageCount"] = count.into();
+        files.push((format!("{id}.content"), serde_json::to_vec_pretty(&content)?));
+        self.put_files(id, &files)
+    }
+
+    /// Takes pages out of a notebook, with their files.
+    pub fn drop_pages(&mut self, id: &str, pages: &[String]) -> Result<()> {
+        let mut content = self.content(id)?;
+        if let Some(list) = content.pointer_mut("/cPages/pages").and_then(|p| p.as_array_mut()) {
+            list.retain(|p| !p.get("id").and_then(|i| i.as_str()).is_some_and(|i| pages.iter().any(|x| x == i)));
+            let count = list.iter().filter(|p| p.get("deleted").is_none()).count();
+            content["pageCount"] = count.into();
+        }
+        let gone: Vec<String> = pages.iter().flat_map(|p| [format!("{id}/{p}.rm"), format!("{id}/{p}-metadata.json")]).collect();
+        self.change_files(id, &[(format!("{id}.content"), serde_json::to_vec_pretty(&content)?)], &gone)
     }
 
     /// A document kept as an .rmdoc goes into this server's archive, where the Archive page restores it. Returns its

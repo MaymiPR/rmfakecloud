@@ -357,7 +357,8 @@ impl Engine {
                     record.replaced = Some(id.clone());
                     self.notes.text.insert(rel.to_string(), shelf.base.clone());
                     self.notes.insert(rel.to_string(), record);
-                    self.say(format!("Edit: {rel}: your notebook is back on the reMarkable, with its handwriting{note_kept}"));
+                    let from_pdf = self.pdf_ink_to_pages(rel).await;
+                    self.say(format!("Edit: {rel}: your notebook is back on the reMarkable, with its handwriting{note_kept}{from_pdf}"));
                     return Ok(());
                 }
                 Err(e) => self.say(format!("Edit: {rel}: the notebook put away before can not come back ({e}); a new one is made")),
@@ -386,13 +387,139 @@ impl Engine {
             known.format_after = Some(now() + FORMAT_DELAY);
         }
         self.notes.insert(rel.to_string(), known);
+        let from_pdf = self.pdf_ink_to_pages(rel).await;
         let stand_ins = merge::split(&md).1.iter().filter(|p| p.kind != "text").count();
-        self.say(format!("Edit: {rel}: now a notebook on the reMarkable ({stand_ins} table(s), image(s) or other blocks shown as stand-ins){note_kept}"));
+        self.say(format!("Edit: {rel}: now a notebook on the reMarkable ({stand_ins} table(s), image(s) or other blocks shown as stand-ins){note_kept}{from_pdf}"));
+        Ok(())
+    }
+
+    /// What is written on the PDF kept with a note goes into the note's notebook: a page added after the text for
+    /// each PDF page with strokes on it. Returns what to say of it ("" when the PDF holds no strokes).
+    async fn pdf_ink_to_pages(&mut self, rel: &str) -> String {
+        match self.add_pdf_pages(rel).await {
+            Ok(0) => String::new(),
+            Ok(n) => format!("; what you wrote on the PDF is on {n} page(s) after the text, each in a layer named after its PDF page"),
+            Err(e) => format!("; what you wrote on the PDF could not be put into the notebook ({e}): it stays shown in the note and is on the PDF again at Back to PDF"),
+        }
+    }
+
+    async fn add_pdf_pages(&mut self, rel: &str) -> Result<usize> {
+        let known = self.notes.get(rel).cloned().ok_or_else(|| anyhow!("not sent"))?;
+        let id = known.id.clone().ok_or_else(|| anyhow!("the notebook has no id"))?;
+        let Some(kept) = self.notes.kept(&known.key, "pdf") else { return Ok(0) };
+        let pdf = super::account::KeptPdf::read(&kept)?;
+        let author = uuid::Uuid::parse_str(known.author.as_deref().unwrap_or(""))?;
+        let files = self.acc.files(&id)?;
+        // the notebook's first page gives the paper
+        let first = pdf_pages(&self.acc.content(&id)?).into_iter().next().map(|p| p.0).ok_or_else(|| anyhow!("the notebook has no page"))?;
+        let like = files.get(&format!("{id}/{first}.rm")).ok_or_else(|| anyhow!("the notebook's page has no file"))?;
+        let mut pages = Vec::new();
+        let mut from_pdf = BTreeMap::new();
+        let mut shown_as = Vec::new();
+        for (_, behind, raw, at) in &pdf.pages {
+            // a page file that cannot be read as strokes stays where it is: on the PDF
+            if let Ok(Some(page)) = super::carry::added_page(raw, pdf.sizes[*behind], behind + 1, like, author) {
+                let pid = uuid::Uuid::new_v4().to_string();
+                from_pdf.insert(pid.clone(), behind + 1);
+                pages.push((pid, page));
+                shown_as.push(at + 1);
+            }
+        }
+        if pages.is_empty() {
+            return Ok(0);
+        }
+        self.acc.add_pages(&id, &pages)?;
+        if let Some(k) = self.notes.get_mut(rel) {
+            k.from_pdf = from_pdf;
+        }
+        // the note's section shows those pages as the notebook's from now on, not a second time as the PDF's
+        if let Some(mut shown) = self.state.shown.get(&known.key).cloned() {
+            if let Some(mut form) = shown.forms.remove("pdf") {
+                form.pages.retain(|n| !shown_as.contains(n));
+                if !form.pages.is_empty() {
+                    shown.forms.insert("pdf".into(), form);
+                } else {
+                    for f in form.files.iter().filter(|f| self.exists(f)).cloned().collect::<Vec<_>>() {
+                        self.delete(&f).await?;
+                    }
+                }
+                self.state.shown.insert(known.key.clone(), shown);
+            }
+        }
+        self.save_state();
+        Ok(pages.len())
+    }
+
+    /// Before Back to PDF: what the pages added for the PDF's handwriting hold goes back to the PDF kept with the
+    /// note (a page that was written on or erased in replaces its PDF page's file; the PDF as it was stays kept as
+    /// an earlier version), and the added pages leave the notebook. With no PDF kept any more, the pages stay in
+    /// the notebook as pages of its own.
+    async fn pages_back(&mut self, rel: &str, id: &str) -> Result<()> {
+        let known = self.notes.get(rel).cloned().ok_or_else(|| anyhow!("not sent"))?;
+        if let Some(kept) = self.notes.kept(&known.key, "pdf") {
+            let pdf = super::account::KeptPdf::read(&kept)?;
+            let author = uuid::Uuid::parse_str(known.author.as_deref().unwrap_or(""))?;
+            let files = self.acc.files(id)?;
+            let there: Vec<String> = pdf_pages(&self.acc.content(id)?).into_iter().map(|p| p.0).collect();
+            let mut changed = std::collections::HashMap::new();
+            for (pid, number) in &known.from_pdf {
+                let Some((on_pdf, behind, raw, _)) = pdf.pages.iter().find(|p| p.1 + 1 == *number) else { continue };
+                // a page deleted on the reMarkable says nothing about the PDF page: that stays as it was
+                let Some(added) = files.get(&format!("{id}/{pid}.rm")).filter(|_| there.contains(pid)) else { continue };
+                match super::carry::back(added, raw, pdf.sizes[*behind], author)? {
+                    super::carry::Back::Same => {}
+                    super::carry::Back::Changed(page) => {
+                        changed.insert(on_pdf.clone(), Some(page));
+                    }
+                    super::carry::Back::Erased => {
+                        changed.insert(on_pdf.clone(), None);
+                    }
+                }
+            }
+            if !changed.is_empty() {
+                self.notes.keep(&known.key, "pdf", &super::account::KeptPdf::with(&kept, &changed)?)?;
+                self.say(format!("Edit: {rel}: what you changed on {} page(s) of the PDF's handwriting goes back onto the PDF", changed.len()));
+            }
+            self.acc.drop_pages(id, &known.from_pdf.keys().cloned().collect::<Vec<_>>())?;
+            // the note's section no longer shows them as pages of the notebook: they are the PDF's again
+            let places: Vec<usize> = there.iter().enumerate().filter(|(_, pid)| known.from_pdf.contains_key(*pid)).map(|(at, _)| at + 1).collect();
+            if let Some(mut shown) = self.state.shown.get(&known.key).cloned() {
+                if let Some(form) = shown.forms.remove("notebook") {
+                    let mut left = FormInk { id: form.id.clone(), label: form.label.clone(), ..Default::default() };
+                    for (n, file) in form.pages.iter().zip(&form.files) {
+                        if !places.contains(n) {
+                            left.pages.push(*n);
+                            left.files.push(file.clone());
+                        } else if self.exists(file) {
+                            self.delete(file).await?;
+                        }
+                    }
+                    if !left.pages.is_empty() {
+                        shown.forms.insert("notebook".into(), left);
+                    }
+                    shown.looked.remove("notebook");
+                    self.state.shown.insert(known.key.clone(), shown);
+                }
+            }
+        }
+        if let Some(k) = self.notes.get_mut(rel) {
+            k.from_pdf.clear();
+        }
+        self.save_state();
         Ok(())
     }
 
     /// Swaps the notebook on the reMarkable for the PDF, drawn from the note as it is now.
     async fn make_pdf(&mut self, rel: &str, ink: bool) -> Result<()> {
+        // the pages added for the PDF's handwriting first: they are not part of the notebook that becomes the PDF
+        let added = self.notes.get(rel).filter(|k| !k.from_pdf.is_empty()).and_then(|k| k.id.clone());
+        let ink = match added {
+            Some(id) => {
+                self.pages_back(rel, &id).await?;
+                self.acc.files(&id).is_ok_and(|files| files.iter().any(|(name, raw)| name.ends_with(".rm") && rmtext::page_text(raw).is_ok_and(|x| x.1)))
+            }
+            None => ink,
+        };
         let known = self.notes.get(rel).cloned().ok_or_else(|| anyhow!("not sent"))?;
         let path = known.path.clone();
         let folder = parent_of(&path).get(SEND_ROOT.len()..).unwrap_or("").trim_matches('/').to_string();

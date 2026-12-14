@@ -133,6 +133,25 @@ When a note is deleted, renamed or no longer sent, the drawing of its document l
 section showed of earlier documents (**Earlier PDF**, **Earlier notebook**) stays in `reMarkable/Ink/`, and the
 documents kept with the note go to **Archive**.
 
+### Handwriting from the PDF, in the notebook
+
+**Edit as notebook** puts what is written on the note's PDF into the notebook. The notebook's first page is the
+note's text. After it comes one page for each page of the PDF that has strokes on it, holding those strokes and
+nothing else, at the width of the notebook's page. The reMarkable's layers menu names their layer after the page
+they come from: **From the PDF, page 2**. The strokes are strokes: they can be erased, moved and added to.
+
+**Back to PDF** puts them back onto their page of the PDF, and the PDF has the note's pages only:
+
+- A page left as it was changes nothing on the PDF.
+- A page where something was erased or added replaces the handwriting of its PDF page with what the page shows.
+  The PDF as it was before stays kept with the note, under **Versions**.
+- A page with everything erased leaves its PDF page without handwriting.
+- A page deleted on the reMarkable leaves its PDF page as it was.
+
+While the note is a notebook, its **Handwriting** section shows those pages as the notebook's pages. Typed text on
+a PDF page, and a page file the server cannot read as strokes, do not go into the notebook: they stay on the PDF
+and return with it.
+
 ### A vault from before the Handwriting section
 
 Earlier versions of this server brought handwriting back as notes of their own: `<note> (ink).md`,
