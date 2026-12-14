@@ -9,6 +9,7 @@ import { useLiveReload } from "../ui/live";
 import { Advanced, Choice, Commands, Group, Guide, IntegrationPage, Monitor, More, Mores, NavRow, NotConnected, Row, StatusCard, Step, TabletField, Toggle, TABLET_HELP, TERMINAL_HELP } from "../ui/integration";
 import { RMOBSIDIAN, copy, downloadAll, useTablet } from "../ui/clientFiles";
 import { obsidianState } from "./integrationStates";
+import SentNotes from "./obsidian/SentNotes";
 
 // The Obsidian integration, opened from its row in Integrations. The front page says how the sync is doing, then
 // holds what most people change: the pause and the folders. The menu entries of the reMarkable are a guide that
@@ -63,7 +64,11 @@ function ListDialog({ title, text, items, extra, onClose }) {
           {items.map((it) => (
             <li key={it.key}>
               <span><strong>{it.title}</strong><small>{it.detail}</small></span>
-              {it.action && <button type="button" className="btn small" onClick={it.action.run}>{it.action.label}</button>}
+              {(it.actions || (it.action ? [it.action] : [])).length > 0 && (
+                <span className="ob-row-control">
+                  {(it.actions || [it.action]).map((x) => <button key={x.label} type="button" className="btn small" disabled={x.disabled} onClick={x.run}>{x.label}</button>)}
+                </span>
+              )}
             </li>
           ))}
         </ul>
@@ -212,6 +217,8 @@ function Status({ o, st }) {
 // What is kept with a sent note on the server: "notebook", "pdf", or one put away earlier ("pdf-1765600000").
 const versionName = (name) => (name.startsWith("notebook") ? "Notebook" : "PDF");
 const versionNote = (name) => (name.includes("-") ? "put away earlier" : name === "notebook" ? "comes back with Edit as notebook" : "its handwriting goes onto the next PDF");
+// A note's name without its folder and .md.
+const nameOf = (note) => note.split("/").pop().replace(/\.md$/, "");
 // The mark on a note whose other form is kept.
 const otherForm = (n) => {
   const other = n.notebook ? "pdf" : "notebook";
@@ -283,7 +290,7 @@ function MenuGuide({ url, hasToken, lastAsked, open, server }) {
           <p>The reMarkable's software {RMOBSIDIAN.software}, with xovi and qt-resource-rebuilder. The menu entry asks this server at <code>{url}</code>.</p>
           <p>Once the files are in place, use an entry under More and this guide says so. Steps 2 and 3 can be done again with the files you have; a new config.qml stops the old one.</p>
         </More>
-        <More label="Without the menu entry">Tag a sent document <strong>Edit</strong> on the reMarkable for a notebook, and remove the tag for the PDF. Or use the buttons under {PAGES.notes}, Sent notes.</More>
+        <More label="Without the menu entry">Tag a sent document <strong>Edit</strong> on the reMarkable for a notebook, and remove the tag for the PDF. Or click the other form of a note under {PAGES.notes}, Sent notes.</More>
         </Mores>
       </>}>
       <Step n={1} name="Download the files" done={has} desc={`config.qml, two icons and ${QMD}.`}
@@ -298,7 +305,7 @@ function MenuGuide({ url, hasToken, lastAsked, open, server }) {
           </>
           : <button type="button" className="btn primary" disabled={busy} onClick={() => get(true)}><Icon name="download" />Download the files</button>}
       </Step>
-      <Step n={2} name="Copy them to the reMarkable" done={!!lastAsked} desc="Set the reMarkable's address, then run the commands in a terminal."
+      <Step n={2} name="Copy them to the reMarkable" done={!!lastAsked} desc="Set the reMarkable's address."
         more={<><p>{TABLET_HELP}</p><p>{TERMINAL_HELP}</p></>}>
         <TabletField value={tablet} onChange={setTablet} />
         <Commands text={commands} />
@@ -320,6 +327,8 @@ export default function Obsidian() {
   const [chooser, setChooser] = useState(null);
   // sent notes with a switch or an archive under way: their buttons wait for the answer
   const [pending, setPending] = useState({});
+  // the sent note whose versions are shown
+  const [versions, setVersions] = useState(null);
   const [busy, setBusy] = useState(false);
   const [foldPlan, setFoldPlan] = useState(null);
   const load = useCallback(() => {
@@ -501,47 +510,10 @@ export default function Obsidian() {
           <Toggle label="Bring handwriting back" help="Pages you write or highlight on are shown at the end of the same note." checked={s.ink.bringBack} onChange={(v) => change({ ink: { bringBack: v } })} />
         </Group>
         {sentCount > 0 && (
-          <Group heading="Sent notes">
-            <div className="ob-text">
-              {s.paused ? "Everything is paused: turn Pause everything off to switch a note." : "Switch a note between a PDF and a notebook you can type in, or archive its copy."}
-              <More>
-                <p>Edit as notebook swaps a sent note's PDF for a notebook holding its text, which the reMarkable's keyboard can edit. What you type goes into the note. Tables, images and code show as a one-line stand-in and stay as they are.</p>
-                <p>Archive takes the copy off the reMarkable into this server's Archive. The note stays in the vault.</p>
-                <p>A note marked "+ notebook" or "+ PDF" has its other form kept on this server: a switch took it off the reMarkable with everything written on it. Versions lists what is kept. Download saves one as an .rmdoc file, which the web app's upload takes. To Archive moves one into Archive, where Restore puts it on the reMarkable as a document of its own.</p>
-              </More>
-            </div>
-            <ul className="ob-list">
-              {o.sent.map((n) => (
-                <li key={n.note}>
-                  <span>
-                    <strong>{n.note.split("/").pop().replace(/\.md$/, "")}{otherForm(n) && <span className="ob-mark" title={`${otherForm(n)} is kept with this note on the server`}>{otherForm(n)}</span>}</strong>
-                    <small>{n.path}{n.notebook ? ", open as a notebook" : ""}</small>
-                    {n.kept?.length > 0 && (
-                      <details className="ob-versions">
-                        <summary>Versions</summary>
-                        <ul>
-                          <li><span>{n.notebook ? "Notebook" : "PDF"}<small>on the reMarkable</small></span></li>
-                          {n.kept.map((k) => (
-                            <li key={k.name}>
-                              <span>{versionName(k.name)}<small>{versionNote(k.name)}, kept {ago(new Date(k.at * 1000).toISOString())}</small></span>
-                              <span className="ob-row-control">
-                                <button className="btn small" onClick={() => apiService.obsidianKept(n.note, k.name).then((blob) => saveBlob(blob, `${n.note.split("/").pop().replace(/\.md$/, "")} (${k.name}).rmdoc`)).catch((x) => toast.error(reason(x)))}>Download</button>
-                                <button className="btn small" disabled={!!pending[n.note]} onClick={() => actOn(n.note, { type: "keptToArchive", target: n.note, id: k.name })}>To Archive</button>
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
-                      </details>
-                    )}
-                  </span>
-                  <span className="ob-row-control">
-                    <button className="btn small" disabled={!!pending[n.note] || s.paused} onClick={() => actOn(n.note, { type: "switch", target: n.note, to: n.notebook ? "pdf" : "notebook" })}>{pending[n.note] === "switch" ? "Switching..." : n.notebook ? "Back to PDF" : "Edit as notebook"}</button>
-                    <button className="btn small" disabled={!!pending[n.note]} onClick={() => archive(n.note)}>{pending[n.note] === "archive" ? "Archiving..." : "Archive"}</button>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </Group>
+          <SentNotes sent={o.sent} paused={s.paused} pending={pending}
+            onSwitch={(note, to) => actOn(note, { type: "switch", target: note, to })} onArchive={archive}
+            extra={(n) => otherForm(n) && <span className="ob-mark" title={`${otherForm(n)} is kept with this note on the server`}>{otherForm(n)}</span>}
+            actions={(n) => (n.kept?.length > 0 ? [{ label: "Versions", onClick: () => setVersions(n.note) }] : [])} />
         )}
         <Group heading="Notebooks in the vault">
           <Toggle label="Let edits in the vault change the reMarkable" help="Editing the text of a page note changes the typed text on that page." more="Handwriting is never touched. A new note named like the next page (Page 05) becomes a new page." checked={s.notebooks.writeBack} onChange={(v) => change({ notebooks: { writeBack: v } })} />
@@ -582,6 +554,21 @@ export default function Obsidian() {
         <FolderDialog {...kinds[chooser]} folders={foldersOf(chooser)} current={explicitOf(chooser)} onClose={() => setChooser(null)} onSave={(d) => saveFolders(chooser, d)} />
       )}
       {compare && <Compare conflict={compare} onClose={() => setCompare(null)} onSettle={(choice) => { const c = compare; setCompare(null); act({ type: "settle", id: c.id, choice }, "Settled"); }} />}
+      {versions && (() => {
+        const n = o.sent.find((x) => x.note === versions);
+        if (!n) return null;
+        const items = [
+          { key: "now", title: n.notebook ? "Notebook" : "PDF", detail: "on the reMarkable" },
+          ...(n.kept || []).map((k) => ({
+            key: k.name, title: versionName(k.name), detail: `${versionNote(k.name)}, kept ${ago(new Date(k.at * 1000).toISOString())}`,
+            actions: [
+              { label: "Download", run: () => apiService.obsidianKept(n.note, k.name).then((blob) => saveBlob(blob, `${nameOf(n.note)} (${k.name}).rmdoc`)).catch((x) => toast.error(reason(x))) },
+              { label: "To Archive", disabled: !!pending[n.note], run: () => actOn(n.note, { type: "keptToArchive", target: n.note, id: k.name }) },
+            ],
+          })),
+        ];
+        return <ListDialog title={`Versions of ${nameOf(n.note)}`} text="Download saves a kept form as an .rmdoc file, which the web app's upload takes. To Archive moves a kept form into Archive, where Restore puts it on the reMarkable as a document of its own. It then no longer comes back with a switch." items={items} onClose={() => setVersions(null)} />;
+      })()}
       {list && <ListDialog title={list.title} text={list.text} items={list.items} extra={list.extra} onClose={() => setList(null)} />}
     </IntegrationPage>
   );

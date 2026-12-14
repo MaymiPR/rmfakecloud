@@ -17,8 +17,8 @@ content. The history of the original project before this fork is in its
   PDF** puts them back onto their PDF page with what was erased or added there, and leaves those pages out of the
   PDF. Before, the PDF's handwriting was shown in the note and waited on the server until **Back to PDF**.
 - **Obsidian:** the settings' **Sent notes** mark a note whose other form is kept on the server (**+ notebook**,
-  **+ PDF**), and **Versions** under its name lists what is kept with it. **Download** saves one as an `.rmdoc`, **To Archive**
-  moves one into **Archive**.
+  **+ PDF**), and **Versions** in its menu lists what is kept with it. **Download** saves one as an `.rmdoc`, **To
+  Archive** moves one into **Archive**.
 - **Obsidian:** a vault that still has ink notes and note folders from before the Handwriting section can be folded
   into one note per note. The Obsidian page says so, lists what would change, and folds on one button: each note's
   earlier handwriting is shown in the note, the note moves back out of its folder, and the ink notes and their
@@ -68,6 +68,10 @@ content. The history of the original project before this fork is in its
   first start, and the state as it was is kept beside it.
 - **Obsidian:** the server writes its state and its note records only when they changed. Before, both files were
   written whole after every note of every pass, which on an SD card is steady wear with nothing to save.
+- **Obsidian, Sent notes:** made for many notes. A search box, a filter by form (**All**, **PDF**, **Notebook**) and
+  one compact row per note, sorted by name, with its folder beside it and 50 notes at a time. A note's form is a
+  two-state switch: click the other side to switch it. **Archive** moved into the note's menu.
+- **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 226
 - **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 227
   units an inch. New notebook pages are its blank page, byte for byte the Paper Pro Move's.
 - **Integrations:** how an integration is doing is one dot before its name, in the list and on its page: filled when

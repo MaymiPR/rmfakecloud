@@ -498,6 +498,60 @@ with sync_playwright() as p:
     page.wait_for_selector("text=No integrations yet", timeout=15000)
     check(True, "an integration is removed")
 
+    # Sent notes, made for many: the Obsidian page with a vault's answer put in its place (no vault is needed)
+    # its own name: `sent` above is still filled by a request listener, which would add the page's requests to the list
+    notes = [{"note": "Notes/Note %02d.md" % i, "path": "Obsidian/Notes/Note %02d" % i, "notebook": i % 4 == 0, "kept": []} for i in range(1, 71)]
+    notes.append({"note": "Garden plan.md", "path": "Obsidian/Garden plan", "notebook": False, "kept": [{"name": "notebook", "size": 1000, "at": 1767250800}]})
+    vault = {"connected": True, "busy": False, "error": None, "heartbeat": "",
+             "vault": {"database": "notes", "address": "https://couch.example.com", "encrypted": False, "hiddenPaths": False},
+             "settings": {"paused": False, "conflicts": {"mode": "ask"}, "pdf": {"textSize": "medium"}, "ink": {"bringBack": True},
+                          "notebooks": {"writeBack": True, "pageImages": True}, "display": {"remarkableNumbers": False},
+                          "deletions": {"removal": "trash", "agreed": False, "copyDeleted": "keep"}},
+             "folders": {"send": [], "import": []}, "sent": notes,
+             "status": {"version": 1, "ok": True, "paused": False, "time": "2026-01-01T09:00:00", "counts": {}, "trashDays": 30,
+                        "trash": [], "notSynced": [], "conflicts": [], "log": []}}
+    actions = []
+    page.route("**/ui/api/obsidian", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(vault)))
+    page.route("**/ui/api/obsidian/action", lambda route: (actions.append(route.request.post_data_json), route.fulfill(status=200, content_type="application/json", body='{"message": "Done"}')))
+    page.goto(base + "/integrations/obsidian/notes")
+    sn = page.locator("section.sn")
+    sn.wait_for(timeout=15000)
+    check(sn.locator(".sn-list li").count() == 50 and "71 notes" in sn.locator(".sn-foot").inner_text(), "a long list of sent notes shows a page at a time")
+    sn.get_by_role("button", name="Show 21 more").click()
+    check(sn.locator(".sn-list li").count() == 71, "the rest is a click away")
+    check(sn.locator(".sn-list li strong").first.inner_text() == "Garden plan", "the notes are sorted by name")
+    sn.get_by_role("radio", name=re.compile("^Notebook")).click()
+    check(sn.locator(".sn-list li").count() == 17 and "17 of 71" in sn.locator(".sn-foot").inner_text(), "the list shows one form at a time")
+    sn.get_by_role("radio", name=re.compile("^All")).click()
+    sn.get_by_role("searchbox", name="Find a note").fill("note 07")
+    note_row = sn.locator(".sn-list li")
+    check(note_row.count() == 1 and note_row.locator("small").inner_text() == "Notes", "a search finds a note by its name, with its folder beside it")
+    form = note_row.get_by_role("group", name="Form of Note 07 on the reMarkable")
+    check(form.get_by_role("button", name="PDF").get_attribute("aria-pressed") == "true" and form.get_by_role("button", name="PDF").is_disabled(), "the form a note has is the pressed side of its switch")
+    form.get_by_role("button", name="Notebook").click()
+    page.wait_for_timeout(300)
+    check(actions and actions[-1] == {"type": "switch", "target": "Notes/Note 07.md", "to": "notebook"}, "clicking the other form switches the note")
+    shot("obsidian-sent-notes")
+    note_row.get_by_role("button", name="More for Note 07").click()
+    page.get_by_role("menuitem", name="Archive").click()
+    page.locator("dialog").get_by_role("button", name="Archive").click()
+    page.wait_for_timeout(300)
+    check(actions[-1] == {"type": "archive", "target": "Notes/Note 07.md"}, "archive waits in the note's menu, and asks first")
+    sn.get_by_role("searchbox", name="Find a note").fill("garden")
+    note_row = sn.locator(".sn-list li")
+    check(note_row.locator(".ob-mark").inner_text() == "+ notebook", "a note whose other form is kept is marked after its name")
+    note_row.get_by_role("button", name="More for Garden plan").click()
+    page.get_by_role("menuitem", name="Versions").click()
+    versions = page.locator("dialog")
+    check(versions.locator(".ob-list li").count() == 2 and "on the reMarkable" in versions.inner_text() and versions.get_by_role("button", name="Download").count() == 1, "Versions lists the form on the reMarkable and the one kept, to download")
+    versions.get_by_role("button", name="To Archive").click()
+    page.wait_for_timeout(300)
+    check(actions[-1] == {"type": "keptToArchive", "target": "Garden plan.md", "id": "notebook"}, "a kept form goes to Archive from Versions")
+    versions.get_by_role("button", name="Close").click()
+    page.unroute("**/ui/api/obsidian/action")
+    page.unroute("**/ui/api/obsidian")
+    page.goto(base + "/integrations")
+
     # Paprika: connected with the account's login (run.sh points the server at fake_paprika.py), then its page
     # gives the app on the reMarkable its settings file
     page.get_by_role("button", name="Add integration").click()
