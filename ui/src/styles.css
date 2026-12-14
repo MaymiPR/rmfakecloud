@@ -2278,6 +2278,8 @@ h1 .ig-dot {
 
 .ob-list li > .ob-row-control {
   display: flex;
+}
+
 /* ---------------------------------------------------------------- choices shown at once (no dropdowns) */
 
 .ig-options {
