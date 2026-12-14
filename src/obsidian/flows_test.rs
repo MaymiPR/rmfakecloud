@@ -488,6 +488,12 @@ async fn the_flows_against_couchdb() {
     // what is kept with the note is listed, and goes to the archive when asked
     assert_eq!(e.notes.kept_list(&key).iter().map(|k| k.0.as_str()).collect::<Vec<_>>(), ["pdf"]);
     assert!(e.kept_to_archive(note, "notebook").is_err() && e.kept_to_archive(note, "../pdf").is_err() && e.kept_to_archive("Notes/Nope.md", "pdf").is_err());
+    // downloaded, it is the whole document: an .rmdoc with the PDF and what was written on it
+    let (file, data) = e.kept_file(note, "pdf").unwrap();
+    let mut zr = zip::ZipArchive::new(std::io::Cursor::new(data)).unwrap();
+    let inside: Vec<String> = (0..zr.len()).map(|i| zr.by_index(i).unwrap().name().unwrap().to_string()).collect();
+    assert!(file == "Carry (pdf).rmdoc" && inside.contains(&format!("{}.pdf", third.id)) && inside.contains(&format!("{}/{added}.rm", third.id)), "{file} {inside:?}");
+    assert!(e.kept_file(note, "notebook").is_err() && e.kept_file(note, "../../config").is_err() && e.kept_file("Notes/Nope.md", "pdf").is_err());
     assert_eq!(e.kept_to_archive(note, "pdf").unwrap(), "Carry");
     assert!(e.notes.kept_list(&key).is_empty() && e.acc.list().unwrap().docs[doc_at].id == fourth.id, "{:?}", e.log);
     st.delete_archived(uid, &third.id).expect("the PDF with the added page is in the server's archive");

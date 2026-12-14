@@ -367,6 +367,7 @@ mod tests {
         // the sent notes are records now, saved; what the vault side alone knows stays in the state
         assert!(notes.len() == 5 && notes.exists() && notes.text.len() == 1);
         assert!(state.notebooks.len() == 1 && state.ink.len() == 2 && state.note_folders.len() == 2 && state.trash.len() == 1 && state.done.len() == 1);
+        assert!(state.conflicts.len() == 1 && state.conflicts[0].copy == "Notes/Trip (copy).md" && state.approved == ["w1a2b3c4d5"]);
         let now: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
         assert!(now.get("sent").is_none() && now.get("edit_base").is_none() && now["notebooks"].as_object().unwrap().len() == 1, "{now}");
         // the file as it was is kept

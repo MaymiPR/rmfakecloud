@@ -203,6 +203,10 @@ class ApiServices {
     return fetch(`${constants.ROOT_URL}/paprika/token`, { method: "POST", headers: this.header() })
       .then(async (r) => { await handleError(r); return r.json(); });
   }
+  obsidianKept(note, name) {
+    return fetch(`${constants.ROOT_URL}/obsidian/kept/${encodeURIComponent(name)}?note=${encodeURIComponent(note)}`, { headers: this.header() })
+      .then(async (r) => { await handleError(r); return r.blob(); });
+  }
   obsidianFoldPlan() { return this.getJson("obsidian/fold"); }
   obsidianFold() {
     return fetch(`${constants.ROOT_URL}/obsidian/fold`, { method: "POST", headers: this.header() })
