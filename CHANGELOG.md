@@ -44,6 +44,8 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Obsidian:** the server writes its state and its note records only when they changed. Before, both files were
+  written whole after every note of every pass, which on an SD card is steady wear with nothing to save.
 - **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 226
   units an inch. New notebook pages are its blank page, byte for byte the Paper Pro Move's.
 - **Obsidian:** what is written on a note's PDF stays on the PDF. When the note changes, and at **Back to PDF**
@@ -111,6 +113,9 @@ content. The history of the original project before this fork is in its
   gone; the reMarkable showed them in its trash and could not delete them. Such entries, whose folder no longer
   exists, now show in the web ui's trash, and **Empty trash** removes them. Deleting a folder forever removes what
   is in it too. The log names every entry removed.
+- **Obsidian:** a state or records file that is there and cannot be read no longer counts as empty. The vault's
+  sync stops with the file's name and the reason, and the file is left as it is; before, everything was brought
+  in and sent again and the file was written over.
 - One document whose files cannot be read (a missing blob, an unreadable `.metadata`) no longer blocks every web
   ui, Obsidian and Paprika change of its user: it is kept as it is, and the log names it with the reason.
 - **Obsidian:** the plugin's **Edit as notebook** on a note that has not reached the reMarkable yet (one written a
