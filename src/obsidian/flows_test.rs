@@ -1006,3 +1006,74 @@ async fn pdf_handwriting_goes_into_the_notebook_and_back() {
     let third = e.acc.list().unwrap().docs[doc_at].clone();
     assert!(e.acc.files(&third.id).unwrap()[&format!("{}/{written}.rm", third.id)] == before && e.log.iter().filter(|l| l.contains("what you changed on")).count() == said, "{:?}", e.log);
 }
+
+/// Handwriting stays on its page of the PDF when the note is edited. When the page holds mostly other words by
+/// then, the note's section says so beside the page.
+#[tokio::test]
+async fn a_page_whose_text_changed_a_lot_is_marked() {
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, encrypt: true, passphrase: "flow-pass".into(), use_path_obfuscation: true, e2ee_algorithm: "v2".into(), ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "erin";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    e.vault.write(SETTINGS_FILE, serde_json::json!({"send": {"Notes": true}}).to_string().as_bytes(), OLD).await.unwrap();
+
+    let (note, doc_at) = ("Notes/Moved.md", "Obsidian/Notes/Moved");
+    e.vault.write(note, b"Pack the bags, book the train and call the hotel before Friday.", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let first = e.acc.list().unwrap().docs[doc_at].clone();
+    let written = "cdcdcdcd-0000-0000-0000-000000000001";
+    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let mut content = e.acc.content(&first.id).unwrap();
+    content["cPages"] = serde_json::json!({"pages": [{"id": written, "idx": {"timestamp": "1:2", "value": "ba"}, "redir": {"timestamp": "1:1", "value": 0}}]});
+    e.acc.put_files(&first.id, &[(format!("{}/{written}.rm", first.id), ink), (format!("{}.content", first.id), content.to_string().into_bytes())]).unwrap();
+    e.run_once().await.unwrap();
+    let page = "Page 1\n![[reMarkable/Ink/Notes/Moved/PDF.pdf#page=1]]";
+    const SAYS: &str = "Page 1 (the note's text on this page has changed a lot since you wrote on it)\n![[reMarkable/Ink/Notes/Moved/PDF.pdf#page=1]]";
+    assert!(e.read_text(note).await.unwrap().contains(page), "{:?}", e.log);
+
+    // a few words changed: the handwriting is on the new PDF's page, and nothing is said
+    let text = e.read_text(note).await.unwrap();
+    e.vault.write(note, text.replace("before Friday", "before next Friday").as_bytes(), OLD).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    let second = e.acc.list().unwrap().docs[doc_at].clone();
+    let text = e.read_text(note).await.unwrap();
+    assert!(second.id != first.id && e.acc.files(&second.id).unwrap().contains_key(&format!("{}/{written}.rm", second.id)) && text.contains(page) && !text.contains("changed a lot"), "{text} {:?}", e.log);
+
+    // the page's text replaced: the handwriting is still on the page, and the note says what it sits over is other text
+    let section = text[text.find("%% reMarkable handwriting").unwrap()..].to_string();
+    e.vault.write(note, format!("Minutes of the yearly meeting: budget, elections and a new roof for the club house.\n\n{section}").as_bytes(), OLD).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    let third = e.acc.list().unwrap().docs[doc_at].clone();
+    let text = e.read_text(note).await.unwrap();
+    assert!(third.id != second.id && e.acc.files(&third.id).unwrap().contains_key(&format!("{}/{written}.rm", third.id)) && text.contains(SAYS), "{text} {:?}", e.log);
+    assert!(e.read_note(note).await.unwrap().starts_with("Minutes of the yearly meeting"));
+    // it stays said through further passes and a further small edit, and the note's own text is not touched by it
+    e.vault.write(note, text.replace("a new roof", "a new red roof").as_bytes(), OLD).await.unwrap();
+    for _ in 0..3 {
+        e.run_once().await.unwrap();
+    }
+    let text = e.read_text(note).await.unwrap();
+    assert!(text.contains(SAYS) && text.matches("changed a lot").count() == 1 && e.read_note(note).await.unwrap().contains("a new red roof") && !e.log.iter().any(|l| l.contains("ERROR")), "{text} {:?}", e.log);
+
+    // the text as it was when the page was written on: nothing is said any more
+    e.vault.write(note, format!("Pack the bags, book the train and call the hotel before Friday.\n\n{}", &text[text.find("%% reMarkable handwriting").unwrap()..]).as_bytes(), OLD).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    let text = e.read_text(note).await.unwrap();
+    assert!(text.contains(page) && !text.contains("changed a lot"), "{text} {:?}", e.log);
+}

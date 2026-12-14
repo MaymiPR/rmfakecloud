@@ -28,7 +28,7 @@ const END: &str = "%% end of reMarkable handwriting";
 const END_LINE: &str = "%% end of reMarkable handwriting %%";
 
 /// The pages written on in one form of a note's document.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shown {
     /// "notebook" or "pdf"
     pub form: String,
@@ -36,6 +36,30 @@ pub struct Shown {
     pub label: String,
     /// page number -> what the note embeds for it (a vault path, with `#page=N` for a page of a PDF)
     pub pages: Vec<(usize, String)>,
+    /// pages whose text has changed a lot since they were written on: said beside the page's name
+    pub moved: Vec<usize>,
+}
+
+/// What is said beside the name of a page whose text is mostly other words than when it was written on.
+const MOVED: &str = " (the note's text on this page has changed a lot since you wrote on it)";
+
+/// The words of a page's text, kept small: each word as four hex digits of a hash, sorted, each once.
+pub fn words(text: &str) -> String {
+    use sha1::{Digest, Sha1};
+    let set: std::collections::BTreeSet<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| hex::encode(&Sha1::digest(w.to_lowercase().as_bytes())[..2]))
+        .collect();
+    set.into_iter().collect::<Vec<_>>().join("")
+}
+
+/// True when fewer than half of the words of either page are on both (`a`, `b` as `words` gives them).
+pub fn mostly_other_words(a: &str, b: &str) -> bool {
+    let set = |s: &str| -> std::collections::BTreeSet<String> { s.as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).to_string()).collect() };
+    let (a, b) = (set(a), set(b));
+    let all = a.union(&b).count();
+    all > 0 && a.intersection(&b).count() * 2 < all
 }
 
 /// A note's text as it is in the vault, in two parts: the user's own text, and the section as it stands ("" when the
@@ -94,6 +118,7 @@ pub fn split(text: &str) -> (String, String) {
 
 /// True for a line the server writes inside its section.
 fn own_line(line: &str) -> bool {
+    let line = line.strip_suffix(MOVED).unwrap_or(line);
     let page = |s: &str| s.strip_prefix("age ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
     line.is_empty()
         || line == "## Handwriting"
@@ -130,7 +155,7 @@ pub fn section(forms: &[Shown]) -> String {
                 _ => format!("PDF, page {n}"),
             };
             out.push(String::new());
-            out.push(page);
+            out.push(if f.moved.contains(n) { format!("{page}{MOVED}") } else { page });
             out.push(format!("![[{embed}]]"));
         }
     }
@@ -165,7 +190,7 @@ mod tests {
     use super::*;
 
     fn pages() -> Vec<Shown> {
-        vec![Shown { form: "notebook".into(), label: String::new(), pages: vec![(2, "reMarkable/Ink/Notes/Trip/Notebook page 02.svg".into())] }]
+        vec![Shown { form: "notebook".into(), pages: vec![(2, "reMarkable/Ink/Notes/Trip/Notebook page 02.svg".into())], ..Default::default() }]
     }
 
     #[test]
@@ -211,10 +236,17 @@ mod tests {
     #[test]
     fn both_forms_are_named_when_both_have_handwriting() {
         let mut forms = pages();
-        forms.push(Shown { form: "pdf".into(), label: String::new(), pages: vec![(1, "reMarkable/Ink/Notes/Trip/PDF.pdf#page=1".into())] });
+        forms.push(Shown { form: "pdf".into(), pages: vec![(1, "reMarkable/Ink/Notes/Trip/PDF.pdf#page=1".into())], ..Default::default() });
         let sec = section(&forms);
         assert!(sec.contains("Notebook, page 2\n![[reMarkable/Ink/Notes/Trip/Notebook page 02.svg]]") && sec.contains("PDF, page 1\n![[reMarkable/Ink/Notes/Trip/PDF.pdf#page=1]]"), "{sec}");
-        assert_eq!(section(&[Shown { form: "pdf".into(), label: String::new(), pages: vec![] }]), "");
+        assert_eq!(section(&[Shown { form: "pdf".into(), ..Default::default() }]), "");
+        // a page whose text is mostly other words now says so, and the section is still the server's
+        forms[1].moved = vec![1];
+        let sec = section(&forms);
+        assert!(sec.contains("PDF, page 1 (the note's text on this page has changed a lot since you wrote on it)\n![["), "{sec}");
+        assert_eq!(split(&join("Text\n", &sec)).0, "Text\n");
+        let (was, now, other) = (words("Pack the bags, book the train."), words("Pack the bags and book the night train"), words("Something else entirely stands here now"));
+        assert!(!mostly_other_words(&was, &now) && mostly_other_words(&was, &other) && !mostly_other_words(&was, &was) && !mostly_other_words("", ""));
     }
 
     /// Finding 3 of the data-loss review: text was cut off from a marker that no section followed.

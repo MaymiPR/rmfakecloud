@@ -120,6 +120,12 @@ A note's PDF is drawn again whenever the note changes, and at **Back to PDF**. W
 put on the new one, each page's handwriting on the page of the same number. The handwriting does not move with the
 text: where the note grew or shrank above it, it sits over other lines than before.
 
+The note says when that has gone far. The server keeps the words that were on a page when it first saw handwriting
+there. When fewer than half of the words on the page now and then are the same, the page's line in the
+**Handwriting** section reads **Page 2 (the note's text on this page has changed a lot since you wrote on it)**.
+The handwriting itself is not changed or moved. The line loses the remark when the page holds mostly the same
+words again.
+
 Handwriting has no page on the new PDF when its page lies past the new PDF's end, or was added on the reMarkable
 between the PDF's own pages. That handwriting stays in the note, under **Earlier PDF, page N**, and the PDF it is on
 is kept with the note on this server. The log's line for the note says which pages.

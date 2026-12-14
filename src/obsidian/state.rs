@@ -208,6 +208,13 @@ pub struct FormInk {
     /// what the section calls it, for handwriting of a document that is no longer on the reMarkable ("Earlier PDF")
     #[serde(skip_serializing_if = "String::is_empty")]
     pub label: String,
+    /// for a note's PDF: page -> the words that were on the page when it was first seen written on (as
+    /// `inknote::words` keeps them)
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub under: BTreeMap<usize, String>,
+    /// the pages whose text is mostly other words now: the handwriting sits over text it was not written on
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moved: Vec<usize>,
 }
 
 /// A note's handwriting section: what it shows of each form ("notebook", "pdf"), and of documents that are no

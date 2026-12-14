@@ -87,6 +87,39 @@ impl Engine {
         super::engine::heavy(|| mdpdf::render(&p, &mdpdf::Files { paths: &paths, data: &data }, stem_of(rel), &self.settings.text_size))
     }
 
+    /// The text on each page of the note's PDF, as it is drawn now.
+    async fn note_page_texts(&self, rel: &str) -> Result<Vec<String>> {
+        let text = self.read_note(rel).await?;
+        let (p, paths, data) = self.prepared(rel, &text).await?;
+        Ok(super::engine::heavy(|| mdpdf::render_pages(&p, &mdpdf::Files { paths: &paths, data: &data }, stem_of(rel), &self.settings.text_size))?.1)
+    }
+
+    /// For the handwriting on a note's PDF: the words each page held when it was first seen written on are kept. The
+    /// PDF is drawn again when the note changes and the handwriting stays on its page: a page that holds mostly
+    /// other words by then is marked, so the note says the handwriting may sit over text it was not written on.
+    /// `was` is the form as the section showed it before, `sent` the hash of the note the PDF was drawn from.
+    async fn mark_moved(&self, rel: &str, sent: &str, was: FormInk, entry: &mut FormInk) {
+        entry.under = was.under.into_iter().filter(|(p, _)| entry.pages.contains(p)).collect();
+        entry.moved = was.moved.into_iter().filter(|p| entry.pages.contains(p)).collect();
+        let look = was.id != entry.id || entry.pages.iter().any(|p| !entry.under.contains_key(p));
+        // only while the PDF on the reMarkable is the note as it is now
+        if !look || !self.note_hash(rel).await.is_ok_and(|h| h == sent) {
+            return;
+        }
+        let Ok(texts) = self.note_page_texts(rel).await else { return };
+        entry.moved.clear();
+        for p in entry.pages.clone() {
+            let now = texts.get(p - 1).map(|t| inknote::words(t)).unwrap_or_default();
+            match entry.under.get(&p) {
+                Some(then) if inknote::mostly_other_words(then, &now) => entry.moved.push(p),
+                Some(_) => {}
+                None => {
+                    entry.under.insert(p, now);
+                }
+            }
+        }
+    }
+
     /// Draws the note and puts it on the reMarkable. Returns its path there and what was done.
     pub async fn send_note(&mut self, rel: &str, folder: &str) -> Result<(String, String)> {
         let pdf = self.note_pdf(rel).await?;
@@ -183,7 +216,7 @@ impl Engine {
         let data = self.read(&file).await?;
         self.write(&to, &data).await?;
         self.delete(&file).await?;
-        shown.forms.insert(name, FormInk { id: was.id, pages: left.to_vec(), files: vec![to], label });
+        shown.forms.insert(name, FormInk { id: was.id, pages: left.to_vec(), files: vec![to], label, ..Default::default() });
         shown.looked.remove("pdf");
         self.state.shown.insert(key.to_string(), shown);
         Ok(())
@@ -1095,7 +1128,11 @@ impl Engine {
                     for f in have.iter().flat_map(|h| h.files.iter()).filter(|f| !files.contains(f) && self.exists(f)).cloned().collect::<Vec<_>>() {
                         self.delete(&f).await?;
                     }
-                    shown.forms.insert(form.clone(), FormInk { id: node.id.clone(), pages, files, label: String::new() });
+                    let mut entry = FormInk { id: node.id.clone(), pages, files, ..Default::default() };
+                    if form == "pdf" {
+                        Box::pin(self.mark_moved(rel, &k.hash, have.clone().unwrap_or_default(), &mut entry)).await;
+                    }
+                    shown.forms.insert(form.clone(), entry);
                     self.say(format!("Ink: {rel}: handwriting brought into the note"));
                 } else if let Some(h) = have.filter(|h| h.id == node.id) {
                     // this document's handwriting was erased. What an earlier document of this form held (one put
@@ -1201,7 +1238,7 @@ fn section_forms(shown: &super::state::NoteInk, live: Option<&str>) -> Vec<inkno
                 true => f.pages.iter().map(|n| (*n, format!("{}#page={n}", f.files[0]))).collect(),
                 false => f.pages.iter().cloned().zip(f.files.iter().cloned()).collect(),
             };
-            forms.push(inknote::Shown { form: form.to_string(), label: f.label.clone(), pages });
+            forms.push(inknote::Shown { form: form.to_string(), label: f.label.clone(), pages, moved: f.moved.clone() });
         }
     }
     forms

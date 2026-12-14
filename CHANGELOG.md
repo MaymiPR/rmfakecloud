@@ -9,6 +9,9 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **Obsidian:** the note says when the text under handwriting has changed a lot. Handwriting stays on its page of
+  the PDF when the note is edited; when fewer than half of that page's words are the ones it was written over, the
+  page's line in the **Handwriting** section says so.
 - **Obsidian:** **Edit as notebook** brings what is written on the note's PDF into the notebook, as strokes: one
   page after the text for each PDF page that was written on, in a layer named **From the PDF, page N**. **Back to
   PDF** puts them back onto their PDF page with what was erased or added there, and leaves those pages out of the
