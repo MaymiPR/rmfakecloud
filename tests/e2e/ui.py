@@ -41,8 +41,8 @@ with sync_playwright() as p:
     def row(name):
         return page.locator("tr", has_text=name).first
 
-    def kind(name):
-        page.locator("dialog").get_by_role("radio", name=name, exact=True).click()
+    def kind(name, exact=False):
+        page.locator("dialog").get_by_role("radio", name=name, exact=exact).click()
 
     def row_action(name, action):
         row(name).get_by_role("button", name="Actions for " + name).click()
@@ -425,7 +425,7 @@ with sync_playwright() as p:
     check(page.locator("dialog").get_by_role("button", name="Connect Google Drive").is_disabled(), "and it can not be connected yet")
     kind("Slack")
     check(page.locator("dialog input[name=accesstoken]").count() == 1 and page.locator("dialog input[name=channel]").count() == 1, "Slack asks for a bot token and a channel")
-    kind("Obsidian vault")
+    kind("Obsidian vault", exact=True)  # not "Obsidian vault inbox"
     check(page.locator("dialog input[name=name]").count() == 0 and page.locator("dialog .setup .setup-steps li").count() == 3, "an Obsidian vault is connected with LiveSync's setup URI, explained in three steps")
     page.locator("dialog textarea[name=setupuri]").fill("https://example.com/not-a-setup-uri")
     page.locator("dialog").get_by_role("button", name="Connect the vault").click()
