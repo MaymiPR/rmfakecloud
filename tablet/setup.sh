@@ -6,12 +6,15 @@
 #   sh homecloud-setup.sh --repair [--upstream URL]   after a software update: the cloud proxy only
 #
 # Every write is printed first and done only after "y". It writes under /home/root, and runs the cloud proxy's own
-# installer (/home/root/rmfakecloud/install.sh), which writes /etc/hosts and the system's certificate store. It never
-# touches the bootloader, the partitions, the A/B slots, the update mechanism or the firmware.
+# installer (/home/root/rmfakecloud/install.sh), which writes /etc/hosts and the system's certificate store, and on a
+# Paper Pro leaves the system partition writable: Vellum's mount-restore, where it is installed, then makes it
+# read-only again. It never touches the bootloader, the partitions, the A/B slots, the update mechanism or the
+# firmware.
 #
 # The server appends the patches it serves after the "exit" at the end, each under a line "#==> <name>".
 set -eu
 
+# the address the web ui was opened at, or the server's STORAGE_URL; empty when both are names the proxy answers for
 SERVER='@SERVER@'
 # HOMECLOUD_ROOT and HOMECLOUD_TTY are for the server's own test, which runs this in a folder with answers from a file
 ROOT=${HOMECLOUD_ROOT:-}
@@ -19,6 +22,7 @@ TTY=${HOMECLOUD_TTY:-/dev/tty}
 XOVI=$ROOT/home/root/xovi/exthome/qt-resource-rebuilder
 PROXY=$ROOT/home/root/rmfakecloud
 PAIR=$ROOT/home/root/.config/homecloud/pair-code
+RESTORE=$ROOT/home/root/.vellum/bin/mount-restore
 SELF=$0
 
 repair=no
@@ -41,6 +45,24 @@ ask() {
     answer=''
     read -r answer <&3 || true
     case $answer in y | Y | yes | YES) return 0 ;; *) say "Skipped."; return 1 ;; esac
+}
+# whether the proxy answers for this address itself: one of reMarkable's cloud names, which its installer points at
+# 127.0.0.1 in /etc/hosts, or the reMarkable itself. Passing everything on to it would pass it to the proxy again.
+redirected() {
+    h=${1#*://}
+    h=${h%%[/?#]*}
+    h=${h##*@}
+    case $h in
+        \[*) h=${h#\[}; h=${h%%]*} ;;
+        *) h=${h%%:*} ;;
+    esac
+    h=$(printf '%s' "${h%.}" | tr '[:upper:]' '[:lower:]')
+    case $h in
+        '' | appspot.com | *.appspot.com | remarkable.com | *.remarkable.com | remarkable.engineering | \
+            *.remarkable.engineering | rmfakecloud.localhost | *.rmfakecloud.localhost | localhost | *.localhost | \
+            127.* | ::1 | 0.0.0.0) return 0 ;;
+    esac
+    return 1
 }
 # a file appended by the server
 part() { awk -v f="$1" '/^#==> /{p = ($2 == f); next} p' "$SELF"; }
@@ -76,14 +98,38 @@ if [ ! -x "$PROXY/install.sh" ]; then
     say "   $PROXY/install.sh is not there. Install rmfakecloud-proxy first, as docs/remarkable/setup.md says, then run"
     say "   this again."
 else
-    if [ -z "$upstream" ]; then
-        printf 'The address the proxy passes everything on to [%s]: ' "$SERVER"
-        read -r upstream <&3 || true
-        upstream=${upstream:-$SERVER}
+    say "   The proxy answers for reMarkable's cloud names itself, so it needs the server by another name: its address"
+    say "   on your network or Tailscale (for example http://192.0.2.10:3000), or a host name that is not reMarkable's."
+    if [ -n "$upstream" ] && redirected "$upstream"; then
+        say "   $upstream is one of the names the proxy answers for itself: it would pass everything on to itself."
+        upstream=''
     fi
-    if ask "Run $PROXY/install.sh install $upstream (it writes /etc/hosts, the trust store and the proxy's service)."; then
+    while [ -z "$upstream" ]; do
+        if [ -n "$SERVER" ]; then
+            printf 'The address the proxy passes everything on to [%s]: ' "$SERVER"
+        else
+            printf 'The address the proxy passes everything on to: '
+        fi
+        typed=''
+        read -r typed <&3 || { upstream=${typed:-$SERVER}; break; }
+        upstream=${typed:-$SERVER}
+        [ -n "$upstream" ] || break
+        if redirected "$upstream"; then
+            say "   $upstream is one of the names the proxy answers for itself: it would pass everything on to itself."
+            upstream=''
+        fi
+    done
+    if [ -z "$upstream" ] || redirected "$upstream"; then
+        say "   No address. The proxy step is skipped: run this again with --upstream and the server's address."
+    elif [ -x "$RESTORE" ]; then
+        if ask "Run $PROXY/install.sh install $upstream (it writes /etc/hosts, the trust store and the proxy's service), then $RESTORE (the system partition read-only again)."; then
+            "$PROXY/install.sh" install "$upstream"
+            "$RESTORE"
+            say "Done."
+        fi
+    elif ask "Run $PROXY/install.sh install $upstream (it writes /etc/hosts, the trust store and the proxy's service)."; then
         "$PROXY/install.sh" install "$upstream"
-        say "Done."
+        say "Done. $RESTORE is not there: on a Paper Pro the system partition stays writable until the next restart."
     fi
 fi
 

@@ -102,8 +102,16 @@ the pairing code. The script prints each change and makes it only after `y`:
 
 1. the Home cloud panel and pairing patches into xovi's `qt-resource-rebuilder` folder, when xovi is there;
 2. the cloud proxy's step, `/home/root/rmfakecloud/install.sh install <address>`, which writes the hosts entries, the
-   certificate authority and the proxy's service, with the address it asks for (this server's, by default);
+   certificate authority and the proxy's service, then, where Vellum is installed, `/home/root/.vellum/bin/mount-restore`,
+   which makes the system partition read-only again after the installer; the address is the one it asks for, or
+   `--upstream <address>`;
 3. the pairing code into `/home/root/.config/homecloud/pair-code`, for the pairing patch.
+
+The proxy passes everything on to that address, so it is never one of the names above, which the proxy answers for
+itself: the script refuses them and asks again. It offers the address the web ui was opened at, or else `STORAGE_URL`,
+when that is not one of those names; with the web ui opened at one and `STORAGE_URL` at its default
+(`https://local.appspot.com`), it offers none, and the server's address on your network or Tailscale is typed in,
+for example `http://192.0.2.10:3000`.
 
 It never touches the bootloader, the partitions, the update mechanism or the firmware. **Repair after update** runs
 step 2 only, `sh /home/root/homecloud-setup.sh --repair`: a software update replaces the hosts file and the
