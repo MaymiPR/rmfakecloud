@@ -50,6 +50,14 @@ impl Engine {
 
     /// The note's text plus the files it shows, so a changed image counts as an edit; a changed text size too.
     pub async fn note_hash(&self, rel: &str) -> Result<String> {
+        // worked out once per revision of the note, while the files it shows and the text size stay as they were
+        let rev = self.index.get(rel).map(|e| e.rev.clone()).unwrap_or_default();
+        if let Some(known) = self.seen.lock().unwrap().hashes.get(rel) {
+            let same_files = known.used.iter().all(|(f, m)| self.index.get(f).map(|e| e.mtime) == Some(*m));
+            if !rev.is_empty() && known.rev == rev && known.text_size == self.settings.text_size && known.paths_gen == self.paths_gen && same_files {
+                return Ok(known.hash.clone());
+            }
+        }
         let text = self.read_note(rel).await?;
         let paths: Vec<String> = self.index.keys().cloned().collect();
         let none = HashMap::new();
@@ -58,14 +66,21 @@ impl Engine {
         let mut used = p.used.clone();
         used.sort();
         used.dedup();
+        let mut shown = Vec::new();
         for f in used {
             let m = self.index.get(&f).map(|e| e.mtime).unwrap_or(0);
             h.push_str(&format!("{f}:{m}"));
+            shown.push((f, m));
         }
         if self.settings.text_size != "medium" {
             h.push_str(&format!("text size:{}", self.settings.text_size));
         }
-        Ok(sha1_hex(h.as_bytes()))
+        let hash = sha1_hex(h.as_bytes());
+        // a file the note names that is not in the vault has no time to compare: such a note is read each time
+        if !rev.is_empty() && shown.iter().all(|(f, _)| self.exists(f)) {
+            self.seen.lock().unwrap().hashes.insert(rel.to_string(), NoteHash { rev, hash: hash.clone(), text_size: self.settings.text_size.clone(), paths_gen: self.paths_gen, used: shown });
+        }
+        Ok(hash)
     }
 
     async fn note_pdf(&self, rel: &str) -> Result<Vec<u8>> {
