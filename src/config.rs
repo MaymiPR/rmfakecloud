@@ -50,7 +50,13 @@ pub struct Config {
     pub mqtt_port: String,
     pub ice_servers: Vec<Value>,
     pub hash_schema_version: String,
+    /// The recipient that "Send by email" on the reMarkable writes into the user's Obsidian vault instead of mailing.
+    pub vault_email: String,
 }
+
+/// The vault address unless `RM_VAULT_EMAIL` names another: `.invalid` is reserved (RFC 2606), so it is never a
+/// real mailbox.
+pub const VAULT_EMAIL: &str = "obsidian@vault.invalid";
 
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
@@ -183,6 +189,14 @@ impl Config {
             other => bail!("HASH_SCHEMA_VERSION must be either '3' or '4', got: {other}"),
         };
 
+        let vault_email = match env("RM_VAULT_EMAIL").trim() {
+            "" => VAULT_EMAIL.to_string(),
+            v => match crate::email::parse_address(v) {
+                Ok(a) => a.address.to_lowercase(),
+                Err(_) => bail!("RM_VAULT_EMAIL must be an e-mail address, got: {v}"),
+            },
+        };
+
         Ok(Config {
             port,
             storage_url,
@@ -204,6 +218,7 @@ impl Config {
             listen_address,
             ice_servers,
             hash_schema_version,
+            vault_email,
         })
     }
 
@@ -309,6 +324,8 @@ Emails, smtp:
 	RM_SMTP_INSECURE_TLS	don't check the server certificate (not recommended)
 	RM_SMTP_HELO	custom HELO (if your email server needs it)
 	RM_SMTP_FROM	override the email's From:
+	RM_VAULT_EMAIL	the address that puts what the tablet sends by email into the user's Obsidian vault
+			(default: obsidian@vault.invalid)
 
 Events and storage (all optional):
 	RM_PAGE_SIZE	paper assumed for pages that do not state their size, e.g. 954x1696 (Paper Pro Move), 1620x2160 (Paper Pro); default 1404x1872
@@ -355,6 +372,7 @@ impl Config {
             listen_address: std::net::Ipv4Addr::LOCALHOST.into(),
             ice_servers: Vec::new(),
             hash_schema_version: "3".into(),
+            vault_email: VAULT_EMAIL.into(),
         }
     }
 }

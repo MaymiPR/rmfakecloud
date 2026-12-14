@@ -469,6 +469,13 @@ export default function Obsidian() {
         <NavRow icon="doc" name={PAGES.notes} desc={`${sentCount === 1 ? "1 sent note" : `${sentCount} sent notes`}, text size ${s.pdf.textSize}`} onOpen={() => go("notes")} />
         <NavRow icon="trash" name={PAGES.removing} desc={`${removal === "permanent" ? "Deleted for good" : "Moved to the trash"}, ${vaultTrash.length} in the trash${notSynced ? `, ${notSynced} no longer synced` : ""}`} onOpen={() => go("removing")} />
       </Group>
+      {o.inbox && (
+        <Group>
+          <Row name="Send by email to the vault" desc={`${o.inbox.email}: on the reMarkable, Share, Send by email to this address puts the PDF or the pages, drawn by the reMarkable itself, into ${o.inbox.folder}. The reMarkable remembers the address after the first time.`}>
+            <button type="button" className="btn" onClick={() => copy(o.inbox.email)}>Copy</button>
+          </Row>
+        </Group>
+      )}
       {o.switch && <MenuGuide hasToken={o.switch.token} lastAsked={o.switch.lastAsked} />}
       <Advanced id="vault">
         <Choice label="When a note changes in both places" help="For changes made before the two could sync, for example while the reMarkable was offline." value={s.conflicts.mode} options={CONFLICT_MODES} onChange={(v) => change({ conflicts: { mode: v } })} />
