@@ -1,22 +1,24 @@
 ; Home cloud: the reMarkable's Settings, Cloud, for a tablet that syncs with rmfakecloud-rs. The reMarkable's own
-; "Cloud connection" panel is titled "Home cloud" and its "Check sync" button "Sync now"; what it does, its
-; description and the result it shows stay the reMarkable's. Under it, a panel "Server" shows whether the server
-; answers and its version, and a panel "Obsidian sync" holds the switch that pauses the server's Obsidian sync.
+; "Cloud connection" panel is titled "Home cloud", its "Check sync" button "Sync now", and its description is the
+; server's line ("rmfakecloud: online (1.1.0, 450659f)"); what the button does and the result it shows stay the
+; reMarkable's. Under it, a panel "Obsidian sync" says how the server's Obsidian sync stands and holds its switch
+; (on while it runs, off while it is paused); it shows only for an account with a linked vault.
 ;
 ; For reMarkable software 3.29.1.0 only. Needs xovi with qt-resource-rebuilder.
 ; Install: copy this file to /home/root/xovi/exthome/qt-resource-rebuilder/ and restart xovi.
 ; Remove:  delete the file and restart xovi.
 ;
 ; The server's address and token are those of the Obsidian menu entry, read from
-; /home/root/.config/rmobsidian/config.qml (the web ui's Obsidian page makes it). Without that file the panel says
-; that it found no server settings.
+; /home/root/.config/rmobsidian/config.qml (the web ui's Obsidian page makes it). Without that file the panel keeps
+; the reMarkable's own description.
 ;
 ; Hook points, checked against 3.29.1's Cloud.qml: Item#root > ScrollArea#flickable > Item#itemWrapper >
 ; ColumnLayout, whose children are the Connect information, the panel "Cloud connection" (ArkControls.Panel with
-; the id syncPanel), the "Sync without Connect" message and the Repeater of further panels. Its label is a plain
-; property, and its action is an ArkControls.Button with the id button; both ids are in the scope of the whole file,
-; and the inserted panel sets the label and the button's text once it is made. ArkControls.Panel with label, description and action (Cloud.qml), and ArkControls.Toggle bound to a
-; value its onClicked flips (DisplayVisibleContent.qml).
+; the id syncPanel), the "Sync without Connect" message and the Repeater of further panels. The panel's label and
+; description are plain properties, and its action is an ArkControls.Button with the id button; both ids are in the
+; scope of the whole file. They are set with Binding elements (Qt 6, as the file's "import QtQuick" is): a Binding
+; that no longer applies gives the property its own binding back. ArkControls.Panel with label, description and
+; action (Cloud.qml), and ArkControls.Toggle bound to a value its onClicked flips (DisplayVisibleContent.qml).
 ; SPDX-License-Identifier: AGPL-3.0-only
 
 AFFECT /qml/device/view/settings/Cloud.qml
@@ -26,8 +28,8 @@ AFFECT /qml/device/view/settings/Cloud.qml
                 TRAVERSE ColumnLayout
                     LOCATE AFTER ArkControls.Panel#syncPanel
                     INSERT {
-                        ArkControls.Panel {
-                            id: homeCloudPanel
+                        Item {
+                            id: homeCloud
 
                             property var settings: null
                             property bool loaded: false
@@ -35,8 +37,12 @@ AFFECT /qml/device/view/settings/Cloud.qml
                             property string server: ""
                             property string version: ""
                             property bool paused: false
-                            property bool knowsPause: false
+                            // what the server says of the account's Obsidian sync; null without a linked vault
+                            property var livesync: null
                             property bool busy: false
+
+                            visible: false
+                            Layout.preferredHeight: 0
 
                             function loadSettings() {
                                 if (loaded) return settings !== null;
@@ -46,7 +52,7 @@ AFFECT /qml/device/view/settings/Cloud.qml
                                     console.log("Home cloud: " + component.errorString());
                                     return false;
                                 }
-                                var s = component.createObject(homeCloudPanel);
+                                var s = component.createObject(homeCloud);
                                 if (!s || !s.url || !s.token) return false;
                                 settings = s;
                                 return true;
@@ -71,15 +77,12 @@ AFFECT /qml/device/view/settings/Cloud.qml
                                 ask("GET", "/api/status", null, function (code, answer) {
                                     if (code === 200 && answer && answer.ok) {
                                         server = "online";
-                                        version = answer.version || "";
-                                        knowsPause = answer.paused !== undefined;
+                                        version = (answer.version || "") + (answer.revision ? ", " + answer.revision : "");
                                         paused = answer.paused === true;
-                                    } else if (code === 401) {
-                                        server = "refused";
-                                    } else if (code === 0) {
-                                        server = "offline";
+                                        livesync = answer.livesync || null;
                                     } else {
-                                        server = "error";
+                                        server = code === 401 ? "refused" : code === 0 ? "offline" : "error";
+                                        livesync = null;
                                     }
                                 });
                             }
@@ -95,24 +98,38 @@ AFFECT /qml/device/view/settings/Cloud.qml
                             }
 
                             function serverLine() {
-                                if (!settings) return qsTr("No server settings found");
-                                if (server === "online") return qsTr("Server online") + (version ? " (" + version + ")" : "");
-                                if (server === "refused") return qsTr("The server refused the token");
-                                if (server === "offline") return qsTr("Cannot reach the server");
-                                if (server === "error") return qsTr("The server answered with an error");
-                                return qsTr("Asking the server...");
+                                if (server === "online") return qsTr("rmfakecloud: online") + (version ? " (" + version + ")" : "");
+                                if (server === "refused") return qsTr("rmfakecloud: refused the token");
+                                if (server === "offline") return qsTr("rmfakecloud: offline");
+                                if (server === "error") return qsTr("rmfakecloud: error");
+                                return qsTr("rmfakecloud: asking...");
                             }
 
-                            visible: !RetailDemo.enabled
-                            Layout.fillWidth: true
-                            label: qsTr("Server")
-                            description: serverLine()
-
-                            // the reMarkable's own panel above, under the names it has here
-                            Component.onCompleted: {
-                                if (typeof syncPanel !== "undefined" && syncPanel) syncPanel.label = qsTr("Home cloud");
-                                if (typeof button !== "undefined" && button) button.text = qsTr("Sync now");
+                            // "2 min ago" within the hour, else the clock time (with the day when it was not today)
+                            function when(ago) {
+                                if (ago < 60) return qsTr("just now");
+                                if (ago < 3600) return qsTr("%1 min ago").arg(Math.floor(ago / 60));
+                                var t = new Date(Date.now() - ago * 1000);
+                                var today = new Date();
+                                return t.toDateString() === today.toDateString() ? Qt.formatTime(t, "hh:mm") : Qt.formatDateTime(t, "d MMM hh:mm");
                             }
+
+                            function livesyncLine() {
+                                if (!livesync) return "";
+                                var last = livesync.lastSyncAgo !== undefined ? qsTr("last sync %1").arg(when(livesync.lastSyncAgo)) : "";
+                                var state;
+                                if (livesync.state === "unreachable") state = qsTr("cannot reach the database");
+                                else if (livesync.state === "starting") state = qsTr("starting");
+                                else if (paused) state = qsTr("paused");
+                                else if (livesync.state === "failed") state = qsTr("the last sync failed");
+                                else state = qsTr("connected") + (livesync.generation ? " " + qsTr("(database generation %1)").arg(livesync.generation) : "");
+                                return qsTr("LiveSync: ") + state + (last ? ", " + last : "");
+                            }
+
+                            // the reMarkable's own panel above, under the names it has here, with the server's line
+                            Binding { target: syncPanel; property: "label"; value: qsTr("Home cloud") }
+                            Binding { target: button; property: "text"; value: qsTr("Sync now") }
+                            Binding { target: syncPanel; property: "description"; value: homeCloud.serverLine(); when: homeCloud.settings !== null }
 
                             // asks again while the page is open, and at once when it opens
                             Timer {
@@ -120,19 +137,20 @@ AFFECT /qml/device/view/settings/Cloud.qml
                                 repeat: true
                                 running: root.visible
                                 triggeredOnStart: true
-                                onTriggered: homeCloudPanel.refresh()
+                                onTriggered: homeCloud.refresh()
                             }
                         }
 
                         ArkControls.Panel {
-                            visible: !RetailDemo.enabled && homeCloudPanel.server === "online" && homeCloudPanel.knowsPause
+                            visible: !RetailDemo.enabled && homeCloud.server === "online" && homeCloud.livesync !== null
                             Layout.fillWidth: true
                             label: qsTr("Obsidian sync")
-                            description: homeCloudPanel.paused ? qsTr("Nothing moves between the vault and the reMarkable.") : qsTr("Notes and notebooks move between the vault and the reMarkable.")
+                            description: homeCloud.livesyncLine()
+                            // on while the sync runs: the panel is named after the sync, not after the pause
                             action: ArkControls.Toggle {
-                                checked: homeCloudPanel.paused
-                                enabled: !homeCloudPanel.busy
-                                onClicked: homeCloudPanel.setPaused(!homeCloudPanel.paused)
+                                checked: !homeCloud.paused
+                                enabled: !homeCloud.busy
+                                onClicked: homeCloud.setPaused(!homeCloud.paused)
                             }
                         }
                     }

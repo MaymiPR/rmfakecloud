@@ -1351,10 +1351,14 @@ async fn the_home_cloud_panel_reads_the_status_and_pauses_the_sync() {
         }
     };
 
-    // anyone: that it answers and its version, nothing of an account
+    // anyone: that it answers, its version and the commit it was built from when the build said, nothing of an account
     let (code, v) = get("/api/v1/status", None).await;
     assert_eq!(code, 200);
-    assert_eq!(v, json!({"ok": true, "version": env!("CARGO_PKG_VERSION")}));
+    let mut public = json!({"ok": true, "version": env!("CARGO_PKG_VERSION")});
+    if let Some(rev) = crate::api::REVISION.filter(|r| !r.is_empty()) {
+        public["revision"] = rev.into();
+    }
+    assert_eq!(v, public);
     // a token that is refused says so
     assert_eq!(get("/api/v1/status", Some("x".repeat(40))).await.0, 401);
     assert_eq!(pause(true, "x".repeat(40)).await.0, 401);
@@ -1370,11 +1374,21 @@ async fn the_home_cloud_panel_reads_the_status_and_pauses_the_sync() {
     assert!(opened, "the vault opens");
     let (code, v) = get("/obsidian/api/status", Some(token.clone())).await;
     assert_eq!((code, &v["paused"]), (200, &json!(false)), "{v}");
+    // and how the sync stands: once a pass has finished, connected, how long ago, and the database's generation
+    let r = app.obsidian.runner(uid).unwrap();
+    for _ in 0..100 {
+        if r.last_ok.lock().unwrap().is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let (_, v) = get("/api/v1/status", Some(token.clone())).await;
+    let l = &v["livesync"];
+    assert!(l["state"] == "connected" && l["lastSyncAgo"].as_u64().is_some_and(|s| s < 60) && l["generation"] == 12, "{v}");
     let (code, v) = pause(true, token.clone()).await;
     assert_eq!((code, &v), (200, &json!({"ok": true, "paused": true})), "{v}");
     assert_eq!(get("/api/v1/status", Some(token.clone())).await.1["paused"], json!(true));
     // the same setting as the web ui's "Pause everything", kept in the vault's settings
-    let r = app.obsidian.runner(uid).unwrap();
     assert!(r.engine.lock().await.as_ref().unwrap().settings.paused);
     let (code, v) = pause(false, token.clone()).await;
     assert_eq!((code, &v["paused"]), (200, &json!(false)), "{v}");

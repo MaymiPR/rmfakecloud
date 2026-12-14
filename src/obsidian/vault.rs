@@ -86,6 +86,8 @@ pub struct Vault {
     user: String,
     password: String,
     pub settings: Settings,
+    /// the database generation LiveSync marked the database with (its "obsydian_livesync_version" document)
+    pub generation: i64,
     key: Option<[u8; 32]>,
     /// chunk id -> content (chunks never change)
     chunks: Mutex<HashMap<String, String>>,
@@ -113,6 +115,7 @@ impl Vault {
             user: settings.couchdb_user.clone(),
             password: settings.couchdb_password.clone(),
             settings,
+            generation: 0,
             key: None,
             chunks: Mutex::new(HashMap::new()),
         };
@@ -129,6 +132,7 @@ impl Vault {
             anyhow!("LiveSync has not set up this database yet: open Obsidian, let LiveSync sync once, then connect again")
         })?;
         check_version(&version)?;
+        v.generation = version["version"].as_i64().unwrap_or(0);
         // a database that declares NFC paths has them, whatever an older setup URI says
         if version["used_features"].as_array().is_some_and(|f| f.iter().any(|x| x == "nfc-path-identity-v1")) {
             v.settings.path_normalization_version = Some(1);
