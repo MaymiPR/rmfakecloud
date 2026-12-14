@@ -1,7 +1,7 @@
-; Home cloud: a panel in the reMarkable's Settings, Cloud, for a tablet that syncs with rmfakecloud-rs, directly
-; under the reMarkable's own "Cloud connection" panel. It shows whether the server answers and its version, and a
-; switch that pauses the server's Obsidian sync. The reMarkable's own "Check sync" button is labelled "Sync now";
-; what it does, and the result it shows, stay the reMarkable's.
+; Home cloud: the reMarkable's Settings, Cloud, for a tablet that syncs with rmfakecloud-rs. The reMarkable's own
+; "Cloud connection" panel is titled "Home cloud" and its "Check sync" button "Sync now"; what it does, its
+; description and the result it shows stay the reMarkable's. Under it, a panel "Server" shows whether the server
+; answers and its version, and a panel "Obsidian sync" holds the switch that pauses the server's Obsidian sync.
 ;
 ; For reMarkable software 3.29.1.0 only. Needs xovi with qt-resource-rebuilder.
 ; Install: copy this file to /home/root/xovi/exthome/qt-resource-rebuilder/ and restart xovi.
@@ -13,9 +13,9 @@
 ;
 ; Hook points, checked against 3.29.1's Cloud.qml: Item#root > ScrollArea#flickable > Item#itemWrapper >
 ; ColumnLayout, whose children are the Connect information, the panel "Cloud connection" (ArkControls.Panel with
-; the id syncPanel), the "Sync without Connect" message and the Repeater of further panels. The panel's action is
-; an ArkControls.Button with the id button, in the scope of the whole file, whose text the inserted panel sets once
-; it is made. ArkControls.Panel with label, description and action (Cloud.qml), and ArkControls.Toggle bound to a
+; the id syncPanel), the "Sync without Connect" message and the Repeater of further panels. Its label is a plain
+; property, and its action is an ArkControls.Button with the id button; both ids are in the scope of the whole file,
+; and the inserted panel sets the label and the button's text once it is made. ArkControls.Panel with label, description and action (Cloud.qml), and ArkControls.Toggle bound to a
 ; value its onClicked flips (DisplayVisibleContent.qml).
 ; SPDX-License-Identifier: AGPL-3.0-only
 
@@ -105,11 +105,12 @@ AFFECT /qml/device/view/settings/Cloud.qml
 
                             visible: !RetailDemo.enabled
                             Layout.fillWidth: true
-                            label: qsTr("Home cloud")
+                            label: qsTr("Server")
                             description: serverLine()
 
-                            // the reMarkable's own sync check, above, under the name it has here
+                            // the reMarkable's own panel above, under the names it has here
                             Component.onCompleted: {
+                                if (typeof syncPanel !== "undefined" && syncPanel) syncPanel.label = qsTr("Home cloud");
                                 if (typeof button !== "undefined" && button) button.text = qsTr("Sync now");
                             }
 
@@ -126,7 +127,7 @@ AFFECT /qml/device/view/settings/Cloud.qml
                         ArkControls.Panel {
                             visible: !RetailDemo.enabled && homeCloudPanel.server === "online" && homeCloudPanel.knowsPause
                             Layout.fillWidth: true
-                            label: qsTr("Pause Obsidian sync")
+                            label: qsTr("Obsidian sync")
                             description: homeCloudPanel.paused ? qsTr("Nothing moves between the vault and the reMarkable.") : qsTr("Notes and notebooks move between the vault and the reMarkable.")
                             action: ArkControls.Toggle {
                                 checked: homeCloudPanel.paused

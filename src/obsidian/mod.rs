@@ -846,7 +846,7 @@ struct PauseReq {
     paused: bool,
 }
 
-/// POST /obsidian/api/pause {"paused": true|false} with the menu's token: the Home cloud panel's "Pause Obsidian sync",
+/// POST /obsidian/api/pause {"paused": true|false} with the menu's token: the switch of the "Obsidian sync" panel on Home cloud,
 /// the same setting as "Pause everything" on the web ui's Obsidian page. Answers {"ok", "paused"}.
 async fn tablet_pause(State(app): State<S>, headers: HeaderMap, body: Bytes) -> Response {
     let (_, r) = match menu_user(&app, &headers) {
