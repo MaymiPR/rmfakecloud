@@ -99,6 +99,11 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Trash:** emptying the trash in the web ui removes a folder with everything in it, at any depth, in one change.
+  Before, it removed each item on its own and a folder's documents stayed behind, pointing at a folder that was
+  gone; the reMarkable showed them in its trash and could not delete them. Such entries, whose folder no longer
+  exists, now show in the web ui's trash, and **Empty trash** removes them. Deleting a folder forever removes what
+  is in it too. The log names every entry removed.
 - One document whose files cannot be read (a missing blob, an unreadable `.metadata`) no longer blocks every web
   ui, Obsidian and Paprika change of its user: it is kept as it is, and the log names it with the reason.
 - **Obsidian:** the plugin's **Edit as notebook** on a note that has not reached the reMarkable yet (one written a

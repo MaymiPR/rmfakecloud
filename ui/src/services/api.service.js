@@ -129,6 +129,10 @@ class ApiServices {
     });
   }
 
+  emptyTrash() {
+    return fetch(`${constants.ROOT_URL}/trash/empty`, { method: "POST", headers: this.header() })
+      .then(async (r) => { await handleError(r); return r.json(); });
+  }
   deleteDocument(id) {
     return fetch(`${constants.ROOT_URL}/documents/${id}`, {
       method: "DELETE",
