@@ -33,9 +33,9 @@ or no is on with `1` or `true`.
 
 ## Sending documents by email
 
-Fill these to let the reMarkable send documents by email. Without `RM_SMTP_SERVER` the reMarkable does not offer it,
-and a reMarkable that sends one anyway is told that email is not set up: it stops trying, and the attempt is listed
-under **Sent emails** with that reason.
+Fill these to let the reMarkable send documents by email. Without `RM_SMTP_SERVER` the reMarkable does not offer it
+unless the account has an Obsidian vault linked, and a reMarkable that sends one anyway is told that email is not set
+up: it stops trying, and the attempt is listed under **Sent emails** with that reason.
 
 | Variable | What it does |
 |---|---|
@@ -48,6 +48,17 @@ under **Sent emails** with that reason.
 | `RM_SMTP_HELO` | The name the server gives in `HELO`, if your provider needs one |
 
 Every email sent, and every one refused, is listed under **Activity**, **Sent emails**.
+
+### Sending to the Obsidian vault
+
+An email to the vault address is not mailed: its attachments, the PDF or the pages the reMarkable drew itself, are
+written into the account's linked Obsidian vault under `Inbox/reMarkable/`. A file already there is never written
+over; the new one gets a number. The Obsidian page shows the address with a button that copies it. Other recipients
+of the same email are mailed through SMTP as usual.
+
+| Variable | What it does |
+|---|---|
+| `RM_VAULT_EMAIL` | The vault address; default `obsidian@vault.invalid`. The domain `.invalid` is reserved ([RFC 2606](https://www.rfc-editor.org/rfc/rfc2606)), so the default is never a real mailbox |
 
 ## Handwriting recognition
 

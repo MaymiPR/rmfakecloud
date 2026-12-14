@@ -1264,3 +1264,32 @@ async fn only_earlier_pdfs_with_something_of_their_own_are_kept() {
     e.run_once().await.unwrap();
     assert_eq!(earlier(&e).len(), 3, "its page file is under a page the PDF on the reMarkable does not have: {:?}", e.log);
 }
+
+#[tokio::test]
+async fn what_the_tablet_emails_to_the_vault_lands_in_the_inbox() {
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, encrypt: true, passphrase: "flow-pass".into(), use_path_obfuscation: true, e2ee_algorithm: "v2".into(), ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "inbox";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+
+    let pdf = b"%PDF-1.4 the tablet's own".to_vec();
+    let first = e.save_to_inbox(&[("Week: plan.pdf".into(), pdf.clone()), ("page 1.png".into(), b"png".to_vec())]).await.unwrap();
+    assert_eq!(first, ["Inbox/reMarkable/Week- plan.pdf", "Inbox/reMarkable/page 1.png"]);
+    // the same name again is a new file beside it, nothing is written over; a path in the name is not followed
+    let again = e.save_to_inbox(&[("Week: plan.pdf".into(), b"%PDF-1.4 newer".to_vec()), ("../../.obsidian/x.json".into(), b"{}".to_vec())]).await.unwrap();
+    assert_eq!(again, ["Inbox/reMarkable/Week- plan 2.pdf", "Inbox/reMarkable/x.json"]);
+    assert_eq!(e.read("Inbox/reMarkable/Week- plan.pdf").await.unwrap(), pdf);
+    // and it is in the vault itself, not only in what this engine knows
+    let found = e.vault.find("Inbox/reMarkable/Week- plan 2.pdf").await.unwrap().unwrap();
+    assert_eq!(e.vault.read(&found).await.unwrap(), b"%PDF-1.4 newer");
+}

@@ -19,6 +19,8 @@ pub const EDIT_TAG: &str = "Edit";
 pub const SEND_ROOT: &str = "Obsidian";
 pub const ARCHIVE: &str = "Obsidian/Archive";
 pub const VAULT_TRASH: &str = "reMarkable/Trash";
+/// Where what the reMarkable sends to the vault arrives: "Send by email" to the vault address.
+pub const INBOX: &str = "Inbox/reMarkable";
 /// Folders on the reMarkable that are never brought into the vault: the notes sent from the vault, and the recipes
 /// of rMPaprika (as rMObsidian has it).
 pub const EXCLUDED_TOP: [&str; 2] = ["Obsidian", "Kitchen"];
@@ -795,6 +797,31 @@ impl Engine {
                 }
             }
         }
+    }
+
+    // ---------------------------------------------------------------- the inbox
+
+    /// Writes files the reMarkable sent into [`INBOX`], each under its own name made safe, never over a file that is
+    /// there: a second "Week.pdf" becomes "Week 2.pdf". The paths written, in order.
+    pub async fn save_to_inbox(&mut self, files: &[(String, Vec<u8>)]) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        for (name, data) in files {
+            let name = safe_name(base_of(&name.replace('\\', "/")));
+            let (stem, ext) = match name.rsplit_once('.') {
+                Some((s, e)) if !s.is_empty() && !e.is_empty() => (s.to_string(), format!(".{e}")),
+                _ => (name.clone(), String::new()),
+            };
+            let mut path = join(INBOX, &format!("{stem}{ext}"));
+            let mut n = 2;
+            while self.exists(&path) {
+                path = join(INBOX, &format!("{stem} {n}{ext}"));
+                n += 1;
+            }
+            self.write(&path, data).await?;
+            self.say(format!("Inbox: {path} came from the reMarkable ({} bytes)", data.len()));
+            out.push(path);
+        }
+        Ok(out)
     }
 
     // ---------------------------------------------------------------- conflicts
