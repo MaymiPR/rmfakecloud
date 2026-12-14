@@ -1816,3 +1816,326 @@ tr.ob-open .row-actions svg {
 .ob-copy-log {
   margin-top: 0.5rem;
 }
+
+/* ------------------------------------------------------------ an integration's page (ui/integration.jsx) */
+
+/* a longer explanation, closed until asked for */
+.ig-more > summary {
+  display: inline-block;
+  cursor: pointer;
+  color: var(--pen);
+  font-size: 0.85rem;
+  list-style: none;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  border-radius: 2px;
+}
+
+.ig-more > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ig-more[open] > summary {
+  color: var(--ink-soft);
+}
+
+.ig-more > summary:focus-visible,
+.ig-fold > summary:focus-visible {
+  outline: 2px solid var(--pen);
+  outline-offset: 2px;
+}
+
+.ig-more-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--pen);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  border-radius: 2px;
+}
+
+.ig-more-button:focus-visible {
+  outline: 2px solid var(--pen);
+  outline-offset: 2px;
+}
+
+.ig-more-text,
+.ig-more > div {
+  margin-top: 0.3rem;
+  max-width: 40rem;
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+}
+
+.ig-more-text > p,
+.ig-more > div > p {
+  margin: 0 0 0.4rem;
+}
+
+.ob-row-text label {
+  cursor: pointer;
+}
+
+.ig-crumb {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ig-empty-action {
+  margin-top: 1rem;
+}
+
+/* a section that starts closed: a setup guide, Advanced */
+.ig-fold {
+  margin-top: 1.25rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--paper);
+}
+
+.ig-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.8rem 1rem;
+  cursor: pointer;
+  list-style: none;
+  border-radius: var(--radius);
+}
+
+.ig-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ig-fold > summary:hover {
+  background: var(--hover);
+}
+
+.ig-fold-head {
+  display: grid;
+  gap: 0.15rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.ig-fold-head small {
+  color: var(--ink-soft);
+}
+
+.ig-fold-arrow {
+  display: grid;
+  flex: none;
+  color: var(--ink-soft);
+  transition: transform 120ms ease-out;
+}
+
+.ig-fold[open] > summary .ig-fold-arrow {
+  transform: rotate(180deg);
+}
+
+.ig-fold-mark,
+.ig-step-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 1.6rem;
+  height: 1.6rem;
+  border: 1.5px solid var(--rule);
+  border-radius: 50%;
+  color: var(--ink-soft);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.ig-fold.is-done > summary .ig-fold-mark,
+.ig-step.is-done > .ig-step-mark {
+  border-color: var(--ok);
+  background: var(--ok);
+  color: var(--paper);
+}
+
+.ig-fold-mark svg,
+.ig-step-mark svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.ig-fold-body {
+  border-top: 1px solid var(--rule);
+}
+
+.ig-fold-body > .ob-group-rows {
+  border: 0;
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+
+.ig-guide-intro {
+  padding: 0.8rem 1rem 0;
+  color: var(--ink-soft);
+}
+
+.ig-guide-intro > p {
+  margin: 0;
+}
+
+.ig-steps {
+  margin: 0;
+  padding: 0.4rem 1rem 0.6rem;
+  list-style: none;
+}
+
+.ig-step {
+  display: flex;
+  gap: 0.75rem;
+  padding: 0.6rem 0;
+}
+
+.ig-step + .ig-step {
+  border-top: 1px solid var(--rule);
+}
+
+.ig-step-body {
+  display: grid;
+  gap: 0.2rem;
+  flex: 1;
+  min-width: 0;
+  padding-top: 0.15rem;
+}
+
+.ig-step-body > small {
+  color: var(--ink-soft);
+}
+
+.ig-step-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+}
+
+.ig-step-control .copy-line {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
+.ig-step-control .copy-line pre {
+  background: var(--panel);
+}
+
+/* how an integration is doing, beside its kind in the list */
+.ig-state {
+  margin-left: 0.6rem;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--ink-soft);
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+
+.ig-state.ok {
+  color: var(--ok);
+}
+
+.ig-state.warn {
+  color: var(--danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ig-fold-arrow {
+    transition: none;
+  }
+}
+
+@media (max-width: 40rem) {
+  .copy-line {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .ig-fold > summary,
+  .ig-steps {
+    padding-left: 0.75rem;
+    padding-right: 0.75rem;
+  }
+  .ob-tablet {
+    width: 100%;
+  }
+  .ob-row select {
+    max-width: 100%;
+  }
+}
+
+.ig-mores {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 1.25rem;
+  margin-top: 0.5rem;
+}
+
+.ig-mores > details[open] {
+  flex-basis: 100%;
+}
+
+.ig-mores > .ob-log {
+  margin-top: 0;
+}
+
+.ig-inline-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  flex: 1 1 100%;
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+}
+
+.ig-inline-field .ob-tablet {
+  flex: none;
+  width: 11rem;
+}
+
+.ig-inline-form {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+  max-width: 40rem;
+}
+
+.ig-inline-form input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* a command stays on its line: a wrapped line reads as two commands */
+.ig-step-control .copy-line pre {
+  white-space: pre;
+  overflow-x: auto;
+}
+
+.ig-step-control .copy-line {
+  align-items: flex-start;
+}
+
+.ig-step-body > *,
+.ig-step-control > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ig-fold-body {
+  min-width: 0;
+}
+
+.ob-status-head {
+  flex-wrap: nowrap;
+}
+
+.ob-status-head > div {
+  min-width: 0;
+}

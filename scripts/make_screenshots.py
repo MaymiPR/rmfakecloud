@@ -137,6 +137,49 @@ def fill(api):
     api.call("POST", "/ui/api/users", {"userid": "alex", "email": "alex@example.com", "newPassword": "example-pass"})
 
 
+def sample_obsidian(now):
+    """What /ui/api/obsidian answers for a connected vault: sample names only."""
+    return {
+        "connected": True, "busy": False, "error": None, "heartbeat": "",
+        "vault": {"database": "notes", "address": "https://couch.example.com", "encrypted": True, "hiddenPaths": False},
+        "switch": {"url": "https://cloud.example.com/obsidian", "token": True, "lastAsked": {"at": now - 180, "what": "switch to a notebook"}},
+        "settings": {"paused": False, "conflicts": {"mode": "join"}, "pdf": {"textSize": "medium"}, "ink": {"bringBack": True},
+                     "notebooks": {"writeBack": True, "pageImages": True}, "display": {"remarkableNumbers": False},
+                     "deletions": {"removal": "trash", "agreed": False, "copyDeleted": "keep"}},
+        "folders": {"send": [{"path": "", "on": False, "own": False}, {"path": "Projects", "on": True, "own": True}, {"path": "Reading", "on": True, "own": True}],
+                    "import": [{"path": "", "on": True, "own": True}, {"path": "Work", "on": True, "own": True}]},
+        "sent": [{"note": "Projects/Garden plan.md", "path": "Obsidian/Projects/Garden plan", "notebook": False},
+                 {"note": "Reading/Book notes.md", "path": "Obsidian/Reading/Book notes", "notebook": True}],
+        "status": {"version": 1, "ok": True, "paused": False, "server": "rmfakecloud-rs", "time": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now - 120)),
+                   "counts": {"notebooks": 4, "notes": 12, "asNotebook": 1}, "trashDays": 30, "trash": [], "notSynced": [], "conflicts": [],
+                   "log": ["09:12:04 Sent: Projects/Garden plan.md", "09:14:31 Brought in: Meeting notes, 3 pages", "09:20:10 Sent: Reading/Book notes.md"]},
+    }
+
+
+def sample_paprika(now):
+    """What /ui/api/paprika answers for a connected account: sample names only."""
+    return {
+        "connected": True, "email": "cook@example.com", "token": True, "url": "https://cloud.example.com/paprika", "interval": 60, "idle": 900,
+        "heartbeat": "", "handwriting": True, "page": True, "folder": "Kitchen", "pageName": "Pantry and groceries",
+        "status": {"loaded": True, "checked": now - 40, "pausedUntil": 0, "waiting": 0, "toCheck": 0, "appOpen": True, "appSeen": now - 20, "error": None,
+                   "pantry": 42, "lists": [{"name": "Groceries", "toBuy": 7}, {"name": "Costco", "toBuy": 3}]},
+    }
+
+
+def shoot_integrations(page):
+    """The integrations with a page of their own. A vault and a Paprika account are not at hand here, so the two
+    answers the pages read are sample ones; the pages themselves are the server's."""
+    now = time.time()
+    for path, body in (("obsidian", sample_obsidian(now)), ("paprika", sample_paprika(now))):
+        page.route(f"**/ui/api/{path}", lambda route, body=body: route.fulfill(status=200, content_type="application/json", body=json.dumps(body)))
+    page.goto(BASE + "/integrations")
+    page.wait_for_selector("tr.pk-open")
+    page.wait_for_timeout(300)
+    save(page, "integrations.png")
+    for path in ("obsidian", "paprika"):
+        page.unroute(f"**/ui/api/{path}")
+
+
 def save(page, name):
     path = os.path.join(OUT, name)
     page.screenshot(path=path)
@@ -204,6 +247,8 @@ def shoot(page):
     page.goto(BASE + "/admin")
     page.wait_for_selector("tr:has-text('alex')")
     save(page, "users.png")
+
+    shoot_integrations(page)
 
     page.evaluate("() => { localStorage.setItem('theme', 'dark'); }")
     page.goto(BASE + "/documents")

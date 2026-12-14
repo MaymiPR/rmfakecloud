@@ -1,0 +1,54 @@
+import { useEffect, useState } from "react";
+import { toast } from "./toast";
+
+// What an integration puts on the reMarkable, and where it comes from. The files of the user's own projects are
+// fetched from their repositories at the version named here; nothing of them is kept in this repository.
+//
+// How the version is decided: each pin names the commit or the release of the client that speaks the requests this
+// server answers. A change to those requests changes the pin in the same pull request, so a server never offers a
+// client it does not understand.
+
+// rMObsidian's menu entry for the reMarkable's software 3.29: the commit of MaymiPR/rMObsidian whose entry names the
+// target of a switch ("notebook" or "pdf") and reads the answers "already switched" and "paused".
+export const RMOBSIDIAN = {
+  ref: "402c81e9de7a889864bbe8d2af3f8bb0cd0d26bbcf2475019838cd8144aedc0c",
+  file: "rmobsidian-3.29.qmd",
+  software: "3.29.1",
+  page: "https://github.com/MaymiPR/rMObsidian",
+};
+RMOBSIDIAN.url = `https://raw.githubusercontent.com/MaymiPR/rMObsidian/${RMOBSIDIAN.ref}/remarkable/${RMOBSIDIAN.file}`;
+
+// The rMPaprika app: the release of MaymiPR/rMPaprika whose app speaks this server's /paprika/api.
+export const RMPAPRIKA = {
+  version: "1.0.0-rc.1",
+};
+RMPAPRIKA.file = `rmpaprika-${RMPAPRIKA.version}-remarkable.zip`;
+RMPAPRIKA.page = `https://github.com/MaymiPR/rMPaprika/releases/tag/${RMPAPRIKA.version}`;
+RMPAPRIKA.url = `https://github.com/MaymiPR/rMPaprika/releases/download/${RMPAPRIKA.version}/${RMPAPRIKA.file}`;
+
+export const copy = (text) => navigator.clipboard.writeText(text)
+  .then(() => toast.success("Copied"))
+  .catch(() => toast.error("The browser did not allow copying. Select the text and copy it instead."));
+
+// Saves text as a file in the browser's downloads.
+export function download(name, text) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// Several files, one after the other: a browser may hold back downloads started at the same moment.
+export function downloadAll(files) {
+  Object.entries(files).forEach(([name, text], i) => setTimeout(() => download(name, text), 400 * i));
+}
+
+// The reMarkable's address for the commands, remembered in this browser and shared by every integration's page.
+export function useTablet() {
+  const [tablet, setTablet] = useState(() => { try { return localStorage.getItem("ob-tablet") || "10.11.99.1"; } catch { return "10.11.99.1"; } });
+  useEffect(() => { try { localStorage.setItem("ob-tablet", tablet); } catch { /* the address is only a convenience */ } }, [tablet]);
+  return [tablet, setTablet, `root@${tablet.trim() || "10.11.99.1"}`];
+}

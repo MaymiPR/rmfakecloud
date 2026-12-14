@@ -4,6 +4,11 @@ Integrations are other storage the reMarkable can browse, open files from and sa
 later), and, from software 3.17, messaging services that receive a page. Add, edit and remove them in the web ui
 under **Integrations**; they appear on every reMarkable of the account.
 
+![Integrations, with an Obsidian vault and Paprika connected](../screenshots/integrations.png)
+
+An integration with a page of its own ([Obsidian](obsidian.md), [Paprika](paprika.md)) says in its row how it is
+doing, and the row opens its page.
+
 | Kind | What it connects to |
 |---|---|
 | WebDAV | Any WebDAV server, for example Nextcloud or ownCloud: `https://cloud.example.com/remote.php/dav/files/<user>/` |
