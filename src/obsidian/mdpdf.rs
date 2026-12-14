@@ -1912,7 +1912,7 @@ pub fn render_pages(prepared: &Prepared, files: &Files, title: &str, text_size: 
         let cid = doc.add_object(content);
         let page = doc.add_object(dictionary! {
             "Type" => "Page", "Parent" => pages_id,
-            "MediaBox" => vec![0.into(), 0.into(), Object::Real(PAGE_W), Object::Real(PAGE_H)],
+            "MediaBox" => vec![0.into(), 0.into(), Object::Real(f64::from(PAGE_W)), Object::Real(f64::from(PAGE_H))],
             "Resources" => res_id, "Contents" => cid,
         });
         kids.push(Object::Reference(page));
@@ -1995,7 +1995,7 @@ mod tests {
             std::fs::write(out, &pdf).unwrap();
         }
         let doc = Document::load_mem(&pdf).unwrap();
-        let text: String = doc.get_pages().values().map(|id| String::from_utf8_lossy(&doc.get_page_content(*id).unwrap()).into_owned()).collect();
+        let text: String = doc.get_pages().values().map(|id| String::from_utf8_lossy(&doc.get_page_content(*id)).into_owned()).collect();
         for label in ["3.", "b.", "ii."] {
             assert!(text.contains(&win_ansi(label)), "{label}");
         }
@@ -2013,7 +2013,7 @@ mod tests {
         let (_, id) = pages.iter().next().unwrap();
         let mb = doc.get_dictionary(*id).unwrap().get(b"MediaBox").unwrap().as_array().unwrap().clone();
         assert!((mb[2].as_float().unwrap() - 260.2).abs() < 0.5 && (mb[3].as_float().unwrap() - 462.6).abs() < 0.5);
-        let text: String = pages.values().map(|id| String::from_utf8_lossy(&doc.get_page_content(*id).unwrap()).into_owned()).collect();
+        let text: String = pages.values().map(|id| String::from_utf8_lossy(&doc.get_page_content(*id)).into_owned()).collect();
         // the searchable copy of the words is there
         assert!(text.contains(&win_ansi("coast")) && text.contains(&win_ansi("tide")));
         // the footnote, the plugin label and the page numbers
