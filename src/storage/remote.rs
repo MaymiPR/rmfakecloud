@@ -245,11 +245,7 @@ mod tests {
         s.store_blob("u", &hash, &bytes).unwrap();
         let g = s.root_generation("u").unwrap();
         s.store_root("u", hash.as_bytes(), g).unwrap();
-        // a commit that changes nothing writes no root: the root's hash leaves sizes out, so the size stays wrong
         s.commit("u", None, |_, _| Ok(())).unwrap();
-        assert_eq!(s.root_generation("u").unwrap(), g + 1);
-        // the next change heals it
-        s.update_blob_document("u", "b", "B renamed", "a").unwrap();
         let t = fresh(&s);
         assert!(root_rows(&s).1.iter().all(|row| row.size == t.doc(&row.id).unwrap().files_size()));
     }
