@@ -63,6 +63,7 @@ content. The history of the original project before this fork is in its
 - **Sync:** a blob the reMarkable downloads is read once instead of twice: its crc32c is kept when it is written
   (in the user's `.crc32c`) and computed once for a blob from before. An upload whose content does not match the
   crc32c in its `x-goog-hash` header is refused with `400`, as the cloud does, instead of being stored damaged.
+- **Build:** lopdf 0.48, the version rmapi uses, so the server builds one PDF library instead of two.
 - **Obsidian:** a pass that finds nothing changed reads no file of the vault. Before, every pass read and hashed
   every sent note, read every page note of every notebook, and read the settings file. What was worked out from a
   file is kept per revision of it, in memory.
