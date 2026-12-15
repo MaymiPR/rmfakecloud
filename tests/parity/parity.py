@@ -588,6 +588,7 @@ KNOWN = {
     "put root gen 1": "same as above",
     "root v3": "same as above",
     "root after edits": "same as above",
+    "integration unknown": "a storage integration the account does not have is a 404, not a 500: the tablet asks for one it still lists after it was removed",
     "tree after delete": "a root the server writes gives every document the sum of its files as its size, which the reMarkable checks; the scenario's tablet wrote the PDF's size",
 }
 

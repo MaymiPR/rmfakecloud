@@ -1146,15 +1146,30 @@ async fn integrations_list(State(app): State<S>, d: Device, headers: HeaderMap) 
     Json(json!({ "integrations": if list.is_empty() { Value::Null } else { json!(list) } })).into_response()
 }
 
+/// The storage integration the reMarkable asks for. One the account no longer has (removed on the server, while the
+/// reMarkable still holds the list it fetched before) answers 404 and is logged as a warning with what was asked.
+fn storage_for(app: &S, user: &crate::user::User, integration: &str, what: &str) -> Result<integrations::StorageProvider, Response> {
+    let id = sanitize(integration);
+    if integrations::find(user, &id).is_err() {
+        let have: Vec<&str> = user.integrations.iter().filter(|i| integrations::provider_type(&i.provider) == "Storage").map(|i| i.id.as_str()).collect();
+        tracing::warn!(
+            "the reMarkable asked for {what} of the storage integration {id}, which this account does not have (its storage integrations: {}); it holds an integration list from before one was removed, answered 404",
+            if have.is_empty() { "none".to_string() } else { have.join(", ") }
+        );
+        return Err(status(StatusCode::NOT_FOUND));
+    }
+    integrations::storage_provider(user, &id, &app.obsidian).map_err(err500)
+}
+
 async fn integration_folder(State(app): State<S>, d: Device, Path((integration, folder)): Path<(String, String)>, Query(q): Query<HashMap<String, String>>) -> Response {
     let depth = q.get("folderDepth").map(|s| s.parse::<i64>().unwrap_or(0)).unwrap_or(1);
     let user = match user_for(&app, &d) {
         Ok(u) => u,
         Err(r) => return r,
     };
-    let provider = match integrations::storage_provider(&user, &sanitize(&integration), &app.obsidian) {
+    let provider = match storage_for(&app, &user, &integration, "a folder") {
         Ok(p) => p,
-        Err(e) => return err500(e),
+        Err(r) => return r,
     };
     match provider.list(&sanitize(&folder), depth).await {
         Ok(f) => Json(f).into_response(),
@@ -1167,7 +1182,11 @@ async fn integration_metadata(State(app): State<S>, d: Device, Path((integration
         Ok(u) => u,
         Err(r) => return r,
     };
-    match integrations::storage_provider(&user, &sanitize(&integration), &app.obsidian).and_then(|p| p.metadata(&sanitize(&file))) {
+    let provider = match storage_for(&app, &user, &integration, "a file's metadata") {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match provider.metadata(&sanitize(&file)) {
         Ok(m) => Json(m).into_response(),
         Err(e) => err500(e),
     }
@@ -1195,9 +1214,9 @@ async fn integration_file(State(app): State<S>, d: Device, Path((integration, fi
         Ok(u) => u,
         Err(r) => return r,
     };
-    let provider = match integrations::storage_provider(&user, &sanitize(&integration), &app.obsidian) {
+    let provider = match storage_for(&app, &user, &integration, "a file") {
         Ok(p) => p,
-        Err(e) => return err500(e),
+        Err(r) => return r,
     };
     match provider.download(&sanitize(&file)).await {
         Ok(dl) => download_response(dl, "application/octet-stream"),
@@ -1212,9 +1231,9 @@ async fn integration_upload(State(app): State<S>, d: Device, Path((integration, 
         Ok(u) => u,
         Err(r) => return r,
     };
-    let provider = match integrations::storage_provider(&user, &sanitize(&integration), &app.obsidian) {
+    let provider = match storage_for(&app, &user, &integration, "an upload") {
         Ok(p) => p,
-        Err(e) => return err500(e),
+        Err(r) => return r,
     };
     match provider.upload(&sanitize(&folder), &name, &file_type, body.to_vec()).await {
         Ok(id) => Json(json!({ "id": id })).into_response(),
