@@ -852,7 +852,8 @@ async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) ->
         Ok(Some((mode, true, _))) => switched(&mode, "switching once the reMarkable has synced; close the document, the new one comes with the sync after", true),
         Ok(Some((mode, false, message))) => switched(&mode, &message, false),
         Ok(None) => err(StatusCode::NOT_FOUND, "the server has not seen this document yet; let the reMarkable sync and try again"),
-        Err(x) => err(StatusCode::NOT_FOUND, format!("{x:#}")),
+        // refused, with the reason: not "not found", which the menu shows as "Not a note sent from Obsidian"
+        Err(x) => err(StatusCode::UNPROCESSABLE_ENTITY, format!("{x:#}")),
     }
 }
 

@@ -325,6 +325,9 @@ impl Storage {
     pub fn export_blob_pdf(&self, uid: &str, doc_id: &str) -> Result<Vec<u8>> {
         let tree = self.cached_tree(uid)?;
         let doc = tree.find_doc(doc_id)?;
+        if doc.lacks_content() {
+            bail!("this server has only the name of this document: the reMarkable sent it without its content or pages");
+        }
         if doc.lacks_its_file() {
             bail!("this server has only the name and settings of this {}: the reMarkable sent it without its file", if doc.payload_type == "epub" { "ebook" } else { "PDF" });
         }
@@ -443,6 +446,27 @@ mod tests {
         assert!(s.export_blob_pdf("u", &doc.id).is_ok());
         let err = s.export_blob_pdf("u", &husk.id).unwrap_err().to_string();
         assert!(err.contains("only the name and settings of this PDF"), "{err}");
+        // a document of its .metadata alone is shown empty too, and says why
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut z = zip::ZipWriter::new(&mut out);
+        let mut zr = zip::ZipArchive::new(std::io::Cursor::new(s.export_rmdoc("u", &doc.id).unwrap())).unwrap();
+        for i in 0..zr.len() {
+            let mut f = zr.by_index(i).unwrap();
+            let name = f.name().unwrap().to_string();
+            if name.ends_with(".metadata") {
+                let mut buf = Vec::new();
+                f.read_to_end(&mut buf).unwrap();
+                z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                z.write_all(&buf).unwrap();
+            }
+        }
+        z.finish().unwrap();
+        let name_only = s.create_from_rmdoc("u", "", &out.into_inner(), Some("99999999-0000-4000-8000-00000000000a")).unwrap();
+        let tree = s.cached_tree("u").unwrap();
+        let d = tree.docs.iter().find(|d| d.entry.entry_name == name_only.id).unwrap();
+        assert!(d.lacks_content() && d.shown_type() == "empty", "{:?}", d.files.iter().map(|f| &f.entry_name).collect::<Vec<_>>());
+        let err = s.export_blob_pdf("u", &name_only.id).unwrap_err().to_string();
+        assert!(err.contains("only the name of this document"), "{err}");
     }
 
     /// Walks the stored blobs the way a tablet does and checks every hash.

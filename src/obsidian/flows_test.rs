@@ -1833,3 +1833,57 @@ async fn a_switched_note_deleted_in_obsidian_leaves_nothing_behind() {
     assert!(e.notes.kept_list(&key).is_empty() && e.notes.get(note).is_none());
     assert!(!e.log.iter().any(|l| l.contains("Archive:") || l.contains("ERROR")), "{:?}", e.log);
 }
+
+/// A switch that cannot be done changes nothing: a notebook whose handwriting cannot be taken off a page (strokes in
+/// a group inside their layer, as software 3.29 writes grouped strokes) stays the one document of its name, and the
+/// PDF kept for it is not brought back beside it. It once was, and the reMarkable showed both.
+#[tokio::test]
+async fn a_switch_that_cannot_be_done_changes_nothing() {
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "jo";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let names = |st: &crate::storage::Storage| -> Vec<String> { st.cached_tree(uid).unwrap().docs.iter().filter(|d| d.meta.document_name == "Grouped").map(|d| d.payload_type.clone()).collect() };
+
+    for kept in [true, false] {
+        // with a PDF kept for it (a PDF switched to a notebook), and without (a notebook of the reMarkable's)
+        e.listing = e.acc.list().unwrap();
+        let nb = if kept {
+            let pdf = super::anydoc::test_pdf(&[("A page", 0)]);
+            let id = e.acc.put_pdf(&mut e.listing, "", "Grouped", &pdf).unwrap();
+            e.listing = e.acc.list().unwrap();
+            assert!(e.switch_document(&id, "notebook").await.unwrap().unwrap().2, "{:?}", e.log);
+            e.acc.list().unwrap().docs["Grouped"].clone()
+        } else {
+            e.acc.put_notebook(&mut e.listing, "", "Grouped", &ink, "aaaaaaaa-0000-4000-8000-00000000000a", false).unwrap();
+            e.acc.list().unwrap().docs["Grouped"].clone()
+        };
+        // a page of it written on, its strokes grouped
+        let files = e.acc.files(&nb.id).unwrap();
+        let page = files.keys().find(|n| n.ends_with(".rm")).unwrap().clone();
+        e.acc.put_files(&nb.id, &[(page.clone(), super::carry::nested_page(&ink))]).unwrap();
+        e.listing = e.acc.list().unwrap();
+        let before = e.acc.files(&nb.id).unwrap();
+        // refused while the reMarkable waits for the answer, with the reason
+        let ahead = e.switch_ahead(&nb.id, "pdf").unwrap_err().to_string();
+        assert!(ahead.contains("could not be taken off the page"), "{ahead}");
+        let res = e.switch_document(&nb.id, "pdf").await;
+        assert!(res.is_err(), "{res:?} {:?}", e.log);
+        let listing = e.acc.list().unwrap();
+        assert_eq!(names(&st), ["notebook"], "kept {kept}: {:?}", e.log);
+        assert!(listing.docs["Grouped"].id == nb.id && e.acc.files(&nb.id).unwrap() == before, "kept {kept}: the notebook is as it was: {:?}", e.log);
+        e.acc.delete(&mut e.listing, "Grouped").unwrap();
+        e.state.switched.clear();
+    }
+}

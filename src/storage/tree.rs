@@ -199,7 +199,12 @@ impl HashDoc {
     /// index has no .pdf or .epub. A reMarkable sends such a document when it holds it only as its name (offloaded to
     /// the cloud) and had not synced when this server took it off.
     pub fn lacks_its_file(&self) -> bool {
-        matches!(self.payload_type.as_str(), "pdf" | "epub") && !self.files.iter().any(|f| f.entry_name.ends_with(&format!(".{}", self.payload_type)))
+        self.lacks_content() || matches!(self.payload_type.as_str(), "pdf" | "epub") && !self.files.iter().any(|f| f.entry_name.ends_with(&format!(".{}", self.payload_type)))
+    }
+
+    /// Whether this is a document (not a folder) whose index has no .content: its name alone, with nothing to show.
+    pub fn lacks_content(&self) -> bool {
+        self.meta.collection_type == DOCUMENT_TYPE && !self.files.iter().any(|f| f.is_content())
     }
 
     /// The kind shown to users: "empty" for a PDF or an ebook whose file the server does not have.
@@ -274,6 +279,11 @@ impl HashDoc {
         }
         head.sort_by(|a, b| a.entry_name.cmp(&b.entry_name));
         self.files = head;
+        if self.lacks_content() {
+            // a document of its name only: logged with what its index holds, to find what writes one
+            let names: Vec<&str> = self.files.iter().map(|f| f.entry_name.as_str()).collect();
+            tracing::warn!("document {} ({:?}): its index has no .content, only {}; it is shown as empty", e.entry_name, self.meta.document_name, names.join(", "));
+        }
         Ok(())
     }
 }
