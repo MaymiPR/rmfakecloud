@@ -16,9 +16,12 @@ content. The history of the original project before this fork is in its
   not only notes from the vault. A PDF becomes a notebook with each page's text typed and its handwriting in a layer,
   and comes back as the original PDF with the old and new handwriting; a notebook becomes a PDF with its strokes
   still strokes. The form not on the reMarkable is kept on the server, so nothing is lost. The menu entry is
-  rMObsidian's at 999b9f4, with the labels **Convert to PDF**, **Convert to notebook**, **Send to vault as PDF**,
+  rMObsidian's at 7e2981f, with the labels **Convert to PDF**, **Convert to notebook**, **Send to vault as PDF**,
   **Send to vault as PNG** and **Archive to server**; it starts the reMarkable's sync before it asks for a switch,
-  and `config.qml` no longer holds `everyDocument`.
+  and `config.qml` no longer holds `everyDocument`. With several documents selected, the entries take all of them,
+  one after the other, and one notice at the end counts them and gives the reason for any that did not go; the
+  convert entries show when every selected document is of one kind. A convert that fails after the server agreed
+  shows its reason as a notice.
 - **Paprika:** the tablet's setup script offers rMPaprika's sidebar entry, which opens the app from **Paprika** in the
   reMarkable's sidebar without AppLoad. The server fetches the sidebar package of the rMPaprika release it is made
   for; with a release that has none, nothing changes.

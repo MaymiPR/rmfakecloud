@@ -229,7 +229,9 @@ for the PDF.
 rMObsidian's patch for reMarkable software 3.29.1 (it needs [xovi](https://github.com/asivery/xovi) with
 qt-resource-rebuilder) adds **Convert to notebook** and **Convert to PDF** under **More** for a held document, with
 **Send to vault as PDF**, **Send to vault as PNG** and **Archive to server**. It asks this server, at your address
-followed by `/obsidian`.
+followed by `/obsidian`. With several documents selected, the entries take all of them: the server is asked for one
+document after the other, and one notice at the end counts them and gives the reason for any that did not go. The
+convert entries show when every selected document is of one kind.
 
 ![The guide: download the files, copy them to the reMarkable, restart xovi](../screenshots/obsidian-guide.png)
 
@@ -311,7 +313,7 @@ reMarkable:
 - in the Obsidian settings, **Notes and notebooks**, **Sent notes**, **Archive** in a note's menu;
 - in Obsidian with the rMObsidian plugin, **Archive on the server** in a note's right-click menu or the command
   palette, for a sent note or a note made from a notebook;
-- on the reMarkable with rMObsidian's menu entry, **Archive to server** under **More**, for any one held document.
+- on the reMarkable with rMObsidian's menu entry, **Archive to server** under **More**, for the held document or every selected one.
   It asks this server at `/obsidian/api/archive` with the same token as the switch.
 
 The note it came from or went to stays in the vault and no longer syncs; it is listed under **Removing**, **No longer
