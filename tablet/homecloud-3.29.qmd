@@ -154,8 +154,7 @@ AFFECT /qml/device/view/settings/Cloud.qml
                                 if (paused) return qsTr("LiveSync: paused") + lastSync(livesync);
                                 if (s === "syncing") return qsTr("LiveSync: syncing");
                                 if (s === "failed") return qsTr("LiveSync: the last sync failed") + lastSync(livesync);
-                                var g = livesync.generation ? " " + qsTr("(database generation %1)").arg(livesync.generation) : "";
-                                return qsTr("LiveSync: connected") + g + lastSync(livesync);
+                                return qsTr("LiveSync: connected") + lastSync(livesync);
                             }
 
                             function paprikaLine() {
