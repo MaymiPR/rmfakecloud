@@ -91,6 +91,10 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Pens:** ink in PDFs and in the vault's page images takes its colours from the tablet's own palette: red, green,
+  pink, cyan, purple and the yellows change, pale blue, orange and light grey are no longer black, and a highlighter
+  in colour 8 lies over the page at a quarter strength. The pens keep the look of the tablet's PDF export, each solid
+  (rmapi-rs). `docs/INSTALL.md` says how to get your own copies of the reMarkable's fonts.
 - **Obsidian:** a note's PDF is set in the same faces as its notebook form: the owner's reMarkable Sans and Serif
   Small from the `fonts` folder when it has them, else the free fonts. Code stays in Courier.
 - **Log:** every sync push says what it was sent for (the web ui, Obsidian, a share, another device's sync) and
