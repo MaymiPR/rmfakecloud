@@ -13,8 +13,8 @@ import { toast } from "./toast";
 // vault (vaultAddress) and offers the switch on every document (everyDocument), as this server's config.qml says.
 // scripts/check_client_pins.sh checks the file's sha256 and that it reads every property config.qml holds.
 export const RMOBSIDIAN = {
-  ref: "837bac4aa2543027a06c75c2ea05d2a200201de8e0f189b6925b3a577ea5c2d7",
-  sha256: "5891d6ad33dd45807727c448e7a2705e0ddb2d15d9cde7c0f840071b9bdbf346",
+  ref: "999b9f4cbe234fc8356d74f3d6d481caffa9d35190d92128fc2df946525d74d4",
+  sha256: "27d837af319c77a5186a6a6706cc43a468f76a293020b27448ef632f61e5ae0a",
   file: "rmobsidian-3.29.qmd",
   software: "3.29.1",
   page: "https://github.com/MaymiPR/rMObsidian",

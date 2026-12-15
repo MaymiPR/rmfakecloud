@@ -193,8 +193,8 @@ choose, or edits in different places are joined.
 
 ## Editing a note on the reMarkable
 
-**Edit as notebook** (on the Obsidian page, in the plugin, or from the reMarkable with the patch below) swaps the PDF
-for a one-page notebook holding the note's text. Tables, images, code and other blocks the reMarkable cannot show are a
+**Edit as notebook** (on the Obsidian page, in the plugin, or **Convert to notebook** on the reMarkable with the patch
+below) swaps the PDF for a one-page notebook holding the note's text. Tables, images, code and other blocks the reMarkable cannot show are a
 one-line stand-in such as `{table 1: shown in the PDF, edit it in Obsidian}`; they stay in the note as they are, also
 when the stand-in is deleted. **Back to PDF** draws the PDF from the note as it is then; a notebook written on becomes
 a PDF of the notebook as it looks, typed text and handwriting, and the notebook is kept with the note on this server,
@@ -227,14 +227,15 @@ for the PDF.
 ### The switch in the reMarkable's menu
 
 rMObsidian's patch for reMarkable software 3.29.1 (it needs [xovi](https://github.com/asivery/xovi) with
-qt-resource-rebuilder) adds **Edit as notebook** and **Back to PDF** under **More** for a document held in the
-reMarkable's Obsidian folder. It asks this server, at your address followed by `/obsidian`.
+qt-resource-rebuilder) adds **Convert to notebook** and **Convert to PDF** under **More** for a held document, with
+**Send to vault as PDF**, **Send to vault as PNG** and **Archive to server**. It asks this server, at your address
+followed by `/obsidian`.
 
 ![The guide: download the files, copy them to the reMarkable, restart xovi](../screenshots/obsidian-guide.png)
 
 1. In the Obsidian settings, open **Switch notes on the reMarkable** and choose **Download the files**. Four files
    arrive: `config.qml`, which holds this server's address, a token made for it and the vault address its
-   **Send to vault** sends to; `archive-cloud.svg` and
+   **Send to vault as PDF** and **Send to vault as PNG** send to; `archive-cloud.svg` and
    `archive-server.svg`, the icons of the two archive entries in the **More** menu; and `rmobsidian-3.29.qmd`, the
    menu entry itself. The entry is fetched from rMObsidian's repository at the commit this server is made for, so
    the two cannot drift apart; the step names that commit and links the file.
@@ -272,19 +273,18 @@ its PDF again at the next sync.
 ### Any PDF or notebook
 
 The same two entries switch every PDF and notebook on the reMarkable, not only the notes sent from the vault.
-`config.qml` holds `property bool everyDocument: true`, which tells the menu entry to show them for any document.
 
-- **Edit as notebook** on a PDF makes a notebook with one page for each PDF page. Each page holds its PDF page's text
+- **Convert to notebook** on a PDF makes a notebook with one page for each PDF page. Each page holds its PDF page's text
   as typed text, read as it is and never as Markdown. It also holds the PDF page's handwriting in a layer named after
   that page ("From the PDF, page 2"). A page without text, as a scan has, is blank apart from its handwriting. The
   PDF leaves the reMarkable and is kept whole on the server.
-- **Back to PDF** brings that same PDF back, with the handwriting of each notebook page on its PDF page: what was
+- **Convert to PDF** brings that same PDF back, with the handwriting of each notebook page on its PDF page: what was
   there, what was written since, without what was erased. A PDF page that nothing changed on keeps its own file. On
   a page with highlights of the PDF's text, the notebook's new strokes go into a layer named "From the notebook" and
   the highlights stay. A stroke of the PDF's own erased in the notebook stays there when it shares a layer with a
   highlight, and the log says so.
 - The notebook is kept on the server in turn, with what was typed in it, its pages of its own and its hidden layers,
-  without the strokes that went onto the PDF. The next **Edit as notebook** brings it back with the PDF's handwriting
+  without the strokes that went onto the PDF. The next **Convert to notebook** brings it back with the PDF's handwriting
   as it is then. A switch there and back with nothing changed rewrites nothing.
 - A notebook made on the reMarkable becomes a PDF of its pages, drawn with their templates and typed text. Its strokes
   are on the PDF's pages as strokes, so they can still be erased and moved; the notebook is kept and comes back the
@@ -303,7 +303,7 @@ reMarkable:
 - in the Obsidian settings, **Notes and notebooks**, **Sent notes**, **Archive** in a note's menu;
 - in Obsidian with the rMObsidian plugin, **Archive on the server** in a note's right-click menu or the command
   palette, for a sent note or a note made from a notebook;
-- on the reMarkable with rMObsidian's menu entry, **Archive on the server** under **More**, for any one held document.
+- on the reMarkable with rMObsidian's menu entry, **Archive to server** under **More**, for any one held document.
   It asks this server at `/obsidian/api/archive` with the same token as the switch.
 
 The note it came from or went to stays in the vault and no longer syncs; it is listed under **Removing**, **No longer
