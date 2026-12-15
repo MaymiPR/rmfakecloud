@@ -25,10 +25,12 @@ function indexTree(entries, parent, into) {
 }
 
 const everything = (entries) => (entries || []).flatMap((e) => [e, ...everything(e.children)]);
+// a folder's size is what is in it, at any depth
+const sizeOf = (e) => (e.isFolder ? (e.children || []).reduce((n, c) => n + sizeOf(c), 0) : e.size || 0);
 
 const sorters = {
   name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }),
-  size: (a, b) => (a.size || 0) - (b.size || 0),
+  size: (a, b) => sizeOf(a) - sizeOf(b),
   modified: (a, b) => new Date(a.lastModified || 0) - new Date(b.lastModified || 0),
 };
 
@@ -473,7 +475,7 @@ export default function Documents() {
                     </Link>
                   )}
                 </td>
-                <td className="num hide-small">{r.isFolder ? `${(r.children || []).length} ${(r.children || []).length === 1 ? "item" : "items"}` : size(r.size)}</td>
+                <td className="num hide-small" title={r.isFolder ? `${(r.children || []).length} ${(r.children || []).length === 1 ? "item" : "items"}` : undefined}>{r.isFolder && !(r.children || []).length ? "Empty" : size(sizeOf(r))}</td>
                 <td className="num hide-small" title={fullDate(r.lastModified)}>{ago(r.lastModified)}</td>
                 <td className="tight"><Menu label={`Actions for ${r.name}`} button={<Icon name="more" />} items={rowMenu(r)} /></td>
               </tr>

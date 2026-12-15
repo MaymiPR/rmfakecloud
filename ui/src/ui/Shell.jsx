@@ -6,8 +6,7 @@ import { logout } from "../common/actions";
 import Icon from "./Icon";
 import Logo from "./Logo";
 import Menu from "./Menu";
-import { useLiveReload } from "./live";
-import { ago, fullDate } from "./time";
+import { ago } from "./time";
 import { confirm } from "./Dialog";
 import { toast, reason } from "./toast";
 
@@ -29,30 +28,6 @@ function useTheme() {
     }
   };
   return [theme, cycle];
-}
-
-// The tablet that talked to the server last, as a dot after the version: filled when it synced in the last 15 minutes,
-// hollow otherwise. Its words, with the exact time, are its title and its label; it opens Devices.
-function TabletDot() {
-  const [devices, setDevices] = useState(null);
-  const [, tick] = useState(0);
-  const load = useCallback(() => {
-    apiService.listDevices().then(setDevices).catch(() => setDevices([]));
-  }, []);
-  useEffect(load, [load]);
-  useLiveReload(load);
-  useEffect(() => {
-    const id = setInterval(() => tick((n) => n + 1), 60000);
-    return () => clearInterval(id);
-  }, []);
-  if (devices === null) return null;
-  const seen = (d) => new Date(d.lastSeen || d.pairedAt || 0).getTime();
-  const latest = [...devices].sort((a, b) => seen(b) - seen(a))[0];
-  const fresh = !!latest?.lastSeen && Date.now() - seen(latest) < 15 * 60 * 1000;
-  const label = !latest ? "No tablet paired"
-    : latest.lastSeen ? `${latest.description || "Tablet"}: synced ${ago(latest.lastSeen)}, ${fullDate(latest.lastSeen)}`
-      : `${latest.description || "Tablet"}: paired, not synced yet`;
-  return <Link className={`tablet-dot${fresh ? " fresh" : ""}`} to="/devices" aria-label={label} title={label} />;
 }
 
 // Passcode resets asked for on a tablet wait here until someone approves them.
@@ -87,8 +62,8 @@ function ServerDot({ up, at }) {
   return <span className={`server-dot${up ? " up" : " down"}`} role="status" aria-label={label} title={label} />;
 }
 
-// Which server runs, at a glance: whether it answers, the version, and the commit for a build between releases;
-// after it, whether the tablet synced lately.
+// Which server runs, at a glance: whether it answers, then the version; below them, for an image between releases,
+// its channel and when it was built, on one line that does not wrap.
 function ServerVersion() {
   const [v, setV] = useState(null);
   const [up, setUp] = useState({ up: null, at: null });
@@ -100,18 +75,20 @@ function ServerVersion() {
     const id = setInterval(ask, 30000);
     return () => clearInterval(id);
   }, []);
-  if (!v) return <div className="server-line"><ServerDot {...up} /><TabletDot /></div>;
+  if (!v) return <div className="server-line"><div className="server-top"><ServerDot {...up} /></div></div>;
   const built = v.built && !Number.isNaN(Date.parse(v.built)) ? new Date(v.built) : null;
   const release = `https://github.com/MaymiPR/rmfakecloud-rs/releases/tag/${v.version}`;
+  const when = built ? `${built.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${built.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}` : v.revision || "";
   return (
     <div className="server-line">
-    <ServerDot {...up} />
-    <a className="server-version" href={release} target="_blank" rel="noopener noreferrer"
-      title={`${v.name} ${v.version}${v.channel ? `, the ${v.channel} image` : ""}${v.revision ? `, build ${v.revision}` : ""}${built ? `, made ${built.toLocaleString()}` : ""}: opens the release notes of ${v.version}`}>
-      {v.version}
-      {v.channel && <span className="server-channel">{v.channel}{built ? `, ${built.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${built.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}` : v.revision ? ` ${v.revision}` : ""}</span>}
-    </a>
-    <TabletDot />
+      <div className="server-top">
+        <ServerDot {...up} />
+        <a className="server-version" href={release} target="_blank" rel="noopener noreferrer"
+          title={`${v.name} ${v.version}${v.channel ? `, the ${v.channel} image` : ""}${v.revision ? `, build ${v.revision}` : ""}${built ? `, made ${built.toLocaleString()}` : ""}: opens the release notes of ${v.version}`}>
+          {v.version}
+        </a>
+      </div>
+      {v.channel && <div className="server-channel">{when ? `${v.channel}, ${when}` : v.channel}</div>}
     </div>
   );
 }

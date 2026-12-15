@@ -5,9 +5,9 @@ import { Dialog } from "./Dialog";
 import { copy } from "./clientFiles";
 
 // The parts every integration's own page is made of, in the order a page shows them: how it is doing (StatusCard),
-// the few settings most people change (Group with Row, Toggle, Choice), a setup guide with its steps marked done once
-// they are seen to be done (Guide, Step), and what is rarely needed (Advanced). Every part is shown open, as a titled
-// group; a setting says itself in one line.
+// the settings most people change in one Group named Settings (Row, Toggle, Choice), then folder rows (NavRow) that
+// each open a page of its own: a setup guide with its steps marked done once they are seen to be done (Guide, Step),
+// and Advanced. A setting says itself in one line.
 
 // How an integration is doing, as one dot before its name: filled when it runs, a ring when it is paused, a square
 // when something needs a look, hollow and grey while it starts or is off. The words are in its title and its label,
@@ -137,7 +137,7 @@ export function Toggle({ label, help, checked, onChange, disabled }) {
 // Every choice shown at once, the picked one marked: one segmented pill, or with `stacked` a list of radio rows for
 // longer texts, or with `chips` separate pills that wrap, for many choices. It is a radio group: the arrow keys move the choice. `options` is { value: text or element };
 // `order` names the values in the order to show them, when that is not the object's.
-export function Options({ label, labelledBy, value, options, order, stacked, chips, onChange }) {
+export function Options({ label, labelledBy, value, options, order, stacked, onChange }) {
   const keys = order || Object.keys(options);
   const refs = useRef({});
   const known = keys.some((k) => String(k) === String(value));
@@ -150,7 +150,7 @@ export function Options({ label, labelledBy, value, options, order, stacked, chi
     refs.current[k]?.focus();
   };
   return (
-    <span role="radiogroup" aria-label={label} aria-labelledby={labelledBy} className={`ig-options${stacked ? " stacked" : chips ? " chips" : ""}`}>
+    <span role="radiogroup" aria-label={label} aria-labelledby={labelledBy} className={`ig-options${stacked ? " stacked" : ""}`}>
       {keys.map((k, i) => {
         const on = String(k) === String(value);
         return (
@@ -238,16 +238,6 @@ export function Step({ n, name, desc, done, children }) {
         {children && <div className="ig-step-control">{children}</div>}
       </div>
     </li>
-  );
-}
-
-// What is rarely needed, last on the page.
-export function Advanced({ id, children }) {
-  return (
-    <section id={id} className="ob-group ig-advanced">
-      <h2>Advanced</h2>
-      <div className="ob-group-rows">{children}</div>
-    </section>
   );
 }
 

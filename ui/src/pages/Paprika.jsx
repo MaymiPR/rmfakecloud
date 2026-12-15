@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
-import { useHistory } from "react-router-dom";
+import { useHistory, useParams } from "react-router-dom";
 import apiService from "../services/api.service";
 import Icon from "../ui/Icon";
 import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
 import { ago } from "../ui/time";
 import { useLiveReload } from "../ui/live";
-import { Advanced, Choice, Commands, Group, Guide, IntegrationPage, Monitor, NotConnected, Row, StatusCard, Step, TabletField, TABLET_HELP } from "../ui/integration";
+import { Choice, Commands, Group, Guide, IntegrationPage, Monitor, NavRow, NotConnected, Row, StatusCard, Step, TabletField, TABLET_HELP } from "../ui/integration";
 import { RMPAPRIKA, copy, download, useTablet } from "../ui/clientFiles";
 import { paprikaState } from "./integrationStates";
 
-// The Paprika integration, opened from its row in Integrations. The page says how the sync with Paprika is doing,
-// walks through putting the rMPaprika app on the reMarkable until the app has asked, then holds the login. How often Paprika is asked, the monitor and disconnecting wait under Advanced.
+// The Paprika integration, opened from its row in Integrations. The page says how the sync with Paprika is doing and
+// holds the login in one Settings box; the app on the reMarkable and Advanced are folder rows, each a page of its own.
 
 const CONFIG_DIR = "/home/root/.config/rmpaprika";
 const APP_DIR = "/home/root/xovi/exthome/appload";
@@ -19,6 +19,20 @@ const OPEN_PACES = { 15: "15 s", 30: "30 s", 60: "1 min", 120: "2 min", 300: "5 
 const IDLE_PACES = { 300: "5 min", 900: "15 min", 3600: "1 hour", 0: "Never" };
 
 const when = (seconds) => ago(new Date(seconds * 1000).toISOString());
+
+// the folder rows of the front page, each a page of its own
+const PAGES = {
+  app: "The app on the reMarkable",
+  advanced: "Advanced",
+};
+
+// How the app stands, in a few words.
+const appState = (o) => {
+  const st = o.status || {};
+  return st.appOpen ? "Works. The app is open."
+    : st.appSeen > 0 ? `Works. The app last asked ${when(st.appSeen)}.`
+      : o.token ? "A config.qml was made. The app has not asked since this server started." : "Not set up yet.";
+};
 
 // A pace that is not one of the choices (set by hand) is shown as it is. "On refresh" asks only when refresh is
 // tapped in the app.
@@ -127,11 +141,9 @@ function AppGuide({ o, onMade }) {
     `scp config.qml ${at}:${CONFIG_DIR}/config.qml`,
     `ssh ${at} "chmod 600 ${CONFIG_DIR}/config.qml"`,
   ].join("\n");
-  const state = st.appOpen ? "Works. The app is open."
-    : seen ? `Works. The app last asked ${when(st.appSeen)}.`
-      : has ? "A config.qml was made. The app has not asked since this server started." : "Not set up yet.";
+  const state = made && !seen ? "A config.qml was made. The app has not asked since this server started." : appState(o);
   return (
-    <Guide heading="The app on the reMarkable" state={state} done={has && seen}
+    <Guide heading="Setup" state={state} done={has && seen}
       intro={<p>The rMPaprika app, for a reMarkable with xovi, shows the lists and sends every tap to this server. It opens from AppLoad, or from its own entry in the sidebar.</p>}>
       <Step n={1} name="Download the app" done={seen} desc={<>rMPaprika {RMPAPRIKA.version}, the release that matches this server. <a href={RMPAPRIKA.page} target="_blank" rel="noopener noreferrer">Release page</a>.</>}>
         <a className="btn" href={RMPAPRIKA.url}><Icon name="download" />Download rMPaprika {RMPAPRIKA.version}</a>
@@ -151,7 +163,7 @@ function AppGuide({ o, onMade }) {
         <Commands text={commands} />
         <small className="muted">On Linux, use <code>unzip {RMPAPRIKA.file}</code> in place of the first line.</small>
         {o.sidebarEntry && (
-          <small className="muted" data-sidebar-entry>Without AppLoad: the tablet's setup script (Devices, Add a tablet) offers rMPaprika's sidebar entry, which puts the app on the reMarkable itself. Then only <code>config.qml</code> is copied: the second line and the last two.</small>
+          <small className="muted" data-sidebar-entry>Without AppLoad: the tablet's setup script (Devices, Add a tablet from a computer) offers rMPaprika's sidebar entry, which puts the app on the reMarkable itself. Then only <code>config.qml</code> is copied: the second line and the last two.</small>
         )}
       </Step>
       <Step n={4} name="Open the app" done={seen} desc="Open rMPaprika from AppLoad, or Paprika in the sidebar with the sidebar entry (close it first if it was open): the pantry and the lists appear." />
@@ -160,6 +172,8 @@ function AppGuide({ o, onMade }) {
 }
 
 export default function Paprika() {
+  const { page: route = null } = useParams();
+  const page = PAGES[route] ? route : null;
   const [o, setO] = useState(null);
   const [login, setLogin] = useState(false);
   const history = useHistory();
@@ -174,6 +188,8 @@ export default function Paprika() {
     return () => clearInterval(t);
   }, [load]);
 
+  const go = (p) => { history.push(p ? `/integrations/paprika/${p}` : "/integrations/paprika"); window.scrollTo(0, 0); };
+
   if (o === null) return <div className="page"><span className="spinner" /></div>;
   if (!o.connected) return <NotConnected title="Paprika" heading="No Paprika account connected" text="Connect it in Integrations: Add integration, then Paprika." />;
   const change = (patch, done) => apiService.paprikaSettings(patch).then(() => { toast.success(done); load(); }).catch((e) => { toast.error(reason(e)); load(); });
@@ -185,25 +201,39 @@ export default function Paprika() {
       history.push("/integrations");
     }).catch((e) => toast.error(reason(e)));
   };
-  return (
-    <IntegrationPage title="Paprika" status={paprikaState(o)} trail={[{ label: "Paprika" }]}
-      actions={<button className="btn" onClick={check}><Icon name="refresh" />Check now</button>}>
-      <Status o={o} />
-      <Group heading="Paprika">
-        <Row name="Account" desc={o.email}>
-          <button type="button" className="btn" onClick={() => setLogin(true)}>Change the login</button>
-        </Row>
-      </Group>
-      <AppGuide o={o} onMade={load} />
-      <Advanced>
-        <Pace label="While the app is open" help="How often Paprika is asked for changes. If Paprika says it is too often, the server slows down." value={o.interval} options={OPEN_PACES} onChange={(v) => change({ interval: v }, "Saved")} />
+  const pages = {
+    app: <AppGuide o={o} onMade={load} />,
+    advanced: (
+      <Group>
+        <Pace label="While the app is open" help="How often Paprika is asked for changes. Too often, and the server slows down." value={o.interval} options={OPEN_PACES} onChange={(v) => change({ interval: v }, "Saved")} />
         <Pace label="While the app is closed" help="Keeps the lists ready for when the app opens." value={o.idle} options={IDLE_PACES} onChange={(v) => change({ idle: v }, "Saved")} />
         <Monitor label="Call an address after every good check" value={o.heartbeat}
           onSave={(url) => change({ heartbeat: url }, url ? "Saved: it is called after the next good check" : "No address is called")} />
         <Row name="Disconnect" desc="The server forgets the Paprika login and the app's token. Nothing changes in Paprika.">
           <button type="button" className="btn danger" onClick={disconnect}>Disconnect</button>
         </Row>
-      </Advanced>
+      </Group>
+    ),
+  };
+  const front = (
+    <>
+      <Status o={o} />
+      <Group heading="Settings">
+        <Row name="Account" desc={o.email}>
+          <button type="button" className="btn" onClick={() => setLogin(true)}>Change the login</button>
+        </Row>
+      </Group>
+      <Group>
+        <NavRow icon="tablet" name={PAGES.app} desc={appState(o)} onOpen={() => go("app")} />
+        <NavRow icon="gear" name={PAGES.advanced} desc="How often Paprika is asked, disconnect" onOpen={() => go("advanced")} />
+      </Group>
+    </>
+  );
+  return (
+    <IntegrationPage title={page ? PAGES[page] : "Paprika"} status={page ? null : paprikaState(o)} onBack={page ? () => go(null) : null}
+      trail={page ? [{ to: "/integrations/paprika", label: "Paprika" }, { label: PAGES[page] }] : [{ label: "Paprika" }]}
+      actions={!page && <button className="btn" onClick={check}><Icon name="refresh" />Check now</button>}>
+      {page ? pages[page] : front}
       {login && <LoginDialog email={o.email} onClose={() => setLogin(false)} onSaved={() => { setLogin(false); load(); }} />}
     </IntegrationPage>
   );

@@ -37,9 +37,11 @@ const paths = {
   check: "M5 12.5l4.5 4.5L19 7.5",
 };
 
+// The three dots of "more" are drawn as round line ends, so they get a wider stroke to read as dots.
 export default function Icon({ name, label }) {
+  const more = name === "more";
   return (
-    <svg className="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"
+    <svg className={`icon-svg${more ? " icon-more" : ""}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={more ? 3.4 : 1.6} strokeLinecap="round" strokeLinejoin="round"
       role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
       <path d={paths[name] || paths.doc} />
     </svg>

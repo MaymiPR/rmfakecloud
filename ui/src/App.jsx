@@ -71,7 +71,7 @@ export default function App() {
           <Redirect from="/pair" to="/devices" />
           <Private path="/screenshare" component={ScreenShare} />
           <Private path="/integrations/obsidian/:page?" component={Obsidian} />
-          <Private path="/integrations/paprika" component={Paprika} />
+          <Private path="/integrations/paprika/:page?" component={Paprika} />
           <Private path="/integrations" component={Integrations} />
           <Redirect from="/obsidian" to="/integrations/obsidian" />
           <Private path="/account" component={Account} />

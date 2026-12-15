@@ -209,6 +209,11 @@ button {
   flex: none;
 }
 
+.icon-svg.icon-more {
+  width: 1.4rem;
+  height: 1.4rem;
+}
+
 input[type="text"],
 input[type="password"],
 input[type="email"],
@@ -403,22 +408,15 @@ input[type="radio"] {
 
 /* the version line, with a dot before it for the tablet's last sync */
 .server-line {
-  display: flex;
-  align-items: center;
-  gap: 0.15rem;
+  display: grid;
+  gap: 0.2rem;
   padding-left: 0.6rem;
 }
 
-.server-line .server-version {
-  padding-left: 0.3rem;
-}
-
-.tablet-dot {
-  flex: none;
-  width: 0.55rem;
-  height: 0.55rem;
-  border-radius: 50%;
-  border: 1.5px solid var(--ink-soft);
+.server-top {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
 }
 
 .server-dot {
@@ -434,16 +432,6 @@ input[type="radio"] {
 
 .server-dot.down {
   background: var(--danger);
-}
-
-.tablet-dot.fresh {
-  border-color: var(--ok);
-  background: var(--ok);
-}
-
-.tablet-dot:focus-visible {
-  outline: 2px solid var(--pen);
-  outline-offset: 2px;
 }
 
 .who {
@@ -1518,6 +1506,25 @@ input.ob-switch:checked::after {
   }
 }
 
+details.fold {
+  margin-top: 1.25rem;
+  border-top: 1px solid var(--rule);
+  padding-top: 0.75rem;
+}
+
+details.fold > summary {
+  cursor: pointer;
+  color: var(--pen);
+  font-weight: 600;
+}
+
+.device-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  white-space: nowrap;
+}
+
 details.field > summary {
   cursor: pointer;
   color: var(--pen);
@@ -1720,18 +1727,19 @@ tr.ob-open .row-actions svg {
 }
 
 .server-version {
-  padding: 0 0.6rem;
   color: var(--ink-soft);
   font-size: 0.8rem;
   text-decoration: none;
 }
 
 .server-channel {
-  margin-left: 0.4rem;
-  padding: 0.05rem 0.4rem;
-  border-radius: 999px;
-  background: var(--pen-soft);
-  color: var(--pen);
+  min-width: 0;
+  overflow: hidden;
+  padding-left: 1rem;
+  color: var(--ink-soft);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .server-version:hover {
@@ -2037,26 +2045,6 @@ h1 .ig-dot {
 .ig-options button:focus-visible {
   outline: 2px solid var(--pen);
   outline-offset: -2px;
-}
-
-.ig-options.chips {
-  flex-wrap: wrap;
-  gap: 0.35rem;
-  border: 0;
-  border-radius: 0;
-  overflow: visible;
-  background: none;
-}
-
-.ig-options.chips button {
-  border: 1px solid var(--rule);
-  border-radius: 999px;
-  background: var(--paper);
-}
-
-.ig-options.chips button.is-on {
-  border-color: var(--pen);
-  background: var(--pen-soft);
 }
 
 .ig-options button small {

@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useHistory, useLocation } from "react-router-dom";
 import apiService from "../services/api.service";
 import Icon from "../ui/Icon";
 import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
 import { useAuthState } from "../common/useAuthContext";
-import { IntegrationRow, Options, StatusDot } from "../ui/integration";
+import { IntegrationRow, StatusDot } from "../ui/integration";
 import { PaprikaFields } from "./Paprika";
 import { obsidianState, paprikaState } from "./integrationStates";
 
@@ -173,7 +173,6 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, taken }) {
     paprikaemail: "",
     paprikapassword: "",
   }));
-  const kindId = useId();
   const set = (e) => setForm({ ...form, [e.target.name]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
   const text = (name, label, extra = {}) => (
     <label className="field">
@@ -251,13 +250,18 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, taken }) {
             : <button type="submit" className="btn primary">{editing ? "Save changes" : "Add integration"}</button>}
       </>}>
       {error && <div className="notice error" role="alert">{error}</div>}
-      <div className="field">
-        <span id={kindId}>Kind</span>
-        {editing && isCloud
-          ? <strong>{providers[p]}</strong>
-          : <Options chips labelledBy={kindId} value={p} onChange={(id) => { setError(""); setForm({ ...form, provider: id }); }}
-              options={Object.fromEntries(Object.entries(providers).filter(([id]) => !(own.includes(id) && (editing || taken[id]))).map(([id, label]) => [id, cloud.includes(id) && !ready[id] ? <>{label} <small>needs setup</small></> : label]))} />}
-      </div>
+      {editing && isCloud ? (
+        <div className="field"><span>Kind</span><strong>{providers[p]}</strong></div>
+      ) : (
+        <label className="field">
+          <span>Kind</span>
+          <select name="provider" value={p} onChange={(e) => { setError(""); setForm({ ...form, provider: e.target.value }); }}>
+            {Object.entries(providers).filter(([id]) => !(own.includes(id) && (editing || taken[id]))).map(([id, label]) => (
+              <option key={id} value={id}>{cloud.includes(id) && !ready[id] ? `${label} (needs setup)` : label}</option>
+            ))}
+          </select>
+        </label>
+      )}
       {!own.includes(p) && text("name", "Name")}
       {p === "obsidian" && <ObsidianFields form={form} set={set} />}
       {p === "paprika" && <PaprikaFields form={form} set={set} />}
@@ -329,7 +333,7 @@ export default function Integrations() {
       <div className="page-head">
         <div>
           <h1>Integrations</h1>
-          <p>Storage your tablet browses and saves to, places it sends a page to, calendars it shows, an Obsidian vault and Paprika.</p>
+          <p>Storage, messaging and calendars for your tablet, and Obsidian and Paprika.</p>
         </div>
         <div className="actions">
           <button className="btn primary" onClick={() => setDialog({})}><Icon name="plus" />Add integration</button>
