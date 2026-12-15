@@ -170,42 +170,6 @@ While the note is a notebook, its **Handwriting** section shows those pages as t
 a PDF page, and a page file the server cannot read as strokes, do not go into the notebook: they stay on the PDF
 and return with it.
 
-### A vault from before the Handwriting section
-
-Earlier versions of this server brought handwriting back as notes of their own: `<note> (ink).md`,
-`<note> (ink notebook).md` and one with a date for each document a switch or a change put away, in a folder named
-as the note, into which the note itself was moved. Their drawings were files directly under `reMarkable/Ink/`.
-
-A vault that still has them shows **Handwriting is shown inside each note now** on the Obsidian page.
-**Show what would change** lists, note by note, what the fold does, and changes nothing: the notes moved, the ink
-notes and drawings taken out by path, the drawings that move with a note and the notes whose section is written
-again. **Fold into one note each** asks the server for that list, says how many notes and drawings it holds, and
-folds exactly that: when the vault changed in between, so that the fold would do something else, the server does
-nothing and says to look again. It does:
-
-| Before | After |
-|---|---|
-| `<folders>/<note>/<note>.md` | `<folders>/<note>.md`, when nothing else of yours is in the folder and no other note has that name |
-| `<note> (ink).md` or `<note> (ink notebook).md` that the earlier version drew from the document now on the reMarkable | taken out; the note's section draws that document itself |
-| An ink note with a date, one of another document, or one whose document the earlier version did not record | taken out; its pages are shown in the note's section as **Earlier notebook 2026-12-13 1417, page 2** (or **Earlier PDF**, **Older PDF**, **Older notebook**) |
-| The drawings those ink notes showed, under `reMarkable/Ink/` | taken out; the ones still shown move to `reMarkable/Ink/<folders>/<note>/` |
-| An ink note whose note is gone or is no longer sent, or whose pages the server cannot read | left as it is, with its drawings |
-| A drawing under `reMarkable/Ink/` that a note or a canvas of yours still shows | left where it is |
-
-A drawing counts as shown when a note that stays links or embeds it as a wiki link (`[[Trip.pdf]]`,
-`[[Notes/Trip.pdf]]`, the whole path) or as a Markdown link (`![](reMarkable/Ink/Notes/Trip.pdf)`), or when a
-`.canvas` file has a card for it. Two ink notes of one note that would get the same name in the section (two
-without a date) are both shown, the second as **Older PDF 2**.
-
-Everything the fold takes out of the vault is saved first, as one zip on this server with each file at the path it
-had and a list of what was done (`FOLDED.txt`). **Advanced** offers it as a download: unzipped into the vault, the
-files are back where they were. The fold writes one line per note to the server's log. A note that stays in its
-folder keeps syncing there.
-
-A fold that is cut short (the server stops, or the vault cannot be reached) is finished at the next pass: the moves
-it planned are on the server's disk before the first of them, so a note that was already moved is the same sent
-note at its new place.
-
 The reMarkable folders **Obsidian** and **Kitchen** (rMPaprika's recipes) are never brought into the vault. A notebook
 whose note starts with the front matter `remarkable: frozen` is left as it is.
 

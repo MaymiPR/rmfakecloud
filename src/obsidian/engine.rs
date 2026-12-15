@@ -217,11 +217,6 @@ impl Engine {
     }
 
     /// A line for the log only: a request as it came in, or how it was answered.
-    /// The folder of this account's Obsidian files on the server (its state and what a fold saved).
-    pub(super) fn data_dir(&self) -> PathBuf {
-        self.state_path.parent().map(PathBuf::from).unwrap_or_default()
-    }
-
     pub fn audit(&self, msg: impl std::fmt::Display) {
         tracing::info!(target: crate::logging::AUDIT, "obsidian ({}) [{}]: {msg}", self.uid, self.acc.origin);
     }
@@ -1216,11 +1211,6 @@ impl Engine {
             self.save_state();
         }
         self.refresh_index().await?;
-        // a fold that was cut short is finished before anything looks at where the notes are
-        if let Err(e) = self.fold_resume().await {
-            self.say(format!("Fold: ERROR {e}"));
-            return Err(e.context("a fold of the vault was cut short and could not be finished"));
-        }
         self.listing = self.acc.list()?;
         // before anything finds a document by its place: a copy sent back shares the place of the one that replaced it
         if !self.settings.paused {

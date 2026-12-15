@@ -215,6 +215,9 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Obsidian:** the page no longer offers **Fold into one note each**, which showed with nothing to fold. The fold
+  was a one-time move of the layout before the **Handwriting** section, and it is removed with its endpoints and its
+  download.
 - **Obsidian:** a note deleted in Obsidian is deleted for good: its document in every form the reMarkable holds, and
   every form kept on this server. Nothing goes to the reMarkable's trash or to **Archive**.
 - **Switch:** **Edit as notebook** and **Back to PDF** from the reMarkable's menu wait for the reMarkable's sync

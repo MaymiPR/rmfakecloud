@@ -40,22 +40,6 @@ fn notebook_zip(id: &str, name: &str, parent: &str, page: &[u8]) -> Vec<u8> {
     out.into_inner()
 }
 
-/// Finding 10 of the data-loss review: a drawing added after the listing with `token` changes what the fold would
-/// take out, and the fold with that token does nothing; taken away again, the plan has that token again.
-async fn a_changed_vault_is_not_folded(e: &mut Engine, token: &str, late: &str) {
-    assert_eq!(e.fold_plan().await.unwrap().token(), token, "the same vault, the same plan");
-    e.vault.write(late, b"<svg>page three</svg>", OLD).await.unwrap();
-    e.state.ink.get_mut("Obsidian/Notes/Fold").unwrap().files.push(late.to_string());
-    e.refresh_index().await.unwrap();
-    let refused = e.fold(token).await.unwrap_err().to_string();
-    assert!(refused.contains("changed") && refused.contains("show what would change again"), "{refused}");
-    assert!(e.exists(late) && e.fold_saved().is_empty(), "nothing is done");
-    e.vault.delete(late).await.unwrap();
-    e.state.ink.get_mut("Obsidian/Notes/Fold").unwrap().files.retain(|f| f != late);
-    e.refresh_index().await.unwrap();
-    assert_eq!(e.fold_plan().await.unwrap().token(), token);
-}
-
 #[tokio::test]
 async fn the_flows_against_couchdb() {
     let url = match std::env::var("RM_TEST_COUCHDB") {
@@ -532,86 +516,6 @@ async fn the_flows_against_couchdb() {
     assert!(e.exists(earlier) && !e.exists(on_pdf) && !e.state.shown.contains_key(&key), "{:?}", e.log);
     assert!(e.log.iter().any(|l| l.contains("the 1 drawing(s) of earlier documents stay in the vault")), "{:?}", e.log);
 
-    // a vault of the layout before the handwriting section is folded into one note per note
-    let (note, old_place) = ("Notes/Fold.md", "Notes/Fold/Fold.md");
-    e.vault.write(note, b"Fold me", OLD).await.unwrap();
-    e.run_once().await.unwrap();
-    let doc = e.acc.list().unwrap().docs["Obsidian/Notes/Fold"].clone();
-    let mut content = e.acc.content(&doc.id).unwrap();
-    content["cPages"] = serde_json::json!({"pages": [{"id": "ffffffff-0000-0000-0000-000000000001", "idx": {"timestamp": "1:2", "value": "ba"}, "redir": {"timestamp": "1:1", "value": 0}}]});
-    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
-    e.acc.put_files(&doc.id, &[(format!("{}/ffffffff-0000-0000-0000-000000000001.rm", doc.id), ink), (format!("{}.content", doc.id), content.to_string().into_bytes())]).unwrap();
-    // as the server before left it: the note in a folder of its name, an ink note for its PDF, a dated one for a
-    // notebook put away, and their drawings under reMarkable/Ink
-    e.vault.write(old_place, b"Fold me", OLD).await.unwrap();
-    e.vault.delete(note).await.unwrap();
-    e.refresh_index().await.unwrap();
-    let record = e.notes.remove(note).unwrap();
-    e.notes.insert(old_place.into(), record);
-    e.state.note_folders.insert("Notes/Fold".into());
-    let dated = "reMarkable/Ink/Notes/Fold (notebook 2026-12-13 1417)";
-    let before: [(&str, String); 5] = [
-        ("Notes/Fold/Fold (ink).md", "Your writing on the reMarkable copy of [[Notes/Fold/Fold|Fold]].\n\n### Page 1\n![[reMarkable/Ink/Notes/Fold.pdf#page=1]]\n".to_string()),
-        ("Notes/Fold/Fold (ink notebook 2026-12-13 1417).md", format!("Your writing on the reMarkable copy of [[Notes/Fold/Fold|Fold]].\n\n### Page 2\n![[{dated} Pages/Page 02.svg]]\n[[{dated}.pdf#page=2|As PDF]]\n")),
-        ("reMarkable/Ink/Notes/Fold.pdf", "%PDF the old drawing".to_string()),
-        (&format!("{dated}.pdf"), "%PDF the notebook put away".to_string()),
-        (&format!("{dated} Pages/Page 02.svg"), "<svg>page two</svg>".to_string()),
-    ];
-    for (path, text) in &before {
-        e.vault.write(path, text.as_bytes(), OLD).await.unwrap();
-    }
-    e.state.ink.insert("Obsidian/Notes/Fold".into(), Ink { stamp: "1".into(), files: vec!["reMarkable/Ink/Notes/Fold.pdf".into(), "Notes/Fold/Fold (ink).md".into()], v: 6, id: doc.id.clone() });
-    for _ in 0..2 {
-        e.run_once().await.unwrap();
-    }
-    // the layout before keeps working until it is folded: the note is still the same sent note
-    assert!(e.acc.list().unwrap().docs["Obsidian/Notes/Fold"].id == doc.id && e.fold_count() == 3 && e.fold_saved().is_empty(), "{:?}", e.log);
-    let listing = e.fold_plan().await.unwrap().listing();
-    assert!(listing["notes"].as_array().unwrap().len() == 1 && listing["notes"][0]["to"] == note && listing["notes"][0]["inkNotes"].as_array().unwrap().len() == 2 && listing["files"] == 3, "{listing}");
-    assert!(before.iter().all(|(p, _)| e.exists(p)) && e.exists(old_place), "the listing changes nothing");
-    // the listing names every file and the plan's token (finding 10 of the data-loss review)
-    let paths: Vec<&str> = listing["filePaths"].as_array().unwrap().iter().filter_map(|p| p.as_str()).collect();
-    assert!(paths.len() == 3 && paths.contains(&"reMarkable/Ink/Notes/Fold.pdf") && listing["rewritten"] == serde_json::json!([note]), "{listing}");
-    let token = listing["token"].as_str().unwrap().to_string();
-    Box::pin(a_changed_vault_is_not_folded(&mut e, &token, &format!("{dated} Pages/Page 03.svg"))).await;
-    assert!(before.iter().all(|(p, _)| e.exists(p)) && e.exists(old_place) && e.fold_saved().is_empty(), "nothing is done");
-    let done = e.fold(&token).await.unwrap();
-    let saved = done["saved"].as_str().unwrap().to_string();
-    assert!(e.exists(note) && !e.index.keys().any(|k| k.starts_with("Notes/Fold/") || k.starts_with("reMarkable/Ink/Notes/Fold (") || k == "reMarkable/Ink/Notes/Fold.pdf"), "{:?}", e.index.keys().filter(|k| k.contains("Fold")).collect::<Vec<_>>());
-    let text = e.read_text(note).await.unwrap();
-    let earlier = "reMarkable/Ink/Notes/Fold/Earlier notebook 2026-12-13 1417 page 02.svg";
-    assert!(e.read_note(note).await.unwrap() == "Fold me" && text.contains("PDF, page 1\n![[reMarkable/Ink/Notes/Fold/PDF.pdf#page=1]]") && text.contains(&format!("Earlier notebook 2026-12-13 1417, page 2\n![[{earlier}]]")), "{text}");
-    assert_eq!(e.read_text(earlier).await.unwrap(), "<svg>page two</svg>");
-    assert!(e.exists("reMarkable/Ink/Notes/Fold/PDF.pdf") && !e.index.keys().any(|k| k.starts_with("reMarkable/Ink/Notes/Fold/Fold/")), "{:?}", e.index.keys().filter(|k| k.contains("Fold")).collect::<Vec<_>>());
-    // what left the vault is on the server, at the paths it had
-    let zip_path = e.data_dir().join(super::fold::SAVED_DIR).join(&saved);
-    let mut zr = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
-    let mut names: Vec<String> = (0..zr.len()).map(|i| zr.by_index(i).unwrap().name().unwrap().to_string()).collect();
-    names.sort();
-    let mut want: Vec<String> = before.iter().map(|(p, _)| p.to_string()).chain(["FOLDED.txt".to_string()]).collect();
-    want.sort();
-    assert_eq!(names, want);
-    let mut kept = String::new();
-    std::io::Read::read_to_string(&mut zr.by_name("reMarkable/Ink/Notes/Fold.pdf").unwrap(), &mut kept).unwrap();
-    assert_eq!(kept, "%PDF the old drawing");
-    assert!(e.fold_saved() == [saved.clone()] && e.fold_count() == 0 && e.state.ink.is_empty() && !e.state.note_folders.contains("Notes/Fold"));
-    // the note is the same sent note after it: nothing is sent again or taken for removed, and a second fold has
-    // nothing to do
-    for _ in 0..2 {
-        e.run_once().await.unwrap();
-    }
-    assert!(e.acc.list().unwrap().docs["Obsidian/Notes/Fold"].id == doc.id && e.notes.contains_key(note) && !e.notes.contains_key(old_place), "{:?}", e.log);
-    assert!(e.read_text(note).await.unwrap() == text && !e.log.iter().any(|l| l.contains("Fold") && (l.starts_with("Send") || l.contains("Removal") || l.contains("ERROR"))), "{:?}", e.log.iter().filter(|l| l.contains("Fold")).collect::<Vec<_>>());
-    let token = e.fold_plan().await.unwrap().token();
-    assert!(e.fold(&token).await.unwrap()["saved"].is_null() && e.fold_saved().len() == 1);
-    e.vault.delete(note).await.unwrap();
-    for _ in 0..2 {
-        e.run_once().await.unwrap();
-    }
-    // handwriting folded into a note stays in the vault when the note goes: the fold took its ink note out, so
-    // this is the copy that can be looked at (finding 4)
-    assert!(e.exists(earlier) && e.read_text(earlier).await.unwrap() == "<svg>page two</svg>", "{:?}", e.log);
-
     // passes that find nothing changed write neither the state nor the note records, and read no vault file
     for _ in 0..2 {
         e.run_once().await.unwrap();
@@ -920,25 +824,6 @@ async fn nothing_written_is_lost() {
     assert!(e.read_text("Notes/Raced new.md").await.unwrap() == "Made on the phone" && e.write(note, b"Read, then written").await.unwrap());
     e.delete(note).await.unwrap();
     e.delete("Notes/Raced new.md").await.unwrap();
-
-    // a fold cut short after it moved a note is finished at the next pass: the note at its new place is the same
-    // sent note, not a new one (finding 6)
-    let (note, old_place) = ("Notes/Cut.md", "Notes/Cut/Cut.md");
-    e.vault.write(old_place, b"Cut short", OLD).await.unwrap();
-    e.run_once().await.unwrap();
-    let (key, doc) = (e.notes[old_place].key.clone(), e.notes[old_place].id.clone());
-    e.state.note_folders.insert("Notes/Cut".into());
-    std::fs::write(e.data_dir().join(super::fold::JOURNAL), serde_json::json!({"moves": [{"from": old_place, "to": note}, {"from": "Notes/Never/Never.md", "to": "Notes/Never.md"}]}).to_string()).unwrap();
-    e.vault.write(note, b"Cut short", OLD).await.unwrap();
-    for _ in 0..2 {
-        e.run_once().await.unwrap();
-    }
-    assert!(!e.exists(old_place) && !e.notes.contains_key(old_place) && e.notes[note].key == key && e.notes[note].id == doc && doc.is_some(), "{:?}", e.log);
-    assert!(!e.data_dir().join(super::fold::JOURNAL).exists() && !e.state.note_folders.contains("Notes/Cut") && !e.log.iter().any(|l| l.starts_with("Send: Notes/Cut")), "{:?}", e.log);
-    e.vault.delete(note).await.unwrap();
-    for _ in 0..2 {
-        e.run_once().await.unwrap();
-    }
 }
 
 /// What is written on a note's PDF goes into its notebook as pages added after the text, and back onto the PDF with
@@ -1104,96 +989,6 @@ async fn a_page_whose_text_changed_a_lot_is_marked() {
     }
     let text = e.read_text(note).await.unwrap();
     assert!(text.contains(page) && !text.contains("changed a lot"), "{text} {:?}", e.log);
-}
-
-/// The fold on a vault with two ink notes of one name for a note, and with drawings the user's own notes and a
-/// canvas still show: each ink note's handwriting has a file of its own, and every drawing still shown stays.
-#[tokio::test]
-async fn the_fold_keeps_what_is_linked_and_both_of_two_ink_notes() {
-    let url = match std::env::var("RM_TEST_COUCHDB") {
-        Ok(url) => url,
-        Err(_) => super::fakecouch::start().await,
-    };
-    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
-    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
-    let db = new_db(&url, &user, &pass).await;
-    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, encrypt: true, passphrase: "flow-pass".into(), use_path_obfuscation: true, e2ee_algorithm: "v2".into(), ..Default::default() };
-    let (dir, st) = storage();
-    let st = Arc::new(st);
-    let uid = "frank";
-    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
-    st.create_empty_root(uid).unwrap();
-    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
-    e.vault.write(SETTINGS_FILE, serde_json::json!({"send": {"Notes": true}}).to_string().as_bytes(), OLD).await.unwrap();
-
-    let (note, old_place) = ("Notes/Two.md", "Notes/Two/Two.md");
-    e.vault.write(note, b"Two of them", OLD).await.unwrap();
-    e.run_once().await.unwrap();
-    // as the server before left it: the note in a folder of its name, and two undated ink notes for its PDF, one
-    // of them in the folder's Ink folder, each with a drawing of its own
-    e.vault.write(old_place, b"Two of them", OLD).await.unwrap();
-    e.vault.delete(note).await.unwrap();
-    e.refresh_index().await.unwrap();
-    let record = e.notes.remove(note).unwrap();
-    e.notes.insert(old_place.into(), record);
-    e.state.note_folders.insert("Notes/Two".into());
-    let drawings = [
-        ("reMarkable/Ink/Notes/Two.pdf", "%PDF the first"),
-        ("reMarkable/Ink/Notes/Two/Two.pdf", "%PDF the second"),
-        // drawings of other ink notes, which the user's own notes and a canvas show
-        ("reMarkable/Ink/Notes/By path.pdf", "%PDF by a Markdown link"),
-        ("reMarkable/Ink/Notes/Short.pdf", "%PDF by a shortest path"),
-        ("reMarkable/Ink/Notes/On canvas.pdf", "%PDF on a canvas"),
-        ("reMarkable/Ink/Notes/Unlinked.pdf", "%PDF nobody shows"),
-    ];
-    for (path, data) in &drawings {
-        e.vault.write(path, data.as_bytes(), OLD).await.unwrap();
-    }
-    let ink_note = |file: &str| format!("Your writing on the reMarkable copy of [[Notes/Two/Two|Two]].\n\n### Page 1\n![[{file}#page=1]]\n");
-    e.vault.write("Notes/Two/Two (ink).md", ink_note("reMarkable/Ink/Notes/Two.pdf").as_bytes(), OLD).await.unwrap();
-    e.vault.write("Notes/Two/Ink/Two (ink).md", ink_note("reMarkable/Ink/Notes/Two/Two.pdf").as_bytes(), OLD).await.unwrap();
-    e.vault.write("Journal/Own.md", b"Mine: ![](reMarkable/Ink/Notes/By%20path.pdf) and ![[Notes/Short.pdf#page=1]]\n", OLD).await.unwrap();
-    let canvas = serde_json::json!({"nodes": [{"id": "a", "type": "file", "file": "reMarkable/Ink/Notes/On canvas.pdf", "x": 0, "y": 0, "width": 300, "height": 300}], "edges": []});
-    e.vault.write("Journal/Board.canvas", canvas.to_string().as_bytes(), OLD).await.unwrap();
-    e.state.ink.insert("Obsidian/Notes/Other".into(), Ink { stamp: "1".into(), files: drawings[2..].iter().map(|d| d.0.to_string()).collect(), v: 6, id: "doc-other".into() });
-    e.refresh_index().await.unwrap();
-    e.listing = e.acc.list().unwrap();
-
-    let plan = e.fold_plan().await.unwrap();
-    assert_eq!(plan.files.iter().map(String::as_str).collect::<Vec<_>>(), ["reMarkable/Ink/Notes/Two.pdf", "reMarkable/Ink/Notes/Two/Two.pdf", "reMarkable/Ink/Notes/Unlinked.pdf"], "{plan:?}");
-    e.fold(&plan.token()).await.unwrap();
-    // what a note or a canvas of the user's shows is still in the vault
-    for (path, data) in &drawings[2..5] {
-        assert!(e.exists(path) && e.read(path).await.unwrap() == data.as_bytes(), "{path} {:?}", e.log);
-    }
-    assert!(!e.exists("reMarkable/Ink/Notes/Unlinked.pdf") && !e.exists("reMarkable/Ink/Notes/Two.pdf"));
-    // both ink notes' handwriting is in the note, each from a file of its own
-    let text = e.read_text(note).await.unwrap();
-    let (one, two) = ("reMarkable/Ink/Notes/Two/Older PDF.pdf", "reMarkable/Ink/Notes/Two/Older PDF 2.pdf");
-    assert!(text.contains(&format!("Older PDF, page 1\n![[{one}#page=1]]")) && text.contains(&format!("Older PDF 2, page 1\n![[{two}#page=1]]")), "{text} {:?}", e.log);
-    let mut both = vec![e.read(one).await.unwrap(), e.read(two).await.unwrap()];
-    both.sort();
-    assert_eq!(both, [b"%PDF the first".to_vec(), b"%PDF the second".to_vec()]);
-    assert!(!e.index.keys().any(|k| k.starts_with("Notes/Two/")) && e.read_note(note).await.unwrap() == "Two of them", "{:?}", e.index.keys().collect::<Vec<_>>());
-    // and they stay through the passes after
-    for _ in 0..2 {
-        e.run_once().await.unwrap();
-    }
-    assert!(e.exists(one) && e.exists(two) && e.read_text(note).await.unwrap() == text && !e.log.iter().any(|l| l.contains("ERROR")), "{:?}", e.log);
-
-    // a file this pass wrote whose revision was not read back: the next write reads it first, and goes over the
-    // pass's own write only
-    let own = "Notes/Own write.md";
-    e.write(own, b"First").await.unwrap();
-    e.index.get_mut(own).unwrap().rev.clear();
-    e.write(own, b"Second").await.unwrap();
-    assert!(!e.index[own].rev.is_empty() && e.read_text(own).await.unwrap() == "Second");
-    e.index.get_mut(own).unwrap().rev.clear();
-    e.vault.write(own, b"Typed on the phone since", OLD + 5000).await.unwrap();
-    let refused = e.write(own, b"Third").await.unwrap_err().to_string();
-    assert!(refused.contains(super::vault::CHANGED) && e.delete(own).await.is_err() && e.rename(own, "Notes/Own 2.md").await.is_err(), "{refused}");
-    e.refresh_index().await.unwrap();
-    assert!(e.read_text(own).await.unwrap() == "Typed on the phone since" && !e.exists("Notes/Own 2.md"));
 }
 
 /// Of the earlier PDFs kept with a note, the ones with something of their own stay, and the ones whose every page
