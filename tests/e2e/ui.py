@@ -631,6 +631,7 @@ with sync_playwright() as p:
     check(len(token) == 40 and ('property string token: "%s"' % token) in qml and ('property string url: "%s/paprika"' % base) in qml, "config.qml for the app is downloaded, with this server's address and a token shown once")
     commands = page.inner_text("pre[aria-label=Commands]")
     check(commands.startswith("tar -xf "), "the Paprika commands start with the command itself")
+    check("Paprika in the sidebar" in guide.inner_text(), "the guide names both ways to open the app: AppLoad and the sidebar entry")
     check("scp config.qml root@10.11.99.1:/home/root/.config/rmpaprika/config.qml" in commands and "scp -r rmpaprika root@10.11.99.1:/home/root/xovi/exthome/appload/" in commands, "the page gives the commands that put the app and its settings file on the reMarkable")
     check(guide.locator(".ig-step.is-done").count() == 1, "the step is marked done once a token is made")
     state = page.request.get(base + "/paprika/api/state", headers={"Authorization": "Bearer " + token})

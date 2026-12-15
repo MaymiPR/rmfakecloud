@@ -29,8 +29,9 @@ password is never shown again and never written to the log. The Paprika page ope
 
 ## The app on the reMarkable
 
-The app needs a reMarkable in developer mode with [xovi](https://github.com/asivery/xovi) and AppLoad. The Paprika
-page walks through putting it there, in the guide **The app on the reMarkable**:
+The app needs a reMarkable in developer mode with [xovi](https://github.com/asivery/xovi). It opens from AppLoad, or
+from its own sidebar entry without AppLoad ([below](#the-sidebar-entry)). The Paprika page walks through putting it
+there with AppLoad, in the guide **The app on the reMarkable**:
 
 ![The guide for the app on the Paprika page](../screenshots/paprika-guide.png)
 
@@ -56,6 +57,21 @@ page walks through putting it there, in the guide **The app on the reMarkable**:
    The `tar` of Windows and macOS opens a zip. On Linux, use [unzip](https://linux.die.net/man/1/unzip) for the
    first line.
 4. Open rMPaprika from AppLoad on the reMarkable. If it was open, close it and open it again.
+
+### The sidebar entry
+
+On software 3.29.1 with xovi, rMPaprika also opens from **Paprika** in the reMarkable's sidebar, without AppLoad. The
+entry is a patch in xovi's `qt-resource-rebuilder` folder and the app is one file,
+`/home/root/.local/share/rmpaprika/rmpaprika.qml`; both come from the sidebar package of the rMPaprika release this
+server is made for. The server fetches that package from the release once, and the tablet's setup script
+(**Devices**, **Add a tablet**, as [Setting up a reMarkable](../remarkable/setup.md) says) then offers to write both
+files in its first step. The guide's third step says so when the server has the package; a release without one
+(1.0.0-rc.1 and older) leaves the step out. `config.qml` is still copied as in step 3, with its `mkdir` line and the
+last two. Restart xovi (`/home/root/xovi/start`) to load the entry. To remove it:
+
+```sh
+ssh root@10.11.99.1 "rm /home/root/xovi/exthome/qt-resource-rebuilder/rmpaprika-sidebar-3.29.qmd && /home/root/xovi/start"
+```
 
 A step is marked done when the server has seen it: a token was made, the app asked. Once the app has asked, the guide
 is one line that says when, and **Steps** opens its steps in a dialog.

@@ -22,6 +22,7 @@ TTY=${HOMECLOUD_TTY:-/dev/tty}
 XOVI=$ROOT/home/root/xovi/exthome/qt-resource-rebuilder
 PROXY=$ROOT/home/root/rmfakecloud
 PAIR=$ROOT/home/root/.config/homecloud/pair-code
+PAPRIKA=$ROOT/home/root/.local/share/rmpaprika
 RESTORE=$ROOT/home/root/.vellum/bin/mount-restore
 SELF=$0
 
@@ -89,6 +90,16 @@ if [ "$repair" = no ]; then
                 say "Written."
             fi
         done
+        # rMPaprika's sidebar entry: appended only when the server has the package of the rMPaprika release it is
+        # made for. The app is written first, as the entry opens it.
+        if [ -n "$(part rmpaprika-sidebar-3.29.qmd)" ] && [ -n "$(part rmpaprika.qml)" ] &&
+            ask "Write rMPaprika's sidebar entry: $PAPRIKA/rmpaprika.qml and $XOVI/rmpaprika-sidebar-3.29.qmd (Paprika in the sidebar opens the app; AppLoad is not needed)."; then
+            mkdir -p "$PAPRIKA"
+            part rmpaprika.qml >"$PAPRIKA/rmpaprika.qml.new" && mv "$PAPRIKA/rmpaprika.qml.new" "$PAPRIKA/rmpaprika.qml"
+            part rmpaprika-sidebar-3.29.qmd >"$XOVI/rmpaprika-sidebar-3.29.qmd.new" &&
+                mv "$XOVI/rmpaprika-sidebar-3.29.qmd.new" "$XOVI/rmpaprika-sidebar-3.29.qmd"
+            say "Written. The app also needs its config.qml from the web ui's Paprika page in /home/root/.config/rmpaprika/."
+        fi
     fi
 fi
 
