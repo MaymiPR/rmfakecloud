@@ -298,6 +298,9 @@ pub struct Switched {
     pub mode: String,
     /// the document the last switch took off the reMarkable: a reMarkable that has not synced since still shows it
     pub replaced: String,
+    /// every document the switches took off the reMarkable, the latest last (see `Record::taken`)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub taken: Vec<String>,
     /// the notebook's page id -> the PDF page (from 0) it stands for
     pub pages: BTreeMap<String, usize>,
     /// the writer the server's strokes are by

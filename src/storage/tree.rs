@@ -195,6 +195,22 @@ pub fn parse_index(data: &[u8]) -> Result<Vec<HashEntry>> {
 }
 
 impl HashDoc {
+    /// Whether this is a PDF or an ebook whose file the server does not have: its .content names the kind, and its
+    /// index has no .pdf or .epub. A reMarkable sends such a document when it holds it only as its name (offloaded to
+    /// the cloud) and had not synced when this server took it off.
+    pub fn lacks_its_file(&self) -> bool {
+        matches!(self.payload_type.as_str(), "pdf" | "epub") && !self.files.iter().any(|f| f.entry_name.ends_with(&format!(".{}", self.payload_type)))
+    }
+
+    /// The kind shown to users: "empty" for a PDF or an ebook whose file the server does not have.
+    pub fn shown_type(&self) -> String {
+        if self.lacks_its_file() {
+            "empty".into()
+        } else {
+            self.payload_type.clone()
+        }
+    }
+
     /// Size shown to users: the index size, or the sum of the files when the tablet wrote 0 (upstream issue #349).
     pub fn display_size(&self) -> i64 {
         if self.entry.size > 0 {

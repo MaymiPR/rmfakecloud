@@ -325,6 +325,9 @@ impl Storage {
     pub fn export_blob_pdf(&self, uid: &str, doc_id: &str) -> Result<Vec<u8>> {
         let tree = self.cached_tree(uid)?;
         let doc = tree.find_doc(doc_id)?;
+        if doc.lacks_its_file() {
+            bail!("this server has only the name and settings of this {}: the reMarkable sent it without its file", if doc.payload_type == "epub" { "ebook" } else { "PDF" });
+        }
         let archive = crate::pages::archive_of(doc, &self.blobs(uid))?;
         crate::pages::render_pdf(&archive)
     }
@@ -408,6 +411,38 @@ mod tests {
         let tmp = s.temp_path("u").unwrap();
         std::fs::write(&tmp, data).unwrap();
         s.create_blob_document("u", name, "", &tmp).unwrap()
+    }
+
+    /// A PDF the server has only the name and settings of (a reMarkable sends one it holds offloaded) is listed as
+    /// empty, not as a PDF, and asking for its PDF says why instead of failing to draw it.
+    #[test]
+    fn a_pdf_without_its_file_is_shown_empty_and_says_why() {
+        use std::io::{Read, Write};
+        let (_d, s) = storage();
+        s.create_empty_root("u").unwrap();
+        let doc = upload(&s, "Whole.pdf", &crate::pages::tests::tiny_pdf(1));
+        let rmdoc = s.export_rmdoc("u", &doc.id).unwrap();
+        let mut zr = zip::ZipArchive::new(std::io::Cursor::new(rmdoc)).unwrap();
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut z = zip::ZipWriter::new(&mut out);
+        for i in 0..zr.len() {
+            let mut f = zr.by_index(i).unwrap();
+            let name = f.name().unwrap().to_string();
+            if name.ends_with(".metadata") || name.ends_with(".content") {
+                let mut buf = Vec::new();
+                f.read_to_end(&mut buf).unwrap();
+                z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                z.write_all(&buf).unwrap();
+            }
+        }
+        z.finish().unwrap();
+        let husk = s.create_from_rmdoc("u", "", &out.into_inner(), Some("99999999-0000-4000-8000-000000000009")).unwrap();
+        let tree = s.cached_tree("u").unwrap();
+        let shown = |id: &str| tree.docs.iter().find(|d| d.entry.entry_name == id).unwrap().shown_type();
+        assert_eq!((shown(&doc.id).as_str(), shown(&husk.id).as_str()), ("pdf", "empty"));
+        assert!(s.export_blob_pdf("u", &doc.id).is_ok());
+        let err = s.export_blob_pdf("u", &husk.id).unwrap_err().to_string();
+        assert!(err.contains("only the name and settings of this PDF"), "{err}");
     }
 
     /// Walks the stored blobs the way a tablet does and checks every hash.

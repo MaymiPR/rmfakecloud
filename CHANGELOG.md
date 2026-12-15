@@ -215,6 +215,12 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Switch:** a reMarkable that had not synced since a switch sent back the form it replaced, which then stayed
+  beside the new one under the same name. The server now takes it off again at its next pass, keeping what it holds
+  as an earlier version of the note (or of the switched document), so nothing written on it is lost. One sent back as
+  its name only, without its file, is removed.
+- **Documents:** a PDF or ebook the server has only the name and settings of is listed as empty, not as a PDF, and
+  asking for it says so instead of answering with an error.
 - **PDFs:** ink on a PDF page turned by `/Rotate` (90, 180 or 270) or cut by a `CropBox` lands where the tablet
   showed it, in an annotated export and in a PDF switched to a notebook and back; it was drawn as if the page were
   upright and uncropped (rmapi-rs).
