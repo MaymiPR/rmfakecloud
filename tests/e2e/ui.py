@@ -484,7 +484,7 @@ with sync_playwright() as p:
         order = page.locator(".ob-group > h2").all_inner_texts()
         check([h.strip() for h in order[-2:]] == ["Switch notes on the reMarkable", "Advanced"], "the guide comes after the everyday settings, and Advanced last")
         check("archive-server.svg" in commands and " cp " not in commands, "the icons go there once, under the names the menu entry reads")
-        check("/MaymiPR/rMObsidian/999b9f4" in guide.get_by_role("link", name="rmobsidian-3.29.qmd").get_attribute("href") and "Send to vault as PNG" in guide.inner_text() and "Back to PDF" not in guide.inner_text(), "the menu entry is offered at the version this server answers, under its own labels")
+        check("/MaymiPR/rMObsidian/7e2981f" in guide.get_by_role("link", name="rmobsidian-3.29.qmd").get_attribute("href") and "Send to vault as PNG" in guide.inner_text() and "Back to PDF" not in guide.inner_text(), "the menu entry is offered at the version this server answers, under its own labels")
         with page.expect_download():
             guide.get_by_role("button", name="Download the files").click()
         page.wait_for_selector("button:has-text('Make a new config.qml')", timeout=15000)
