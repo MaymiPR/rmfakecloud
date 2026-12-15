@@ -197,7 +197,8 @@ async fn the_flows_against_couchdb() {
     assert!(!e.switch_note("Notes/Trip.md", "pdf").await.unwrap().2, "Back to PDF twice is one switch");
     assert_eq!(e.acc.list().unwrap().docs["Obsidian/Notes/Trip"].id, pdf_id);
     assert_eq!(e.switched_from(&as_nb.id), Some(("Notes/Trip.md".to_string(), "pdf")));
-    assert_eq!(e.switched_from(&trip.id), None);
+    // the first PDF too: a reMarkable that has not synced since either switch may still show it
+    assert_eq!(e.switched_from(&trip.id), Some(("Notes/Trip.md".to_string(), "pdf")));
     // from the reMarkable's menu, by document: the held notebook is gone, so a second tap on it changes nothing,
     // in the named form and in the older "toggle"; a document that was never a sent note is none
     for to in ["pdf", "toggle", "notebook"] {
@@ -1799,4 +1800,190 @@ async fn the_form_a_switch_replaced_coming_back_is_not_left_beside_the_new_one()
     let key = e.state.switched.iter().find(|(_, s)| s.taken.contains(&id)).map(|(k, _)| k.clone()).unwrap();
     let kept: Vec<String> = std::fs::read_dir(st.user_path(uid).unwrap().join("switched").join(key)).unwrap().flatten().map(|f| f.file_name().to_string_lossy().to_string()).collect();
     assert!(kept.iter().any(|f| f.starts_with("pdf-")) && kept.contains(&"pdf.rmdoc".to_string()), "{kept:?}");
+}
+
+/// The menu asks for a switch before the reMarkable has sent what was just written or typed in the document. The
+/// switch waits for its sync, so strokes written on a PDF just before Edit as notebook are in the notebook, and text
+/// typed in a note's notebook just before Back to PDF is in the note.
+#[tokio::test]
+async fn a_switch_from_the_menu_waits_for_what_the_remarkable_had_not_sent() {
+    use rmapi::ink::read_strokes;
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "fay";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    let r = super::Runner::new(uid);
+    let hold = |r: &super::Runner, id: &str, to: &str| {
+        r.held.lock().unwrap().push(super::Held { id: id.into(), to: to.into(), at: std::time::Instant::now(), rid: "test".into() });
+        r.switching.lock().unwrap().insert(id.into());
+    };
+
+    // a PDF: Edit as notebook is asked for and held
+    let pdf = super::anydoc::test_pdf(&[("A page", 0)]);
+    e.listing = e.acc.list().unwrap();
+    let id = e.acc.put_pdf(&mut e.listing, "Books", "Late ink", &pdf).unwrap();
+    assert_eq!(e.switch_ahead(&id, "notebook").unwrap(), Some(("notebook".into(), true, "already a PDF".into())));
+    hold(&r, &id, "notebook");
+    // not due before the reMarkable syncs
+    super::carry_out_held(&r, &mut e).await;
+    assert_eq!(e.acc.list().unwrap().by_id[&id].file_type, "pdf", "{:?}", e.log);
+    // the reMarkable sends the strokes written just before the tap, then says it synced
+    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let a = "aaaaaaaa-0000-4000-8000-00000000000a";
+    let pid = "c0000000-0000-4000-8000-000000000000";
+    let mut content = e.acc.content(&id).unwrap();
+    content["cPages"] = serde_json::json!({"pages": [{"id": pid, "idx": {"timestamp": "1:2", "value": "ba"}, "redir": {"timestamp": "1:1", "value": 0}}], "uuids": [{"first": a, "second": 1}]});
+    content.as_object_mut().unwrap().remove("pages");
+    e.acc.put_files(&id, &[(format!("{id}/{pid}.rm"), ink.clone()), (format!("{id}.content"), content.to_string().into_bytes())]).unwrap();
+    *r.synced.lock().unwrap() = Some(std::time::Instant::now());
+    super::carry_out_held(&r, &mut e).await;
+    let listing = e.acc.list().unwrap();
+    let nb = listing.docs["Books/Late ink"].clone();
+    assert_eq!(nb.file_type, "notebook", "{:?}", e.log);
+    let files = e.acc.files(&nb.id).unwrap();
+    let strokes: usize = files.iter().filter(|(n, _)| n.ends_with(".rm")).map(|(_, raw)| read_strokes(raw).map(|s| s.len()).unwrap_or(0)).sum();
+    assert_eq!(strokes, read_strokes(&ink).unwrap().len(), "the strokes written just before the tap are in the notebook: {:?}", e.log);
+    assert!(r.held.lock().unwrap().is_empty() && !r.switching.lock().unwrap().contains(&id));
+
+    // a sent note as a notebook: Back to PDF is asked for, then the reMarkable sends what was typed
+    e.vault.write(SETTINGS_FILE, serde_json::json!({"send": {"Notes": true}}).to_string().as_bytes(), OLD).await.unwrap();
+    let note = "Notes/Typed.md";
+    e.vault.write(note, b"First line", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    assert_eq!(e.switch_note(note, "notebook").await.unwrap().0, "notebook");
+    e.run_once().await.unwrap();
+    let nb = e.acc.list().unwrap().docs["Obsidian/Notes/Typed"].clone();
+    assert_eq!(e.switch_ahead(&nb.id, "pdf").unwrap().map(|x| (x.0, x.1)), Some(("pdf".into(), true)));
+    hold(&r, &nb.id, "pdf");
+    let files = e.acc.files(&nb.id).unwrap();
+    let (name, raw) = files.iter().find(|(n, _)| n.ends_with(".rm")).map(|(n, r)| (n.clone(), r.clone())).unwrap();
+    let mut f = rmtext::RmFile::parse(&raw).unwrap();
+    let tablet = uuid::Uuid::parse_str(a).unwrap();
+    rmtext::apply_text(&mut f, "First line\nTyped on the tablet", &tablet).unwrap();
+    e.acc.put_files(&nb.id, &[(name, f.to_bytes())]).unwrap();
+    *r.synced.lock().unwrap() = Some(std::time::Instant::now());
+    super::carry_out_held(&r, &mut e).await;
+    assert_eq!(e.acc.list().unwrap().docs["Obsidian/Notes/Typed"].file_type, "pdf", "{:?}", e.log);
+    assert!(e.read_note(note).await.unwrap().contains("Typed on the tablet"), "{:?}", e.log);
+}
+
+/// Item 5 of the owner's test: in notebook form, ink drawn on the page added for the PDF's handwriting reaches the
+/// note, typing afterwards keeps it, and Back to PDF brings it onto the PDF's page.
+#[tokio::test]
+async fn ink_on_the_page_added_for_the_pdf_reaches_the_note_and_the_pdf() {
+    use rmapi::ink::{read_strokes, write_strokes};
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "gus";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    e.vault.write(SETTINGS_FILE, serde_json::json!({"send": {"Notes": true}}).to_string().as_bytes(), OLD).await.unwrap();
+    let (note, doc_at) = ("Notes/Second.md", "Obsidian/Notes/Second");
+    e.vault.write(note, b"Second page test", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let first = e.acc.list().unwrap().docs[doc_at].clone();
+    let written = "abababab-0000-0000-0000-000000000002";
+    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let own = read_strokes(&ink).unwrap();
+    let mut content = e.acc.content(&first.id).unwrap();
+    content["cPages"] = serde_json::json!({"pages": [{"id": written, "idx": {"timestamp": "1:2", "value": "ba"}, "redir": {"timestamp": "1:1", "value": 0}}], "uuids": [{"first": "aaaaaaaa-0000-0000-0000-00000000000a", "second": 1}]});
+    e.acc.put_files(&first.id, &[(format!("{}/{written}.rm", first.id), ink.clone()), (format!("{}.content", first.id), content.to_string().into_bytes())]).unwrap();
+    e.run_once().await.unwrap();
+    assert_eq!(e.switch_note(note, "notebook").await.unwrap().0, "notebook");
+    e.run_once().await.unwrap();
+    let nb = e.acc.list().unwrap().docs[doc_at].clone();
+    let pages: Vec<String> = super::account::pdf_pages(&e.acc.content(&nb.id).unwrap()).into_iter().map(|p| p.0).collect();
+    assert_eq!(pages.len(), 2, "{:?}", e.log);
+    let svg = "reMarkable/Ink/Notes/Second/Notebook page 02.svg";
+    let before = e.read_text(svg).await.unwrap();
+
+    // more ink on the added page, in its one layer, where the tablet's pen writes
+    let added_file = format!("{}/{}.rm", nb.id, pages[1]);
+    let added = e.acc.files(&nb.id).unwrap()[&added_file].clone();
+    let tablet = uuid::Uuid::parse_str("aaaaaaaa-0000-4000-8000-00000000000a").unwrap();
+    let mut all = read_strokes(&added).unwrap();
+    let layer = all[0].layer.clone();
+    all.extend(own[..2].iter().cloned());
+    let more = write_strokes(&added, &layer, &all, tablet).unwrap();
+    e.acc.put_files(&nb.id, &[(added_file.clone(), more.clone())]).unwrap();
+    for _ in 0..3 {
+        e.run_once().await.unwrap();
+    }
+    let after = e.read_text(svg).await.unwrap();
+    assert_ne!(before, after, "the note's image of the added page shows the new ink: {:?}", e.log);
+
+    // typing on the text page afterwards keeps the added page's ink in the note
+    let files = e.acc.files(&nb.id).unwrap();
+    let text_file = format!("{}/{}.rm", nb.id, pages[0]);
+    let mut f = rmtext::RmFile::parse(&files[&text_file]).unwrap();
+    rmtext::apply_text(&mut f, "Second page test\nand more typed", &tablet).unwrap();
+    e.acc.put_files(&nb.id, &[(text_file, f.to_bytes())]).unwrap();
+    for _ in 0..3 {
+        e.run_once().await.unwrap();
+    }
+    assert!(e.read_note(note).await.unwrap().contains("and more typed"), "{:?}", e.log);
+    assert_eq!(e.read_text(svg).await.ok(), Some(after.clone()), "the image of the added page stays: {:?}", e.log);
+
+    // Back to PDF: the added page's ink, old and new, is on the PDF's page
+    assert_eq!(e.switch_note(note, "pdf").await.unwrap().0, "pdf");
+    let pdf = e.acc.list().unwrap().docs[doc_at].clone();
+    let files = e.acc.files(&pdf.id).unwrap();
+    let on_pdf: usize = files.iter().filter(|(n, _)| n.ends_with(".rm")).map(|(_, raw)| read_strokes(raw).map(|s| s.len()).unwrap_or(0)).sum();
+    assert_eq!(on_pdf, own.len() + 2, "{:?}", e.log);
+}
+
+/// Item 6 of the owner's test: a tap on a note's earlier form, sent back by a reMarkable that had not synced, is
+/// answered as the note's switch and never makes a notebook of the PDF's text as a document of its own.
+#[tokio::test]
+async fn a_tap_on_a_note_s_earlier_form_is_never_a_switch_of_its_own() {
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "hal";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    e.vault.write(SETTINGS_FILE, serde_json::json!({"send": {"Notes": true}}).to_string().as_bytes(), OLD).await.unwrap();
+    let (note, doc_at) = ("Notes/Twice.md", "Obsidian/Notes/Twice");
+    e.vault.write(note, b"Only this", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let pdf = e.acc.list().unwrap().docs[doc_at].clone();
+    let rmdoc = st.export_rmdoc(uid, &pdf.id).unwrap();
+    assert_eq!(e.switch_note(note, "notebook").await.unwrap().0, "notebook");
+    assert_eq!(e.switch_note(note, "pdf").await.unwrap().0, "pdf");
+    // the first PDF comes back, and the reMarkable's menu asks for it, before any pass took it off again
+    st.create_from_rmdoc(uid, &pdf.parent, &rmdoc, None).unwrap();
+    e.listing = e.acc.list().unwrap();
+    assert_eq!(e.switch_ahead(&pdf.id, "notebook").unwrap().map(|x| x.1), Some(false));
+    let (_, _, changed) = e.switch_document(&pdf.id, "notebook").await.unwrap().unwrap();
+    assert!(!changed && e.state.switched.is_empty(), "{:?}", e.log);
+    e.run_once().await.unwrap();
+    let kinds: Vec<String> = st.cached_tree(uid).unwrap().docs.iter().filter(|d| d.meta.document_name == "Twice").map(|d| d.payload_type.clone()).collect();
+    assert_eq!(kinds, ["pdf"], "{:?}", e.log);
 }

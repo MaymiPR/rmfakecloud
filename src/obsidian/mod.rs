@@ -44,6 +44,24 @@ use std::time::Duration;
 const INTERVAL: Duration = Duration::from_secs(120);
 /// A tablet syncs in several steps: a pass starts this long after the last one.
 const AFTER_SYNC: Duration = Duration::from_secs(5);
+/// How long a switch asked for from the reMarkable's menu waits for the reMarkable's sync before it is carried out
+/// without it.
+const HOLD_AT_MOST: Duration = Duration::from_secs(20);
+
+/// A switch the reMarkable's menu asked for, held until the reMarkable has synced: the menu asks before the
+/// reMarkable has sent what was just written or typed in the document, and asks it to sync after the answer.
+struct Held {
+    id: String,
+    to: String,
+    at: std::time::Instant,
+    rid: String,
+}
+
+/// Whether a switch asked for at `at` is carried out now: once the reMarkable synced after it, or after
+/// [`HOLD_AT_MOST`] without a sync.
+fn held_due(at: std::time::Instant, synced: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    synced.is_some_and(|s| s > at) || now.saturating_duration_since(at) >= HOLD_AT_MOST
+}
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Config {
@@ -74,6 +92,10 @@ pub struct Runner {
     switching: Mutex<HashSet<String>>,
     /// when the reMarkable's menu last asked this server, and for what (since the server started)
     menu: Mutex<Option<(i64, &'static str)>>,
+    /// switches the menu asked for, waiting for the reMarkable's sync
+    held: Mutex<Vec<Held>>,
+    /// when a reMarkable of the account last synced
+    synced: Mutex<Option<std::time::Instant>>,
 }
 
 /// One document's place in `Runner::switching`, given up when its switch is over.
@@ -81,7 +103,7 @@ struct Switching<'a>(&'a Runner, String);
 
 impl Runner {
     fn new(uid: &str) -> Runner {
-        Runner { uid: uid.to_string(), engine: tokio::sync::Mutex::new(None), wake: tokio::sync::Notify::new(), stop: AtomicBool::new(false), error: Mutex::new(None), status: Mutex::new(Value::Null), beat: Mutex::new(None), passing: AtomicBool::new(false), last_ok: Mutex::new(None), generation: Mutex::new(None), switching: Mutex::new(HashSet::new()), menu: Mutex::new(None) }
+        Runner { uid: uid.to_string(), engine: tokio::sync::Mutex::new(None), wake: tokio::sync::Notify::new(), stop: AtomicBool::new(false), error: Mutex::new(None), status: Mutex::new(Value::Null), beat: Mutex::new(None), passing: AtomicBool::new(false), last_ok: Mutex::new(None), generation: Mutex::new(None), switching: Mutex::new(HashSet::new()), menu: Mutex::new(None), held: Mutex::new(Vec::new()), synced: Mutex::new(None) }
     }
 
     fn menu_asked(&self, what: &'static str) {
@@ -229,6 +251,9 @@ impl Manager {
                 match rx.recv().await {
                     Ok(ev) if ev.kind == crate::events::SYNC || ev.kind.starts_with("doc.") => {
                         if let Some(r) = me.runner(&ev.uid) {
+                            if ev.kind == crate::events::SYNC {
+                                *r.synced.lock().unwrap() = Some(std::time::Instant::now());
+                            }
                             tokio::spawn(async move {
                                 tokio::time::sleep(AFTER_SYNC).await;
                                 r.wake.notify_one();
@@ -283,6 +308,7 @@ impl Manager {
                     }
                 }
                 let e = guard.as_mut().unwrap();
+                carry_out_held(&r, e).await;
                 r.passing.store(true, Ordering::SeqCst);
                 let res = e.run_once().await;
                 r.passing.store(false, Ordering::SeqCst);
@@ -336,6 +362,39 @@ impl Manager {
             }
         }
         tracing::info!("obsidian ({}): stopped", r.uid);
+    }
+}
+
+/// Carries out the held switches that are due, each with the account's documents as the reMarkable last sent them.
+async fn carry_out_held(r: &Runner, e: &mut Engine) {
+    let now = std::time::Instant::now();
+    let synced = *r.synced.lock().unwrap();
+    let due: Vec<Held> = {
+        let mut held = r.held.lock().unwrap();
+        let (due, wait): (Vec<Held>, Vec<Held>) = held.drain(..).partition(|h| held_due(h.at, synced, now));
+        *held = wait;
+        due
+    };
+    for h in due {
+        e.begin(h.rid.clone());
+        let after = if synced.is_some_and(|s| s > h.at) { "the reMarkable synced" } else { "no sync came" };
+        e.audit(format!("switching document {} to {}, held until {after}", h.id, h.to));
+        let res: anyhow::Result<Option<(String, String, bool)>> = async {
+            e.refresh_index().await?;
+            e.listing = e.acc.list()?;
+            e.old_forms_back();
+            e.revive_restored();
+            e.switch_document(&h.id, &h.to).await
+        }
+        .await;
+        match &res {
+            Ok(Some((mode, _, true))) => e.audit(format!("done: document {} is switched to {mode}", h.id)),
+            Ok(Some((mode, message, false))) => e.audit(format!("done: nothing changes, {mode} already ({message})")),
+            Ok(None) => e.say(format!("Edit: the switch asked for from the reMarkable did not go through: the document {} is no longer there", h.id)),
+            Err(x) => e.say(format!("Edit: the switch asked for from the reMarkable did not go through: {x:#}")),
+        }
+        r.switching.lock().unwrap().remove(&h.id);
+        e.save_state();
     }
 }
 
@@ -806,18 +865,22 @@ async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) ->
     }
     let mut g = r.engine.lock().await;
     let Some(e) = g.as_mut() else { return err(StatusCode::SERVICE_UNAVAILABLE, "the server is still starting; try again in a moment") };
-    e.begin(rid);
+    e.begin(rid.clone());
     e.audit(format!("asked for: switch document {id} to {}", s.to));
-    let res: anyhow::Result<Option<(String, String, bool)>> = async {
+    // checked now, carried out once the reMarkable has sent what was written in the document just before the tap
+    let res: anyhow::Result<Option<(String, bool, String)>> = async {
         e.refresh_index().await?;
         e.listing = e.acc.list()?;
+        if !e.settings.paused {
+            e.old_forms_back();
+        }
         e.revive_restored();
-        e.switch_document(&id, &s.to).await
+        e.switch_ahead(&id, &s.to)
     }
     .await;
     match &res {
-        Ok(Some((mode, _, true))) => e.audit(format!("answered: document {id} is switched to {mode}")),
-        Ok(Some((mode, message, false))) => e.audit(format!("answered: nothing changes, {mode} already ({message})")),
+        Ok(Some((mode, true, _))) => e.audit(format!("answered: document {id} becomes a {mode} once the reMarkable has synced")),
+        Ok(Some((mode, false, message))) => e.audit(format!("answered: nothing changes, {mode} already ({message})")),
         Ok(None) => e.audit(format!("refused: document {id} is not known to the server")),
         Err(x) => e.say(format!("Edit: the switch asked for from the reMarkable did not go through: {x:#}")),
     }
@@ -826,9 +889,20 @@ async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) ->
     *r.status.lock().unwrap() = e.status.clone();
     drop(g);
     drop(place);
+    if let Ok(Some((mode, true, _))) = &res {
+        // the document stays marked as being switched until the held switch is carried out
+        r.switching.lock().unwrap().insert(id.clone());
+        r.held.lock().unwrap().push(Held { id: id.clone(), to: mode.clone(), at: std::time::Instant::now(), rid });
+        let r = r.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(HOLD_AT_MOST + Duration::from_secs(1)).await;
+            r.wake.notify_one();
+        });
+    }
     r.wake.notify_one();
     match res {
-        Ok(Some((mode, message, changed))) => switched(&mode, &message, changed),
+        Ok(Some((mode, true, _))) => switched(&mode, "switching once the reMarkable has synced; close the document, the new one comes with the sync after", true),
+        Ok(Some((mode, false, message))) => switched(&mode, &message, false),
         Ok(None) => err(StatusCode::NOT_FOUND, "the server has not seen this document yet; let the reMarkable sync and try again"),
         Err(x) => err(StatusCode::NOT_FOUND, format!("{x:#}")),
     }
@@ -1019,6 +1093,16 @@ mod flows_test;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_held_switch_is_carried_out_after_the_sync_or_after_a_while() {
+        let at = std::time::Instant::now();
+        let soon = at + std::time::Duration::from_secs(1);
+        assert!(!super::held_due(at, None, soon), "no sync yet");
+        assert!(!super::held_due(at, Some(at - std::time::Duration::from_secs(1)), soon), "a sync from before the tap");
+        assert!(super::held_due(at, Some(soon), soon), "the reMarkable synced after the tap");
+        assert!(super::held_due(at, None, at + super::HOLD_AT_MOST), "no sync came");
+    }
+
     use super::*;
 
     #[test]
