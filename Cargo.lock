@@ -2592,7 +2592,7 @@ dependencies = [
 [[package]]
 name = "rmapi"
 version = "0.1.0"
-source = "git+https://github.com/MaymiPR/rmapi-rs?rev=14be2aadbfd1d4b312e7d31cb391df98bb11a0e5#14be2aadbfd1d4b312e7d31cb391df98bb11a0e5"
+source = "git+https://github.com/MaymiPR/rmapi-rs?rev=b8f85e66d874097594d6428b449ef9b32ead8612#b8f85e66d874097594d6428b449ef9b32ead8612"
 dependencies = [
  "hex",
  "jiff",
