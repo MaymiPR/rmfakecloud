@@ -538,7 +538,11 @@ fn is_blob_err(e: &anyhow::Error, f: impl Fn(&BlobError) -> bool) -> bool {
 
 async fn sync_update_root_v3(State(app): State<S>, d: Device, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<SyncRootRequest>(&body) else { return status(StatusCode::BAD_REQUEST) };
-    match app.st.store_root(&d.uid, req.hash.as_bytes(), req.generation) {
+    let stored = {
+        let _w = app.hub.writing(&d.uid);
+        app.st.store_root(&d.uid, req.hash.as_bytes(), req.generation)
+    };
+    match stored {
         Ok(generation) => {
             app.events.publish(&d.uid, crate::events::SYNC, json!({ "device": d.device_id }));
             if req.broadcast {
@@ -646,6 +650,7 @@ fn blob_response(app: &S, uid: &str, blob_id: &str, with_generation: bool) -> Re
 
 /// Stores an uploaded blob. The root goes through the generation check, everything else is content addressed.
 async fn store_upload(app: &S, uid: &str, blob_id: &str, headers: &HeaderMap, body: Body, generation: i64) -> Result<i64, Response> {
+    let _w = app.hub.writing(uid);
     if blob_id == ROOT_BLOB {
         let bytes = axum::body::to_bytes(body, 4096).await.map_err(|_| status(StatusCode::BAD_REQUEST))?;
         return app.st.store_root(uid, &bytes, generation).map_err(|e| {

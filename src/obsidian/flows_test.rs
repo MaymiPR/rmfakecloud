@@ -1623,7 +1623,8 @@ async fn a_switch_from_the_menu_waits_for_what_the_remarkable_had_not_sent() {
     let uid = "fay";
     st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
     st.create_empty_root(uid).unwrap();
-    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    let hub = crate::hub::Hub::new();
+    let mut e = Engine::open(st.clone(), hub.clone(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
     let r = super::Runner::new(uid);
     let hold = |r: &super::Runner, id: &str, to: &str| {
         r.held.lock().unwrap().push(super::Held { id: id.into(), to: to.into(), at: std::time::Instant::now(), rid: "test".into() });
@@ -1637,7 +1638,7 @@ async fn a_switch_from_the_menu_waits_for_what_the_remarkable_had_not_sent() {
     assert_eq!(e.switch_ahead(&id, "notebook").unwrap(), Some(("notebook".into(), true, "already a PDF".into())));
     hold(&r, &id, "notebook");
     // not due before the reMarkable syncs
-    super::carry_out_held(&r, &mut e).await;
+    super::carry_out_held(&r, &hub, &mut e).await;
     assert_eq!(e.acc.list().unwrap().by_id[&id].file_type, "pdf", "{:?}", e.log);
     // the reMarkable sends the strokes written just before the tap, then says it synced
     let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
@@ -1648,7 +1649,7 @@ async fn a_switch_from_the_menu_waits_for_what_the_remarkable_had_not_sent() {
     content.as_object_mut().unwrap().remove("pages");
     e.acc.put_files(&id, &[(format!("{id}/{pid}.rm"), ink.clone()), (format!("{id}.content"), content.to_string().into_bytes())]).unwrap();
     *r.synced.lock().unwrap() = Some(std::time::Instant::now());
-    super::carry_out_held(&r, &mut e).await;
+    super::carry_out_held(&r, &hub, &mut e).await;
     let listing = e.acc.list().unwrap();
     let nb = listing.docs["Books/Late ink"].clone();
     assert_eq!(nb.file_type, "notebook", "{:?}", e.log);
@@ -1674,9 +1675,21 @@ async fn a_switch_from_the_menu_waits_for_what_the_remarkable_had_not_sent() {
     rmtext::apply_text(&mut f, "First line\nTyped on the tablet", &tablet).unwrap();
     e.acc.put_files(&nb.id, &[(name, f.to_bytes())]).unwrap();
     *r.synced.lock().unwrap() = Some(std::time::Instant::now());
-    super::carry_out_held(&r, &mut e).await;
+    super::carry_out_held(&r, &hub, &mut e).await;
     assert_eq!(e.acc.list().unwrap().docs["Obsidian/Notes/Typed"].file_type, "pdf", "{:?}", e.log);
     assert!(e.read_note(note).await.unwrap().contains("Typed on the tablet"), "{:?}", e.log);
+
+    // a reMarkable with nothing to send asks for the root hash and writes nothing: the switch waits only that long
+    let late = e.acc.list().unwrap().docs["Books/Late ink"].clone();
+    e.listing = e.acc.list().unwrap();
+    assert_eq!(e.switch_ahead(&late.id, "pdf").unwrap().map(|x| (x.0, x.1)), Some(("pdf".into(), true)));
+    hold(&r, &late.id, "pdf");
+    hub.root_asked(uid, "tablet");
+    super::carry_out_held(&r, &hub, &mut e).await;
+    assert_eq!(e.acc.list().unwrap().docs["Books/Late ink"].file_type, "notebook", "not before the quiet time: {:?}", e.log);
+    tokio::time::sleep(super::QUIET + std::time::Duration::from_millis(100)).await;
+    super::carry_out_held(&r, &hub, &mut e).await;
+    assert_eq!(e.acc.list().unwrap().docs["Books/Late ink"].file_type, "pdf", "{:?}", e.log);
 }
 
 /// Item 5 of the owner's test: in notebook form, ink drawn on the page added for the PDF's handwriting reaches the
