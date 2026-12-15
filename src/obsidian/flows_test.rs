@@ -696,6 +696,12 @@ async fn folders_and_what_no_longer_syncs() {
     let docs = e.acc.list().unwrap().docs;
     assert!(docs.contains_key("Obsidian/Top") && !docs.keys().any(|p| p.contains("Orange")), "{:?}", docs.keys().collect::<Vec<_>>());
     assert!(e.vault_folders().contains("Orange"), "Orange is offered as a folder of its own");
+    // the inbox the reMarkable sends to is not offered, nor sent when it was chosen before
+    e.vault.write("Inbox/reMarkable/Shared page.md", b"from the tablet", OLD).await.unwrap();
+    e.vault.write("Inbox/Mine.md", b"mine", OLD).await.unwrap();
+    e.refresh_index().await.unwrap();
+    assert!(!e.vault_folders().iter().any(|f| f == "Inbox" || f.starts_with("Inbox/")), "{:?}", e.vault_folders());
+    assert!(super::engine::in_inbox("Inbox/Mine.md") && !super::engine::in_inbox("Inboxes/Mine.md"));
 
     // copies deleted with "keep the original": listed as no longer synced
     let kept = docs["Obsidian/Notes/Kept"].id.clone();

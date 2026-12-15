@@ -269,7 +269,7 @@ impl Engine {
                 }
                 let direct = parent_of(&p) == folder.as_str();
                 let note_folder = !direct && stem_of(&p) == base_of(parent_of(&p)) && self.is_note_folder(parent_of(&p));
-                if !(direct || note_folder) || p.starts_with(&format!("{IMPORT_DIR}/")) || INK_NOTE.is_match(stem_of(&p)) {
+                if !(direct || note_folder) || p.starts_with(&format!("{IMPORT_DIR}/")) || super::engine::in_inbox(&p) || INK_NOTE.is_match(stem_of(&p)) {
                     continue;
                 }
                 wanted.insert(p, folder.clone());

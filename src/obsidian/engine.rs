@@ -21,6 +21,12 @@ pub const ARCHIVE: &str = "Obsidian/Archive";
 pub const VAULT_TRASH: &str = "reMarkable/Trash";
 /// Where what the reMarkable sends to the vault arrives: "Send by email" to the vault address.
 pub const INBOX: &str = "Inbox/reMarkable";
+
+/// The vault folder that holds [`INBOX`]: what the reMarkable sends to the vault. It is never sent back.
+pub fn in_inbox(path: &str) -> bool {
+    let top = INBOX.split('/').next().unwrap_or(INBOX);
+    path == top || path.starts_with(&format!("{top}/"))
+}
 /// Folders on the reMarkable that are never brought into the vault: the notes sent from the vault, and the recipes
 /// of rMPaprika (as rMObsidian has it).
 pub const EXCLUDED_TOP: [&str; 2] = ["Obsidian", "Kitchen"];
@@ -445,12 +451,12 @@ impl Engine {
         self.index.keys().any(|p| p.starts_with(&ink) || p.starts_with(&sub))
     }
 
-    /// Vault folders that can be sent: all but hidden ones, the reMarkable import and note folders.
+    /// Vault folders that can be sent: all but hidden ones, the reMarkable import, the inbox and note folders.
     pub fn vault_folders(&self) -> BTreeSet<String> {
         let mut holding = BTreeSet::new();
         for p in self.index.keys() {
             let parts: Vec<&str> = p.split('/').collect();
-            if parts.iter().any(|x| x.starts_with('.')) || parts[0] == IMPORT_DIR {
+            if parts.iter().any(|x| x.starts_with('.')) || parts[0] == IMPORT_DIR || in_inbox(p) {
                 continue;
             }
             for k in 1..parts.len() {

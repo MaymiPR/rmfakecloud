@@ -215,6 +215,8 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Obsidian:** the vault's `Inbox` folder, where the reMarkable's own sends land, is no longer offered under **Send to
+  reMarkable**, and its notes are not sent even when it was chosen before.
 - **Web app:** a green dot before the version says the server is up, asked again every 30 seconds, and turns red
   when it stops answering. The dot of the tablet's last sync follows the version.
 - **Obsidian:** the page no longer offers **Fold into one note each**, which showed with nothing to fold. The fold
