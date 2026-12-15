@@ -226,7 +226,7 @@ impl Engine {
         }
         for (rel, key, id, form) in back {
             let form = if form == "notebook" { "notebook" } else { "pdf" };
-            let what = rel.clone().unwrap_or_else(|| self.listing.docs.iter().find(|(_, n)| n.id == id).map(|(p, _)| p.clone()).unwrap_or_else(|| id.clone()));
+            let what = rel.clone().unwrap_or_else(|| self.listing.path_of(&id).unwrap_or_else(|| id.clone()));
             let full = self.acc.files(&id).map(|f| holds_something(&f)).unwrap_or(true);
             let mut kept = String::new();
             let res = {
@@ -346,7 +346,7 @@ impl Engine {
         if want == is {
             return Ok(Some((want.into(), format!("already a {}", if is == "pdf" { "PDF" } else { "notebook" }), false)));
         }
-        let path = self.listing.docs.iter().find(|(_, n)| n.id == id).map(|(p, _)| p.clone()).ok_or_else(|| anyhow!("the document has no place on the reMarkable"))?;
+        let path = self.listing.path_of(id).ok_or_else(|| anyhow!("the document has no place on the reMarkable"))?;
         let known = self.state.switched.iter().find(|(_, s)| s.id == id).map(|(k, s)| (k.clone(), s.clone()));
         let (key, mut rec) = known.unwrap_or_else(|| (uuid::Uuid::new_v4().simple().to_string(), Switched { author: uuid::Uuid::new_v4().to_string(), ..Default::default() }));
         let said = if want == "notebook" { self.plain_to_notebook(&key, &mut rec, id, &path)? } else { self.plain_to_pdf(&key, &mut rec, id, &path)? };

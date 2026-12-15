@@ -1082,7 +1082,7 @@ impl Engine {
         if let Some((rel, _)) = self.notes.iter().find(|(_, k)| !k.dropped && k.id.as_deref() == Some(id)) {
             return Some(rel.clone());
         }
-        let path = self.listing.docs.iter().find(|(_, n)| n.id == id).map(|(p, _)| p.clone())?;
+        let path = self.listing.path_of(id)?;
         self.notes.iter().find(|(_, k)| k.path == path).map(|(r, _)| r.clone())
     }
 

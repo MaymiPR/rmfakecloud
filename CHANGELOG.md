@@ -97,8 +97,9 @@ content. The history of the original project before this fork is in its
 ### Improved
 
 - **Obsidian:** a notebook sent to the vault as PNG pages in one email is one note in `Inbox/reMarkable/` that
-  shows its pages in order, with the images in a folder of the same name beside it, instead of one file per page. A
-  single image and a PDF arrive as before.
+  shows its pages in order, instead of one file per page. The images of every such note go into one folder,
+  `Inbox/reMarkable/attachments/`, which the reMarkable's Import files does not list. A single image and a PDF
+  arrive as before.
 - **Pens:** ink in PDFs and in the vault's page images takes its colours from the tablet's own palette: red, green,
   pink, cyan, purple and the yellows change, pale blue, orange and light grey are no longer black, and a highlighter
   in colour 8 lies over the page at a quarter strength. The pens keep the look of the tablet's PDF export, each solid
@@ -223,6 +224,10 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Switch:** a convert no longer fails with "already exists" when an earlier switch left a copy of the form it brings
+  back on the reMarkable: that copy, the same document, takes the kept form's place. A held switch's outcome is kept
+  by the `request` its answer carries, and `GET /obsidian/api/switch/<request>` tells the menu whether it was done or
+  failed and why. The log says how long after a root request a device starts writing.
 - **Switch:** a switch from the reMarkable's menu with nothing left to send finishes in a few seconds instead of
   waiting 20: a reMarkable that asked for the root hash and wrote nothing for 2 seconds has synced, a sync that
   ended up to 3 seconds before the request counts, and the switch starts as soon as it is due. Nothing is converted

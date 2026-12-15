@@ -266,6 +266,14 @@ just before the tap: after its sync ends (a sync that ended up to 3 seconds befo
 entry starts one first), or once it asked for the root hash and wrote nothing for 2 seconds. Nothing is converted
 while the reMarkable is writing. Without a sync the switch is carried out after 20 seconds.
 
+The answer to a held switch carries a `request`. `GET /obsidian/api/switch/<request>`, with the same token, tells what
+became of it: `held` while it waits, then `done`, or `failed` with the reason, so a switch that fails after the
+answer can be shown on the reMarkable. The server keeps the last 32 outcomes until it restarts.
+
+A switch finds the form it brings back already on the reMarkable when an earlier switch left a copy of it beside the
+other form. That copy is the same document, with whatever was written on it since, so it takes the place of the kept
+form, and nothing is there twice.
+
 While **Pause everything** is on, nothing is switched, since a notebook made then would not be kept in step with its
 note. A switch that cannot finish, for example because the vault does not answer, leaves the note as it was, or sends
 its PDF again at the next sync.
@@ -328,8 +336,9 @@ already there is never written over: the new one gets a number.
 - **Send by email:** on the reMarkable, **Share**, **Send by email** to the vault address the Obsidian settings show
   (with **Copy**), for example `obsidian@vault.invalid`. The PDF, PNG or SVG the reMarkable makes arrives as it is,
   with its ink exactly as the reMarkable shows it. The pages of a notebook sent as PNG in one email are one note,
-  `Inbox/reMarkable/<name>.md`, that shows them in order, with the images in the folder `Inbox/reMarkable/<name>/`
-  (`page 1.png` and on); a name already taken puts the same number on the note and its folder. The reMarkable
+  `Inbox/reMarkable/<name>.md`, that shows them in order, with the images in the one folder
+  `Inbox/reMarkable/attachments/` as `<name> page 1.png` and on; a name already taken puts the same number after
+  the name of the note and of all its pages. Import files on the reMarkable does not list that folder. The reMarkable
   remembers the address after the first time. With a
   vault linked, the reMarkable is offered **Send by email** even when the server has no SMTP; other recipients of
   the same email need SMTP ([CONFIGURATION.md](../CONFIGURATION.md#sending-to-the-obsidian-vault)).
