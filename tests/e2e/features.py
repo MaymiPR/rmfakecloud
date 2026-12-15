@@ -245,6 +245,8 @@ check(st == 200 and page["type"] == "DocumentType" and len(page["digital"]) == 1
 check(call("GET", "/search/v1/delta", tab, headers={"If-None-Match": str(delta.get("generation", 0))})[0] == 304, "a tablet that is up to date gets nothing")
 check(call("GET", "/search/v1/%s/nope" % typed_id, tab)[0] == 404 and call("GET", "/search/v1/delta")[0] == 401, "unknown pages and missing tokens are refused")
 check(call("POST", "/search/v1/error", tab, {"error": "test"})[0] == 200, "the tablet can report a page it could not take")
+for path in ["/integrations/v2/storage/gone/folders/cm9vdA==", "/integrations/v2/storage/gone/files/eA==/metadata", "/integrations/v2/storage/gone/files/eA=="]:
+    check(call("GET", path, tab)[0] == 404, "a storage integration the account no longer has is a 404, not a 500: %s" % path)
 call("DELETE", "/ui/api/devices/tablet-2", admin)
 call("DELETE", "/ui/api/documents/" + typed_id, admin)
 

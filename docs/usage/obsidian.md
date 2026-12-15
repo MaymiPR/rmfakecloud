@@ -358,12 +358,11 @@ for software 3.29.1 with [xovi](https://github.com/asivery/xovi) and its qt-reso
    is this server's line: `rmfakecloud: online (1.1.0, 450659f)` with the version and the commit the image was built
    from, `rmfakecloud: syncing (...)` while the reMarkable syncs, or that the server refused the token, cannot be
    reached (`offline`) or answered with an error.
-2. **Obsidian sync**: how the account's Obsidian sync stands, for example `LiveSync: connected (database generation
-   13), last sync 2 min ago`. The state is `connected`, `syncing` (a pass is running), `paused`, `the last sync
-   failed`, `cannot reach the database` or `starting`; the last sync is the last pass that finished without an error since the server
-   started, within the hour as minutes ago, else as a clock time. The database generation is the one LiveSync marked
-   the database with; the server does not know which version of the LiveSync plug-in wrote it. The switch is on
-   while the sync runs and off while it is paused: it is **Pause everything**.
+2. **Obsidian sync**: how the account's Obsidian sync stands, for example `LiveSync: connected, last sync 2 min
+   ago`. The state is `connected`, `syncing` (a pass is running), `paused`, `the last sync failed`, `cannot reach
+   the database` or `starting`; the last sync is the last pass that finished without an error since the server
+   started, within the hour as minutes ago, else as a clock time. The switch is on while the sync runs and off while
+   it is paused: it is **Pause everything**.
 3. **Paprika sync**: how the account's [Paprika](paprika.md) sync stands, for example `Paprika: connected, last
    sync 2 min ago`; also `syncing`, `cannot reach Paprika`, that Paprika refused the login or asked for fewer
    requests, or `starting`. It has no switch.
