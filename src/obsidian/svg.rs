@@ -77,6 +77,18 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+/// The opacity a graphics state of the exporter's (`/RmHighlight`) is drawn with, None for a name this does not know.
+/// A highlighter's Darken blend is imitated by a see-through colour.
+pub fn gs_alpha(name: &str) -> Option<f64> {
+    match name {
+        "/RmInk" => Some(1.0),
+        "/RmHighlight" => Some(0.4),
+        "/RmShade" | "/RmOver" => Some(0.25),
+        name if name.starts_with("/RmA") => name[4..].parse::<f64>().ok().filter(|k| (1.0..=16.0).contains(k)).map(|k| k / 16.0),
+        _ => None,
+    }
+}
+
 /// Content stream operators (as the exporter writes them) as an SVG document of `w` x `h` points.
 pub fn to_svg(w: f64, h: f64, ops: &str) -> String {
     let mut out = String::new();
@@ -149,12 +161,11 @@ pub fn to_svg(w: f64, h: f64, ops: &str) -> String {
             "J" => gs.cap = n(0) as u8,
             "j" => gs.join = n(0) as u8,
             "gs" => {
-                let a = match o.first().copied().unwrap_or("") {
-                    "/RmHighlight" => 0.4,
-                    "/RmShade" => 0.25,
-                    name if name.starts_with("/RmA") => name[4..].parse::<f64>().unwrap_or(16.0) / 16.0,
-                    _ => 1.0,
-                };
+                let name = o.first().copied().unwrap_or("");
+                let a = gs_alpha(name).unwrap_or_else(|| {
+                    tracing::warn!("a page image: the graphics state {name} is not known here, drawn opaque");
+                    1.0
+                });
                 gs.stroke_alpha = a;
                 gs.fill_alpha = a;
             }
@@ -250,6 +261,38 @@ mod tests {
         let svg = to_svg(100.0, 50.0, "q 1 0 0 1 RG 2 w 1 J 0 0 m 10 10 l S Q /RmHighlight gs 0 0 1 rg 0 0 5 5 re f");
         assert!(svg.contains(r##"<path d="M0 0L10 10" fill="none" stroke="#ff0000" stroke-width="2.000" stroke-linecap="round"/>"##), "{svg}");
         assert!(svg.contains(r##"fill="#0000ff" fill-opacity="0.400""##), "{svg}");
+    }
+}
+
+#[cfg(test)]
+mod graphics_states {
+    /// Every graphics state the exporter defines is known here, so none is drawn opaque by mistake: a highlighter of
+    /// colour id 8 (`/RmOver`) came out solid black when it was new.
+    #[test]
+    fn every_graphics_state_of_the_exporter_is_known() {
+        let raw = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let (id, pid) = ("d0000000-0000-4000-8000-000000000000", "e0000000-0000-4000-8000-000000000000");
+        let content = serde_json::json!({"fileType": "notebook", "formatVersion": 2, "cPages": {"pages": [{"id": pid, "idx": {"timestamp": "1:2", "value": "ba"}}]}});
+        let files: std::collections::HashMap<String, Vec<u8>> = [(format!("{id}.content"), content.to_string().into_bytes()), (format!("{id}/{pid}.rm"), raw)].into_iter().collect();
+        let pdf = crate::pages::render_pdf(&rmapi::export::Archive::from_files(&files)).unwrap();
+        let doc = lopdf::Document::load_mem(&pdf).unwrap();
+        let mut names = Vec::new();
+        for page in doc.get_pages().values() {
+            let (res, ids) = doc.get_page_resources(*page).unwrap();
+            let dicts = res.into_iter().cloned().chain(ids.into_iter().filter_map(|i| doc.get_dictionary(i).ok().cloned()));
+            for d in dicts {
+                let Ok(gs) = d.get(b"ExtGState") else { continue };
+                let gs = match gs {
+                    lopdf::Object::Reference(r) => doc.get_dictionary(*r).unwrap().clone(),
+                    o => o.as_dict().unwrap().clone(),
+                };
+                names.extend(gs.iter().map(|(k, _)| format!("/{}", String::from_utf8_lossy(k))));
+            }
+        }
+        assert!(names.contains(&"/RmOver".to_string()), "the exporter's states: {names:?}");
+        let unknown: Vec<&String> = names.iter().filter(|n| super::gs_alpha(n).is_none()).collect();
+        assert!(unknown.is_empty(), "graphics states the page images do not know: {unknown:?}");
+        assert_eq!(super::gs_alpha("/RmOver"), Some(0.25));
     }
 }
 

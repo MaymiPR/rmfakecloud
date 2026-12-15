@@ -308,6 +308,16 @@ impl Engine {
             "notebook" | "pdf" => to,
             other => bail!("a document is switched to \"notebook\" or \"pdf\", not to \"{other}\""),
         };
+        if want == "pdf" && is == "notebook" {
+            // the pages' handwriting is taken off them on the way: a page where it cannot be is refused now, while
+            // the reMarkable still waits for the answer
+            let author = uuid::Uuid::new_v4();
+            for (name, raw) in self.acc.files(id)?.iter().filter(|(n, _)| n.ends_with(".rm")) {
+                if rmapi::ink::read_strokes(raw).is_ok() {
+                    carry::without_ink(raw, author).map_err(|e| anyhow!("page {name}: {e}; nothing is changed"))?;
+                }
+            }
+        }
         Ok(Some((want.to_string(), want != is, format!("already a {}", if is == "pdf" { "PDF" } else { "notebook" }))))
     }
 
@@ -356,6 +366,8 @@ impl Engine {
 
     /// Edit as notebook for the PDF `id` at `path`. Returns what to say of it.
     fn plain_to_notebook(&mut self, key: &str, rec: &mut Switched, id: &str, path: &str) -> Result<String> {
+        // where the form taken off is kept: known before anything changes
+        let dir = self.switched_dir(key)?;
         let files = self.acc.files(id)?;
         let pdf = files.get(&format!("{id}.pdf")).ok_or_else(|| anyhow!("this PDF has no PDF file on the server; nothing is changed"))?;
         let kept = self.switched_kept(key, "notebook").filter(|_| !rec.pages.is_empty());
@@ -373,7 +385,7 @@ impl Engine {
                     pages.push(super::rmtext::page_with_text(&literal_text(t), &author)?);
                 }
                 let nb = self.acc.put_notebook(&mut self.listing, parent_of(path), base_of(path), &pages[0], &rec.author, false)?;
-                let first = pdf_pages(&self.acc.content(&nb)?).into_iter().next().map(|p| p.0);
+                let first = self.acc.content(&nb).ok().and_then(|c| pdf_pages(&c).into_iter().next()).map(|p| p.0);
                 let rest: Vec<(String, Vec<u8>)> = pages[1..].iter().map(|p| (uuid::Uuid::new_v4().to_string(), p.clone())).collect();
                 let made = match first {
                     Some(first) => self.acc.add_pages(&nb, &rest).map(|_| first),
@@ -398,7 +410,6 @@ impl Engine {
                 return Err(e.context("the PDF's handwriting could not go into the notebook; nothing is changed"));
             }
         };
-        let dir = self.switched_dir(key)?;
         if let Err(e) = self.acc.take_out(&mut self.listing, id, |data| keep_at(&dir, "pdf", data)) {
             self.acc.unmake(&mut self.listing, &nb)?;
             return Err(e.context("the PDF could not be kept on the server; nothing is changed"));
@@ -445,11 +456,21 @@ impl Engine {
 
     /// Back to PDF for the notebook `id` at `path`. Returns what to say of it.
     fn plain_to_pdf(&mut self, key: &str, rec: &mut Switched, id: &str, path: &str) -> Result<String> {
+        // where the form taken off is kept: known before anything changes
+        let dir = self.switched_dir(key)?;
         let nfiles = self.acc.files(id)?;
         let order: Vec<String> = pdf_pages(&self.acc.content(id)?).into_iter().map(|p| p.0).collect();
         let author = uuid::Uuid::parse_str(&rec.author)?;
         let kept = self.switched_kept(key, "pdf").filter(|_| !rec.pages.is_empty());
         let fresh = kept.is_none();
+        // every page whose strokes can be read, without them, before anything changes: a page whose handwriting
+        // cannot be taken off refuses the switch here, not after the PDF is back on the reMarkable
+        let mut bare: HashMap<String, Vec<u8>> = HashMap::new();
+        for (name, raw) in nfiles.iter().filter(|(n, _)| n.ends_with(".rm")) {
+            if fresh || rmapi::ink::read_strokes(raw).is_ok() {
+                bare.insert(name.clone(), carry::without_ink(raw, author).map_err(|e| anyhow!("page {name}: {e}; nothing is changed"))?);
+            }
+        }
         let pdf_id = match kept {
             Some(data) => self.acc.bring_in(&mut self.listing, &data, path)?,
             None => {
@@ -458,8 +479,10 @@ impl Engine {
                 }
                 // the pages drawn without their strokes: those go onto the PDF's pages as strokes
                 let mut clean = nfiles.clone();
-                for (name, raw) in clean.iter_mut().filter(|(n, _)| n.ends_with(".rm")) {
-                    *raw = carry::without_ink(raw, author).map_err(|e| anyhow!("page {name}: {e}; nothing is changed"))?;
+                for (name, raw) in clean.iter_mut() {
+                    if let Some(b) = bare.get(name) {
+                        *raw = b.clone();
+                    }
                 }
                 let pdf = crate::pages::render_pdf(&rmapi::export::Archive::from_files(&clean))?;
                 rec.pages = order.iter().enumerate().map(|(i, p)| (p.clone(), i)).collect();
@@ -477,14 +500,12 @@ impl Engine {
         let mut put = Vec::new();
         for np in &done.carried {
             let name = format!("{id}/{np}.rm");
-            if let Some(page) = nfiles.get(&name) {
-                let clean = carry::without_ink(page, author)?;
-                if &clean != page {
-                    put.push((name, clean));
+            if let (Some(page), Some(clean)) = (nfiles.get(&name), bare.get(&name)) {
+                if clean != page {
+                    put.push((name, clean.clone()));
                 }
             }
         }
-        let dir = self.switched_dir(key)?;
         let res = if put.is_empty() { Ok(()) } else { self.acc.put_files(id, &put) }.and_then(|_| self.acc.take_out(&mut self.listing, id, |data| keep_at(&dir, "notebook", data)));
         if let Err(e) = res {
             self.acc.unmake(&mut self.listing, &pdf_id)?;

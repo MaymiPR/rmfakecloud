@@ -298,3 +298,58 @@ mod tests {
         }
     }
 }
+
+/// A v6 page with its strokes moved from "Layer 1" into a group of their own inside it, as software 3.29 writes a
+/// page whose strokes were grouped: `read_strokes` reads them in "Layer 1", and emptying that layer leaves them.
+#[cfg(test)]
+pub fn nested_page(page: &[u8]) -> Vec<u8> {
+    let block = |typ: u8, cur: u8, body: &[u8]| {
+        let mut b = (body.len() as u32).to_le_bytes().to_vec();
+        b.extend([0, 1, cur, typ]);
+        b.extend(body);
+        b
+    };
+    let (node, item): (&[u8], &[u8]) = (&[0x1f, 0, 0xc8, 1], &[0x2f, 0, 0xc9, 1]);
+    let mut out = page[..43].to_vec();
+    let mut p = 43;
+    while p < page.len() {
+        let len = u32::from_le_bytes(page[p..p + 4].try_into().unwrap()) as usize;
+        let (cur, typ) = (page[p + 6], page[p + 7]);
+        let mut body = page[p + 8..p + 8 + len].to_vec();
+        // a stroke of "Layer 1" (node 0:11) goes into the new group (node 0:200)
+        if typ == 5 && body.starts_with(&[0x1f, 0, 0x0b]) {
+            body.splice(..3, node.iter().copied());
+        }
+        out.extend(block(typ, cur, &body));
+        if typ == 2 && body.windows(7).any(|w| w == b"Layer 1") {
+            // the group's tree node, with no label
+            let mut n = node.to_vec();
+            n.extend([0x2c, 0x0a, 0, 0, 0, 0x1f, 0, 0, 0x2c, 2, 0, 0, 0, 0, 0, 1, 0x3c, 5, 0, 0, 0, 0x1f, 0, 0, 0x21, 1]);
+            out.extend(block(2, 1, &n));
+        }
+        if typ == 4 {
+            // the group, an item of "Layer 1"
+            let mut g = vec![0x1f, 0, 0x0b];
+            g.extend(item);
+            g.extend([0x3f, 0, 0, 0x4f, 0, 0, 0x54, 0, 0, 0, 0, 0x6c, 5, 0, 0, 0, 2, 0x2f, 0, 0xc8, 1]);
+            out.extend(block(4, 1, &g));
+        }
+        p += 8 + len;
+    }
+    out
+}
+
+#[cfg(test)]
+mod nested {
+    /// Software 3.29 keeps grouped strokes in a group inside their layer. Emptying the layer does not reach them, so
+    /// taking the handwriting off such a page is refused instead of leaving it half done.
+    #[test]
+    fn strokes_in_a_nested_group_are_refused_not_lost() {
+        let raw = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let page = super::nested_page(&raw);
+        let strokes = rmapi::ink::read_strokes(&page).unwrap();
+        assert!(strokes.len() == rmapi::ink::read_strokes(&raw).unwrap().len() && strokes.iter().all(|s| s.layer == "Layer 1"));
+        assert!(super::without_ink(&page, uuid::Uuid::new_v4()).is_err());
+        assert!(super::without_ink(&raw, uuid::Uuid::new_v4()).is_ok());
+    }
+}
