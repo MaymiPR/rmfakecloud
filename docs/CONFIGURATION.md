@@ -53,7 +53,7 @@ Every email sent, and every one refused, is listed under **Activity**, **Sent em
 
 An email to the vault address is not mailed: its attachments, the PDF or the pages the reMarkable drew itself, are
 written into the account's linked Obsidian vault under `Inbox/reMarkable/`. A file already there is never written
-over; the new one gets a number. The Obsidian page shows the address with a button that copies it. Other recipients
+over; the new one gets a number. Other recipients
 of the same email are mailed through SMTP as usual.
 
 | Variable | What it does |

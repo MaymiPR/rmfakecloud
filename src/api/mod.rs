@@ -63,6 +63,7 @@ pub type S = Arc<App>;
 impl App {
     pub fn new(cfg: Arc<Config>) -> anyhow::Result<S> {
         let st = Arc::new(Storage::new(cfg.clone())?);
+        crate::integrations::drop_retired(&st);
         let no_users = st.get_users().map(|u| u.is_empty()).unwrap_or(true);
         if no_users {
             tracing::warn!("No users found, the first login will create a user");

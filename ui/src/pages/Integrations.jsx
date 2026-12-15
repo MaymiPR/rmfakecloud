@@ -18,8 +18,6 @@ const providers = {
   localfs: "Folder on the server",
   slack: "Slack",
   webhook: "Messaging webhook",
-  vaultinbox: "Obsidian vault inbox",
-  obsidianfiles: "Obsidian vault files",
   ics: "Calendar (ICS)",
   obsidian: "Obsidian vault",
   paprika: "Paprika (pantry and groceries)",
@@ -283,17 +281,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, taken }) {
       {isCloud && !ready[p] && <SetupGuide provider={p} />}
       {p === "slack" && text("accesstoken", "Bot token", { type: "password", autoComplete: "off", placeholder: "xoxb-..." })}
       {p === "slack" && text("channel", "Channel ID", { placeholder: "C0123456789" })}
-      {p === "obsidianfiles" && (
-        <p className="muted">{taken.obsidian
-          ? "The reMarkable lists your Obsidian vault under Import files: its PDFs and ebooks, without .obsidian and .trash. What the reMarkable saves to it goes into Inbox/reMarkable."
-          : "Connect Obsidian first: then the reMarkable lists your vault under Import files."}</p>
-      )}
       {p === "webhook" && text("endpoint", "Webhook address", { placeholder: "https://automation.example.com/webhook/123" })}
-      {p === "vaultinbox" && (
-        <p className="muted">{taken.obsidian
-          ? "A page shared to it on the reMarkable goes into Inbox/reMarkable in your Obsidian vault, with a note that shows it."
-          : "Connect Obsidian first: a page shared to it goes into Inbox/reMarkable in your vault."}</p>
-      )}
     </Dialog>
   );
 }
@@ -362,7 +350,7 @@ export default function Integrations() {
               <IntegrationRow className="pk-open" to="/integrations/paprika" icon="plug" name="Paprika" kind={`Paprika pantry and groceries (${paprika.email})`}
                 state={paprikaState(paprika)} onOpen={() => history.push("/integrations/paprika")} />
             )}
-            {list.map((i) => (
+            {list.filter((i) => i.Provider !== "obsidianfiles").map((i) => (
               <tr key={i.ID}>
                 <td><span className="name-cell"><StatusDot state={cloud.includes(i.Provider) && !i.Connected ? { mood: "off", title: "Not connected" } : { mood: "ok", title: "On" }} /><Icon name="plug" /><span>{i.Name}</span></span></td>
                 <td className="num">{providers[i.Provider] || i.Provider}</td>

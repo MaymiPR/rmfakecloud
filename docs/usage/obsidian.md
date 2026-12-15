@@ -42,21 +42,21 @@ Nothing syncs until you choose folders there.
 
 ![The Obsidian settings: the status, the pause and the folders](../screenshots/obsidian.png)
 
-The page opens with what the sync last did, then **Pause everything** and the folders. Below are two rows that open a
-page of their own (**Notes and notebooks**, **Removing**), the guide for the reMarkable's menu entries, and
-**Advanced** last. Every part is shown open, as a titled group, and a setting says itself in one line. **Recent
-activity** and the lists behind an alert open in a dialog. **Choose folders** opens the folder tree; nothing changes until **Save**. A vault folder is listed
-once it holds a note, since LiveSync syncs notes, not empty folders.
+The page opens with what the sync last did, then one box named **Settings**: **Pause everything**, the folders, and
+whether the vault shows under **Import files**. Below it are four rows that open a page of their own: **Notes and
+notebooks**, **Removing**, **Switch notes on the reMarkable** and **Advanced**. A setting says itself in one line.
+**Recent activity** and the lists behind an alert open in a dialog. **Choose folders** opens the folder tree; nothing
+changes until **Save**. A vault folder is listed once it holds a note, since LiveSync syncs notes, not empty folders.
 
 | Part | What it does |
 |---|---|
 | Status | A dot before the page's name: filled while it runs, a ring when paused, a square when the last sync failed or something waits for you, dashed while it starts (its words are in its tooltip). Below it: why a sync failed; when it last synced and its last line; how many notebooks and notes sync; the recent activity. **Sync now** starts a pass at once |
 | Removals waiting | More than five removals at once wait for **Allow these removals**: so many can be a fault (a vault briefly empty) rather than your doing |
 | Changed in both places | Notes changed on the reMarkable and in the vault before the two met. **Compare** shows both; keep one, or keep both (every line of either version, once, in order) |
-| What syncs | **Pause everything**; the vault folders to send and the reMarkable folders to bring in. A folder follows its parent until you choose for it |
-| Notes and notebooks | Text size of the PDFs; whether handwriting comes back; switching a sent note to a notebook and back; whether edits in the vault change the reMarkable; whether typed pages get an image; whether the plugin shows list numbers as the reMarkable does |
+| Settings | **Pause everything**; the vault folders to send and the reMarkable folders to bring in (a folder follows its parent until you choose for it); **Show the vault under Import files** |
+| Notes and notebooks | Text size of the PDFs; whether handwriting comes back; whether edits in the vault change the reMarkable; whether typed pages get an image; whether the plugin shows list numbers as the reMarkable does |
 | Removing | What happens when a copy is deleted (keep the original, bring the copy back, or delete the original too); trash or delete for good; the vault's trash with **Restore**; what no longer syncs, with **Sync again** |
-| Switch notes on the reMarkable | A guide in three steps: the files of rMObsidian's tablet patch, the commands that put them on the reMarkable, the restart. Its heading says whether the reMarkable has used the menu entry |
+| Switch notes on the reMarkable | A guide in three steps: the files of rMObsidian's tablet patch, the commands that put them on the reMarkable, the restart. Its row says whether the reMarkable has used the menu entry |
 | Advanced | When a note changes in both places: always ask; join what can be joined and ask about the rest; or join and let the reMarkable or the vault win the rest. The database; an address called after every good sync, at most once a minute (an [Uptime Kuma](https://github.com/louislam/uptime-kuma) push monitor, for example); **Disconnect** |
 
 Every setting is written to the rMObsidian plugin's settings file in the vault (`reMarkable/rMObsidian settings.json`),
@@ -135,8 +135,7 @@ An earlier PDF is kept with the note only while it holds something of its own. T
 
 - Every page file is on the PDF that followed, byte for byte and on the same page: the earlier PDF is not kept.
   Nothing written is lost, because all of it is on the PDF that followed.
-- Any page file differs or is missing there: the earlier PDF stays, whole, and **Versions** lists it by the time
-  it was kept. That is the case for handwriting with no page on the new PDF, and for a page changed or erased
+- Any page file differs or is missing there: the earlier PDF stays kept with the note, whole. That is the case for handwriting with no page on the new PDF, and for a page changed or erased
   since.
 - A kept PDF the server cannot read stays, and so does the one before it.
 
@@ -162,7 +161,7 @@ they come from: **From the PDF, page 2**. The strokes are strokes: they can be e
 
 - A page left as it was changes nothing on the PDF.
 - A page where something was erased or added replaces the handwriting of its PDF page with what the page shows.
-  The PDF as it was before stays kept with the note, under **Versions**.
+  The PDF as it was before stays kept with the note.
 - A page with everything erased leaves its PDF page without handwriting.
 - A page deleted on the reMarkable leaves its PDF page as it was.
 
@@ -204,18 +203,6 @@ same way, and **Back to PDF** puts what was written on it onto the new PDF, page
 a second copy of a note. The handwriting of either form stays in the note's
 **Handwriting** section. A form kept this way is not listed on the **Archive** page. It goes there when its note is no
 longer sent. When the note is deleted in the vault, every form of it is deleted for good.
-
-**Sent notes**, under **Notes and notebooks** on the Obsidian page, lists every sent note by name, with its folder
-beside it. **Find a note** searches names and folders, **All**, **PDF** and **Notebook** show one form at a time, and
-the list shows 50 notes at a time. Each note has a switch with its two forms, **PDF** and **Notebook**: the pressed
-side is the form the note has on the reMarkable, and clicking the other side switches it (the same as **Edit as
-notebook** and **Back to PDF**). **Archive** is in the note's menu.
-
-A note whose other form is kept is marked **+ notebook** or **+ PDF** after its name. **Versions**, in the note's
-menu, lists what is kept with it and since when: the notebook that **Edit as notebook** brings back, the PDF whose
-handwriting goes onto the next PDF, and any put away earlier. **Download** saves one as an `.rmdoc` file, which the
-web app's upload takes. **To Archive** moves one into **Archive**, where
-**Restore** puts it on the reMarkable as a document of its own; it then no longer comes back with a switch.
 
 The plugin's **Edit as notebook** on a note that is not on the reMarkable yet (one written a moment ago, in a
 folder that is sent) waits for the note to be sent and is carried out in that same pass. A switch that has waited
@@ -310,7 +297,6 @@ everything** does not hold these switches, as they are not kept in step with the
 A document can go to this server's archive (the web app's **Archive**, where **Restore** brings it back), off the
 reMarkable:
 
-- in the Obsidian settings, **Notes and notebooks**, **Sent notes**, **Archive** in a note's menu;
 - in Obsidian with the rMObsidian plugin, **Archive on the server** in a note's right-click menu or the command
   palette, for a sent note or a note made from a notebook;
 - on the reMarkable with rMObsidian's menu entry, **Archive to server** under **More**, for the held document or every selected one.
@@ -332,26 +318,28 @@ Two more addresses answer a patch on the reMarkable, such as a panel in its clou
 
 ## From the reMarkable into the vault's inbox
 
-Two ways put what the reMarkable draws itself into the vault, under `Inbox/reMarkable/`. A file of the same name
-already there is never written over: the new one gets a number.
+Two ways put what the reMarkable draws itself into the vault, under `Inbox/reMarkable/`, with no setup on this
+page. A file of the same name already there is never written over: the new one gets a number.
 
-- **Send by email:** on the reMarkable, **Share**, **Send by email** to the vault address the Obsidian settings show
-  (with **Copy**), for example `obsidian@vault.invalid`. The PDF, PNG or SVG the reMarkable makes arrives as it is,
-  with its ink exactly as the reMarkable shows it. The pages of a notebook sent as PNG in one email are one note,
-  `Inbox/reMarkable/<name>.md`, that shows them in order, each page its own paragraph with an empty line between,
-  with the images in the one folder `Inbox/reMarkable/attachments/` as `<name> page 1.png` and on; a name already
-  taken puts the same number after the name of the note and of all its pages. Import files on the reMarkable does not
-  list that folder. The reMarkable remembers the address after the first time. With a vault linked, the reMarkable
-  is offered **Send by email** even when the server has no SMTP; other recipients of the same email need SMTP
-  ([CONFIGURATION.md](../CONFIGURATION.md#sending-to-the-obsidian-vault)).
-- **A messaging integration:** in **Integrations**, **Add integration**, **Obsidian vault inbox**. A page shared to
-  it on the reMarkable arrives as an image, with a note of the same name that shows it.
+- **Send to vault:** rMObsidian's **Send to vault as PDF** and **Send to vault as PNG** under **More**
+  ([the switch in the reMarkable's menu](#the-switch-in-the-remarkables-menu)).
+- **Send by email:** on the reMarkable, **Share**, **Send by email** to the vault address, `obsidian@vault.invalid`
+  unless the server sets another ([CONFIGURATION.md](../CONFIGURATION.md#sending-to-the-obsidian-vault)). The PDF,
+  PNG or SVG the reMarkable makes arrives as it is, with its ink exactly as the reMarkable shows it. The reMarkable
+  remembers the address after the first time. With a vault linked, the reMarkable is offered **Send by email** even
+  when the server has no SMTP; other recipients of the same email need SMTP.
+
+The pages of a notebook sent as PNG are one note, `Inbox/reMarkable/<name>.md`, that shows them in order, each page
+its own paragraph with an empty line between, with the images in the one folder `Inbox/reMarkable/attachments/` as
+`<name> page 1.png` and on; a name already taken puts the same number after the name of the note and of all its
+pages. Import files on the reMarkable does not list that folder.
 
 ## The vault under Import files
 
-In **Integrations**, **Add integration**, **Obsidian vault files**, with a name such as "Obsidian". The reMarkable
-then lists the vault under **Import files**, read through the same link as the sync, an end-to-end encrypted vault
-included:
+**Show the vault under Import files**, in the Obsidian settings, is on once a vault is connected. The reMarkable
+then lists the vault, named Obsidian, under **Import files**, read through the same link as the sync, an end-to-end
+encrypted vault included. The reMarkable fetches its list when it starts and when it wakes, so a change shows after
+it next wakes:
 
 - its folders and the PDF and EPUB files in them, which open and import like any other; notes are not listed;
 - nothing in `.obsidian/`, `.trash/` or any other folder or file whose name starts with a dot, and nothing outside

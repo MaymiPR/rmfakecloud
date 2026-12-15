@@ -1143,13 +1143,6 @@ async fn what_the_tablet_emails_to_the_vault_lands_in_the_inbox() {
     assert!(!inbox.contains(&"attachments".to_string()) && inbox.contains(&"Untitled.md".to_string()), "{inbox:?}");
     assert!(e.tablet_listing(at).is_err() && e.tablet_read(&format!("{at}/Untitled page 1.png")).await.is_err());
 
-    // a page shared to the vault inbox: the image, and a note that shows it with the text that came with it
-    let (image, note) = e.save_page_to_inbox(b"page png", "Look at this").await.unwrap();
-    assert!(image.starts_with("Inbox/reMarkable/reMarkable ") && image.ends_with(".png"), "{image}");
-    assert_eq!(note, format!("{}.md", image.trim_end_matches(".png")));
-    let shown = format!("![[{}]]", image.rsplit('/').next().unwrap());
-    assert_eq!(e.read_text(&note).await.unwrap(), format!("Look at this\n\n{shown}\n"));
-    assert_eq!(e.read(&image).await.unwrap(), b"page png");
 }
 
 #[tokio::test]
