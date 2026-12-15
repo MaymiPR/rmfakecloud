@@ -118,6 +118,32 @@ pub struct Runner {
     held: Mutex<Vec<Held>>,
     /// when a reMarkable of the account last synced
     synced: Mutex<Option<std::time::Instant>>,
+    /// what became of the last switches the menu asked for, newest last, at most [`OUTCOMES_KEPT`]
+    outcomes: Mutex<Vec<Outcome>>,
+}
+
+/// How many switch outcomes the menu can still ask for.
+const OUTCOMES_KEPT: usize = 32;
+
+/// What became of a switch the menu asked for: `held` until it is carried out, then `done` or `failed`, with what
+/// to show.
+#[derive(Clone, Serialize)]
+struct Outcome {
+    request: String,
+    id: String,
+    to: String,
+    state: &'static str,
+    message: String,
+}
+
+impl Runner {
+    fn outcome(&self, request: &str, id: &str, to: &str, state: &'static str, message: String) {
+        let mut all = self.outcomes.lock().unwrap();
+        all.retain(|o| o.request != request);
+        all.push(Outcome { request: request.into(), id: id.into(), to: to.into(), state, message });
+        let over = all.len().saturating_sub(OUTCOMES_KEPT);
+        all.drain(..over);
+    }
 }
 
 /// One document's place in `Runner::switching`, given up when its switch is over.
@@ -125,7 +151,7 @@ struct Switching<'a>(&'a Runner, String);
 
 impl Runner {
     fn new(uid: &str) -> Runner {
-        Runner { uid: uid.to_string(), engine: tokio::sync::Mutex::new(None), wake: tokio::sync::Notify::new(), stop: AtomicBool::new(false), error: Mutex::new(None), status: Mutex::new(Value::Null), beat: Mutex::new(None), passing: AtomicBool::new(false), last_ok: Mutex::new(None), generation: Mutex::new(None), switching: Mutex::new(HashSet::new()), menu: Mutex::new(None), held: Mutex::new(Vec::new()), synced: Mutex::new(None) }
+        Runner { uid: uid.to_string(), engine: tokio::sync::Mutex::new(None), wake: tokio::sync::Notify::new(), stop: AtomicBool::new(false), error: Mutex::new(None), status: Mutex::new(Value::Null), beat: Mutex::new(None), passing: AtomicBool::new(false), last_ok: Mutex::new(None), generation: Mutex::new(None), switching: Mutex::new(HashSet::new()), menu: Mutex::new(None), held: Mutex::new(Vec::new()), synced: Mutex::new(None), outcomes: Mutex::new(Vec::new()) }
     }
 
     fn menu_asked(&self, what: &'static str) {
@@ -414,11 +440,24 @@ async fn carry_out_held(r: &Runner, hub: &crate::hub::Hub, e: &mut Engine) {
             e.switch_document(&h.id, &h.to).await
         }
         .await;
+        let request = h.rid.trim_start_matches("menu ");
         match &res {
-            Ok(Some((mode, _, true))) => e.audit(format!("done: document {} is switched to {mode}", h.id)),
-            Ok(Some((mode, message, false))) => e.audit(format!("done: nothing changes, {mode} already ({message})")),
-            Ok(None) => e.say(format!("Edit: the switch asked for from the reMarkable did not go through: the document {} is no longer there", h.id)),
-            Err(x) => e.say(format!("Edit: the switch asked for from the reMarkable did not go through: {x:#}")),
+            Ok(Some((mode, _, true))) => {
+                e.audit(format!("done: document {} is switched to {mode}", h.id));
+                r.outcome(request, &h.id, &h.to, "done", format!("now a {}; it comes with the next sync", if mode == "pdf" { "PDF" } else { "notebook" }));
+            }
+            Ok(Some((mode, message, false))) => {
+                e.audit(format!("done: nothing changes, {mode} already ({message})"));
+                r.outcome(request, &h.id, &h.to, "done", message.clone());
+            }
+            Ok(None) => {
+                e.say(format!("Edit: the switch asked for from the reMarkable did not go through: the document {} is no longer there", h.id));
+                r.outcome(request, &h.id, &h.to, "failed", "the document is no longer on the server".into());
+            }
+            Err(x) => {
+                e.say(format!("Edit: the switch asked for from the reMarkable did not go through: {x:#}"));
+                r.outcome(request, &h.id, &h.to, "failed", format!("{x:#}"));
+            }
         }
         r.switching.lock().unwrap().remove(&h.id);
         e.save_state();
@@ -781,6 +820,28 @@ async fn kept(State(app): State<S>, web: Web, axum::extract::Path(name): axum::e
 
 // ---------------------------------------------------------------- the reMarkable's menu switch
 
+/// What became of a switch the menu asked for, by the `request` its answer carried: `held` while it waits for the
+/// reMarkable's sync, then `done` or `failed` with the reason, so a switch that fails after the answer is shown on
+/// the reMarkable too. A request this server does not know (too old, or from before a restart) is a 404.
+async fn tablet_switch_outcome(State(app): State<S>, headers: HeaderMap, axum::extract::Path(request): axum::extract::Path<String>) -> Response {
+    let (_uid, r) = match menu_user(&app, &headers) {
+        Ok(x) => x,
+        Err(resp) => return resp,
+    };
+    let found = r.outcomes.lock().unwrap().iter().find(|o| o.request == request).cloned();
+    match found {
+        Some(o) => {
+            let mut v = serde_json::to_value(&o).unwrap_or_default();
+            v["ok"] = (o.state != "failed").into();
+            // asked again while it is held: never an answer from a cache
+            let mut resp = Json(v).into_response();
+            resp.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+            resp
+        }
+        None => err(StatusCode::NOT_FOUND, "this server does not know that request"),
+    }
+}
+
 #[derive(Deserialize)]
 struct Switch {
     id: String,
@@ -832,7 +893,8 @@ async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) ->
     }
     let at = std::time::Instant::now();
     let id = document_id(&s.id);
-    let rid = format!("menu {}", request_id());
+    let request = request_id();
+    let rid = format!("menu {request}");
     r.menu_asked(if s.to == "pdf" { "Convert to PDF" } else if s.to == "notebook" { "Convert to notebook" } else { "a switch" });
     // a second tap while the first is being carried out: a named target is answered at once. A "toggle" waits its
     // turn, and then finds the document replaced.
@@ -870,6 +932,7 @@ async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) ->
     if let Ok(Some((mode, true, _))) = &res {
         // the document stays marked as being switched until the held switch is carried out
         r.switching.lock().unwrap().insert(id.clone());
+        r.outcome(&request, &id, mode, "held", "switching once the reMarkable has synced".into());
         r.held.lock().unwrap().push(Held { id: id.clone(), to: mode.clone(), at, rid });
         // the runner is woken as soon as the switch is due, not with the next pass
         let (r, hub) = (r.clone(), app.hub.clone());
@@ -889,7 +952,12 @@ async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) ->
     }
     r.wake.notify_one();
     match res {
-        Ok(Some((mode, true, _))) => switched(&mode, "switching once the reMarkable has synced; close the document, the new one comes with the sync after", true),
+        Ok(Some((mode, true, _))) => {
+            let mut resp = json!({"ok": true, "mode": mode, "message": "switching once the reMarkable has synced; close the document, the new one comes with the sync after", "changed": true});
+            // GET /obsidian/api/switch/<request> tells what became of it
+            resp["request"] = request.into();
+            Json(resp).into_response()
+        }
         Ok(Some((mode, false, message))) => switched(&mode, &message, false),
         Ok(None) => err(StatusCode::NOT_FOUND, "the server has not seen this document yet; let the reMarkable sync and try again"),
         // refused, with the reason: not "not found", which the menu shows as "Not a note sent from Obsidian"
@@ -1066,6 +1134,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/obsidian/conflicts/{id}", get(conflict))
         .route("/ui/api/obsidian/kept/{name}", get(kept))
         .route("/obsidian/api/switch", post(tablet_switch))
+        .route("/obsidian/api/switch/{request}", get(tablet_switch_outcome))
         .route("/obsidian/api/archive", post(tablet_archive))
         .route("/obsidian/api/pause", post(tablet_pause))
         .route("/obsidian/api/status", get(tablet_status))

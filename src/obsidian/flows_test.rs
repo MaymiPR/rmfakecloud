@@ -1236,7 +1236,13 @@ async fn the_home_cloud_panel_reads_the_status_and_pauses_the_sync() {
     assert!(r.engine.lock().await.as_ref().unwrap().settings.paused);
     let (code, v) = pause(false, token.clone()).await;
     assert_eq!((code, &v["paused"]), (200, &json!(false)), "{v}");
-    assert_eq!(get("/api/v1/status", Some(token)).await.1["paused"], json!(false));
+    assert_eq!(get("/api/v1/status", Some(token.clone())).await.1["paused"], json!(false));
+    // what became of a switch the menu asked for: by the request its answer carried, with the token only
+    r.outcome("abc123", "some-id", "pdf", "failed", "the reason".into());
+    let (code, v) = get("/obsidian/api/switch/abc123", Some(token.clone())).await;
+    assert_eq!((code, &v["state"], &v["message"], &v["ok"]), (200, &json!("failed"), &json!("the reason"), &json!(false)), "{v}");
+    assert_eq!(get("/obsidian/api/switch/nope00", Some(token)).await.0, 404);
+    assert_eq!(get("/obsidian/api/switch/abc123", None).await.0, 401);
     app.obsidian.stop(uid);
 }
 
@@ -1708,6 +1714,15 @@ async fn a_switch_from_the_menu_waits_for_what_the_remarkable_had_not_sent() {
     tokio::time::sleep(super::QUIET + std::time::Duration::from_millis(100)).await;
     super::carry_out_held(&r, &hub, &mut e).await;
     assert_eq!(e.acc.list().unwrap().docs["Books/Late ink"].file_type, "pdf", "{:?}", e.log);
+    // the menu can ask what became of a held switch: done, or failed with the reason, as a late failure is shown
+    let outcome = |r: &super::Runner, request: &str| r.outcomes.lock().unwrap().iter().find(|o| o.request == request).map(|o| (o.state, o.message.clone()));
+    assert_eq!(outcome(&r, "test").map(|o| o.0), Some("done"));
+    r.held.lock().unwrap().push(super::Held { id: "00000000-0000-4000-8000-00000000dead".into(), to: "pdf".into(), at: std::time::Instant::now(), rid: "menu gone01".into() });
+    *r.synced.lock().unwrap() = Some(std::time::Instant::now());
+    super::carry_out_held(&r, &hub, &mut e).await;
+    let (state, message) = outcome(&r, "gone01").unwrap();
+    assert_eq!(state, "failed");
+    assert!(message.contains("no longer"), "{message}");
 }
 
 /// Item 5 of the owner's test: in notebook form, ink drawn on the page added for the PDF's handwriting reaches the
@@ -1916,4 +1931,51 @@ async fn a_notebook_with_grouped_strokes_switches_to_a_pdf() {
         e.acc.delete(&mut e.listing, "Grouped").unwrap();
         e.state.switched.clear();
     }
+}
+
+/// A copy of a kept form that an earlier switch left on the reMarkable, beside the other form, does not stop the next
+/// switch: it is the same document, so it becomes the PDF in its place and nothing is there twice. Once the switch
+/// was answered as going ahead and then failed with "already exists".
+#[tokio::test]
+async fn a_copy_left_by_an_earlier_switch_does_not_stop_the_next() {
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "lou";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    let docs = |st: &crate::storage::Storage| -> Vec<(String, String)> {
+        st.cached_tree(uid).unwrap().docs.iter().filter(|d| d.meta.document_name == "Font Reference" && d.meta.parent != super::account::TRASH).map(|d| (d.entry.entry_name.clone(), d.payload_type.clone())).collect()
+    };
+
+    // a PDF made a notebook: the PDF is kept on the server
+    e.listing = e.acc.list().unwrap();
+    let pdf = super::anydoc::test_pdf(&[("A page", 0)]);
+    let pdf_id = e.acc.put_pdf(&mut e.listing, "", "Font Reference", &pdf).unwrap();
+    e.listing = e.acc.list().unwrap();
+    assert!(e.switch_document(&pdf_id, "notebook").await.unwrap().unwrap().2, "{:?}", e.log);
+    let nb = e.acc.list().unwrap().docs["Font Reference"].clone();
+    let key = e.state.switched.iter().find(|(_, s)| s.id == nb.id).map(|(k, _)| k.clone()).unwrap();
+    // the kept PDF brought back beside the notebook, under its own id, as a failed switch once did
+    let kept = e.switched_kept(&key, "pdf").unwrap();
+    let left = st.create_from_rmdoc(uid, "", &kept, None).unwrap();
+    assert_eq!(left.id, pdf_id);
+    st.update_blob_document(uid, &pdf_id, "Font Reference", "").unwrap();
+    assert_eq!(docs(&st).len(), 2);
+
+    // Convert to PDF: accepted before the answer, and carried out with that copy as the PDF
+    e.listing = e.acc.list().unwrap();
+    assert_eq!(e.switch_ahead(&nb.id, "pdf").unwrap().map(|x| (x.0, x.1)), Some(("pdf".into(), true)));
+    let res = e.switch_document(&nb.id, "pdf").await;
+    assert!(res.as_ref().is_ok_and(|r| r.as_ref().is_some_and(|r| r.2)), "{res:?} {:?}", e.log);
+    assert_eq!(docs(&st), [(pdf_id.clone(), "pdf".to_string())], "{:?}", e.log);
+    assert!(!e.log.iter().any(|l| l.contains("already exists") || l.contains("did not go through")), "{:?}", e.log);
 }
