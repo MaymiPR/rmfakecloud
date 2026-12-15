@@ -132,7 +132,7 @@ function AppGuide({ o, onMade }) {
       : has ? "A config.qml was made. The app has not asked since this server started." : "Not set up yet.";
   return (
     <Guide heading="The app on the reMarkable" state={state} done={has && seen}
-      intro={<p>The rMPaprika app, for a reMarkable with xovi and AppLoad, shows the lists and sends every tap to this server.</p>}>
+      intro={<p>The rMPaprika app, for a reMarkable with xovi, shows the lists and sends every tap to this server. It opens from AppLoad, or from its own entry in the sidebar.</p>}>
       <Step n={1} name="Download the app" done={seen} desc={<>rMPaprika {RMPAPRIKA.version}, the release that matches this server. <a href={RMPAPRIKA.page} target="_blank" rel="noopener noreferrer">Release page</a>.</>}>
         <a className="btn" href={RMPAPRIKA.url}><Icon name="download" />Download rMPaprika {RMPAPRIKA.version}</a>
       </Step>
@@ -150,8 +150,11 @@ function AppGuide({ o, onMade }) {
         <TabletField value={tablet} onChange={setTablet} />
         <Commands text={commands} />
         <small className="muted">On Linux, use <code>unzip {RMPAPRIKA.file}</code> in place of the first line.</small>
+        {o.sidebarEntry && (
+          <small className="muted" data-sidebar-entry>Without AppLoad: the tablet's setup script (Devices, Add a tablet) offers rMPaprika's sidebar entry, which puts the app on the reMarkable itself. Then only <code>config.qml</code> is copied: the second line and the last two.</small>
+        )}
       </Step>
-      <Step n={4} name="Open the app" done={seen} desc="Open rMPaprika from AppLoad (close it first if it was open): the pantry and the lists appear." />
+      <Step n={4} name="Open the app" done={seen} desc="Open rMPaprika from AppLoad, or Paprika in the sidebar with the sidebar entry (close it first if it was open): the pantry and the lists appear." />
     </Guide>
   );
 }

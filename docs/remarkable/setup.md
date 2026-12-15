@@ -100,7 +100,8 @@ On a reMarkable with SSH and rmfakecloud-proxy installed, **Devices**, **Add a t
 added) and shows two commands for a computer: they copy it to `/home/root/` on the reMarkable and run it there with
 the pairing code. The script prints each change and makes it only after `y`:
 
-1. the Home cloud panel and pairing patches into xovi's `qt-resource-rebuilder` folder, when xovi is there;
+1. the Home cloud panel and pairing patches into xovi's `qt-resource-rebuilder` folder, when xovi is there, and,
+   when the server has it, rMPaprika's sidebar entry (see [Paprika](../usage/paprika.md#the-sidebar-entry));
 2. the cloud proxy's step, `/home/root/rmfakecloud/install.sh install <address>`, which writes the hosts entries, the
    certificate authority and the proxy's service, then, where Vellum is installed, `/home/root/.vellum/bin/mount-restore`,
    which makes the system partition read-only again after the installer; the address is the one it asks for, or
