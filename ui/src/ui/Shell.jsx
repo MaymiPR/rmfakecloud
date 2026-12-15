@@ -31,7 +31,7 @@ function useTheme() {
   return [theme, cycle];
 }
 
-// The tablet that talked to the server last, as a dot by the version: filled when it synced in the last 15 minutes,
+// The tablet that talked to the server last, as a dot after the version: filled when it synced in the last 15 minutes,
 // hollow otherwise. Its words, with the exact time, are its title and its label; it opens Devices.
 function TabletDot() {
   const [devices, setDevices] = useState(null);
@@ -79,24 +79,39 @@ function PasscodeResets() {
   ));
 }
 
-// Which server runs, at a glance: the version, and the commit for a build between releases; before it, whether the
-// tablet synced lately.
+// Whether the server answers, as a dot before the version: green while it does, red when it stopped answering. Asked
+// again every 30 seconds.
+function ServerDot({ up, at }) {
+  if (up === null) return null;
+  const label = up ? `The server is up, checked ${at.toLocaleTimeString()}` : `The server does not answer, checked ${at.toLocaleTimeString()}`;
+  return <span className={`server-dot${up ? " up" : " down"}`} role="status" aria-label={label} title={label} />;
+}
+
+// Which server runs, at a glance: whether it answers, the version, and the commit for a build between releases;
+// after it, whether the tablet synced lately.
 function ServerVersion() {
   const [v, setV] = useState(null);
+  const [up, setUp] = useState({ up: null, at: null });
   useEffect(() => {
-    apiService.version().then(setV).catch(() => setV(null));
+    const ask = () => apiService.version()
+      .then((r) => { setV(r); setUp({ up: true, at: new Date() }); })
+      .catch(() => setUp({ up: false, at: new Date() }));
+    ask();
+    const id = setInterval(ask, 30000);
+    return () => clearInterval(id);
   }, []);
-  if (!v) return <div className="server-line"><TabletDot /></div>;
+  if (!v) return <div className="server-line"><ServerDot {...up} /><TabletDot /></div>;
   const built = v.built && !Number.isNaN(Date.parse(v.built)) ? new Date(v.built) : null;
   const release = `https://github.com/MaymiPR/rmfakecloud-rs/releases/tag/${v.version}`;
   return (
     <div className="server-line">
-    <TabletDot />
+    <ServerDot {...up} />
     <a className="server-version" href={release} target="_blank" rel="noopener noreferrer"
       title={`${v.name} ${v.version}${v.channel ? `, the ${v.channel} image` : ""}${v.revision ? `, build ${v.revision}` : ""}${built ? `, made ${built.toLocaleString()}` : ""}: opens the release notes of ${v.version}`}>
       {v.version}
       {v.channel && <span className="server-channel">{v.channel}{built ? `, ${built.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${built.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}` : v.revision ? ` ${v.revision}` : ""}</span>}
     </a>
+    <TabletDot />
     </div>
   );
 }

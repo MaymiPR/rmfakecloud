@@ -211,16 +211,6 @@ class ApiServices {
     return fetch(`${constants.ROOT_URL}/obsidian/kept/${encodeURIComponent(name)}?note=${encodeURIComponent(note)}`, { headers: this.header() })
       .then(async (r) => { await handleError(r); return r.blob(); });
   }
-  obsidianFoldPlan() { return this.getJson("obsidian/fold"); }
-  // the token of the listing shown: the server folds only when it would still do what that listing said
-  obsidianFold(token) {
-    return fetch(`${constants.ROOT_URL}/obsidian/fold`, { method: "POST", headers: { ...this.header(), "Content-Type": "application/json" }, body: JSON.stringify({ token }) })
-      .then(async (r) => { await handleError(r); return r.json(); });
-  }
-  obsidianFolded(name) {
-    return fetch(`${constants.ROOT_URL}/obsidian/folded/${encodeURIComponent(name)}`, { headers: this.header() })
-      .then(async (r) => { await handleError(r); return r.blob(); });
-  }
   searchText(q) { return this.getJson(`search?q=${encodeURIComponent(q)}`); }
   startOAuth(provider, body) {
     return fetch(`${constants.ROOT_URL}/integrations/oauth/${provider}/start`, { method: "POST", headers: this.header(), body: JSON.stringify(body) })

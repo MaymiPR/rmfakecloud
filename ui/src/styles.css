@@ -421,6 +421,21 @@ input[type="radio"] {
   border: 1.5px solid var(--ink-soft);
 }
 
+.server-dot {
+  flex: none;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+}
+
+.server-dot.up {
+  background: var(--ok);
+}
+
+.server-dot.down {
+  background: var(--danger);
+}
+
 .tablet-dot.fresh {
   border-color: var(--ok);
   background: var(--ok);
@@ -1422,12 +1437,6 @@ input.ob-switch:checked::after {
   background: var(--danger-soft);
   border-radius: var(--radius);
   max-width: 48rem;
-}
-
-/* a notice that asks for nothing urgent */
-.ob-alert.ob-note {
-  border-left-color: var(--pen);
-  background: var(--pen-soft);
 }
 
 .ob-alert p {

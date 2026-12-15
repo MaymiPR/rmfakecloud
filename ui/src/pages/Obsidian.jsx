@@ -218,21 +218,6 @@ const otherForm = (n) => {
   return n.kept?.some((k) => k.name === other) ? `+ ${other === "pdf" ? "PDF" : "notebook"}` : "";
 };
 
-// What a fold would change, one line each, as the server lists it.
-function foldLines(plan) {
-  const lines = [];
-  for (const n of plan.notes) {
-    lines.push(n.to ? `${n.note}: moves to ${n.to}` : n.stays ? `${n.note}: stays where it is (${n.stays})` : n.note);
-    for (const i of n.inkNotes) lines.push(`  ${i}: taken out`);
-    for (const l of n.shown) lines.push(`  shown in the note as "${l}"`);
-  }
-  for (const r of plan.renamed || []) lines.push(`${r.from}: moves to ${r.to}`);
-  for (const f of plan.filePaths || []) lines.push(`${f}: taken out`);
-  for (const n of plan.rewritten || []) lines.push(`${n}: its reMarkable section is written again`);
-  for (const l of plan.left) lines.push(`${l.path}: left as it is (${l.why})`);
-  return lines.length ? lines : ["Nothing to fold."];
-}
-
 function saveBlob(blob, name) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -310,7 +295,6 @@ export default function Obsidian() {
   const [pending, setPending] = useState({});
   // the sent note whose versions are shown
   const [versions, setVersions] = useState(null);
-  const [busy, setBusy] = useState(false);
   const load = useCallback(() => {
     apiService.obsidian()
       // during a sync the server sends only the status: the settings shown stay as they were
@@ -339,17 +323,6 @@ export default function Obsidian() {
   const actOn = (note, a, done) => {
     setPending((p) => ({ ...p, [note]: a.type }));
     return act(a, done).finally(() => setPending((p) => { const n = { ...p }; delete n[note]; return n; }));
-  };
-
-  // the fold runs the plan shown here: the server refuses it when the vault changed in between
-  const fold = async () => {
-    let plan;
-    try { plan = await apiService.obsidianFoldPlan(); } catch (x) { toast.error(reason(x)); return; }
-    const count = plan.notes.length === 1 ? "1 note" : `${plan.notes.length} notes`;
-    if (!await confirm({ title: "Fold the vault?", text: `${count} and ${plan.filePaths.length} drawing(s). Each note's earlier handwriting is shown in the note, notes move back out of the folders made for them, and the ink notes leave the vault. What leaves is saved on this server first.`, action: "Fold" })) return;
-    setBusy(true);
-    await run(apiService.obsidianFold(plan.token), (r) => `Folded ${r.notes.length === 1 ? "1 note" : `${r.notes.length} notes`}. What left the vault is saved on this server.`);
-    setBusy(false);
   };
 
   if (o === null) return <div className="page"><span className="spinner" /></div>;
@@ -423,7 +396,6 @@ export default function Obsidian() {
     const more = st.waiting.count - st.waiting.items.length;
     lines("What would be removed", "If you did not delete or move these, leave it: the list clears when they are back.", [...st.waiting.items, ...(more > 0 ? [`and ${more} more`] : [])]);
   };
-  const showFoldPlan = () => apiService.obsidianFoldPlan().then((plan) => lines("What the fold would change", "Your own text in a note is not changed. An ink note whose note is gone or no longer sent is left as it is.", foldLines(plan))).catch((x) => toast.error(reason(x)));
   const sentCount = o.sent?.length || 0;
   const notSynced = st?.notSynced?.length || 0;
 
@@ -463,14 +435,6 @@ export default function Obsidian() {
           <button type="button" className="btn" onClick={() => setChooser("import")}>Choose folders</button>
         </Row>
       </Group>
-      {o.fold?.count > 0 && (
-        <div className="ob-alert ob-note" role="status">
-          <strong>Handwriting is shown inside each note now</strong>
-          <p>This vault still has ink notes and note folders from before. Folding shows that handwriting in each note, moves the note back out of its folder, and takes the ink notes out of the vault, saved first as a zip on this server (Advanced has it).</p>
-          <button type="button" className="link-button" onClick={showFoldPlan}>Show what would change</button>
-          <button className="btn" disabled={busy} onClick={fold}>Fold into one note each</button>
-        </div>
-      )}
       <Group>
         <NavRow icon="doc" name={PAGES.notes} desc={`${sentCount === 1 ? "1 sent note" : `${sentCount} sent notes`}, text size ${s.pdf.textSize}`} onOpen={() => go("notes")} />
         <NavRow icon="trash" name={PAGES.removing} desc={`${removal === "permanent" ? "Deleted for good" : "Moved to the trash"}, ${vaultTrash.length} in the trash${notSynced ? `, ${notSynced} no longer synced` : ""}`} onOpen={() => go("removing")} />
@@ -489,11 +453,6 @@ export default function Obsidian() {
         {!o.switch && <Row name="Switch notes on the reMarkable" desc="Not available on this server." />}
         <Monitor label="Call an address after every good sync" value={o.heartbeat}
           onSave={(url) => run(apiService.obsidianHeartbeat(url), url ? "Saved: it is called after the next good sync" : "No address is called")} />
-        {o.fold?.saved?.length > 0 && (
-          <Row name="What the fold took out of the vault" desc={`Saved on this server: ${o.fold.saved.length === 1 ? "1 zip" : `${o.fold.saved.length} zips`}. Unzipped into the vault, each file is back where it was.`}>
-            <button className="btn" onClick={() => apiService.obsidianFolded(o.fold.saved[0]).then((blob) => saveBlob(blob, `folded ${o.fold.saved[0]}`)).catch((x) => toast.error(reason(x)))}>Download</button>
-          </Row>
-        )}
         <Row name="Disconnect" desc="Nothing more syncs. Notes and notebooks stay where they are.">
           <button className="btn danger" onClick={disconnect}>Disconnect</button>
         </Row>

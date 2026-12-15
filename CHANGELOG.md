@@ -215,6 +215,15 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Obsidian:** the vault's `Inbox` folder, where the reMarkable's own sends land, is no longer offered under **Send to
+  reMarkable**, and its notes are not sent even when it was chosen before.
+- **Web app:** a green dot before the version says the server is up, asked again every 30 seconds, and turns red
+  when it stops answering. The dot of the tablet's last sync follows the version.
+- **Obsidian:** the page no longer offers **Fold into one note each**, which showed with nothing to fold. The fold
+  was a one-time move of the layout before the **Handwriting** section, and it is removed with its endpoints and its
+  download.
+- **Obsidian:** a note deleted in Obsidian is deleted for good: its document in every form the reMarkable holds, and
+  every form kept on this server. Nothing goes to the reMarkable's trash or to **Archive**.
 - **Switch:** **Edit as notebook** and **Back to PDF** from the reMarkable's menu wait for the reMarkable's sync
   that follows the tap, at most 20 seconds, so strokes written and text typed just before the tap are in the new
   form. A tap on an older form of a note, still shown by a reMarkable that has not synced, is answered and no longer

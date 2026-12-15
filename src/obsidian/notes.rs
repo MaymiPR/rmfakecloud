@@ -269,7 +269,7 @@ impl Engine {
                 }
                 let direct = parent_of(&p) == folder.as_str();
                 let note_folder = !direct && stem_of(&p) == base_of(parent_of(&p)) && self.is_note_folder(parent_of(&p));
-                if !(direct || note_folder) || p.starts_with(&format!("{IMPORT_DIR}/")) || INK_NOTE.is_match(stem_of(&p)) {
+                if !(direct || note_folder) || p.starts_with(&format!("{IMPORT_DIR}/")) || super::engine::in_inbox(&p) || INK_NOTE.is_match(stem_of(&p)) {
                     continue;
                 }
                 wanted.insert(p, folder.clone());
@@ -345,20 +345,22 @@ impl Engine {
             let known = self.notes[&rel].clone();
             let path = known.path.clone();
             let res: Result<()> = async {
-                if known.notebook() && self.listing.docs.contains_key(&path) {
-                    // a notebook may hold edits that have not reached the note: never removed
+                if !self.exists(&rel) {
+                    // deleted in the vault: deleted for good, on the reMarkable and on this server
+                    let label = format!("{} on the reMarkable (the note {rel} is gone)", if path.is_empty() { &rel } else { &path });
+                    self.plan_removal(format!("copy:{rel}"), label, Removal::Copy { rel: rel.clone(), path: path.clone() });
+                } else if known.notebook() && self.listing.docs.contains_key(&path) {
+                    // its folder was switched off, and a notebook may hold edits that have not reached the note:
+                    // never removed
                     let folder = path[SEND_ROOT.len().min(path.len())..].rsplit_once('/').map(|x| x.0).unwrap_or("").trim_matches('/').to_string();
                     let moved = self.remarkable_move(&path, &join(ARCHIVE, &folder))?;
                     self.say(format!("Send: {rel}: no longer sent; its notebook is now in {}", parent_of(&moved)));
                     self.notes.remove(&rel);
-                } else if self.exists(&rel) {
+                } else {
                     // the note is still there: its folder was switched off
                     let what = if path.is_empty() { "nothing on the reMarkable".to_string() } else { self.remove_remarkable_doc(&path, true)? };
                     self.say(format!("Send: {rel}: no longer sent; the reMarkable copy: {what}"));
                     self.notes.remove(&rel);
-                } else {
-                    let label = format!("{} on the reMarkable (the note {rel} is gone)", if path.is_empty() { &rel } else { &path });
-                    self.plan_removal(format!("copy:{rel}"), label, Removal::Copy { rel: rel.clone(), path: path.clone() });
                 }
                 Ok(())
             }

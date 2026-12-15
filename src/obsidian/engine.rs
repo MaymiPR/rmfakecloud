@@ -21,6 +21,12 @@ pub const ARCHIVE: &str = "Obsidian/Archive";
 pub const VAULT_TRASH: &str = "reMarkable/Trash";
 /// Where what the reMarkable sends to the vault arrives: "Send by email" to the vault address.
 pub const INBOX: &str = "Inbox/reMarkable";
+
+/// The vault folder that holds [`INBOX`]: what the reMarkable sends to the vault. It is never sent back.
+pub fn in_inbox(path: &str) -> bool {
+    let top = INBOX.split('/').next().unwrap_or(INBOX);
+    path == top || path.starts_with(&format!("{top}/"))
+}
 /// Folders on the reMarkable that are never brought into the vault: the notes sent from the vault, and the recipes
 /// of rMPaprika (as rMObsidian has it).
 pub const EXCLUDED_TOP: [&str; 2] = ["Obsidian", "Kitchen"];
@@ -217,11 +223,6 @@ impl Engine {
     }
 
     /// A line for the log only: a request as it came in, or how it was answered.
-    /// The folder of this account's Obsidian files on the server (its state and what a fold saved).
-    pub(super) fn data_dir(&self) -> PathBuf {
-        self.state_path.parent().map(PathBuf::from).unwrap_or_default()
-    }
-
     pub fn audit(&self, msg: impl std::fmt::Display) {
         tracing::info!(target: crate::logging::AUDIT, "obsidian ({}) [{}]: {msg}", self.uid, self.acc.origin);
     }
@@ -450,12 +451,12 @@ impl Engine {
         self.index.keys().any(|p| p.starts_with(&ink) || p.starts_with(&sub))
     }
 
-    /// Vault folders that can be sent: all but hidden ones, the reMarkable import and note folders.
+    /// Vault folders that can be sent: all but hidden ones, the reMarkable import, the inbox and note folders.
     pub fn vault_folders(&self) -> BTreeSet<String> {
         let mut holding = BTreeSet::new();
         for p in self.index.keys() {
             let parts: Vec<&str> = p.split('/').collect();
-            if parts.iter().any(|x| x.starts_with('.')) || parts[0] == IMPORT_DIR {
+            if parts.iter().any(|x| x.starts_with('.')) || parts[0] == IMPORT_DIR || in_inbox(p) {
                 continue;
             }
             for k in 1..parts.len() {
@@ -669,13 +670,27 @@ impl Engine {
                 self.remove_vault_path(&rel).await
             }
             Removal::Copy { rel, path } => {
-                self.notes.remove(&rel);
+                // a note deleted in the vault is deleted for good: its document in every form the reMarkable still
+                // has, and every form kept on this server; nothing goes to Archive
+                let known = self.notes.remove(&rel);
                 self.notes.text.remove(&rel);
-                if path.is_empty() {
-                    Ok("nothing on the reMarkable".into())
-                } else {
-                    self.remove_remarkable_doc(&path, true)
+                let mut ids: Vec<String> = self.listing.docs.get(&path).map(|n| n.id.clone()).into_iter().collect();
+                if let Some(k) = &known {
+                    self.notes.forget_kept(&k.key);
+                    ids.extend(k.id.iter().chain(k.replaced.iter()).chain(k.taken.iter()).cloned());
                 }
+                ids.sort();
+                ids.dedup();
+                ids.retain(|id| self.listing.by_id.contains_key(id));
+                for id in &ids {
+                    self.acc.unmake_gone(&mut self.listing, id)?;
+                }
+                let gone = ids.len();
+                Ok(match gone {
+                    0 => "nothing on the reMarkable".into(),
+                    1 => "deleted from the reMarkable".into(),
+                    n => format!("deleted from the reMarkable, in all {n} forms"),
+                })
             }
             Removal::NotebookNotes { id, dir } => {
                 self.notes.notebooks.remove(&id);
@@ -1202,11 +1217,6 @@ impl Engine {
             self.save_state();
         }
         self.refresh_index().await?;
-        // a fold that was cut short is finished before anything looks at where the notes are
-        if let Err(e) = self.fold_resume().await {
-            self.say(format!("Fold: ERROR {e}"));
-            return Err(e.context("a fold of the vault was cut short and could not be finished"));
-        }
         self.listing = self.acc.list()?;
         // before anything finds a document by its place: a copy sent back shares the place of the one that replaced it
         if !self.settings.paused {

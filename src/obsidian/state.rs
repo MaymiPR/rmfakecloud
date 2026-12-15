@@ -184,17 +184,6 @@ pub fn chosen(explicit: &BTreeMap<String, bool>, paths: impl IntoIterator<Item =
 
 // ------------------------------------------------------------------ state
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Ink {
-    pub stamp: String,
-    pub files: Vec<String>,
-    pub v: u32,
-    /// the document the files were drawn from: a later document at the same place leaves them alone
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub id: String,
-}
-
 /// What is written on one form of a note's document, as the note's handwriting section shows it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -263,8 +252,6 @@ pub struct State {
     /// notebooks of a state from before their records: moved to the note records when the state is read
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub notebooks: BTreeMap<String, Notebook>,
-    /// ink notes of the layout before the handwriting section: read when a vault is folded, no longer written
-    pub ink: BTreeMap<String, Ink>,
     /// record key -> the note's handwriting section
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub shown: BTreeMap<String, NoteInk>,
@@ -370,10 +357,10 @@ mod tests {
         let state = super::super::engine::load_state(&state_path, &mut notes, "alice").unwrap();
         // the sent notes are records now, saved; what the vault side alone knows stays in the state
         assert!(notes.len() == 5 && notes.exists() && notes.text.len() == 1);
-        assert!(state.notebooks.is_empty() && notes.notebooks.len() == 1 && notes.notebooks.values().all(|n| n.dir.is_some() && !n.pages.is_empty()) && state.ink.len() == 2 && state.note_folders.len() == 2 && state.trash.len() == 1 && state.done.len() == 1);
+        assert!(state.notebooks.is_empty() && notes.notebooks.len() == 1 && notes.notebooks.values().all(|n| n.dir.is_some() && !n.pages.is_empty()) && state.note_folders.len() == 2 && state.trash.len() == 1 && state.done.len() == 1);
         assert!(state.conflicts.len() == 1 && state.conflicts[0].copy == "Notes/Trip (copy).md" && state.approved == ["w1a2b3c4d5"]);
         let now: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-        assert!(now.get("sent").is_none() && now.get("edit_base").is_none() && now.get("notebooks").is_none() && now["ink"].as_object().unwrap().len() == 2, "{now}");
+        assert!(now.get("sent").is_none() && now.get("edit_base").is_none() && now.get("notebooks").is_none() && now.get("ink").is_none(), "{now}");
         assert!(!state_path.with_file_name("state-before-notebook-records.json").exists(), "one copy of the state as it was is enough");
         // the file as it was is kept
         let kept = state_path.with_file_name("state-before-records.json");
