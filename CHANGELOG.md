@@ -220,6 +220,10 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Switch:** a convert no longer fails with "already exists" when an earlier switch left a copy of the form it brings
+  back on the reMarkable: that copy, the same document, takes the kept form's place. A held switch's outcome is kept
+  by the `request` its answer carries, and `GET /obsidian/api/switch/<request>` tells the menu whether it was done or
+  failed and why. The log says how long after a root request a device starts writing.
 - **Switch:** a switch from the reMarkable's menu with nothing left to send finishes in a few seconds instead of
   waiting 20: a reMarkable that asked for the root hash and wrote nothing for 2 seconds has synced, a sync that
   ended up to 3 seconds before the request counts, and the switch starts as soon as it is due. Nothing is converted

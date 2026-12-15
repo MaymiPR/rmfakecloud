@@ -167,6 +167,11 @@ impl Hub {
     pub fn writing(&self, uid: &str) -> Writing<'_> {
         let mut all = self.traffic.lock().unwrap();
         let t = all.entry(uid.to_string()).or_default();
+        // the first write after a root request: how long a device takes to start sending what it has, which is the
+        // least a held switch has to wait after a root request with nothing written
+        if let Some(asked) = t.asked.filter(|a| t.wrote.is_none_or(|w| w < *a)) {
+            tracing::info!("sync: a device of {uid} started writing {} ms after it asked for the root hash", asked.elapsed().as_millis());
+        }
         t.writing += 1;
         t.wrote = Some(std::time::Instant::now());
         Writing { hub: self, uid: uid.to_string() }

@@ -34,6 +34,36 @@ impl Listing {
     pub fn has_id(&self, id: &str) -> bool {
         self.by_id.get(id).is_some_and(|n| n.parent != TRASH)
     }
+
+    /// The path of a document by its id. Two documents of one name have the same path, so it is found by its id
+    /// up its parents; a document or folder added since the listing was read is found in the map of paths.
+    pub fn path_of(&self, id: &str) -> Option<String> {
+        self.path_up(id).or_else(|| self.docs.iter().find(|(_, n)| n.id == id).map(|(p, _)| p.clone()))
+    }
+
+    /// The path of a document or folder by its id: names up the parents. None in the trash or under a parent that
+    /// is missing or not a folder.
+    fn path_up(&self, id: &str) -> Option<String> {
+        let mut parts = Vec::new();
+        let mut cur = self.by_id.get(id)?;
+        let mut seen = HashSet::new();
+        loop {
+            parts.push(cur.name.clone());
+            // "root": what an older web ui of this server wrote for the top level
+            if cur.parent.is_empty() || cur.parent == crate::storage::docs15::OLD_TOP {
+                break;
+            }
+            if cur.parent == TRASH || !seen.insert(cur.parent.clone()) {
+                return None;
+            }
+            cur = self.by_id.get(&cur.parent)?;
+            if !cur.folder {
+                return None;
+            }
+        }
+        parts.reverse();
+        Some(parts.join("/"))
+    }
 }
 
 pub struct Account {
@@ -45,6 +75,9 @@ pub struct Account {
     changed: bool,
     /// what the changes are made for, in the log: a pass, or a request and where it came from
     pub origin: String,
+    /// a document [`Account::bring_in`] found on the account already and put in place, with its name and folder
+    /// before: [`Account::unmake`] puts it back there instead of deleting it
+    reused: HashMap<String, (String, String)>,
 }
 
 /// A text of the tablet's: what it writes into a new document's .content.
@@ -78,6 +111,15 @@ fn next_idx_n(k: usize) -> String {
 }
 
 /// An order key that sorts after `last`.
+/// The id of the document an .rmdoc holds (its `.metadata` file's name), and whether it is a PDF.
+pub fn rmdoc_id(data: &[u8]) -> Result<(String, bool)> {
+    let zr = zip::ZipArchive::new(std::io::Cursor::new(data))?;
+    let names: Vec<String> = zr.file_names().filter_map(|n| n.ok().map(|n| n.to_string())).collect();
+    let id = names.iter().find_map(|n| n.strip_suffix(".metadata").filter(|i| !i.contains('/'))).ok_or_else(|| anyhow!("the kept document has no .metadata file"))?;
+    let pdf = names.iter().any(|n| *n == format!("{id}.pdf"));
+    Ok((id.to_string(), pdf))
+}
+
 pub fn next_idx(last: &str) -> String {
     if last.is_empty() {
         return "ba".into();
@@ -193,7 +235,7 @@ pub fn pdf_pages(content: &serde_json::Value) -> Vec<(String, Option<usize>)> {
 
 impl Account {
     pub fn new(st: Arc<Storage>, uid: &str, hub: Arc<crate::hub::Hub>, db: Option<Arc<crate::db::Db>>) -> Account {
-        Account { st, uid: uid.to_string(), hub, db, changed: false, origin: "start".into() }
+        Account { st, uid: uid.to_string(), hub, db, changed: false, origin: "start".into(), reused: HashMap::new() }
     }
 
     /// One line in the log per change to a document, with its id and what it is made for. Names of documents and
@@ -232,27 +274,7 @@ impl Account {
             l.by_id.insert(id.clone(), Node { id, name: d.meta.document_name.clone(), parent: d.meta.parent.clone(), folder, file_type, stamp: d.entry.hash.clone() });
         }
         // paths: names up the parents; anything inside the trash is left out
-        let path = |id: &str| -> Option<String> {
-            let mut parts = Vec::new();
-            let mut cur = l.by_id.get(id)?;
-            let mut seen = HashSet::new();
-            loop {
-                parts.push(cur.name.clone());
-                // "root": what an older web ui of this server wrote for the top level
-                if cur.parent.is_empty() || cur.parent == crate::storage::docs15::OLD_TOP {
-                    break;
-                }
-                if cur.parent == TRASH || !seen.insert(cur.parent.clone()) {
-                    return None;
-                }
-                cur = l.by_id.get(&cur.parent)?;
-                if !cur.folder {
-                    return None;
-                }
-            }
-            parts.reverse();
-            Some(parts.join("/"))
-        };
+        let path = |id: &str| l.path_up(id);
         let mut docs = HashMap::new();
         let mut dirs = HashMap::new();
         for n in l.by_id.values() {
@@ -322,6 +344,7 @@ impl Account {
                     self.changed = true;
                     self.audit(format_args!("folder {}: made at \"{so_far}\"", d.id));
                     listing.dirs.insert(so_far.clone(), d.id.clone());
+                    listing.by_id.insert(d.id.clone(), Node { id: d.id.clone(), name: part.into(), parent: parent.clone(), folder: true, file_type: String::new(), stamp: String::new() });
                     d.id
                 }
             };
@@ -438,10 +461,31 @@ impl Account {
     }
 
     /// Puts a document kept as an .rmdoc back at `path` (a folder and a name), under the id it had. Returns its id.
+    ///
+    /// A document of the kept one's id may be on the account already: a copy an earlier switch left beside the
+    /// other form. It is the same document, with whatever was written on it since, so that one is put at `path` and
+    /// the kept copy is not brought in. One of that id but another kind is left alone, and the kept copy comes in
+    /// under a new id.
     pub fn bring_in(&mut self, listing: &mut Listing, data: &[u8], path: &str) -> Result<String> {
-        let doc = self.st.create_from_rmdoc(&self.uid, "", data, None)?;
-        self.changed = true;
+        self.reused.clear();
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let (kept_id, kept_pdf) = rmdoc_id(data)?;
+        let there = listing.by_id.get(&kept_id).filter(|n| !n.folder && (n.file_type == "pdf") == kept_pdf).cloned();
+        if let Some(node) = there {
+            let parent = self.ensure_dir(listing, dir)?;
+            self.st.update_blob_document(&self.uid, &node.id, name, &parent)?;
+            self.changed = true;
+            self.audit(format_args!("document {}: already on the account (left by an earlier switch), used in place of its kept copy, at \"{path}\"", node.id));
+            self.reused.insert(node.id.clone(), (node.name.clone(), node.parent.clone()));
+            listing.docs.retain(|_, n| n.id != node.id);
+            let placed = Node { name: name.into(), parent, ..node };
+            listing.by_id.insert(placed.id.clone(), placed.clone());
+            listing.docs.insert(path.to_string(), placed);
+            return Ok(kept_id);
+        }
+        let fresh = listing.by_id.contains_key(&kept_id).then(|| uuid::Uuid::new_v4().to_string());
+        let doc = self.st.create_from_rmdoc(&self.uid, "", data, fresh.as_deref())?;
+        self.changed = true;
         let parent = self.ensure_dir(listing, dir)?;
         self.st.update_blob_document(&self.uid, &doc.id, name, &parent)?;
         self.audit(format_args!("document {}: back on the reMarkable from its note's record, at \"{path}\"", doc.id));
@@ -552,6 +596,14 @@ impl Account {
 
     /// Removes a document this server just made, when what it was made for did not go through.
     pub fn unmake(&mut self, listing: &mut Listing, id: &str) -> Result<()> {
+        if let Some((name, parent)) = self.reused.remove(id) {
+            // a document that was on the account before goes back where it was
+            self.st.update_blob_document(&self.uid, id, &name, &parent)?;
+            self.changed = true;
+            self.audit(format_args!("document {id}: put back where it was, what it was used for did not go through"));
+            *listing = self.list()?;
+            return Ok(());
+        }
         self.st.delete_blob_document(&self.uid, id)?;
         self.changed = true;
         self.audit(format_args!("document {id}: removed again, what it was made for did not go through"));
@@ -616,7 +668,9 @@ impl Account {
         self.changed = true;
         self.audit(format_args!("document {}: moved from \"{from}\" to \"{to}\"", node.id));
         listing.docs.remove(from);
-        listing.docs.insert(to.to_string(), Node { name: name.into(), parent, ..node });
+        let moved = Node { name: name.into(), parent, ..node };
+        listing.by_id.insert(moved.id.clone(), moved.clone());
+        listing.docs.insert(to.to_string(), moved);
         Ok(())
     }
 
