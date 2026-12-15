@@ -1,5 +1,7 @@
 //! What a reMarkable is set up with from the web ui's "Add a tablet": `tablet/setup.sh`, served with the patches of
 //! `tablet/` appended after its end, so one download holds everything and the reMarkable fetches nothing itself.
+//! When the rMPaprika release this server is made for has a sidebar package, the server fetches it once and appends its
+//! two text files too: rMPaprika's sidebar entry, which opens the app without AppLoad.
 
 use crate::api::S;
 use axum::extract::State;
@@ -7,10 +9,90 @@ use axum::http::{header, HeaderMap};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const SCRIPT: &str = include_str!("../tablet/setup.sh");
 /// The patches the script writes, by the name it writes them under.
 const PATCHES: &[(&str, &str)] = &[("homecloud-3.29.qmd", include_str!("../tablet/homecloud-3.29.qmd")), ("pairing-3.29.qmd", include_str!("../tablet/pairing-3.29.qmd"))];
+
+/// The rMPaprika release whose sidebar entry the script offers: `RMPAPRIKA.version` of ui/src/ui/clientFiles.js
+/// (scripts/check_client_pins.sh checks that they agree).
+pub const RMPAPRIKA_VERSION: &str = "1.0.0-rc.1";
+/// The files of rMPaprika's sidebar package: their path in the package and the name the script writes them under.
+const SIDEBAR_FILES: [(&str, &str); 2] = [("rmpaprika-sidebar-3.29.qmd", "rmpaprika-sidebar-3.29.qmd"), ("rmpaprika/rmpaprika.qml", "rmpaprika.qml")];
+/// How long after a failed fetch of the package the server tries again.
+const SIDEBAR_RETRY: Duration = Duration::from_secs(600);
+
+type Parts = Vec<(&'static str, String)>;
+
+struct Sidebar {
+    tried: Option<Instant>,
+    parts: Option<Arc<Parts>>,
+    busy: bool,
+}
+
+static SIDEBAR: Mutex<Sidebar> = Mutex::new(Sidebar { tried: None, parts: None, busy: false });
+
+/// rMPaprika's sidebar package, once fetched. With `wait`, a fetch that is due is waited for; without, it is started
+/// and the answer is for now none.
+pub async fn rmpaprika_sidebar(wait: bool) -> Option<Arc<Parts>> {
+    {
+        let mut s = SIDEBAR.lock().unwrap();
+        if s.parts.is_some() || s.busy || s.tried.is_some_and(|t| t.elapsed() < SIDEBAR_RETRY) {
+            return s.parts.clone();
+        }
+        s.busy = true;
+    }
+    let job = async {
+        let got = fetch_sidebar(RMPAPRIKA_VERSION).await;
+        if let Err(e) = &got {
+            tracing::warn!(version = RMPAPRIKA_VERSION, "rMPaprika's sidebar package: {e:#}");
+        }
+        let mut s = SIDEBAR.lock().unwrap();
+        s.tried = Some(Instant::now());
+        s.busy = false;
+        s.parts = got.ok().map(Arc::new);
+        s.parts.clone()
+    };
+    if wait {
+        job.await
+    } else {
+        tokio::spawn(job);
+        None
+    }
+}
+
+async fn fetch_sidebar(version: &str) -> anyhow::Result<Parts> {
+    let url = format!("https://github.com/MaymiPR/rMPaprika/releases/download/{version}/rmpaprika-{version}-sidebar.zip");
+    let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(20)).build()?;
+    let body = http.get(&url).send().await?.error_for_status()?.bytes().await?;
+    anyhow::ensure!(body.len() <= 4 << 20, "{url} is larger than a sidebar package");
+    sidebar_parts(&body)
+}
+
+/// The two text files of a sidebar package. A package with anything else (pictures beside the QML, as a release before
+/// the QML held its own has) is not carried: the script carries text only.
+fn sidebar_parts(zip: &[u8]) -> anyhow::Result<Parts> {
+    use std::io::Read;
+    let mut zr = zip::ZipArchive::new(std::io::Cursor::new(zip))?;
+    let mut parts = Parts::new();
+    for i in 0..zr.len() {
+        let mut f = zr.by_index(i)?;
+        if f.is_dir() {
+            continue;
+        }
+        let path = f.name()?.to_string();
+        let Some((_, name)) = SIDEBAR_FILES.iter().find(|(p, _)| *p == path) else { anyhow::bail!("the package holds {path}, which the script cannot carry") };
+        let mut text = String::new();
+        f.read_to_string(&mut text)?;
+        anyhow::ensure!(!text.lines().any(|l| l.starts_with("#==> ")), "a line of {path} looks like the script's marker");
+        parts.push((name, text));
+    }
+    anyhow::ensure!(parts.len() == SIDEBAR_FILES.len(), "the package lacks a file");
+    parts.sort_by_key(|(n, _)| SIDEBAR_FILES.iter().position(|(_, m)| m == n));
+    Ok(parts)
+}
 
 pub fn routes() -> Router<S> {
     Router::new().route("/tablet/setup.sh", get(setup_script))
@@ -25,7 +107,8 @@ async fn setup_script(State(app): State<S>, headers: HeaderMap) -> impl IntoResp
         let proto = headers.get("x-forwarded-proto").and_then(|p| p.to_str().ok()).and_then(|p| p.split(',').next()).map(str::trim).filter(|p| *p == "http" || *p == "https");
         format!("{}://{host}", proto.unwrap_or(if tls { "https" } else { "http" }))
     });
-    ([(header::CONTENT_TYPE, "text/x-shellscript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], setup(&upstream_default(viewed.as_deref(), &app.cfg.storage_url)))
+    let sidebar = rmpaprika_sidebar(true).await;
+    ([(header::CONTENT_TYPE, "text/x-shellscript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], setup(&upstream_default(viewed.as_deref(), &app.cfg.storage_url), sidebar.as_deref()))
 }
 
 /// Whether the proxy on the reMarkable answers for this address itself: a name of reMarkable's cloud, which the
@@ -47,10 +130,11 @@ fn upstream_default(viewed: Option<&str>, storage_url: &str) -> String {
     viewed.into_iter().chain([storage_url]).find(|u| !redirected(u)).map(|u| u.trim_end_matches('/').to_string()).unwrap_or_default()
 }
 
-fn setup(server: &str) -> String {
+fn setup(server: &str, sidebar: Option<&Parts>) -> String {
     // the address goes between single quotes in the script
     let mut out = SCRIPT.replacen("@SERVER@", &server.trim_end_matches('/').replace('\'', ""), 1);
-    for (name, body) in PATCHES {
+    let sidebar = sidebar.into_iter().flatten().map(|(n, b)| (*n, b.as_str()));
+    for (name, body) in PATCHES.iter().copied().chain(sidebar) {
         out.push_str(&format!("#==> {name}\n{body}"));
         if !body.ends_with('\n') {
             out.push('\n');
@@ -65,7 +149,7 @@ mod tests {
 
     #[test]
     fn the_setup_script_carries_every_patch_whole_after_its_end() {
-        let s = setup("https://cloud.example.com/");
+        let s = setup("https://cloud.example.com/", None);
         assert!(s.starts_with("#!/bin/sh\n") && s.contains("SERVER='https://cloud.example.com'\n"), "the address is filled in");
         let (script, files) = s.split_once("\nexit 0\n").expect("the script ends before the files");
         assert!(!script.lines().any(|l| l.starts_with("#==> ")), "no line of the script itself is a marker");
@@ -80,7 +164,7 @@ mod tests {
         assert_eq!(found, ["homecloud-3.29.qmd", "pairing-3.29.qmd"]);
         assert!(PATCHES.iter().all(|(_, b)| !b.lines().any(|l| l.starts_with("#==> "))), "no patch line looks like a marker");
         // a quote in the address cannot end the script's string
-        assert!(setup("https://x.example.com/'; reboot; '").contains("SERVER='https://x.example.com/; reboot; '"));
+        assert!(setup("https://x.example.com/'; reboot; '", None).contains("SERVER='https://x.example.com/; reboot; '"));
     }
 
     #[test]
@@ -118,7 +202,7 @@ mod tests {
         // the proxy's installer, which here only notes how it was called
         std::fs::write(at("home/root/rmfakecloud/install.sh"), "#!/bin/sh\necho \"$*\" > \"$(dirname \"$0\")/called\"\n").unwrap();
         let script = at("homecloud-setup.sh");
-        std::fs::write(&script, setup("https://cloud.example.com")).unwrap();
+        std::fs::write(&script, setup("https://cloud.example.com", None)).unwrap();
         let unix = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
         #[cfg(unix)]
         {
@@ -174,7 +258,7 @@ mod tests {
         assert_eq!(said.matches("one of the names the proxy answers for itself").count(), 2, "{said}");
         forget();
         // no address offered when the server knows none but reMarkable's names: nothing typed, nothing run
-        std::fs::write(&script, setup("")).unwrap();
+        std::fs::write(&script, setup("", None)).unwrap();
         let said = run("\ny\n", &["--repair"]);
         assert!(called().is_none() && said.contains("No address") && !said.contains("[]"), "{said}");
         let said = run("https://LOCAL.appspot.com.\n\n", &["--repair"]);
@@ -192,6 +276,78 @@ mod tests {
         let said = run("y\n", &["--repair", "--upstream", "http://192.0.2.10:3000"]);
         assert_eq!(called().as_deref(), Some("install http://192.0.2.10:3000"), "{said}");
         assert!(at("home/root/rmfakecloud/restored").exists(), "mount-restore ran after the installer: {said}");
+    }
+
+    fn package(files: &[(&str, &str)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        w.add_directory("rmpaprika/", opts).unwrap();
+        for (path, text) in files {
+            w.start_file(*path, opts).unwrap();
+            w.write_all(text.as_bytes()).unwrap();
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_sidebar_package_is_carried_only_when_it_is_text_alone() {
+        let qmd = "AFFECT [[1]]\n";
+        let qml = "import QtQuick 2.5\nItem { property var inlineIcons: ({ \"logo\": \"data:image/png;base64,iVBOR\" }) }\n";
+        let parts = sidebar_parts(&package(&[("rmpaprika/rmpaprika.qml", qml), ("rmpaprika-sidebar-3.29.qmd", qmd)])).unwrap();
+        assert_eq!(parts, vec![("rmpaprika-sidebar-3.29.qmd", qmd.to_string()), ("rmpaprika.qml", qml.to_string())]);
+        // a release whose app still has its pictures beside it, a missing file, a line like the marker: not carried
+        assert!(sidebar_parts(&package(&[("rmpaprika/rmpaprika.qml", qml), ("rmpaprika/icons/logo.png", "png"), ("rmpaprika-sidebar-3.29.qmd", qmd)])).is_err());
+        assert!(sidebar_parts(&package(&[("rmpaprika-sidebar-3.29.qmd", qmd)])).is_err());
+        assert!(sidebar_parts(&package(&[("rmpaprika/rmpaprika.qml", "#==> x\n"), ("rmpaprika-sidebar-3.29.qmd", qmd)])).is_err());
+        assert!(sidebar_parts(b"not a zip").is_err());
+        // appended after the patches, each whole
+        let s = setup("https://cloud.example.com", Some(&parts));
+        let names: Vec<&str> = s.lines().filter_map(|l| l.strip_prefix("#==> ")).collect();
+        assert_eq!(names, ["homecloud-3.29.qmd", "pairing-3.29.qmd", "rmpaprika-sidebar-3.29.qmd", "rmpaprika.qml"]);
+        assert!(s.ends_with(&format!("#==> rmpaprika.qml\n{qml}")));
+    }
+
+    /// The sidebar entry, run by `sh` as in the test above: written on "y", both files, and not offered without them.
+    #[test]
+    fn the_setup_script_writes_the_sidebar_entry_when_it_has_it() {
+        use std::process::Command;
+        if Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
+            eprintln!("no sh here: skipped");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let at = |p: &str| root.join(p);
+        let xovi = "home/root/xovi/exthome/qt-resource-rebuilder";
+        for d in ["usr/bin", "etc", xovi] {
+            std::fs::create_dir_all(at(d)).unwrap();
+        }
+        std::fs::write(at("usr/bin/xochitl"), "").unwrap();
+        std::fs::write(at("etc/os-release"), "IMG_VERSION=\"3.29.1.0\"\n").unwrap();
+        let unix = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
+        let qmd = "AFFECT [[1]]\n";
+        let qml = format!("import QtQuick 2.5\nItem {{ property var inlineIcons: ({{ \"logo\": \"data:image/png;base64,{}\" }}) }}\n", "A".repeat(40000));
+        let parts: Parts = vec![("rmpaprika-sidebar-3.29.qmd", qmd.to_string()), ("rmpaprika.qml", qml.clone())];
+        let run = |sidebar: Option<&Parts>, answers: &str| {
+            let script = at("homecloud-setup.sh");
+            std::fs::write(&script, setup("http://192.0.2.10:3000", sidebar)).unwrap();
+            std::fs::write(at("answers"), answers).unwrap();
+            // no proxy installed: step 2 asks nothing
+            let out = Command::new("sh").arg(unix(&script)).env("HOMECLOUD_ROOT", unix(root)).env("HOMECLOUD_TTY", unix(&at("answers"))).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{text}");
+            text
+        };
+        let app = at("home/root/.local/share/rmpaprika/rmpaprika.qml");
+        let entry = at(&format!("{xovi}/rmpaprika-sidebar-3.29.qmd"));
+        let said = run(None, "n\nn\n");
+        assert!(!said.contains("sidebar entry") && !app.exists(), "{said}");
+        let said = run(Some(&parts), "n\nn\nn\n");
+        assert!(said.contains("rMPaprika's sidebar entry") && !app.exists() && !entry.exists(), "{said}");
+        let said = run(Some(&parts), "n\nn\ny\n");
+        assert_eq!(std::fs::read_to_string(&app).unwrap(), qml, "{said}");
+        assert_eq!(std::fs::read_to_string(&entry).unwrap(), qmd, "{said}");
     }
 
     #[test]

@@ -3,7 +3,8 @@
 # its commit, and rMPaprika's release zip. A pin that names a commit or a release that does not exist would leave the
 # integration's guide with a broken download. The menu entry must also have the sha256 written beside its pin and
 # read every property of the config.qml this server writes (src/obsidian/mod.rs, config_qml), so a server that writes
-# a new setting cannot offer an entry that ignores it. Needs curl, sha256sum and the network.
+# a new setting cannot offer an entry that ignores it. The rMPaprika release is also the one src/tablet.rs fetches the
+# sidebar entry of, so the two pins must agree. Needs curl, sha256sum and the network.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 js=ui/src/ui/clientFiles.js
@@ -22,6 +23,11 @@ fi
 props=$(grep -o 'property [a-z]* [A-Za-z]*:' src/obsidian/mod.rs | awk '{print $3}' | tr -d ':' | sort -u)
 if [ -z "$props" ]; then
     echo "FAIL: could not read the properties of config.qml from src/obsidian/mod.rs"
+    exit 1
+fi
+rust=$(sed -n 's/^pub const RMPAPRIKA_VERSION: &str = "\([^"]*\)";$/\1/p' src/tablet.rs)
+if [ "$rust" != "$version" ]; then
+    echo "FAIL: src/tablet.rs offers rMPaprika ${rust:-of no version}, $js offers $version"
     exit 1
 fi
 tmp=$(mktemp -d)

@@ -19,6 +19,9 @@ content. The history of the original project before this fork is in its
   rMObsidian's at 999b9f4, with the labels **Convert to PDF**, **Convert to notebook**, **Send to vault as PDF**,
   **Send to vault as PNG** and **Archive to server**; it starts the reMarkable's sync before it asks for a switch,
   and `config.qml` no longer holds `everyDocument`.
+- **Paprika:** the tablet's setup script offers rMPaprika's sidebar entry, which opens the app from **Paprika** in the
+  reMarkable's sidebar without AppLoad. The server fetches the sidebar package of the rMPaprika release it is made
+  for; with a release that has none, nothing changes.
 - **reMarkable:** `tablet/pairing-3.29.qmd` pairs the reMarkable with a code from
   `/home/root/.config/homecloud/pair-code` when it shows **Pair your device**, so no code is typed.
 - **Obsidian:** `GET /api/v1/status` tells a patch on the reMarkable that the server answers, its version and the

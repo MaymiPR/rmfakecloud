@@ -684,6 +684,8 @@ async fn overview(State(app): State<S>, web: Web) -> Response {
     let mut out = json!({
         "connected": true, "email": cfg.email, "token": !cfg.token_sha256.is_empty(), "url": app_url(&app),
         "interval": pace(cfg.interval, 15), "idle": pace(cfg.idle, 60), "heartbeat": cfg.heartbeat,
+        // whether the tablet's setup script offers rMPaprika's sidebar entry (false until the package was fetched)
+        "sidebarEntry": crate::tablet::rmpaprika_sidebar(false).await.is_some(),
     });
     if let Some(r) = app.paprika.runner(&web.uid) {
         let core = r.core.lock().unwrap();
