@@ -189,6 +189,7 @@ class ApiServices {
   obsidianSettings(patch) { return this.send("PUT", "obsidian/settings", patch); }
   obsidianFolder(kind, path, on) { return this.send("PUT", "obsidian/folders", { kind, path, on }); }
   obsidianHeartbeat(url) { return this.send("PUT", "obsidian/heartbeat", { url }); }
+  obsidianImportFiles(on) { return this.send("PUT", "obsidian/import-files", { on }); }
   obsidianConflict(id) { return this.getJson(`obsidian/conflicts/${encodeURIComponent(id)}`); }
   obsidianAction(action) {
     return fetch(`${constants.ROOT_URL}/obsidian/action`, { method: "POST", headers: this.header(), body: JSON.stringify(action) })
@@ -206,10 +207,6 @@ class ApiServices {
   paprikaToken() {
     return fetch(`${constants.ROOT_URL}/paprika/token`, { method: "POST", headers: this.header() })
       .then(async (r) => { await handleError(r); return r.json(); });
-  }
-  obsidianKept(note, name) {
-    return fetch(`${constants.ROOT_URL}/obsidian/kept/${encodeURIComponent(name)}?note=${encodeURIComponent(note)}`, { headers: this.header() })
-      .then(async (r) => { await handleError(r); return r.blob(); });
   }
   searchText(q) { return this.getJson(`search?q=${encodeURIComponent(q)}`); }
   startOAuth(provider, body) {

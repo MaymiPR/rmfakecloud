@@ -21,9 +21,9 @@ pub const GOOGLE: &str = "google";
 pub const ONEDRIVE: &str = "onedrive";
 pub const LOCALFS: &str = "localfs";
 pub const ICS: &str = "ics";
-/// Messaging into the user's Obsidian vault: a shared page goes into `Inbox/reMarkable/` (served by the API, which
-/// reaches the vault).
-pub const VAULT_INBOX: &str = "vaultinbox";
+/// Kinds no longer offered, taken off every account at start by [`drop_retired`]: the Obsidian vault inbox, whose job
+/// Send to vault does.
+pub const RETIRED: &[&str] = &["vaultinbox"];
 /// The user's Obsidian vault as storage: "Import files" lists and opens its files through the Obsidian engine,
 /// and what the reMarkable saves to it goes into `Inbox/reMarkable/`.
 pub const OBSIDIAN_FILES: &str = "obsidianfiles";
@@ -98,7 +98,7 @@ pub struct IntegrationMetadata {
 /// The tablet only knows the official providers, so ours are reported under their names.
 fn tablet_provider_name(n: &str) -> &str {
     match n {
-        WEBHOOK | SLACK | VAULT_INBOX => "Slack",
+        WEBHOOK | SLACK => "Slack",
         FTP | DROPBOX => "Dropbox",
         GOOGLE | LOCALFS | WEBDAV | OBSIDIAN_FILES => "GoogleDrive",
         ONEDRIVE => "OneDrive",
@@ -109,7 +109,7 @@ fn tablet_provider_name(n: &str) -> &str {
 
 pub fn provider_type(n: &str) -> &str {
     match n {
-        WEBHOOK | SLACK | VAULT_INBOX => "Messaging",
+        WEBHOOK | SLACK => "Messaging",
         FTP | DROPBOX | LOCALFS | WEBDAV | GOOGLE | ONEDRIVE | OBSIDIAN_FILES => "Storage",
         ICS => "Calendar",
         other => other,
@@ -129,6 +129,42 @@ pub fn list(user: &User) -> Vec<Integration> {
             user_id: user.id.clone(),
         })
         .collect()
+}
+
+/// Takes the [`RETIRED`] kinds off every account. The reMarkable drops one at its next fetch of the list; until then,
+/// what it sends there is answered 404.
+pub fn drop_retired(st: &crate::storage::Storage) {
+    let Ok(users) = st.get_users() else { return };
+    for mut u in users {
+        let before = u.integrations.len();
+        u.integrations.retain(|i| !RETIRED.contains(&i.provider.as_str()));
+        let gone = before - u.integrations.len();
+        if gone > 0 {
+            match st.update_user(&u) {
+                Ok(()) => tracing::info!("took {gone} retired integration(s) (the Obsidian vault inbox) off the account {}", u.id),
+                Err(e) => tracing::error!("cannot take the retired integrations off the account {}: {e}", u.id),
+            }
+        }
+    }
+}
+
+/// Whether the reMarkable lists the account's Obsidian vault under Import files.
+pub fn vault_files(u: &User) -> bool {
+    u.integrations.iter().any(|i| i.provider == OBSIDIAN_FILES)
+}
+
+/// Lists the Obsidian vault under Import files, as one integration named Obsidian, or takes it away. Whether
+/// anything changed.
+pub fn set_vault_files(u: &mut User, on: bool) -> bool {
+    if on == vault_files(u) {
+        return false;
+    }
+    if on {
+        u.integrations.push(IntegrationConfig { id: uuid::Uuid::new_v4().to_string(), provider: OBSIDIAN_FILES.into(), name: "Obsidian".into(), ..Default::default() });
+    } else {
+        u.integrations.retain(|i| i.provider != OBSIDIAN_FILES);
+    }
+    true
 }
 
 fn zero_time() -> DateTime<Utc> {
@@ -873,12 +909,35 @@ mod tests {
     #[test]
     fn provider_names_for_the_tablet() {
         let mut u = User::new("u", "p").unwrap();
-        for (i, p) in [WEBDAV, FTP, LOCALFS, WEBHOOK, ICS, VAULT_INBOX].iter().enumerate() {
+        for (i, p) in [WEBDAV, FTP, LOCALFS, WEBHOOK, ICS, OBSIDIAN_FILES].iter().enumerate() {
             u.integrations.push(IntegrationConfig { id: i.to_string(), provider: p.to_string(), name: p.to_string(), ..Default::default() });
         }
         let l = list(&u);
         let got: Vec<(&str, &str)> = l.iter().map(|i| (i.provider.as_str(), i.provider_type.as_str())).collect();
-        assert_eq!(got, [("GoogleDrive", "Storage"), ("Dropbox", "Storage"), ("GoogleDrive", "Storage"), ("Slack", "Messaging"), ("IcsCalendar", "Calendar"), ("Slack", "Messaging")]);
+        assert_eq!(got, [("GoogleDrive", "Storage"), ("Dropbox", "Storage"), ("GoogleDrive", "Storage"), ("Slack", "Messaging"), ("IcsCalendar", "Calendar"), ("GoogleDrive", "Storage")]);
         assert_eq!(serde_json::to_value(&l[0]).unwrap()["added"], "0001-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn the_vault_under_import_files_is_one_switch() {
+        let mut u = User::new("u", "p").unwrap();
+        assert!(!vault_files(&u) && !set_vault_files(&mut u, false));
+        assert!(set_vault_files(&mut u, true) && !set_vault_files(&mut u, true));
+        assert_eq!(u.integrations.len(), 1);
+        assert_eq!((u.integrations[0].provider.as_str(), u.integrations[0].name.as_str()), (OBSIDIAN_FILES, "Obsidian"));
+        assert!(set_vault_files(&mut u, false) && u.integrations.is_empty());
+    }
+
+    #[test]
+    fn the_vault_inbox_is_taken_off_every_account() {
+        let (_dir, st) = crate::storage::testutil::storage();
+        let mut u = User::new("u", "p").unwrap();
+        for (i, p) in ["vaultinbox", WEBHOOK, OBSIDIAN_FILES].iter().enumerate() {
+            u.integrations.push(IntegrationConfig { id: i.to_string(), provider: p.to_string(), name: p.to_string(), ..Default::default() });
+        }
+        st.register_user(&u).unwrap();
+        drop_retired(&st);
+        let kept: Vec<String> = st.get_user("u").unwrap().integrations.into_iter().map(|i| i.provider).collect();
+        assert_eq!(kept, [WEBHOOK, OBSIDIAN_FILES]);
     }
 }

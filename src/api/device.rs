@@ -1248,7 +1248,11 @@ async fn integration_message(State(app): State<S>, d: Device, Path(integration):
     };
     let cfg = match integrations::find(&user, &sanitize(&integration)) {
         Ok(c) if integrations::provider_type(&c.provider) == "Messaging" => c.clone(),
-        _ => return err500("can't get integration"),
+        Ok(_) => return err500("can't get integration"),
+        Err(_) => {
+            tracing::warn!("the reMarkable shared a page to the integration {}, which this account does not have; it holds an integration list from before one was removed, answered 404", sanitize(&integration));
+            return status(StatusCode::NOT_FOUND);
+        }
     };
     let (mut attachment, mut data) = (None, None);
     let mut seen: Vec<String> = Vec::new();
@@ -1285,18 +1289,6 @@ async fn integration_message(State(app): State<S>, d: Device, Path(integration):
         Err(_) => return bad_req("unable to decode attachment"),
     };
     let Some(data) = data else { return bad_req("missing data") };
-    if cfg.provider == integrations::VAULT_INBOX {
-        return match app.obsidian.save_page_to_inbox(&d.uid, &png, &shared_text(&data)).await {
-            Ok((image, _note)) => {
-                app.events.publish(&d.uid, "obsidian.inbox", json!({"path": image}));
-                Json(json!({ "id": image })).into_response()
-            }
-            Err(e) => {
-                tracing::warn!("the reMarkable shared a page to the vault inbox, but it could not be written: {e:#}");
-                bad_req("unable to send the message")
-            }
-        };
-    }
     // normalize to the shape the Go server forwarded: {"destinations": [...]}
     let destinations = serde_json::from_str::<Value>(&data).ok().and_then(|v| v.get("destinations").cloned()).unwrap_or(Value::Null);
     match integrations::send_message(&cfg, json!({ "destinations": destinations }).to_string(), png).await {
@@ -1306,13 +1298,6 @@ async fn integration_message(State(app): State<S>, d: Device, Path(integration):
             bad_req("unable to send the message")
         }
     }
-}
-
-/// The text that came with a shared page, if its data carries one: the reMarkable's form is not known yet, so the
-/// usual names are tried.
-fn shared_text(data: &str) -> String {
-    let Ok(v) = serde_json::from_str::<Value>(data) else { return String::new() };
-    ["text", "message", "comment", "body", "note"].iter().find_map(|k| v.get(*k).and_then(|t| t.as_str()).map(str::to_string)).unwrap_or_default()
 }
 
 async fn integration_calendar(State(app): State<S>, d: Device, Path(integration): Path<String>) -> Response {
@@ -1524,14 +1509,6 @@ mod tests {
         assert_eq!(inbox_name("Page 3", "", "image/png; charset=binary", b""), "Page 3.png");
         assert_eq!(inbox_name("", "Sketch", "", b"<svg xmlns"), "Sketch.svg");
         assert_eq!(inbox_name("notes.v2", "", "", b"??"), "notes.v2");
-    }
-
-    #[test]
-    fn the_text_of_a_shared_page_is_found_under_the_usual_names() {
-        assert_eq!(shared_text(r#"{"destinations":["a"],"message":"hello"}"#), "hello");
-        assert_eq!(shared_text(r#"{"text":"t","message":"m"}"#), "t");
-        assert_eq!(shared_text(r#"{"destinations":["a"]}"#), "");
-        assert_eq!(shared_text("not json"), "");
     }
 
     #[test]

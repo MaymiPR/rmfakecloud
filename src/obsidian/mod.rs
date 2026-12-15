@@ -222,26 +222,6 @@ impl Manager {
         self.config(uid).is_some()
     }
 
-    /// A page the reMarkable shared to the vault inbox, with its text: see [`Engine::save_page_to_inbox`].
-    pub async fn save_page_to_inbox(&self, uid: &str, png: &[u8], text: &str) -> anyhow::Result<(String, String)> {
-        let r = self.runner(uid).ok_or_else(|| anyhow::anyhow!("Obsidian is not set up for this account"))?;
-        let mut g = tokio::time::timeout(Duration::from_secs(120), r.engine.lock()).await.map_err(|_| anyhow::anyhow!("the Obsidian sync is busy; try again in a moment"))?;
-        let Some(e) = g.as_mut() else {
-            anyhow::bail!("{}", r.error.lock().unwrap().clone().unwrap_or_else(|| "the vault is not open yet".into()))
-        };
-        e.begin(format!("share {}", request_id()));
-        e.audit("asked for: a page shared to the vault inbox");
-        let out = e.save_page_to_inbox(png, text).await;
-        if let Err(x) = &out {
-            e.say(format!("Inbox: the page the reMarkable shared could not be written: {x:#}"));
-        }
-        e.save_state();
-        *r.status.lock().unwrap() = e.status.clone();
-        drop(g);
-        r.wake.notify_one();
-        out
-    }
-
     /// Runs `f` on the user's engine with its list of files brought up to date, for the reMarkable's "Import files".
     /// Waits up to two minutes for a pass in progress. Changes nothing in the vault.
     async fn on_vault<T>(&self, uid: &str, f: impl AsyncFnOnce(&mut Engine) -> anyhow::Result<T>) -> anyhow::Result<T> {
@@ -488,7 +468,7 @@ async fn overview(State(app): State<S>, web: Web) -> Response {
         "switch": {"url": switch_url(&app), "token": !cfg.token_sha256.is_empty(),
             "lastAsked": r.as_ref().and_then(|r| *r.menu.lock().unwrap()).map(|(at, what)| json!({"at": at, "what": what}))},
         "heartbeat": cfg.heartbeat,
-        "inbox": {"email": app.cfg.vault_email, "folder": engine::INBOX},
+        "importFiles": app.st.get_user(&web.uid).map(|u| crate::integrations::vault_files(&u)).unwrap_or(false),
         "error": r.as_ref().and_then(|r| r.error.lock().unwrap().clone()),
     });
     let Some(r) = r else { return Json(out).into_response() };
@@ -553,6 +533,10 @@ async fn connect(State(app): State<S>, web: Web, body: Bytes) -> Response {
     }
     m.launch(&web.uid);
     tracing::info!(target: crate::logging::AUDIT, "obsidian ({}) [web]: the vault was connected", web.uid);
+    // a vault just linked is listed under Import files at once; the Obsidian page turns that off
+    if let Err(e) = set_import_files(&app, &web.uid, true) {
+        tracing::error!("cannot list the vault of {} under Import files: {e:#}", web.uid);
+    }
     app.events.publish(&web.uid, "obsidian.connected", json!({}));
     Json(json!({"ok": true})).into_response()
 }
@@ -564,6 +548,10 @@ async fn disconnect(State(app): State<S>, web: Web) -> Response {
         let _ = std::fs::remove_file(dir.join("config.json"));
     }
     tracing::info!(target: crate::logging::AUDIT, "obsidian ({}) [web]: the vault was disconnected", web.uid);
+    // with no vault there is nothing to list: the reMarkable drops it at its next fetch of the list
+    if let Err(e) = set_import_files(&app, &web.uid, false) {
+        tracing::error!("cannot take the vault of {} off Import files: {e:#}", web.uid);
+    }
     app.events.publish(&web.uid, "obsidian.disconnected", json!({}));
     Json(json!({"ok": true})).into_response()
 }
@@ -759,6 +747,36 @@ async fn put_heartbeat(State(app): State<S>, web: Web, body: Bytes) -> Response 
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     Json(json!({"ok": true})).into_response()
+}
+
+/// Lists the vault under the reMarkable's Import files, or takes it away.
+fn set_import_files(app: &S, uid: &str, on: bool) -> anyhow::Result<()> {
+    let mut u = app.st.get_user(uid)?;
+    if crate::integrations::set_vault_files(&mut u, on) {
+        app.st.update_user(&u)?;
+        tracing::info!(target: crate::logging::AUDIT, "obsidian ({uid}) [web]: the vault is {} Import files", if on { "listed under" } else { "taken off" });
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct ImportFiles {
+    on: bool,
+}
+
+/// PUT /ui/api/obsidian/import-files {"on": bool}: whether the reMarkable lists the vault under Import files.
+async fn put_import_files(State(app): State<S>, web: Web, body: Bytes) -> Response {
+    let f: ImportFiles = match serde_json::from_slice(&body) {
+        Ok(f) => f,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
+    if f.on && !app.obsidian.connected(&web.uid) {
+        return err(StatusCode::CONFLICT, "Obsidian is not set up");
+    }
+    match set_import_files(&app, &web.uid, f.on) {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
 }
 
 /// A new token for the reMarkable's menu switch: shown once, only its hash is kept.
@@ -1131,6 +1149,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/obsidian/action", post(action))
         .route("/ui/api/obsidian/token", post(new_token))
         .route("/ui/api/obsidian/heartbeat", axum::routing::put(put_heartbeat))
+        .route("/ui/api/obsidian/import-files", axum::routing::put(put_import_files))
         .route("/ui/api/obsidian/conflicts/{id}", get(conflict))
         .route("/ui/api/obsidian/kept/{name}", get(kept))
         .route("/obsidian/api/switch", post(tablet_switch))

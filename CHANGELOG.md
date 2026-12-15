@@ -31,8 +31,8 @@ content. The history of the original project before this fork is in its
   commit it was built from, and, with the menu's token, whether the Obsidian sync is paused, how LiveSync stands, how
   long ago its last good pass finished and the database's LiveSync generation, and how the account's Paprika sync
   stands; `POST /obsidian/api/pause` turns **Pause everything** on or off from the reMarkable.
-- **Obsidian:** a storage integration of the kind **Obsidian vault files** lists the linked vault under **Import
-  files** on the reMarkable: its folders and PDF and EPUB files, end-to-end encrypted vaults included, without
+- **Obsidian:** **Show the vault under Import files**, in the Obsidian settings and on once a vault is connected,
+  lists the linked vault under **Import files** on the reMarkable: its folders and PDF and EPUB files, end-to-end encrypted vaults included, without
   `.obsidian/`, `.trash/` or other dot folders. What the reMarkable saves to it goes into `Inbox/reMarkable/`, never
   over a file there.
 
@@ -42,15 +42,13 @@ content. The history of the original project before this fork is in its
   the Paprika sync stands. The patch stops its timer and aborts its requests when the page is torn down.
 - **Obsidian:** "Send by email" on the reMarkable puts the PDF it draws itself into the vault. An email to the vault
   address (`obsidian@vault.invalid`, or `RM_VAULT_EMAIL`) is written into `Inbox/reMarkable/` of the linked vault
-  instead of being mailed; the Obsidian page shows the address with a copy button. The reMarkable is offered "Send by
+  instead of being mailed. The reMarkable is offered "Send by
   email" when SMTP is set up or the account has a vault linked. The log names the fields of each email the
   reMarkable sends, without what is in them.
 - **Obsidian:** the menu entry's `config.qml` carries the vault address (`vaultAddress`), for rMObsidian's "Send to
   vault". A file sent to the vault with no name of its own is named after the email's subject, else
   `reMarkable <date time>`, with the extension its type says.
-- **Obsidian:** a messaging integration of the kind **Obsidian vault inbox**: a page shared to it on the reMarkable
-  goes into `Inbox/reMarkable/` of the linked vault as an image, with a note that shows it. The log names the
-  fields and data keys of every shared page, says which integrations the reMarkable was shown, and names any
+- **Integrations:** the log names the fields and data keys of every page shared to a messaging integration, says which integrations the reMarkable was shown, and names any
   `/integrations/` request the server does not serve.
 
 - **Fonts:** the data folder has a `fonts` folder beside `templates`, where the server's owner may place their own
@@ -64,9 +62,6 @@ content. The history of the original project before this fork is in its
   page after the text for each PDF page that was written on, in a layer named **From the PDF, page N**. **Back to
   PDF** puts them back onto their PDF page with what was erased or added there, and leaves those pages out of the
   PDF. Before, the PDF's handwriting was shown in the note and waited on the server until **Back to PDF**.
-- **Obsidian:** the settings' **Sent notes** mark a note whose other form is kept on the server (**+ notebook**,
-  **+ PDF**), and **Versions** in its menu lists what is kept with it. **Download** saves one as an `.rmdoc`, **To
-  Archive** moves one into **Archive**.
 - **Obsidian:** a vault that still has ink notes and note folders from before the Handwriting section can be folded
   into one note per note. The Obsidian page says so, lists what would change, and folds on one button: each note's
   earlier handwriting is shown in the note, the note moves back out of its folder, and the ink notes and their
@@ -142,6 +137,9 @@ content. The history of the original project before this fork is in its
   first start, and the state as it was is kept beside it.
 - **Obsidian:** the server writes its state and its note records only when they changed. Before, both files were
   written whole after every note of every pass, which on an SD card is steady wear with nothing to save.
+- **Obsidian settings:** one box named **Settings** holds **Pause everything**, the folders and **Show the vault
+  under Import files**; **Notes and notebooks**, **Removing**, **Switch notes on the reMarkable** and **Advanced**
+  are folder rows that each open a page. The old address `/integrations/obsidian/vault` opens **Advanced**.
 - **Integrations:** the Obsidian and Paprika pages fold nothing: the setup guide and Advanced are titled groups like
   the others, the guide after the everyday settings and Advanced last, and the text behind each **More** is cut to
   the line under its setting. A finished guide is one line whose **Steps** open in a dialog, as do **Recent
@@ -150,9 +148,6 @@ content. The history of the original project before this fork is in its
   one segmented control beside the setting; longer ones (what happens when a note changes in both places, when a
   synced copy is deleted, how things are removed) are radio rows below it; **Add integration** shows every kind at
   once.
-- **Obsidian, Sent notes:** made for many notes. A search box, a filter by form (**All**, **PDF**, **Notebook**) and
-  one compact row per note, sorted by name, with its folder beside it and 50 notes at a time. A note's form is a
-  two-state switch: click the other side to switch it. **Archive** moved into the note's menu.
 - **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 226
 - **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 227
   units an inch. New notebook pages are its blank page, byte for byte the Paper Pro Move's.
@@ -193,8 +188,7 @@ content. The history of the original project before this fork is in its
   that marks what is done and closes itself once the reMarkable has used an entry; **Download the files** fetches
   `config.qml`, the two icons and `rmobsidian-3.29.qmd` together, the menu entry at the version this server is made
   for. The conflict setting, the database, the monitor's address and **Disconnect** are under
-  **Advanced**. Nothing is removed; the pages **Switching on the reMarkable** and **The
-  vault** are now parts of the front page, and their old addresses open them.
+  **Advanced**.
 - **Obsidian:** the log tells which request made which change. Every document the integration makes, moves,
   archives, trashes or deletes is a line with its id, and each line names the sync pass or the request it belongs
   to (the reMarkable's menu, the web app or the plugin), which is logged as it comes in and as it is answered. These
@@ -203,8 +197,6 @@ content. The history of the original project before this fork is in its
 - **Obsidian:** the Switching page says whether a `config.qml` was made and when the reMarkable's menu last asked
   the server, and asks before making a new file, since the one on the reMarkable then stops working; before, the
   button made a new one without a word after the page was opened again.
-- **Obsidian:** **Edit as notebook**, **Back to PDF** and **Archive** in the settings wait for their answer
-  ("Switching..."), so a second click cannot start a second one.
 
 - The sidebar shows which server version runs, and for a `latest` image the date it was built (the commit in the
   tooltip), so one `latest` can be told from the next.
@@ -221,6 +213,12 @@ content. The history of the original project before this fork is in its
 
 ### Removed
 
+- **Obsidian:** the integration kinds **Obsidian vault inbox** and **Obsidian vault files**. Send to vault does the
+  inbox's job, and the vault under Import files is a switch in the Obsidian settings. An account's vault inbox is
+  taken off when the server starts; a page the reMarkable still sends there before it next fetches its list is
+  answered 404. A vault files integration stays and is the switch.
+- **Obsidian:** **Sent notes** and **Versions** in the settings, and the vault address with its copy button: sending
+  and switching happen on the reMarkable and in Obsidian's menu, and Send to vault needs no setup.
 - **Obsidian:** **Bring over rMObsidian's state** is gone from Advanced, with the server's route for it.
 - **Repository:** the Go reference's unused parts: `cmd/testclient`, the Go unit tests under `internal/` and
   `scripts/device/automagic.sh`. Nothing ran them; the Go server the parity check builds is unchanged.

@@ -802,6 +802,9 @@ async fn create_integration(State(app): State<S>, web: Web, body: Bytes) -> Resp
     if integrations::cloud::Kind::of(&int.provider).is_some() {
         return bad_req("this kind is added by connecting your account: choose Connect");
     }
+    if int.provider == integrations::OBSIDIAN_FILES || integrations::RETIRED.contains(&int.provider.as_str()) {
+        return bad_req("the Obsidian page lists the vault under Import files; Send to vault puts pages into it");
+    }
     let mut user = match load_user(&app, &web) {
         Ok(u) => u,
         Err(r) => return r,
