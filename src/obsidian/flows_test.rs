@@ -1123,20 +1123,25 @@ async fn what_the_tablet_emails_to_the_vault_lands_in_the_inbox() {
     // one image stays one image; a single-page send took the name before
     let one = e.save_sent_to_inbox(&[("Untitled - page 1.png".into(), b"one".to_vec())]).await.unwrap();
     assert_eq!(one, ["Inbox/reMarkable/Untitled - page 1.png"]);
-    // the pages of a notebook in one email are one note that shows them in order, the images in a folder beside it
+    // the pages of a notebook in one email are one note that shows them in order, the images in the one attachments
+    // folder of the inbox
     let pages: Vec<(String, Vec<u8>)> = vec![("Untitled - page 1.png".into(), b"p1".to_vec()), ("Untitled - page 2.png".into(), b"p2".to_vec()), ("Week.pdf".into(), b"%PDF-1.4 x".to_vec())];
     let sent = e.save_sent_to_inbox(&pages).await.unwrap();
-    assert_eq!(sent, ["Inbox/reMarkable/Untitled.md", "Inbox/reMarkable/Untitled/page 1.png", "Inbox/reMarkable/Untitled/page 2.png", "Inbox/reMarkable/Week.pdf"]);
-    assert_eq!(e.read_text("Inbox/reMarkable/Untitled.md").await.unwrap(), "![[Inbox/reMarkable/Untitled/page 1.png]]\n![[Inbox/reMarkable/Untitled/page 2.png]]\n");
-    assert_eq!(e.read("Inbox/reMarkable/Untitled/page 2.png").await.unwrap(), b"p2");
-    // the same notebook again: the number goes on the note and its folder together, never on a page
+    let at = "Inbox/reMarkable/attachments";
+    assert_eq!(sent, ["Inbox/reMarkable/Untitled.md".to_string(), format!("{at}/Untitled page 1.png"), format!("{at}/Untitled page 2.png"), "Inbox/reMarkable/Week.pdf".into()]);
+    assert_eq!(e.read_text("Inbox/reMarkable/Untitled.md").await.unwrap(), format!("![[{at}/Untitled page 1.png]]\n![[{at}/Untitled page 2.png]]\n"));
+    assert_eq!(e.read(&format!("{at}/Untitled page 2.png")).await.unwrap(), b"p2");
+    // the same notebook again: one number after the name of the note and of all its pages
     let again = e.save_sent_to_inbox(&pages[..2]).await.unwrap();
-    assert_eq!(again, ["Inbox/reMarkable/Untitled 2.md", "Inbox/reMarkable/Untitled 2/page 1.png", "Inbox/reMarkable/Untitled 2/page 2.png"]);
-    // a folder alone takes the name too, and a path in the name is not followed
-    e.write("Inbox/reMarkable/Trip/other.md", b"x").await.unwrap();
+    assert_eq!(again, ["Inbox/reMarkable/Untitled 2.md".to_string(), format!("{at}/Untitled 2 page 1.png"), format!("{at}/Untitled 2 page 2.png")]);
+    // a page image alone takes the name too, and a path in the name is not followed
+    e.write(&format!("{at}/Trip page 2.png"), b"x").await.unwrap();
     let trip = e.save_sent_to_inbox(&[("../../Trip - page 1.png".into(), b"a".to_vec()), ("../../Trip - page 2.png".into(), b"b".to_vec())]).await.unwrap();
-    assert_eq!(trip[0], "Inbox/reMarkable/Trip 2.md");
-    assert!(trip.iter().all(|p| p.starts_with("Inbox/reMarkable/Trip 2")), "{trip:?}");
+    assert_eq!(trip, ["Inbox/reMarkable/Trip 2.md".to_string(), format!("{at}/Trip 2 page 1.png"), format!("{at}/Trip 2 page 2.png")]);
+    // the attachments folder is not offered to the reMarkable's Import files; the notes are
+    let inbox: Vec<String> = e.tablet_listing("Inbox/reMarkable").unwrap().into_iter().map(|x| x.0).collect();
+    assert!(!inbox.contains(&"attachments".to_string()) && inbox.contains(&"Untitled.md".to_string()), "{inbox:?}");
+    assert!(e.tablet_listing(at).is_err() && e.tablet_read(&format!("{at}/Untitled page 1.png")).await.is_err());
 
     // a page shared to the vault inbox: the image, and a note that shows it with the text that came with it
     let (image, note) = e.save_page_to_inbox(b"page png", "Look at this").await.unwrap();

@@ -336,8 +336,9 @@ already there is never written over: the new one gets a number.
 - **Send by email:** on the reMarkable, **Share**, **Send by email** to the vault address the Obsidian settings show
   (with **Copy**), for example `obsidian@vault.invalid`. The PDF, PNG or SVG the reMarkable makes arrives as it is,
   with its ink exactly as the reMarkable shows it. The pages of a notebook sent as PNG in one email are one note,
-  `Inbox/reMarkable/<name>.md`, that shows them in order, with the images in the folder `Inbox/reMarkable/<name>/`
-  (`page 1.png` and on); a name already taken puts the same number on the note and its folder. The reMarkable
+  `Inbox/reMarkable/<name>.md`, that shows them in order, with the images in the one folder
+  `Inbox/reMarkable/attachments/` as `<name> page 1.png` and on; a name already taken puts the same number after
+  the name of the note and of all its pages. Import files on the reMarkable does not list that folder. The reMarkable
   remembers the address after the first time. With a
   vault linked, the reMarkable is offered **Send by email** even when the server has no SMTP; other recipients of
   the same email need SMTP ([CONFIGURATION.md](../CONFIGURATION.md#sending-to-the-obsidian-vault)).
