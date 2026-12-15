@@ -1829,7 +1829,7 @@ async fn a_switched_note_deleted_in_obsidian_leaves_nothing_behind() {
     let tree = st.cached_tree(uid).unwrap();
     let left: Vec<&str> = tree.docs.iter().filter(|d| d.meta.document_name == "Throwaway").map(|d| d.meta.parent.as_str()).collect();
     assert!(left.is_empty(), "nothing is left of the note, in any folder, the trash or the archive: {left:?} {:?}", e.log);
-    assert!(e.acc.list().unwrap().by_id.get(&back.id).is_none());
+    assert!(!e.acc.list().unwrap().by_id.contains_key(&back.id));
     assert!(e.notes.kept_list(&key).is_empty() && e.notes.get(note).is_none());
     assert!(!e.log.iter().any(|l| l.contains("Archive:") || l.contains("ERROR")), "{:?}", e.log);
 }
