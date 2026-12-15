@@ -34,6 +34,30 @@ impl Listing {
     pub fn has_id(&self, id: &str) -> bool {
         self.by_id.get(id).is_some_and(|n| n.parent != TRASH)
     }
+
+    /// The path of a document or folder by its id: names up the parents. None in the trash or under a parent that
+    /// is missing or not a folder. Two documents of one name have the same path, so a document is found by its id.
+    pub fn path_of(&self, id: &str) -> Option<String> {
+        let mut parts = Vec::new();
+        let mut cur = self.by_id.get(id)?;
+        let mut seen = HashSet::new();
+        loop {
+            parts.push(cur.name.clone());
+            // "root": what an older web ui of this server wrote for the top level
+            if cur.parent.is_empty() || cur.parent == crate::storage::docs15::OLD_TOP {
+                break;
+            }
+            if cur.parent == TRASH || !seen.insert(cur.parent.clone()) {
+                return None;
+            }
+            cur = self.by_id.get(&cur.parent)?;
+            if !cur.folder {
+                return None;
+            }
+        }
+        parts.reverse();
+        Some(parts.join("/"))
+    }
 }
 
 pub struct Account {
@@ -244,27 +268,7 @@ impl Account {
             l.by_id.insert(id.clone(), Node { id, name: d.meta.document_name.clone(), parent: d.meta.parent.clone(), folder, file_type, stamp: d.entry.hash.clone() });
         }
         // paths: names up the parents; anything inside the trash is left out
-        let path = |id: &str| -> Option<String> {
-            let mut parts = Vec::new();
-            let mut cur = l.by_id.get(id)?;
-            let mut seen = HashSet::new();
-            loop {
-                parts.push(cur.name.clone());
-                // "root": what an older web ui of this server wrote for the top level
-                if cur.parent.is_empty() || cur.parent == crate::storage::docs15::OLD_TOP {
-                    break;
-                }
-                if cur.parent == TRASH || !seen.insert(cur.parent.clone()) {
-                    return None;
-                }
-                cur = l.by_id.get(&cur.parent)?;
-                if !cur.folder {
-                    return None;
-                }
-            }
-            parts.reverse();
-            Some(parts.join("/"))
-        };
+        let path = |id: &str| l.path_of(id);
         let mut docs = HashMap::new();
         let mut dirs = HashMap::new();
         for n in l.by_id.values() {

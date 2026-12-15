@@ -1171,7 +1171,7 @@ impl Engine {
             // or from the reMarkable's trash) means it is wanted again
             if (k.archived || k.dropped) && k.id.as_ref().is_some_and(|id| self.listing.by_id.get(id).is_some_and(|n| n.parent != super::account::TRASH)) {
                 let id = k.id.clone().unwrap_or_default();
-                if let Some(path) = self.listing.docs.iter().find(|(_, n)| n.id == id).map(|(p, _)| p.clone()) {
+                if let Some(path) = self.listing.path_of(&id) {
                     k.path = path;
                 }
                 k.archived = false;
