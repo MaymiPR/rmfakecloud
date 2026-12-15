@@ -262,14 +262,15 @@ async fn the_flows_against_couchdb() {
     assert_eq!(e.read_text("Notes/Trip.md").await.unwrap(), whole, "{:?}", e.log);
     assert_eq!(e.acc.list().unwrap().docs["Obsidian/Notes/Trip"].id, trip.id, "{:?}", e.log);
 
-    // a note deleted in the vault: its copy goes to the reMarkable's trash (it has ink: archived instead)
+    // a note deleted in the vault is deleted for good: no copy in the reMarkable's trash or in Archive
     e.vault.write("Notes/Gone.md", b"bye", OLD).await.unwrap();
     e.run_once().await.unwrap();
-    assert!(e.acc.list().unwrap().docs.contains_key("Obsidian/Notes/Gone"));
+    let gone = e.acc.list().unwrap().docs["Obsidian/Notes/Gone"].id.clone();
     e.vault.delete("Notes/Gone.md").await.unwrap();
     e.run_once().await.unwrap();
-    assert!(!e.acc.list().unwrap().docs.contains_key("Obsidian/Notes/Gone"));
-    assert!(e.log.iter().any(|l| l.contains("moved to the reMarkable's trash")), "{:?}", e.log);
+    let listing = e.acc.list().unwrap();
+    assert!(!listing.docs.contains_key("Obsidian/Notes/Gone") && !listing.by_id.contains_key(&gone), "{:?}", e.log);
+    assert!(e.log.iter().any(|l| l.contains("Notes/Gone.md is gone): deleted from the reMarkable")), "{:?}", e.log);
 
     // many removals at once wait for an OK
     for k in 0..6 {
@@ -437,13 +438,13 @@ async fn the_flows_against_couchdb() {
     assert!(!after.contains("PDF.pdf") && shows_notebook(&after, false) && after.contains("Page 3\n![[reMarkable/Ink/Notes/Draw/Notebook page 03.svg]]") && !e.exists("reMarkable/Ink/Notes/Draw/PDF.pdf"), "{after} {:?}", e.log);
     assert!(!e.index.keys().any(|k| k.starts_with("Notes/Draw/") || k.contains("(ink")), "{:?}", e.index.keys().filter(|k| k.contains("Draw")).collect::<Vec<_>>());
     assert!(e.notes.kept(&key, "pdf").is_some() && st.restore_document(uid, &pdf_doc.id).is_err(), "the PDF written on is kept with the note's record: {:?}", e.log);
-    // the note deleted in the vault: what was kept with its record goes to the archive, where it can be restored
+    // the note deleted in the vault: deleted for good, with what was kept with its record; nothing in the archive
     e.vault.delete(note).await.unwrap();
     for _ in 0..2 {
         e.run_once().await.unwrap();
     }
     assert!(!e.notes.contains_key(note) && e.notes.kept(&key, "pdf").is_none(), "{:?}", e.log);
-    st.delete_archived(uid, &pdf_doc.id).expect("the PDF written on is in the server's archive now");
+    assert!(st.delete_archived(uid, &pdf_doc.id).is_err(), "the PDF written on is not in the server's archive");
 
     // handwriting on a note's PDF stays on the PDF: when the note changes, and through a switch and back
     let note = "Notes/Carry.md";
@@ -1986,4 +1987,48 @@ async fn a_tap_on_a_note_s_earlier_form_is_never_a_switch_of_its_own() {
     e.run_once().await.unwrap();
     let kinds: Vec<String> = st.cached_tree(uid).unwrap().docs.iter().filter(|d| d.meta.document_name == "Twice").map(|d| d.payload_type.clone()).collect();
     assert_eq!(kinds, ["pdf"], "{:?}", e.log);
+}
+
+/// Item 7 of the owner's test: a note deleted in Obsidian after switching is deleted for good, every form of it,
+/// with nothing in the reMarkable's trash, nothing in Archive and nothing kept on the server.
+#[tokio::test]
+async fn a_switched_note_deleted_in_obsidian_leaves_nothing_behind() {
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "ivy";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    e.vault.write(SETTINGS_FILE, serde_json::json!({"send": {"Notes": true}}).to_string().as_bytes(), OLD).await.unwrap();
+    let (note, doc_at) = ("Notes/Throwaway.md", "Obsidian/Notes/Throwaway");
+    e.vault.write(note, b"Throwaway", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let pdf = e.acc.list().unwrap().docs[doc_at].clone();
+    let rmdoc = st.export_rmdoc(uid, &pdf.id).unwrap();
+    assert_eq!(e.switch_note(note, "notebook").await.unwrap().0, "notebook");
+    e.run_once().await.unwrap();
+    assert_eq!(e.switch_note(note, "pdf").await.unwrap().0, "pdf");
+    // a husk of the first PDF the reMarkable sent back, in its trash
+    let back = st.create_from_rmdoc(uid, "trash", &rmdoc, None).unwrap();
+    let key = e.notes.get(note).unwrap().key.clone();
+    // the notebook the switch back took off is kept with the note's record
+    e.notes.keep(&key, "notebook", &rmdoc).unwrap();
+    assert!(!e.notes.kept_list(&key).is_empty());
+    e.vault.delete(note).await.unwrap();
+    e.run_once().await.unwrap();
+    e.run_once().await.unwrap();
+    let tree = st.cached_tree(uid).unwrap();
+    let left: Vec<&str> = tree.docs.iter().filter(|d| d.meta.document_name == "Throwaway").map(|d| d.meta.parent.as_str()).collect();
+    assert!(left.is_empty(), "nothing is left of the note, in any folder, the trash or the archive: {left:?} {:?}", e.log);
+    assert!(e.acc.list().unwrap().by_id.get(&back.id).is_none());
+    assert!(e.notes.kept_list(&key).is_empty() && e.notes.get(note).is_none());
+    assert!(!e.log.iter().any(|l| l.contains("Archive:") || l.contains("ERROR")), "{:?}", e.log);
 }

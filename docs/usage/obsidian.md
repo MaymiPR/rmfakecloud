@@ -72,7 +72,7 @@ it has been still for 10 seconds, an edited page note after 3 seconds.
 |---|---|
 | `Obsidian/<folders>/<note>`: a sent note | `<folders>/<note>.md` |
 | A PDF you wrote on, replaced because the note changed: the new PDF, with what you wrote on the same pages | the note's **Handwriting** section shows the new PDF |
-| `Obsidian/Archive/...`: copies with handwriting, kept when their note was removed | |
+| `Obsidian/Archive/...`: copies with handwriting, kept when their folder stopped being sent | |
 | `<folders>/<notebook>` | `reMarkable/<folders>/<notebook>/<notebook>.md`: your own text above **## Pages**, the list of pages below it |
 | | `reMarkable/<folders>/<notebook>/<notebook> Pages/Page 01.md`: the page's image, then its typed text |
 | | `reMarkable/<folders>/<notebook>/<notebook> Images/Page 01-<hash>.svg` |
@@ -148,8 +148,8 @@ A page file the server cannot read as strokes (one that holds only typed text, o
 server) goes onto the new PDF as it is, like any other.
 
 When a note is deleted, renamed or no longer sent, the drawing of its document leaves the vault with it. What its
-section showed of earlier documents (**Earlier PDF**, **Earlier notebook**) stays in `reMarkable/Ink/`, and the
-documents kept with the note go to **Archive**.
+section showed of earlier documents (**Earlier PDF**, **Earlier notebook**) stays in `reMarkable/Ink/`. The documents
+kept with a note that is no longer sent go to **Archive**; those of a note deleted in the vault are deleted with it.
 
 ### Handwriting from the PDF, in the notebook
 
@@ -238,8 +238,8 @@ off the reMarkable. **Edit as notebook** again brings that same notebook back wi
 Obsidian meanwhile is typed into it, as any edit made in Obsidian is. A PDF written on is kept with the note in the
 same way, and **Back to PDF** puts what was written on it onto the new PDF, page for page; the reMarkable never holds
 a second copy of a note. The handwriting of either form stays in the note's
-**Handwriting** section. A form kept this way is not listed on the **Archive** page. It goes there when its note is
-deleted or is no longer sent, so that nothing written on is deleted with a note.
+**Handwriting** section. A form kept this way is not listed on the **Archive** page. It goes there when its note is no
+longer sent. When the note is deleted in the vault, every form of it is deleted for good.
 
 **Sent notes**, under **Notes and notebooks** on the Obsidian page, lists every sent note by name, with its folder
 beside it. **Find a note** searches names and folders, **All**, **PDF** and **Notebook** show one form at a time, and
@@ -449,9 +449,11 @@ sync. The tablet patch keeps working with a token made here.
 ## Removing
 
 A copy on the reMarkable goes to the reMarkable's own trash; in the vault, to `reMarkable/Trash`, emptied after 30 days.
-**Delete for good**, once agreed to, deletes instead. A document with handwriting on it is never removed: it moves to
-`Obsidian/Archive`. Switching a folder off removes its copies at once; anything that disappears is planned and carried
-out at the end of a pass.
+**Delete for good**, once agreed to, deletes instead. A note deleted in the vault is deleted for good on the reMarkable
+and on this server, every form of it and everything written on it, with nothing in the trash or in **Archive**. When a
+folder is switched off, a document of it with handwriting on it is not removed: it moves to `Obsidian/Archive`.
+Switching a folder off removes its copies at once; anything that disappears is planned and carried out at the end of a
+pass.
 
 **Disconnect** stops the syncing and forgets the vault's keys. Notes and notebooks stay where they are; what was synced
 is remembered, so connecting again carries on.

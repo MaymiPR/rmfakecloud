@@ -669,13 +669,27 @@ impl Engine {
                 self.remove_vault_path(&rel).await
             }
             Removal::Copy { rel, path } => {
-                self.notes.remove(&rel);
+                // a note deleted in the vault is deleted for good: its document in every form the reMarkable still
+                // has, and every form kept on this server; nothing goes to Archive
+                let known = self.notes.remove(&rel);
                 self.notes.text.remove(&rel);
-                if path.is_empty() {
-                    Ok("nothing on the reMarkable".into())
-                } else {
-                    self.remove_remarkable_doc(&path, true)
+                let mut ids: Vec<String> = self.listing.docs.get(&path).map(|n| n.id.clone()).into_iter().collect();
+                if let Some(k) = &known {
+                    self.notes.forget_kept(&k.key);
+                    ids.extend(k.id.iter().chain(k.replaced.iter()).chain(k.taken.iter()).cloned());
                 }
+                ids.sort();
+                ids.dedup();
+                ids.retain(|id| self.listing.by_id.contains_key(id));
+                for id in &ids {
+                    self.acc.unmake_gone(&mut self.listing, id)?;
+                }
+                let gone = ids.len();
+                Ok(match gone {
+                    0 => "nothing on the reMarkable".into(),
+                    1 => "deleted from the reMarkable".into(),
+                    n => format!("deleted from the reMarkable, in all {n} forms"),
+                })
             }
             Removal::NotebookNotes { id, dir } => {
                 self.notes.notebooks.remove(&id);

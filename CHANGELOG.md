@@ -215,6 +215,8 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Obsidian:** a note deleted in Obsidian is deleted for good: its document in every form the reMarkable holds, and
+  every form kept on this server. Nothing goes to the reMarkable's trash or to **Archive**.
 - **Switch:** **Edit as notebook** and **Back to PDF** from the reMarkable's menu wait for the reMarkable's sync
   that follows the tap, at most 20 seconds, so strokes written and text typed just before the tap are in the new
   form. A tap on an older form of a note, still shown by a reMarkable that has not synced, is answered and no longer
