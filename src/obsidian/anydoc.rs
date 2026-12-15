@@ -37,11 +37,102 @@ pub fn read_pdf(pdf: &[u8], text: bool) -> Result<PdfPages> {
         bail!("this PDF has no pages; nothing is changed");
     }
     let mut out = PdfPages { sizes: Vec::new(), texts: Vec::new() };
-    for (n, page) in &pages {
+    for page in pages.values() {
         out.sizes.push(shown_size(&doc, *page));
-        out.texts.push(if text { doc.extract_text(&[*n]).unwrap_or_default() } else { String::new() });
+        out.texts.push(if text { page_text(&doc, *page) } else { String::new() });
     }
     Ok(out)
+}
+
+/// The text of a PDF page, in the order it is written, one line of the page to a line. A move to a new line (by `Td`,
+/// `TD`, `T*`, `Tm`, `'` or `"`) starts one, a gap of more than about two lines leaves an empty line between, and
+/// text written further along the same line (a bold word, the next run) joins it. lopdf's `extract_text` starts a
+/// line only at `T*` and at the end of a text object, so a page that writes each line with `Tm` (as the reMarkable's
+/// export and this server's do) came out as one line.
+pub fn page_text(doc: &lopdf::Document, page: lopdf::ObjectId) -> String {
+    use lopdf::content::Content;
+    use lopdf::Object;
+    let Ok(fonts) = doc.get_page_fonts(page) else { return String::new() };
+    let encodings: HashMap<Vec<u8>, lopdf::Encoding> = fonts.into_iter().filter_map(|(name, font)| Some((name, font.get_font_encoding(doc).ok()?))).collect();
+    let Ok(data) = doc.get_page_content_with_limit(page, 64 << 20) else { return String::new() };
+    let Ok(content) = Content::decode(&data) else { return String::new() };
+    let num = |o: &Object| o.as_float().map(f64::from).ok();
+    let (mut out, mut enc, mut size) = (String::new(), None, 12.0_f64);
+    // the line matrix's place across its direction and its scale (user space), and where text was last shown
+    let (mut at, mut scale, mut shown): (f64, f64, Option<f64>) = (0.0, 1.0, None);
+    // text shown at `at`: on the line of the text before it, or on a new line (an empty one between after a gap)
+    let place = |out: &mut String, shown: Option<f64>, at: f64, size: f64| {
+        let Some(was) = shown else { return };
+        let gap = (was - at).abs();
+        if gap > 0.3 * size && !out.ends_with('\n') {
+            out.push('\n');
+            if gap > 2.2 * size {
+                out.push('\n');
+            }
+        }
+    };
+    for op in &content.operations {
+        let o = &op.operands;
+        match op.operator.as_str() {
+            "Tf" => {
+                enc = o.first().and_then(|n| n.as_name().ok()).and_then(|n| encodings.get(n));
+                size = o.get(1).and_then(num).map(f64::abs).filter(|s| *s > 0.0).unwrap_or(size);
+            }
+            // a text object starts at the page's origin
+            "BT" => (at, scale) = (0.0, 1.0),
+            "Tm" => {
+                let v: Vec<f64> = o.iter().filter_map(num).collect();
+                if v.len() == 6 {
+                    scale = v[0].hypot(v[1]).max(1e-9);
+                    at = (-v[1] * v[4] + v[0] * v[5]) / scale;
+                }
+            }
+            "Td" | "TD" => at += o.get(1).and_then(num).unwrap_or(0.0) * scale,
+            // to the next line, by a leading that is not followed here
+            "T*" | "'" | "\"" => {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                shown = None;
+            }
+            _ => {}
+        }
+        let Some(e) = enc else { continue };
+        let mut show = |out: &mut String, bytes: &[u8]| {
+            if let Ok(t) = lopdf::Document::decode_text(e, bytes) {
+                place(out, shown, at, size * scale);
+                shown = Some(at);
+                out.push_str(&t);
+            }
+        };
+        match op.operator.as_str() {
+            "Tj" | "'" => {
+                if let Some(Object::String(b, _)) = o.last() {
+                    show(&mut out, b);
+                }
+            }
+            "\"" => {
+                if let Some(Object::String(b, _)) = o.get(2) {
+                    show(&mut out, b);
+                }
+            }
+            "TJ" => {
+                for item in o.first().and_then(|a| a.as_array().ok()).into_iter().flatten() {
+                    match item {
+                        Object::String(b, _) => show(&mut out, b),
+                        // a wide step back is a space the PDF did not write as one
+                        x => {
+                            if num(x).is_some_and(|n| n < -200.0) && !out.is_empty() && !out.ends_with([' ', '\n']) {
+                                out.push(' ');
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out.trim_end().to_string()
 }
 
 /// A key of a page, or of a page tree node above it: what a page does not state it takes from its parents.
@@ -193,11 +284,42 @@ impl Engine {
 
     /// The switch of a document that is not a sent note, asked for from the reMarkable's menu. None: the
     /// reMarkable has no such document.
+    /// What a switch of a document that is not a sent note would do, refused as `switch_plain` refuses it: None when
+    /// the reMarkable has no such document, else (the form it becomes, whether that changes anything, what to say
+    /// when it does not).
+    pub fn plain_switch_want(&self, id: &str, to: &str) -> Result<Option<(String, bool, String)>> {
+        let Some(node) = self.listing.by_id.get(id).filter(|_| self.listing.has_id(id)) else {
+            // a reMarkable that has not synced since the switch still shows the document it replaced
+            return Ok(self.state.switched.values().find(|s| s.replaced == id).map(|s| (s.mode.clone(), false, "switched already; the reMarkable brings the new document at its next sync".to_string())));
+        };
+        if let Some(s) = self.state.switched.values().find(|s| s.id != id && s.taken.iter().any(|t| t == id)) {
+            return Ok(Some((s.mode.clone(), false, "switched already; the reMarkable brings the new document at its next sync".to_string())));
+        }
+        let is = match node.file_type.as_str() {
+            _ if node.folder => bail!("a folder is not switched"),
+            "pdf" => "pdf",
+            "notebook" => "notebook",
+            "epub" => bail!("an ebook is not switched; PDFs and notebooks are"),
+            other => bail!("a document of the kind \"{other}\" is not switched"),
+        };
+        let want = match to {
+            "toggle" if is == "pdf" => "notebook",
+            "toggle" => "pdf",
+            "notebook" | "pdf" => to,
+            other => bail!("a document is switched to \"notebook\" or \"pdf\", not to \"{other}\""),
+        };
+        Ok(Some((want.to_string(), want != is, format!("already a {}", if is == "pdf" { "PDF" } else { "notebook" }))))
+    }
+
     pub fn switch_plain(&mut self, id: &str, to: &str) -> Result<Option<(String, String, bool)>> {
         let Some(node) = self.listing.by_id.get(id).cloned().filter(|_| self.listing.has_id(id)) else {
             // a reMarkable that has not synced since the switch still shows the document it replaced
             return Ok(self.state.switched.values().find(|s| s.replaced == id).map(|s| (s.mode.clone(), "switched already; the reMarkable brings the new document at its next sync".to_string(), false)));
         };
+        // a form an earlier switch took off, sent back by a reMarkable that had not synced: answered, not switched
+        if let Some(s) = self.state.switched.values().find(|s| s.id != id && s.taken.iter().any(|t| t == id)) {
+            return Ok(Some((s.mode.clone(), "switched already; the reMarkable brings the new document at its next sync".to_string(), false)));
+        }
         let is = match node.file_type.as_str() {
             _ if node.folder => bail!("a folder is not switched"),
             "pdf" => "pdf",
@@ -453,6 +575,26 @@ struct InkBack {
     unread: usize,
 }
 
+#[cfg(test)]
+mod text_tests {
+    /// The PDF drawn from a notebook writes each typed line with its own `Tm`; its text reads back line for line,
+    /// with the empty line kept, so Edit as notebook on it types the lines as they were.
+    #[test]
+    fn a_page_s_text_reads_back_line_for_line() {
+        let a = uuid::Uuid::parse_str("aaaaaaaa-0000-4000-8000-00000000000a").unwrap();
+        let typed = "First line with **bold** in it\nSecond line\n\nThird after a gap";
+        let page = super::super::rmtext::page_with_text(typed, &a).unwrap();
+        let (id, pid) = ("d0000000-0000-4000-8000-000000000000", "e0000000-0000-4000-8000-000000000000");
+        let content = serde_json::json!({"fileType": "notebook", "formatVersion": 2, "cPages": {"pages": [{"id": pid, "idx": {"timestamp": "1:2", "value": "ba"}}], "uuids": [{"first": a.to_string(), "second": 1}]}});
+        let files: std::collections::HashMap<String, Vec<u8>> = [(format!("{id}.content"), content.to_string().into_bytes()), (format!("{id}/{pid}.rm"), page)].into_iter().collect();
+        let pdf = crate::pages::render_pdf(&rmapi::export::Archive::from_files(&files)).unwrap();
+        assert_eq!(super::read_pdf(&pdf, true).unwrap().texts, ["First line with bold in it\nSecond line\n\nThird after a gap"]);
+        // a PDF of the test kind, one text object a line, as before
+        let plain = super::test_pdf(&[("One\nTwo", 0)]);
+        assert_eq!(super::read_pdf(&plain, true).unwrap().texts, ["One\nTwo"]);
+    }
+}
+
 /// A PDF of A4 pages for tests: each page's text (none when empty) and its /Rotate.
 #[cfg(test)]
 pub fn test_pdf(pages: &[(&str, i64)]) -> Vec<u8> {
@@ -572,3 +714,4 @@ mod tests {
         assert_eq!(literal_text("file_name and 3 * 4"), "file_name and 3 * 4");
     }
 }
+

@@ -215,6 +215,12 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Switch:** **Edit as notebook** and **Back to PDF** from the reMarkable's menu wait for the reMarkable's sync
+  that follows the tap, at most 20 seconds, so strokes written and text typed just before the tap are in the new
+  form. A tap on an older form of a note, still shown by a reMarkable that has not synced, is answered and no longer
+  makes a document of its own.
+- **Switch:** the text of a PDF made from a notebook reads back line for line, with its empty lines, so a notebook
+  made from it again types the lines as they were instead of one long line.
 - **Switch:** a reMarkable that had not synced since a switch sent back the form it replaced, which then stayed
   beside the new one under the same name. The server now takes it off again at its next pass, keeping what it holds
   as an earlier version of the note (or of the switched document), so nothing written on it is lost. One sent back as

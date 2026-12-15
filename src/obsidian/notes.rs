@@ -976,8 +976,10 @@ impl Engine {
     /// list with its own copy when a sync brings a change, so a PDF's pages and a notebook's would end up in one
     /// document, and a copy that was written on waits in this server's archive under its id, from where the same
     /// notebook comes back.
-    pub async fn switch_note(&mut self, rel: &str, to: &str) -> Result<(String, String, bool)> {
-        let known = self.notes.get(rel).cloned().filter(|k| !k.dropped).ok_or_else(|| anyhow!("this note is not being sent to the reMarkable"))?;
+    /// What a switch of the sent note would make of it, refused as `switch_note` refuses it: (the form it becomes,
+    /// whether that changes anything).
+    fn note_switch_want(&self, rel: &str, to: &str) -> Result<(&'static str, bool)> {
+        let known = self.notes.get(rel).filter(|k| !k.dropped).ok_or_else(|| anyhow!("this note is not being sent to the reMarkable"))?;
         if !self.listing.docs.contains_key(&known.path) {
             bail!("the reMarkable does not have this note yet; try again after its next sync");
         }
@@ -989,16 +991,42 @@ impl Engine {
             bail!("syncing is paused; turn Pause everything off, then switch");
         }
         let is_notebook = known.notebook();
+        let node = known.id.as_ref().and_then(|id| self.listing.by_id.get(id)).or_else(|| self.listing.docs.get(&known.path));
+        let holds_notebook = node.is_some_and(|n| n.file_type == "notebook");
+        let want = match to {
+            "toggle" if is_notebook || holds_notebook => "pdf",
+            "toggle" => "notebook",
+            "notebook" => "notebook",
+            "pdf" => "pdf",
+            other => bail!("a note is switched to \"notebook\" or \"pdf\", not to \"{other}\""),
+        };
+        let changes = (want == "pdf" && (is_notebook || holds_notebook)) || (want == "notebook" && !is_notebook);
+        Ok((want, changes))
+    }
+
+    /// What the reMarkable's menu asking to switch `id` would do, without doing it: None when the reMarkable has no
+    /// such document, else (the form it becomes, whether that changes anything, what to say when it does not).
+    /// Refused as the switch itself would refuse it.
+    pub fn switch_ahead(&self, id: &str, to: &str) -> Result<Option<(String, bool, String)>> {
+        // a form a switch took off first: it shares its place with the note's document, which the place would find
+        if let Some((_, mode)) = self.switched_from(id) {
+            return Ok(Some((mode.to_string(), false, "switched already; the reMarkable brings the new document at its next sync".to_string())));
+        }
+        if let Some(rel) = self.sent_for_doc(id) {
+            let (want, changes) = self.note_switch_want(&rel, to)?;
+            return Ok(Some((want.to_string(), changes, format!("already a {}", if want == "notebook" { "notebook" } else { "PDF" }))));
+        }
+        self.plain_switch_want(id, to)
+    }
+
+    pub async fn switch_note(&mut self, rel: &str, to: &str) -> Result<(String, String, bool)> {
+        let (want, _) = self.note_switch_want(rel, to)?;
+        let known = self.notes.get(rel).cloned().ok_or_else(|| anyhow!("this note is not being sent to the reMarkable"))?;
+        let is_notebook = known.notebook();
         // what the reMarkable holds decides: a notebook whose record says PDF (one restored from an archive made
         // before notebooks kept their record) turns into the PDF of the note as it is now
         let node = known.id.as_ref().and_then(|id| self.listing.by_id.get(id)).cloned().or_else(|| self.listing.docs.get(&known.path).cloned());
         let holds_notebook = node.as_ref().is_some_and(|n| n.file_type == "notebook");
-        let want = match to {
-            "toggle" if is_notebook || holds_notebook => "pdf",
-            "toggle" => "notebook",
-            "notebook" | "pdf" => to,
-            other => bail!("a note is switched to \"notebook\" or \"pdf\", not to \"{other}\""),
-        };
         const DONE: &str = "close the document; the reMarkable brings the new one at its next sync";
         if want == "pdf" && holds_notebook && !is_notebook {
             // drawn on, not merely holding pages: a notebook always has page files
@@ -1025,20 +1053,23 @@ impl Engine {
     /// notebook's. None: the reMarkable has no such document. A document that a switch just replaced, still shown by a reMarkable that has not synced since, is
     /// answered by that switch: whatever the tap asked for, nothing more changes.
     pub async fn switch_document(&mut self, id: &str, to: &str) -> Result<Option<(String, String, bool)>> {
-        if let Some(rel) = self.sent_for_doc(id) {
-            return Ok(Some(self.switch_note(&rel, to).await?));
-        }
+        // a form a switch took off first: it shares its place with the note's document, which the place would find
         if let Some((_, mode)) = self.switched_from(id) {
             return Ok(Some((mode.to_string(), "switched already; the reMarkable brings the new document at its next sync".to_string(), false)));
+        }
+        if let Some(rel) = self.sent_for_doc(id) {
+            return Ok(Some(self.switch_note(&rel, to).await?));
         }
         // any other PDF or notebook
         self.switch_plain(id, to)
     }
 
-    /// The sent note whose last switch took `id` off the reMarkable, and what the note is now ("notebook" or "pdf").
-    /// A reMarkable that has not synced since still shows that document, and a tap on it asks for the switch again.
+    /// The sent note a switch took `id` off the reMarkable for, and what the note is now ("notebook" or "pdf"). A
+    /// reMarkable that has not synced since still shows that document, and a tap on it asks for the switch again.
     pub fn switched_from(&self, id: &str) -> Option<(String, &'static str)> {
-        let (rel, k) = self.notes.iter().find(|(_, k)| !k.dropped && k.replaced.as_deref() == Some(id))?;
+        // any form a switch took off, not only the last: a reMarkable that had not synced may still show an older one,
+        // and it must never be switched as a document of its own
+        let (rel, k) = self.notes.iter().find(|(_, k)| !k.dropped && k.id.as_deref() != Some(id) && (k.replaced.as_deref() == Some(id) || k.taken.iter().any(|t| t == id)))?;
         Some((rel.clone(), if k.notebook() { "notebook" } else { "pdf" }))
     }
 
