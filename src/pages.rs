@@ -10,7 +10,7 @@ use rmapi::fonts::Fonts;
 use rmapi::lines::Page;
 use rmapi::templates::Templates;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 
 static TEMPLATES: OnceLock<Templates> = OnceLock::new();
 
@@ -30,35 +30,102 @@ pub fn templates_dir() -> PathBuf {
     templates().dir().map(Path::to_path_buf).unwrap_or_default()
 }
 
-static FONTS: OnceLock<(PathBuf, Option<Fonts>)> = OnceLock::new();
+/// The fonts folder and the set read from it, read again whenever a font is added or removed.
+static FONTS: OnceLock<(PathBuf, RwLock<FontSet>)> = OnceLock::new();
 
-/// Set once at start: `fonts` in the data folder, beside `templates`. The owner may place their own copies of the
-/// reMarkable's fonts there; typed text is then set in them instead of the free fonts the rmapi library ships.
+/// The fonts in use: the owner's, read from the folder, or the free ones when there is no folder.
+#[derive(Clone)]
+pub struct FontSet(Option<Arc<Fonts>>);
+
+impl std::ops::Deref for FontSet {
+    type Target = Fonts;
+    fn deref(&self) -> &Fonts {
+        self.0.as_deref().unwrap_or_else(|| Fonts::free())
+    }
+}
+
+/// Set at start: `fonts` in the data folder, beside `templates`. The owner may place their own copies of the
+/// reMarkable's fonts there, or add them in the web ui; typed text is then set in them instead of the free fonts the
+/// rmapi library ships.
 pub fn init_fonts(data_dir: &Path) {
     let dir = data_dir.join("fonts");
-    let _ = FONTS.set((dir.clone(), own_fonts(&dir)));
+    let _ = FONTS.set((dir.clone(), RwLock::new(own_fonts(&dir))));
 }
 
-/// The owner's fonts in `dir`; none when there is no such folder, the usual case, which is not worth a warning.
-fn own_fonts(dir: &Path) -> Option<Fonts> {
-    dir.exists().then(|| Fonts::from_dir(dir))
+/// The owner's fonts in `dir`; the free ones when there is no such folder, the usual case, which is not worth a
+/// warning.
+fn own_fonts(dir: &Path) -> FontSet {
+    FontSet(dir.exists().then(|| Arc::new(Fonts::from_dir(dir))))
 }
 
-fn fonts_set() -> &'static (PathBuf, Option<Fonts>) {
+fn fonts_set() -> &'static (PathBuf, RwLock<FontSet>) {
     FONTS.get_or_init(|| {
         let dir = PathBuf::from(std::env::var("DATADIR").unwrap_or_else(|_| "data".into())).join("fonts");
-        (dir.clone(), own_fonts(&dir))
+        (dir.clone(), RwLock::new(own_fonts(&dir)))
     })
 }
 
 /// The fonts typed text is set in: the free fonts, with the owner's own in their place.
-pub fn fonts() -> &'static Fonts {
-    fonts_set().1.as_ref().unwrap_or_else(|| Fonts::free())
+pub fn fonts() -> FontSet {
+    fonts_set().1.read().unwrap().clone()
 }
 
 /// The fonts folder.
 pub fn fonts_dir() -> &'static Path {
     &fonts_set().0
+}
+
+/// Reads the fonts folder again, after a font was added or removed.
+pub fn reload_fonts() {
+    let (dir, set) = fonts_set();
+    *set.write().unwrap() = own_fonts(dir);
+}
+
+/// The file extensions of a font.
+const FONT_FILES: [&str; 3] = ["ttf", "otf", "ttc"];
+
+/// Whether `file` is a plain name of a font file, with nothing of a path in it.
+pub fn font_file_name(file: &str) -> bool {
+    let ext = file.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
+    !file.is_empty() && !file.starts_with('.') && !file.contains(['/', '\\']) && FONT_FILES.contains(&ext.as_str())
+}
+
+/// The font files in `dir`, by name, with the face each one sets (`None`: not one of the faces typed text uses, or
+/// another file sets that face).
+pub fn font_files_in(dir: &Path) -> Vec<(String, Option<rmapi::fonts::Face>)> {
+    let used = own_fonts(dir);
+    let mut out: Vec<_> = std::fs::read_dir(dir)
+        .map(|r| r.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| font_file_name(n)).collect())
+        .unwrap_or_else(|_| Vec::new())
+        .into_iter()
+        .map(|name: String| {
+            let face = used.found().iter().find(|(_, p)| p.file_name().is_some_and(|f| f == name.as_str())).map(|(f, _)| *f);
+            (name, face)
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// Adds a font file to `dir` when it is one of the reMarkable's faces typed text uses: the faces it sets. A file of
+/// that name is replaced. What is not such a face is refused with the reason, and nothing is written.
+pub fn add_font_in(dir: &Path, file: &str, data: &[u8]) -> std::result::Result<Vec<rmapi::fonts::Face>, String> {
+    if !font_file_name(file) {
+        return Err("not a .ttf, .otf or .ttc file".into());
+    }
+    // rmapi reads what a file is: it is tried alone in a folder of its own first
+    let trial = std::env::temp_dir().join(format!("rmfakecloud-font-{}", uuid::Uuid::new_v4()));
+    let faces: std::io::Result<Vec<_>> = std::fs::create_dir_all(&trial)
+        .and_then(|()| std::fs::write(trial.join(file), data))
+        .map(|()| Fonts::from_dir(&trial).found().iter().map(|(f, _)| *f).collect());
+    let _ = std::fs::remove_dir_all(&trial);
+    let faces = faces.map_err(|e| e.to_string())?;
+    if faces.is_empty() {
+        return Err("not a font of reMarkable Sans or reMarkable Serif that typed text uses".into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    crate::storage::write_atomic(&dir.join(file), data).map_err(|e| e.to_string())?;
+    Ok(faces)
 }
 
 /// A face as people name it: `SansMedium` is "Sans Medium".
@@ -76,7 +143,7 @@ pub fn face_name(face: rmapi::fonts::Face) -> String {
 
 /// Reads a `.rm` page with its typed text laid out in [`fonts`].
 pub fn parse_page(data: &[u8]) -> rmapi::Result<Page> {
-    rmapi::lines::parse_with(data, fonts())
+    rmapi::lines::parse_with(data, &fonts())
 }
 
 /// `RM_PAGE_SIZE=954x1696`: the paper assumed for pages and documents that do not state theirs.
@@ -96,7 +163,7 @@ pub fn sheet_ops(template: &str, paper: Paper, page: Option<&Page>, landscape: b
 
 /// The document as a PDF with everything drawn on it, every page kept.
 pub fn render_pdf(a: &Archive) -> Result<Vec<u8>> {
-    Ok(rmapi::export::render_with(a, templates(), fonts(), &Options { all_pages: true, paper: configured_paper(), ..Default::default() })?)
+    Ok(rmapi::export::render_with(a, templates(), &fonts(), &Options { all_pages: true, paper: configured_paper(), ..Default::default() })?)
 }
 
 /// The files of a synced document that the export reads.
@@ -125,6 +192,27 @@ pub(crate) mod tests {
         assert_eq!(super::face_name(Face::Sans), "Sans");
         assert_eq!(super::face_name(Face::SansBoldItalic), "Sans Bold Italic");
         assert_eq!(super::face_name(Face::SerifItalic), "Serif Italic");
+    }
+
+    #[test]
+    fn a_font_is_added_only_when_it_is_a_face_typed_text_uses() {
+        use rmapi::fonts::Face;
+        let dir = tempfile::tempdir().unwrap();
+        let fonts = dir.path().join("fonts");
+        // a free font renamed as the owner's copy stands in for one (no reMarkable font is used)
+        let stand_in = std::fs::read(format!("{}/tests/fixtures/fonts/IBMPlexSans-Medium.ttf", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        assert_eq!(super::add_font_in(&fonts, "reMarkableSans-Regular.ttf", &stand_in), Ok(vec![Face::Sans]));
+        assert!(super::add_font_in(&fonts, "Other-Regular.ttf", &stand_in).unwrap_err().contains("not a font of reMarkable"));
+        assert!(super::add_font_in(&fonts, "reMarkableSans-Bold.ttf", b"not a font").is_err());
+        assert!(super::add_font_in(&fonts, "../reMarkableSans-Bold.ttf", &stand_in).unwrap_err().contains("not a .ttf"));
+        assert!(super::add_font_in(&fonts, "notes.txt", b"x").is_err());
+        for bad in ["", ".ttf", "..ttf", "a/b.ttf", "a\\b.otf", "font.woff"] {
+            assert!(!super::font_file_name(bad), "{bad}");
+        }
+        assert!(super::font_file_name("reMarkableSerifSmall-Bold.OTF"));
+        assert_eq!(super::font_files_in(&fonts), [("reMarkableSans-Regular.ttf".to_string(), Some(Face::Sans))]);
+        std::fs::write(fonts.join("reMarkableSans-Book.ttf"), &stand_in).unwrap();
+        assert_eq!(super::font_files_in(&fonts)[0], ("reMarkableSans-Book.ttf".to_string(), None));
     }
 
     #[test]
@@ -182,9 +270,9 @@ pub(crate) mod tests {
     #[test]
     fn no_fonts_folder_is_the_free_fonts_without_reading_a_folder() {
         let d = tempfile::tempdir().unwrap();
-        assert!(super::own_fonts(&d.path().join("fonts")).is_none());
+        assert!(super::own_fonts(&d.path().join("fonts")).0.is_none());
         std::fs::create_dir(d.path().join("fonts")).unwrap();
-        assert!(super::own_fonts(&d.path().join("fonts")).is_some_and(|f| f.found().is_empty()));
+        assert!(super::own_fonts(&d.path().join("fonts")).0.is_some_and(|f| f.found().is_empty()));
     }
 
     #[test]

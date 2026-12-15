@@ -53,8 +53,11 @@ content. The history of the original project before this fork is in its
 
 - **Fonts:** the data folder has a `fonts` folder beside `templates`, where the server's owner may place their own
   copies of the reMarkable's fonts; typed text in PDFs is then set in them instead of the free fonts. The log names
-  the folder and how many faces it found, and **Users and server**, **Page templates** lists them. Without the
-  folder, the usual case, the free fonts are used and nothing more is logged.
+  the folder and how many faces it found. Without the folder, the usual case, the free fonts are used and nothing
+  more is logged.
+- **Fonts tab:** **Users and server**, **Fonts**, beside **Page templates**, lists the owner's font files with the
+  face each one sets, adds files (chosen or dropped) and removes them. A font that is none of the faces typed text
+  uses is refused and named. The next PDF is set in the new fonts, without a restart.
 - **Obsidian:** the note says when the text under handwriting has changed a lot. Handwriting stays on its page of
   the PDF when the note is edited; when fewer than half of that page's words are the ones it was written over, the
   page's line in the **Handwriting** section says so.

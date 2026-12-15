@@ -714,13 +714,6 @@ with sync_playwright() as p:
     page.locator("dialog").get_by_role("button", name="Remove").click()
     page.wait_for_selector("text=No templates added yet", timeout=15000)
     check(True, "a template is removed")
-    # the fonts typed text is set in: none of the owner's own on a new server, and the folder they go in
-    fonts = page.locator("section.fonts")
-    check(fonts.get_by_role("heading", name="Fonts").is_visible() and "No fonts of your own" in fonts.inner_text(),
-          "the templates tab says typed text is set in the free fonts")
-    folder = page.evaluate("async () => (await (await fetch('/ui/api/templates')).json()).fonts")
-    check(folder["found"] == [] and folder["folder"].endswith("fonts") and folder["folder"] in fonts.inner_text(),
-          "the fonts folder is named on the tab: %s" % folder)
     # files dropped on the tab are added; what is not a .template file in a dropped folder is left out
     dropped = page.evaluate("""async (text) => {
         const dt = new DataTransfer();
@@ -744,6 +737,30 @@ with sync_playwright() as p:
         row(n).get_by_role("button", name="Remove " + n).click()
         page.locator("dialog").get_by_role("button", name="Remove").click()
         page.wait_for_function("(n) => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes(n))", arg=n, timeout=15000)
+    # the Fonts tab beside Page templates: none of the owner's own on a new server; a font of reMarkable Sans is added
+    # and says which face it sets, another font is refused, and a font is removed. A free font renamed as the owner's
+    # copy stands in for one: no reMarkable font is used.
+    page.get_by_role("tab", name="Fonts").click()
+    page.wait_for_selector("text=No fonts of your own", timeout=15000)
+    folder = page.evaluate("async () => (await (await fetch('/ui/api/fonts')).json()).folder")
+    check(folder.endswith("fonts") and folder in page.inner_text("main"), "the fonts tab names the folder: %s" % folder)
+    import shutil
+    plex = os.path.join(os.path.dirname(__file__), "..", "fixtures", "fonts", "IBMPlexSans-Medium.ttf")
+    own = os.path.join(tmp, "reMarkableSans-Regular.ttf")
+    other = os.path.join(tmp, "Other-Regular.ttf")
+    shutil.copy(plex, own)
+    shutil.copy(plex, other)
+    page.locator("input[type=file][accept='.ttf,.otf,.ttc']").set_input_files([own, other])
+    page.wait_for_selector("tr:has-text('reMarkableSans-Regular.ttf')", timeout=15000)
+    check("Sans" in row("reMarkableSans-Regular.ttf").inner_text(), "an added font says which face it sets")
+    page.wait_for_selector("text=Other-Regular.ttf: not a font of reMarkable", timeout=15000)
+    check(page.locator("tr", has_text="Other-Regular").count() == 0, "a font that is no face typed text uses is refused and named")
+    listed = page.evaluate("async () => (await (await fetch('/ui/api/fonts')).json()).files")
+    check(listed == [{"file": "reMarkableSans-Regular.ttf", "face": "Sans"}], "the server keeps the font: %s" % listed)
+    row("reMarkableSans-Regular.ttf").get_by_role("button", name="Remove reMarkableSans-Regular.ttf").click()
+    page.locator("dialog").get_by_role("button", name="Remove").click()
+    page.wait_for_selector("text=No fonts of your own", timeout=15000)
+    check(True, "a font is removed")
     page.get_by_role("tab", name="Server log").click()
     page.wait_for_selector("pre", timeout=15000)
     check("level=" in page.inner_text("pre"), "admin page shows the server log")

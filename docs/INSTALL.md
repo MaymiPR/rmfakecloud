@@ -124,12 +124,16 @@ scp 'root@10.11.99.1:/usr/share/remarkable/templates/*.template' .
 Then, in the web ui, open **Users and server**, **Page templates**, choose **Add templates** and pick every file it
 copied. They are kept in the `templates` folder of the data folder, and they are reMarkable's: keep them to yourself.
 
-Typed text in PDFs is set in free fonts that come with the server. Beside `templates`, the data folder has a `fonts`
-folder where the server's owner may place their own copies of the reMarkable's fonts as `.ttf`, `.otf` or `.ttc`
-files; typed text is then set in them, and so are the PDFs of notes sent from an Obsidian vault. They are read when
-the server starts, the log names the folder and how many faces it found (`Fonts: /data/fonts (6 faces)`), and
-**Users and server**, **Page templates** lists them. A face the folder lacks stays in the free fonts; the tablet has
-no SemiBold, so that one always does.
+## Fonts
+
+Typed text in PDFs is set in free fonts that come with the server. The server's owner may add their own copies of the
+reMarkable's fonts as `.ttf`, `.otf` or `.ttc` files in the web ui, under **Users and server**, **Fonts**: typed text
+is then set in them, and so are the PDFs of notes sent from an Obsidian vault. The tab says which face each file sets,
+refuses a font that is none of the faces typed text uses, and removes a file; the change holds from the next PDF on.
+The files are kept in the `fonts` folder of the data folder, beside `templates`, where they may also be placed by
+hand; the server reads that folder when it starts, and its log names the folder and how many faces it found
+(`Fonts: /data/fonts (6 faces)`). A face the folder lacks stays in the free fonts; the tablet has no SemiBold, so
+that one always does.
 
 The fonts belong to reMarkable. Copies you make are for your own use on your own installation: do not share them,
 publish them, or commit them to a repository. To get them from your own tablet (checked on software 3.29):
@@ -140,15 +144,15 @@ publish them, or commit them to a repository. To get them from your own tablet (
    two families are not separate files on the tablet: they are built into this program as Qt resources.
 3. Extract the Qt resources from your copy with a general-purpose Qt resource (rcc) extractor that handles
    zstd-compressed entries, or decompress each entry with a zstd tool. The fonts are together in one small tree.
-4. Put these files in the `fonts` folder: `reMarkableSans-Regular.ttf`, `-RegularItalic`, `-Medium`, `-Bold`,
+4. Add these files under **Fonts**, or put them in the `fonts` folder: `reMarkableSans-Regular.ttf`, `-RegularItalic`, `-Medium`, `-Bold`,
    `-BoldItalic`, and `reMarkableSerifSmall-Regular.ttf`, `-RegularItalic`, `-Bold`. The other weights are not used.
 5. Check that a font viewer opens each file and shows the family "reMarkable Sans" or "reMarkable Serif Small". A file
-   that does not open was decompressed wrongly. Restart the server: its log says how many faces it found.
+   that does not open was decompressed wrongly. **Fonts** in the web ui then lists the face each file sets.
 
 After a software update you may repeat this for the newest versions.
 
-**Check:** **Page templates** lists them, and a notebook written on a planner template shows the planner in the web
-ui.
+**Check:** **Page templates** lists the templates, and a notebook written on a planner template shows the planner in
+the web ui. **Fonts** lists the fonts with the face each one sets.
 
 ## Updating
 

@@ -1868,7 +1868,7 @@ pub fn render(prepared: &Prepared, files: &Files, title: &str, text_size: &str) 
 
 /// The PDF, and the text that is on each of its pages.
 pub fn render_pages(prepared: &Prepared, files: &Files, title: &str, text_size: &str) -> Result<(Vec<u8>, Vec<String>)> {
-    render_pages_in(prepared, files, title, text_size, crate::pages::fonts())
+    render_pages_in(prepared, files, title, text_size, &crate::pages::fonts())
 }
 
 /// [`render_pages`] in a set of fonts.
