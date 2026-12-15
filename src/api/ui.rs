@@ -320,7 +320,7 @@ fn tree_from_hash_tree(t: &HashTree) -> Value {
                 name: d.meta.document_name.clone(),
                 typ: d.meta.collection_type.clone(),
                 last_modified: millis_to_time(&d.meta.last_modified),
-                file_type: d.payload_type.clone(),
+                file_type: d.shown_type(),
                 size: d.display_size(),
             })
             .collect(),

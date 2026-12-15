@@ -1709,3 +1709,94 @@ async fn a_notebook_in_the_vault_keeps_its_notes_while_it_is_a_pdf() {
     e.run_once().await.unwrap();
     assert!(e.exists(cover) && !e.notes.notebooks[nb_id].archived && !e.log.iter().any(|l| l.contains("Removal:")), "{:?}", e.log);
 }
+
+/// Without the .pdf (or any page file): what a reMarkable sends of a document it holds only as a name, as it does for
+/// one it offloaded to the cloud.
+fn husk(rmdoc: &[u8]) -> Vec<u8> {
+    use std::io::{Read, Write};
+    let mut zr = zip::ZipArchive::new(std::io::Cursor::new(rmdoc)).unwrap();
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut z = zip::ZipWriter::new(&mut out);
+    for i in 0..zr.len() {
+        let mut f = zr.by_index(i).unwrap();
+        let name = f.name().unwrap().to_string();
+        if name.ends_with(".metadata") || name.ends_with(".content") {
+            let mut buf = Vec::new();
+            f.read_to_end(&mut buf).unwrap();
+            z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(&buf).unwrap();
+        }
+    }
+    z.finish().unwrap();
+    out.into_inner()
+}
+
+/// The reMarkable holds the form a switch replaced until it syncs, and may send it back: whole, or (offloaded) as
+/// its name only. Either way the note has one document on the reMarkable, the new form, and nothing written is lost.
+#[tokio::test]
+async fn the_form_a_switch_replaced_coming_back_is_not_left_beside_the_new_one() {
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, encrypt: true, passphrase: "flow-pass".into(), use_path_obfuscation: true, e2ee_algorithm: "v2".into(), ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    let uid = "erin";
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    e.vault.write(SETTINGS_FILE, serde_json::json!({"send": {"Notes": true}}).to_string().as_bytes(), OLD).await.unwrap();
+    let (note, doc_at) = ("Notes/Back.md", "Obsidian/Notes/Back");
+    e.vault.write(note, b"# Back\nSome text", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    let same_name = |e: &Engine| -> Vec<(String, String, i64)> {
+        let t = st.cached_tree(uid).unwrap();
+        let _ = e;
+        t.docs.iter().filter(|d| d.meta.document_name == "Back" && d.meta.parent != "trash").map(|d| (d.entry.entry_name.clone(), d.payload_type.clone(), d.display_size())).collect()
+    };
+
+    for husk_only in [false, true] {
+        let pdf = e.acc.list().unwrap().docs[doc_at].clone();
+        let parent = pdf.parent.clone();
+        let rmdoc = st.export_rmdoc(uid, &pdf.id).unwrap();
+        assert_eq!(e.switch_note(note, "notebook").await.unwrap().0, "notebook");
+        // the reMarkable, not yet synced, sends the PDF it still holds
+        st.create_from_rmdoc(uid, &parent, &if husk_only { husk(&rmdoc) } else { rmdoc.clone() }, None).unwrap();
+        let key = e.notes[note].key.clone();
+        let earlier = |e: &Engine| e.notes.kept_list(&key).into_iter().filter(|k| k.0.starts_with("pdf-")).count();
+        let before = earlier(&e);
+        e.run_once().await.unwrap();
+        e.run_once().await.unwrap();
+        let docs = same_name(&e);
+        assert_eq!(docs.len(), 1, "one document of the note's name: {docs:?} {:?}", e.log);
+        assert_eq!(docs[0].1, "notebook", "husk {husk_only}: {docs:?} {:?}", e.log);
+        assert!(e.log.iter().any(|l| l.contains("the reMarkable sent back the pdf it was switched from")), "{:?}", e.log);
+        // what it held is kept with the note; a copy of its name only leaves nothing to keep
+        assert_eq!(earlier(&e), before + usize::from(!husk_only), "{:?}", e.notes.kept_list(&key));
+        // it is not taken for the note's copy, gone or moved, by the passes after
+        assert!(!e.log.iter().any(|l| l.contains("ERROR") || l.contains("deleted on the reMarkable")), "{:?}", e.log);
+        assert_eq!(e.switch_note(note, "pdf").await.unwrap().0, "pdf");
+        e.run_once().await.unwrap();
+        let docs = same_name(&e);
+        assert!(docs.len() == 1 && docs[0].1 == "pdf", "{docs:?} {:?}", e.log);
+    }
+
+    // the same for any other PDF: Edit as notebook, then the PDF comes back from the reMarkable
+    let pdf = super::anydoc::test_pdf(&[("A page", 0)]);
+    e.listing = e.acc.list().unwrap();
+    let id = e.acc.put_pdf(&mut e.listing, "Books", "Plain", &pdf).unwrap();
+    let parent = e.listing.by_id[&id].parent.clone();
+    let rmdoc = st.export_rmdoc(uid, &id).unwrap();
+    assert_eq!(e.switch_document(&id, "notebook").await.unwrap().unwrap().0, "notebook");
+    st.create_from_rmdoc(uid, &parent, &rmdoc, None).unwrap();
+    e.run_once().await.unwrap();
+    let plain: Vec<String> = st.cached_tree(uid).unwrap().docs.iter().filter(|d| d.meta.document_name == "Plain").map(|d| d.payload_type.clone()).collect();
+    assert_eq!(plain, ["notebook"], "{:?}", e.log);
+    let key = e.state.switched.iter().find(|(_, s)| s.taken.contains(&id)).map(|(k, _)| k.clone()).unwrap();
+    let kept: Vec<String> = std::fs::read_dir(st.user_path(uid).unwrap().join("switched").join(key)).unwrap().flatten().map(|f| f.file_name().to_string_lossy().to_string()).collect();
+    assert!(kept.iter().any(|f| f.starts_with("pdf-")) && kept.contains(&"pdf.rmdoc".to_string()), "{kept:?}");
+}

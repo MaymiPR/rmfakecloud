@@ -1182,7 +1182,8 @@ impl Engine {
     /// One pass. Its last act is a line at debug level saying what it wrote of its own files: a pass that found
     /// nothing changed writes none.
     pub async fn run_once(&mut self) -> Result<()> {
-        let res = self.pass().await;
+        // on the heap: a pass is a large future, and callers that hold their own (the tests) run out of stack
+        let res = Box::pin(self.pass()).await;
         let now = self.written();
         tracing::debug!("obsidian ({}): pass {}: wrote {} files, {} bytes", self.uid, self.passes, now.0 - self.written_before.0, now.1 - self.written_before.1);
         self.written_before = now;
@@ -1207,6 +1208,10 @@ impl Engine {
             return Err(e.context("a fold of the vault was cut short and could not be finished"));
         }
         self.listing = self.acc.list()?;
+        // before anything finds a document by its place: a copy sent back shares the place of the one that replaced it
+        if !self.settings.paused {
+            self.old_forms_back();
+        }
         self.revive_restored();
         let (folders, notebooks) = self.remarkable_notebooks();
         self.rm_folders = folders.clone();

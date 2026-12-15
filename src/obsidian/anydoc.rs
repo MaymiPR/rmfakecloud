@@ -104,7 +104,74 @@ fn keep_at(dir: &Path, form: &str, data: &[u8]) -> Result<()> {
     crate::storage::write_atomic(&kept_path(dir, form), data)
 }
 
+/// Whether a document's files hold anything of its own: a .pdf, an .epub or a page file. A reMarkable that holds a
+/// document only as its name (offloaded to the cloud) sends its .metadata and .content alone.
+pub fn holds_something(files: &HashMap<String, Vec<u8>>) -> bool {
+    files.keys().any(|n| n.ends_with(".pdf") || n.ends_with(".epub") || n.ends_with(".rm"))
+}
+
 impl Engine {
+    /// A document a switch took off the reMarkable that is there again: a reMarkable that had not synced since the
+    /// switch sent back the copy it still held. It goes off the reMarkable again, so a note or a document has one
+    /// form there. What it holds is kept as an earlier version (with the note's record, or with the switched
+    /// document's other form), so nothing written on it after the switch is lost; one that holds only its name and
+    /// settings is just removed.
+    pub fn old_forms_back(&mut self) {
+        let live = |e: &Self, id: &str| e.listing.by_id.get(id).filter(|n| n.parent != super::account::TRASH).map(|n| n.file_type.clone());
+        let mut back: Vec<(Option<String>, String, String, String)> = Vec::new();
+        for (rel, k) in self.notes.iter().filter(|(_, k)| !k.dropped) {
+            for id in k.taken.iter().filter(|t| Some(t.as_str()) != k.id.as_deref()) {
+                if let Some(form) = live(self, id) {
+                    back.push((Some(rel.clone()), k.key.clone(), id.clone(), form));
+                }
+            }
+        }
+        for (key, s) in &self.state.switched {
+            for id in s.taken.iter().filter(|t| **t != s.id) {
+                if let Some(form) = live(self, id) {
+                    back.push((None, key.clone(), id.clone(), form));
+                }
+            }
+        }
+        for (rel, key, id, form) in back {
+            let form = if form == "notebook" { "notebook" } else { "pdf" };
+            let what = rel.clone().unwrap_or_else(|| self.listing.docs.iter().find(|(_, n)| n.id == id).map(|(p, _)| p.clone()).unwrap_or_else(|| id.clone()));
+            let full = self.acc.files(&id).map(|f| holds_something(&f)).unwrap_or(true);
+            let mut kept = String::new();
+            let res = {
+                let (notes, dir) = (&self.notes, self.switched_dir(&key));
+                self.acc.take_out(&mut self.listing, &id, |data| {
+                    if !full {
+                        return Ok(());
+                    }
+                    kept = match &rel {
+                        Some(_) => notes.keep_earlier(&key, form, data)?,
+                        None => {
+                            let dir = dir.as_ref().map_err(|e| anyhow!("{e}"))?;
+                            std::fs::create_dir_all(dir)?;
+                            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                            let name = format!("{form}-{at}");
+                            crate::storage::write_atomic(&dir.join(format!("{name}.rmdoc")), data)?;
+                            name
+                        }
+                    };
+                    Ok(())
+                })
+            };
+            match res {
+                Ok(()) if full => self.say(format!("Switch: \"{what}\": the reMarkable sent back the {form} it was switched from; it is off the reMarkable again and kept as \"{kept}\"")),
+                Ok(()) => self.say(format!("Switch: \"{what}\": the reMarkable sent back the {form} it was switched from, as its name only; it is off the reMarkable again")),
+                Err(e) => self.say(format!("Switch: \"{what}\": the reMarkable sent back the {form} it was switched from, and it could not be taken off again ({e})")),
+            }
+            self.acc.notify();
+            // the copy sent back and the document that replaced it share a path, which the listing holds once
+            match self.acc.list() {
+                Ok(l) => self.listing = l,
+                Err(e) => self.say(format!("Switch: the reMarkable's documents could not be listed again ({e})")),
+            }
+        }
+    }
+
     /// The folder of what is kept for a switched document.
     fn switched_dir(&self, key: &str) -> Result<PathBuf> {
         if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -152,6 +219,10 @@ impl Engine {
         let (key, mut rec) = known.unwrap_or_else(|| (uuid::Uuid::new_v4().simple().to_string(), Switched { author: uuid::Uuid::new_v4().to_string(), ..Default::default() }));
         let said = if want == "notebook" { self.plain_to_notebook(&key, &mut rec, id, &path)? } else { self.plain_to_pdf(&key, &mut rec, id, &path)? };
         rec.replaced = id.to_string();
+        rec.taken.retain(|t| t != id);
+        rec.taken.push(id.to_string());
+        let over = rec.taken.len().saturating_sub(crate::notes::TAKEN_KEPT);
+        rec.taken.drain(..over);
         rec.mode = want.to_string();
         self.state.switched.insert(key, rec);
         self.listing = self.acc.list()?;

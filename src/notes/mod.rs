@@ -75,6 +75,10 @@ pub struct Record {
     /// before the reMarkable synced) was answered by that switch already
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced: Option<String>,
+    /// every document this server took off the reMarkable for the note's switches, the latest last: a reMarkable
+    /// that had not synced may send one back, and it goes off the reMarkable again
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taken: Vec<String>,
     /// pages added to the note's notebook for what is written on its PDF: page id -> the PDF page's number
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub from_pdf: BTreeMap<String, usize>,
@@ -109,10 +113,14 @@ impl Default for Record {
             force: Default::default(),
             shelf: Default::default(),
             replaced: Default::default(),
+            taken: Default::default(),
             from_pdf: Default::default(),
         }
     }
 }
+
+/// How many of the ids a note's switches took off the reMarkable its record remembers.
+pub const TAKEN_KEPT: usize = 16;
 
 /// A notebook put away by Back to PDF, with what is needed to take it up again.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -142,9 +150,17 @@ impl Record {
 
     /// Forgets everything about editing as a notebook.
     pub fn clear_edit(&mut self) {
-        let keep = Record { key: self.key.clone(), hash: self.hash.clone(), path: self.path.clone(), id: self.id.clone(), dropped: self.dropped, archived: self.archived, replaced: self.replaced.clone(), ..Default::default() };
+        let keep = Record { key: self.key.clone(), hash: self.hash.clone(), path: self.path.clone(), id: self.id.clone(), dropped: self.dropped, archived: self.archived, replaced: self.replaced.clone(), taken: self.taken.clone(), ..Default::default() };
         *self = keep;
     }
+    /// The switch took `id` off the reMarkable.
+    pub fn took(&mut self, id: &str) {
+        self.taken.retain(|t| t != id);
+        self.taken.push(id.to_string());
+        let over = self.taken.len().saturating_sub(TAKEN_KEPT);
+        self.taken.drain(..over);
+    }
+
     pub fn notebook(&self) -> bool {
         self.mode.as_deref() == Some("notebook")
     }
@@ -459,6 +475,21 @@ impl Notes {
     /// The kept form of a note, if one is kept.
     pub fn kept(&self, key: &str, form: &str) -> Option<Vec<u8>> {
         std::fs::read(self.kept_dir(key).ok()?.join(format!("{form}.rmdoc"))).ok()
+    }
+
+    /// Keeps `data` as an earlier version of a form ("pdf-1765600000"), leaving the current one as it is.
+    pub fn keep_earlier(&self, key: &str, form: &str, data: &[u8]) -> anyhow::Result<String> {
+        let dir = self.kept_dir(key)?;
+        std::fs::create_dir_all(&dir)?;
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let mut name = format!("{form}-{at}");
+        let mut n = 1;
+        while dir.join(format!("{name}.rmdoc")).exists() {
+            n += 1;
+            name = format!("{form}-{at}-{n}");
+        }
+        crate::storage::write_atomic(&dir.join(format!("{name}.rmdoc")), data)?;
+        Ok(name)
     }
 
     /// Forgets a kept form: it is back on the reMarkable.

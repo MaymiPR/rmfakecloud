@@ -415,6 +415,8 @@ impl Engine {
                     record.path = old.clone();
                     record.shelf = None;
                     record.replaced = Some(id.clone());
+                    record.taken = known.taken.clone();
+                    record.took(&id);
                     self.notes.text.insert(rel.to_string(), shelf.base.clone());
                     self.notes.insert(rel.to_string(), record);
                     let from_pdf = self.pdf_ink_to_pages(rel).await;
@@ -441,6 +443,7 @@ impl Engine {
         known.seen = Some(String::new());
         known.tries = Some(0);
         known.id = Some(new_id);
+        known.took(&id);
         known.replaced = Some(id);
         known.pushed = Some(rmtext::shown_text(&first)?);
         if first != remarkable_md {
@@ -622,6 +625,9 @@ impl Engine {
         k.path = new_path;
         k.id = id;
         k.shelf = shelf;
+        if let Some(was) = &was {
+            k.took(was);
+        }
         k.replaced = was;
         self.notes.text.remove(rel);
         self.say(format!("Edit: {rel}: a PDF again{note_kept}{carried}"));
