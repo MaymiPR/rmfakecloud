@@ -1834,11 +1834,11 @@ async fn a_switched_note_deleted_in_obsidian_leaves_nothing_behind() {
     assert!(!e.log.iter().any(|l| l.contains("Archive:") || l.contains("ERROR")), "{:?}", e.log);
 }
 
-/// A switch that cannot be done changes nothing: a notebook whose handwriting cannot be taken off a page (strokes in
-/// a group inside their layer, as software 3.29 writes grouped strokes) stays the one document of its name, and the
-/// PDF kept for it is not brought back beside it. It once was, and the reMarkable showed both.
+/// A notebook whose strokes sit in a group inside their layer, as software 3.29 writes grouped strokes, switches back
+/// to a PDF: its handwriting comes off the pages, it becomes the one document of its name, and no notebook is left
+/// beside it. Once such a switch was refused, and before that the reMarkable showed both forms.
 #[tokio::test]
-async fn a_switch_that_cannot_be_done_changes_nothing() {
+async fn a_notebook_with_grouped_strokes_switches_to_a_pdf() {
     let url = match std::env::var("RM_TEST_COUCHDB") {
         Ok(url) => url,
         Err(_) => super::fakecouch::start().await,
@@ -1874,15 +1874,14 @@ async fn a_switch_that_cannot_be_done_changes_nothing() {
         let page = files.keys().find(|n| n.ends_with(".rm")).unwrap().clone();
         e.acc.put_files(&nb.id, &[(page.clone(), super::carry::nested_page(&ink))]).unwrap();
         e.listing = e.acc.list().unwrap();
-        let before = e.acc.files(&nb.id).unwrap();
-        // refused while the reMarkable waits for the answer, with the reason
-        let ahead = e.switch_ahead(&nb.id, "pdf").unwrap_err().to_string();
-        assert!(ahead.contains("could not be taken off the page"), "{ahead}");
+        // accepted while the reMarkable waits for the answer, then carried out
+        let ahead = e.switch_ahead(&nb.id, "pdf");
+        assert!(ahead.is_ok(), "kept {kept}: {ahead:?} {:?}", e.log);
         let res = e.switch_document(&nb.id, "pdf").await;
-        assert!(res.is_err(), "{res:?} {:?}", e.log);
-        let listing = e.acc.list().unwrap();
-        assert_eq!(names(&st), ["notebook"], "kept {kept}: {:?}", e.log);
-        assert!(listing.docs["Grouped"].id == nb.id && e.acc.files(&nb.id).unwrap() == before, "kept {kept}: the notebook is as it was: {:?}", e.log);
+        assert!(res.as_ref().is_ok_and(|r| r.as_ref().is_some_and(|r| r.2)), "kept {kept}: {res:?} {:?}", e.log);
+        assert_eq!(names(&st), ["pdf"], "kept {kept}: {:?}", e.log);
+        assert!(!e.log.iter().any(|l| l.contains("ERROR") || l.contains("could not be taken off")), "kept {kept}: {:?}", e.log);
+        e.listing = e.acc.list().unwrap();
         e.acc.delete(&mut e.listing, "Grouped").unwrap();
         e.state.switched.clear();
     }

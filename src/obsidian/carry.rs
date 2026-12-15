@@ -300,7 +300,7 @@ mod tests {
 }
 
 /// A v6 page with its strokes moved from "Layer 1" into a group of their own inside it, as software 3.29 writes a
-/// page whose strokes were grouped: `read_strokes` reads them in "Layer 1", and emptying that layer leaves them.
+/// page whose strokes were grouped: `read_strokes` reads them in "Layer 1", and emptying that layer takes them too.
 #[cfg(test)]
 pub fn nested_page(page: &[u8]) -> Vec<u8> {
     let block = |typ: u8, cur: u8, body: &[u8]| {
@@ -341,15 +341,16 @@ pub fn nested_page(page: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod nested {
-    /// Software 3.29 keeps grouped strokes in a group inside their layer. Emptying the layer does not reach them, so
-    /// taking the handwriting off such a page is refused instead of leaving it half done.
+    /// Software 3.29 keeps grouped strokes in a group inside their layer. Emptying the layer reaches them too, so the
+    /// handwriting comes off such a page whole and the rest of the page stays.
     #[test]
-    fn strokes_in_a_nested_group_are_refused_not_lost() {
+    fn strokes_in_a_nested_group_are_taken_off_the_page() {
         let raw = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
         let page = super::nested_page(&raw);
         let strokes = rmapi::ink::read_strokes(&page).unwrap();
         assert!(strokes.len() == rmapi::ink::read_strokes(&raw).unwrap().len() && strokes.iter().all(|s| s.layer == "Layer 1"));
-        assert!(super::without_ink(&page, uuid::Uuid::new_v4()).is_err());
+        let bare = super::without_ink(&page, uuid::Uuid::new_v4()).unwrap();
+        assert!(rmapi::ink::read_strokes(&bare).unwrap().is_empty());
         assert!(super::without_ink(&raw, uuid::Uuid::new_v4()).is_ok());
     }
 }

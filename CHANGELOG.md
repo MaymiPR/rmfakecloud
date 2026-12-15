@@ -215,10 +215,11 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
-- **Switch:** a switch that cannot be done changes nothing. Back to PDF on a notebook whose handwriting cannot be
-  taken off a page (strokes grouped inside their layer, as software 3.29 writes them) is refused when the menu asks,
-  with the reason, and no longer brings the kept PDF back beside the notebook. A refused switch answers 422 with
-  its reason instead of 404, which the menu showed as "Not a note sent from Obsidian".
+- **Switch:** Back to PDF works on a notebook whose strokes are grouped inside their layer, as software 3.29 writes
+  them: their handwriting comes off the pages whole (rmapi-rs 9c3f07b). A switch that still cannot be done changes
+  nothing: it is refused when the menu asks, with the reason, and no longer brings the kept PDF back beside the
+  notebook. A refused switch answers 422 with its reason instead of 404, which the menu showed as "Not a note sent
+  from Obsidian".
 - **Documents:** a document the server holds only as its `.metadata` lists as empty, says why when opened, and is
   logged with what its index holds.
 - **Obsidian:** a highlighter stroke in the tablet's laid-over colour (id 8) is drawn at a quarter strength in the
