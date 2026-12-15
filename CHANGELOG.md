@@ -91,6 +91,9 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Obsidian:** a notebook sent to the vault as PNG pages in one email is one note in `Inbox/reMarkable/` that
+  shows its pages in order, with the images in a folder of the same name beside it, instead of one file per page. A
+  single image and a PDF arrive as before.
 - **Pens:** ink in PDFs and in the vault's page images takes its colours from the tablet's own palette: red, green,
   pink, cyan, purple and the yellows change, pale blue, orange and light grey are no longer black, and a highlighter
   in colour 8 lies over the page at a quarter strength. The pens keep the look of the tablet's PDF export, each solid
