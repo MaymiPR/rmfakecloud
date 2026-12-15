@@ -110,6 +110,31 @@ pub struct Hub {
     clients: Mutex<HashMap<String, Vec<Client>>>,
     next_id: AtomicU64,
     pushes: Mutex<HashMap<String, Vec<Push>>>,
+    traffic: Mutex<HashMap<String, Traffic>>,
+}
+
+/// What a user's devices last did on the sync API: when one asked for the root hash, when a write (a file or the
+/// root) last ended, and how many writes are under way.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Traffic {
+    pub asked: Option<std::time::Instant>,
+    pub wrote: Option<std::time::Instant>,
+    pub writing: usize,
+}
+
+/// A write under way on the sync API; it ends when this is dropped.
+pub struct Writing<'a> {
+    hub: &'a Hub,
+    uid: String,
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        let mut all = self.hub.traffic.lock().unwrap();
+        let t = all.entry(std::mem::take(&mut self.uid)).or_default();
+        t.writing = t.writing.saturating_sub(1);
+        t.wrote = Some(std::time::Instant::now());
+    }
 }
 
 /// A device id short enough for a log line.
@@ -136,6 +161,19 @@ fn nano_id() -> String {
 impl Hub {
     pub fn new() -> Arc<Hub> {
         Arc::new(Hub::default())
+    }
+
+    /// A device of the user starts writing a file or the root; the write ends when the result is dropped.
+    pub fn writing(&self, uid: &str) -> Writing<'_> {
+        let mut all = self.traffic.lock().unwrap();
+        let t = all.entry(uid.to_string()).or_default();
+        t.writing += 1;
+        t.wrote = Some(std::time::Instant::now());
+        Writing { hub: self, uid: uid.to_string() }
+    }
+
+    pub fn traffic(&self, uid: &str) -> Traffic {
+        self.traffic.lock().unwrap().get(uid).copied().unwrap_or_default()
     }
 
     pub fn client_count(&self) -> usize {
@@ -194,6 +232,7 @@ impl Hub {
     /// A device of the user asked for the root hash: logged against each sync push it has not answered yet, with
     /// how long after the push it came.
     pub fn root_asked(&self, uid: &str, device_id: &str) {
+        self.traffic.lock().unwrap().entry(uid.to_string()).or_default().asked = Some(std::time::Instant::now());
         let mut all = self.pushes.lock().unwrap();
         let Some(list) = all.get_mut(uid) else { return };
         expire(list);
@@ -397,6 +436,20 @@ mod tests {
             hub.notify_sync("u", "web");
         }
         assert_eq!(hub.waiting_pushes("u"), PUSHES_KEPT);
+    }
+
+    #[test]
+    fn traffic_follows_root_requests_and_writes() {
+        let hub = Hub::new();
+        assert!(hub.traffic("u").asked.is_none() && hub.traffic("u").wrote.is_none());
+        hub.root_asked("u", "dev-a");
+        assert!(hub.traffic("u").asked.is_some() && hub.traffic("other").asked.is_none());
+        {
+            let _w = hub.writing("u");
+            assert_eq!(hub.traffic("u").writing, 1);
+        }
+        let t = hub.traffic("u");
+        assert!(t.writing == 0 && t.wrote.is_some_and(|w| w >= t.asked.unwrap()));
     }
 
     #[tokio::test]

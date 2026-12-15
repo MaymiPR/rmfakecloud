@@ -46,20 +46,43 @@ const AFTER_SYNC: Duration = Duration::from_secs(5);
 /// How long a switch asked for from the reMarkable's menu waits for the reMarkable's sync before it is carried out
 /// without it.
 const HOLD_AT_MOST: Duration = Duration::from_secs(20);
+/// The menu starts the reMarkable's sync just before it asks for a switch: a sync this long before the request counts.
+const LOOK_BACK: Duration = Duration::from_secs(3);
+/// A reMarkable that asked for the root hash and wrote nothing for this long has nothing to send.
+const QUIET: Duration = Duration::from_secs(2);
+/// How often a held switch is looked at, to carry it out as soon as it is due.
+const HELD_TICK: Duration = Duration::from_millis(250);
 
-/// A switch the reMarkable's menu asked for, held until the reMarkable has synced: the menu asks before the
-/// reMarkable has sent what was just written or typed in the document, and asks it to sync after the answer.
+/// A switch the reMarkable's menu asked for, held until the reMarkable has synced: the menu starts a sync and asks
+/// for the switch while that sync may still be sending what was just written or typed in the document.
 struct Held {
     id: String,
     to: String,
+    /// when the request arrived
     at: std::time::Instant,
     rid: String,
 }
 
-/// Whether a switch asked for at `at` is carried out now: once the reMarkable synced after it, or after
-/// [`HOLD_AT_MOST`] without a sync.
-fn held_due(at: std::time::Instant, synced: Option<std::time::Instant>, now: std::time::Instant) -> bool {
-    synced.is_some_and(|s| s > at) || now.saturating_duration_since(at) >= HOLD_AT_MOST
+/// Why a switch asked for at `at` is carried out now, or None while it waits. It is due once the reMarkable
+/// finished a sync (`synced`) from [`LOOK_BACK`] before the request on, or asked for the root hash in that time and
+/// then wrote nothing for [`QUIET`]; never while a write is under way or after a write the reMarkable has not
+/// finished with a sync. Without either it is carried out after [`HOLD_AT_MOST`].
+fn held_due(at: std::time::Instant, synced: Option<std::time::Instant>, t: crate::hub::Traffic, now: std::time::Instant) -> Option<&'static str> {
+    if now.saturating_duration_since(at) >= HOLD_AT_MOST {
+        return Some("no sync came");
+    }
+    if t.writing > 0 {
+        return None;
+    }
+    let from = at.checked_sub(LOOK_BACK).unwrap_or(at);
+    let synced = synced.filter(|s| *s >= from);
+    let asked = t.asked.filter(|a| *a >= from && synced.is_none_or(|s| *a > s));
+    let wrote_after = |x: std::time::Instant| t.wrote.is_some_and(|w| w > x);
+    match (synced, asked) {
+        (_, Some(a)) if !wrote_after(a) && now.saturating_duration_since(a) >= QUIET => Some("the reMarkable synced with nothing new"),
+        (Some(s), None) if !wrote_after(s) => Some("the reMarkable synced"),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -307,7 +330,7 @@ impl Manager {
                     }
                 }
                 let e = guard.as_mut().unwrap();
-                carry_out_held(&r, e).await;
+                carry_out_held(&r, &self.hub, e).await;
                 r.passing.store(true, Ordering::SeqCst);
                 let res = e.run_once().await;
                 r.passing.store(false, Ordering::SeqCst);
@@ -365,18 +388,23 @@ impl Manager {
 }
 
 /// Carries out the held switches that are due, each with the account's documents as the reMarkable last sent them.
-async fn carry_out_held(r: &Runner, e: &mut Engine) {
+async fn carry_out_held(r: &Runner, hub: &crate::hub::Hub, e: &mut Engine) {
     let now = std::time::Instant::now();
     let synced = *r.synced.lock().unwrap();
-    let due: Vec<Held> = {
+    let traffic = hub.traffic(&r.uid);
+    let due: Vec<(Held, &str)> = {
         let mut held = r.held.lock().unwrap();
-        let (due, wait): (Vec<Held>, Vec<Held>) = held.drain(..).partition(|h| held_due(h.at, synced, now));
-        *held = wait;
+        let mut due = Vec::new();
+        for h in std::mem::take(&mut *held) {
+            match held_due(h.at, synced, traffic, now) {
+                Some(why) => due.push((h, why)),
+                None => held.push(h),
+            }
+        }
         due
     };
-    for h in due {
+    for (h, after) in due {
         e.begin(h.rid.clone());
-        let after = if synced.is_some_and(|s| s > h.at) { "the reMarkable synced" } else { "no sync came" };
         e.audit(format!("switching document {} to {}, held until {after}", h.id, h.to));
         let res: anyhow::Result<Option<(String, String, bool)>> = async {
             e.refresh_index().await?;
@@ -801,6 +829,7 @@ async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) ->
     if !["notebook", "pdf", "toggle"].contains(&s.to.as_str()) {
         return err(StatusCode::BAD_REQUEST, "\"to\" must be \"notebook\", \"pdf\" or \"toggle\"");
     }
+    let at = std::time::Instant::now();
     let id = document_id(&s.id);
     let rid = format!("menu {}", request_id());
     r.menu_asked(if s.to == "pdf" { "Back to PDF" } else if s.to == "notebook" { "Edit as notebook" } else { "a switch" });
@@ -840,10 +869,20 @@ async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) ->
     if let Ok(Some((mode, true, _))) = &res {
         // the document stays marked as being switched until the held switch is carried out
         r.switching.lock().unwrap().insert(id.clone());
-        r.held.lock().unwrap().push(Held { id: id.clone(), to: mode.clone(), at: std::time::Instant::now(), rid });
-        let r = r.clone();
+        r.held.lock().unwrap().push(Held { id: id.clone(), to: mode.clone(), at, rid });
+        // the runner is woken as soon as the switch is due, not with the next pass
+        let (r, hub) = (r.clone(), app.hub.clone());
         tokio::spawn(async move {
-            tokio::time::sleep(HOLD_AT_MOST + Duration::from_secs(1)).await;
+            loop {
+                tokio::time::sleep(HELD_TICK).await;
+                let synced = *r.synced.lock().unwrap();
+                let traffic = hub.traffic(&r.uid);
+                let now = std::time::Instant::now();
+                let waiting = r.held.lock().unwrap().iter().any(|h| h.at == at);
+                if !waiting || held_due(at, synced, traffic, now).is_some() {
+                    break;
+                }
+            }
             r.wake.notify_one();
         });
     }
@@ -1042,12 +1081,31 @@ mod flows_test;
 mod tests {
     #[test]
     fn a_held_switch_is_carried_out_after_the_sync_or_after_a_while() {
-        let at = std::time::Instant::now();
-        let soon = at + std::time::Duration::from_secs(1);
-        assert!(!super::held_due(at, None, soon), "no sync yet");
-        assert!(!super::held_due(at, Some(at - std::time::Duration::from_secs(1)), soon), "a sync from before the tap");
-        assert!(super::held_due(at, Some(soon), soon), "the reMarkable synced after the tap");
-        assert!(super::held_due(at, None, at + super::HOLD_AT_MOST), "no sync came");
+        use crate::hub::Traffic;
+        let s = std::time::Duration::from_millis;
+        // the request comes 10 s after the server started, so there is room to look back
+        let at = std::time::Instant::now() + s(10_000);
+        let none = Traffic::default();
+        let due = |synced, t, now| super::held_due(at, synced, t, now);
+        assert_eq!(due(None, none, at + s(1000)), None, "no sync yet");
+        assert_eq!(due(Some(at - s(5000)), none, at + s(1000)), None, "a sync from long before the tap");
+        assert_eq!(due(Some(at - s(2000)), none, at), Some("the reMarkable synced"), "the sync the menu started just before the request");
+        assert_eq!(due(Some(at + s(1000)), none, at + s(1000)), Some("the reMarkable synced"), "the reMarkable synced after the tap");
+        assert_eq!(due(None, none, at + super::HOLD_AT_MOST), Some("no sync came"));
+        // asked for the root hash and wrote nothing: due once it stayed quiet
+        let asked = Traffic { asked: Some(at - s(500)), ..none };
+        assert_eq!(due(None, asked, at + s(1000)), None, "still within the quiet time");
+        assert_eq!(due(None, asked, at + s(1600)), Some("the reMarkable synced with nothing new"));
+        // a write after the root hash waits for the sync that ends it, and none is due while one is under way
+        let wrote = Traffic { asked: Some(at - s(500)), wrote: Some(at + s(200)), writing: 0 };
+        assert_eq!(due(None, wrote, at + s(5000)), None, "written, not yet synced");
+        assert_eq!(due(Some(at + s(300)), wrote, at + s(5000)), Some("the reMarkable synced"), "the sync after the write");
+        let busy = Traffic { writing: 1, ..wrote };
+        assert_eq!(due(Some(at + s(300)), busy, at + s(5000)), None, "never while the reMarkable writes");
+        // a root request after an earlier sync: that sync no longer counts, the new one has to finish or stay quiet
+        let again = Traffic { asked: Some(at + s(100)), ..none };
+        assert_eq!(due(Some(at - s(1000)), again, at + s(1000)), None, "a new sync has begun");
+        assert_eq!(due(Some(at - s(1000)), again, at + s(2200)), Some("the reMarkable synced with nothing new"));
     }
 
     use super::*;

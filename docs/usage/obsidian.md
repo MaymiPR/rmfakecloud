@@ -260,6 +260,11 @@ The entry asks for what the document becomes, a notebook or a PDF, so a tap repe
 changes nothing more. Each switch puts a new document in the place of the old one, which the reMarkable brings at its
 next sync: close the document that was held.
 
+The server checks a switch at once and carries it out once the reMarkable has sent what was written in the document
+just before the tap: after its sync ends (a sync that ended up to 3 seconds before the request counts, since the
+entry starts one first), or once it asked for the root hash and wrote nothing for 2 seconds. Nothing is converted
+while the reMarkable is writing. Without a sync the switch is carried out after 20 seconds.
+
 While **Pause everything** is on, nothing is switched, since a notebook made then would not be kept in step with its
 note. A switch that cannot finish, for example because the vault does not answer, leaves the note as it was, or sends
 its PDF again at the next sync.

@@ -215,6 +215,10 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Switch:** a switch from the reMarkable's menu with nothing left to send finishes in a few seconds instead of
+  waiting 20: a reMarkable that asked for the root hash and wrote nothing for 2 seconds has synced, a sync that
+  ended up to 3 seconds before the request counts, and the switch starts as soon as it is due. Nothing is converted
+  while the reMarkable is writing.
 - **Switch:** Back to PDF works on a notebook whose strokes are grouped inside their layer, as software 3.29 writes
   them: their handwriting comes off the pages whole (rmapi-rs 9c3f07b). A switch that still cannot be done changes
   nothing: it is refused when the menu asks, with the reason, and no longer brings the kept PDF back beside the
