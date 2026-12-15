@@ -128,6 +128,19 @@ pub struct Engine {
 }
 
 /// `[\\/:*?"<>|#^\[\]]` become "-", spaces and dots at the ends go.
+/// The document a page image the reMarkable sent belongs to: its name without the extension and a " - page N".
+pub fn document_of_page(file: &str) -> String {
+    let base = base_of(&file.replace('\\', "/")).to_string();
+    let stem = base.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or(base);
+    let lower = stem.to_ascii_lowercase();
+    let cut = lower.rfind(" page ").filter(|i| lower[i + 6..].trim().chars().all(|c| c.is_ascii_digit()) && !lower[i + 6..].trim().is_empty());
+    let name = match cut {
+        Some(i) => stem[..i].trim_end().trim_end_matches(['-', '_', ',']).trim_end().to_string(),
+        None => stem,
+    };
+    if name.is_empty() { "reMarkable pages".into() } else { name }
+}
+
 pub fn safe_name(name: &str) -> String {
     let s: String = name.chars().map(|c| if r#"\/:*?"<>|#^[]"#.contains(c) { '-' } else { c }).collect();
     let s = s.trim().trim_matches('.');
@@ -839,6 +852,46 @@ impl Engine {
         Ok(out)
     }
 
+    /// What one email to the vault brought: more than one image is the pages of one document, written as one note
+    /// that shows them in order ([`Self::save_pages_to_inbox`]); a single image and every other file is written as
+    /// it came ([`Self::save_to_inbox`]). The paths written, the note first.
+    pub async fn save_sent_to_inbox(&mut self, files: &[(String, Vec<u8>)]) -> Result<Vec<String>> {
+        let is_image = |n: &str| n.rsplit_once('.').is_some_and(|(_, e)| ["png", "jpg", "jpeg", "svg"].contains(&e.to_ascii_lowercase().as_str()));
+        let (images, rest): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|(n, _)| is_image(n));
+        if images.len() < 2 {
+            return self.save_to_inbox(files).await;
+        }
+        let mut out = self.save_pages_to_inbox(&document_of_page(&images[0].0), &images).await?;
+        out.extend(self.save_to_inbox(&rest).await?);
+        Ok(out)
+    }
+
+    /// The pages of one document as one note, `Inbox/reMarkable/<name>.md`, that embeds them in order, one a line,
+    /// with the images in a folder beside it, `Inbox/reMarkable/<name>/page 1.png` and on. A name taken by a note or
+    /// a folder puts the same number on both. The paths written, the note first.
+    pub async fn save_pages_to_inbox(&mut self, name: &str, pages: &[(String, Vec<u8>)]) -> Result<Vec<String>> {
+        let name = safe_name(base_of(&name.replace('\\', "/")));
+        let mut stem = name.clone();
+        let mut n = 2;
+        while self.exists(&join(INBOX, &format!("{stem}.md"))) || self.is_dir(&join(INBOX, &stem)) || self.exists(&join(INBOX, &stem)) {
+            stem = format!("{name} {n}");
+            n += 1;
+        }
+        let (note, folder) = (join(INBOX, &format!("{stem}.md")), join(INBOX, &stem));
+        let mut paths = Vec::new();
+        for (i, (page, data)) in pages.iter().enumerate() {
+            let ext = page.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_else(|| "png".into());
+            let path = join(&folder, &format!("page {}.{ext}", i + 1));
+            self.write(&path, data).await?;
+            paths.push(path);
+        }
+        let body: String = paths.iter().map(|p| format!("![[{p}]]\n")).collect();
+        self.write(&note, body.as_bytes()).await?;
+        self.say(format!("Inbox: {note} came from the reMarkable, {} page(s) in {folder}", paths.len()));
+        paths.insert(0, note);
+        Ok(paths)
+    }
+
     /// A page the reMarkable shared to the vault inbox: its image, and a note beside it that shows it, with the
     /// text that came with it. The paths of the image and the note.
     pub async fn save_page_to_inbox(&mut self, png: &[u8], text: &str) -> Result<(String, String)> {
@@ -1404,6 +1457,11 @@ mod tests {
     fn names() {
         assert_eq!(safe_name(" a/b:c?. "), "a-b-c-");
         assert_eq!(safe_name(" .. "), "Untitled");
+        assert_eq!(document_of_page("Untitled - page 1.png"), "Untitled");
+        assert_eq!(document_of_page("Trip plan page 12.png"), "Trip plan");
+        assert_eq!(document_of_page("Sketch.png"), "Sketch");
+        assert_eq!(document_of_page("a page of notes.png"), "a page of notes");
+        assert_eq!(document_of_page(" - page 3.png"), "reMarkable pages");
         assert_eq!(cover_of("reMarkable/Work/Plan"), "reMarkable/Work/Plan/Plan.md");
         assert_eq!(pages_dir("reMarkable/Plan"), "reMarkable/Plan/Plan Pages");
         assert_eq!(keep_both("a\nb\nc", "a\nx\nc"), "a\nb\nx\nc");

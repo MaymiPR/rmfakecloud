@@ -248,7 +248,7 @@ impl Manager {
         };
         e.begin(format!("email {}", request_id()));
         e.audit(format!("asked for: {asked}"));
-        let out = e.save_to_inbox(files).await;
+        let out = e.save_sent_to_inbox(files).await;
         if let Err(x) = &out {
             e.say(format!("Inbox: what the reMarkable sent could not be written: {x:#}"));
         }
