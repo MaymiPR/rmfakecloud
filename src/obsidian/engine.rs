@@ -890,7 +890,8 @@ impl Engine {
             self.write(&path, data).await?;
             paths.push(path);
         }
-        let body: String = paths.iter().map(|p| format!("![[{p}]]\n")).collect();
+        // each page its own paragraph, so Obsidian leaves a gap between the images in both views
+        let body = paths.iter().map(|p| format!("![[{p}]]\n")).collect::<Vec<_>>().join("\n");
         self.write(&note, body.as_bytes()).await?;
         self.say(format!("Inbox: {note} came from the reMarkable, {} page(s) in {ATTACHMENTS}", paths.len()));
         paths.insert(0, note);

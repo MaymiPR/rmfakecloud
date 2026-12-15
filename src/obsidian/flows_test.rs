@@ -1129,7 +1129,7 @@ async fn what_the_tablet_emails_to_the_vault_lands_in_the_inbox() {
     let sent = e.save_sent_to_inbox(&pages).await.unwrap();
     let at = "Inbox/reMarkable/attachments";
     assert_eq!(sent, ["Inbox/reMarkable/Untitled.md".to_string(), format!("{at}/Untitled page 1.png"), format!("{at}/Untitled page 2.png"), "Inbox/reMarkable/Week.pdf".into()]);
-    assert_eq!(e.read_text("Inbox/reMarkable/Untitled.md").await.unwrap(), format!("![[{at}/Untitled page 1.png]]\n![[{at}/Untitled page 2.png]]\n"));
+    assert_eq!(e.read_text("Inbox/reMarkable/Untitled.md").await.unwrap(), format!("![[{at}/Untitled page 1.png]]\n\n![[{at}/Untitled page 2.png]]\n"));
     assert_eq!(e.read(&format!("{at}/Untitled page 2.png")).await.unwrap(), b"p2");
     // the same notebook again: one number after the name of the note and of all its pages
     let again = e.save_sent_to_inbox(&pages[..2]).await.unwrap();

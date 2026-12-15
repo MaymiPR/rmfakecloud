@@ -97,7 +97,7 @@ content. The history of the original project before this fork is in its
 ### Improved
 
 - **Obsidian:** a notebook sent to the vault as PNG pages in one email is one note in `Inbox/reMarkable/` that
-  shows its pages in order, instead of one file per page. The images of every such note go into one folder,
+  shows its pages in order with a gap between them, instead of one file per page. The images of every such note go into one folder,
   `Inbox/reMarkable/attachments/`, which the reMarkable's Import files does not list. A single image and a PDF
   arrive as before.
 - **Pens:** ink in PDFs and in the vault's page images takes its colours from the tablet's own palette: red, green,
