@@ -31,7 +31,7 @@ export default function Archive() {
       <div className="page-head">
         <div>
           <h1>Archive</h1>
-          <p>Archived documents stay on this server and off your tablet. Restore one to get it back on the tablet.</p>
+          <p>Documents kept on this server, off your tablet. Restore puts one back.</p>
         </div>
       </div>
       {items && items.length === 0 && (

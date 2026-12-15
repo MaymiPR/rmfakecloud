@@ -93,9 +93,10 @@ certificate authority, and no device on that network can reach reMarkable's clou
 
 **Check:** **Devices** lists the reMarkable, and the reMarkable's sync status shows no error.
 
-### From a terminal, with "Add a tablet"
+### From a terminal, with "Add a tablet from a computer"
 
-On a reMarkable with SSH and rmfakecloud-proxy installed, **Devices**, **Add a tablet** downloads
+On a reMarkable with SSH and rmfakecloud-proxy installed, **Devices**, **Add a tablet from a computer** (folded below
+the pairing code) downloads
 `homecloud-setup.sh` from this server ([`tablet/setup.sh`](../../tablet/setup.sh) with the reMarkable patches
 added) and shows two commands for a computer: they copy it to `/home/root/` on the reMarkable and run it there with
 the pairing code. The script prints each change and makes it only after `y`:

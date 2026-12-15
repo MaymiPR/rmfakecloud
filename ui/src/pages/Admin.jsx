@@ -217,15 +217,15 @@ function Templates() {
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(false); }} onDrop={drop}>
       <div className="actions" style={{ margin: "0.75rem 0" }}>
         <p className="muted" style={{ margin: 0, marginRight: "auto", maxWidth: "46rem" }}>
-          Notebook pages are drawn over the template they use: lines, grids, planners and the rest. The reMarkable does
-          not sync its templates, so copy them from it once, with the reMarkable connected by USB and developer mode on:
+          Notebook pages are drawn over their template. The reMarkable does not sync templates: copy them once, over USB
+          with developer mode on:
         </p>
         <button className="btn primary" onClick={() => input.current.click()} disabled={busy}><Icon name="upload" />Add templates</button>
         <input ref={input} type="file" accept=".template" multiple hidden onChange={(e) => { add(Array.from(e.target.files)); e.target.value = ""; }} />
       </div>
       <pre className="log" style={{ minHeight: 0 }}>{COPY_COMMAND}</pre>
-      <p className="muted">Then drag the folder you copied them into onto this page, or choose <b>Add templates</b> and pick the
-        <code>.template</code> files. Lines, grids, dots, margins, checklists and hexagons are drawn without them.</p>
+      <p className="muted">Then drop that folder here, or choose <b>Add templates</b>. Lines, grids, dots, margins, checklists
+        and hexagons need none.</p>
       {data && (list.length === 0
         ? <div className="empty"><strong>No templates added yet</strong>Pages that use other templates are drawn on blank paper.</div>
         : (

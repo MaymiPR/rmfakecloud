@@ -94,6 +94,16 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Devices:** the paired devices come first, each with a status dot and when it last synced; below them **Add a
+  device** with the pairing code, and **Add a tablet from a computer** folded away.
+- **Integrations:** the kind of a new integration is chosen in a dropdown.
+- **Paprika settings:** the login is in one box named **Settings**; **The app on the reMarkable** and **Advanced**
+  are folder rows that each open a page.
+- **My files:** a folder shows the size of what it holds, at any depth, and sorts by it; its item count is in the
+  tooltip. The three-dot button of a row is larger, with dots that read as dots.
+- **Sidebar:** the server's dot, then the version; below them the image's channel and build date on one line that
+  does not wrap. The tablet's dot beside the version is gone: **Devices** shows each device's status.
+- The pages' texts are shorter: what to do, and at most a short why.
 - **Obsidian:** a notebook sent to the vault as PNG pages in one email is one note in `Inbox/reMarkable/` that
   shows its pages in order with a gap between them, instead of one file per page. The images of every such note go into one folder,
   `Inbox/reMarkable/attachments/`, which the reMarkable's Import files does not list. A single image and a PDF
