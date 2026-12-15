@@ -21,6 +21,9 @@ pub const ARCHIVE: &str = "Obsidian/Archive";
 pub const VAULT_TRASH: &str = "reMarkable/Trash";
 /// Where what the reMarkable sends to the vault arrives: "Send by email" to the vault address.
 pub const INBOX: &str = "Inbox/reMarkable";
+/// The one folder that holds the page images of the notes [`Engine::save_pages_to_inbox`] makes. The reMarkable's
+/// Import files does not list it.
+pub const ATTACHMENTS: &str = "Inbox/reMarkable/attachments";
 
 /// The vault folder that holds [`INBOX`]: what the reMarkable sends to the vault. It is never sent back.
 pub fn in_inbox(path: &str) -> bool {
@@ -866,28 +869,30 @@ impl Engine {
         Ok(out)
     }
 
-    /// The pages of one document as one note, `Inbox/reMarkable/<name>.md`, that embeds them in order, one a line,
-    /// with the images in a folder beside it, `Inbox/reMarkable/<name>/page 1.png` and on. A name taken by a note or
-    /// a folder puts the same number on both. The paths written, the note first.
+    /// The pages of one document as one note, `Inbox/reMarkable/<name>.md`, that embeds them in order, one a line.
+    /// The images go into the one folder [`ATTACHMENTS`] as `<name> page 1.png` and on. A name taken by a note or by
+    /// any page image puts the same number after the name of the note and of every page. The paths written, the note
+    /// first.
     pub async fn save_pages_to_inbox(&mut self, name: &str, pages: &[(String, Vec<u8>)]) -> Result<Vec<String>> {
         let name = safe_name(base_of(&name.replace('\\', "/")));
+        let ext = |page: &str| page.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_else(|| "png".into());
+        let taken = |e: &Self, stem: &str| e.exists(&join(INBOX, &format!("{stem}.md"))) || pages.iter().enumerate().any(|(i, (p, _))| e.exists(&join(ATTACHMENTS, &format!("{stem} page {}.{}", i + 1, ext(p)))));
         let mut stem = name.clone();
         let mut n = 2;
-        while self.exists(&join(INBOX, &format!("{stem}.md"))) || self.is_dir(&join(INBOX, &stem)) || self.exists(&join(INBOX, &stem)) {
+        while taken(self, &stem) {
             stem = format!("{name} {n}");
             n += 1;
         }
-        let (note, folder) = (join(INBOX, &format!("{stem}.md")), join(INBOX, &stem));
+        let note = join(INBOX, &format!("{stem}.md"));
         let mut paths = Vec::new();
         for (i, (page, data)) in pages.iter().enumerate() {
-            let ext = page.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_else(|| "png".into());
-            let path = join(&folder, &format!("page {}.{ext}", i + 1));
+            let path = join(ATTACHMENTS, &format!("{stem} page {}.{}", i + 1, ext(page)));
             self.write(&path, data).await?;
             paths.push(path);
         }
         let body: String = paths.iter().map(|p| format!("![[{p}]]\n")).collect();
         self.write(&note, body.as_bytes()).await?;
-        self.say(format!("Inbox: {note} came from the reMarkable, {} page(s) in {folder}", paths.len()));
+        self.say(format!("Inbox: {note} came from the reMarkable, {} page(s) in {ATTACHMENTS}", paths.len()));
         paths.insert(0, note);
         Ok(paths)
     }
@@ -909,9 +914,9 @@ impl Engine {
     // ---------------------------------------------------------------- the vault as a tablet's storage
 
     /// Whether the reMarkable may see a vault path: nothing in a folder or a file whose name starts with a dot
-    /// (`.obsidian/`, `.trash/`).
+    /// (`.obsidian/`, `.trash/`), and nothing in [`ATTACHMENTS`], the page images of the inbox's notes.
     pub fn shown_to_tablet(path: &str) -> bool {
-        !path.is_empty() && path.split('/').all(|c| !c.is_empty() && !c.starts_with('.'))
+        !path.is_empty() && path.split('/').all(|c| !c.is_empty() && !c.starts_with('.')) && path != ATTACHMENTS && !path.starts_with(&format!("{ATTACHMENTS}/"))
     }
 
     /// What is directly in the vault folder `dir` ("" for the top), as the reMarkable's "Import files" lists it:
