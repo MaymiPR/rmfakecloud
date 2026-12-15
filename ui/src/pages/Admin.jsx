@@ -242,35 +242,81 @@ function Templates() {
             </tbody>
           </table>
         ))}
-      {data?.fonts && <Fonts fonts={data.fonts} />}
       {over && <div className="drop-hint" role="status">Drop to add the templates in it</div>}
     </div>
   );
 }
 
 // The fonts typed text is set in: the free fonts that come with the server, or the owner's own copies of the
-// reMarkable's, which are placed in the server's fonts folder and read when it starts.
-function Fonts({ fonts }) {
+// reMarkable's, added here. A font is used from the next PDF on.
+function Fonts() {
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [over, setOver] = useState(false);
+  const input = useRef(null);
+  const load = useCallback(() => {
+    apiService.listFonts().then(setData).catch((e) => toast.error(`Could not load the fonts: ${reason(e)}`));
+  }, []);
+  useEffect(load, [load]);
+  const add = async (files) => {
+    if (!files.length) return;
+    setBusy(true);
+    try {
+      const res = await apiService.uploadFonts(files);
+      if (res.saved.length) toast.success(`Added ${res.saved.length} ${res.saved.length === 1 ? "font" : "fonts"}`);
+      for (const f of res.refused) toast.error(`${f.file}: ${f.reason}`);
+    } catch (e) {
+      toast.error(`Could not add the fonts: ${reason(e)}`);
+    }
+    setBusy(false);
+    load();
+  };
+  const remove = async (file) => {
+    if (!await confirm({ title: `Remove "${file}"?`, text: "Typed text is set in the free font in its place.", action: "Remove", danger: true })) return;
+    apiService.deleteFont(file).then(() => { toast.success("Removed"); load(); }).catch((e) => toast.error(`Could not remove it: ${reason(e)}`));
+  };
+  const drop = (e) => {
+    e.preventDefault();
+    setOver(false);
+    const files = Array.from(e.dataTransfer.files).filter((f) => FONT_FILE.test(f.name));
+    if (!files.length) return toast.error("There are no .ttf, .otf or .ttc files in what was dropped.");
+    add(files);
+  };
+  const list = data?.files || [];
   return (
-    <section className="fonts" aria-labelledby="fonts-heading">
-      <h2 id="fonts-heading">Fonts</h2>
-      <p className="muted">
-        Typed text in PDFs is set in free fonts close to the reMarkable's own. The server's owner may place their own
-        copies of the reMarkable's fonts in <code>{fonts.folder}</code>; they are read when the server starts.
-      </p>
-      {fonts.found.length === 0
+    <div className={`template-drop font-drop ${over ? "over" : ""}`} onDragOver={(e) => { e.preventDefault(); setOver(true); }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(false); }} onDrop={drop}>
+      <div className="actions" style={{ margin: "0.75rem 0" }}>
+        <p className="muted" style={{ margin: 0, marginRight: "auto", maxWidth: "46rem" }}>
+          Typed text in PDFs is set in free fonts close to the reMarkable's. Add your own copies of reMarkable Sans and
+          reMarkable Serif to use those instead.
+        </p>
+        <button className="btn primary" onClick={() => input.current.click()} disabled={busy}><Icon name="upload" />Add fonts</button>
+        <input ref={input} type="file" accept=".ttf,.otf,.ttc" multiple hidden onChange={(e) => { add(Array.from(e.target.files)); e.target.value = ""; }} />
+      </div>
+      {data && (list.length === 0
         ? <div className="empty"><strong>No fonts of your own</strong>Typed text is set in the free fonts.</div>
         : (
           <table className="ruled">
-            <thead><tr><th>{fonts.found.length} {fonts.found.length === 1 ? "face" : "faces"}</th><th>File</th></tr></thead>
+            <thead><tr><th>{list.length} {list.length === 1 ? "file" : "files"}</th><th>Sets</th><th /></tr></thead>
             <tbody>
-              {fonts.found.map((f) => <tr key={f.face}><td>{f.face}</td><td>{f.file}</td></tr>)}
+              {list.map((f) => (
+                <tr key={f.file}>
+                  <td><span className="name-cell"><Icon name="doc" /><span>{f.file}</span></span></td>
+                  <td className={f.face ? "" : "muted"}>{f.face || "Not used"}</td>
+                  <td className="tight"><button className="btn" onClick={() => remove(f.file)} aria-label={`Remove ${f.file}`}>Remove</button></td>
+                </tr>
+              ))}
             </tbody>
           </table>
-        )}
-    </section>
+        ))}
+      {data && <p className="muted">Kept in <code>{data.folder}</code>.</p>}
+      {over && <div className="drop-hint" role="status">Drop to add the fonts</div>}
+    </div>
   );
 }
+
+const FONT_FILE = /\.(ttf|otf|ttc)$/i;
 
 export default function Admin() {
   const [tab, setTab] = useState("users");
@@ -280,9 +326,10 @@ export default function Admin() {
       <div className="tabs" role="tablist">
         <button role="tab" aria-selected={tab === "users"} onClick={() => setTab("users")}>Users</button>
         <button role="tab" aria-selected={tab === "templates"} onClick={() => setTab("templates")}>Page templates</button>
+        <button role="tab" aria-selected={tab === "fonts"} onClick={() => setTab("fonts")}>Fonts</button>
         <button role="tab" aria-selected={tab === "log"} onClick={() => setTab("log")}>Server log</button>
       </div>
-      {tab === "users" ? <Users /> : tab === "templates" ? <Templates /> : <ServerLog />}
+      {tab === "users" ? <Users /> : tab === "templates" ? <Templates /> : tab === "fonts" ? <Fonts /> : <ServerLog />}
     </div>
   );
 }

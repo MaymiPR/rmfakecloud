@@ -195,5 +195,6 @@ The same is in the web ui under **Users and server**, and each person changes th
 | `users/.renamed.json` | Former account names, so tablets paired before a rename keep working |
 | `rmfakecloud.db` | History, sent emails, shares, device names, the archive list, the text of pages for search. Deleting it loses those lists (the text is read again), never a document |
 | `templates/` | The reMarkable's page templates, copied from it. Only this server reads them |
+| `fonts/` | The owner's copies of the reMarkable's fonts, added under **Users and server**, **Fonts**. Only this server reads them |
 
 The folder layout is the original Go server's, so either server can run on the same folder.

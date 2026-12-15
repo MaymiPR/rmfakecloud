@@ -34,6 +34,8 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/search", get(search_text))
         .route("/ui/api/templates", get(templates_list).post(templates_upload).layer(axum::extract::DefaultBodyLimit::max(TEMPLATES_BODY)))
         .route("/ui/api/templates/{name}", delete(templates_delete))
+        .route("/ui/api/fonts", get(fonts_list).post(fonts_upload).layer(axum::extract::DefaultBodyLimit::max(FONTS_BODY)))
+        .route("/ui/api/fonts/{file}", delete(fonts_delete))
 }
 
 fn db_list(r: anyhow::Result<Vec<serde_json::Value>>) -> Response {
@@ -240,17 +242,7 @@ const TEMPLATE_MAX: usize = 4 << 20;
 /// The templates the server draws pages over, and where they are kept.
 async fn templates_list(_w: Web) -> Response {
     let list: Vec<_> = crate::pages::templates().list().into_iter().map(|(name, size)| json!({"name": name, "size": size})).collect();
-    let fonts: Vec<_> = crate::pages::fonts()
-        .found()
-        .iter()
-        .map(|(face, path)| json!({"face": crate::pages::face_name(*face), "file": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()}))
-        .collect();
-    Json(json!({
-        "folder": crate::pages::templates_dir().display().to_string(),
-        "templates": list,
-        "fonts": {"folder": crate::pages::fonts_dir().display().to_string(), "found": fonts},
-    }))
-    .into_response()
+    Json(json!({"folder": crate::pages::templates_dir().display().to_string(), "templates": list})).into_response()
 }
 
 /// Adds `.template` files (the field `file`, any number). Each is checked; one that is not a template is refused
@@ -302,6 +294,66 @@ async fn templates_delete(_a: Admin, Path(name): Path<String>) -> Response {
     }
     match std::fs::remove_file(crate::pages::templates_dir().join(format!("{name}.template"))) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => status(StatusCode::NOT_FOUND),
+        Err(e) => err500(e),
+    }
+}
+
+// ---------------------------------------------------------------- the owner's fonts
+
+/// The faces typed text uses fit in a few files of a few MB each; one file is read up to 20 MB.
+const FONTS_BODY: usize = 128 << 20;
+
+/// The font files in the fonts folder, with the face each one sets.
+async fn fonts_list(_w: Web) -> Response {
+    let dir = crate::pages::fonts_dir();
+    let files: Vec<_> = crate::pages::font_files_in(dir)
+        .into_iter()
+        .map(|(file, face)| json!({"file": file, "face": face.map(crate::pages::face_name)}))
+        .collect();
+    Json(json!({"folder": dir.display().to_string(), "files": files})).into_response()
+}
+
+/// Adds font files (the field `file`, any number). Each is checked; one that is not a face typed text uses is
+/// refused and the others are still saved. A file with the same name is replaced. Typed text is set in them from the
+/// next PDF on.
+async fn fonts_upload(_a: Admin, mut form: axum::extract::Multipart) -> Response {
+    let dir = crate::pages::fonts_dir();
+    let (mut saved, mut refused) = (Vec::new(), Vec::new());
+    loop {
+        let field = match form.next_field().await {
+            Ok(Some(f)) => f,
+            Ok(None) => break,
+            Err(e) => return bad_req(format!("cannot read the upload: {e}")),
+        };
+        if field.name() != Some("file") {
+            continue;
+        }
+        let file = crate::util::base_name(field.file_name().unwrap_or("")).to_string();
+        let data = match field.bytes().await {
+            Ok(d) => d,
+            Err(e) => return bad_req(format!("cannot read {file}: {e}")),
+        };
+        match crate::pages::add_font_in(dir, &file, &data) {
+            Ok(faces) => saved.push(json!({"file": file, "faces": faces.into_iter().map(crate::pages::face_name).collect::<Vec<_>>()})),
+            Err(reason) => refused.push(json!({"file": file, "reason": reason})),
+        }
+    }
+    crate::pages::reload_fonts();
+    tracing::info!("fonts added: {}, refused: {}", saved.len(), refused.len());
+    Json(json!({"saved": saved, "refused": refused})).into_response()
+}
+
+async fn fonts_delete(_a: Admin, Path(file): Path<String>) -> Response {
+    if !crate::pages::font_file_name(&file) {
+        return bad_req("not a font file name");
+    }
+    match std::fs::remove_file(crate::pages::fonts_dir().join(&file)) {
+        Ok(()) => {
+            crate::pages::reload_fonts();
+            tracing::info!("font removed: {file}");
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => status(StatusCode::NOT_FOUND),
         Err(e) => err500(e),
     }

@@ -223,6 +223,17 @@ class ApiServices {
       return body;
     });
   }
+  listFonts() { return this.getJson("fonts"); }
+  deleteFont(file) { return this.send("DELETE", `fonts/${encodeURIComponent(file)}`); }
+  uploadFonts(files) {
+    const formData = new FormData();
+    files.forEach((f) => formData.append("file", f));
+    return fetch(`${constants.ROOT_URL}/fonts`, { method: "POST", body: formData }).then(async (r) => {
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.error || r.statusText);
+      return body;
+    });
+  }
   download(id, exportType) {
     let url = `${constants.ROOT_URL}/documents/${id}`;
     if (exportType) url += `?type=${exportType}`;
