@@ -35,9 +35,15 @@ impl Listing {
         self.by_id.get(id).is_some_and(|n| n.parent != TRASH)
     }
 
-    /// The path of a document or folder by its id: names up the parents. None in the trash or under a parent that
-    /// is missing or not a folder. Two documents of one name have the same path, so a document is found by its id.
+    /// The path of a document by its id. Two documents of one name have the same path, so it is found by its id
+    /// up its parents; a document or folder added since the listing was read is found in the map of paths.
     pub fn path_of(&self, id: &str) -> Option<String> {
+        self.path_up(id).or_else(|| self.docs.iter().find(|(_, n)| n.id == id).map(|(p, _)| p.clone()))
+    }
+
+    /// The path of a document or folder by its id: names up the parents. None in the trash or under a parent that
+    /// is missing or not a folder.
+    fn path_up(&self, id: &str) -> Option<String> {
         let mut parts = Vec::new();
         let mut cur = self.by_id.get(id)?;
         let mut seen = HashSet::new();
@@ -268,7 +274,7 @@ impl Account {
             l.by_id.insert(id.clone(), Node { id, name: d.meta.document_name.clone(), parent: d.meta.parent.clone(), folder, file_type, stamp: d.entry.hash.clone() });
         }
         // paths: names up the parents; anything inside the trash is left out
-        let path = |id: &str| l.path_of(id);
+        let path = |id: &str| l.path_up(id);
         let mut docs = HashMap::new();
         let mut dirs = HashMap::new();
         for n in l.by_id.values() {
@@ -338,6 +344,7 @@ impl Account {
                     self.changed = true;
                     self.audit(format_args!("folder {}: made at \"{so_far}\"", d.id));
                     listing.dirs.insert(so_far.clone(), d.id.clone());
+                    listing.by_id.insert(d.id.clone(), Node { id: d.id.clone(), name: part.into(), parent: parent.clone(), folder: true, file_type: String::new(), stamp: String::new() });
                     d.id
                 }
             };
@@ -661,7 +668,9 @@ impl Account {
         self.changed = true;
         self.audit(format_args!("document {}: moved from \"{from}\" to \"{to}\"", node.id));
         listing.docs.remove(from);
-        listing.docs.insert(to.to_string(), Node { name: name.into(), parent, ..node });
+        let moved = Node { name: name.into(), parent, ..node };
+        listing.by_id.insert(moved.id.clone(), moved.clone());
+        listing.docs.insert(to.to_string(), moved);
         Ok(())
     }
 
