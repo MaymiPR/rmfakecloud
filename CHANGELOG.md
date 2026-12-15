@@ -12,11 +12,13 @@ content. The history of the original project before this fork is in its
 - **Devices:** **Add a tablet** shows the commands that set a reMarkable up from a computer with this server's setup
   script, which asks before each change: the reMarkable patches, the cloud proxy's hosts entries and certificate,
   and the pairing code. **Repair after update** runs the proxy step again after a software update.
-- **Obsidian:** **Edit as notebook** and **Back to PDF** in the reMarkable's menu switch any PDF or notebook, not only
-  notes from the vault. A PDF becomes a notebook with each page's text typed and its handwriting in a layer, and
-  comes back as the original PDF with the old and new handwriting; a notebook becomes a PDF with its strokes still
-  strokes. The form not on the reMarkable is kept on the server, so nothing is lost. `config.qml` holds
-  `everyDocument: true`.
+- **Obsidian:** **Convert to notebook** and **Convert to PDF** in the reMarkable's menu switch any PDF or notebook,
+  not only notes from the vault. A PDF becomes a notebook with each page's text typed and its handwriting in a layer,
+  and comes back as the original PDF with the old and new handwriting; a notebook becomes a PDF with its strokes
+  still strokes. The form not on the reMarkable is kept on the server, so nothing is lost. The menu entry is
+  rMObsidian's at 999b9f4, with the labels **Convert to PDF**, **Convert to notebook**, **Send to vault as PDF**,
+  **Send to vault as PNG** and **Archive to server**; it starts the reMarkable's sync before it asks for a switch,
+  and `config.qml` no longer holds `everyDocument`.
 - **reMarkable:** `tablet/pairing-3.29.qmd` pairs the reMarkable with a code from
   `/home/root/.config/homecloud/pair-code` when it shows **Pair your device**, so no code is typed.
 - **Obsidian:** `GET /api/v1/status` tells a patch on the reMarkable that the server answers, its version and the

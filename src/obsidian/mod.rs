@@ -742,9 +742,10 @@ async fn new_token(State(app): State<S>, web: Web) -> Response {
 }
 
 /// The `config.qml` of rMObsidian's menu patch on the reMarkable: this server's address, the token, and the vault
-/// address its "Send to vault" sends to (without it the entry is not shown).
+/// address "Send to vault as PDF" and "Send to vault as PNG" send to (without it those entries are not shown). The
+/// entry shows its switch for every document, so nothing says so.
 fn config_qml(url: &str, token: &str, vault: &str) -> String {
-    format!("import QtQuick 2.5\n\nQtObject {{\n    property string url: \"{url}\"\n    property string token: \"{token}\"\n    property string vaultAddress: \"{vault}\"\n    property bool everyDocument: true\n}}\n")
+    format!("import QtQuick 2.5\n\nQtObject {{\n    property string url: \"{url}\"\n    property string token: \"{token}\"\n    property string vaultAddress: \"{vault}\"\n}}\n")
 }
 
 /// The two versions of a conflict, for comparing them.
@@ -832,7 +833,7 @@ async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) ->
     let at = std::time::Instant::now();
     let id = document_id(&s.id);
     let rid = format!("menu {}", request_id());
-    r.menu_asked(if s.to == "pdf" { "Back to PDF" } else if s.to == "notebook" { "Edit as notebook" } else { "a switch" });
+    r.menu_asked(if s.to == "pdf" { "Convert to PDF" } else if s.to == "notebook" { "Convert to notebook" } else { "a switch" });
     // a second tap while the first is being carried out: a named target is answered at once. A "toggle" waits its
     // turn, and then finds the document replaced.
     let place = r.begin_switch(&id);
@@ -1028,7 +1029,7 @@ async fn tablet_archive(State(app): State<S>, headers: HeaderMap, body: Bytes) -
         Err(e) => return err(StatusCode::BAD_REQUEST, e),
     };
     let id = document_id(&a.id);
-    r.menu_asked("Archive on the server");
+    r.menu_asked("Archive to server");
     let mut g = r.engine.lock().await;
     let Some(e) = g.as_mut() else { return err(StatusCode::SERVICE_UNAVAILABLE, "the server is still starting; try again in a moment") };
     e.begin(format!("menu {}", request_id()));
@@ -1116,7 +1117,7 @@ mod tests {
         assert!(q.contains("property string url: \"https://cloud.example.com/obsidian\""));
         assert!(q.contains("property string token: \"CHANGE_ME\""));
         assert!(q.contains("property string vaultAddress: \"obsidian@vault.invalid\""));
-        assert!(q.contains("property bool everyDocument: true"), "{q}");
+        assert!(!q.contains("everyDocument"), "the entry no longer reads it: {q}");
     }
 
     #[test]
