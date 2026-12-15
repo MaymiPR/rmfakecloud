@@ -215,6 +215,8 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Handwriting:** a highlight in the tablet's yellow is drawn yellow in exported PDFs and the vault's drawings, not as
+  a black or grey bar (rmapi-rs b8f85e6).
 - **Obsidian:** the vault's `Inbox` folder, where the reMarkable's own sends land, is no longer offered under **Send to
   reMarkable**, and its notes are not sent even when it was chosen before.
 - **Web app:** a green dot before the version says the server is up, asked again every 30 seconds, and turns red
