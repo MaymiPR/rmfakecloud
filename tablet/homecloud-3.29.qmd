@@ -13,15 +13,16 @@
 ; /home/root/.config/rmobsidian/config.qml (the web ui's Obsidian page makes it). Without that file the panel keeps
 ; the reMarkable's own description.
 ;
-; Hook points, checked against 3.29.1's Cloud.qml: Item#root > ScrollArea#flickable > Item#itemWrapper >
-; ColumnLayout, whose children are the Connect information, the panel "Cloud connection" (ArkControls.Panel with
-; the id syncPanel), the "Sync without Connect" message and the Repeater of further panels. The panel's label and
-; description are plain properties, and its action is an ArkControls.Button with the id button; both ids are in the
-; scope of the whole file. They are set with Binding elements (Qt 6, as the file's "import QtQuick" is) that give
-; nothing back at teardown. When the page is torn down the timer stops and requests in flight are aborted, and no
-; answer that arrives late changes anything. ArkControls.Panel with label, description and action (Cloud.qml),
-; ArkControls.Toggle bound to a value its onClicked flips (DisplayVisibleContent.qml), and DocumentSync.isSyncing
-; (ContentHeader.qml).
+; Hook points, checked against 3.29.1's Cloud.qml: Item#root > ScrollArea#flickable > Item#itemWrapper > ColumnLayout,
+; whose children are the Connect information, the panel "Cloud connection" (ArkControls.Panel with the id syncPanel),
+; the "Sync without Connect" message and the Repeater of further panels. The panel's label and description are plain
+; properties. Its action is a Component that the panel loads (ark's Panel.qml: "property Component action" in a Loader),
+; so the id of the button in it cannot be reached from here; the panel is given an action of this file's own, a button
+; of the same type that calls the panel's own activate() and hides while the check runs, as the reMarkable's does. All
+; three are set with Binding elements (Qt 6, as the file's "import QtQuick" is) that give nothing back at teardown. When
+; the page is torn down the timer stops and requests in flight are aborted, and no answer that arrives late changes
+; anything. ArkControls.Panel with label, description and action (Cloud.qml), ArkControls.Toggle bound to a value its
+; onClicked flips (DisplayVisibleContent.qml), and DocumentSync.isSyncing (ContentHeader.qml).
 ; SPDX-License-Identifier: AGPL-3.0-only
 
 AFFECT /qml/device/view/settings/Cloud.qml
@@ -171,7 +172,16 @@ AFFECT /qml/device/view/settings/Cloud.qml
                             // the reMarkable's own panel above, under the names it has here, with the server's line;
                             // nothing is given back when the page is torn down
                             Binding { target: syncPanel; property: "label"; value: qsTr("Home cloud"); restoreMode: Binding.RestoreNone }
-                            Binding { target: button; property: "text"; value: qsTr("Sync now"); restoreMode: Binding.RestoreNone }
+                            Component {
+                                id: syncNow
+                                ArkControls.Button {
+                                    type: ArkTokens.Button.secondary
+                                    visible: !DocumentSync.syncChecker.running
+                                    text: qsTr("Sync now")
+                                    onClicked: syncPanel.activate()
+                                }
+                            }
+                            Binding { target: syncPanel; property: "action"; value: syncNow; restoreMode: Binding.RestoreNone }
                             Binding { target: syncPanel; property: "description"; value: homeCloud.serverLine(); when: homeCloud.url !== ""; restoreMode: Binding.RestoreNone }
 
                             // asks again while the page is open, and at once when it opens
