@@ -35,6 +35,8 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
         "unpaired": unpaired(device),
         // its dispatcher has every action; an older one does Check link and Fetch templates only
         "current": i.dispatcher >= CURRENT_DISPATCHER,
+        // xovi-tripletap's version on the tablet, or empty
+        "tripletap": i.tripletap,
         // Pair wrote a code that still works: the page waits for the tablet
         "pairing": i.pairing_left().filter(|_| unpaired(device)).map(|left| json!({
             "left": left, "token": i.pair_token, "code": if i.pair_typed { i.pair_code.as_str() } else { "" },
@@ -225,6 +227,7 @@ async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((devic
                 Action::Restart => "done: the interface restarted".to_string(),
                 Action::Pair => format!("done: {} patches, a pairing code and the cloud proxy", result["written"].as_array().map_or(0, Vec::len)),
                 Action::Reapply => "done: the cloud proxy".to_string(),
+                Action::InstallTripletap => format!("done: triple-tap {}", super::tripletap::VERSION),
             };
             audit(&admin, a.name(), &device, &said);
             Json(result).into_response()
