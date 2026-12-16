@@ -86,7 +86,8 @@ with sync_playwright() as p:
     page.wait_for_selector("tr:has-text('paper')", timeout=15000)
     check(True, "document list shows the uploaded document")
     check(page.locator("tr", has_text="Books").count() > 0, "document list shows the folder")
-    check(re.search(r"\d+ items?$", page.locator("tr", has_text="Books").locator("td.num").first.get_attribute("title") or "") is not None, "a folder's size is what it holds, with its item count beside it")
+    held = page.locator("tr", has_text="Books").locator("td.num").first.inner_text().strip()
+    check(re.match(r"^(Empty|\d+ files?, \S.*)$", held) is not None, "a folder shows how many files it holds and their size: %s" % held)
     more = page.locator("tr", has_text="Books").locator("svg.icon-more")
     check(more.count() == 1 and more.bounding_box()["width"] >= 20, "the more button is large enough to hit")
     check(page.locator(".side .server-line [class*='dot']").count() == 1, "the sidebar has one dot, the server's, before the version")
@@ -397,7 +398,9 @@ with sync_playwright() as p:
     check(served.ok and served.text().startswith("#!/bin/sh") and "#==> pairing-3.29.qmd" in served.text(), "the setup script is served with its patches")
     page.get_by_role("button", name="Unpair").first.wait_for(timeout=15000)
     check(True, "devices page lists the paired client")
-    check(page.locator("tbody tr").first.locator(".device-status .ig-dot").count() == 1, "each device shows its status with a dot")
+    check(page.locator("tbody tr").first.locator(".name-cell .ig-dot").count() == 1, "each device shows its status with a dot before its name")
+    check(page.locator("thead th", has_text="Status").count() == 0 and page.locator("thead th", has_text="Paired").count() == 0, "Devices has no Status or Paired column")
+    check(page.locator("tr", has_text="desktop").locator(".ig-dot.on").count() == 1, "a device that synced just now is green")
     shot("devices")
     # the tablet link, for an admin: the address comes first; an address outside the private networks is refused
     # before anything is sent, and an address where nothing answers says so

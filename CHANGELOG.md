@@ -102,13 +102,16 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
-- **Devices:** the paired devices come first, each with a status dot and when it last synced; below them **Add a
-  device** with the pairing code, and **Add a tablet from a computer** folded away.
+- **Devices:** the paired devices come first, each with a status dot before its name; below them **Add a device**
+  with the pairing code, and **Add a tablet from a computer** folded away. The dot is green while the device is
+  connected (its notification socket is open, as a tablet keeps it while awake) or used the sync api in the last
+  15 minutes; its tooltip says which, and when it was paired. A device's last activity is now recorded on its sync
+  requests (at most once a minute), not only when it renews its token every few hours.
 - **Integrations:** the kind of a new integration is chosen in a dropdown.
 - **Paprika settings:** the login is in one box named **Settings**; **The app on the reMarkable** and **Advanced**
   are folder rows that each open a page.
-- **My files:** a folder shows the size of what it holds, at any depth, and sorts by it; its item count is in the
-  tooltip. The three-dot button of a row is larger, with dots that read as dots.
+- **My files:** a folder shows how many files it holds, at any depth, and their size ("12 files, 3.4 MB", or
+  "Empty"), and sorts by size. The three-dot button of a row is larger, with dots that read as dots.
 - **Sidebar:** the server's dot, then the version; below them the image's channel and build date on one line that
   does not wrap. The tablet's dot beside the version is gone: **Devices** shows each device's status.
 - The pages' texts are shorter: what to do, and at most a short why.

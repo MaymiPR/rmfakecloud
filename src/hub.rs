@@ -181,6 +181,11 @@ impl Hub {
         self.traffic.lock().unwrap().get(uid).copied().unwrap_or_default()
     }
 
+    /// The devices of the user with a notification socket open now: online, and told of every change.
+    pub fn connected(&self, uid: &str) -> std::collections::HashSet<String> {
+        self.clients.lock().unwrap().get(uid).map(|list| list.iter().map(|c| c.device_id.clone()).collect()).unwrap_or_default()
+    }
+
     pub fn client_count(&self) -> usize {
         self.clients.lock().unwrap().values().map(|v| v.len()).sum()
     }
@@ -441,6 +446,17 @@ mod tests {
             hub.notify_sync("u", "web");
         }
         assert_eq!(hub.waiting_pushes("u"), PUSHES_KEPT);
+    }
+
+    #[test]
+    fn a_device_with_an_open_socket_is_connected() {
+        let hub = Hub::new();
+        assert!(hub.connected("u").is_empty());
+        let (id, _rx) = hub.connect("u", "tablet");
+        let (_, _rx2) = hub.connect("other", "phone");
+        assert_eq!(hub.connected("u").into_iter().collect::<Vec<_>>(), ["tablet"]);
+        hub.disconnect("u", id);
+        assert!(hub.connected("u").is_empty());
     }
 
     #[test]

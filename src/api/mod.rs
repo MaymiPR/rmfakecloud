@@ -259,8 +259,27 @@ impl FromRequestParts<S> for Device {
         let sync15 = claims.scopes.split_whitespace().any(|s| s == auth::SYNC_NEW || s == auth::SYNC_NEW_LIMITED);
         // the account may have been renamed since the token was signed
         let uid = app.st.current_uid(&sanitize_uid(claims.profile.user_id.trim_start_matches("auth0|")));
+        seen(app, &uid, &claims.device_id, &claims.device_desc);
         Ok(Device { uid, device_id: claims.device_id, device_desc: claims.device_desc, sync15 })
     }
+}
+
+/// Records that a device used the sync api, at most once a minute for each device, so the Devices page shows when
+/// it was last active and not only when it last renewed its token (every few hours).
+fn seen(app: &S, uid: &str, device_id: &str, desc: &str) {
+    static LAST: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> = std::sync::LazyLock::new(Default::default);
+    if device_id.is_empty() {
+        return;
+    }
+    let key = format!("{uid}/{device_id}");
+    {
+        let mut last = LAST.lock().unwrap();
+        if last.get(&key).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60)) {
+            return;
+        }
+        last.insert(key, std::time::Instant::now());
+    }
+    let _ = app.db.device_seen(uid, device_id, desc);
 }
 
 /// A reMarkable whose token was signed before handwriting search was turned on lacks the scope that turns on its

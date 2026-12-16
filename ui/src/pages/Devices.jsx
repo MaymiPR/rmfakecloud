@@ -110,7 +110,8 @@ function LinkDialog({ device, onClose, onLinked }) {
   );
 }
 
-// A device synced in the last 15 minutes is shown as syncing.
+// A device is shown green while it is connected (its notification socket is open, as the tablet keeps it while
+// awake), or when it used the sync api in the last 15 minutes (an app without the socket).
 const FRESH = 15 * 60 * 1000;
 
 export default function Devices() {
@@ -140,6 +141,11 @@ export default function Devices() {
   }, [newCode]);
   useEffect(() => { newCode(); load(); }, [newCode, load]);
   useLiveReload(load);
+  // a tablet that sleeps or wakes changes nothing else: look again every minute
+  useEffect(() => {
+    const id = setInterval(() => apiService.listDevices().then(setDevices).catch(() => {}), 60000);
+    return () => clearInterval(id);
+  }, []);
 
   const unpair = async (d) => {
     const name = d.description || "this device";
@@ -179,20 +185,22 @@ export default function Devices() {
       {devices && devices.length === 0 && <div className="empty"><strong>Nothing is paired yet</strong>Pair a tablet with the code below.</div>}
       {devices && devices.length > 0 && (
         <table className="ruled">
-          <thead><tr><th>Device</th><th>Status</th><th className="hide-small">Paired</th><th /></tr></thead>
+          <thead><tr><th>Device</th><th /></tr></thead>
           <tbody>
             {devices.map((d) => {
-              const fresh = !!d.lastSeen && Date.now() - new Date(d.lastSeen).getTime() < FRESH;
+              const recent = !!d.lastSeen && Date.now() - new Date(d.lastSeen).getTime() < FRESH;
+              const online = d.connected || recent;
+              const said = d.connected ? "Connected now" : d.lastSeen ? `Active ${ago(d.lastSeen)}, ${fullDate(d.lastSeen)}` : "Not active yet";
+              const paired = d.pairedAt ? `paired ${ago(d.pairedAt)}` : "paired before this was tracked";
               return (
                 <tr key={d.id}>
                   <td>
-                    <span className="name-cell"><Icon name="tablet" /><span title={d.id}>{d.description || d.id}{d.named && <small className="muted"> ({d.model})</small>}</span></span>
-                  </td>
-                  <td className="num" title={fullDate(d.lastSeen)}>
-                    <span className="device-status"><StatusDot state={fresh ? { mood: "ok", title: "Syncing" } : { mood: "off", title: "Not synced lately" }} />{d.lastSeen ? `Synced ${ago(d.lastSeen)}` : "Not synced yet"}</span>
+                    <span className="name-cell device-name">
+                      <StatusDot state={online ? { mood: "ok", title: `${said}; ${paired}` } : { mood: "off", title: `${said}; ${paired}` }} />
+                      <span title={d.id}>{d.description || d.id}{d.named && <small className="muted"> ({d.model})</small>}</span>
+                    </span>
                     {links[d.id] && <small className="muted device-link" title={`Host key ${links[d.id].fingerprint}`}>Linked, software {links[d.id].version}</small>}
                   </td>
-                  <td className="num hide-small" title={fullDate(d.pairedAt)}>{d.pairedAt ? ago(d.pairedAt) : "Before this was tracked"}</td>
                   <td className="row-actions">
                     {admin && !links[d.id] && <button className="btn small" onClick={() => setLinking(d)}>Link</button>}
                     {admin && links[d.id] && <button className="btn small" onClick={() => checkLink(d)}>Check link</button>}
