@@ -104,6 +104,10 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Devices:** a reMarkable is named by its model, as "reMarkable Paper Pro Move": from the board the tablet link
+  reads on it, or else from its serial's prefix; "reMarkable" when neither tells. A tablet linked before this tells
+  its board once it is linked again; its serial names it before that. The link's command view has **Back** and **Copy** above the command.
+
 - **Devices:** each device is one row, its dot and its name, that opens its own page: its status, model, pairing
   date and id, **Rename** and **Unpair**, and for an admin the tablet link (**Link**; once linked **Check link**,
   **Fetch templates** and **Unlink**). The link dialog asks for the address, then the password; **Use a command

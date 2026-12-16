@@ -21,9 +21,11 @@ esac
 
 case ${SSH_ORIGINAL_COMMAND:-} in
     status)
-        # the link works: the software version, for the server to check its actions against, and this file's
+        # the link works: the software version, for the server to check its actions against, this file's, and the
+        # board ("reMarkable Chiappa"), for the server to name the model
         version=$(sed -n 's/^IMG_VERSION="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/os-release)
-        echo "homecloud-link ok $version $dispatcher"
+        board=$(tr -d '\000' < /proc/device-tree/model 2>/dev/null)
+        echo "homecloud-link ok $version $dispatcher $board"
         ;;
     templates)
         # the page templates, as a tar stream of the .template files; nothing is written

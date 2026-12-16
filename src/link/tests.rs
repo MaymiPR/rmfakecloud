@@ -43,7 +43,7 @@ impl Tablet {
     fn answer_text(&mut self, command: &str, input: &[u8]) -> (u32, String, String) {
         if self.by_key && !self.unforced {
             return match command {
-                "status" => (0, format!("homecloud-link ok 3.29.1.0 {}\n", self.dispatcher), String::new()),
+                "status" => (0, format!("homecloud-link ok 3.29.1.0 {} reMarkable Chiappa\n", self.dispatcher), String::new()),
                 "unlink" => {
                     self.state.lock().unwrap().keys.clear();
                     (0, "homecloud-link unlinked\n".into(), String::new())
@@ -182,7 +182,9 @@ async fn a_tablet_is_linked_checked_and_unlinked() {
         assert_eq!(std::fs::metadata(folder.join("id_ed25519")).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
     }
-    assert!(links.check(DEVICE).await.unwrap().linked);
+    let checked = links.check(DEVICE).await.unwrap();
+    assert!(checked.linked && checked.board == "reMarkable Chiappa", "the board is kept: {checked:?}");
+    assert_eq!(crate::product::name("remarkable", DEVICE, &links.info(DEVICE).unwrap().board), "reMarkable Paper Pro Move");
     assert_eq!(links.all().len(), 1);
 
     assert_eq!(links.unlink(DEVICE).await, Ok(true));

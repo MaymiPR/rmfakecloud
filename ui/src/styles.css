@@ -309,6 +309,27 @@ input[type="radio"] {
   margin-bottom: 0.9rem;
 }
 
+/* the link's command to paste: its Back and Copy above it, the command below */
+.paste-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 0.6rem;
+}
+
+pre.paste-command {
+  max-height: 12rem;
+  margin: 0 0 0.9rem;
+  padding: 0.45rem 0.6rem;
+  overflow: auto;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--paper);
+  font: 0.8rem/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .copy-line code,
 .copy-line pre {
   flex: 1;
