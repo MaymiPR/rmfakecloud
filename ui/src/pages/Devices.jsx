@@ -38,7 +38,7 @@ function AddTablet({ code }) {
 
 // The tablet link: this server's own SSH key on the tablet, limited to the link's actions. The address first, then
 // the root password, used once; a command to paste on the tablet is there for when the password is not at hand.
-function LinkDialog({ device, title, onClose, onLinked }) {
+function LinkDialog({ device, title, steps, onClose, onLinked }) {
   const [address, setAddress] = useState("");
   const [probed, setProbed] = useState(null);
   const [password, setPassword] = useState("");
@@ -58,7 +58,8 @@ function LinkDialog({ device, title, onClose, onLinked }) {
   };
   const probe = () => run(async () => setProbed(await apiService.probeTablet(device.id, address)));
   const done = (info) => {
-    toast.success(`Linked, software ${info.version}`);
+    // in Add a tablet the next step says it
+    if (!steps) toast.success(`Linked, software ${info.version}`);
     onLinked(info);
   };
   const link = () => run(async () => {
@@ -76,6 +77,7 @@ function LinkDialog({ device, title, onClose, onLinked }) {
   </>;
   return (
     <Dialog title={title || `Link ${nameOf(device)}`} onClose={onClose} onSubmit={submit} footer={footer}>
+      {steps && <Steps at={0} />}
       {step === "address" && (
         <label className="field">
           <span>Tablet address</span>
@@ -108,27 +110,73 @@ function LinkDialog({ device, title, onClose, onLinked }) {
   );
 }
 
-// Pair through the link: the patches, a pairing code and the cloud proxy, whose installer changes system files and
-// restarts the tablet's interface. Asked first, always; the tablet refuses after more than two starts in 10 minutes.
+// Restarts change system files: asked first, always.
 const SYSTEM = "Changes /etc/hosts, the proxy's service and certificates, and restarts the interface.";
-async function pairTablet(id) {
-  if (!await confirm({ title: "Pair this tablet?", text: `Sets up the cloud proxy, the patches and a pairing code. ${SYSTEM}`, action: "Pair and restart" })) return false;
-  toast.info("Pairing, this takes a minute");
-  try {
-    await apiService.runTabletAction(id, "pair");
-    toast.success("Set up. Now pair on the tablet");
-    return true;
-  } catch (e) {
-    toast.error(e.message);
-    return false;
-  }
+
+// Add a tablet, and Pair, as steps: link, pair, then pair on the tablet; the dialog waits for the tablet.
+const STEPS = ["Link", "Pair", "On the tablet"];
+function Steps({ at }) {
+  return (
+    <ol className="steps">
+      {STEPS.map((s, i) => <li key={s} className={i < at ? "done" : i === at ? "now" : undefined}>{s}</li>)}
+    </ol>
+  );
 }
 
-// The one step left on the tablet while Pair waits for it. A tablet that still holds a device token thinks it is
-// paired: it is disconnected first.
+// The one step left on the tablet. A tablet that still holds a device token thinks it is paired: it is
+// disconnected first.
 function nextStep(pairing) {
-  const first = pairing.token === false ? "" : pairing.token ? "disconnect, then " : "disconnect if it shows as connected, then ";
-  return `On the tablet: Settings, Account, ${first}pair${pairing.code ? ` with the code ${pairing.code}` : ""}.`;
+  return `Settings, Account, ${pairing.token ? "disconnect, then " : ""}pair${pairing.code ? ` with the code ${pairing.code}` : ""}.`;
+}
+
+// Pair through the link (the patches, a pairing code and the cloud proxy), then wait for the tablet to pair while its
+// code works. Opened again while it waits, it shows the wait.
+function PairDialog({ link, onClose, onLinks }) {
+  const id = link.device;
+  const [phase, setPhase] = useState(link.pairing ? "waiting" : "ready");
+  const [pairing, setPairing] = useState(link.pairing || null);
+  const [error, setError] = useState(link.pairExpired ? "The code ran out. Pair again for a new one." : null);
+  const pair = async () => {
+    setPhase("pairing");
+    setError(null);
+    try {
+      const r = await apiService.runTabletAction(id, "pair");
+      setPairing({ token: r.token, code: r.typed ? r.code : "" });
+      setPhase("waiting");
+    } catch (e) {
+      setError(e.message);
+      setPhase("ready");
+    }
+    onLinks();
+  };
+  // while it waits: the tablet pairs (its link becomes the device's), or the code runs out
+  useEffect(() => {
+    if (phase !== "waiting") return undefined;
+    const look = setInterval(() => {
+      apiService.listTabletLinks().then((r) => {
+        const l = r.links.find((x) => x.device === id);
+        if (!l) { setPhase("paired"); onLinks(); } else if (!l.pairing) { setError("The code ran out. Pair again for a new one."); setPhase("ready"); }
+      }).catch(() => {});
+    }, 3000);
+    return () => clearInterval(look);
+  }, [phase, id, onLinks]);
+  const at = { ready: 1, pairing: 1, waiting: 2, paired: 3 }[phase];
+  const footer = phase === "paired"
+    ? <button type="submit" className="btn primary">Done</button>
+    : <>
+      <button type="button" className="btn" onClick={onClose}>{phase === "waiting" ? "Close" : "Later"}</button>
+      {phase !== "waiting" && <button type="submit" className="btn primary" disabled={phase === "pairing"}>{phase === "pairing" ? "Pairing…" : "Pair"}</button>}
+    </>;
+  return (
+    <Dialog title="Add a tablet" onClose={onClose} onSubmit={phase === "paired" ? onClose : pair} footer={footer}>
+      <Steps at={at} />
+      {phase === "ready" && <p>{SYSTEM}</p>}
+      {phase === "pairing" && <p aria-live="polite">Pairing. This takes a minute.</p>}
+      {phase === "waiting" && <p aria-live="polite"><strong>{nextStep(pairing)}</strong></p>}
+      {phase === "paired" && <p aria-live="polite">The tablet is paired.</p>}
+      {error && <div className="notice error" role="alert">{error}</div>}
+    </Dialog>
+  );
 }
 
 // The cloud proxy again, after a software update undid it.
@@ -141,11 +189,8 @@ async function reapplyProxy(id) {
 }
 
 // Devices, Add a tablet: a tablet is linked first, then paired through the link, so it needs no setup by hand.
-function AddTabletDialog({ onClose, onDone }) {
-  const history = useHistory();
+function AddTabletDialog({ onClose, onLinked }) {
   const [id, setId] = useState(null);
-  const [linked, setLinked] = useState(false);
-  const [busy, setBusy] = useState(false);
   // one link for the whole dialog: the page around it renders again (every minute, on live events), and each render
   // hands a new onClose
   const close = useRef(onClose);
@@ -154,35 +199,12 @@ function AddTabletDialog({ onClose, onDone }) {
     apiService.addTablet().then((r) => setId(r.device)).catch((e) => { toast.error(e.message); close.current(); });
   }, []);
   if (!id) return null;
-  if (!linked) return <LinkDialog device={{ id }} title="Add a tablet" onClose={() => { onDone(); onClose(); }} onLinked={(info) => { if (info && info.linked) { setLinked(true); onDone(); } }} />;
-  const pair = async () => {
-    setBusy(true);
-    const ok = await pairTablet(id);
-    setBusy(false);
-    // the tablet's page waits for it, with the step left
-    if (ok) { onDone(); onClose(); history.push(`/devices/${encodeURIComponent(id)}`); }
-  };
-  const footer = <>
-    <button type="button" className="btn" onClick={onClose}>Later</button>
-    <button type="submit" className="btn primary" disabled={busy}>Pair</button>
-  </>;
-  return (
-    <Dialog title="Add a tablet" onClose={onClose} onSubmit={pair} footer={footer}>
-      <p>Linked. Now pair it with this server.</p>
-    </Dialog>
-  );
+  return <LinkDialog device={{ id }} title="Add a tablet" steps onClose={onClose} onLinked={(info) => { if (info && info.linked) onLinked(id); }} />;
 }
 
 // A tablet linked and not paired yet: it waits for Pair.
-function UnpairedPage({ link, onLinks }) {
+function UnpairedPage({ link, onLinks, onPair }) {
   const history = useHistory();
-  const [busy, setBusy] = useState(false);
-  const pair = async () => {
-    setBusy(true);
-    await pairTablet(link.device);
-    setBusy(false);
-    onLinks();
-  };
   // while Pair waits for the tablet, look every few seconds: it pairs, or its code runs out
   const pairing = link.pairing;
   useEffect(() => {
@@ -210,11 +232,11 @@ function UnpairedPage({ link, onLinks }) {
       <Group>
         {pairing ? (
           <Row name="Waiting for the tablet" desc={nextStep(pairing)}>
-            <button className="btn primary" disabled>Pair</button>
+            <button className="btn" onClick={onPair}>Steps</button>
           </Row>
         ) : (
           <Row name="Not paired yet" desc={link.pairExpired ? "The code ran out. Pair again for a new one." : "Pair sets it up for this server."}>
-            <button className="btn primary" onClick={pair} disabled={busy}>Pair</button>
+            <button className="btn primary" onClick={onPair}>Pair</button>
           </Row>
         )}
         <Row name="Model" desc={link.product} />
@@ -301,8 +323,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       })
       .catch((e) => toast.error(e.message));
   };
-  // the patches are written first; the interface restarts only when the owner says so, and the tablet refuses it
-  // after more than two starts in 10 minutes
+  // the patches are written first; the interface restarts only when the owner says so
   const installPatches = async () => {
     let plan;
     try {
@@ -416,6 +437,8 @@ export default function Devices() {
   const [links, setLinks] = useState({});
   const [waiting, setWaiting] = useState([]);
   const [adding, setAdding] = useState(false);
+  // the tablet whose Pair steps are open
+  const [pairingId, setPairingId] = useState(null);
   const { state: { user } } = useAuthState();
   const admin = !!user && !!user.Roles && user.Roles[0] === "Admin";
   // a tablet Pair waited for: when its link becomes the paired device's, its page goes to Devices
@@ -428,10 +451,7 @@ export default function Devices() {
         const now = r.links.filter((l) => l.linked && l.unpaired);
         setWaiting(now);
         const gone = [...waited.current].filter((d) => !now.some((l) => l.device === d));
-        if (gone.length > 0) {
-          toast.success("The tablet is paired");
-          if (gone.includes(deviceId)) history.push("/devices");
-        }
+        if (gone.includes(deviceId)) history.push("/devices");
         waited.current = new Set(now.filter((l) => l.pairing).map((l) => l.device));
       })
       .catch(() => { setLinks({}); setWaiting([]); });
@@ -456,23 +476,31 @@ export default function Devices() {
     return () => clearInterval(id);
   }, []);
 
+  const pairingLink = pairingId && (waiting.find((l) => l.device === pairingId) || { device: pairingId });
+  const steps = <>
+    {adding && <AddTabletDialog onClose={() => { setAdding(false); loadLinks(); }} onLinked={(id) => { setAdding(false); loadLinks(); setPairingId(id); }} />}
+    {pairingLink && <PairDialog key={pairingId} link={pairingLink} onClose={() => { setPairingId(null); loadLinks(); }} onLinks={loadLinks} />}
+  </>;
+
   if (deviceId) {
     const unpaired = waiting.find((l) => l.device === deviceId);
-    if (unpaired) return <UnpairedPage link={unpaired} onLinks={loadLinks} />;
-    if (!devices) return <div className="page" />;
+    if (unpaired) return <>{steps}<UnpairedPage link={unpaired} onLinks={loadLinks} onPair={() => setPairingId(unpaired.device)} /></>;
+    if (!devices) return <div className="page">{steps}</div>;
     const device = devices.find((d) => d.id === deviceId);
     if (!device) {
       return (
         <div className="page">
+          {steps}
           <div className="empty"><strong>This device is not paired</strong><Link to="/devices">All devices</Link></div>
         </div>
       );
     }
-    return <DevicePage device={device} admin={admin} link={links[device.id]} onLinks={loadLinks} onChanged={load} />;
+    return <>{steps}<DevicePage device={device} admin={admin} link={links[device.id]} onLinks={loadLinks} onChanged={load} /></>;
   }
 
   return (
     <div className="page ob">
+      {steps}
       <div className="page-head">
         <div>
           <h1>Devices</h1>
@@ -494,9 +522,8 @@ export default function Devices() {
         </Group>
       )}
       {admin && (
-        <p><button className="btn primary" onClick={() => setAdding(true)}>Add a tablet</button></p>
+        <div className="ob-actions"><button className="btn primary" onClick={() => setAdding(true)}>Add a tablet</button></div>
       )}
-      {adding && <AddTabletDialog onClose={() => setAdding(false)} onDone={loadLinks} />}
 
       <h2>Add a device</h2>
       <p>On the tablet: Settings, Account, then pair and type this code. It works once, for a few minutes.</p>

@@ -31,20 +31,16 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 9;
+pub const DISPATCHER_VERSION: u32 = 10;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
-/// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts.
-pub const CURRENT_DISPATCHER: u32 = 8;
+/// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
+/// templates again and resets the interface's start limit before each start it causes.
+pub const CURRENT_DISPATCHER: u32 = 10;
 /// The oldest dispatcher a link still works with: Check link and Fetch templates need no more. An action that needs
 /// a newer one says so (`Action::needs`).
 const OLDEST_DISPATCHER: u32 = 2;
 /// Where xovi's qt-resource-rebuilder reads the interface's patches.
 pub const XOVI_PATCHES: &str = "/home/root/xovi/exthome/qt-resource-rebuilder";
-/// The most starts of the interface in 10 minutes an action may bring it to, counting the starts the action makes:
-/// the interface's service reboots the tablet after more than 4.
-pub const MOST_STARTS: u32 = 3;
-/// The starts the cloud proxy's installer makes: its own, without xovi, and xovi's start that loads the mods again.
-const PROXY_STARTS: u32 = 2;
 /// The most a tablet's answer to an action may hold.
 const LARGEST_ANSWER: usize = 32 << 20;
 /// The tablet software versions the link's actions were checked on (`IMG_VERSION` of `/etc/os-release`).
@@ -119,7 +115,7 @@ pub enum Step {
     Read { path: String, what: String },
     /// What is kept on this server.
     Keep { what: String },
-    /// The tablet's interface restarts: done only when it started at most twice in the last 10 minutes.
+    /// The tablet's interface restarts: refused while it fails by itself.
     Restart { what: String },
     /// A program of the tablet's own that runs, and what it does.
     Run { command: String, what: String },
@@ -162,7 +158,7 @@ pub enum Action {
     FetchFonts,
     /// This server's interface patches (the Home cloud page and pairing), written into xovi's patches.
     InstallPatches,
-    /// Restarts the tablet's interface, which loads the patches; refused after more than two starts in 10 minutes.
+    /// Restarts the tablet's interface, which loads the patches; refused while it fails by itself.
     Restart,
     /// Sets a tablet up for this server: the patches, a pairing code and the cloud proxy, whose installer restarts
     /// the interface. The tablet that pairs with the code is this link's.
@@ -187,7 +183,7 @@ fn proxy_steps(upstream: &str) -> Vec<Step> {
         Step::Write { path: "/etc/systemd/system/rmfakecloud-proxy.service".into(), what: "the proxy's service".into() },
         Step::Write { path: "/usr/local/share/ca-certificates/ca.crt".into(), what: "the proxy's certificate authority".into() },
         Step::Write { path: "/etc/ssl/certs/ca-certificates.crt".into(), what: "the trust store, made again with it".into() },
-        Step::Restart { what: "the installer restarts the interface; refused after more than two starts in 10 minutes".into() },
+        Step::Restart { what: "the installer restarts the interface; refused while the interface fails by itself".into() },
     ]
 }
 
@@ -219,10 +215,9 @@ impl Action {
     pub fn needs(self) -> u32 {
         match self {
             Action::FetchTemplates => 2,
-            // dispatcher 4 starts the interface through xovi's start; 7 writes a file only when it arrived whole; 8
-            // reads the interface
-            Action::Restart | Action::Reapply => 4,
-            Action::InstallPatches | Action::Pair => 7,
+            // dispatcher 7 writes a file only when it arrived whole; 10 resets the interface's start limit first
+            Action::InstallPatches => 7,
+            Action::Restart | Action::Reapply | Action::Pair => 10,
             Action::FetchFonts => 8,
         }
     }
@@ -294,8 +289,8 @@ pub enum LinkError {
     NotLinked,
     Locked,
     Outdated,
-    /// minutes until the action fits, when the tablet said when its interface started (dispatcher 9)
-    Restarts(Option<u64>),
+    /// the interface fails by itself right now: the link starts nothing
+    Failing,
     Refused(String),
     Failed(String),
 }
@@ -316,9 +311,7 @@ impl std::fmt::Display for LinkError {
             Self::NotLinked => write!(f, "this tablet is not linked"),
             Self::Locked => write!(f, "the tablet is locked and refuses SSH: unlock it first, then try again"),
             Self::Outdated => write!(f, "the link on the tablet is older than this server: link it again"),
-            Self::Restarts(Some(1)) => write!(f, "Try again in about a minute"),
-            Self::Restarts(Some(m)) => write!(f, "Try again in about {m} minutes"),
-            Self::Restarts(None) => write!(f, "Try again in a few minutes"),
+            Self::Failing => write!(f, "The tablet's interface keeps failing on its own. Restart the tablet, then try again"),
             Self::Refused(why) => write!(f, "refused: {why}"),
             Self::Failed(why) => write!(f, "{why}"),
         }
@@ -922,7 +915,8 @@ impl Links {
         conn.key(&key).await?;
         let result = async {
             let (version, dispatcher, _) = status(&mut conn).await?;
-            if dispatcher < action.needs() {
+            // dispatcher 3 to 9 kept the templates' glob from expanding: they list no templates
+            if dispatcher < action.needs() || (action == Action::FetchTemplates && (3..10).contains(&dispatcher)) {
                 return Err(LinkError::Outdated);
             }
             if !supported(&version) {
@@ -963,8 +957,8 @@ impl Links {
                     }))
                 }
                 Action::Pair => {
-                    // the proxy's installer restarts the interface: counted first, so nothing is written for nothing
-                    room(&mut conn, PROXY_STARTS).await?;
+                    // refused while the interface fails by itself: checked first, so nothing is written for nothing
+                    steady(&mut conn).await?;
                     // the installer first: without it the tablet cannot reach this server, so nothing else is written
                     let delivered = deliver_installer(&mut conn, &info.board).await?;
                     // without xovi the patches are left out, and the code is typed on the tablet
@@ -989,20 +983,20 @@ impl Links {
                     }))
                 }
                 Action::Reapply => {
-                    room(&mut conn, PROXY_STARTS).await?;
+                    steady(&mut conn).await?;
                     let mods = proxy(&mut conn, &input.upstream).await?;
                     Ok(serde_json::json!({ "proxy": true, "mods": mods }))
                 }
                 Action::Restart => {
-                    // counted here first, and again by the dispatcher just before it restarts
-                    room(&mut conn, 1).await?;
+                    // checked here first, and again by the dispatcher just before it restarts
+                    steady(&mut conn).await?;
                     let out = conn.run("restart", b"").await?;
                     match out.code {
                         Some(0) => match out.stdout.trim().strip_prefix("homecloud-link restarted") {
                             Some(said) => Ok(serde_json::json!({ "restarted": true, "mods": mods_loaded(said)? })),
                             None => Err(LinkError::Failed("the tablet did not say it restarted its interface".into())),
                         },
-                        Some(3) => Err(refusal(&mut conn, 1).await),
+                        Some(3) => Err(LinkError::Failing),
                         _ => Err(LinkError::Failed(format!("the tablet did not restart its interface: {}", out.stderr.trim()))),
                     }
                 }
@@ -1091,7 +1085,7 @@ async fn proxy(conn: &mut Conn, upstream: &str) -> Result<bool, LinkError> {
             Some(said) => mods_loaded(said).map_err(|_| LinkError::Failed("the cloud proxy is set up, but the tablet's mods did not load: restart the interface from this page".into())),
             None => Err(LinkError::Failed("the tablet did not say the cloud proxy was set up".into())),
         },
-        Some(3) => Err(refusal(conn, PROXY_STARTS).await),
+        Some(3) => Err(LinkError::Failing),
         _ => Err(LinkError::Failed(format!("the cloud proxy was not installed: {}", out.stderr.trim().trim_start_matches("homecloud-link: ")))),
     }
 }
@@ -1125,43 +1119,15 @@ async fn write_code(conn: &mut Conn, code: &str) -> Result<(), LinkError> {
     Ok(())
 }
 
-/// Refuses an action that starts the interface `causes` times when the last 10 minutes cannot take them.
-async fn room(conn: &mut Conn, causes: u32) -> Result<(), LinkError> {
-    let (n, ages) = starts(conn).await?;
-    if n + causes > MOST_STARTS {
-        return Err(LinkError::Restarts(wait(&ages, n, causes)));
+/// Refuses an action that starts the interface while the interface fails by itself; checked first, so nothing is
+/// written for nothing, and by the dispatcher again just before it starts the interface.
+async fn steady(conn: &mut Conn) -> Result<(), LinkError> {
+    let out = conn.run("steady", b"").await?;
+    match out.code {
+        Some(0) => Ok(()),
+        Some(3) => Err(LinkError::Failing),
+        _ => Err(LinkError::Failed("the tablet did not say whether its interface runs".into())),
     }
-    Ok(())
-}
-
-/// The refusal of an action the dispatcher refused for its starts, with when it fits.
-async fn refusal(conn: &mut Conn, causes: u32) -> LinkError {
-    match starts(conn).await {
-        Ok((n, ages)) => LinkError::Restarts(wait(&ages, n, causes)),
-        Err(_) => LinkError::Restarts(None),
-    }
-}
-
-/// How often the tablet's interface started in the last 10 minutes, and how many seconds ago each start was, oldest
-/// first (empty from a dispatcher older than 9).
-async fn starts(conn: &mut Conn) -> Result<(u32, Vec<u64>), LinkError> {
-    let out = conn.run("starts", b"").await?;
-    let mut words = out.stdout.trim().strip_prefix("homecloud-link starts ").unwrap_or("").split_whitespace();
-    let n = words.next().and_then(|n| n.parse().ok()).ok_or_else(|| LinkError::Failed("the tablet did not say how often its interface started".into()))?;
-    Ok((n, words.filter_map(|a| a.parse().ok()).collect()))
-}
-
-/// Minutes until `causes` more starts fit: the oldest starts have to leave the 10-minute window first. None when the
-/// tablet did not say when they were.
-pub fn wait(ages: &[u64], n: u32, causes: u32) -> Option<u64> {
-    let leave = (n + causes).saturating_sub(MOST_STARTS) as usize;
-    if leave == 0 {
-        return Some(0);
-    }
-    let mut oldest = ages.to_vec();
-    oldest.sort_unstable_by(|a, b| b.cmp(a));
-    let age = *oldest.get(leave - 1)?;
-    Some(600u64.saturating_sub(age).div_ceil(60).max(1))
 }
 
 /// The `.template` files of the tablet's tar stream, each checked, into `dir`: which were kept, which were refused.

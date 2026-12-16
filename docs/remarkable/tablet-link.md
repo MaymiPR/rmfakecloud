@@ -13,20 +13,20 @@ locked before its SSH greeting; a locked tablet that refuses SSH is asked to be 
 
 A tablet is linked before it is paired, so a new tablet needs no setup by hand.
 
-1. In the web ui, open **Devices** and choose **Add a tablet**.
-2. Link it, as below from step 2.
-3. Choose **Pair**, and confirm **Pair and restart**. The server writes its two interface patches (when xovi is
-   there), a pairing code and the cloud proxy's installer, then runs the installer, which changes the system files
-   below and restarts the tablet's interface.
+In the web ui, open **Devices** and choose **Add a tablet**. Its dialog has three steps:
 
-**Check:** once the interface is back, open **Settings**, **Account** on the tablet and choose to pair: the pairing
-page fills in the code by itself. A tablet unpaired only here still holds its device token and shows as connected:
-disconnect it there first; the tablet's page says so when the tablet has one. The token never leaves the tablet.
-While the code works (5 minutes) the tablet's page shows **Waiting for the tablet** with the step left, after a reload
-too, and **Pair** waits; Pair asked again meanwhile only writes a new code and restarts nothing. Once paired, the
-tablet shows in **Devices** under its model's name and the link is the device's. A code that runs out first leaves
-**Not paired yet**, with **Pair** for a new code and **Remove**. Without xovi, the page shows the pairing code to
-type on the tablet under **Settings**, **Account**.
+1. **Link:** the tablet's address and root password, as below from step 2.
+2. **Pair:** the server writes its two interface patches (when xovi is there), a pairing code and the cloud proxy's
+   installer, then runs the installer, which changes the system files below and restarts the tablet's interface.
+3. **On the tablet:** **Settings**, **Account**, then pair; the pairing page fills in the code by itself. A tablet
+   unpaired only here still holds its device token and shows as connected: the step then says to disconnect first.
+   The token never leaves the tablet. Without xovi, the step shows the code to type.
+
+**Check:** the dialog waits on the last step and ends with **The tablet is paired**; the tablet then shows in
+**Devices** under its model's name and the link is the device's. Closed earlier, the tablet's page shows **Waiting
+for the tablet** while the code works (5 minutes), and **Steps** opens the dialog again; Pair asked again meanwhile
+only writes a new code and restarts nothing. A code that runs out first leaves **Not paired yet**, with **Pair** for
+a new code and **Remove**.
 
 ## Link a tablet
 
@@ -71,10 +71,13 @@ Vellum is installed, `/home/root/.vellum/bin/mount-restore` then makes the syste
 
 The interface restarts only when its question is answered. Where xovi is installed it starts through xovi's own
 `/home/root/xovi/start`, so the mods load again, also after the cloud proxy's installer, whose own start leaves them
-out; the result says when the mods did not load. An action runs only when the starts it makes (one for a restart,
-two for the cloud proxy) leave at most three in the last 10 minutes, since the interface's service reboots the
-tablet after more than four; the server counts first, and the dispatcher again just before. A refused action says
-when it fits, from the times of the starts that have to leave the 10 minutes.
+out; the result says when the mods did not load. The interface's service reboots the tablet after more than four
+starts in 10 minutes, so the dispatcher runs
+[`systemctl reset-failed xochitl.service`](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html#reset-failed%20PATTERN%E2%80%A6),
+which also resets the start rate counter, before each start it causes: before the installer, before xovi's start
+and before a restart. An interface that fails by itself (its unit failed, or systemd restarted it after a crash)
+is left alone, its counter too: the server checks first, and the dispatcher again just before, and the action asks
+to restart the tablet.
 
 A link made by an older version of this server keeps **Check link** and **Fetch templates**; the other actions
 ask to link the tablet again, which updates its dispatcher.
@@ -109,8 +112,8 @@ and how it ended, without addresses, keys or passwords.
 - **Writes:** an action writes only under `/home/root/`, and the cloud proxy's installer only its files above; never
   under the paths of the bootloader, the partitions, the A/B slots, the update mechanism or the firmware. A plan with
   any other write fails before it starts.
-- **Restarts:** nothing restarts the interface on its own; a restart is asked for, and refused when it would bring
-  the last 10 minutes past three starts.
+- **Restarts:** nothing restarts the interface on its own; a restart is asked for, and refused while the interface
+  fails by itself.
 - **Software:** the link checks the tablet's version and refuses one it was not checked on (today 3.29).
 - **Unlink** removes the key from the tablet, and the dispatcher when no other server's key uses it, then forgets the
   link. When the tablet is not reachable the link is forgotten here and the key stays on the tablet until it is

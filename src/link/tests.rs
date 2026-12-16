@@ -20,9 +20,8 @@ struct State {
     ran: Vec<(String, String)>,
     /// the patches the dispatcher wrote, by name
     patches: Vec<(String, String)>,
-    /// the interface's starts in the last 10 minutes, and how many seconds ago each was (oldest first)
-    starts: u32,
-    ages: Vec<u64>,
+    /// the interface fails by itself right now
+    failing: bool,
     restarted: u32,
     /// the pairing code written, and the address the proxy was installed for
     code: String,
@@ -69,17 +68,15 @@ impl Tablet {
                     self.state.lock().unwrap().keys.clear();
                     (0, "homecloud-link unlinked\n".into(), String::new())
                 }
-                "starts" => {
-                    let st = self.state.lock().unwrap();
-                    let ages: String = st.ages.iter().map(|a| format!(" {a}")).collect();
-                    (0, format!("homecloud-link starts {}{ages}\n", st.starts), String::new())
-                }
+                "steady" => match self.state.lock().unwrap().failing {
+                    true => (3, String::new(), "homecloud-link: the interface is failing by itself\n".into()),
+                    false => (0, "homecloud-link steady\n".into(), String::new()),
+                },
                 "restart" => {
                     let mut st = self.state.lock().unwrap();
-                    if st.starts + 1 > MOST_STARTS {
-                        return (3, String::new(), "homecloud-link: the interface started too often\n".into());
+                    if st.failing {
+                        return (3, String::new(), "homecloud-link: the interface is failing by itself\n".into());
                     }
-                    st.starts += 1;
                     st.restarted += 1;
                     (0, format!("homecloud-link restarted {}\n", if st.mods.is_empty() { "yes" } else { st.mods }), String::new())
                 }
@@ -104,12 +101,11 @@ impl Tablet {
                 }
                 c if c.starts_with("proxy ") => {
                     let mut st = self.state.lock().unwrap();
-                    if st.starts + 2 > MOST_STARTS {
-                        return (3, String::new(), "homecloud-link: the interface started too often\n".into());
+                    if st.failing {
+                        return (3, String::new(), "homecloud-link: the interface is failing by itself\n".into());
                     }
                     st.proxy = c.trim_start_matches("proxy ").to_string();
                     // the installer's own start, then xovi's
-                    st.starts += 2;
                     st.restarted += 2;
                     (0, format!("homecloud-link proxy installed {}\n", if st.mods.is_empty() { "yes" } else { st.mods }), String::new())
                 }
@@ -539,23 +535,22 @@ async fn the_patches_are_installed_and_the_interface_restarts_only_within_the_li
         assert_eq!(st.restarted, 0, "installing the patches restarts nothing");
     }
 
-    // two starts in the last 10 minutes: one more is allowed, and the mods loaded again
-    state.lock().unwrap().starts = 2;
-    let done = links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap();
-    assert_eq!((done["restarted"].as_bool(), done["mods"].as_bool()), (Some(true), Some(true)));
-    assert_eq!(state.lock().unwrap().restarted, 1);
-    // now three: refused, and nothing restarts; it says when, from the oldest start (8 minutes ago: in 2 minutes)
-    state.lock().unwrap().ages = vec![480, 300, 20];
+    // restarts, as often as asked, and the mods loaded again
+    for n in 1..=5 {
+        let done = links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap();
+        assert_eq!((done["restarted"].as_bool(), done["mods"].as_bool()), (Some(true), Some(true)));
+        assert_eq!(state.lock().unwrap().restarted, n);
+    }
+    // an interface that fails by itself: refused, and nothing restarts
+    state.lock().unwrap().failing = true;
     let err = links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap_err();
-    assert_eq!((err.clone(), err.to_string()), (LinkError::Restarts(Some(2)), "Try again in about 2 minutes".to_string()));
-    assert_eq!(state.lock().unwrap().restarted, 1);
-    // a dispatcher older than 9 says no times
-    state.lock().unwrap().ages.clear();
-    assert_eq!(links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap_err().to_string(), "Try again in a few minutes");
+    assert_eq!(err, LinkError::Failing);
+    assert!(err.to_string().contains("Restart the tablet"));
+    assert_eq!(state.lock().unwrap().restarted, 5);
     // a restart after which xovi is not loaded says so instead of success
     {
         let mut st = state.lock().unwrap();
-        st.starts = 0;
+        st.failing = false;
         st.mods = "no";
     }
     let err = links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap_err();
@@ -595,12 +590,11 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
         assert!(st.patches.is_empty() && st.proxy.is_empty() && st.restarted == 0 && st.code.is_empty());
         st.lose_input = false;
     }
-    // past the restart limit Pair writes nothing
-    // Pair makes two starts (the installer's and xovi's): with two in the window already it is refused
-    state.lock().unwrap().starts = 2;
-    assert_eq!(links.run(&id, Action::Pair, &input).await.unwrap_err(), LinkError::Restarts(None));
+    // while the interface fails by itself Pair writes nothing
+    state.lock().unwrap().failing = true;
+    assert_eq!(links.run(&id, Action::Pair, &input).await.unwrap_err(), LinkError::Failing);
     assert!(state.lock().unwrap().code.is_empty() && state.lock().unwrap().patches.is_empty());
-    state.lock().unwrap().starts = 0;
+    state.lock().unwrap().failing = false;
     // the tablet has the pinned installer already: it is not downloaded or written again
     state.lock().unwrap().installer = super::proxy::for_board("reMarkable Chiappa").unwrap().1.to_string();
     let result = links.run(&id, Action::Pair, &input).await.unwrap();
@@ -619,7 +613,7 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     // Pair again while the code works: a new code only, nothing written or restarted
     {
         let mut st = state.lock().unwrap();
-        st.starts = 3;
+        st.failing = true;
         st.patches.clear();
     }
     let again = Input { code: "ijklmnop".into(), ..input.clone() };
@@ -628,7 +622,7 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     {
         let mut st = state.lock().unwrap();
         assert_eq!((st.code.as_str(), st.restarted, st.patches.len()), ("ijklmnop", 2, 0));
-        st.starts = 0;
+        st.failing = false;
     }
     assert!(!links.paired("abcdefgh", "RM03A0000000000"), "the code before is not this link's any more");
     // once the code ran out, Pair does it all again
@@ -651,18 +645,6 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     assert!(!links.paired("abcdefgh", "RM03B0000000000"), "a code joins once");
 }
 
-#[test]
-fn the_wait_for_a_restart_counts_from_the_oldest_starts_that_have_to_leave() {
-    // three starts, one more wanted: the oldest (9 minutes ago) leaves in a minute
-    assert_eq!(super::wait(&[540, 200, 30], 3, 1), Some(1));
-    // three starts, two more wanted (Pair): the two oldest have to leave; the second is 3 minutes old
-    assert_eq!(super::wait(&[30, 540, 180], 3, 2), Some(7));
-    // room already
-    assert_eq!(super::wait(&[], 1, 2), Some(0));
-    // no times said
-    assert_eq!(super::wait(&[], 3, 1), None);
-}
-
 #[tokio::test]
 async fn a_link_with_the_older_dispatcher_keeps_working_and_asks_again_for_the_new_actions() {
     let data = tempfile::tempdir().unwrap();
@@ -675,6 +657,12 @@ async fn a_link_with_the_older_dispatcher_keeps_working_and_asks_again_for_the_n
     assert!(links.run(DEVICE, Action::FetchTemplates, &Input { templates, ..Input::default() }).await.is_ok());
     assert_eq!(links.run(DEVICE, Action::InstallPatches, &Input::default()).await.unwrap_err(), LinkError::Outdated);
     assert!(state.lock().unwrap().patches.is_empty());
+    // dispatcher 3 to 9 listed no templates: linking again is asked for
+    let (address, _) = tablet_with(host_key(2), "SSH-2.0-dropbear_2025.89", false, 9).await;
+    links.probe("RM03B0000000000", &address).await.unwrap();
+    links.link("RM03B0000000000", Secret::new(PASSWORD)).await.unwrap();
+    let templates = data.path().join("templates");
+    assert_eq!(links.run("RM03B0000000000", Action::FetchTemplates, &Input { templates, ..Input::default() }).await.unwrap_err(), LinkError::Outdated);
 }
 
 #[test]
@@ -689,9 +677,9 @@ fn the_proxy_writes_only_its_own_system_files() {
 }
 
 /// The dispatcher itself, run by `sh` in a folder made to look like a reMarkable: its paths moved under the folder,
-/// and `journalctl`, `systemctl` and `pidof` stand-ins that note what they were asked. Skipped where there is no `sh`.
+/// and `systemctl` and `pidof` stand-ins that note what they were asked. Skipped where there is no `sh`.
 #[test]
-fn the_dispatcher_restarts_through_xovi_and_counts_the_starts_it_makes() {
+fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() {
     use std::process::Command;
     if Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
         eprintln!("no sh here: skipped");
@@ -705,7 +693,7 @@ fn the_dispatcher_restarts_through_xovi_and_counts_the_starts_it_makes() {
         _ => unix(dir.path()),
     };
     let at = |p: &str| dir.path().join(p);
-    for d in ["bin", "home/root/xovi/exthome/qt-resource-rebuilder", "home/root/rmfakecloud", "home/root/.vellum/bin", "proc/123"] {
+    for d in ["bin", "home/root/xovi/exthome/qt-resource-rebuilder", "home/root/rmfakecloud", "home/root/.vellum/bin", "proc/123", "usr/share/remarkable/templates"] {
         std::fs::create_dir_all(at(d)).unwrap();
     }
     let script = |name: &str, body: &str| {
@@ -717,14 +705,15 @@ fn the_dispatcher_restarts_through_xovi_and_counts_the_starts_it_makes() {
         }
     };
     let log = format!("{root}/log");
-    // -o cat gives the messages, -o short-unix each with its time: 120 seconds apart, the last 60 seconds ago
+    // the interface's unit: "failed", "restarted" (systemd restarted it after a crash) or running steadily; what
+    // changes it is noted
+    let unit = format!("{root}/unit");
     script(
-        "bin/journalctl",
+        "bin/systemctl",
         &format!(
-            "case \"$*\" in *short-unix*) t=$(($(date +%s) - 60 - 120 * $(grep -c . \"{root}/journal\"))); while read -r m; do t=$((t + 120)); echo \"$t.000001 tablet systemd[1]: $m\"; done < \"{root}/journal\" ;; *) cat \"{root}/journal\" ;; esac"
+            "case \"$1\" in is-failed) [ \"$(cat \"{unit}\")\" = failed ] ;; show) [ \"$(cat \"{unit}\")\" = restarted ] && echo 2 || echo 0 ;; *) echo \"systemctl $*\" >> \"{log}\" ;; esac"
         ),
     );
-    script("bin/systemctl", &format!("echo \"systemctl $*\" >> \"{log}\""));
     script("bin/pidof", "echo 123");
     // BusyBox's head on the tablet has no -c
     script("bin/head", "case \"$1\" in -c*) echo \"head: invalid option -- 'c'\" >&2; exit 1 ;; esac\nexec /usr/bin/head \"$@\"");
@@ -734,11 +723,12 @@ fn the_dispatcher_restarts_through_xovi_and_counts_the_starts_it_makes() {
     let dispatcher = DISPATCHER
         .replacen("\n", &format!("\nPATH=\"{root}/bin:$PATH\"\n"), 1)
         .replace("/home/root/", &format!("{root}/home/root/"))
-        .replace("\"/proc/", &format!("\"{root}/proc/"));
+        .replace("\"/proc/", &format!("\"{root}/proc/"))
+        .replace("/usr/share/remarkable/templates", &format!("{root}/usr/share/remarkable/templates"));
     std::fs::write(at("link.sh"), dispatcher).unwrap();
-    let run_with = |action: &str, started: usize, input: &[u8]| {
+    let run_with = |action: &str, unit: &str, input: &[u8]| {
         use std::io::Write;
-        std::fs::write(at("journal"), "Started reMarkable main application.\n".repeat(started)).unwrap();
+        std::fs::write(at("unit"), unit).unwrap();
         let _ = std::fs::remove_file(at("log"));
         let mut child = Command::new("sh")
             .arg(unix(&at("link.sh")))
@@ -760,7 +750,7 @@ fn the_dispatcher_restarts_through_xovi_and_counts_the_starts_it_makes() {
         let log = std::fs::read_to_string(at("log")).unwrap_or_default();
         (out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_string(), log)
     };
-    let run = |action: &str, started: usize| run_with(action, started, b"");
+    let run = |action: &str, unit: &str| run_with(action, unit, b"");
     let xovi_start = |on: bool| {
         if on {
             script("home/root/xovi/start", &format!("echo xovi-start >> \"{log}\""));
@@ -770,62 +760,72 @@ fn the_dispatcher_restarts_through_xovi_and_counts_the_starts_it_makes() {
     };
     std::fs::write(at("proc/123/maps"), "0000-1000 r-xp 0 00:00 1 /home/root/xovi/xovi.so\n").unwrap();
 
-    // with xovi the interface restarts through xovi's start, and the mods are seen loaded
+    // with xovi the interface restarts through xovi's start, its start limit reset first, and the mods are seen
+    // loaded; as often as asked
     xovi_start(true);
-    let (code, said, log) = run("restart", 2);
-    assert_eq!((code, said.as_str(), log.as_str()), (Some(0), "homecloud-link restarted yes", "xovi-start\n"));
-    // the starts, and how long ago each was, oldest first
-    let (code, said, _) = run("starts", 3);
-    let ages: Vec<u64> = said.trim_start_matches("homecloud-link starts 3").split_whitespace().map(|a| a.parse().unwrap()).collect();
-    assert_eq!(code, Some(0));
-    assert!(ages.len() == 3 && ages.windows(2).all(|w| w[0] > w[1]) && (299..=302).contains(&ages[0]), "{said}");
-    // three starts already: the window takes no more
-    let (code, _, log) = run("restart", 3);
-    assert_eq!((code, log.as_str()), (Some(3), ""));
-    // the proxy makes two starts (the installer's, then xovi's): refused with two in the window, run with one, and
-    // xovi's start comes after the installer and mount-restore
-    let (code, _, log) = run("proxy http://192.0.2.10:3000", 2);
-    assert_eq!((code, log.as_str()), (Some(3), ""));
-    let (code, said, log) = run("proxy http://192.0.2.10:3000", 1);
+    let reset = "systemctl reset-failed xochitl.service\n";
+    for _ in 0..5 {
+        let (code, said, log) = run("restart", "");
+        assert_eq!((code, said.as_str(), log), (Some(0), "homecloud-link restarted yes", format!("{reset}xovi-start\n")));
+    }
+    // an interface that fails by itself is left alone, its counter too
+    for unit in ["failed", "restarted"] {
+        let (code, _, log) = run("restart", unit);
+        assert_eq!((code, log.as_str()), (Some(3), ""), "{unit}");
+        let (code, _, log) = run("proxy http://192.0.2.10:3000", unit);
+        assert_eq!((code, log.as_str()), (Some(3), ""), "{unit}");
+        assert_eq!(run("steady", unit).0, Some(3));
+    }
+    assert_eq!(run("steady", ""), (Some(0), "homecloud-link steady".to_string(), String::new()));
+    // the proxy: the limit reset before the installer, which restarts the interface, and again before xovi's start,
+    // which comes after the installer and mount-restore
+    let (code, said, log) = run("proxy http://192.0.2.10:3000", "");
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link proxy installed yes"));
-    assert_eq!(log, "installer install http://192.0.2.10:3000\nmount-restore\nxovi-start\n");
+    assert_eq!(log, format!("{reset}installer install http://192.0.2.10:3000\nmount-restore\n{reset}xovi-start\n"));
+    // the templates, as a tar stream of the folder's .template files
+    std::fs::write(at("usr/share/remarkable/templates/Blank.template"), "{}").unwrap();
+    std::fs::write(at("usr/share/remarkable/templates/Lined.template"), "{}").unwrap();
+    std::fs::write(at("usr/share/remarkable/templates/notes.txt"), "").unwrap();
+    let (code, said, _) = run("templates", "");
+    assert_eq!(code, Some(0));
+    assert!(said.contains("Blank.template") && said.contains("Lined.template") && !said.contains("notes.txt"), "{said}");
     // a patch is kept only when it arrived whole: the right bytes, in pieces, with the sum the server sent
     let patch = format!("{root}/home/root/xovi/exthome/qt-resource-rebuilder/pairing-3.29.qmd");
     let at_patch = at("home/root/xovi/exthome/qt-resource-rebuilder/pairing-3.29.qmd");
     let body: Vec<u8> = (0..150_000u32).map(|i| b"made up patch\n"[(i % 14) as usize]).collect();
     let sum = super::proxy::sha256(&body);
-    let (code, said, _) = run_with(&format!("patch pairing-3.29.qmd {sum}"), 0, &body);
+    let (code, said, _) = run_with(&format!("patch pairing-3.29.qmd {sum}"), "", &body);
     assert_eq!((code, said), (Some(0), format!("homecloud-link written {patch}")));
     assert_eq!(std::fs::read(&at_patch).unwrap(), body);
     // nothing arrived, or other bytes: refused, and the file before stays
-    let (code, _, _) = run_with(&format!("patch pairing-3.29.qmd {sum}"), 0, b"");
+    let (code, _, _) = run_with(&format!("patch pairing-3.29.qmd {sum}"), "", b"");
     assert_eq!(code, Some(4));
-    let (code, _, _) = run_with(&format!("patch pairing-3.29.qmd {sum}"), 0, &body[..1000]);
+    let (code, _, _) = run_with(&format!("patch pairing-3.29.qmd {sum}"), "", &body[..1000]);
     assert_eq!(code, Some(4));
     assert_eq!(std::fs::read(&at_patch).unwrap(), body);
     assert!(!at("home/root/xovi/exthome/qt-resource-rebuilder/pairing-3.29.qmd.homecloud").exists());
     // the installer: only a pinned sum is taken, and then only its bytes
     let pinned = super::proxy::INSTALLERS[0].1;
-    let (code, _, _) = run_with(&format!("installer {}", super::proxy::sha256(b"x")), 0, b"x");
+    let (code, _, _) = run_with(&format!("installer {}", super::proxy::sha256(b"x")), "", b"x");
     assert_eq!(code, Some(2));
-    let (code, _, _) = run_with(&format!("installer {pinned}"), 0, b"not the installer");
+    let (code, _, _) = run_with(&format!("installer {pinned}"), "", b"not the installer");
     assert_eq!(code, Some(4));
     // the pairing code is read back after it is written
-    let (code, said, _) = run("code abcdefgh", 0);
+    let (code, said, _) = run("code abcdefgh", "");
     assert_eq!((code, said.contains("pair-code")), (Some(0), true));
     assert_eq!(std::fs::read_to_string(at("home/root/.config/homecloud/pair-code")).unwrap(), "abcdefgh\n");
     // whether the interface holds a device token, never the token
     std::fs::create_dir_all(at("home/root/.config/remarkable")).unwrap();
     std::fs::write(at("home/root/.config/remarkable/xochitl.conf"), "[General]\nUserToken=CHANGE_ME\ndevicetoken=CHANGE_ME\n").unwrap();
-    let (code, said, _) = run("token", 0);
+    let (code, said, _) = run("token", "");
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link token yes"));
     std::fs::write(at("home/root/.config/remarkable/xochitl.conf"), "[General]\ndevicetoken=\n").unwrap();
-    assert_eq!(run("token", 0).1, "homecloud-link token no");
-    // without xovi: a plain restart, and the proxy needs room for its own start only
+    assert_eq!(run("token", "").1, "homecloud-link token no");
+    // without xovi: a plain restart, the limit reset first
     xovi_start(false);
-    let (code, said, log) = run("restart", 2);
-    assert_eq!((code, said.as_str(), log.as_str()), (Some(0), "homecloud-link restarted none", "systemctl restart xochitl\n"));
-    let (code, said, _) = run("proxy http://192.0.2.10:3000", 2);
+    let (code, said, log) = run("restart", "");
+    assert_eq!((code, said.as_str(), log), (Some(0), "homecloud-link restarted none", format!("{reset}systemctl restart xochitl\n")));
+    let (code, said, _) = run("proxy http://192.0.2.10:3000", "");
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link proxy installed none"));
 }
 
