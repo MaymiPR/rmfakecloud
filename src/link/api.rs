@@ -198,7 +198,7 @@ async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((devic
     let Some(a) = Action::from_name(&action) else {
         return (StatusCode::NOT_FOUND, Json(json!({"error": "not an action of the link"}))).into_response();
     };
-    let mut input = Input { templates: crate::pages::templates_dir(), upstream: crate::tablet::upstream(&app, &headers), ..Input::default() };
+    let mut input = Input { templates: crate::pages::templates_dir(), fonts: crate::pages::fonts_dir().to_path_buf(), upstream: crate::tablet::upstream(&app, &headers), ..Input::default() };
     if a == Action::Pair {
         // the code the tablet pairs with, for the admin's own account
         input.code = match app.st.get_user(&admin.0.uid) {
@@ -214,6 +214,7 @@ async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((devic
                     let refused = result["refused"].as_array().map_or(0, Vec::len);
                     format!("done: {saved} kept, {refused} refused")
                 }
+                Action::FetchFonts => format!("done: {} fonts kept, {} others left", result["saved"].as_array().map_or(0, Vec::len), result["other"]),
                 Action::InstallPatches => format!("done: wrote {}", result["written"].as_array().map_or(0, Vec::len)),
                 Action::Restart => "done: the interface restarted".to_string(),
                 Action::Pair => format!("done: {} patches, a pairing code and the cloud proxy", result["written"].as_array().map_or(0, Vec::len)),

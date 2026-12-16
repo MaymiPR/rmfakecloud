@@ -438,6 +438,8 @@ with sync_playwright() as p:
     device = page.evaluate("async () => (await (await fetch('/ui/api/devices')).json())[0].id")
     plan = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/fetch-templates')).json()", device)
     check([s["kind"] for s in plan["steps"]] == ["read", "keep"], "Fetch templates says it reads the tablet and writes nothing there: %s" % plan)
+    fonts = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/fetch-fonts')).json()", device)
+    check([s["kind"] for s in fonts["steps"]] == ["read", "keep"] and fonts["steps"][0]["path"] == "/usr/bin/xochitl", "Fetch fonts reads the interface and writes nothing on the tablet: %s" % fonts)
     ran = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/fetch-templates', {method: 'POST'})).status", device)
     check(ran == 404, "an action needs a linked tablet: %s" % ran)
     patches = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/install-patches')).json()", device)

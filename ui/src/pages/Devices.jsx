@@ -269,6 +269,16 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
     .catch((e) => toast.error(e.message))
     .finally(onLinks);
   // an action shows what it does before it runs
+  // the tablet's interface is read for its fonts; nothing on the tablet changes
+  const fetchFonts = async () => {
+    if (!await confirm({ title: "Fetch fonts?", text: "Copies the tablet's fonts here. Nothing on the tablet changes.", action: "Fetch" })) return;
+    toast.info("Fetching fonts, this takes a minute");
+    apiService.runTabletAction(device.id, "fetch-fonts")
+      .then((r) => (r.saved.length
+        ? toast.success(`Fetched ${r.saved.length} ${r.saved.length === 1 ? "font" : "fonts"}`)
+        : toast.error("The tablet has no fonts typed text uses")))
+      .catch((e) => toast.error(e.message));
+  };
   const fetchTemplates = async () => {
     let plan;
     try {
@@ -364,6 +374,9 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
               )}
               <Row name="Templates" desc="Copy the tablet's templates to this server.">
                 <button className="btn" onClick={fetchTemplates}>Fetch templates</button>
+              </Row>
+              <Row name="Fonts" desc="Copy the tablet's fonts to this server.">
+                <button className="btn" onClick={fetchFonts}>Fetch fonts</button>
               </Row>
               <Row name="Unlink" desc="Takes this server's key off the tablet.">
                 <button className="btn danger" onClick={unlink}>Unlink</button>

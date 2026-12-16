@@ -282,8 +282,8 @@ function Fonts() {
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(false); }} onDrop={drop}>
       <div className="actions" style={{ margin: "0.75rem 0" }}>
         <p className="muted" style={{ margin: 0, marginRight: "auto", maxWidth: "46rem" }}>
-          Typed text in PDFs is set in free fonts close to the reMarkable's. Add your own copies of reMarkable Sans and
-          reMarkable Serif to use those instead.
+          Typed text in PDFs is set in free fonts close to the reMarkable's. Fetch the tablet's own from a linked
+          tablet under Devices.
         </p>
         <button className="btn primary" onClick={() => input.current.click()} disabled={busy}><Icon name="upload" />Add fonts</button>
         <input ref={input} type="file" accept=".ttf,.otf,.ttc" multiple hidden onChange={(e) => { add(Array.from(e.target.files)); e.target.value = ""; }} />

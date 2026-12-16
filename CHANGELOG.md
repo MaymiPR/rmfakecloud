@@ -9,6 +9,9 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **Fetch fonts:** a linked tablet's page fetches the reMarkable's own fonts from the tablet's interface into the
+  fonts folder, for typed text in PDFs; nothing on the tablet changes and the program is never kept. Linking a tablet
+  again updates its dispatcher, which this needs.
 - **Add a tablet:** **Devices** links a new tablet first, then **Pair** writes the patches, a pairing code and the
   cloud proxy's installer (a pinned release of ddvk/rmfakecloud-proxy, downloaded and checked against its sha256),
   then runs it after a question that says it changes system files and restarts the interface. The link becomes the
