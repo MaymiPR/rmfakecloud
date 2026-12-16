@@ -3,7 +3,7 @@
 mod device;
 mod features;
 mod oauth;
-mod ui;
+pub(crate) mod ui;
 
 use crate::auth::{self, UserClaims, WebUserClaims};
 use crate::config::Config;
@@ -56,6 +56,8 @@ pub struct App {
     pub create_first_user: AtomicBool,
     pub obsidian: Arc<crate::obsidian::Manager>,
     pub paprika: Arc<crate::paprika::Manager>,
+    /// The opt-in SSH links to tablets.
+    pub links: Arc<crate::link::Links>,
 }
 
 pub type S = Arc<App>;
@@ -103,12 +105,14 @@ impl App {
         let hub = Hub::new();
         let obsidian = crate::obsidian::Manager::new(st.clone(), hub.clone(), db.clone());
         let paprika = crate::paprika::Manager::new(st.clone());
+        let links = Arc::new(crate::link::Links::new(&cfg.data_dir));
         Ok(Arc::new(App {
             cfg,
             st,
             hub,
             obsidian,
             paprika,
+            links,
             codes: CodeConnector::default(),
             passcodes: PasscodeStore::default(),
             rooms,
@@ -435,6 +439,7 @@ pub fn router(app: S) -> axum::Router {
         .merge(crate::obsidian::routes())
         .merge(crate::paprika::routes())
         .merge(crate::tablet::routes())
+        .merge(crate::link::api::routes())
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(SMALL_BODY))
         // gzip for pages, scripts and json; document and blob downloads (octet-stream) and event streams are left alone

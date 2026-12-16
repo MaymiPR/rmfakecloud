@@ -1525,6 +1525,20 @@ details.fold > summary {
   white-space: nowrap;
 }
 
+.device-link {
+  display: block;
+  margin-top: 0.15rem;
+}
+
+.fingerprint {
+  word-break: break-all;
+}
+
+.link-plan {
+  margin: 0 0 0.75rem;
+  padding-left: 1.2rem;
+}
+
 details.field > summary {
   cursor: pointer;
   color: var(--pen);

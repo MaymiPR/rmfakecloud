@@ -1,0 +1,52 @@
+# The tablet link
+
+The tablet link lets this server run fixed actions on a reMarkable from the web ui, so a step that needs the tablet
+does not need a terminal. It is opt-in, for admins, one tablet at a time, and Unlink takes it away again.
+
+The server makes an SSH key of its own for the tablet and puts it in the tablet's `authorized_keys`, limited to one
+program, the link's dispatcher ([`tablet/link.sh`](../../tablet/link.sh)). With that key the tablet runs nothing but
+the dispatcher's named actions, whatever the server sends. The link needs the tablet's own SSH server (Dropbear), so
+SSH must be on: over USB, or on Wi-Fi with developer mode on the Paper Pro family.
+
+## Link a tablet
+
+1. In the web ui, open **Devices** and choose **Link** on the tablet's row.
+2. Type the tablet's address: `10.11.99.1` over USB, or its Wi-Fi address. The server connects and shows the tablet's
+   host key, which it keeps, and what linking writes on the tablet.
+3. Type the tablet's root password (under **Settings**, **Help**, **About**, **Copyrights and licenses**) and choose
+   **Link**. The server uses it once to write the dispatcher and its key, then checks the link with the key alone.
+
+**Check:** the tablet's row says **Linked** with its software version, and **Check link** says the link works.
+
+Without the password, **Without the password** shows one command: paste it in an SSH session on the tablet, which
+writes what linking writes, then choose **Check the link**.
+
+## What is kept, and where
+
+| On the tablet | What it is |
+|---|---|
+| `/home/root/.homecloud/link.sh` | The dispatcher |
+| `/home/root/.ssh/authorized_keys` | One line: this server's key with `command="/home/root/.homecloud/link.sh rmfakecloud-link-<device>"` and no forwarding or terminal |
+
+| On the server, in the data folder | What it is |
+|---|---|
+| `tablets/<device>/id_ed25519` | The server's private key for this tablet, readable by the server alone (0600, in a 0700 folder) |
+| `tablets/<device>/id_ed25519.pub` | Its public half |
+| `tablets/<device>/link.json` | The address, the pinned host key, when it was linked and the tablet's software version |
+
+The password is never written or logged. The log has one audit line for each action: who, which device, which action
+and how it ended, without addresses, keys or passwords.
+
+## Limits
+
+- **Private addresses only:** the LAN, USB, link-local and VPN addresses. On a tablet's Tailscale address, Tailscale
+  SSH answers instead of Dropbear and does not read `authorized_keys`, so the link refuses it: use the Wi-Fi or USB
+  address.
+- **Host key:** the key seen at first contact is pinned. A tablet that answers with another key is refused: unlink
+  and link again, after making sure it is the same tablet.
+- **Writes:** an action writes only under `/home/root/`, and never under the paths of the bootloader, the partitions,
+  the A/B slots, the update mechanism or the firmware; a plan with any other write fails before it starts.
+- **Software:** the link checks the tablet's version and refuses one it was not checked on (today 3.29).
+- **Unlink** removes the key from the tablet, and the dispatcher when no other server's key uses it, then forgets the
+  link. When the tablet is not reachable the link is forgotten here and the key stays on the tablet until it is
+  linked again.

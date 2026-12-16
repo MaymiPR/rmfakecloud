@@ -71,7 +71,7 @@ fn err_json(code: StatusCode, msg: impl std::fmt::Display) -> Response {
     (code, Json(json!({ "error": msg.to_string() }))).into_response()
 }
 
-fn client_ip(app: &S, addr: &SocketAddr, headers: &HeaderMap) -> String {
+pub(crate) fn client_ip(app: &S, addr: &SocketAddr, headers: &HeaderMap) -> String {
     if app.cfg.trust_proxy {
         let h = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).map(|v| v.split(',').next().unwrap_or("").trim().to_string()).filter(|v| !v.is_empty());
         if let Some(ip) = h("x-forwarded-for").or_else(|| h("x-real-ip")) {

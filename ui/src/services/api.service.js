@@ -168,6 +168,24 @@ class ApiServices {
     }).then((r) => handleError(r));
   }
   listArchive() { return this.getJson("archive"); }
+  // The tablet link answers a failure with its words and, when it helps, the command to paste instead.
+  tabletLink(method, path, body) {
+    return fetch(`${constants.ROOT_URL}/tablets${path}`, {
+      method,
+      headers: this.header(),
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }).then(async (r) => {
+      const data = await r.json().catch(() => ({}));
+      if (r.status === 401) await handleError(r);
+      if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { pasteCommand: data.pasteCommand });
+      return data;
+    });
+  }
+  listTabletLinks() { return this.tabletLink("GET", ""); }
+  probeTablet(device, address) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/probe`, { address }); }
+  linkTablet(device, password) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/link`, { password }); }
+  checkTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/check`); }
+  unlinkTablet(device) { return this.tabletLink("DELETE", `/${encodeURIComponent(device)}`); }
   archiveDocument(id) { return this.send("POST", `documents/${id}/archive`); }
   restoreDocument(id) { return this.send("POST", `archive/${id}/restore`); }
   deleteArchived(id) { return this.send("DELETE", `archive/${id}`); }
