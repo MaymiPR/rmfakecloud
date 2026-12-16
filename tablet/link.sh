@@ -18,7 +18,7 @@ restore=/home/root/.vellum/bin/mount-restore
 mods=/home/root/xovi/start
 conf=/home/root/.config/remarkable/xochitl.conf
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=5
+dispatcher=7
 
 # how often the interface started in the last 10 minutes
 starts() { journalctl -u xochitl --since -10min --no-pager -o cat 2>/dev/null | grep -c '^Started' || true; }
@@ -27,6 +27,18 @@ starts() { journalctl -u xochitl --since -10min --no-pager -o cat 2>/dev/null | 
 room() {
     n=$(starts)
     [ $((n + $1)) -le 3 ] || { echo "homecloud-link: the interface started $n times in the last 10 minutes" >&2; exit 3; }
+}
+# the input, at most $2 bytes, into $1.homecloud, then moved over $1 only when its sha256 is $3: an input that did
+# not arrive whole leaves the old file in place. BusyBox's head has no -c, so dd reads it, in whole blocks.
+receive() {
+    rm -f "$1.homecloud"
+    dd bs=65536 count=$(($2 / 65536)) iflag=fullblock of="$1.homecloud" 2>/dev/null
+    got=$(sha256sum "$1.homecloud" 2>/dev/null | cut -d' ' -f1)
+    if [ ! -s "$1.homecloud" ] || [ "$got" != "$3" ]; then
+        rm -f "$1.homecloud"
+        echo "homecloud-link: $1 did not arrive whole; the old file stays" >&2
+        exit 4
+    fi
 }
 # whether the tablet has xovi, whose start loads the mods
 xovi() { [ -x "$mods" ]; }
@@ -57,7 +69,8 @@ set -f
 set -- ${SSH_ORIGINAL_COMMAND:-}
 action=${1:-}
 arg=${2:-}
-[ $# -le 2 ] || { echo "homecloud-link: an action takes one argument at most" >&2; exit 2; }
+want=${3:-}
+[ $# -le 3 ] || { echo "homecloud-link: an action takes two arguments at most" >&2; exit 2; }
 
 case $action in
     status)
@@ -79,7 +92,7 @@ case $action in
             *) echo "homecloud-link: not a patch of the link" >&2; exit 2 ;;
         esac
         [ -d "$xovi" ] || { echo "homecloud-link: xovi with qt-resource-rebuilder is not installed" >&2; exit 1; }
-        head -c 1048576 >"$xovi/$arg.homecloud"
+        receive "$xovi/$arg" 1048576 "$want"
         mv "$xovi/$arg.homecloud" "$xovi/$arg"
         echo "homecloud-link written $xovi/$arg"
         ;;
@@ -91,19 +104,19 @@ case $action in
         esac
         mkdir -p "${pair%/*}"
         (umask 077 && printf '%s\n' "$arg" >"$pair")
+        [ "$(cat "$pair" 2>/dev/null)" = "$arg" ] || { echo "homecloud-link: the pairing code was not written" >&2; exit 4; }
         echo "homecloud-link written $pair"
         ;;
     installer)
         # ddvk's rmfakecloud-proxy installer, from the input, into /home/root/rmfakecloud; only a release this link
         # pins (v0.0.11: installer-rmpro.sh for the Paper Pro family, installer-rm12.sh for reMarkable 1 and 2)
-        mkdir -p "${proxy%/*}"
-        head -c 8388608 >"$proxy.homecloud"
-        sum=$(sha256sum "$proxy.homecloud" | cut -d' ' -f1)
-        case $sum in
+        case $arg in
             837fef38dacebf196b0ff012b59c10440f3ff23a2270d7c70b4f01aa6a608535 | \
                 aefa10e7c9924f8157bac899bb92173f916f842b6b5e830303adce2204afb227) ;;
-            *) rm -f "$proxy.homecloud"; echo "homecloud-link: not a pinned release of the proxy's installer" >&2; exit 2 ;;
+            *) echo "homecloud-link: not a pinned release of the proxy's installer" >&2; exit 2 ;;
         esac
+        mkdir -p "${proxy%/*}"
+        receive "$proxy" 8388608 "$arg"
         chmod 755 "$proxy.homecloud"
         mv "$proxy.homecloud" "$proxy"
         echo "homecloud-link written $proxy"
