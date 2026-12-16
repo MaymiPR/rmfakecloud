@@ -84,8 +84,18 @@ async fn emails(State(app): State<S>, web: Web) -> Response {
     db_list(app.db.emails(&web.uid, 100))
 }
 
+/// The user's devices, each with whether it is connected now (its notification socket is open).
 async fn devices(State(app): State<S>, web: Web) -> Response {
-    db_list(app.db.devices(&web.uid))
+    let connected = app.hub.connected(&web.uid);
+    db_list(app.db.devices(&web.uid).map(|list| {
+        list.into_iter()
+            .map(|mut d| {
+                let on = d["id"].as_str().is_some_and(|id| connected.contains(id));
+                d["connected"] = json!(on);
+                d
+            })
+            .collect()
+    }))
 }
 
 #[derive(Deserialize)]

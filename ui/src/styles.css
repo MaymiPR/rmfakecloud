@@ -1518,12 +1518,6 @@ details.fold > summary {
   font-weight: 600;
 }
 
-.device-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  white-space: nowrap;
-}
 
 .device-link {
   display: block;
