@@ -28,8 +28,12 @@ use zeroize::Zeroizing;
 pub const DISPATCHER: &str = include_str!("../../tablet/link.sh");
 pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
-/// The dispatcher's version (`dispatcher=` in `tablet/link.sh`): a tablet with an older one is linked again.
-pub const DISPATCHER_VERSION: u32 = 4;
+/// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
+#[cfg(test)]
+pub const DISPATCHER_VERSION: u32 = 5;
+/// The dispatcher every action works with; a newer one adds what an older one leaves out (5: whether the tablet still
+/// holds a device token).
+pub const CURRENT_DISPATCHER: u32 = 4;
 /// The oldest dispatcher a link still works with: Check link and Fetch templates need no more. An action that needs
 /// a newer one says so (`Action::needs`).
 const OLDEST_DISPATCHER: u32 = 2;
@@ -907,10 +911,12 @@ impl Links {
                     }
                     info.pair_code = input.code.clone();
                     self.save(device, &info)?;
+                    // a tablet that still holds a device token thinks it is paired: it is disconnected on the tablet first
+                    let token = has_token(&mut conn).await;
                     let mods = proxy(&mut conn, &input.upstream).await?;
                     Ok(serde_json::json!({
                         "written": written, "code": input.code, "typed": written.is_empty(), "installer": delivered,
-                        "upstream": input.upstream, "mods": mods,
+                        "upstream": input.upstream, "mods": mods, "token": token,
                     }))
                 }
                 Action::Reapply => {
@@ -1017,6 +1023,17 @@ async fn proxy(conn: &mut Conn, upstream: &str) -> Result<bool, LinkError> {
         },
         Some(3) => Err(LinkError::Restarts(MOST_STARTS)),
         _ => Err(LinkError::Failed(format!("the cloud proxy was not installed: {}", out.stderr.trim().trim_start_matches("homecloud-link: ")))),
+    }
+}
+
+/// Whether the tablet's interface still holds a device token; None from a dispatcher older than 5. The token itself
+/// never leaves the tablet.
+async fn has_token(conn: &mut Conn) -> Option<bool> {
+    let out = conn.run("token", b"").await.ok()?;
+    match out.stdout.trim() {
+        "homecloud-link token yes" => Some(true),
+        "homecloud-link token no" => Some(false),
+        _ => None,
     }
 }
 

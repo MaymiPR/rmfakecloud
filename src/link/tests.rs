@@ -71,6 +71,7 @@ impl Tablet {
                     st.restarted += 1;
                     (0, format!("homecloud-link restarted {}\n", if st.mods.is_empty() { "yes" } else { st.mods }), String::new())
                 }
+                "token" => (0, "homecloud-link token yes\n".into(), String::new()),
                 "installed" => {
                     let st = self.state.lock().unwrap();
                     (0, format!("homecloud-link installed {}\n", if st.installer.is_empty() { "none" } else { &st.installer }), String::new())
@@ -570,6 +571,7 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     let result = links.run(&id, Action::Pair, &input).await.unwrap();
     assert_eq!(result["written"].as_array().unwrap().len(), 2);
     assert_eq!(result["installer"], false);
+    assert_eq!(result["token"], true, "Pair says the tablet still holds a device token");
     {
         let st = state.lock().unwrap();
         assert!(!st.installer_written);
@@ -683,6 +685,13 @@ fn the_dispatcher_restarts_through_xovi_and_counts_the_starts_it_makes() {
     let (code, said, log) = run("proxy http://192.0.2.10:3000", 1);
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link proxy installed yes"));
     assert_eq!(log, "installer install http://192.0.2.10:3000\nmount-restore\nxovi-start\n");
+    // whether the interface holds a device token, never the token
+    std::fs::create_dir_all(at("home/root/.config/remarkable")).unwrap();
+    std::fs::write(at("home/root/.config/remarkable/xochitl.conf"), "[General]\nUserToken=CHANGE_ME\ndevicetoken=CHANGE_ME\n").unwrap();
+    let (code, said, _) = run("token", 0);
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link token yes"));
+    std::fs::write(at("home/root/.config/remarkable/xochitl.conf"), "[General]\ndevicetoken=\n").unwrap();
+    assert_eq!(run("token", 0).1, "homecloud-link token no");
     // without xovi: a plain restart, and the proxy needs room for its own start only
     xovi_start(false);
     let (code, said, log) = run("restart", 2);

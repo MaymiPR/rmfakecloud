@@ -1,7 +1,7 @@
 //! The web ui's routes of the tablet link, for admins only. Each action leaves one audit line in the log: who, which
 //! device, which action and how it ended; never an address, a key or a password.
 
-use super::{fingerprint, link_plan, paste_command, private, unpaired, Action, Input, LinkError, LinkInfo, Secret, DISPATCHER_VERSION};
+use super::{fingerprint, link_plan, paste_command, private, unpaired, Action, Input, LinkError, LinkInfo, Secret, CURRENT_DISPATCHER};
 use crate::api::{Admin, S};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
@@ -34,7 +34,7 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
         // made before pairing: it waits for Pair
         "unpaired": unpaired(device),
         // its dispatcher has every action; an older one does Check link and Fetch templates only
-        "current": i.dispatcher >= DISPATCHER_VERSION,
+        "current": i.dispatcher >= CURRENT_DISPATCHER,
     })
 }
 

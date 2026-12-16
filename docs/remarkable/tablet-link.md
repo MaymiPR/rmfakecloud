@@ -20,8 +20,10 @@ A tablet is linked before it is paired, so a new tablet needs no setup by hand.
    below and restarts the tablet's interface.
 
 **Check:** once the interface is back, open **Settings**, **Account** on the tablet and choose to pair: the pairing
-page fills in the code by itself, and the tablet shows in **Devices** under its model's name; its link is the device's now. Until then it shows as **Not paired yet**, with **Pair** and **Remove**. Without
-xovi, the pairing code shows after **Pair**: type it on the tablet under **Settings**, **Account**.
+page fills in the code by itself. A tablet unpaired only here still holds its device token and shows as connected:
+disconnect it there first, as Pair's message says when the tablet has one. The token never leaves the tablet.
+Once paired, the tablet shows in **Devices** under its model's name and the link is the device's. Until then it
+shows as **Not paired yet**, with **Pair** and **Remove**. Without xovi, the pairing code shows after **Pair**: type it on the tablet under **Settings**, **Account**.
 
 ## Link a tablet
 
