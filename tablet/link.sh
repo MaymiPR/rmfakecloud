@@ -18,10 +18,16 @@ restore=/home/root/.vellum/bin/mount-restore
 mods=/home/root/xovi/start
 conf=/home/root/.config/remarkable/xochitl.conf
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=8
+dispatcher=9
 
 # how often the interface started in the last 10 minutes
 starts() { journalctl -u xochitl --since -10min --no-pager -o cat 2>/dev/null | grep -c '^Started' || true; }
+# how long ago each of those starts was, in seconds, oldest first
+ages() {
+    now=$(date +%s)
+    journalctl -u xochitl --since -10min --no-pager -o short-unix 2>/dev/null | sed -n 's/^\([0-9]*\)\..*: Started .*/\1/p' |
+        while read -r t; do printf ' %s' $((now - t)); done
+}
 # an action that starts the interface N times runs only when the last 10 minutes then hold at most 3 starts: the
 # interface's service reboots the tablet after more than 4
 room() {
@@ -174,7 +180,7 @@ case $action in
         echo "homecloud-link proxy installed $(loaded)"
         ;;
     starts)
-        echo "homecloud-link starts $(starts)"
+        echo "homecloud-link starts $(starts)$(ages)"
         ;;
     restart)
         # the interface restarts, through xovi's start when xovi is there, so the mods load

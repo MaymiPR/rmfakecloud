@@ -31,7 +31,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 8;
+pub const DISPATCHER_VERSION: u32 = 9;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts.
 pub const CURRENT_DISPATCHER: u32 = 8;
@@ -172,7 +172,7 @@ pub enum Action {
 }
 
 /// What an action needs from the server: where templates go, a pairing code, the address the proxy passes on to.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Input {
     pub templates: PathBuf,
     pub fonts: PathBuf,
@@ -294,7 +294,8 @@ pub enum LinkError {
     NotLinked,
     Locked,
     Outdated,
-    Restarts(u32),
+    /// minutes until the action fits, when the tablet said when its interface started (dispatcher 9)
+    Restarts(Option<u64>),
     Refused(String),
     Failed(String),
 }
@@ -315,7 +316,9 @@ impl std::fmt::Display for LinkError {
             Self::NotLinked => write!(f, "this tablet is not linked"),
             Self::Locked => write!(f, "the tablet is locked and refuses SSH: unlock it first, then try again"),
             Self::Outdated => write!(f, "the link on the tablet is older than this server: link it again"),
-            Self::Restarts(n) => write!(f, "the interface started {n} times in the last 10 minutes: try again later"),
+            Self::Restarts(Some(1)) => write!(f, "Try again in about a minute"),
+            Self::Restarts(Some(m)) => write!(f, "Try again in about {m} minutes"),
+            Self::Restarts(None) => write!(f, "Try again in a few minutes"),
             Self::Refused(why) => write!(f, "refused: {why}"),
             Self::Failed(why) => write!(f, "{why}"),
         }
@@ -657,6 +660,26 @@ pub struct LinkInfo {
     /// before pairing keeps its first id on the tablet.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tag_id: String,
+    /// When Pair wrote the pairing code, whether the code is typed on the tablet (no xovi) and whether the tablet still
+    /// held a device token: the page waits for the tablet with them while the code works.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pair_at: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pair_typed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair_token: Option<bool>,
+}
+
+impl LinkInfo {
+    /// Seconds the pairing code Pair wrote still works; None when there is none, or it ran out.
+    pub fn pairing_left(&self) -> Option<u64> {
+        if self.pair_code.is_empty() {
+            return None;
+        }
+        let at = chrono::DateTime::parse_from_rfc3339(&self.pair_at).ok()?;
+        let gone = (chrono::Utc::now() - at.with_timezone(&chrono::Utc)).num_seconds().max(0) as u64;
+        crate::state::CODE_VALIDITY.as_secs().checked_sub(gone).filter(|&left| left > 0)
+    }
 }
 
 /// Whether a link's id is one made before pairing.
@@ -744,6 +767,9 @@ impl Links {
         }
         let Some((id, mut info)) = self.all().into_iter().find(|(id, i)| unpaired(id) && i.pair_code == code) else { return false };
         info.pair_code.clear();
+        info.pair_at.clear();
+        info.pair_token = None;
+        info.pair_typed = false;
         info.owner.clear();
         if std::fs::rename(self.folder(&id), self.folder(device)).is_err() || self.save(device, &info).is_err() {
             return false;
@@ -924,6 +950,18 @@ impl Links {
                         .map_err(LinkError::Failed)
                 }
                 Action::InstallPatches => Ok(serde_json::json!({ "written": patch(&mut conn).await? })),
+                Action::Pair if info.pairing_left().is_some() => {
+                    // Pair again while its code works: the proxy and the patches are in place and the pairing patch
+                    // reads the file each second, so only a new code is written, and nothing restarts
+                    write_code(&mut conn, &input.code).await?;
+                    info.pair_code = input.code.clone();
+                    info.pair_at = crate::util::now_rfc3339nano();
+                    self.save(device, &info)?;
+                    Ok(serde_json::json!({
+                        "written": [], "code": input.code, "typed": info.pair_typed, "installer": false,
+                        "upstream": input.upstream, "mods": !info.pair_typed, "token": info.pair_token, "again": true,
+                    }))
+                }
                 Action::Pair => {
                     // the proxy's installer restarts the interface: counted first, so nothing is written for nothing
                     room(&mut conn, PROXY_STARTS).await?;
@@ -935,15 +973,16 @@ impl Links {
                         Err(LinkError::Failed(e)) if e.contains("is not installed") => Vec::new(),
                         Err(e) => return Err(e),
                     };
-                    let out = conn.run(&format!("code {}", input.code), b"").await?;
-                    if out.code != Some(0) {
-                        return Err(LinkError::Failed(format!("the tablet did not write the pairing code: {}", out.stderr.trim())));
-                    }
-                    info.pair_code = input.code.clone();
-                    self.save(device, &info)?;
+                    write_code(&mut conn, &input.code).await?;
                     // a tablet that still holds a device token thinks it is paired: it is disconnected on the tablet first
                     let token = has_token(&mut conn).await;
                     let mods = proxy(&mut conn, &input.upstream).await?;
+                    // done: the page waits for the tablet while the code works
+                    info.pair_code = input.code.clone();
+                    info.pair_at = crate::util::now_rfc3339nano();
+                    info.pair_typed = written.is_empty();
+                    info.pair_token = token;
+                    self.save(device, &info)?;
                     Ok(serde_json::json!({
                         "written": written, "code": input.code, "typed": written.is_empty(), "installer": delivered,
                         "upstream": input.upstream, "mods": mods, "token": token,
@@ -963,7 +1002,7 @@ impl Links {
                             Some(said) => Ok(serde_json::json!({ "restarted": true, "mods": mods_loaded(said)? })),
                             None => Err(LinkError::Failed("the tablet did not say it restarted its interface".into())),
                         },
-                        Some(3) => Err(LinkError::Restarts(starts(&mut conn).await.unwrap_or(MOST_STARTS))),
+                        Some(3) => Err(refusal(&mut conn, 1).await),
                         _ => Err(LinkError::Failed(format!("the tablet did not restart its interface: {}", out.stderr.trim()))),
                     }
                 }
@@ -1052,7 +1091,7 @@ async fn proxy(conn: &mut Conn, upstream: &str) -> Result<bool, LinkError> {
             Some(said) => mods_loaded(said).map_err(|_| LinkError::Failed("the cloud proxy is set up, but the tablet's mods did not load: restart the interface from this page".into())),
             None => Err(LinkError::Failed("the tablet did not say the cloud proxy was set up".into())),
         },
-        Some(3) => Err(LinkError::Restarts(MOST_STARTS)),
+        Some(3) => Err(refusal(conn, PROXY_STARTS).await),
         _ => Err(LinkError::Failed(format!("the cloud proxy was not installed: {}", out.stderr.trim().trim_start_matches("homecloud-link: ")))),
     }
 }
@@ -1077,19 +1116,52 @@ fn mods_loaded(said: &str) -> Result<bool, LinkError> {
     }
 }
 
-/// Refuses an action that starts the interface `causes` times when the last 10 minutes cannot take them.
-async fn room(conn: &mut Conn, causes: u32) -> Result<(), LinkError> {
-    let n = starts(conn).await?;
-    if n + causes > MOST_STARTS {
-        return Err(LinkError::Restarts(n));
+/// The pairing code, which the pairing patch reads within a second.
+async fn write_code(conn: &mut Conn, code: &str) -> Result<(), LinkError> {
+    let out = conn.run(&format!("code {code}"), b"").await?;
+    if out.code != Some(0) {
+        return Err(LinkError::Failed(format!("the tablet did not write the pairing code: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))));
     }
     Ok(())
 }
 
-/// How often the tablet's interface started in the last 10 minutes.
-async fn starts(conn: &mut Conn) -> Result<u32, LinkError> {
+/// Refuses an action that starts the interface `causes` times when the last 10 minutes cannot take them.
+async fn room(conn: &mut Conn, causes: u32) -> Result<(), LinkError> {
+    let (n, ages) = starts(conn).await?;
+    if n + causes > MOST_STARTS {
+        return Err(LinkError::Restarts(wait(&ages, n, causes)));
+    }
+    Ok(())
+}
+
+/// The refusal of an action the dispatcher refused for its starts, with when it fits.
+async fn refusal(conn: &mut Conn, causes: u32) -> LinkError {
+    match starts(conn).await {
+        Ok((n, ages)) => LinkError::Restarts(wait(&ages, n, causes)),
+        Err(_) => LinkError::Restarts(None),
+    }
+}
+
+/// How often the tablet's interface started in the last 10 minutes, and how many seconds ago each start was, oldest
+/// first (empty from a dispatcher older than 9).
+async fn starts(conn: &mut Conn) -> Result<(u32, Vec<u64>), LinkError> {
     let out = conn.run("starts", b"").await?;
-    out.stdout.trim().strip_prefix("homecloud-link starts ").and_then(|n| n.trim().parse().ok()).ok_or_else(|| LinkError::Failed("the tablet did not say how often its interface started".into()))
+    let mut words = out.stdout.trim().strip_prefix("homecloud-link starts ").unwrap_or("").split_whitespace();
+    let n = words.next().and_then(|n| n.parse().ok()).ok_or_else(|| LinkError::Failed("the tablet did not say how often its interface started".into()))?;
+    Ok((n, words.filter_map(|a| a.parse().ok()).collect()))
+}
+
+/// Minutes until `causes` more starts fit: the oldest starts have to leave the 10-minute window first. None when the
+/// tablet did not say when they were.
+pub fn wait(ages: &[u64], n: u32, causes: u32) -> Option<u64> {
+    let leave = (n + causes).saturating_sub(MOST_STARTS) as usize;
+    if leave == 0 {
+        return Some(0);
+    }
+    let mut oldest = ages.to_vec();
+    oldest.sort_unstable_by(|a, b| b.cmp(a));
+    let age = *oldest.get(leave - 1)?;
+    Some(600u64.saturating_sub(age).div_ceil(60).max(1))
 }
 
 /// The `.template` files of the tablet's tar stream, each checked, into `dir`: which were kept, which were refused.

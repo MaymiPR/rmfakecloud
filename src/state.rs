@@ -10,7 +10,7 @@ use tokio::sync::Notify;
 
 // ---- pairing codes
 
-const CODE_VALIDITY: Duration = Duration::from_secs(5 * 60);
+pub const CODE_VALIDITY: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Default)]
 pub struct CodeConnector {

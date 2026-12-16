@@ -35,6 +35,12 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
         "unpaired": unpaired(device),
         // its dispatcher has every action; an older one does Check link and Fetch templates only
         "current": i.dispatcher >= CURRENT_DISPATCHER,
+        // Pair wrote a code that still works: the page waits for the tablet
+        "pairing": i.pairing_left().filter(|_| unpaired(device)).map(|left| json!({
+            "left": left, "token": i.pair_token, "code": if i.pair_typed { i.pair_code.as_str() } else { "" },
+        })),
+        // a code Pair wrote ran out before the tablet paired
+        "pairExpired": unpaired(device) && !i.pair_code.is_empty() && i.pairing_left().is_none(),
     })
 }
 

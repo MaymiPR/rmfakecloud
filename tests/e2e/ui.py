@@ -476,6 +476,18 @@ with sync_playwright() as p:
     page.go_back()
     other = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/anything')).status", device)
     check(other == 404, "only the link's named actions exist: %s" % other)
+    # a tablet Pair waits for: its page shows the step left on the tablet and no Pair to press, after a reload too
+    back = page.url
+    waiting = {"device": "new-0123456789ab", "linked": True, "unpaired": True, "current": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "pairing": {"left": 250, "token": True, "code": ""}, "pairExpired": False}
+    page.route("**/ui/api/tablets", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"links": [waiting]})))
+    page.goto(base + "/devices/new-0123456789ab")
+    held = page.locator(".ob-row:has-text('Waiting for the tablet')")
+    held.wait_for(timeout=15000)
+    step = held.inner_text()
+    check(held.get_by_role("button", name="Pair").is_disabled() and "disconnect, then pair" in step, "while Pair waits for the tablet, its page says the one step left and Pair waits: %s" % step)
+    page.unroute("**/ui/api/tablets")
+    page.goto(back)
+    page.get_by_role("button", name="Rename").wait_for(timeout=15000)
     page.get_by_role("button", name="Rename").click()
     page.locator("dialog input[type=text]").fill("Work laptop")
     page.get_by_role("button", name="Save name").click()

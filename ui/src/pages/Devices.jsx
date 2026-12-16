@@ -108,8 +108,6 @@ function LinkDialog({ device, title, onClose, onLinked }) {
   );
 }
 
-// Pair through the link: the patches, a pairing code and the cloud proxy, whose installer restarts the tablet's
-// interface. Asked first, always; the tablet refuses after more than two starts in 10 minutes.
 // Pair through the link: the patches, a pairing code and the cloud proxy, whose installer changes system files and
 // restarts the tablet's interface. Asked first, always; the tablet refuses after more than two starts in 10 minutes.
 const SYSTEM = "Changes /etc/hosts, the proxy's service and certificates, and restarts the interface.";
@@ -117,11 +115,8 @@ async function pairTablet(id) {
   if (!await confirm({ title: "Pair this tablet?", text: `Sets up the cloud proxy, the patches and a pairing code. ${SYSTEM}`, action: "Pair and restart" })) return false;
   toast.info("Pairing, this takes a minute");
   try {
-    const r = await apiService.runTabletAction(id, "pair");
-    // a tablet that still holds a device token thinks it is paired: it is disconnected first, then pairs
-    const first = r.token === false ? "" : r.token ? "disconnect under Settings, Account, then " : "if it still shows as connected, disconnect under Settings, Account, then ";
-    toast.success(r.typed ? `Set up. On the tablet, ${first}pair with the code ${r.code}` : `Set up. On the tablet, ${first}pair under Settings, Account: the code fills in by itself`);
-    waitForPairing(Date.now());
+    await apiService.runTabletAction(id, "pair");
+    toast.success("Set up. Now pair on the tablet");
     return true;
   } catch (e) {
     toast.error(e.message);
@@ -129,23 +124,11 @@ async function pairTablet(id) {
   }
 }
 
-// Pair is done only when the tablet registers: a tablet that has not paired while its code works (5 minutes) is said
-// to have failed, so a Pair never just looks finished.
-const PAIR_WAIT = 5 * 60 * 1000;
-function waitForPairing(since) {
-  const look = async () => {
-    const devices = await apiService.listDevices().catch(() => []);
-    if (devices.some((d) => d.pairedAt && new Date(d.pairedAt).getTime() >= since - 60000)) {
-      toast.success("The tablet is paired");
-      return;
-    }
-    if (Date.now() - since > PAIR_WAIT) {
-      toast.error("The tablet did not pair within 5 minutes. Choose Pair again for a new code");
-      return;
-    }
-    setTimeout(look, 5000);
-  };
-  setTimeout(look, 5000);
+// The one step left on the tablet while Pair waits for it. A tablet that still holds a device token thinks it is
+// paired: it is disconnected first.
+function nextStep(pairing) {
+  const first = pairing.token === false ? "" : pairing.token ? "disconnect, then " : "disconnect if it shows as connected, then ";
+  return `On the tablet: Settings, Account, ${first}pair${pairing.code ? ` with the code ${pairing.code}` : ""}.`;
 }
 
 // The cloud proxy again, after a software update undid it.
@@ -159,6 +142,7 @@ async function reapplyProxy(id) {
 
 // Devices, Add a tablet: a tablet is linked first, then paired through the link, so it needs no setup by hand.
 function AddTabletDialog({ onClose, onDone }) {
+  const history = useHistory();
   const [id, setId] = useState(null);
   const [linked, setLinked] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -175,7 +159,8 @@ function AddTabletDialog({ onClose, onDone }) {
     setBusy(true);
     const ok = await pairTablet(id);
     setBusy(false);
-    if (ok) { onDone(); onClose(); }
+    // the tablet's page waits for it, with the step left
+    if (ok) { onDone(); onClose(); history.push(`/devices/${encodeURIComponent(id)}`); }
   };
   const footer = <>
     <button type="button" className="btn" onClick={onClose}>Later</button>
@@ -191,7 +176,20 @@ function AddTabletDialog({ onClose, onDone }) {
 // A tablet linked and not paired yet: it waits for Pair.
 function UnpairedPage({ link, onLinks }) {
   const history = useHistory();
-  const pair = async () => { if (await pairTablet(link.device)) onLinks(); };
+  const [busy, setBusy] = useState(false);
+  const pair = async () => {
+    setBusy(true);
+    await pairTablet(link.device);
+    setBusy(false);
+    onLinks();
+  };
+  // while Pair waits for the tablet, look every few seconds: it pairs, or its code runs out
+  const pairing = link.pairing;
+  useEffect(() => {
+    if (!pairing) return undefined;
+    const id = setInterval(onLinks, 5000);
+    return () => clearInterval(id);
+  }, [pairing, onLinks]);
   const forget = async () => {
     if (!await confirm({ title: "Remove this tablet?", text: "Takes this server's key off the tablet.", action: "Remove", danger: true })) return;
     apiService.unlinkTablet(link.device)
@@ -210,9 +208,15 @@ function UnpairedPage({ link, onLinks }) {
         </div>
       </div>
       <Group>
-        <Row name="Not paired yet" desc="Pair sets it up for this server.">
-          <button className="btn primary" onClick={pair}>Pair</button>
-        </Row>
+        {pairing ? (
+          <Row name="Waiting for the tablet" desc={nextStep(pairing)}>
+            <button className="btn primary" disabled>Pair</button>
+          </Row>
+        ) : (
+          <Row name="Not paired yet" desc={link.pairExpired ? "The code ran out. Pair again for a new one." : "Pair sets it up for this server."}>
+            <button className="btn primary" onClick={pair} disabled={busy}>Pair</button>
+          </Row>
+        )}
         <Row name="Model" desc={link.product} />
         <Row name="Linked" desc={`Software ${link.version}`} />
         <Row name="Remove" desc="Takes this server's key off the tablet.">
@@ -414,15 +418,24 @@ export default function Devices() {
   const [adding, setAdding] = useState(false);
   const { state: { user } } = useAuthState();
   const admin = !!user && !!user.Roles && user.Roles[0] === "Admin";
+  // a tablet Pair waited for: when its link becomes the paired device's, its page goes to Devices
+  const waited = useRef(new Set());
   const loadLinks = useCallback(() => {
     if (!admin) return;
     apiService.listTabletLinks()
       .then((r) => {
         setLinks(Object.fromEntries(r.links.filter((l) => l.linked && !l.unpaired).map((l) => [l.device, l])));
-        setWaiting(r.links.filter((l) => l.linked && l.unpaired));
+        const now = r.links.filter((l) => l.linked && l.unpaired);
+        setWaiting(now);
+        const gone = [...waited.current].filter((d) => !now.some((l) => l.device === d));
+        if (gone.length > 0) {
+          toast.success("The tablet is paired");
+          if (gone.includes(deviceId)) history.push("/devices");
+        }
+        waited.current = new Set(now.filter((l) => l.pairing).map((l) => l.device));
       })
       .catch(() => { setLinks({}); setWaiting([]); });
-  }, [admin]);
+  }, [admin, deviceId, history]);
   useEffect(loadLinks, [loadLinks]);
 
   const newCode = useCallback(() => {
@@ -473,8 +486,8 @@ export default function Devices() {
           {devices.map((d) => <DeviceRow key={d.id} device={d} onOpen={() => history.push(`/devices/${encodeURIComponent(d.id)}`)} />)}
           {waiting.map((l) => (
             <button key={l.device} type="button" className="ob-row ob-nav device-row" onClick={() => history.push(`/devices/${encodeURIComponent(l.device)}`)}>
-              <StatusDot state={{ title: "Not paired yet" }} still />
-              <span className="ob-row-text"><strong>{l.product}</strong><small>Not paired yet</small></span>
+              <StatusDot state={{ title: l.pairing ? "Waiting for the tablet" : "Not paired yet" }} still />
+              <span className="ob-row-text"><strong>{l.product}</strong><small>{l.pairing ? "Waiting for the tablet" : "Not paired yet"}</small></span>
               <Icon name="right" />
             </button>
           ))}

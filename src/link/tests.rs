@@ -20,8 +20,9 @@ struct State {
     ran: Vec<(String, String)>,
     /// the patches the dispatcher wrote, by name
     patches: Vec<(String, String)>,
-    /// the interface's starts in the last 10 minutes
+    /// the interface's starts in the last 10 minutes, and how many seconds ago each was (oldest first)
     starts: u32,
+    ages: Vec<u64>,
     restarted: u32,
     /// the pairing code written, and the address the proxy was installed for
     code: String,
@@ -68,7 +69,11 @@ impl Tablet {
                     self.state.lock().unwrap().keys.clear();
                     (0, "homecloud-link unlinked\n".into(), String::new())
                 }
-                "starts" => (0, format!("homecloud-link starts {}\n", self.state.lock().unwrap().starts), String::new()),
+                "starts" => {
+                    let st = self.state.lock().unwrap();
+                    let ages: String = st.ages.iter().map(|a| format!(" {a}")).collect();
+                    (0, format!("homecloud-link starts {}{ages}\n", st.starts), String::new())
+                }
                 "restart" => {
                     let mut st = self.state.lock().unwrap();
                     if st.starts + 1 > MOST_STARTS {
@@ -539,10 +544,14 @@ async fn the_patches_are_installed_and_the_interface_restarts_only_within_the_li
     let done = links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap();
     assert_eq!((done["restarted"].as_bool(), done["mods"].as_bool()), (Some(true), Some(true)));
     assert_eq!(state.lock().unwrap().restarted, 1);
-    // now three: refused, and nothing restarts
-    assert_eq!(links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap_err(), LinkError::Restarts(3));
+    // now three: refused, and nothing restarts; it says when, from the oldest start (8 minutes ago: in 2 minutes)
+    state.lock().unwrap().ages = vec![480, 300, 20];
+    let err = links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap_err();
+    assert_eq!((err.clone(), err.to_string()), (LinkError::Restarts(Some(2)), "Try again in about 2 minutes".to_string()));
     assert_eq!(state.lock().unwrap().restarted, 1);
-    assert!(LinkError::Restarts(3).to_string().contains("try again later"));
+    // a dispatcher older than 9 says no times
+    state.lock().unwrap().ages.clear();
+    assert_eq!(links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap_err().to_string(), "Try again in a few minutes");
     // a restart after which xovi is not loaded says so instead of success
     {
         let mut st = state.lock().unwrap();
@@ -589,7 +598,7 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     // past the restart limit Pair writes nothing
     // Pair makes two starts (the installer's and xovi's): with two in the window already it is refused
     state.lock().unwrap().starts = 2;
-    assert_eq!(links.run(&id, Action::Pair, &input).await.unwrap_err(), LinkError::Restarts(2));
+    assert_eq!(links.run(&id, Action::Pair, &input).await.unwrap_err(), LinkError::Restarts(None));
     assert!(state.lock().unwrap().code.is_empty() && state.lock().unwrap().patches.is_empty());
     state.lock().unwrap().starts = 0;
     // the tablet has the pinned installer already: it is not downloaded or written again
@@ -604,6 +613,32 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
         assert_eq!(st.code, "abcdefgh");
         assert_eq!((st.proxy.as_str(), st.restarted), ("http://192.0.2.10:3000", 2));
     }
+    // the page waits for the tablet while the code works
+    let waiting = links.info(&id).unwrap();
+    assert!(waiting.pairing_left().is_some_and(|left| left > 290) && waiting.pair_token == Some(true) && !waiting.pair_typed);
+    // Pair again while the code works: a new code only, nothing written or restarted
+    {
+        let mut st = state.lock().unwrap();
+        st.starts = 3;
+        st.patches.clear();
+    }
+    let again = Input { code: "ijklmnop".into(), ..input.clone() };
+    let result = links.run(&id, Action::Pair, &again).await.unwrap();
+    assert_eq!((result["again"].as_bool(), result["token"].as_bool()), (Some(true), Some(true)));
+    {
+        let mut st = state.lock().unwrap();
+        assert_eq!((st.code.as_str(), st.restarted, st.patches.len()), ("ijklmnop", 2, 0));
+        st.starts = 0;
+    }
+    assert!(!links.paired("abcdefgh", "RM03A0000000000"), "the code before is not this link's any more");
+    // once the code ran out, Pair does it all again
+    let mut old = links.info(&id).unwrap();
+    old.pair_at = "2020-01-01T00:00:00Z".into();
+    links.save(&id, &old).unwrap();
+    assert!(links.info(&id).unwrap().pairing_left().is_none());
+    let input = Input { code: "abcdefgh".into(), ..input };
+    links.run(&id, Action::Pair, &input).await.unwrap();
+    assert_eq!(state.lock().unwrap().restarted, 4);
 
     // the tablet pairs with that code: the link is the device's now, and its key keeps its first tag
     assert!(!links.paired("zzzzzzzz", "RM03A0000000000"), "another code is not this link's");
@@ -614,6 +649,18 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     assert!(links.key_line("RM03A0000000000").unwrap().ends_with(&format!("rmfakecloud-link-{id}")));
     assert!(links.check("RM03A0000000000").await.unwrap().linked, "the same key still works");
     assert!(!links.paired("abcdefgh", "RM03B0000000000"), "a code joins once");
+}
+
+#[test]
+fn the_wait_for_a_restart_counts_from_the_oldest_starts_that_have_to_leave() {
+    // three starts, one more wanted: the oldest (9 minutes ago) leaves in a minute
+    assert_eq!(super::wait(&[540, 200, 30], 3, 1), Some(1));
+    // three starts, two more wanted (Pair): the two oldest have to leave; the second is 3 minutes old
+    assert_eq!(super::wait(&[30, 540, 180], 3, 2), Some(7));
+    // room already
+    assert_eq!(super::wait(&[], 1, 2), Some(0));
+    // no times said
+    assert_eq!(super::wait(&[], 3, 1), None);
 }
 
 #[tokio::test]
@@ -670,7 +717,13 @@ fn the_dispatcher_restarts_through_xovi_and_counts_the_starts_it_makes() {
         }
     };
     let log = format!("{root}/log");
-    script("bin/journalctl", &format!("cat \"{root}/journal\""));
+    // -o cat gives the messages, -o short-unix each with its time: 120 seconds apart, the last 60 seconds ago
+    script(
+        "bin/journalctl",
+        &format!(
+            "case \"$*\" in *short-unix*) t=$(($(date +%s) - 60 - 120 * $(grep -c . \"{root}/journal\"))); while read -r m; do t=$((t + 120)); echo \"$t.000001 tablet systemd[1]: $m\"; done < \"{root}/journal\" ;; *) cat \"{root}/journal\" ;; esac"
+        ),
+    );
     script("bin/systemctl", &format!("echo \"systemctl $*\" >> \"{log}\""));
     script("bin/pidof", "echo 123");
     // BusyBox's head on the tablet has no -c
@@ -721,6 +774,11 @@ fn the_dispatcher_restarts_through_xovi_and_counts_the_starts_it_makes() {
     xovi_start(true);
     let (code, said, log) = run("restart", 2);
     assert_eq!((code, said.as_str(), log.as_str()), (Some(0), "homecloud-link restarted yes", "xovi-start\n"));
+    // the starts, and how long ago each was, oldest first
+    let (code, said, _) = run("starts", 3);
+    let ages: Vec<u64> = said.trim_start_matches("homecloud-link starts 3").split_whitespace().map(|a| a.parse().unwrap()).collect();
+    assert_eq!(code, Some(0));
+    assert!(ages.len() == 3 && ages.windows(2).all(|w| w[0] > w[1]) && (299..=302).contains(&ages[0]), "{said}");
     // three starts already: the window takes no more
     let (code, _, log) = run("restart", 3);
     assert_eq!((code, log.as_str()), (Some(3), ""));

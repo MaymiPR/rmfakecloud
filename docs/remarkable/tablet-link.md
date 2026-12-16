@@ -21,9 +21,12 @@ A tablet is linked before it is paired, so a new tablet needs no setup by hand.
 
 **Check:** once the interface is back, open **Settings**, **Account** on the tablet and choose to pair: the pairing
 page fills in the code by itself. A tablet unpaired only here still holds its device token and shows as connected:
-disconnect it there first, as Pair's message says when the tablet has one. The token never leaves the tablet.
-Once paired, the tablet shows in **Devices** under its model's name and the link is the device's. Until then it
-shows as **Not paired yet**, with **Pair** and **Remove**. Without xovi, the pairing code shows after **Pair**: type it on the tablet under **Settings**, **Account**.
+disconnect it there first; the tablet's page says so when the tablet has one. The token never leaves the tablet.
+While the code works (5 minutes) the tablet's page shows **Waiting for the tablet** with the step left, after a reload
+too, and **Pair** waits; Pair asked again meanwhile only writes a new code and restarts nothing. Once paired, the
+tablet shows in **Devices** under its model's name and the link is the device's. A code that runs out first leaves
+**Not paired yet**, with **Pair** for a new code and **Remove**. Without xovi, the page shows the pairing code to
+type on the tablet under **Settings**, **Account**.
 
 ## Link a tablet
 
@@ -70,7 +73,8 @@ The interface restarts only when its question is answered. Where xovi is install
 `/home/root/xovi/start`, so the mods load again, also after the cloud proxy's installer, whose own start leaves them
 out; the result says when the mods did not load. An action runs only when the starts it makes (one for a restart,
 two for the cloud proxy) leave at most three in the last 10 minutes, since the interface's service reboots the
-tablet after more than four; the server counts first, and the dispatcher again just before.
+tablet after more than four; the server counts first, and the dispatcher again just before. A refused action says
+when it fits, from the times of the starts that have to leave the 10 minutes.
 
 A link made by an older version of this server keeps **Check link** and **Fetch templates**; the other actions
 ask to link the tablet again, which updates its dispatcher.
