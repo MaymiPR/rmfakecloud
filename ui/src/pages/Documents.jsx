@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useHistory, useLocation, useParams } from "react-router-dom";
 import apiService from "../services/api.service";
+import Tip from "../ui/Tip";
 import Icon from "../ui/Icon";
 import Menu from "../ui/Menu";
 import { confirm } from "../ui/Dialog";
@@ -29,13 +30,16 @@ const everything = (entries) => (entries || []).flatMap((e) => [e, ...everything
 const sizeOf = (e) => (e.isFolder ? (e.children || []).reduce((n, c) => n + sizeOf(c), 0) : e.size || 0);
 // the files in a folder, at any depth
 const filesIn = (e) => (e.children || []).reduce((n, c) => n + (c.isFolder ? filesIn(c) : 1), 0);
-const folderSize = (e) => {
+// a folder's count of files, "Empty" without any; a document has none of its own
+const filesText = (e) => {
+  if (!e.isFolder) return "";
   const n = filesIn(e);
-  return n === 0 ? "Empty" : `${n} ${n === 1 ? "file" : "files"}, ${size(sizeOf(e))}`;
+  return n === 0 ? "Empty" : `${n} ${n === 1 ? "file" : "files"}`;
 };
 
 const sorters = {
   name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }),
+  files: (a, b) => (a.isFolder ? filesIn(a) : 0) - (b.isFolder ? filesIn(b) : 0),
   size: (a, b) => sizeOf(a) - sizeOf(b),
   modified: (a, b) => new Date(a.lastModified || 0) - new Date(b.lastModified || 0),
 };
@@ -460,6 +464,7 @@ export default function Documents() {
                 <input type="checkbox" aria-label="Select all" checked={allPicked} onChange={() => setPicked(allPicked ? [] : rows.map((r) => r.id))} />
               </th>
               {head("name", "Name", "grow")}
+              {head("files", "Files", "hide-small")}
               {head("size", "Size", "hide-small")}
               {head("modified", "Changed", "hide-small")}
               <th className="tight" />
@@ -481,8 +486,9 @@ export default function Documents() {
                     </Link>
                   )}
                 </td>
-                <td className="num hide-small">{r.isFolder ? folderSize(r) : size(sizeOf(r))}</td>
-                <td className="num hide-small" title={fullDate(r.lastModified)}>{ago(r.lastModified)}</td>
+                <td className="num hide-small">{filesText(r)}</td>
+                <td className="num hide-small">{r.isFolder && !filesIn(r) ? "" : size(sizeOf(r))}</td>
+                <td className="num hide-small"><Tip text={fullDate(r.lastModified)}><span>{ago(r.lastModified)}</span></Tip></td>
                 <td className="tight"><Menu label={`Actions for ${r.name}`} button={<Icon name="more" />} items={rowMenu(r)} /></td>
               </tr>
             ))}

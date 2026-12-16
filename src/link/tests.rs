@@ -369,3 +369,64 @@ async fn a_tailscale_address_is_refused_before_anything_is_sent() {
     assert!(e.to_string().contains("home over Wi-Fi or USB"));
     assert!(links.info(DEVICE).is_none());
 }
+
+/// A tablet that says something before its SSH greeting: a listener that writes `first`, then passes the
+/// connection on to `target`, or closes it when there is none.
+async fn saying(first: &'static str, target: Option<String>) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let target = target.clone();
+            tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt;
+                let _ = socket.write_all(first.as_bytes()).await;
+                if let Some(t) = target {
+                    if let Ok(mut server) = tokio::net::TcpStream::connect(t).await {
+                        let _ = tokio::io::copy_bidirectional(&mut socket, &mut server).await;
+                    }
+                }
+            });
+        }
+    });
+    address
+}
+
+/// The reMarkable says its lock state before its greeting, as RFC 4253 section 4.2 allows.
+#[tokio::test]
+async fn a_tablet_that_says_unlocked_first_is_linked() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (inner, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    let address = saying("unlocked\r\n", Some(inner)).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    assert!(links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap().linked);
+}
+
+#[tokio::test]
+async fn a_locked_tablet_says_to_unlock_it() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let address = saying("locked\r\n", None).await;
+    let e = links.probe(DEVICE, &address).await.unwrap_err();
+    assert_eq!(e, LinkError::Locked);
+    assert!(e.to_string().contains("unlock it first"));
+}
+
+#[tokio::test]
+async fn the_greeting_skips_the_lines_before_the_identification() {
+    let mut r: &[u8] = b"unlocked\r\nSSH-2.0-dropbear_2025.89\r\nrest";
+    let (said, head) = greeting(&mut r).await;
+    assert_eq!(said, Greeting::Id("SSH-2.0-dropbear_2025.89".into(), false));
+    assert_eq!(head, b"SSH-2.0-dropbear_2025.89\r\nrest");
+    let mut r: &[u8] = b"locked\nSSH-2.0-dropbear_2025.89\n";
+    assert_eq!(greeting(&mut r).await.0, Greeting::Id("SSH-2.0-dropbear_2025.89".into(), true));
+    let mut r: &[u8] = b"locked\r\n";
+    assert_eq!(greeting(&mut r).await.0, Greeting::Closed(vec!["locked".into()]));
+    let many = "x\n".repeat(30);
+    let mut r: &[u8] = many.as_bytes();
+    assert_eq!(greeting(&mut r).await.0, Greeting::Missing);
+    let long = vec![b'x'; 10_000];
+    let mut r: &[u8] = &long;
+    assert_eq!(greeting(&mut r).await.0, Greeting::Missing);
+}

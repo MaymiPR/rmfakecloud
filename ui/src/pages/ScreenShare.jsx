@@ -2,6 +2,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { Container, Alert, Spinner, Button, BsGearFill, BsFullscreenExit, BsArrowCounterclockwise, BsArrowClockwise } from "../ui/compat";
 import pako from "pako";
+import Tip from "../ui/Tip";
 import constants from "../common/constants";
 import { isFirefox, requestLocalCandidateAccess } from "./firefoxUsb";
 
@@ -698,18 +699,17 @@ export default function ScreenShare() {
                     </Button>
                     <div style={{ display: "flex", gap: 4, alignItems: "center", justifyContent: "center", marginTop: 2 }}>
                       {Object.entries(BACKDROP_PRESETS).map(([name, color]) => (
-                        <button
-                          key={name}
-                          title={name}
+                        <Tip key={name} text={name}><button
+                          aria-label={name}
                           onClick={() => { setBackdrop(name); setBackdropPref(name); }}
                           style={{
                             width: 22, height: 22, borderRadius: 3,
                             border: backdrop === name ? "2px solid #0d6efd" : "1px solid #666",
                             background: color, cursor: "pointer", padding: 0,
                           }}
-                        />
+                        /></Tip>
                       ))}
-                      <label title="Custom color" style={{ position: "relative", width: 22, height: 22, cursor: "pointer" }}>
+                      <Tip text="Custom color"><label aria-label="Custom color" style={{ position: "relative", width: 22, height: 22, cursor: "pointer" }}>
                         <span style={{
                           display: "block", width: 22, height: 22, borderRadius: 3,
                           border: !BACKDROP_PRESETS[backdrop] ? "2px solid #0d6efd" : "1px solid #666",
@@ -727,7 +727,7 @@ export default function ScreenShare() {
                           }}
                           style={{ position: "absolute", inset: 0, opacity: 0, cursor: "pointer", width: "100%", height: "100%" }}
                         />
-                      </label>
+                      </label></Tip>
                     </div>
                   </div>
                 )}

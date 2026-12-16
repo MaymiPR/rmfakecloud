@@ -173,6 +173,7 @@ pub enum LinkError {
     NotForced,
     Unsupported(String),
     NotLinked,
+    Locked,
     Outdated,
     Refused(String),
     Failed(String),
@@ -192,6 +193,7 @@ impl std::fmt::Display for LinkError {
             Self::NotForced => write!(f, "the tablet runs any command with this server's key, not only the link's actions: unlink"),
             Self::Unsupported(v) => write!(f, "the tablet runs software {v}, which the link was not checked on"),
             Self::NotLinked => write!(f, "this tablet is not linked"),
+            Self::Locked => write!(f, "the tablet is locked and refuses SSH: unlock it first, then try again"),
             Self::Outdated => write!(f, "the link on the tablet is older than this server: link it again"),
             Self::Refused(why) => write!(f, "refused: {why}"),
             Self::Failed(why) => write!(f, "{why}"),
@@ -317,6 +319,8 @@ impl client::Handler for Pin {
 pub struct Conn {
     handle: client::Handle<Pin>,
     pub host_key: PublicKey,
+    /// the tablet said it is locked before its greeting
+    locked: bool,
 }
 
 /// What a command printed and how it ended.
@@ -327,32 +331,104 @@ pub struct Output {
     pub stderr: String,
 }
 
-/// The first line the server sends, read without taking it off the stream.
-async fn banner(socket: &tokio::net::TcpStream) -> String {
-    let mut buf = [0u8; 256];
-    for _ in 0..50 {
-        if let Ok(n) = socket.peek(&mut buf).await {
-            if buf[..n].contains(&b'\n') || n == buf.len() {
-                let line = String::from_utf8_lossy(&buf[..n]);
-                return line.lines().next().unwrap_or("").trim().chars().filter(|c| !c.is_control()).take(64).collect();
+/// What a server sends before its key exchange. RFC 4253 (section 4.2) lets it send other lines before its
+/// identification line; a reMarkable sends its lock state first (`unlocked`).
+#[derive(Debug, PartialEq)]
+enum Greeting {
+    /// The identification line (`SSH-2.0-...`), and whether a line before it said the tablet is locked.
+    Id(String, bool),
+    /// The server closed the connection after these lines, without an identification.
+    Closed(Vec<String>),
+    /// No identification within the limits, or in time.
+    Missing,
+}
+
+/// The most lines and bytes read before the identification line, as russh allows.
+const GREETING_LINES: usize = 20;
+const GREETING_BYTES: usize = 4096;
+
+fn clean(line: &[u8]) -> String {
+    String::from_utf8_lossy(line).trim().chars().filter(|c| !c.is_control()).take(64).collect()
+}
+
+/// Reads the server's lines up to its identification line. Returns what was said, and the bytes from the
+/// identification line on, which the SSH session reads next.
+async fn greeting<R: tokio::io::AsyncRead + Unpin>(r: &mut R) -> (Greeting, Vec<u8>) {
+    use tokio::io::AsyncReadExt;
+    let mut buf: Vec<u8> = Vec::new();
+    let mut lines = Vec::new();
+    let mut chunk = [0u8; 512];
+    loop {
+        // every complete line so far
+        while let Some(end) = buf.iter().position(|b| *b == b'\n') {
+            if buf.starts_with(b"SSH-") {
+                let locked = lines.iter().any(|l: &String| l.eq_ignore_ascii_case("locked"));
+                return (Greeting::Id(clean(&buf[..end]), locked), buf);
+            }
+            lines.push(clean(&buf[..end]));
+            buf.drain(..=end);
+            if lines.len() > GREETING_LINES {
+                return (Greeting::Missing, buf);
             }
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        if buf.len() > GREETING_BYTES {
+            return (Greeting::Missing, buf);
+        }
+        match r.read(&mut chunk).await {
+            Ok(0) | Err(_) => return (Greeting::Closed(lines), buf),
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
     }
-    String::new()
+}
+
+/// The socket, with the bytes already read from it put back in front.
+struct Replayed {
+    head: Vec<u8>,
+    at: usize,
+    socket: tokio::net::TcpStream,
+}
+
+impl tokio::io::AsyncRead for Replayed {
+    fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, out: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+        if self.at < self.head.len() {
+            let n = out.remaining().min(self.head.len() - self.at);
+            let at = self.at;
+            out.put_slice(&self.head[at..at + n]);
+            self.at += n;
+            return std::task::Poll::Ready(Ok(()));
+        }
+        std::pin::Pin::new(&mut self.socket).poll_read(cx, out)
+    }
+}
+
+impl tokio::io::AsyncWrite for Replayed {
+    fn poll_write(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, data: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.socket).poll_write(cx, data)
+    }
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.socket).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.socket).poll_shutdown(cx)
+    }
 }
 
 impl Conn {
     /// Connects and checks the host key against `pinned`; with none, any key is taken and returned to be pinned.
     pub async fn open(addr: SocketAddr, pinned: Option<&PublicKey>) -> Result<Conn, LinkError> {
-        let socket = tokio::time::timeout(CONNECT, tokio::net::TcpStream::connect(addr))
+        let mut socket = tokio::time::timeout(CONNECT, tokio::net::TcpStream::connect(addr))
             .await
             .map_err(|_| LinkError::Unreachable)?
             .map_err(|_| LinkError::Unreachable)?;
-        let server = tokio::time::timeout(CONNECT, banner(&socket)).await.unwrap_or_default();
-        if !server.starts_with(SSH_SERVER) {
-            return Err(LinkError::NotDropbear(if server.is_empty() { "nothing".into() } else { server }));
-        }
+        let (said, head) = tokio::time::timeout(CONNECT, greeting(&mut socket)).await.unwrap_or((Greeting::Missing, Vec::new()));
+        let locked = match said {
+            Greeting::Id(id, locked) if id.starts_with(SSH_SERVER) => locked,
+            Greeting::Id(id, _) => return Err(LinkError::NotDropbear(id)),
+            Greeting::Closed(lines) if lines.iter().any(|l| l.eq_ignore_ascii_case("locked")) => return Err(LinkError::Locked),
+            Greeting::Closed(lines) => return Err(LinkError::NotDropbear(lines.first().cloned().unwrap_or_else(|| "nothing".into()))),
+            Greeting::Missing => return Err(LinkError::NotDropbear("no SSH greeting".into())),
+        };
+        let socket = Replayed { head, at: 0, socket };
         let config = Arc::new(client::Config { inactivity_timeout: Some(ACTION), ..Default::default() });
         let seen = Arc::new(Mutex::new(None));
         let pin = Pin { expected: pinned.cloned(), seen: seen.clone() };
@@ -364,13 +440,14 @@ impl Conn {
         }
         let handle = connected.map_err(|_| LinkError::Unreachable)?.map_err(|e| LinkError::Failed(format!("SSH: {e}")))?;
         let host_key = host_key.ok_or_else(|| LinkError::Failed("SSH: the tablet sent no host key".into()))?;
-        Ok(Conn { handle, host_key })
+        Ok(Conn { handle, host_key, locked })
     }
 
     pub async fn password(&mut self, password: &Secret) -> Result<(), LinkError> {
         let res = self.handle.authenticate_password("root", password.0.as_str()).await;
         match res {
             Ok(r) if r.success() => Ok(()),
+            Ok(_) if self.locked => Err(LinkError::Locked),
             Ok(_) => Err(LinkError::PasswordRefused),
             Err(e) => Err(LinkError::Failed(format!("SSH: {e}"))),
         }
@@ -380,6 +457,7 @@ impl Conn {
         let with_alg = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key.clone()), None);
         match self.handle.authenticate_publickey("root", with_alg).await {
             Ok(r) if r.success() => Ok(()),
+            Ok(_) if self.locked => Err(LinkError::Locked),
             Ok(_) => Err(LinkError::KeyRefused),
             Err(e) => Err(LinkError::Failed(format!("SSH: {e}"))),
         }

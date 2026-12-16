@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import apiService from "../services/api.service";
+import Tip from "../ui/Tip";
 import Icon from "../ui/Icon";
 import { confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
@@ -47,7 +48,7 @@ export default function Archive() {
             {items.map((i) => (
               <tr key={i.id}>
                 <td><span className="name-cell"><Icon name={i.type === "notebook" ? "notebook" : "doc"} /><span>{i.name}</span></span></td>
-                <td className="num hide-small" title={fullDate(i.archivedAt)}>{ago(i.archivedAt)}</td>
+                <td className="num hide-small"><Tip text={fullDate(i.archivedAt)}><span>{ago(i.archivedAt)}</span></Tip></td>
                 <td className="row-actions">
                   <button className="btn small" onClick={() => restore(i)}>Restore</button>
                   <button className="btn small danger" onClick={() => remove(i)}>Delete forever</button>

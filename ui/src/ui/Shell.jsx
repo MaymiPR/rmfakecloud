@@ -6,6 +6,7 @@ import { logout } from "../common/actions";
 import Icon from "./Icon";
 import Logo from "./Logo";
 import Menu from "./Menu";
+import Tip from "./Tip";
 import { ago } from "./time";
 import { confirm } from "./Dialog";
 import { toast, reason } from "./toast";
@@ -59,7 +60,7 @@ function PasscodeResets() {
 function ServerDot({ up, at }) {
   if (up === null) return null;
   const label = up ? `The server is up, checked ${at.toLocaleTimeString()}` : `The server does not answer, checked ${at.toLocaleTimeString()}`;
-  return <span className={`server-dot${up ? " up" : " down"}`} role="status" aria-label={label} title={label} />;
+  return <Tip text={label}><span className={`server-dot${up ? " up" : " down"}`} role="status" aria-label={label} tabIndex={0} /></Tip>;
 }
 
 // Which server runs, at a glance: whether it answers, then the version; below them, for an image between releases,
@@ -83,10 +84,9 @@ function ServerVersion() {
     <div className="server-line">
       <div className="server-top">
         <ServerDot {...up} />
-        <a className="server-version" href={release} target="_blank" rel="noopener noreferrer"
-          title={`${v.name} ${v.version}${v.channel ? `, the ${v.channel} image` : ""}${v.revision ? `, build ${v.revision}` : ""}${built ? `, made ${built.toLocaleString()}` : ""}: opens the release notes of ${v.version}`}>
-          {v.version}
-        </a>
+        <Tip text={`${v.name} ${v.version}${v.channel ? `, the ${v.channel} image` : ""}${v.revision ? `, build ${v.revision}` : ""}${built ? `, made ${built.toLocaleString()}` : ""}: opens the release notes of ${v.version}`}>
+          <a className="server-version" href={release} target="_blank" rel="noopener noreferrer">{v.version}</a>
+        </Tip>
       </div>
       {v.channel && <div className="server-channel">{when ? `${v.channel}, ${when}` : v.channel}</div>}
     </div>
@@ -137,7 +137,7 @@ export default function Shell({ children }) {
                 "-",
                 { label: "Sign out", onClick: signOut },
               ]} />
-            <button className="btn quiet icon" onClick={cycleTheme} title={themeLabel[theme]} aria-label={themeLabel[theme]}><Icon name={themeIcon[theme]} /></button>
+            <Tip text={themeLabel[theme]}><button className="btn quiet icon" onClick={cycleTheme} aria-label={themeLabel[theme]}><Icon name={themeIcon[theme]} /></button></Tip>
           </div>
         </div>
       </aside>

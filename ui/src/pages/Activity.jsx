@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
+import Tip from "../ui/Tip";
 import apiService from "../services/api.service";
 import { toast, reason } from "../ui/toast";
 import { useLiveReload } from "../ui/live";
 import { ago, fullDate } from "../ui/time";
 
-const When = ({ t }) => <td className="num tight" title={fullDate(t)}>{ago(t)}</td>;
+const When = ({ t }) => <td className="num tight"><Tip text={fullDate(t)}><span>{ago(t)}</span></Tip></td>;
 
 // One line of plain language per event kind.
 const describe = (e) => {
