@@ -7,7 +7,7 @@ import { confirm, Dialog } from "../ui/Dialog";
 import { useAuthState } from "../common/useAuthContext";
 import { toast, reason } from "../ui/toast";
 import { useLiveReload } from "../ui/live";
-import { ago, fullDate } from "../ui/time";
+import { ago } from "../ui/time";
 import { NameDialog } from "./documents/dialogs";
 import { copy, useTablet } from "../ui/clientFiles";
 import { Commands, Group, Row, StatusDot, TabletField, TABLET_HELP } from "../ui/integration";
@@ -38,7 +38,7 @@ function AddTablet({ code }) {
 
 // The tablet link: this server's own SSH key on the tablet, limited to the link's actions. The address first, then
 // the root password, used once; a command to paste on the tablet is there for when the password is not at hand.
-function LinkDialog({ device, onClose, onLinked }) {
+function LinkDialog({ device, title, onClose, onLinked }) {
   const [address, setAddress] = useState("");
   const [probed, setProbed] = useState(null);
   const [password, setPassword] = useState("");
@@ -59,7 +59,7 @@ function LinkDialog({ device, onClose, onLinked }) {
   const probe = () => run(async () => setProbed(await apiService.probeTablet(device.id, address)));
   const done = (info) => {
     toast.success(`Linked, software ${info.version}`);
-    onLinked();
+    onLinked(info);
   };
   const link = () => run(async () => {
     const pw = password;
@@ -75,7 +75,7 @@ function LinkDialog({ device, onClose, onLinked }) {
     <button type="submit" className="btn primary" disabled={busy || primary[1]}>{primary[0]}</button>
   </>;
   return (
-    <Dialog title={`Link ${nameOf(device)}`} onClose={onClose} onSubmit={submit} footer={footer}>
+    <Dialog title={title || `Link ${nameOf(device)}`} onClose={onClose} onSubmit={submit} footer={footer}>
       {step === "address" && (
         <label className="field">
           <span>Tablet address</span>
@@ -105,6 +105,95 @@ function LinkDialog({ device, onClose, onLinked }) {
       )}
       {error && <div className="notice error" role="alert">{error}</div>}
     </Dialog>
+  );
+}
+
+// Pair through the link: the patches, a pairing code and the cloud proxy, whose installer restarts the tablet's
+// interface. Asked first, always; the tablet refuses after more than two starts in 10 minutes.
+// Pair through the link: the patches, a pairing code and the cloud proxy, whose installer changes system files and
+// restarts the tablet's interface. Asked first, always; the tablet refuses after more than two starts in 10 minutes.
+const SYSTEM = "Changes /etc/hosts, the proxy's service and certificates, and restarts the interface.";
+async function pairTablet(id) {
+  if (!await confirm({ title: "Pair this tablet?", text: `Sets up the cloud proxy, the patches and a pairing code. ${SYSTEM}`, action: "Pair and restart" })) return false;
+  toast.info("Pairing, this takes a minute");
+  try {
+    const r = await apiService.runTabletAction(id, "pair");
+    toast.success(r.typed ? `Set up. On the tablet, pair with the code ${r.code}` : "Set up. The tablet pairs when its interface is back");
+    return true;
+  } catch (e) {
+    toast.error(e.message);
+    return false;
+  }
+}
+
+// The cloud proxy again, after a software update undid it.
+async function reapplyProxy(id) {
+  if (!await confirm({ title: "Re-apply the cloud proxy?", text: SYSTEM, action: "Re-apply and restart" })) return;
+  toast.info("Re-applying, this takes a minute");
+  apiService.runTabletAction(id, "reapply")
+    .then(() => toast.success("The cloud proxy is set up again"))
+    .catch((e) => toast.error(e.message));
+}
+
+// Devices, Add a tablet: a tablet is linked first, then paired through the link, so it needs no setup by hand.
+function AddTabletDialog({ onClose, onDone }) {
+  const [id, setId] = useState(null);
+  const [linked, setLinked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    apiService.addTablet().then((r) => setId(r.device)).catch((e) => { toast.error(e.message); onClose(); });
+  }, [onClose]);
+  if (!id) return null;
+  if (!linked) return <LinkDialog device={{ id }} title="Add a tablet" onClose={() => { onDone(); onClose(); }} onLinked={() => { setLinked(true); onDone(); }} />;
+  const pair = async () => {
+    setBusy(true);
+    const ok = await pairTablet(id);
+    setBusy(false);
+    if (ok) { onDone(); onClose(); }
+  };
+  const footer = <>
+    <button type="button" className="btn" onClick={onClose}>Later</button>
+    <button type="submit" className="btn primary" disabled={busy}>Pair</button>
+  </>;
+  return (
+    <Dialog title="Add a tablet" onClose={onClose} onSubmit={pair} footer={footer}>
+      <p>Linked. Now pair it with this server.</p>
+    </Dialog>
+  );
+}
+
+// A tablet linked and not paired yet: it waits for Pair.
+function UnpairedPage({ link, onLinks }) {
+  const history = useHistory();
+  const pair = async () => { if (await pairTablet(link.device)) onLinks(); };
+  const forget = async () => {
+    if (!await confirm({ title: "Remove this tablet?", text: "Takes this server's key off the tablet.", action: "Remove", danger: true })) return;
+    apiService.unlinkTablet(link.device)
+      .then(() => { toast.success("Removed"); history.push("/devices"); })
+      .catch((e) => toast.error(e.message))
+      .finally(onLinks);
+  };
+  return (
+    <div className="page ob">
+      <div className="page-head">
+        <div>
+          <div className="crumbs" role="heading" aria-level="1">
+            <Link to="/devices">Devices</Link>
+            <span><i>/</i> {link.product}</span>
+          </div>
+        </div>
+      </div>
+      <Group>
+        <Row name="Not paired yet" desc="Pair sets it up for this server.">
+          <button className="btn primary" onClick={pair}>Pair</button>
+        </Row>
+        <Row name="Model" desc={link.product} />
+        <Row name="Linked" desc={`Software ${link.version}`} />
+        <Row name="Remove" desc="Takes this server's key off the tablet.">
+          <button className="btn danger" onClick={forget}>Remove</button>
+        </Row>
+      </Group>
+    </div>
   );
 }
 
@@ -172,6 +261,28 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       })
       .catch((e) => toast.error(e.message));
   };
+  // the patches are written first; the interface restarts only when the owner says so, and the tablet refuses it
+  // after more than two starts in 10 minutes
+  const installPatches = async () => {
+    let plan;
+    try {
+      plan = await apiService.tabletActionPlan(device.id, "install-patches");
+    } catch (e) {
+      return toast.error(e.message);
+    }
+    const n = plan.steps.filter((s) => s.kind === "write").length;
+    if (!await confirm({ title: "Install patches?", text: `Writes ${n} patches under /home/root. They load when the interface restarts.`, action: "Install" })) return;
+    try {
+      await apiService.runTabletAction(device.id, "install-patches");
+    } catch (e) {
+      return toast.error(e.message);
+    }
+    toast.success("Patches installed");
+    if (!await confirm({ title: "Restart the interface now?", text: "Loads the patches. The screen goes blank for a moment.", action: "Restart" })) return;
+    apiService.runTabletAction(device.id, "restart")
+      .then(() => toast.success("The interface restarts"))
+      .catch((e) => toast.error(e.message));
+  };
   const unlink = async () => {
     if (!await confirm({ title: `Unlink ${name}?`, text: "Takes this server's key off the tablet. Syncing goes on.", action: "Unlink", danger: true })) return;
     apiService.unlinkTablet(device.id)
@@ -193,9 +304,10 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
 
       <Group>
         <Row name="Status" desc={state.title}><StatusDot state={state} /></Row>
-        <Row name="Model" desc={device.product || "reMarkable"} />
-        <Row name="Paired" desc={device.pairedAt ? `${ago(device.pairedAt)}, ${fullDate(device.pairedAt)}` : "Before this was tracked"} />
-        <Row name="Device id" desc={<code>{device.id}</code>} />
+        <div className="ob-row ob-row-pair">
+          <span className="ob-row-text"><strong>Model</strong><small>{device.product || "reMarkable"}</small></span>
+          <span className="ob-row-text"><strong>Device id</strong><small><code>{device.id}</code></small></span>
+        </div>
       </Group>
 
       {admin && (
@@ -210,6 +322,20 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
               <Row name="Linked" desc={`Software ${link.version}`}>
                 <button className="btn" onClick={checkLink}>Check link</button>
               </Row>
+              {link.current ? (
+                <>
+                  <Row name="Patches" desc="The Home cloud page and pairing.">
+                    <button className="btn" onClick={installPatches}>Install patches</button>
+                  </Row>
+                  <Row name="Cloud proxy" desc="After a software update, set it up again.">
+                    <button className="btn" onClick={() => reapplyProxy(device.id)}>Re-apply</button>
+                  </Row>
+                </>
+              ) : (
+                <Row name="Patches and cloud proxy" desc="Link again to install them from here.">
+                  <button className="btn" onClick={() => setLinking(true)}>Link again</button>
+                </Row>
+              )}
               <Row name="Templates" desc="Copy the tablet's templates to this server.">
                 <button className="btn" onClick={fetchTemplates}>Fetch templates</button>
               </Row>
@@ -245,13 +371,18 @@ export default function Devices() {
   const [code, setCode] = useState("");
   const [devices, setDevices] = useState(null);
   const [links, setLinks] = useState({});
+  const [waiting, setWaiting] = useState([]);
+  const [adding, setAdding] = useState(false);
   const { state: { user } } = useAuthState();
   const admin = !!user && !!user.Roles && user.Roles[0] === "Admin";
   const loadLinks = useCallback(() => {
     if (!admin) return;
     apiService.listTabletLinks()
-      .then((r) => setLinks(Object.fromEntries(r.links.filter((l) => l.linked).map((l) => [l.device, l]))))
-      .catch(() => setLinks({}));
+      .then((r) => {
+        setLinks(Object.fromEntries(r.links.filter((l) => l.linked && !l.unpaired).map((l) => [l.device, l])));
+        setWaiting(r.links.filter((l) => l.linked && l.unpaired));
+      })
+      .catch(() => { setLinks({}); setWaiting([]); });
   }, [admin]);
   useEffect(loadLinks, [loadLinks]);
 
@@ -262,8 +393,9 @@ export default function Devices() {
   const load = useCallback((event) => {
     apiService.listDevices().then(setDevices).catch((e) => toast.error(`Could not load the devices: ${reason(e)}`));
     // a code works once: when a device has used it, show the next one
-    if (event && event.kind === "device.paired") newCode();
-  }, [newCode]);
+    // and a tablet paired through the link has its link now
+    if (event && event.kind === "device.paired") { newCode(); loadLinks(); }
+  }, [newCode, loadLinks]);
   useEffect(() => { newCode(); load(); }, [newCode, load]);
   useLiveReload(load);
   // a tablet that sleeps or wakes changes nothing else: look again every minute
@@ -273,6 +405,8 @@ export default function Devices() {
   }, []);
 
   if (deviceId) {
+    const unpaired = waiting.find((l) => l.device === deviceId);
+    if (unpaired) return <UnpairedPage link={unpaired} onLinks={loadLinks} />;
     if (!devices) return <div className="page" />;
     const device = devices.find((d) => d.id === deviceId);
     if (!device) {
@@ -294,12 +428,23 @@ export default function Devices() {
         </div>
       </div>
 
-      {devices && devices.length === 0 && <div className="empty"><strong>Nothing is paired yet</strong>Pair a tablet with the code below.</div>}
-      {devices && devices.length > 0 && (
+      {devices && devices.length === 0 && waiting.length === 0 && <div className="empty"><strong>Nothing is paired yet</strong>Pair a tablet with the code below.</div>}
+      {devices && (devices.length > 0 || waiting.length > 0) && (
         <Group>
           {devices.map((d) => <DeviceRow key={d.id} device={d} onOpen={() => history.push(`/devices/${encodeURIComponent(d.id)}`)} />)}
+          {waiting.map((l) => (
+            <button key={l.device} type="button" className="ob-row ob-nav device-row" onClick={() => history.push(`/devices/${encodeURIComponent(l.device)}`)}>
+              <StatusDot state={{ title: "Not paired yet" }} still />
+              <span className="ob-row-text"><strong>{l.product}</strong><small>Not paired yet</small></span>
+              <Icon name="right" />
+            </button>
+          ))}
         </Group>
       )}
+      {admin && (
+        <p><button className="btn primary" onClick={() => setAdding(true)}>Add a tablet</button></p>
+      )}
+      {adding && <AddTabletDialog onClose={() => setAdding(false)} onDone={loadLinks} />}
 
       <h2>Add a device</h2>
       <p>On the tablet: Settings, Account, then pair and type this code. It works once, for a few minutes.</p>

@@ -9,6 +9,7 @@
 //! (the bootloader, the partitions, the A/B slots, the update mechanism, the firmware).
 
 pub mod api;
+pub mod proxy;
 mod tar;
 #[cfg(test)]
 mod tests;
@@ -28,7 +29,14 @@ pub const DISPATCHER: &str = include_str!("../../tablet/link.sh");
 pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`): a tablet with an older one is linked again.
-pub const DISPATCHER_VERSION: u32 = 2;
+pub const DISPATCHER_VERSION: u32 = 3;
+/// The oldest dispatcher a link still works with: Check link and Fetch templates need no more. An action that needs
+/// a newer one says so (`Action::needs`).
+const OLDEST_DISPATCHER: u32 = 2;
+/// Where xovi's qt-resource-rebuilder reads the interface's patches.
+pub const XOVI_PATCHES: &str = "/home/root/xovi/exthome/qt-resource-rebuilder";
+/// The most times the interface may have started in the last 10 minutes for the link to restart it.
+pub const MOST_STARTS: u32 = 2;
 /// The most a tablet's answer to an action may hold.
 const LARGEST_ANSWER: usize = 32 << 20;
 /// The tablet software versions the link's actions were checked on (`IMG_VERSION` of `/etc/os-release`).
@@ -38,11 +46,18 @@ pub const SUPPORTED: &[&str] = &["3.29."];
 const SSH_SERVER: &str = "SSH-2.0-dropbear";
 
 const CONNECT: Duration = Duration::from_secs(5);
-const ACTION: Duration = Duration::from_secs(60);
+/// The longest an action may take: the proxy's installer makes certificates and restarts the interface.
+const ACTION: Duration = Duration::from_secs(180);
 
-/// Where an action may write on the tablet: under these folders, or these exact files.
-pub const ALLOW_ROOTS: &[&str] = &["/home/root/"];
-pub const ALLOW_FILES: &[&str] = &[];
+/// Where an action may write on the tablet: under these folders, or these exact files. Outside /home/root only the
+/// cloud proxy's installer writes, run by Pair and Re-apply, and only these: the hosts file, the proxy's service, its
+/// certificate authority and the trust store made with it.
+pub const ALLOW_ROOTS: &[&str] = &["/home/root/", "/etc/ssl/certs/"];
+pub const ALLOW_FILES: &[&str] = &["/etc/hosts", "/etc/systemd/system/rmfakecloud-proxy.service", "/usr/local/share/ca-certificates/ca.crt"];
+/// Where the pairing patch reads a pairing code once.
+pub const PAIR_CODE: &str = "/home/root/.config/homecloud/pair-code";
+/// The cloud proxy's installer, which rmfakecloud-proxy puts on the tablet.
+pub const PROXY_INSTALLER: &str = "/home/root/rmfakecloud/install.sh";
 /// Where nothing is ever written, whatever the allowed places say: the bootloader, the partitions, the A/B slots,
 /// the update mechanism and the firmware.
 pub const DENY: &[&str] = &[
@@ -96,6 +111,10 @@ pub enum Step {
     Read { path: String, what: String },
     /// What is kept on this server.
     Keep { what: String },
+    /// The tablet's interface restarts: done only when it started at most twice in the last 10 minutes.
+    Restart { what: String },
+    /// A program of the tablet's own that runs, and what it does.
+    Run { command: String, what: String },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -109,7 +128,7 @@ impl Plan {
     pub fn check(&self) -> Result<(), String> {
         self.steps.iter().try_for_each(|s| match s {
             Step::Write { path, .. } => check_write(path),
-            Step::Read { .. } | Step::Keep { .. } => Ok(()),
+            Step::Read { .. } | Step::Keep { .. } | Step::Restart { .. } | Step::Run { .. } => Ok(()),
         })
     }
 }
@@ -130,12 +149,44 @@ pub fn link_plan() -> Plan {
 pub enum Action {
     /// The tablet's page templates, into this server's templates folder.
     FetchTemplates,
+    /// This server's interface patches (the Home cloud page and pairing), written into xovi's patches.
+    InstallPatches,
+    /// Restarts the tablet's interface, which loads the patches; refused after more than two starts in 10 minutes.
+    Restart,
+    /// Sets a tablet up for this server: the patches, a pairing code and the cloud proxy, whose installer restarts
+    /// the interface. The tablet that pairs with the code is this link's.
+    Pair,
+    /// The cloud proxy again, after a software update replaced the hosts file and the trust store.
+    Reapply,
+}
+
+/// What an action needs from the server: where templates go, a pairing code, the address the proxy passes on to.
+#[derive(Debug, Default)]
+pub struct Input {
+    pub templates: PathBuf,
+    pub code: String,
+    pub upstream: String,
+}
+
+fn proxy_steps(upstream: &str) -> Vec<Step> {
+    vec![
+        Step::Run { command: format!("{PROXY_INSTALLER} install {upstream}"), what: "the cloud proxy's own installer; on a Paper Pro it makes the system partition writable for the files below, and Vellum's mount-restore makes it read-only again".into() },
+        Step::Write { path: "/etc/hosts".into(), what: "reMarkable's cloud names, pointed at the proxy".into() },
+        Step::Write { path: "/etc/systemd/system/rmfakecloud-proxy.service".into(), what: "the proxy's service".into() },
+        Step::Write { path: "/usr/local/share/ca-certificates/ca.crt".into(), what: "the proxy's certificate authority".into() },
+        Step::Write { path: "/etc/ssl/certs/ca-certificates.crt".into(), what: "the trust store, made again with it".into() },
+        Step::Restart { what: "the installer restarts the interface; refused after more than two starts in 10 minutes".into() },
+    ]
 }
 
 impl Action {
     pub fn from_name(name: &str) -> Option<Action> {
         match name {
             "fetch-templates" => Some(Action::FetchTemplates),
+            "install-patches" => Some(Action::InstallPatches),
+            "restart" => Some(Action::Restart),
+            "pair" => Some(Action::Pair),
+            "reapply" => Some(Action::Reapply),
             _ => None,
         }
     }
@@ -143,17 +194,60 @@ impl Action {
     pub fn name(self) -> &'static str {
         match self {
             Action::FetchTemplates => "fetch-templates",
+            Action::InstallPatches => "install-patches",
+            Action::Restart => "restart",
+            Action::Pair => "pair",
+            Action::Reapply => "reapply",
+        }
+    }
+
+    /// The oldest dispatcher that has this action.
+    pub fn needs(self) -> u32 {
+        match self {
+            Action::FetchTemplates => 2,
+            Action::InstallPatches | Action::Restart | Action::Pair | Action::Reapply => 3,
+        }
+    }
+
+    /// What the action does, with the address the proxy is given.
+    pub fn plan_for(self, upstream: &str) -> Plan {
+        let patches = || crate::tablet::PATCHES.iter().map(|(name, _)| Step::Write { path: format!("{XOVI_PATCHES}/{name}"), what: "this server's patch".into() });
+        match self {
+            Action::Pair => Plan {
+                action: self.name(),
+                steps: patches()
+                    .chain([
+                        Step::Write { path: PAIR_CODE.into(), what: "a pairing code, which the pairing patch reads once".into() },
+                        Step::Write { path: PROXY_INSTALLER.into(), what: format!("the cloud proxy's installer, rmfakecloud-proxy {} from github.com/ddvk, when the tablet does not have it", proxy::VERSION) },
+                    ])
+                    .chain(proxy_steps(upstream))
+                    .collect(),
+            },
+            Action::Reapply => Plan { action: self.name(), steps: proxy_steps(upstream) },
+            other => other.plan(),
         }
     }
 
     pub fn plan(self) -> Plan {
         match self {
+            Action::Pair | Action::Reapply => self.plan_for("<the server's address>"),
             Action::FetchTemplates => Plan {
                 action: self.name(),
                 steps: vec![
                     Step::Read { path: "/usr/share/remarkable/templates/*.template".into(), what: "the tablet's page templates".into() },
                     Step::Keep { what: "each one that is a valid template, in this server's templates folder; a file of the same name is replaced".into() },
                 ],
+            },
+            Action::InstallPatches => Plan {
+                action: self.name(),
+                steps: crate::tablet::PATCHES
+                    .iter()
+                    .map(|(name, _)| Step::Write { path: format!("{XOVI_PATCHES}/{name}"), what: "this server's patch, loaded at the next restart of the interface".into() })
+                    .collect(),
+            },
+            Action::Restart => Plan {
+                action: self.name(),
+                steps: vec![Step::Restart { what: "the tablet's interface restarts; the screen goes blank for a moment".into() }],
             },
         }
     }
@@ -175,6 +269,7 @@ pub enum LinkError {
     NotLinked,
     Locked,
     Outdated,
+    Restarts(u32),
     Refused(String),
     Failed(String),
 }
@@ -195,6 +290,7 @@ impl std::fmt::Display for LinkError {
             Self::NotLinked => write!(f, "this tablet is not linked"),
             Self::Locked => write!(f, "the tablet is locked and refuses SSH: unlock it first, then try again"),
             Self::Outdated => write!(f, "the link on the tablet is older than this server: link it again"),
+            Self::Restarts(n) => write!(f, "the interface started {n} times in the last 10 minutes: restart it later"),
             Self::Refused(why) => write!(f, "refused: {why}"),
             Self::Failed(why) => write!(f, "{why}"),
         }
@@ -508,7 +604,7 @@ pub fn supported(version: &str) -> bool {
 // ---------------------------------------------------------------- what is kept on the server
 
 /// A tablet's link, as kept in `link.json`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkInfo {
     pub address: String,
@@ -523,6 +619,24 @@ pub struct LinkInfo {
     /// The tablet's board, as the dispatcher reads it ("reMarkable Chiappa"); empty before it said.
     #[serde(default)]
     pub board: String,
+    /// The dispatcher's version on the tablet, as it said at the last check.
+    #[serde(default)]
+    pub dispatcher: u32,
+    /// A link made before the tablet was paired: who made it. Its folder is `new-<id>` until the tablet pairs.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub owner: String,
+    /// The pairing code Pair wrote on the tablet: the tablet that pairs with it is this link's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pair_code: String,
+    /// The id the key on the tablet is tagged with (`rmfakecloud-link-<id>`), when it is not the folder's: a link made
+    /// before pairing keeps its first id on the tablet.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tag_id: String,
+}
+
+/// Whether a link's id is one made before pairing.
+pub fn unpaired(id: &str) -> bool {
+    id.starts_with("new-")
 }
 
 /// The links, in `<data>/tablets/<device>/`: `id_ed25519` (0600), `id_ed25519.pub` and `link.json`, in a folder only
@@ -569,6 +683,45 @@ impl Links {
         crate::storage::write_atomic(&self.folder(device).join("link.json"), &data).map_err(|e| LinkError::Failed(format!("cannot keep the link: {e}")))
     }
 
+    /// A link for a tablet that is not paired yet, made by `owner`: its id, `new-` and 12 hex digits.
+    pub fn create(&self, owner: &str) -> Result<String, LinkError> {
+        let mut bytes = [0u8; 6];
+        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
+        let id = format!("new-{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
+        std::fs::create_dir_all(self.folder(&id)).map_err(|e| LinkError::Failed(e.to_string()))?;
+        restrict(&self.dir, 0o700);
+        restrict(&self.folder(&id), 0o700);
+        let info = LinkInfo { owner: owner.to_string(), tag_id: id.clone(), ..LinkInfo::default() };
+        self.save(&id, &info)?;
+        Ok(id)
+    }
+
+    /// Forgets a link here, without reaching the tablet.
+    pub fn forget(&self, device: &str) {
+        let _ = std::fs::remove_dir_all(self.folder(device));
+    }
+
+    /// The id the key on the tablet is tagged with.
+    pub fn tag_id(&self, device: &str) -> String {
+        self.info(device).map(|i| i.tag_id).filter(|t| !t.is_empty()).unwrap_or_else(|| device.to_string())
+    }
+
+    /// A tablet paired with `code`: the link Pair wrote that code with becomes the link of `device`. False when no link
+    /// waits for this code, or `device` already has one.
+    pub fn paired(&self, code: &str, device: &str) -> bool {
+        if code.is_empty() || !valid_device(device) || self.folder(device).exists() {
+            return false;
+        }
+        let Some((id, mut info)) = self.all().into_iter().find(|(id, i)| unpaired(id) && i.pair_code == code) else { return false };
+        info.pair_code.clear();
+        info.owner.clear();
+        if std::fs::rename(self.folder(&id), self.folder(device)).is_err() || self.save(device, &info).is_err() {
+            return false;
+        }
+        tracing::info!(target: "audit", "the tablet link {id} is the link of the paired device now");
+        true
+    }
+
     /// Every link kept, by device.
     pub fn all(&self) -> Vec<(String, LinkInfo)> {
         let mut out: Vec<_> = std::fs::read_dir(&self.dir)
@@ -609,7 +762,7 @@ impl Links {
     pub fn key_line(&self, device: &str) -> Result<String, LinkError> {
         let key = self.key(device)?;
         let public = key.public_key().to_openssh().map_err(|e| LinkError::Failed(e.to_string()))?;
-        Ok(key_line(device, &public))
+        Ok(key_line(&self.tag_id(device), &public))
     }
 
     /// First contact: connects without a pin, keeps the tablet's host key to be pinned and makes this server's key.
@@ -621,7 +774,9 @@ impl Links {
         let host_key = conn.host_key.to_openssh().map_err(|e| LinkError::Failed(e.to_string()))?;
         conn.close().await;
         self.key(device)?;
-        let info = LinkInfo { address: address.trim().to_string(), host_key, linked: false, linked_at: String::new(), version: String::new(), board: String::new() };
+        // a link made before pairing keeps who made it and its tag
+        let old = self.info(device).unwrap_or_default();
+        let info = LinkInfo { address: address.trim().to_string(), host_key, owner: old.owner, tag_id: old.tag_id, ..LinkInfo::default() };
         self.save(device, &info)?;
         Ok(info)
     }
@@ -650,7 +805,7 @@ impl Links {
                 conn.close().await;
                 return Err(LinkError::Unsupported(if version.is_empty() { "unknown".into() } else { version }));
             }
-            for (command, input) in install_commands(device, &line) {
+            for (command, input) in install_commands(&self.tag_id(device), &line) {
                 let out = conn.run(&command, input.as_bytes()).await?;
                 if out.code != Some(0) {
                     conn.close().await;
@@ -670,7 +825,7 @@ impl Links {
         let addr = resolve(&info.address).await?;
         let mut conn = Conn::open(addr, Some(&Self::pinned(&info)?)).await?;
         conn.key(&key).await?;
-        let (version, board) = match status(&mut conn).await {
+        let (version, dispatcher, board) = match status(&mut conn).await {
             Ok(v) => v,
             Err(e) => {
                 conn.close().await;
@@ -687,6 +842,7 @@ impl Links {
             info.linked_at = crate::util::now_rfc3339nano();
         }
         info.version = version;
+        info.dispatcher = dispatcher;
         if !board.is_empty() {
             info.board = board;
         }
@@ -697,16 +853,22 @@ impl Links {
     /// Runs one of the link's actions on a linked tablet: its plan is checked, the tablet's software is one the link
     /// was checked on, and the dispatcher is this server's.
     /// Fetched templates go into `templates`.
-    pub async fn run(&self, device: &str, action: Action, templates: &Path) -> Result<serde_json::Value, LinkError> {
+    pub async fn run(&self, device: &str, action: Action, input: &Input) -> Result<serde_json::Value, LinkError> {
         let _busy = self.busy.lock().await;
-        let info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
-        action.plan().check().map_err(LinkError::Refused)?;
+        let mut info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
+        action.plan_for(&input.upstream).check().map_err(LinkError::Refused)?;
+        if matches!(action, Action::Pair | Action::Reapply) && (input.upstream.is_empty() || crate::tablet::redirected(&input.upstream)) {
+            return Err(LinkError::Refused("this server has no address the proxy can pass on to: open the web ui at its address on your network".into()));
+        }
         let key = self.key(device)?;
         let addr = resolve(&info.address).await?;
         let mut conn = Conn::open(addr, Some(&Self::pinned(&info)?)).await?;
         conn.key(&key).await?;
         let result = async {
-            let (version, _) = status(&mut conn).await?;
+            let (version, dispatcher, _) = status(&mut conn).await?;
+            if dispatcher < action.needs() {
+                return Err(LinkError::Outdated);
+            }
             if !supported(&version) {
                 return Err(LinkError::Unsupported(version));
             }
@@ -716,7 +878,55 @@ impl Links {
                     if out.code != Some(0) {
                         return Err(LinkError::Failed(format!("the tablet could not read its templates: {}", out.stderr.trim())));
                     }
-                    Ok(keep_templates(templates, &out.data))
+                    Ok(keep_templates(&input.templates, &out.data))
+                }
+                Action::InstallPatches => Ok(serde_json::json!({ "written": patch(&mut conn).await? })),
+                Action::Pair => {
+                    // the proxy's installer restarts the interface: counted first, so nothing is written for nothing
+                    let n = starts(&mut conn).await?;
+                    if n > MOST_STARTS {
+                        return Err(LinkError::Restarts(n));
+                    }
+                    // the installer first: without it the tablet cannot reach this server, so nothing else is written
+                    let delivered = deliver_installer(&mut conn, &info.board).await?;
+                    // without xovi the patches are left out, and the code is typed on the tablet
+                    let written = match patch(&mut conn).await {
+                        Ok(w) => w,
+                        Err(LinkError::Failed(e)) if e.contains("xovi") => Vec::new(),
+                        Err(e) => return Err(e),
+                    };
+                    let out = conn.run(&format!("code {}", input.code), b"").await?;
+                    if out.code != Some(0) {
+                        return Err(LinkError::Failed(format!("the tablet did not write the pairing code: {}", out.stderr.trim())));
+                    }
+                    info.pair_code = input.code.clone();
+                    self.save(device, &info)?;
+                    proxy(&mut conn, &input.upstream).await?;
+                    Ok(serde_json::json!({
+                        "written": written, "code": input.code, "typed": written.is_empty(), "installer": delivered,
+                        "upstream": input.upstream,
+                    }))
+                }
+                Action::Reapply => {
+                    let n = starts(&mut conn).await?;
+                    if n > MOST_STARTS {
+                        return Err(LinkError::Restarts(n));
+                    }
+                    proxy(&mut conn, &input.upstream).await?;
+                    Ok(serde_json::json!({ "proxy": true }))
+                }
+                Action::Restart => {
+                    // counted here first, and again by the dispatcher just before it restarts
+                    let n = starts(&mut conn).await?;
+                    if n > MOST_STARTS {
+                        return Err(LinkError::Restarts(n));
+                    }
+                    let out = conn.run("restart", b"").await?;
+                    match out.code {
+                        Some(0) if out.stdout.contains("homecloud-link restarted") => Ok(serde_json::json!({ "restarted": true })),
+                        Some(3) => Err(LinkError::Restarts(starts(&mut conn).await.unwrap_or(MOST_STARTS + 1))),
+                        _ => Err(LinkError::Failed(format!("the tablet did not restart its interface: {}", out.stderr.trim()))),
+                    }
                 }
             }
         }
@@ -750,7 +960,7 @@ impl Links {
 
 /// The dispatcher's answer to `status`: the tablet's software version and its board, once the dispatcher is this
 /// server's. A dispatcher of version 2 from before the board was added says no board.
-async fn status(conn: &mut Conn) -> Result<(String, String), LinkError> {
+async fn status(conn: &mut Conn) -> Result<(String, u32, String), LinkError> {
     let out = conn.run("status", b"").await?;
     let Some(rest) = out.stdout.trim().strip_prefix("homecloud-link ok") else {
         return Err(if out.stdout.is_empty() { LinkError::Failed("the tablet's dispatcher did not answer".into()) } else { LinkError::NotForced });
@@ -758,11 +968,55 @@ async fn status(conn: &mut Conn) -> Result<(String, String), LinkError> {
     let mut words = rest.split_whitespace();
     let version = words.next().unwrap_or("").to_string();
     let dispatcher: u32 = words.next().and_then(|d| d.parse().ok()).unwrap_or(1);
-    if dispatcher < DISPATCHER_VERSION {
+    if dispatcher < OLDEST_DISPATCHER {
         return Err(LinkError::Outdated);
     }
     let board = words.collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(64).collect();
-    Ok((version, board))
+    Ok((version, dispatcher, board))
+}
+
+/// This server's patches, through the dispatcher.
+async fn patch(conn: &mut Conn) -> Result<Vec<String>, LinkError> {
+    let mut written = Vec::new();
+    for (name, body) in crate::tablet::PATCHES {
+        let out = conn.run(&format!("patch {name}"), body.as_bytes()).await?;
+        if out.code != Some(0) || !out.stdout.starts_with("homecloud-link written") {
+            return Err(LinkError::Failed(format!("the tablet did not write {name}: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))));
+        }
+        written.push(format!("{XOVI_PATCHES}/{name}"));
+    }
+    Ok(written)
+}
+
+/// The pinned proxy installer onto the tablet, unless it has it already: true when it was written.
+async fn deliver_installer(conn: &mut Conn, board: &str) -> Result<bool, LinkError> {
+    let (asset, sum) = proxy::for_board(board).ok_or_else(|| LinkError::Failed(format!("no cloud proxy installer is pinned for this tablet ({board}): check the link, then try again")))?;
+    let out = conn.run("installed", b"").await?;
+    if out.stdout.trim() == format!("homecloud-link installed {sum}") {
+        return Ok(false);
+    }
+    let body = proxy::fetch(asset, sum).await.map_err(LinkError::Failed)?;
+    let out = conn.run("installer", &body).await?;
+    if out.code != Some(0) || !out.stdout.starts_with("homecloud-link written") {
+        return Err(LinkError::Failed(format!("the tablet did not keep the cloud proxy's installer: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))));
+    }
+    Ok(true)
+}
+
+/// The cloud proxy, by the tablet's own installer; the dispatcher counts the interface's starts again first.
+async fn proxy(conn: &mut Conn, upstream: &str) -> Result<(), LinkError> {
+    let out = conn.run(&format!("proxy {upstream}"), b"").await?;
+    match out.code {
+        Some(0) if out.stdout.contains("homecloud-link proxy installed") => Ok(()),
+        Some(3) => Err(LinkError::Restarts(MOST_STARTS + 1)),
+        _ => Err(LinkError::Failed(format!("the cloud proxy was not installed: {}", out.stderr.trim().trim_start_matches("homecloud-link: ")))),
+    }
+}
+
+/// How often the tablet's interface started in the last 10 minutes.
+async fn starts(conn: &mut Conn) -> Result<u32, LinkError> {
+    let out = conn.run("starts", b"").await?;
+    out.stdout.trim().strip_prefix("homecloud-link starts ").and_then(|n| n.trim().parse().ok()).ok_or_else(|| LinkError::Failed("the tablet did not say how often its interface started".into()))
 }
 
 /// The `.template` files of the tablet's tar stream, each checked, into `dir`: which were kept, which were refused.

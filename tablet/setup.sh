@@ -4,8 +4,12 @@
 #
 #   sh homecloud-setup.sh [--upstream URL] [CODE]     set up: patches, the cloud proxy, the pairing code
 #   sh homecloud-setup.sh --repair [--upstream URL]   after a software update: the cloud proxy only
+#   --plan                                            print what it would write, and write nothing
+#   --yes                                             write without asking, only under /home/root
 #
-# Every write is printed first and done only after "y". It writes under /home/root, and runs the cloud proxy's own
+# Every write is printed first and done only after "y". With --yes it is done without asking, and only when it is
+# under /home/root: the cloud proxy's installer, which writes system files, is then left for a run that asks. With
+# --plan or --yes it sets up the cloud only (the patches, the proxy and the code), nothing of an integration. It writes under /home/root, and runs the cloud proxy's own
 # installer (/home/root/rmfakecloud/install.sh), which writes /etc/hosts and the system's certificate store, and on a
 # Paper Pro leaves the system partition writable: Vellum's mount-restore, where it is installed, then makes it
 # read-only again. It never touches the bootloader, the partitions, the A/B slots, the update mechanism or the
@@ -29,20 +33,35 @@ SELF=$0
 repair=no
 upstream=''
 code=''
+# ask: every write after a "y"; plan: printed, nothing written; yes: written without asking, under /home/root only
+mode=ask
 while [ $# -gt 0 ]; do
     case $1 in
         --repair) repair=yes ;;
+        --plan) mode=plan ;;
+        --yes) mode=yes ;;
         --upstream) upstream=${2:?--upstream needs an address}; shift ;;
-        -h | --help) sed -n '2,12p' "$SELF"; exit 0 ;;
+        -h | --help) sed -n '2,16p' "$SELF"; exit 0 ;;
         *) code=$1 ;;
     esac
     shift
 done
 
 say() { printf '%s\n' "$*"; }
-# asks on the terminal
+# the writes --yes may do: under /home/root
+allowed() {
+    case $1 in "$ROOT"/home/root/*) return 0 ;; esac
+    return 1
+}
+# asks on the terminal; with --plan it says what it would do, with --yes it does it when the path is allowed
 ask() {
-    printf '\n%s\nDo it? [y/N] ' "$*"
+    case $mode in
+        plan) say ""; say "Would: $*"; return 1 ;;
+        yes)
+            if [ -n "${2:-}" ] && allowed "$2"; then say ""; say "$1"; return 0; fi
+            say ""; say "Not done with --yes (outside /home/root): $1"; return 1 ;;
+    esac
+    printf '\n%s\nDo it? [y/N] ' "$1"
     answer=''
     read -r answer <&3 || true
     case $answer in y | Y | yes | YES) return 0 ;; *) say "Skipped."; return 1 ;; esac
@@ -69,7 +88,7 @@ redirected() {
 part() { awk -v f="$1" '/^#==> /{p = ($2 == f); next} p' "$SELF"; }
 
 # the answers are read from the terminal, so they also come when the script itself was piped in
-exec 3<"$TTY"
+if [ "$mode" = ask ]; then exec 3<"$TTY"; else exec 3</dev/null; fi
 [ -e "$ROOT/usr/bin/xochitl" ] || { say "This is not a reMarkable (no /usr/bin/xochitl). Nothing was changed."; exit 1; }
 # os-release names the software as IMG_VERSION or VERSION_ID; either is enough to warn about another version
 version=$(sed -n -e 's/^IMG_VERSION=//p' -e 's/^VERSION_ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d '"' | head -n 1)
@@ -85,14 +104,14 @@ if [ "$repair" = no ]; then
         for f in homecloud-3.29.qmd pairing-3.29.qmd; do
             if [ -z "$(part "$f")" ]; then
                 say "   $f is not in this script. Skipped."
-            elif ask "Write $XOVI/$f ($(part "$f" | wc -l) lines)."; then
+            elif ask "Write $XOVI/$f ($(part "$f" | wc -l) lines)." "$XOVI/$f"; then
                 part "$f" >"$XOVI/$f.new" && mv "$XOVI/$f.new" "$XOVI/$f"
                 say "Written."
             fi
         done
         # rMPaprika's sidebar entry: appended only when the server has the package of the rMPaprika release it is
         # made for. The app is written first, as the entry opens it.
-        if [ -n "$(part rmpaprika-sidebar-3.29.qmd)" ] && [ -n "$(part rmpaprika.qml)" ] &&
+        if [ "$mode" = ask ] && [ -n "$(part rmpaprika-sidebar-3.29.qmd)" ] && [ -n "$(part rmpaprika.qml)" ] &&
             ask "Write rMPaprika's sidebar entry: $PAPRIKA/rmpaprika.qml and $XOVI/rmpaprika-sidebar-3.29.qmd (Paprika in the sidebar opens the app; AppLoad is not needed)."; then
             mkdir -p "$PAPRIKA"
             part rmpaprika.qml >"$PAPRIKA/rmpaprika.qml.new" && mv "$PAPRIKA/rmpaprika.qml.new" "$PAPRIKA/rmpaprika.qml"
@@ -115,6 +134,7 @@ else
         say "   $upstream is one of the names the proxy answers for itself: it would pass everything on to itself."
         upstream=''
     fi
+    [ "$mode" = ask ] || upstream=${upstream:-$SERVER}
     while [ -z "$upstream" ]; do
         if [ -n "$SERVER" ]; then
             printf 'The address the proxy passes everything on to [%s]: ' "$SERVER"
@@ -151,7 +171,7 @@ if [ "$repair" = no ] && [ -n "$code" ]; then
         [a-z][a-z][a-z][a-z][a-z][a-z][a-z][a-z]) ;;
         *) say "   \"$code\" is not a pairing code of eight letters. Skipped."; code='' ;;
     esac
-    if [ -n "$code" ] && ask "Write the code to $PAIR (the pairing patch reads it once and empties it)."; then
+    if [ -n "$code" ] && ask "Write the code to $PAIR (the pairing patch reads it once and empties it)." "$PAIR"; then
         mkdir -p "$(dirname "$PAIR")"
         umask 077
         printf '%s\n' "$code" >"$PAIR"
@@ -160,6 +180,7 @@ if [ "$repair" = no ] && [ -n "$code" ]; then
 fi
 
 say ""
+[ "$mode" = plan ] && { say "Nothing was written."; exit 0; }
 say "Restart xovi, as after any patch, to load the patches."
 say "Then, if it is not paired yet, open Settings, Account: with the pairing patch it pairs by itself."
 exit 0

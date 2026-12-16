@@ -47,4 +47,19 @@ else
 fi
 zip="https://github.com/MaymiPR/rMPaprika/releases/download/$version/rmpaprika-$version-remarkable.zip"
 if curl -fsSL --retry 3 --retry-all-errors -o /dev/null "$zip"; then echo "ok   $zip"; else echo "FAIL $zip"; rc=1; fi
+# the cloud proxy's installers the tablet link delivers (src/link/proxy.rs), at their release and sha256
+pversion=$(sed -n 's/^pub const VERSION: &str = "\([^"]*\)";$/\1/p' src/link/proxy.rs)
+assets=$(grep -o '"installer-[a-z0-9]*\.sh",' src/link/proxy.rs | tr -d '",')
+for asset in $assets; do
+    sum=$(grep -A1 "\"$asset\"," src/link/proxy.rs | sed -n 's/^ *"\([0-9a-f]\{64\}\)",$/\1/p')
+    url="https://github.com/ddvk/rmfakecloud-proxy/releases/download/$pversion/$asset"
+    if [ -z "$pversion" ] || [ -z "$sum" ]; then echo "FAIL: could not read the pin of $asset from src/link/proxy.rs"; rc=1; continue; fi
+    if curl -fsSL --retry 3 --retry-all-errors -o "$tmp/$asset" "$url"; then
+        got=$(sha256sum "$tmp/$asset" | cut -d' ' -f1)
+        if [ "$got" = "$sum" ]; then echo "ok   $url"; else echo "FAIL $url: sha256 $got, the pin says $sum"; rc=1; fi
+    else
+        echo "FAIL $url"
+        rc=1
+    fi
+done
 exit $rc

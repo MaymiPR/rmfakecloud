@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 const SCRIPT: &str = include_str!("../tablet/setup.sh");
 /// The patches the script writes, by the name it writes them under.
-const PATCHES: &[(&str, &str)] = &[("homecloud-3.29.qmd", include_str!("../tablet/homecloud-3.29.qmd")), ("pairing-3.29.qmd", include_str!("../tablet/pairing-3.29.qmd"))];
+pub(crate) const PATCHES: &[(&str, &str)] = &[("homecloud-3.29.qmd", include_str!("../tablet/homecloud-3.29.qmd")), ("pairing-3.29.qmd", include_str!("../tablet/pairing-3.29.qmd"))];
 
 /// The rMPaprika release whose sidebar entry the script offers: `RMPAPRIKA.version` of ui/src/ui/clientFiles.js
 /// (scripts/check_client_pins.sh checks that they agree).
@@ -102,13 +102,19 @@ pub fn routes() -> Router<S> {
 /// The address it offers for the cloud proxy is the one the web ui was opened at, which the computer that downloads it
 /// reaches the server by.
 async fn setup_script(State(app): State<S>, headers: HeaderMap) -> impl IntoResponse {
+    let sidebar = rmpaprika_sidebar(true).await;
+    ([(header::CONTENT_TYPE, "text/x-shellscript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], setup(&upstream(&app, &headers), sidebar.as_deref()))
+}
+
+/// The address the cloud proxy on a tablet passes everything on to: the one the web ui was opened at, else
+/// STORAGE_URL, when it is not one the proxy answers for itself; else none.
+pub fn upstream(app: &S, headers: &HeaderMap) -> String {
     let tls = app.cfg.tls_cert.is_some();
     let viewed = headers.get(header::HOST).and_then(|h| h.to_str().ok()).map(|host| {
         let proto = headers.get("x-forwarded-proto").and_then(|p| p.to_str().ok()).and_then(|p| p.split(',').next()).map(str::trim).filter(|p| *p == "http" || *p == "https");
         format!("{}://{host}", proto.unwrap_or(if tls { "https" } else { "http" }))
     });
-    let sidebar = rmpaprika_sidebar(true).await;
-    ([(header::CONTENT_TYPE, "text/x-shellscript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], setup(&upstream_default(viewed.as_deref(), &app.cfg.storage_url), sidebar.as_deref()))
+    upstream_default(viewed.as_deref(), &app.cfg.storage_url)
 }
 
 /// Whether the proxy on the reMarkable answers for this address itself: a name of reMarkable's cloud, which the
@@ -276,6 +282,19 @@ mod tests {
         let said = run("y\n", &["--repair", "--upstream", "http://192.0.2.10:3000"]);
         assert_eq!(called().as_deref(), Some("install http://192.0.2.10:3000"), "{said}");
         assert!(at("home/root/rmfakecloud/restored").exists(), "mount-restore ran after the installer: {said}");
+        forget();
+
+        // --plan says every write and does none, without a terminal
+        let _ = std::fs::remove_file(at(&format!("{xovi}/pairing-3.29.qmd")));
+        let said = run("y\ny\ny\ny\n", &["--plan", "--upstream", "http://192.0.2.10:3000", "abcdefgh"]);
+        assert!(said.matches("Would: ").count() == 4 && said.contains("Nothing was written."), "{said}");
+        assert!(!at(&format!("{xovi}/homecloud-3.29.qmd")).exists() && !at(&format!("{xovi}/pairing-3.29.qmd")).exists() && !at(pair).exists() && called().is_none(), "{said}");
+        // --yes writes under /home/root without asking, and leaves the proxy's installer, which writes system files
+        let said = run("", &["--yes", "--upstream", "http://192.0.2.10:3000", "abcdefgh"]);
+        assert_eq!(std::fs::read_to_string(at(&format!("{xovi}/homecloud-3.29.qmd"))).unwrap().trim_end(), PATCHES[0].1.trim_end(), "{said}");
+        assert_eq!(std::fs::read_to_string(at(pair)).unwrap(), "abcdefgh\n");
+        assert!(called().is_none() && said.contains("Not done with --yes (outside /home/root)"), "{said}");
+        assert!(!said.contains("Do it?"), "--yes asks nothing: {said}");
     }
 
     fn package(files: &[(&str, &str)]) -> Vec<u8> {
@@ -345,6 +364,11 @@ mod tests {
         assert!(!said.contains("sidebar entry") && !app.exists(), "{said}");
         let said = run(Some(&parts), "n\nn\nn\n");
         assert!(said.contains("rMPaprika's sidebar entry") && !app.exists() && !entry.exists(), "{said}");
+        // --yes sets up the cloud only: never the sidebar entry
+        let script = at("homecloud-setup.sh");
+        let out = Command::new("sh").arg(unix(&script)).arg("--yes").env("HOMECLOUD_ROOT", unix(root)).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(out.status.success() && !said.contains("sidebar entry") && !app.exists(), "{said}");
         let said = run(Some(&parts), "n\nn\ny\n");
         assert_eq!(std::fs::read_to_string(&app).unwrap(), qml, "{said}");
         assert_eq!(std::fs::read_to_string(&entry).unwrap(), qmd, "{said}");

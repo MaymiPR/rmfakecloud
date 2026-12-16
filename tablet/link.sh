@@ -11,15 +11,30 @@
 
 tag=$1
 keys=/home/root/.ssh/authorized_keys
+xovi=/home/root/xovi/exthome/qt-resource-rebuilder
+pair=/home/root/.config/homecloud/pair-code
+proxy=/home/root/rmfakecloud/install.sh
+restore=/home/root/.vellum/bin/mount-restore
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=2
+dispatcher=3
+
+# how often the interface started in the last 10 minutes; a restart is refused past 2
+starts() { journalctl -u xochitl --since -10min --no-pager -o cat 2>/dev/null | grep -c '^Started' || true; }
 
 case $tag in
     rmfakecloud-link-*) ;;
     *) echo "homecloud-link: no key tag" >&2; exit 2 ;;
 esac
 
-case ${SSH_ORIGINAL_COMMAND:-} in
+# the action and its one argument; no word of it is ever run or expanded
+set -f
+# shellcheck disable=SC2086
+set -- ${SSH_ORIGINAL_COMMAND:-}
+action=${1:-}
+arg=${2:-}
+[ $# -le 2 ] || { echo "homecloud-link: an action takes one argument at most" >&2; exit 2; }
+
+case $action in
     status)
         # the link works: the software version, for the server to check its actions against, this file's, and the
         # board ("reMarkable Chiappa"), for the server to name the model
@@ -31,6 +46,89 @@ case ${SSH_ORIGINAL_COMMAND:-} in
         # the page templates, as a tar stream of the .template files; nothing is written
         cd /usr/share/remarkable/templates || exit 1
         tar -cf - -- *.template
+        ;;
+    patch)
+        # one of the Home cloud patches, from the input, into xovi's qt-resource-rebuilder; at most 1 MB
+        case $arg in
+            homecloud-3.29.qmd | pairing-3.29.qmd) ;;
+            *) echo "homecloud-link: not a patch of the link" >&2; exit 2 ;;
+        esac
+        [ -d "$xovi" ] || { echo "homecloud-link: xovi with qt-resource-rebuilder is not installed" >&2; exit 1; }
+        head -c 1048576 >"$xovi/$arg.homecloud"
+        mv "$xovi/$arg.homecloud" "$xovi/$arg"
+        echo "homecloud-link written $xovi/$arg"
+        ;;
+    code)
+        # a pairing code of eight letters, which the pairing patch reads once and empties
+        case $arg in
+            [a-z][a-z][a-z][a-z][a-z][a-z][a-z][a-z]) ;;
+            *) echo "homecloud-link: not a pairing code" >&2; exit 2 ;;
+        esac
+        mkdir -p "${pair%/*}"
+        (umask 077 && printf '%s\n' "$arg" >"$pair")
+        echo "homecloud-link written $pair"
+        ;;
+    installer)
+        # ddvk's rmfakecloud-proxy installer, from the input, into /home/root/rmfakecloud; only a release this link
+        # pins (v0.0.11: installer-rmpro.sh for the Paper Pro family, installer-rm12.sh for reMarkable 1 and 2)
+        mkdir -p "${proxy%/*}"
+        head -c 8388608 >"$proxy.homecloud"
+        sum=$(sha256sum "$proxy.homecloud" | cut -d' ' -f1)
+        case $sum in
+            837fef38dacebf196b0ff012b59c10440f3ff23a2270d7c70b4f01aa6a608535 | \
+                aefa10e7c9924f8157bac899bb92173f916f842b6b5e830303adce2204afb227) ;;
+            *) rm -f "$proxy.homecloud"; echo "homecloud-link: not a pinned release of the proxy's installer" >&2; exit 2 ;;
+        esac
+        chmod 755 "$proxy.homecloud"
+        mv "$proxy.homecloud" "$proxy"
+        echo "homecloud-link written $proxy"
+        ;;
+    installed)
+        # the sha256 of the proxy's installer on the tablet, or none
+        if [ -f "$proxy" ]; then
+            echo "homecloud-link installed $(sha256sum "$proxy" | cut -d' ' -f1)"
+        else
+            echo "homecloud-link installed none"
+        fi
+        ;;
+    proxy)
+        # the cloud proxy, by its own installer, passing everything on to the address given: it writes /etc/hosts,
+        # the proxy's service, its certificate authority into the trust store, and restarts the interface;
+        # Vellum's mount-restore then makes the system partition read-only again
+        case $arg in
+            http://?* | https://?*) ;;
+            *) echo "homecloud-link: not an address" >&2; exit 2 ;;
+        esac
+        case $arg in
+            *[!A-Za-z0-9.:/_-]*) echo "homecloud-link: not an address" >&2; exit 2 ;;
+        esac
+        host=${arg#*://}
+        host=${host%%[:/]*}
+        case $host in
+            localhost | *.localhost | 127.* | appspot.com | *.appspot.com | remarkable.com | *.remarkable.com | \
+                remarkable.engineering | *.remarkable.engineering)
+                echo "homecloud-link: the proxy answers for $host itself" >&2; exit 2 ;;
+        esac
+        [ -x "$proxy" ] || { echo "homecloud-link: the cloud proxy's installer is not on the tablet" >&2; exit 1; }
+        n=$(starts)
+        [ "$n" -le 2 ] || { echo "homecloud-link: the interface started $n times in the last 10 minutes" >&2; exit 3; }
+        if ! said=$("$proxy" install "$arg" </dev/null 2>&1); then
+            printf '%s\n' "$said" | tail -n 5 >&2
+            if [ -x "$restore" ]; then "$restore" >/dev/null 2>&1; fi
+            exit 1
+        fi
+        if [ -x "$restore" ]; then "$restore" >/dev/null 2>&1; fi
+        echo "homecloud-link proxy installed"
+        ;;
+    starts)
+        echo "homecloud-link starts $(starts)"
+        ;;
+    restart)
+        # the interface restarts only when it has not restarted more than twice in the last 10 minutes
+        n=$(starts)
+        [ "$n" -le 2 ] || { echo "homecloud-link: the interface started $n times in the last 10 minutes" >&2; exit 3; }
+        systemctl restart xochitl
+        echo "homecloud-link restarted"
         ;;
     unlink)
         # takes this key off the tablet; the dispatcher goes too when no other server's key uses it
