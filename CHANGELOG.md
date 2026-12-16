@@ -278,6 +278,9 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Pair waits for the tablet:** while the pairing code works, the tablet's page shows the step left on the tablet and
+  holds **Pair**, after a reload too; Pair asked again meanwhile writes a new code without a restart. A Pair refused
+  for the interface's recent starts says when to try again.
 - **Empty patches:** Install patches and Pair wrote both patches as empty files, since the tablet's BusyBox `head`
   has no `-c`. The dispatcher (version 7) now reads a file with `dd` and keeps it only when its sha256 is the one the
   server sent, leaving the file before in place; Pair stops before any restart when a file did not arrive whole, and
