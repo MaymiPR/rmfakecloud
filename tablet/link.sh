@@ -11,6 +11,8 @@
 
 tag=$1
 keys=/home/root/.ssh/authorized_keys
+# the dispatcher's own version: the server asks a tablet with an older one to be linked again
+dispatcher=2
 
 case $tag in
     rmfakecloud-link-*) ;;
@@ -19,9 +21,14 @@ esac
 
 case ${SSH_ORIGINAL_COMMAND:-} in
     status)
-        # the link works: the software version, for the server to check its actions against
+        # the link works: the software version, for the server to check its actions against, and this file's
         version=$(sed -n 's/^IMG_VERSION="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/os-release)
-        echo "homecloud-link ok $version"
+        echo "homecloud-link ok $version $dispatcher"
+        ;;
+    templates)
+        # the page templates, as a tar stream of the .template files; nothing is written
+        cd /usr/share/remarkable/templates || exit 1
+        tar -cf - -- *.template
         ;;
     unlink)
         # takes this key off the tablet; the dispatcher goes too when no other server's key uses it

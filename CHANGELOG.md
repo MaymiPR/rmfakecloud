@@ -14,6 +14,8 @@ content. The history of the original project before this fork is in its
   the root password is used once and never kept, writes stay under `/home/root/`, and **Unlink** takes the key off
   again. Without the password, one command to paste does the same
   ([remarkable/tablet-link.md](docs/remarkable/tablet-link.md)).
+- **Fetch templates:** a linked tablet's row in **Devices** fetches the tablet's page templates into the server's
+  templates folder, after saying what it reads; nothing on the tablet changes.
 - **Devices:** **Add a tablet** shows the commands that set a reMarkable up from a computer with this server's setup
   script, which asks before each change: the reMarkable patches, the cloud proxy's hosts entries and certificate,
   and the pairing code. **Repair after update** runs the proxy step again after a software update.

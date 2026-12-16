@@ -21,6 +21,19 @@ SSH must be on: over USB, or on Wi-Fi with developer mode on the Paper Pro famil
 Without the password, **Without the password** shows one command: paste it in an SSH session on the tablet, which
 writes what linking writes, then choose **Check the link**.
 
+## Actions
+
+A linked tablet's row in **Devices** has its actions. Each one first says what it reads and writes, and runs only
+once that is confirmed; each checks the tablet's software version and that the link on the tablet is this server's.
+
+| Action | What it does |
+|---|---|
+| **Fetch templates** | Reads the tablet's page templates (`/usr/share/remarkable/templates/*.template`) and keeps each valid one in this server's templates folder, as **Users and server**, **Page templates** does. Nothing on the tablet changes |
+| **Check link** | Asks the dispatcher whether the link works, and the tablet's software version |
+| **Unlink** | Takes the key off the tablet (see below) |
+
+A link made by an older version of this server says so: link the tablet again to update its dispatcher.
+
 ## What is kept, and where
 
 | On the tablet | What it is |
@@ -39,9 +52,10 @@ and how it ended, without addresses, keys or passwords.
 
 ## Limits
 
-- **Private addresses only:** the LAN, USB, link-local and VPN addresses. On a tablet's Tailscale address, Tailscale
-  SSH answers instead of Dropbear and does not read `authorized_keys`, so the link refuses it: use the Wi-Fi or USB
-  address.
+- **Home Wi-Fi or USB only:** the tablet's address must be on a private network and not a Tailscale address
+  (100.64.0.0/10). There Tailscale SSH answers instead of Dropbear and does not read `authorized_keys`, so the link's
+  limits would not hold. Away from home, use the commands under **Add a tablet from a computer**. The web ui itself
+  may be opened over Tailscale to link a tablet that is at home.
 - **Host key:** the key seen at first contact is pinned. A tablet that answers with another key is refused: unlink
   and link again, after making sure it is the same tablet.
 - **Writes:** an action writes only under `/home/root/`, and never under the paths of the bootloader, the partitions,

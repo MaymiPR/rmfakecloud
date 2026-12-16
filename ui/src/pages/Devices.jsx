@@ -160,6 +160,25 @@ export default function Devices() {
     .then((i) => toast.success(`The link works, software ${i.version}`))
     .catch((e) => toast.error(e.message))
     .finally(loadLinks);
+  // An action says what it reads and writes before it runs.
+  const fetchTemplates = async (d) => {
+    let plan;
+    try {
+      plan = await apiService.tabletActionPlan(d.id, "fetch-templates");
+    } catch (e) {
+      return toast.error(e.message);
+    }
+    const said = plan.steps.map((s) => (s.kind === "read" ? `Reads ${s.path}: ${s.what}.` : s.kind === "write" ? `Writes ${s.path}: ${s.what}.` : `Keeps ${s.what}.`));
+    const writes = plan.steps.some((s) => s.kind === "write");
+    if (!await confirm({ title: `Fetch the templates of ${d.description || "this tablet"}?`, text: [...said, writes ? "" : "Nothing on the tablet changes."].join(" ").trim(), action: "Fetch templates" })) return;
+    toast.info("Fetching the templates");
+    apiService.runTabletAction(d.id, "fetch-templates")
+      .then((r) => {
+        toast.success(`Fetched ${r.saved.length} ${r.saved.length === 1 ? "template" : "templates"}`);
+        for (const f of r.refused) toast.error(`${f.file}: ${f.reason}`);
+      })
+      .catch((e) => toast.error(e.message));
+  };
   const unlink = async (d) => {
     if (!await confirm({ title: `Unlink ${d.description || "this tablet"}?`, text: "Takes this server's key off the tablet. Syncing is not changed.", action: "Unlink", danger: true })) return;
     apiService.unlinkTablet(d.id)
@@ -203,6 +222,7 @@ export default function Devices() {
                   </td>
                   <td className="row-actions">
                     {admin && !links[d.id] && <button className="btn small" onClick={() => setLinking(d)}>Link</button>}
+                    {admin && links[d.id] && <button className="btn small" onClick={() => fetchTemplates(d)}>Fetch templates</button>}
                     {admin && links[d.id] && <button className="btn small" onClick={() => checkLink(d)}>Check link</button>}
                     {admin && links[d.id] && <button className="btn small" onClick={() => unlink(d)}>Unlink</button>}
                     <button className="btn small" onClick={() => setRenaming(d)}>Rename</button>

@@ -1,7 +1,7 @@
 //! The web ui's routes of the tablet link, for admins only. Each action leaves one audit line in the log: who, which
 //! device, which action and how it ended; never an address, a key or a password.
 
-use super::{fingerprint, link_plan, paste_command, private, LinkError, LinkInfo, Secret};
+use super::{fingerprint, link_plan, paste_command, private, Action, LinkError, LinkInfo, Secret};
 use crate::api::{Admin, S};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
@@ -20,6 +20,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/probe", post(probe))
         .route("/ui/api/tablets/{device}/link", post(link))
         .route("/ui/api/tablets/{device}/check", post(check))
+        .route("/ui/api/tablets/{device}/actions/{action}", get(plan).post(act))
 }
 
 fn audit(admin: &Admin, action: &str, device: &str, result: &str) {
@@ -146,6 +147,38 @@ async fn check(State(app): State<S>, admin: Admin, Path(device): Path<String>) -
         }
         Err(e) => {
             audit(&admin, "check", &device, &e.to_string());
+            failed(&e, None)
+        }
+    }
+}
+
+/// What an action reads and writes, shown before it runs.
+async fn plan(State(app): State<S>, admin: Admin, Path((device, action)): Path<(String, String)>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match Action::from_name(&action) {
+        Some(a) => Json(json!(a.plan())).into_response(),
+        None => (StatusCode::NOT_FOUND, Json(json!({"error": "not an action of the link"}))).into_response(),
+    }
+}
+
+async fn act(State(app): State<S>, admin: Admin, Path((device, action)): Path<(String, String)>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    let Some(a) = Action::from_name(&action) else {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": "not an action of the link"}))).into_response();
+    };
+    match app.links.run(&device, a, &crate::pages::templates_dir()).await {
+        Ok(result) => {
+            let saved = result["saved"].as_array().map_or(0, Vec::len);
+            let refused = result["refused"].as_array().map_or(0, Vec::len);
+            audit(&admin, a.name(), &device, &format!("done: {saved} kept, {refused} refused"));
+            Json(result).into_response()
+        }
+        Err(e) => {
+            audit(&admin, a.name(), &device, &e.to_string());
             failed(&e, None)
         }
     }

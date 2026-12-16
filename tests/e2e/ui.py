@@ -418,6 +418,13 @@ with sync_playwright() as p:
     dialog.get_by_role("button", name="Cancel").click()
     links = page.evaluate("async () => (await (await fetch('/ui/api/tablets')).json()).links")
     check(links == [], "no tablet is linked: %s" % links)
+    device = page.evaluate("async () => (await (await fetch('/ui/api/devices')).json())[0].id")
+    plan = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/fetch-templates')).json()", device)
+    check([s["kind"] for s in plan["steps"]] == ["read", "keep"], "Fetch templates says it reads the tablet and writes nothing there: %s" % plan)
+    ran = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/fetch-templates', {method: 'POST'})).status", device)
+    check(ran == 404, "an action needs a linked tablet: %s" % ran)
+    other = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/anything')).status", device)
+    check(other == 404, "only the link's named actions exist: %s" % other)
     page.locator("tr", has_text="desktop").get_by_role("button", name="Rename").click()
     page.locator("dialog input[type=text]").fill("Work laptop")
     page.get_by_role("button", name="Save name").click()
@@ -848,12 +855,14 @@ with sync_playwright() as p:
     check(page.locator("tr", has_text="Work laptop").count() == 1, "paired devices follow the renamed account")
 
     # refused on purpose above: a local folder from the web ui, a wrong Obsidian setup URI, a wrong Paprika password,
-    # a tablet link to a public address and to an address where nothing answers
+    # a tablet link to a public address and to an address where nothing answers, an action on a tablet that is not
+    # linked and an action the link does not have
     linked = "/ui/api/tablets/"
     unexpected = [b for b in bad if "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b and "400 " + base + "/ui/api/obsidian/connect" not in b and "400 " + base + "/ui/api/paprika/connect" not in b
-                  and not (b.startswith(("400 ", "502 ")) and linked in b and b.endswith("/probe"))]
+                  and not (b.startswith(("400 ", "502 ")) and linked in b and b.endswith("/probe"))
+                  and not (b.startswith("404 ") and linked in b and "/actions/" in b)]
     check(not unexpected, "no failed requests: %s" % unexpected[:5])
-    errors = [e for e in errors if "status of 403" not in e and "status of 401" not in e and "status of 400" not in e and "status of 502" not in e]
+    errors = [e for e in errors if "status of 403" not in e and "status of 401" not in e and "status of 400" not in e and "status of 502" not in e and "status of 404" not in e]
     check(not errors, "no script errors: %s" % errors[:5])
     browser.close()
 
