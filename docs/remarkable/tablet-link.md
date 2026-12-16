@@ -19,8 +19,8 @@ A tablet is linked before it is paired, so a new tablet needs no setup by hand.
    there), a pairing code and the cloud proxy's installer, then runs the installer, which changes the system files
    below and restarts the tablet's interface.
 
-**Check:** once the interface is back, the tablet pairs with the code and shows in **Devices** under its model's
-name; its link is the device's now. Until then it shows as **Not paired yet**, with **Pair** and **Remove**. Without
+**Check:** once the interface is back, open **Settings**, **Account** on the tablet and choose to pair: the pairing
+page fills in the code by itself, and the tablet shows in **Devices** under its model's name; its link is the device's now. Until then it shows as **Not paired yet**, with **Pair** and **Remove**. Without
 xovi, the pairing code shows after **Pair**: type it on the tablet under **Settings**, **Account**.
 
 ## Link a tablet
@@ -63,8 +63,11 @@ opened at; the dispatcher refuses an address the proxy answers for itself. It wr
 `/usr/local/share/ca-certificates/ca.crt` and the trust store in `/etc/ssl/certs/`, and restarts the interface; where
 Vellum is installed, `/home/root/.vellum/bin/mount-restore` then makes the system partition read-only again.
 
-The interface restarts only when its question is answered **Restart**, and only when it started at most twice in the
-last 10 minutes; the server counts the starts first, and the dispatcher counts them again just before it restarts.
+The interface restarts only when its question is answered. Where xovi is installed it starts through xovi's own
+`/home/root/xovi/start`, so the mods load again, also after the cloud proxy's installer, whose own start leaves them
+out; the result says when the mods did not load. An action runs only when the starts it makes (one for a restart,
+two for the cloud proxy) leave at most three in the last 10 minutes, since the interface's service reboots the
+tablet after more than four; the server counts first, and the dispatcher again just before.
 
 A link made by an older version of this server keeps **Check link** and **Fetch templates**; the other actions
 ask to link the tablet again, which updates its dispatcher.
@@ -97,8 +100,8 @@ and how it ended, without addresses, keys or passwords.
 - **Writes:** an action writes only under `/home/root/`, and the cloud proxy's installer only its files above; never
   under the paths of the bootloader, the partitions, the A/B slots, the update mechanism or the firmware. A plan with
   any other write fails before it starts.
-- **Restarts:** nothing restarts the interface on its own; a restart is asked for, and refused after more than two
-  starts in 10 minutes.
+- **Restarts:** nothing restarts the interface on its own; a restart is asked for, and refused when it would bring
+  the last 10 minutes past three starts.
 - **Software:** the link checks the tablet's version and refuses one it was not checked on (today 3.29).
 - **Unlink** removes the key from the tablet, and the dispatcher when no other server's key uses it, then forgets the
   link. When the tablet is not reachable the link is forgotten here and the key stays on the tablet until it is

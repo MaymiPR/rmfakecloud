@@ -10,6 +10,8 @@ const PASSWORD: &str = "correct-horse-battery";
 
 #[derive(Default)]
 struct State {
+    /// what the dispatcher says of xovi after a start: "" for yes, or "no", or "none"
+    mods: &'static str,
     /// the keys the tablet takes, as the install command wrote them
     keys: Vec<PublicKey>,
     /// every command run with the password, and its input
@@ -62,12 +64,12 @@ impl Tablet {
                 "starts" => (0, format!("homecloud-link starts {}\n", self.state.lock().unwrap().starts), String::new()),
                 "restart" => {
                     let mut st = self.state.lock().unwrap();
-                    if st.starts > MOST_STARTS {
+                    if st.starts + 1 > MOST_STARTS {
                         return (3, String::new(), "homecloud-link: the interface started too often\n".into());
                     }
                     st.starts += 1;
                     st.restarted += 1;
-                    (0, "homecloud-link restarted\n".into(), String::new())
+                    (0, format!("homecloud-link restarted {}\n", if st.mods.is_empty() { "yes" } else { st.mods }), String::new())
                 }
                 "installed" => {
                     let st = self.state.lock().unwrap();
@@ -85,13 +87,14 @@ impl Tablet {
                 }
                 c if c.starts_with("proxy ") => {
                     let mut st = self.state.lock().unwrap();
-                    if st.starts > MOST_STARTS {
+                    if st.starts + 2 > MOST_STARTS {
                         return (3, String::new(), "homecloud-link: the interface started too often\n".into());
                     }
                     st.proxy = c.trim_start_matches("proxy ").to_string();
-                    st.starts += 1;
-                    st.restarted += 1;
-                    (0, "homecloud-link proxy installed\n".into(), String::new())
+                    // the installer's own start, then xovi's
+                    st.starts += 2;
+                    st.restarted += 2;
+                    (0, format!("homecloud-link proxy installed {}\n", if st.mods.is_empty() { "yes" } else { st.mods }), String::new())
                 }
                 c if c.starts_with("patch ") => {
                     let name = c.trim_start_matches("patch ");
@@ -513,14 +516,26 @@ async fn the_patches_are_installed_and_the_interface_restarts_only_within_the_li
         assert_eq!(st.restarted, 0, "installing the patches restarts nothing");
     }
 
-    // two starts in the last 10 minutes: one more is allowed
+    // two starts in the last 10 minutes: one more is allowed, and the mods loaded again
     state.lock().unwrap().starts = 2;
-    assert_eq!(links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap()["restarted"], true);
+    let done = links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap();
+    assert_eq!((done["restarted"].as_bool(), done["mods"].as_bool()), (Some(true), Some(true)));
     assert_eq!(state.lock().unwrap().restarted, 1);
     // now three: refused, and nothing restarts
     assert_eq!(links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap_err(), LinkError::Restarts(3));
     assert_eq!(state.lock().unwrap().restarted, 1);
-    assert!(LinkError::Restarts(3).to_string().contains("restart it later"));
+    assert!(LinkError::Restarts(3).to_string().contains("try again later"));
+    // a restart after which xovi is not loaded says so instead of success
+    {
+        let mut st = state.lock().unwrap();
+        st.starts = 0;
+        st.mods = "no";
+    }
+    let err = links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap_err();
+    assert!(err.to_string().contains("mods did not load"), "{err}");
+    // a tablet without xovi restarts plainly
+    state.lock().unwrap().mods = "none";
+    assert_eq!(links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap()["mods"], false);
     assert_eq!(Action::from_name("install-patches"), Some(Action::InstallPatches));
     assert_eq!(Action::from_name("restart"), Some(Action::Restart));
 }
@@ -545,8 +560,9 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     assert!(matches!(links.run(&id, Action::Pair, &bad).await, Err(LinkError::Refused(_))));
     assert!(state.lock().unwrap().code.is_empty());
     // past the restart limit Pair writes nothing
-    state.lock().unwrap().starts = MOST_STARTS + 1;
-    assert_eq!(links.run(&id, Action::Pair, &input).await.unwrap_err(), LinkError::Restarts(MOST_STARTS + 1));
+    // Pair makes two starts (the installer's and xovi's): with two in the window already it is refused
+    state.lock().unwrap().starts = 2;
+    assert_eq!(links.run(&id, Action::Pair, &input).await.unwrap_err(), LinkError::Restarts(2));
     assert!(state.lock().unwrap().code.is_empty() && state.lock().unwrap().patches.is_empty());
     state.lock().unwrap().starts = 0;
     // the tablet has the pinned installer already: it is not downloaded or written again
@@ -558,7 +574,7 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
         let st = state.lock().unwrap();
         assert!(!st.installer_written);
         assert_eq!(st.code, "abcdefgh");
-        assert_eq!((st.proxy.as_str(), st.restarted), ("http://192.0.2.10:3000", 1));
+        assert_eq!((st.proxy.as_str(), st.restarted), ("http://192.0.2.10:3000", 2));
     }
 
     // the tablet pairs with that code: the link is the device's now, and its key keeps its first tag
@@ -595,4 +611,82 @@ fn the_proxy_writes_only_its_own_system_files() {
     for bad in ["/etc/passwd", "/etc/shadow", "/usr/bin/xochitl", "/etc/ssl/../shadow", "/etc/hostsx"] {
         assert!(check_write(bad).is_err(), "{bad}");
     }
+}
+
+/// The dispatcher itself, run by `sh` in a folder made to look like a reMarkable: its paths moved under the folder,
+/// and `journalctl`, `systemctl` and `pidof` stand-ins that note what they were asked. Skipped where there is no `sh`.
+#[test]
+fn the_dispatcher_restarts_through_xovi_and_counts_the_starts_it_makes() {
+    use std::process::Command;
+    if Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
+        eprintln!("no sh here: skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let unix = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
+    // a path as sh sees it: "C:/x" is "/c/x" on Windows, where a colon would split PATH
+    let root = match unix(dir.path()).split_once(":/") {
+        Some((drive, rest)) if drive.len() == 1 => format!("/{}/{rest}", drive.to_lowercase()),
+        _ => unix(dir.path()),
+    };
+    let at = |p: &str| dir.path().join(p);
+    for d in ["bin", "home/root/xovi", "home/root/rmfakecloud", "home/root/.vellum/bin", "proc/123"] {
+        std::fs::create_dir_all(at(d)).unwrap();
+    }
+    let script = |name: &str, body: &str| {
+        std::fs::write(at(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(at(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    };
+    let log = format!("{root}/log");
+    script("bin/journalctl", &format!("cat \"{root}/journal\""));
+    script("bin/systemctl", &format!("echo \"systemctl $*\" >> \"{log}\""));
+    script("bin/pidof", "echo 123");
+    script("home/root/rmfakecloud/install.sh", &format!("echo \"installer $*\" >> \"{log}\""));
+    script("home/root/.vellum/bin/mount-restore", &format!("echo mount-restore >> \"{log}\""));
+    // the stand-ins come first on the dispatcher's PATH
+    let dispatcher = DISPATCHER
+        .replacen("\n", &format!("\nPATH=\"{root}/bin:$PATH\"\n"), 1)
+        .replace("/home/root/", &format!("{root}/home/root/"))
+        .replace("\"/proc/", &format!("\"{root}/proc/"));
+    std::fs::write(at("link.sh"), dispatcher).unwrap();
+    let run = |action: &str, started: usize| {
+        std::fs::write(at("journal"), "Started reMarkable main application.\n".repeat(started)).unwrap();
+        let _ = std::fs::remove_file(at("log"));
+        let out = Command::new("sh").arg(unix(&at("link.sh"))).arg("rmfakecloud-link-test").env("SSH_ORIGINAL_COMMAND", action).output().unwrap();
+        let log = std::fs::read_to_string(at("log")).unwrap_or_default();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_string(), log)
+    };
+    let xovi_start = |on: bool| {
+        if on {
+            script("home/root/xovi/start", &format!("echo xovi-start >> \"{log}\""));
+        } else {
+            let _ = std::fs::remove_file(at("home/root/xovi/start"));
+        }
+    };
+    std::fs::write(at("proc/123/maps"), "0000-1000 r-xp 0 00:00 1 /home/root/xovi/xovi.so\n").unwrap();
+
+    // with xovi the interface restarts through xovi's start, and the mods are seen loaded
+    xovi_start(true);
+    let (code, said, log) = run("restart", 2);
+    assert_eq!((code, said.as_str(), log.as_str()), (Some(0), "homecloud-link restarted yes", "xovi-start\n"));
+    // three starts already: the window takes no more
+    let (code, _, log) = run("restart", 3);
+    assert_eq!((code, log.as_str()), (Some(3), ""));
+    // the proxy makes two starts (the installer's, then xovi's): refused with two in the window, run with one, and
+    // xovi's start comes after the installer and mount-restore
+    let (code, _, log) = run("proxy http://192.0.2.10:3000", 2);
+    assert_eq!((code, log.as_str()), (Some(3), ""));
+    let (code, said, log) = run("proxy http://192.0.2.10:3000", 1);
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link proxy installed yes"));
+    assert_eq!(log, "installer install http://192.0.2.10:3000\nmount-restore\nxovi-start\n");
+    // without xovi: a plain restart, and the proxy needs room for its own start only
+    xovi_start(false);
+    let (code, said, log) = run("restart", 2);
+    assert_eq!((code, said.as_str(), log.as_str()), (Some(0), "homecloud-link restarted none", "systemctl restart xochitl\n"));
+    let (code, said, _) = run("proxy http://192.0.2.10:3000", 2);
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link proxy installed none"));
 }

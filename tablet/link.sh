@@ -15,11 +15,35 @@ xovi=/home/root/xovi/exthome/qt-resource-rebuilder
 pair=/home/root/.config/homecloud/pair-code
 proxy=/home/root/rmfakecloud/install.sh
 restore=/home/root/.vellum/bin/mount-restore
+mods=/home/root/xovi/start
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=3
+dispatcher=4
 
-# how often the interface started in the last 10 minutes; a restart is refused past 2
+# how often the interface started in the last 10 minutes
 starts() { journalctl -u xochitl --since -10min --no-pager -o cat 2>/dev/null | grep -c '^Started' || true; }
+# an action that starts the interface N times runs only when the last 10 minutes then hold at most 3 starts: the
+# interface's service reboots the tablet after more than 4
+room() {
+    n=$(starts)
+    [ $((n + $1)) -le 3 ] || { echo "homecloud-link: the interface started $n times in the last 10 minutes" >&2; exit 3; }
+}
+# whether the tablet has xovi, whose start loads the mods
+xovi() { [ -x "$mods" ]; }
+# starts the interface: through xovi's start, which loads the mods, or else plainly
+start_ui() {
+    if xovi; then "$mods" >/dev/null 2>&1; else systemctl restart xochitl; fi
+}
+# whether the running interface has loaded xovi: yes, no, or none when the tablet has no xovi
+loaded() {
+    xovi || { echo none; return; }
+    i=0
+    while [ $i -lt 20 ]; do
+        p=$(pidof xochitl) && grep -q xovi "/proc/$p/maps" 2>/dev/null && { echo yes; return; }
+        sleep 1
+        i=$((i + 1))
+    done
+    echo no
+}
 
 case $tag in
     rmfakecloud-link-*) ;;
@@ -110,25 +134,27 @@ case $action in
                 echo "homecloud-link: the proxy answers for $host itself" >&2; exit 2 ;;
         esac
         [ -x "$proxy" ] || { echo "homecloud-link: the cloud proxy's installer is not on the tablet" >&2; exit 1; }
-        n=$(starts)
-        [ "$n" -le 2 ] || { echo "homecloud-link: the interface started $n times in the last 10 minutes" >&2; exit 3; }
+        # the installer starts the interface once without xovi (it unmounts /etc, which holds xovi's drop-in), and
+        # xovi's start once more to load the mods
+        if xovi; then room 2; else room 1; fi
         if ! said=$("$proxy" install "$arg" </dev/null 2>&1); then
             printf '%s\n' "$said" | tail -n 5 >&2
             if [ -x "$restore" ]; then "$restore" >/dev/null 2>&1; fi
+            if xovi; then "$mods" >/dev/null 2>&1; fi
             exit 1
         fi
         if [ -x "$restore" ]; then "$restore" >/dev/null 2>&1; fi
-        echo "homecloud-link proxy installed"
+        if xovi; then "$mods" >/dev/null 2>&1; fi
+        echo "homecloud-link proxy installed $(loaded)"
         ;;
     starts)
         echo "homecloud-link starts $(starts)"
         ;;
     restart)
-        # the interface restarts only when it has not restarted more than twice in the last 10 minutes
-        n=$(starts)
-        [ "$n" -le 2 ] || { echo "homecloud-link: the interface started $n times in the last 10 minutes" >&2; exit 3; }
-        systemctl restart xochitl
-        echo "homecloud-link restarted"
+        # the interface restarts, through xovi's start when xovi is there, so the mods load
+        room 1
+        start_ui
+        echo "homecloud-link restarted $(loaded)"
         ;;
     unlink)
         # takes this key off the tablet; the dispatcher goes too when no other server's key uses it

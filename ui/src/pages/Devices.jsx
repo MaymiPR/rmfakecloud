@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useHistory, useParams } from "react-router-dom";
 import apiService from "../services/api.service";
 import Tip from "../ui/Tip";
@@ -118,7 +118,7 @@ async function pairTablet(id) {
   toast.info("Pairing, this takes a minute");
   try {
     const r = await apiService.runTabletAction(id, "pair");
-    toast.success(r.typed ? `Set up. On the tablet, pair with the code ${r.code}` : "Set up. The tablet pairs when its interface is back");
+    toast.success(r.typed ? `Set up. On the tablet, pair with the code ${r.code}` : "Set up. On the tablet, open Settings, Account and pair: the code fills in by itself");
     return true;
   } catch (e) {
     toast.error(e.message);
@@ -140,11 +140,15 @@ function AddTabletDialog({ onClose, onDone }) {
   const [id, setId] = useState(null);
   const [linked, setLinked] = useState(false);
   const [busy, setBusy] = useState(false);
+  // one link for the whole dialog: the page around it renders again (every minute, on live events), and each render
+  // hands a new onClose
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
-    apiService.addTablet().then((r) => setId(r.device)).catch((e) => { toast.error(e.message); onClose(); });
-  }, [onClose]);
+    apiService.addTablet().then((r) => setId(r.device)).catch((e) => { toast.error(e.message); close.current(); });
+  }, []);
   if (!id) return null;
-  if (!linked) return <LinkDialog device={{ id }} title="Add a tablet" onClose={() => { onDone(); onClose(); }} onLinked={() => { setLinked(true); onDone(); }} />;
+  if (!linked) return <LinkDialog device={{ id }} title="Add a tablet" onClose={() => { onDone(); onClose(); }} onLinked={(info) => { if (info && info.linked) { setLinked(true); onDone(); } }} />;
   const pair = async () => {
     setBusy(true);
     const ok = await pairTablet(id);

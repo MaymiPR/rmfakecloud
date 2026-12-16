@@ -275,6 +275,11 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Pair after a restart:** the tablet's interface starts again through xovi, so its mods load (also after the cloud
+  proxy's installer), and the result says when they did not; an action counts the starts it makes before it runs.
+  Linking a tablet again updates its dispatcher, which this needs.
+- **Add a tablet:** the dialog keeps one link while the page around it refreshes, so **Pair** goes to the tablet just
+  linked.
 - **Text fields:** since the own dropdown came in, text fields, password fields and search boxes lost their style and
   showed the browser's; they look as the dropdown again, in the light and the dark theme.
 
