@@ -21,15 +21,29 @@ struct Tablet {
     state: Arc<Mutex<State>>,
     /// the key runs any command, as if authorized_keys had no forced command
     unforced: bool,
+    /// the dispatcher's version it answers with
+    dispatcher: u32,
     by_key: bool,
     pending: HashMap<ChannelId, (String, Vec<u8>)>,
 }
 
 impl Tablet {
-    fn answer(&mut self, command: &str, input: &[u8]) -> (u32, String, String) {
+    fn answer(&mut self, command: &str, input: &[u8]) -> (u32, Vec<u8>, String) {
+        let (code, out, err) = self.answer_text(command, input);
+        if self.by_key && !self.unforced && command == "templates" {
+            let mut t = super::tar::tests::entry("Lines.template", b'0', TEMPLATE.as_bytes());
+            t.extend(super::tar::tests::entry("Broken.template", b'0', b"not a template"));
+            t.extend(super::tar::tests::entry("notes.txt", b'0', b"x"));
+            t.extend(vec![0u8; 1024]);
+            return (0, t, String::new());
+        }
+        (code, out.into_bytes(), err)
+    }
+
+    fn answer_text(&mut self, command: &str, input: &[u8]) -> (u32, String, String) {
         if self.by_key && !self.unforced {
             return match command {
-                "status" => (0, "homecloud-link ok 3.29.1.0\n".into(), String::new()),
+                "status" => (0, format!("homecloud-link ok 3.29.1.0 {}\n", self.dispatcher), String::new()),
                 "unlink" => {
                     self.state.lock().unwrap().keys.clear();
                     (0, "homecloud-link unlinked\n".into(), String::new())
@@ -39,7 +53,7 @@ impl Tablet {
         }
         if self.by_key {
             return match command {
-                "status" => (0, "homecloud-link ok 3.29.1.0\n".into(), String::new()),
+                "status" => (0, format!("homecloud-link ok 3.29.1.0 {}\n", self.dispatcher), String::new()),
                 c => (0, format!("{}\n", c.trim_start_matches("echo ")), String::new()),
             };
         }
@@ -96,7 +110,7 @@ impl server::Handler for Tablet {
         let Some((command, input)) = self.pending.remove(&channel) else { return Ok(()) };
         let (code, out, err) = self.answer(&command, &input);
         if !out.is_empty() {
-            session.data(channel, out.into_bytes())?;
+            session.data(channel, out)?;
         }
         if !err.is_empty() {
             session.extended_data(channel, 1, err.into_bytes())?;
@@ -110,6 +124,10 @@ impl server::Handler for Tablet {
 
 /// A tablet on a port of this machine, with its host key and greeting.
 async fn tablet(host: PrivateKey, greeting: &'static str, unforced: bool) -> (String, Arc<Mutex<State>>) {
+    tablet_with(host, greeting, unforced, DISPATCHER_VERSION).await
+}
+
+async fn tablet_with(host: PrivateKey, greeting: &'static str, unforced: bool, dispatcher: u32) -> (String, Arc<Mutex<State>>) {
     let state = Arc::new(Mutex::new(State::default()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
@@ -123,7 +141,7 @@ async fn tablet(host: PrivateKey, greeting: &'static str, unforced: bool) -> (St
     let shared = state.clone();
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
-            let handler = Tablet { state: shared.clone(), unforced, by_key: false, pending: HashMap::new() };
+            let handler = Tablet { state: shared.clone(), unforced, dispatcher, by_key: false, pending: HashMap::new() };
             let _ = server::run_stream(config.clone(), socket, handler).await;
         }
     });
@@ -133,6 +151,8 @@ async fn tablet(host: PrivateKey, greeting: &'static str, unforced: bool) -> (St
 fn host_key(seed: u8) -> PrivateKey {
     PrivateKey::from(russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&[seed; 32]))
 }
+
+const TEMPLATE: &str = r#"{"orientation": "portrait", "constants": [{"pitch": 70}], "items": [{"type": "group", "boundingBox": {"x": 0, "y": 140, "width": "templateWidth", "height": "pitch"}, "repeat": {"rows": "down"}, "children": [{"type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0]}]}]}"#;
 
 const DEVICE: &str = "00000000-0000-4000-8000-000000000001";
 
@@ -281,6 +301,12 @@ fn only_private_addresses_are_linked() {
     for ip in ["192.0.2.10", "198.51.100.1", "8.8.8.8", "100.128.0.1", "2001:db8::1"] {
         assert!(!private(ip.parse().unwrap()), "{ip}");
     }
+    for ip in ["100.64.0.1", "100.101.102.103", "::ffff:100.64.0.1"] {
+        assert!(tailscale(ip.parse().unwrap()), "{ip}");
+    }
+    for ip in ["10.11.99.1", "192.168.1.2", "100.128.0.1"] {
+        assert!(!tailscale(ip.parse().unwrap()), "{ip}");
+    }
     assert_eq!(parse_address(" 10.11.99.1 "), Ok(("10.11.99.1".into(), 22)));
     assert_eq!(parse_address("192.168.1.2:2222"), Ok(("192.168.1.2".into(), 2222)));
     assert_eq!(parse_address("[fd00::1]:22"), Ok(("fd00::1".into(), 22)));
@@ -296,4 +322,50 @@ fn the_software_version_is_read_and_checked() {
     assert_eq!(version_of("IMG_VERSION=3.29.1.0").as_deref(), Some("3.29.1.0"));
     assert!(version_of("VERSION_ID=6.0").is_none());
     assert!(supported("3.29.1.0") && !supported("3.30.0.1") && !supported(""));
+}
+
+#[tokio::test]
+async fn the_tablet_s_templates_are_fetched() {
+    let data = tempfile::tempdir().unwrap();
+    let templates = data.path().join("templates");
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    assert_eq!(links.run(DEVICE, Action::FetchTemplates, &templates).await.unwrap_err(), LinkError::NotLinked);
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let written = state.lock().unwrap().ran.len();
+    let result = links.run(DEVICE, Action::FetchTemplates, &templates).await.unwrap();
+    assert_eq!(result["saved"], serde_json::json!(["Lines"]));
+    let refused: Vec<&str> = result["refused"].as_array().unwrap().iter().map(|r| r["file"].as_str().unwrap()).collect();
+    assert_eq!(refused, ["Broken.template", "notes.txt"]);
+    assert_eq!(std::fs::read_to_string(templates.join("Lines.template")).unwrap(), TEMPLATE);
+    assert!(!templates.join("Broken.template").exists());
+    assert_eq!(state.lock().unwrap().ran.len(), written, "fetching writes nothing on the tablet");
+    assert!(Action::FetchTemplates.plan().check().is_ok());
+    assert_eq!(Action::from_name("fetch-templates"), Some(Action::FetchTemplates));
+    assert_eq!(Action::from_name("rm -rf /"), None);
+}
+
+#[tokio::test]
+async fn an_older_dispatcher_asks_for_the_link_again() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, _) = tablet_with(host_key(1), "SSH-2.0-dropbear_2025.89", false, 1).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    assert_eq!(links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::Outdated);
+}
+
+#[test]
+fn the_dispatcher_s_version_is_the_server_s() {
+    assert!(DISPATCHER.contains(&format!("\ndispatcher={DISPATCHER_VERSION}\n")));
+}
+
+#[tokio::test]
+async fn a_tailscale_address_is_refused_before_anything_is_sent() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let e = links.probe(DEVICE, "100.64.0.1").await.unwrap_err();
+    assert_eq!(e, LinkError::Tailscale);
+    assert!(e.to_string().contains("home over Wi-Fi or USB"));
+    assert!(links.info(DEVICE).is_none());
 }

@@ -9,6 +9,7 @@
 //! (the bootloader, the partitions, the A/B slots, the update mechanism, the firmware).
 
 pub mod api;
+mod tar;
 #[cfg(test)]
 mod tests;
 
@@ -26,6 +27,10 @@ use zeroize::Zeroizing;
 pub const DISPATCHER: &str = include_str!("../../tablet/link.sh");
 pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
+/// The dispatcher's version (`dispatcher=` in `tablet/link.sh`): a tablet with an older one is linked again.
+pub const DISPATCHER_VERSION: u32 = 2;
+/// The most a tablet's answer to an action may hold.
+const LARGEST_ANSWER: usize = 32 << 20;
 /// The tablet software versions the link's actions were checked on (`IMG_VERSION` of `/etc/os-release`).
 pub const SUPPORTED: &[&str] = &["3.29."];
 /// The SSH server the link is made for. Another one (Tailscale SSH answers on a tablet's Tailscale address) does not
@@ -85,8 +90,12 @@ pub fn check_write(path: &str) -> Result<(), String> {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Step {
-    /// A file written (or changed).
+    /// A file written (or changed) on the tablet.
     Write { path: String, what: String },
+    /// Files read from the tablet; nothing there changes.
+    Read { path: String, what: String },
+    /// What is kept on this server.
+    Keep { what: String },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -100,6 +109,7 @@ impl Plan {
     pub fn check(&self) -> Result<(), String> {
         self.steps.iter().try_for_each(|s| match s {
             Step::Write { path, .. } => check_write(path),
+            Step::Read { .. } | Step::Keep { .. } => Ok(()),
         })
     }
 }
@@ -115,11 +125,46 @@ pub fn link_plan() -> Plan {
     }
 }
 
+/// The actions a linked tablet runs: a fixed list, each named to the dispatcher.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Action {
+    /// The tablet's page templates, into this server's templates folder.
+    FetchTemplates,
+}
+
+impl Action {
+    pub fn from_name(name: &str) -> Option<Action> {
+        match name {
+            "fetch-templates" => Some(Action::FetchTemplates),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Action::FetchTemplates => "fetch-templates",
+        }
+    }
+
+    pub fn plan(self) -> Plan {
+        match self {
+            Action::FetchTemplates => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Read { path: "/usr/share/remarkable/templates/*.template".into(), what: "the tablet's page templates".into() },
+                    Step::Keep { what: "each one that is a valid template, in this server's templates folder; a file of the same name is replaced".into() },
+                ],
+            },
+        }
+    }
+}
+
 /// Why the link could not do something, in words for the owner. Never holds a password.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LinkError {
     BadAddress(String),
     NotPrivate,
+    Tailscale,
     Unreachable,
     NotDropbear(String),
     HostKeyChanged,
@@ -128,6 +173,7 @@ pub enum LinkError {
     NotForced,
     Unsupported(String),
     NotLinked,
+    Outdated,
     Refused(String),
     Failed(String),
 }
@@ -136,7 +182,8 @@ impl std::fmt::Display for LinkError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::BadAddress(a) => write!(f, "{a:?} is not an address: type the tablet's address, as 192.0.2.10 or 192.0.2.10:22"),
-            Self::NotPrivate => write!(f, "the address is not on a private network: the link reaches tablets on the LAN, over USB or a VPN only"),
+            Self::NotPrivate => write!(f, "the address is not on a private network: the link reaches tablets on home Wi-Fi or over USB only"),
+            Self::Tailscale => write!(f, "a Tailscale address reaches Tailscale's SSH on the tablet, not the tablet's own, so the link's limits would not hold: link at home over Wi-Fi or USB. Away from home, use the commands under Add a tablet from a computer"),
             Self::Unreachable => write!(f, "the tablet is not reachable (asleep or off the network): wake it, or use the command below"),
             Self::NotDropbear(s) => write!(f, "the address answers with {s}, not the tablet's own SSH server (Tailscale SSH answers on a Tailscale address): use the tablet's Wi-Fi or USB address"),
             Self::HostKeyChanged => write!(f, "the tablet's host key changed: unlink and link again"),
@@ -145,6 +192,7 @@ impl std::fmt::Display for LinkError {
             Self::NotForced => write!(f, "the tablet runs any command with this server's key, not only the link's actions: unlink"),
             Self::Unsupported(v) => write!(f, "the tablet runs software {v}, which the link was not checked on"),
             Self::NotLinked => write!(f, "this tablet is not linked"),
+            Self::Outdated => write!(f, "the link on the tablet is older than this server: link it again"),
             Self::Refused(why) => write!(f, "refused: {why}"),
             Self::Failed(why) => write!(f, "{why}"),
         }
@@ -217,7 +265,17 @@ pub fn parse_address(typed: &str) -> Result<(String, u16), LinkError> {
     Ok((host.to_string(), port))
 }
 
-/// The address to connect to: every address the name stands for is private.
+/// A Tailscale address (100.64.0.0/10): Tailscale SSH answers there, not the tablet's own SSH server.
+pub fn tailscale(ip: IpAddr) -> bool {
+    let v4 = match ip {
+        IpAddr::V4(v4) => Some(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped(),
+    };
+    v4.is_some_and(|v| v.octets()[0] == 100 && (64..128).contains(&v.octets()[1]))
+}
+
+/// The address to connect to: every address the name stands for is on home Wi-Fi or USB (private, and not a
+/// Tailscale address). The page the password is typed in may still be opened over Tailscale.
 async fn resolve(address: &str) -> Result<SocketAddr, LinkError> {
     let (host, port) = parse_address(address)?;
     let found: Vec<SocketAddr> = tokio::time::timeout(CONNECT, tokio::net::lookup_host((host.as_str(), port)))
@@ -227,6 +285,9 @@ async fn resolve(address: &str) -> Result<SocketAddr, LinkError> {
         .collect();
     if found.is_empty() {
         return Err(LinkError::Unreachable);
+    }
+    if found.iter().any(|a| tailscale(a.ip())) {
+        return Err(LinkError::Tailscale);
     }
     if !found.iter().all(|a| private(a.ip())) {
         return Err(LinkError::NotPrivate);
@@ -261,6 +322,7 @@ pub struct Conn {
 /// What a command printed and how it ended.
 pub struct Output {
     pub code: Option<u32>,
+    pub data: Vec<u8>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -335,6 +397,9 @@ impl Conn {
             ch.eof().await.map_err(failed)?;
             let (mut out, mut err, mut code) = (Vec::new(), Vec::new(), None);
             while let Some(msg) = ch.wait().await {
+                if out.len() + err.len() > LARGEST_ANSWER {
+                    return Err(LinkError::Failed("the tablet's answer is too large".into()));
+                }
                 match msg {
                     ChannelMsg::Data { data } => out.extend_from_slice(&data),
                     ChannelMsg::ExtendedData { data, ext: 1 } => err.extend_from_slice(&data),
@@ -342,7 +407,8 @@ impl Conn {
                     _ => {}
                 }
             }
-            Ok(Output { code, stdout: String::from_utf8_lossy(&out).into_owned(), stderr: String::from_utf8_lossy(&err).into_owned() })
+            let stdout = String::from_utf8_lossy(&out).into_owned();
+            Ok(Output { code, data: out, stdout, stderr: String::from_utf8_lossy(&err).into_owned() })
         };
         tokio::time::timeout(ACTION, work).await.map_err(|_| LinkError::Failed("the tablet did not answer in time".into()))?
     }
@@ -523,11 +589,12 @@ impl Links {
         let addr = resolve(&info.address).await?;
         let mut conn = Conn::open(addr, Some(&Self::pinned(&info)?)).await?;
         conn.key(&key).await?;
-        let status = conn.run("status", b"").await?;
-        let version = status.stdout.trim().strip_prefix("homecloud-link ok").map(|v| v.trim().to_string());
-        let Some(version) = version else {
-            conn.close().await;
-            return Err(if status.stdout.is_empty() { LinkError::Failed("the tablet's dispatcher did not answer".into()) } else { LinkError::NotForced });
+        let version = match status(&mut conn).await {
+            Ok(v) => v,
+            Err(e) => {
+                conn.close().await;
+                return Err(e);
+            }
         };
         let other = conn.run("echo not-an-action", b"").await?;
         conn.close().await;
@@ -541,6 +608,37 @@ impl Links {
         info.version = version;
         self.save(device, &info)?;
         Ok(info)
+    }
+
+    /// Runs one of the link's actions on a linked tablet: its plan is checked, the tablet's software is one the link
+    /// was checked on, and the dispatcher is this server's.
+    /// Fetched templates go into `templates`.
+    pub async fn run(&self, device: &str, action: Action, templates: &Path) -> Result<serde_json::Value, LinkError> {
+        let _busy = self.busy.lock().await;
+        let info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
+        action.plan().check().map_err(LinkError::Refused)?;
+        let key = self.key(device)?;
+        let addr = resolve(&info.address).await?;
+        let mut conn = Conn::open(addr, Some(&Self::pinned(&info)?)).await?;
+        conn.key(&key).await?;
+        let result = async {
+            let version = status(&mut conn).await?;
+            if !supported(&version) {
+                return Err(LinkError::Unsupported(version));
+            }
+            match action {
+                Action::FetchTemplates => {
+                    let out = conn.run("templates", b"").await?;
+                    if out.code != Some(0) {
+                        return Err(LinkError::Failed(format!("the tablet could not read its templates: {}", out.stderr.trim())));
+                    }
+                    Ok(keep_templates(templates, &out.data))
+                }
+            }
+        }
+        .await;
+        conn.close().await;
+        result
     }
 
     /// Takes the key off the tablet, then forgets the link. When the tablet cannot be reached the link is forgotten
@@ -564,6 +662,45 @@ impl Links {
         std::fs::remove_dir_all(self.folder(device)).map_err(|e| LinkError::Failed(format!("cannot forget the link: {e}")))?;
         Ok(removed)
     }
+}
+
+/// The dispatcher's answer to `status`: the tablet's software version, once the dispatcher is this server's.
+async fn status(conn: &mut Conn) -> Result<String, LinkError> {
+    let out = conn.run("status", b"").await?;
+    let Some(rest) = out.stdout.trim().strip_prefix("homecloud-link ok") else {
+        return Err(if out.stdout.is_empty() { LinkError::Failed("the tablet's dispatcher did not answer".into()) } else { LinkError::NotForced });
+    };
+    let mut words = rest.split_whitespace();
+    let version = words.next().unwrap_or("").to_string();
+    let dispatcher: u32 = words.next().and_then(|d| d.parse().ok()).unwrap_or(1);
+    if dispatcher < DISPATCHER_VERSION {
+        return Err(LinkError::Outdated);
+    }
+    Ok(version)
+}
+
+/// The `.template` files of the tablet's tar stream, each checked, into `dir`: which were kept, which were refused.
+pub fn keep_templates(dir: &Path, tar: &[u8]) -> serde_json::Value {
+    let (mut saved, mut refused) = (Vec::new(), Vec::new());
+    let files = tar::files(tar);
+    if std::fs::create_dir_all(dir).is_err() {
+        return serde_json::json!({"saved": saved, "refused": [{"file": dir.display().to_string(), "reason": "the templates folder cannot be made"}]});
+    }
+    for (file, data) in files {
+        let Some(name) = file.strip_suffix(".template").filter(|n| !n.contains('/') && rmapi::templates::valid_name(n)) else {
+            refused.push(serde_json::json!({"file": file, "reason": "not a .template file"}));
+            continue;
+        };
+        if let Err(e) = rmapi::templates::validate(&data) {
+            refused.push(serde_json::json!({"file": file, "reason": e.to_string()}));
+            continue;
+        }
+        match crate::storage::write_atomic(&dir.join(&file), &data) {
+            Ok(()) => saved.push(name.to_string()),
+            Err(e) => refused.push(serde_json::json!({"file": file, "reason": e.to_string()})),
+        }
+    }
+    serde_json::json!({"saved": saved, "refused": refused})
 }
 
 /// The line in `authorized_keys`: the key may only run the dispatcher, with no forwarding and no terminal. Dropbear
