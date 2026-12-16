@@ -11,6 +11,7 @@ mod hub;
 mod hwr;
 mod integrations;
 mod link;
+mod product;
 mod logging;
 mod mqtt;
 mod notes;

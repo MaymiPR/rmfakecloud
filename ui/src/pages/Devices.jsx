@@ -9,7 +9,7 @@ import { toast, reason } from "../ui/toast";
 import { useLiveReload } from "../ui/live";
 import { ago, fullDate } from "../ui/time";
 import { NameDialog } from "./documents/dialogs";
-import { useTablet } from "../ui/clientFiles";
+import { copy, useTablet } from "../ui/clientFiles";
 import { Commands, Group, Row, StatusDot, TabletField, TABLET_HELP } from "../ui/integration";
 
 // The reMarkable set up from a terminal, folded away: the setup script of this server, copied to the reMarkable's
@@ -75,7 +75,7 @@ function LinkDialog({ device, onClose, onLinked }) {
     <button type="submit" className="btn primary" disabled={busy || primary[1]}>{primary[0]}</button>
   </>;
   return (
-    <Dialog title={`Link ${device.description || "the tablet"}`} onClose={onClose} onSubmit={submit} footer={footer}>
+    <Dialog title={`Link ${nameOf(device)}`} onClose={onClose} onSubmit={submit} footer={footer}>
       {step === "address" && (
         <label className="field">
           <span>Tablet address</span>
@@ -95,8 +95,12 @@ function LinkDialog({ device, onClose, onLinked }) {
       )}
       {step === "paste" && (
         <>
+          <div className="paste-head">
+            <button type="button" className="btn quiet small" onClick={() => { setPaste(null); setError(null); }}><Icon name="left" />Back</button>
+            <button type="button" className="btn small" onClick={() => copy(paste)}>Copy</button>
+          </div>
           <p>Run this on the tablet over SSH (<code>ssh root@{address.trim()}</code>), then check the link.</p>
-          <Commands label="Command that links the tablet" text={paste} where="" />
+          <pre className="paste-command" aria-label="Command that links the tablet">{paste}</pre>
         </>
       )}
       {error && <div className="notice error" role="alert">{error}</div>}
@@ -112,7 +116,8 @@ const status = (d) => {
   const said = d.connected ? "Connected now" : d.lastSeen ? `Active ${ago(d.lastSeen)}` : "Not active yet";
   return { mood: d.connected || recent ? "ok" : "off", title: said };
 };
-const nameOf = (d) => d.description || d.id;
+// the owner's name for it, or else its product ("reMarkable Paper Pro Move") or an app's own description
+const nameOf = (d) => (d.named ? d.description : d.product || d.description || d.id);
 
 // One device on the list: its dot, its name and the way to its page.
 function DeviceRow({ device, onOpen }) {
@@ -134,7 +139,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
   const state = status(device);
 
   const rename = (n) => apiService.renameDevice(device.id, n)
-    .then(() => toast.success(n ? `Renamed to "${n}"` : `Name removed, it shows as "${device.model}" again`))
+    .then(() => toast.success(n ? `Renamed to "${n}"` : `Name removed, it shows as "${device.product}" again`))
     .catch((e) => toast.error(`Could not rename: ${reason(e)}`))
     .finally(() => { setRenaming(false); onChanged(); });
   const unpair = async () => {
@@ -188,7 +193,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
 
       <Group>
         <Row name="Status" desc={state.title}><StatusDot state={state} /></Row>
-        <Row name="Model" desc={device.model || "Unknown"} />
+        <Row name="Model" desc={device.product || "reMarkable"} />
         <Row name="Paired" desc={device.pairedAt ? `${ago(device.pairedAt)}, ${fullDate(device.pairedAt)}` : "Before this was tracked"} />
         <Row name="Device id" desc={<code>{device.id}</code>} />
       </Group>
@@ -217,7 +222,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       )}
 
       <Group heading="Device">
-        <Row name="Name" desc={device.named ? `Shown here instead of "${device.model}"` : "Shown as its model"}>
+        <Row name="Name" desc={device.named ? `Shown here instead of "${device.product}"` : "Shown as its model"}>
           <button className="btn" onClick={() => setRenaming(true)}>Rename</button>
         </Row>
         <Row name="Unpair" desc="It stops syncing until it is paired again.">
@@ -228,7 +233,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       {linking && <LinkDialog device={device} onClose={() => setLinking(false)} onLinked={() => { setLinking(false); onLinks(); }} />}
       {renaming && (
         <NameDialog title="Rename device" label="Name" action="Save name" allowEmpty initial={device.named ? device.description : ""}
-          hint={`Leave empty to show "${device.model}".`} onClose={() => setRenaming(false)} onSave={rename} />
+          hint={`Leave empty to show "${device.product}".`} onClose={() => setRenaming(false)} onSave={rename} />
       )}
     </div>
   );

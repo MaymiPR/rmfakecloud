@@ -84,14 +84,18 @@ async fn emails(State(app): State<S>, web: Web) -> Response {
     db_list(app.db.emails(&web.uid, 100))
 }
 
-/// The user's devices, each with whether it is connected now (its notification socket is open).
+/// The user's devices, each with whether it is connected now (its notification socket is open) and its product
+/// name (a tablet's model, from the board the link read or its serial).
 async fn devices(State(app): State<S>, web: Web) -> Response {
     let connected = app.hub.connected(&web.uid);
     db_list(app.db.devices(&web.uid).map(|list| {
         list.into_iter()
             .map(|mut d| {
-                let on = d["id"].as_str().is_some_and(|id| connected.contains(id));
-                d["connected"] = json!(on);
+                let id = d["id"].as_str().unwrap_or("").to_string();
+                d["connected"] = json!(connected.contains(&id));
+                let board = app.links.info(&id).map(|i| i.board).unwrap_or_default();
+                let product = crate::product::name(d["model"].as_str().unwrap_or(""), &id, &board);
+                d["product"] = json!(product);
                 d
             })
             .collect()

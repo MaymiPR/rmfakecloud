@@ -520,6 +520,9 @@ pub struct LinkInfo {
     pub linked_at: String,
     #[serde(default)]
     pub version: String,
+    /// The tablet's board, as the dispatcher reads it ("reMarkable Chiappa"); empty before it said.
+    #[serde(default)]
+    pub board: String,
 }
 
 /// The links, in `<data>/tablets/<device>/`: `id_ed25519` (0600), `id_ed25519.pub` and `link.json`, in a folder only
@@ -618,7 +621,7 @@ impl Links {
         let host_key = conn.host_key.to_openssh().map_err(|e| LinkError::Failed(e.to_string()))?;
         conn.close().await;
         self.key(device)?;
-        let info = LinkInfo { address: address.trim().to_string(), host_key, linked: false, linked_at: String::new(), version: String::new() };
+        let info = LinkInfo { address: address.trim().to_string(), host_key, linked: false, linked_at: String::new(), version: String::new(), board: String::new() };
         self.save(device, &info)?;
         Ok(info)
     }
@@ -667,7 +670,7 @@ impl Links {
         let addr = resolve(&info.address).await?;
         let mut conn = Conn::open(addr, Some(&Self::pinned(&info)?)).await?;
         conn.key(&key).await?;
-        let version = match status(&mut conn).await {
+        let (version, board) = match status(&mut conn).await {
             Ok(v) => v,
             Err(e) => {
                 conn.close().await;
@@ -684,6 +687,9 @@ impl Links {
             info.linked_at = crate::util::now_rfc3339nano();
         }
         info.version = version;
+        if !board.is_empty() {
+            info.board = board;
+        }
         self.save(device, &info)?;
         Ok(info)
     }
@@ -700,7 +706,7 @@ impl Links {
         let mut conn = Conn::open(addr, Some(&Self::pinned(&info)?)).await?;
         conn.key(&key).await?;
         let result = async {
-            let version = status(&mut conn).await?;
+            let (version, _) = status(&mut conn).await?;
             if !supported(&version) {
                 return Err(LinkError::Unsupported(version));
             }
@@ -742,8 +748,9 @@ impl Links {
     }
 }
 
-/// The dispatcher's answer to `status`: the tablet's software version, once the dispatcher is this server's.
-async fn status(conn: &mut Conn) -> Result<String, LinkError> {
+/// The dispatcher's answer to `status`: the tablet's software version and its board, once the dispatcher is this
+/// server's. A dispatcher of version 2 from before the board was added says no board.
+async fn status(conn: &mut Conn) -> Result<(String, String), LinkError> {
     let out = conn.run("status", b"").await?;
     let Some(rest) = out.stdout.trim().strip_prefix("homecloud-link ok") else {
         return Err(if out.stdout.is_empty() { LinkError::Failed("the tablet's dispatcher did not answer".into()) } else { LinkError::NotForced });
@@ -754,7 +761,8 @@ async fn status(conn: &mut Conn) -> Result<String, LinkError> {
     if dispatcher < DISPATCHER_VERSION {
         return Err(LinkError::Outdated);
     }
-    Ok(version)
+    let board = words.collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(64).collect();
+    Ok((version, board))
 }
 
 /// The `.template` files of the tablet's tar stream, each checked, into `dir`: which were kept, which were refused.
