@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import Select from "../ui/Select";
 import { Link, useHistory, useLocation } from "react-router-dom";
 import apiService from "../services/api.service";
 import Icon from "../ui/Icon";
@@ -253,14 +254,13 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, taken }) {
       {editing && isCloud ? (
         <div className="field"><span>Kind</span><strong>{providers[p]}</strong></div>
       ) : (
-        <label className="field">
+        <div className="field">
           <span>Kind</span>
-          <select name="provider" value={p} onChange={(e) => { setError(""); setForm({ ...form, provider: e.target.value }); }}>
-            {Object.entries(providers).filter(([id]) => !(own.includes(id) && (editing || taken[id]))).map(([id, label]) => (
-              <option key={id} value={id}>{cloud.includes(id) && !ready[id] ? `${label} (needs setup)` : label}</option>
-            ))}
-          </select>
-        </label>
+          <Select name="provider" label="Kind" value={p} onChange={(v) => { setError(""); setForm({ ...form, provider: v }); }}
+            options={Object.entries(providers).filter(([id]) => !(own.includes(id) && (editing || taken[id]))).map(([id, label]) => (
+              { value: id, label: cloud.includes(id) && !ready[id] ? `${label} (needs setup)` : label }
+            ))} />
+        </div>
       )}
       {!own.includes(p) && text("name", "Name")}
       {p === "obsidian" && <ObsidianFields form={form} set={set} />}

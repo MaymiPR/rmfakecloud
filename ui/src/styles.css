@@ -219,19 +219,7 @@ input[type="password"],
 input[type="email"],
 input[type="search"],
 input[type="url"],
-select {
-  width: 100%;
-  height: 2.25rem;
-  padding: 0 0.65rem;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius);
-  background: var(--paper);
-  color: var(--ink);
-  font: inherit;
-}
-
-input:focus-visible,
-select:focus-visible {
+input:focus-visible {
   outline-offset: 0;
   border-color: var(--pen);
 }
@@ -1013,6 +1001,90 @@ dialog.sheet .sheet-text {
   margin: 0.25rem 0;
 }
 
+/* the web ui's own dropdown (ui/Select.jsx): a field that opens a menu */
+.select-wrap {
+  position: relative;
+  display: block;
+}
+
+.select {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  height: 2.25rem;
+  padding: 0 0.5rem 0 0.65rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.select:hover {
+  background: var(--hover);
+}
+
+.select:focus-visible,
+.select[aria-expanded="true"] {
+  outline-offset: 0;
+  border-color: var(--pen);
+}
+
+.select-value {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.select-list {
+  right: auto;
+  max-height: 18rem;
+  overflow-y: auto;
+}
+
+.select-list button {
+  justify-content: space-between;
+}
+
+.select-list button.at {
+  background: var(--hover);
+}
+
+.select-list button.chosen {
+  font-weight: 600;
+}
+
+/* the web ui's own tooltip (ui/Tip.jsx) */
+.tip-wrap {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.tip {
+  position: fixed;
+  z-index: 70;
+  max-width: min(22rem, calc(100vw - 1rem));
+  padding: 0.35rem 0.55rem;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: var(--sheet-shadow);
+  font-size: 0.82rem;
+  line-height: 1.35;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+.tip.above {
+  transform: translate(-50%, -100%);
+}
+
 .toasts {
   position: fixed;
   z-index: 60;
@@ -1331,12 +1403,6 @@ dialog.sheet .sheet-text {
 
 .ob-row-text small {
   color: var(--ink-soft);
-}
-
-.ob-row select {
-  width: auto;
-  max-width: 18rem;
-  flex: none;
 }
 
 .ob-row-control {
@@ -1960,9 +2026,6 @@ h1 .ig-dot {
   }
   .ob-tablet {
     width: 100%;
-  }
-  .ob-row select {
-    max-width: 100%;
   }
 }
 

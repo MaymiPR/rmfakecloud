@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import Tip from "./Tip";
 import { Link } from "react-router-dom";
 import Icon from "./Icon";
 import { Dialog } from "./Dialog";
@@ -16,7 +17,7 @@ const DOT = { ok: "on", paused: "paused", warn: "error", off: "off", "": "off" }
 export function StatusDot({ state, className = "" }) {
   const kind = DOT[state?.mood || ""] || "off";
   const label = `Status: ${state?.title || "off"}`;
-  return <span className={`ig-dot ${kind} ${className}`} role="img" aria-label={label} title={label} />;
+  return <Tip text={label}><span className={`ig-dot ${kind} ${className}`} role="img" aria-label={label} tabIndex={0} /></Tip>;
 }
 
 // The page of an integration: where it is, its name with how it is doing, and what can be done with all of it.

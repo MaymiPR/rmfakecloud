@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import Select from "../../ui/Select";
 import apiService from "../../services/api.service";
 import { Dialog } from "../../ui/Dialog";
 import Icon from "../../ui/Icon";
@@ -69,12 +70,10 @@ export function ShareDialog({ items, onClose, onShare }) {
       )}
       {users && users.length > 0 && (
         <>
-          <label className="field">
+          <div className="field">
             <span>With</span>
-            <select value={to} onChange={(e) => setTo(e.target.value)}>
-              {users.map((u) => (<option key={u} value={u}>{u}</option>))}
-            </select>
-          </label>
+            <Select name="with" label="With" value={to} onChange={setTo} options={users.map((u) => ({ value: u, label: u }))} />
+          </div>
           <p className="sheet-text">They get their own copy on their tablet. Later changes stay with whoever makes them.</p>
         </>
       )}

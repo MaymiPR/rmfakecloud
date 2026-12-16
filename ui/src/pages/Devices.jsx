@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import apiService from "../services/api.service";
+import Tip from "../ui/Tip";
 import Icon from "../ui/Icon";
 import { confirm, Dialog } from "../ui/Dialog";
 import { useAuthState } from "../common/useAuthContext";
@@ -216,9 +217,9 @@ export default function Devices() {
                   <td>
                     <span className="name-cell device-name">
                       <StatusDot state={online ? { mood: "ok", title: `${said}; ${paired}` } : { mood: "off", title: `${said}; ${paired}` }} />
-                      <span title={d.id}>{d.description || d.id}{d.named && <small className="muted"> ({d.model})</small>}</span>
+                      <Tip text={d.id}><span>{d.description || d.id}{d.named && <small className="muted"> ({d.model})</small>}</span></Tip>
                     </span>
-                    {links[d.id] && <small className="muted device-link" title={`Host key ${links[d.id].fingerprint}`}>Linked, software {links[d.id].version}</small>}
+                    {links[d.id] && <Tip text={`Host key ${links[d.id].fingerprint}`}><small className="muted device-link">Linked, software {links[d.id].version}</small></Tip>}
                   </td>
                   <td className="row-actions">
                     {admin && !links[d.id] && <button className="btn small" onClick={() => setLinking(d)}>Link</button>}

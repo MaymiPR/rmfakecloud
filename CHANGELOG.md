@@ -104,6 +104,10 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Dropdowns and tooltips:** the web ui draws its own, styled as its menus, in place of the browser's: the kind of
+  an integration and whom to share with are chosen in the app's own dropdown (arrows, Enter, Escape and a letter
+  work as in a browser's), and dates, dots and icon buttons show their words in the app's own tooltip.
+
 - **Devices:** the paired devices come first, each with a status dot before its name; below them **Add a device**
   with the pairing code, and **Add a tablet from a computer** folded away. The dot is green while the device is
   connected (its notification socket is open, as a tablet keeps it while awake) or used the sync api in the last
@@ -112,8 +116,8 @@ content. The history of the original project before this fork is in its
 - **Integrations:** the kind of a new integration is chosen in a dropdown.
 - **Paprika settings:** the login is in one box named **Settings**; **The app on the reMarkable** and **Advanced**
   are folder rows that each open a page.
-- **My files:** a folder shows how many files it holds, at any depth, and their size ("12 files, 3.4 MB", or
-  "Empty"), and sorts by size. The three-dot button of a row is larger, with dots that read as dots.
+- **My files:** a folder shows how many files it holds, at any depth ("12 files", or "Empty"), and their size, in
+  two columns, **Files** and **Size**, that each sort the list. The three-dot button of a row is larger, with dots that read as dots.
 - **Sidebar:** the server's dot, then the version; below them the image's channel and build date on one line that
   does not wrap. The tablet's dot beside the version is gone: **Devices** shows each device's status.
 - The pages' texts are shorter: what to do, and at most a short why.
@@ -247,6 +251,11 @@ content. The history of the original project before this fork is in its
   `scripts/device/automagic.sh`. Nothing ran them; the Go server the parity check builds is unchanged.
 
 ### Fixed
+
+- **Tablet link:** a reMarkable says whether it is locked before its SSH greeting (`unlocked`, then
+  `SSH-2.0-dropbear_...`), as RFC 4253 allows; the link took that first line for another SSH server and refused the
+  tablet. It now reads past such lines (up to 20 lines or 4 KB) and judges the greeting. A locked tablet that
+  refuses SSH is told apart: "unlock it first".
 
 - **Switch:** a convert no longer fails with "already exists" when an earlier switch left a copy of the form it brings
   back on the reMarkable: that copy, the same document, takes the kept form's place. A held switch's outcome is kept
