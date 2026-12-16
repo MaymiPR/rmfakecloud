@@ -118,7 +118,9 @@ async function pairTablet(id) {
   toast.info("Pairing, this takes a minute");
   try {
     const r = await apiService.runTabletAction(id, "pair");
-    toast.success(r.typed ? `Set up. On the tablet, pair with the code ${r.code}` : "Set up. On the tablet, open Settings, Account and pair: the code fills in by itself");
+    // a tablet that still holds a device token thinks it is paired: it is disconnected first, then pairs
+    const first = r.token === false ? "" : r.token ? "disconnect under Settings, Account, then " : "if it still shows as connected, disconnect under Settings, Account, then ";
+    toast.success(r.typed ? `Set up. On the tablet, ${first}pair with the code ${r.code}` : `Set up. On the tablet, ${first}pair under Settings, Account: the code fills in by itself`);
     return true;
   } catch (e) {
     toast.error(e.message);

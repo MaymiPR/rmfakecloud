@@ -275,6 +275,8 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Pair on a tablet unpaired only here:** such a tablet still holds its device token and shows as connected; Pair
+  now says so and to disconnect on the tablet first. The token itself never leaves the tablet.
 - **Pair after a restart:** the tablet's interface starts again through xovi, so its mods load (also after the cloud
   proxy's installer), and the result says when they did not; an action counts the starts it makes before it runs.
   Linking a tablet again updates its dispatcher, which this needs.

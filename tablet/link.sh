@@ -16,8 +16,9 @@ pair=/home/root/.config/homecloud/pair-code
 proxy=/home/root/rmfakecloud/install.sh
 restore=/home/root/.vellum/bin/mount-restore
 mods=/home/root/xovi/start
+conf=/home/root/.config/remarkable/xochitl.conf
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=4
+dispatcher=5
 
 # how often the interface started in the last 10 minutes
 starts() { journalctl -u xochitl --since -10min --no-pager -o cat 2>/dev/null | grep -c '^Started' || true; }
@@ -106,6 +107,14 @@ case $action in
         chmod 755 "$proxy.homecloud"
         mv "$proxy.homecloud" "$proxy"
         echo "homecloud-link written $proxy"
+        ;;
+    token)
+        # whether the interface still holds a device token, so it thinks it is paired; never the token itself
+        if grep -q '^devicetoken=..*' "$conf" 2>/dev/null; then
+            echo "homecloud-link token yes"
+        else
+            echo "homecloud-link token no"
+        fi
         ;;
     installed)
         # the sha256 of the proxy's installer on the tablet, or none
