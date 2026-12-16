@@ -17,8 +17,9 @@ proxy=/home/root/rmfakecloud/install.sh
 restore=/home/root/.vellum/bin/mount-restore
 mods=/home/root/xovi/start
 conf=/home/root/.config/remarkable/xochitl.conf
+tripletap=/home/root/xovi-tripletap
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=10
+dispatcher=11
 
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
 # reset before each start the link causes, so the link's own starts never reach that limit
@@ -179,6 +180,58 @@ case $action in
         if [ -x "$restore" ]; then "$restore" >/dev/null 2>&1; fi
         if xovi; then start_ui; fi
         echo "homecloud-link proxy installed $(loaded)"
+        ;;
+    tripletap-file)
+        # one file of rmitchellscott's xovi-tripletap v1.1.1 (GPL-3.0), from the input, into /home/root/xovi-tripletap;
+        # only the files and sums this link pins
+        case "$arg $want" in
+            "main.sh 7d48bef7eaa29c47fdd2052b5c8feb6512b967d7026b532e0d2a111fc7331d0a" | \
+                "config.default 82a3e184943d73b210d1b5cb8cb95a3c7049ec0bb4db4e6394f77cedde292cc5" | \
+                "enable.sh 8cce83b9199f47c9b8cf2d4bb3ff90866e971f3f07d1313a9971d6bf3843a87d" | \
+                "uninstall.sh c8c1d8505306a2a7d9a4efdcc2402c1e4354d6dd45818a7f394ba60ca004c8c5" | \
+                "xovi-tripletap.service a2f8350dc66ec0b72d16ea3546dea4a2e9e7b0c86c25f5abc2d66e10f8e5260c" | \
+                "evtest bb2d491c93e3c7069f546c4f4545cee2beb87b85ef8b7883670716846c59591a" | \
+                "evtest be47f54ae1ba33875d1c7007cb18e8cd4a450ec48c2dd607f3abd154e2ddacee") ;;
+            *) echo "homecloud-link: not a pinned file of triple-tap" >&2; exit 2 ;;
+        esac
+        mkdir -p "$tripletap"
+        receive "$tripletap/$arg" 1048576 "$want"
+        case $arg in
+            *.sh | evtest) chmod 755 "$tripletap/$arg.homecloud" ;;
+        esac
+        mv "$tripletap/$arg.homecloud" "$tripletap/$arg"
+        echo "homecloud-link written $tripletap/$arg"
+        ;;
+    tripletap)
+        # triple-tap's own enable.sh: on a Paper Pro it makes the system partition writable and unmounts /etc (which
+        # holds xovi's drop-in), copies its service into /etc/systemd/system and enables it; Vellum's mount-restore
+        # then makes the partition read-only again, and xovi's start loads the mods again
+        [ "$arg" = v1.1.1 ] || { echo "homecloud-link: not the pinned triple-tap" >&2; exit 2; }
+        xovi || { echo "homecloud-link: xovi is not installed" >&2; exit 1; }
+        for f in main.sh config.default enable.sh xovi-tripletap.service evtest; do
+            [ -f "$tripletap/$f" ] || { echo "homecloud-link: triple-tap's $f is not on the tablet" >&2; exit 1; }
+        done
+        steady
+        [ -f "$tripletap/config" ] || cp "$tripletap/config.default" "$tripletap/config"
+        echo "$arg" > "$tripletap/version.txt"
+        if ! said=$(bash "$tripletap/enable.sh" </dev/null 2>&1); then
+            printf '%s\n' "$said" | tail -n 5 >&2
+            if [ -x "$restore" ]; then "$restore" >/dev/null 2>&1; fi
+            start_ui
+            exit 1
+        fi
+        if [ -x "$restore" ]; then "$restore" >/dev/null 2>&1; fi
+        start_ui
+        echo "homecloud-link tripletap installed $(loaded)"
+        ;;
+    tripletap-version)
+        # triple-tap's version when its service is enabled, or none
+        v=$(tr -dc 'A-Za-z0-9.-' < "$tripletap/version.txt" 2>/dev/null)
+        if [ -n "$v" ] && systemctl is-enabled --quiet xovi-tripletap.service 2>/dev/null; then
+            echo "homecloud-link tripletap $v"
+        else
+            echo "homecloud-link tripletap none"
+        fi
         ;;
     steady)
         # whether the interface runs without failing by itself, so the link may start it

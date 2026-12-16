@@ -9,6 +9,10 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **Install triple-tap:** a linked tablet's page installs
+  [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) v1.1.1: pressing the power button three times
+  brings the mods back. Its files are downloaded at install time from the pinned commit and checked against their
+  sha256; nothing of it is in this repository. Linking the tablet again (dispatcher 11) adds the action.
 - **Fetch fonts:** a linked tablet's page fetches the reMarkable's own fonts from the tablet's interface into the
   fonts folder, for typed text in PDFs; nothing on the tablet changes and the program is never kept. Linking a tablet
   again updates its dispatcher, which this needs.

@@ -22,6 +22,9 @@ struct State {
     patches: Vec<(String, String)>,
     /// the interface fails by itself right now
     failing: bool,
+    /// triple-tap's files the dispatcher kept, and its version once installed
+    tripletap_files: Vec<String>,
+    tripletap: String,
     restarted: u32,
     /// the pairing code written, and the address the proxy was installed for
     code: String,
@@ -81,6 +84,24 @@ impl Tablet {
                     (0, format!("homecloud-link restarted {}\n", if st.mods.is_empty() { "yes" } else { st.mods }), String::new())
                 }
                 "token" => (0, "homecloud-link token yes\n".into(), String::new()),
+                c if c.starts_with("tripletap-file ") => {
+                    let name = c.split(' ').nth(1).unwrap_or("").to_string();
+                    self.state.lock().unwrap().tripletap_files.push(name.clone());
+                    (0, format!("homecloud-link written /home/root/xovi-tripletap/{name}\n"), String::new())
+                }
+                "tripletap-version" => {
+                    let st = self.state.lock().unwrap();
+                    (0, format!("homecloud-link tripletap {}\n", if st.tripletap.is_empty() { "none" } else { &st.tripletap }), String::new())
+                }
+                c if c.starts_with("tripletap ") => {
+                    let mut st = self.state.lock().unwrap();
+                    if st.failing {
+                        return (3, String::new(), "homecloud-link: the interface is failing by itself\n".into());
+                    }
+                    st.tripletap = c.trim_start_matches("tripletap ").to_string();
+                    st.restarted += 1;
+                    (0, "homecloud-link tripletap installed yes\n".into(), String::new())
+                }
                 "installed" => {
                     let st = self.state.lock().unwrap();
                     (0, format!("homecloud-link installed {}\n", if st.installer.is_empty() { "none" } else { &st.installer }), String::new())
@@ -665,12 +686,45 @@ async fn a_link_with_the_older_dispatcher_keeps_working_and_asks_again_for_the_n
     assert_eq!(links.run("RM03B0000000000", Action::FetchTemplates, &Input { templates, ..Input::default() }).await.unwrap_err(), LinkError::Outdated);
 }
 
+#[tokio::test]
+async fn triple_tap_is_installed_from_its_pinned_files_and_shows_its_version() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    assert_eq!(links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap().tripletap, "", "not installed yet");
+    for (from, _, _) in super::tripletap::FILES {
+        super::tripletap::preload(from, b"made up");
+    }
+    // refused while the interface fails by itself, before anything is written
+    state.lock().unwrap().failing = true;
+    assert_eq!(links.run(DEVICE, Action::InstallTripletap, &Input::default()).await.unwrap_err(), LinkError::Failing);
+    assert!(state.lock().unwrap().tripletap_files.is_empty());
+    state.lock().unwrap().failing = false;
+    let done = links.run(DEVICE, Action::InstallTripletap, &Input::default()).await.unwrap();
+    assert_eq!((done["tripletap"].as_str(), done["mods"].as_bool()), (Some("v1.1.1"), Some(true)));
+    {
+        let st = state.lock().unwrap();
+        // the Paper Pro's own evtest, one of each file
+        assert_eq!(st.tripletap_files, ["main.sh", "config.default", "enable.sh", "uninstall.sh", "xovi-tripletap.service", "evtest"]);
+        assert_eq!(st.restarted, 1);
+    }
+    assert_eq!(links.info(DEVICE).unwrap().tripletap, "v1.1.1");
+    // Check link reads it from the tablet
+    state.lock().unwrap().tripletap.clear();
+    assert_eq!(links.check(DEVICE).await.unwrap().tripletap, "");
+}
+
 #[test]
 fn the_proxy_writes_only_its_own_system_files() {
     let plan = Action::Reapply.plan_for("http://192.0.2.10:3000");
     assert!(plan.check().is_ok(), "{plan:?}");
     assert_eq!(plan.steps.iter().filter(|s| matches!(s, Step::Write { path, .. } if !path.starts_with("/home/root/"))).count(), 4);
     assert!(Action::Pair.plan_for("http://192.0.2.10:3000").check().is_ok());
+    let tripletap = Action::InstallTripletap.plan();
+    assert!(tripletap.check().is_ok(), "{tripletap:?}");
+    let system: Vec<_> = tripletap.steps.iter().filter_map(|s| match s { Step::Write { path, .. } if !path.starts_with("/home/root/") => Some(path.as_str()), _ => None }).collect();
+    assert_eq!(system, [super::tripletap::SERVICE, super::tripletap::SERVICE_LINK]);
     for bad in ["/etc/passwd", "/etc/shadow", "/usr/bin/xochitl", "/etc/ssl/../shadow", "/etc/hostsx"] {
         assert!(check_write(bad).is_err(), "{bad}");
     }
@@ -715,6 +769,8 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         ),
     );
     script("bin/pidof", "echo 123");
+    // the tablet's bash runs triple-tap's scripts; here sh does (Windows' own bash.exe starts WSL)
+    script("bin/bash", "exec sh \"$@\"");
     // BusyBox's head on the tablet has no -c
     script("bin/head", "case \"$1\" in -c*) echo \"head: invalid option -- 'c'\" >&2; exit 1 ;; esac\nexec /usr/bin/head \"$@\"");
     script("home/root/rmfakecloud/install.sh", &format!("echo \"installer $*\" >> \"{log}\""));
@@ -821,6 +877,31 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link token yes"));
     std::fs::write(at("home/root/.config/remarkable/xochitl.conf"), "[General]\ndevicetoken=\n").unwrap();
     assert_eq!(run("token", "").1, "homecloud-link token no");
+    // triple-tap: only its pinned files and sums are taken
+    let pinned_main = super::tripletap::FILES[0].2;
+    let (code, _, _) = run_with(&format!("tripletap-file main.sh {}", super::proxy::sha256(b"x")), "", b"x");
+    assert_eq!(code, Some(2));
+    let (code, _, _) = run_with(&format!("tripletap-file other.sh {pinned_main}"), "", b"x");
+    assert_eq!(code, Some(2));
+    let (code, _, _) = run_with(&format!("tripletap-file main.sh {pinned_main}"), "", b"not main.sh");
+    assert_eq!(code, Some(4));
+    assert!(!at("home/root/xovi-tripletap/main.sh").exists());
+    assert_eq!(run("tripletap-version", ""), (Some(0), "homecloud-link tripletap none".to_string(), String::new()));
+    // its files on the tablet (stand-ins), then its enable script, mount-restore and xovi's start, the limit reset
+    let (code, _, _) = run("tripletap v1.1.1", "");
+    assert_eq!(code, Some(1), "its files are not there yet");
+    for f in ["main.sh", "config.default", "xovi-tripletap.service", "evtest"] {
+        std::fs::write(at(&format!("home/root/xovi-tripletap/{f}")), "made up").unwrap();
+    }
+    script("home/root/xovi-tripletap/enable.sh", &format!("echo enable.sh >> \"{root}/log\""));
+    assert_eq!(run("tripletap v1.1.0", "").0, Some(2), "only the pinned version");
+    let (code, _, log) = run("tripletap v1.1.1", "failed");
+    assert_eq!((code, log.as_str()), (Some(3), ""));
+    let (code, said, log) = run("tripletap v1.1.1", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link tripletap installed yes"));
+    assert_eq!(log, format!("enable.sh\nmount-restore\n{reset}xovi-start\n"));
+    assert_eq!(std::fs::read_to_string(at("home/root/xovi-tripletap/config")).unwrap(), "made up");
+    assert_eq!(std::fs::read_to_string(at("home/root/xovi-tripletap/version.txt")).unwrap(), "v1.1.1\n");
     // without xovi: a plain restart, the limit reset first
     xovi_start(false);
     let (code, said, log) = run("restart", "");

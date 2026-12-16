@@ -305,6 +305,14 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
         : toast.error("The tablet has no fonts typed text uses")))
       .catch((e) => toast.error(e.message));
   };
+  // xovi-tripletap: triple-pressing the power button starts xovi again
+  const installTripletap = async () => {
+    if (!await confirm({ title: "Install triple-tap?", text: "Triple-press the power button to bring the mods back. Adds its service to the system and restarts the interface.", action: "Install and restart" })) return;
+    toast.info("Installing triple-tap, this takes a minute");
+    apiService.runTabletAction(device.id, "install-tripletap")
+      .then((r) => { toast.success(`Triple-tap ${r.tripletap} installed`); onLinks(); })
+      .catch((e) => toast.error(e.message));
+  };
   const fetchTemplates = async () => {
     let plan;
     try {
@@ -390,6 +398,9 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
                   </Row>
                   <Row name="Cloud proxy" desc="After a software update, set it up again.">
                     <button className="btn" onClick={() => reapplyProxy(device.id)}>Re-apply</button>
+                  </Row>
+                  <Row name="Triple-tap" desc={link.tripletap ? `Installed, ${link.tripletap}. Triple-press the power button to bring the mods back.` : "Triple-press the power button to bring the mods back."}>
+                    {!link.tripletap && <button className="btn" onClick={installTripletap}>Install triple-tap</button>}
                   </Row>
                 </>
               ) : (

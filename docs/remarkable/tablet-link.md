@@ -53,7 +53,8 @@ once that is confirmed; each checks the tablet's software version and that the l
 | **Install patches** | Writes this server's two interface patches (the Home cloud page and pairing) into `/home/root/xovi/exthome/qt-resource-rebuilder/`, then asks whether to restart the interface, which loads them |
 | **Fetch fonts** | Reads the tablet's interface (`/usr/bin/xochitl`, about 25 MB) into memory, takes the fonts out of its Qt resources and keeps each one typed text uses in this server's fonts folder, as **Users and server**, **Fonts** does; the program itself is never written or logged. A program whose resources are laid out otherwise is refused. Nothing on the tablet changes |
 | **Fetch templates** | Reads the tablet's page templates (`/usr/share/remarkable/templates/*.template`) and keeps each valid one in this server's templates folder, as **Users and server**, **Page templates** does. Nothing on the tablet changes |
-| **Check link** | Asks the dispatcher whether the link works, and the tablet's software version |
+| **Install triple-tap** | Installs [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) v1.1.1 (GPL-3.0): pressing the power button three times starts xovi again, so the mods come back. Its files are downloaded from the pinned commit, each checked against its sha256 by this server and again by the dispatcher, into `/home/root/xovi-tripletap/`; its own `enable.sh` then copies `/etc/systemd/system/xovi-tripletap.service` and enables it, Vellum's mount-restore makes the system partition read-only again, and xovi's start loads the mods. The tablet's page shows its version once installed |
+| **Check link** | Asks the dispatcher whether the link works, the tablet's software version and triple-tap's |
 | **Unlink** | Takes the key off the tablet (see below) |
 
 The cloud proxy's installer is a release of [ddvk/rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy)
@@ -109,7 +110,8 @@ and how it ended, without addresses, keys or passwords.
   and link again, after making sure it is the same tablet.
 - **Whole files:** a file written through the link is kept only when its sha256 is the one this server sent; one
   that did not arrive whole leaves the file before in place, and the action stops before any restart.
-- **Writes:** an action writes only under `/home/root/`, and the cloud proxy's installer only its files above; never
+- **Writes:** an action writes only under `/home/root/`, the cloud proxy's installer only its files above, and
+  triple-tap's `enable.sh` only its service and the link that enables it; never
   under the paths of the bootloader, the partitions, the A/B slots, the update mechanism or the firmware. A plan with
   any other write fails before it starts.
 - **Restarts:** nothing restarts the interface on its own; a restart is asked for, and refused while the interface

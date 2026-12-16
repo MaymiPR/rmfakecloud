@@ -453,6 +453,9 @@ with sync_playwright() as p:
     system = ("/etc/hosts", "/etc/systemd/system/rmfakecloud-proxy.service", "/usr/local/share/ca-certificates/ca.crt", "/etc/ssl/certs/ca-certificates.crt")
     check("/home/root/rmfakecloud/install.sh" in writes and all(p.startswith("/home/root/") or p in system for p in writes), "Pair writes the patches, a code, the proxy's installer and the proxy's own system files only: %s" % writes)
     check(any(s["kind"] == "run" for s in pair["steps"]) and pair["steps"][-1]["kind"] == "restart", "Pair says it runs the proxy's installer and restarts the interface: %s" % pair)
+    tripletap = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/install-tripletap')).json()", device)
+    tapped = [s["path"] for s in tripletap["steps"] if s["kind"] == "write"]
+    check(all(p.startswith("/home/root/xovi-tripletap/") or p in ("/etc/systemd/system/xovi-tripletap.service", "/etc/systemd/system/multi-user.target.wants/xovi-tripletap.service") for p in tapped) and tripletap["steps"][-1]["kind"] == "restart", "Install triple-tap writes its own files and its service only: %s" % tapped)
     reapply = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/reapply')).json()", device)
     check(reapply["steps"][0]["kind"] == "run" and all(s.get("path", "/etc/hosts") in system for s in reapply["steps"]), "Re-apply is the cloud proxy alone: %s" % reapply)
     page.get_by_role("link", name="Devices").first.click()

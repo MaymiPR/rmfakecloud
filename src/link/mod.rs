@@ -10,6 +10,7 @@
 
 pub mod api;
 pub mod proxy;
+pub mod tripletap;
 pub mod qrc;
 mod tar;
 #[cfg(test)]
@@ -31,11 +32,11 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 10;
+pub const DISPATCHER_VERSION: u32 = 11;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
-/// templates again and resets the interface's start limit before each start it causes.
-pub const CURRENT_DISPATCHER: u32 = 10;
+/// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap.
+pub const CURRENT_DISPATCHER: u32 = 11;
 /// The oldest dispatcher a link still works with: Check link and Fetch templates need no more. An action that needs
 /// a newer one says so (`Action::needs`).
 const OLDEST_DISPATCHER: u32 = 2;
@@ -57,7 +58,13 @@ const ACTION: Duration = Duration::from_secs(180);
 /// cloud proxy's installer writes, run by Pair and Re-apply, and only these: the hosts file, the proxy's service, its
 /// certificate authority and the trust store made with it.
 pub const ALLOW_ROOTS: &[&str] = &["/home/root/", "/etc/ssl/certs/"];
-pub const ALLOW_FILES: &[&str] = &["/etc/hosts", "/etc/systemd/system/rmfakecloud-proxy.service", "/usr/local/share/ca-certificates/ca.crt"];
+pub const ALLOW_FILES: &[&str] = &[
+    "/etc/hosts",
+    "/etc/systemd/system/rmfakecloud-proxy.service",
+    "/usr/local/share/ca-certificates/ca.crt",
+    tripletap::SERVICE,
+    tripletap::SERVICE_LINK,
+];
 /// Where the pairing patch reads a pairing code once.
 pub const PAIR_CODE: &str = "/home/root/.config/homecloud/pair-code";
 /// The cloud proxy's installer, which rmfakecloud-proxy puts on the tablet.
@@ -165,6 +172,8 @@ pub enum Action {
     Pair,
     /// The cloud proxy again, after a software update replaced the hosts file and the trust store.
     Reapply,
+    /// xovi-tripletap: pressing the power button three times starts xovi again, so the mods come back.
+    InstallTripletap,
 }
 
 /// What an action needs from the server: where templates go, a pairing code, the address the proxy passes on to.
@@ -196,6 +205,7 @@ impl Action {
             "restart" => Some(Action::Restart),
             "pair" => Some(Action::Pair),
             "reapply" => Some(Action::Reapply),
+            "install-tripletap" => Some(Action::InstallTripletap),
             _ => None,
         }
     }
@@ -208,6 +218,7 @@ impl Action {
             Action::Restart => "restart",
             Action::Pair => "pair",
             Action::Reapply => "reapply",
+            Action::InstallTripletap => "install-tripletap",
         }
     }
 
@@ -219,6 +230,7 @@ impl Action {
             Action::InstallPatches => 7,
             Action::Restart | Action::Reapply | Action::Pair => 10,
             Action::FetchFonts => 8,
+            Action::InstallTripletap => 11,
         }
     }
 
@@ -268,6 +280,19 @@ impl Action {
             Action::Restart => Plan {
                 action: self.name(),
                 steps: vec![Step::Restart { what: "the tablet's interface restarts; the screen goes blank for a moment".into() }],
+            },
+            Action::InstallTripletap => Plan {
+                action: self.name(),
+                steps: ["main.sh", "config.default", "enable.sh", "uninstall.sh", "xovi-tripletap.service", "evtest", "config", "version.txt"]
+                    .iter()
+                    .map(|name| Step::Write { path: format!("{}/{name}", tripletap::DIR), what: format!("xovi-tripletap {} from github.com/rmitchellscott, at its pinned commit", tripletap::VERSION) })
+                    .chain([
+                        Step::Run { command: format!("{}/enable.sh", tripletap::DIR), what: "triple-tap's own enable script; on a Paper Pro it makes the system partition writable for its service, and Vellum's mount-restore makes it read-only again".into() },
+                        Step::Write { path: tripletap::SERVICE.into(), what: "triple-tap's service".into() },
+                        Step::Write { path: tripletap::SERVICE_LINK.into(), what: "the service enabled".into() },
+                        Step::Restart { what: "xovi's start, so the mods load again; refused while the interface fails by itself".into() },
+                    ])
+                    .collect(),
             },
         }
     }
@@ -661,6 +686,9 @@ pub struct LinkInfo {
     pub pair_typed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pair_token: Option<bool>,
+    /// xovi-tripletap's version on the tablet, when its service is enabled; empty when it is not, or not known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tripletap: String,
 }
 
 impl LinkInfo {
@@ -881,6 +909,8 @@ impl Links {
                 return Err(e);
             }
         };
+        // triple-tap's version, from a dispatcher that can say
+        let tripletap = if dispatcher >= Action::InstallTripletap.needs() { tripletap_version(&mut conn).await } else { None };
         let other = conn.run("echo not-an-action", b"").await?;
         conn.close().await;
         if other.code == Some(0) || other.stdout.contains("not-an-action") {
@@ -892,6 +922,9 @@ impl Links {
         }
         info.version = version;
         info.dispatcher = dispatcher;
+        if let Some(t) = tripletap {
+            info.tripletap = t;
+        }
         if !board.is_empty() {
             info.board = board;
         }
@@ -981,6 +1014,29 @@ impl Links {
                         "written": written, "code": input.code, "typed": written.is_empty(), "installer": delivered,
                         "upstream": input.upstream, "mods": mods, "token": token,
                     }))
+                }
+                Action::InstallTripletap => {
+                    steady(&mut conn).await?;
+                    let files = tripletap::for_board(&info.board).ok_or_else(|| LinkError::Failed(format!("triple-tap has no build for this tablet ({}): check the link, then try again", info.board)))?;
+                    for (from, name, sum) in files {
+                        let body = tripletap::fetch(from, sum).await.map_err(LinkError::Failed)?;
+                        let out = conn.run(&format!("tripletap-file {name} {sum}"), &body).await?;
+                        if out.code != Some(0) || !out.stdout.starts_with("homecloud-link written") {
+                            return Err(LinkError::Failed(format!("the tablet did not keep triple-tap's {name}: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))));
+                        }
+                    }
+                    let out = conn.run(&format!("tripletap {}", tripletap::VERSION), b"").await?;
+                    let mods = match out.code {
+                        Some(0) => match out.stdout.trim().strip_prefix("homecloud-link tripletap installed") {
+                            Some(said) => mods_loaded(said).map_err(|_| LinkError::Failed("triple-tap is installed, but the tablet's mods did not load: restart the interface from this page".into()))?,
+                            None => return Err(LinkError::Failed("the tablet did not say triple-tap was installed".into())),
+                        },
+                        Some(3) => return Err(LinkError::Failing),
+                        _ => return Err(LinkError::Failed(format!("triple-tap was not installed: {}", out.stderr.trim().trim_start_matches("homecloud-link: ")))),
+                    };
+                    info.tripletap = tripletap::VERSION.to_string();
+                    self.save(device, &info)?;
+                    Ok(serde_json::json!({ "tripletap": tripletap::VERSION, "mods": mods }))
                 }
                 Action::Reapply => {
                     steady(&mut conn).await?;
@@ -1108,6 +1164,13 @@ fn mods_loaded(said: &str) -> Result<bool, LinkError> {
         "none" => Ok(false),
         _ => Err(LinkError::Failed("the tablet's mods did not load: restart the interface again from this page".into())),
     }
+}
+
+/// xovi-tripletap's version when its service is enabled, or empty; None when the tablet did not say.
+async fn tripletap_version(conn: &mut Conn) -> Option<String> {
+    let out = conn.run("tripletap-version", b"").await.ok()?;
+    let v = out.stdout.trim().strip_prefix("homecloud-link tripletap ")?;
+    Some(if v == "none" { String::new() } else { v.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')).take(32).collect() })
 }
 
 /// The pairing code, which the pairing patch reads within a second.

@@ -62,4 +62,28 @@ for asset in $assets; do
         rc=1
     fi
 done
+# xovi-tripletap's files the tablet link delivers (src/link/tripletap.rs), at their commit and sha256; the commit must
+# be the one its version tag names
+tversion=$(sed -n 's/^pub const VERSION: &str = "\([^"]*\)";$/\1/p' src/link/tripletap.rs)
+tcommit=$(sed -n 's/^pub const COMMIT: &str = "\([0-9a-f]\{40\}\)";$/\1/p' src/link/tripletap.rs)
+tfiles=$(sed -n 's/^ *("\([a-z0-9.-]*\)", "[a-z0-9.-]*", "\([0-9a-f]\{64\}\)"),$/\1:\2/p' src/link/tripletap.rs)
+if [ -z "$tversion" ] || [ -z "$tcommit" ] || [ -z "$tfiles" ]; then
+    echo "FAIL: could not read the pins from src/link/tripletap.rs"
+    rc=1
+else
+    tagged=$(curl -fsSL --retry 3 --retry-all-errors "https://api.github.com/repos/rmitchellscott/xovi-tripletap/git/ref/tags/$tversion" | sed -n 's/^ *"sha": "\([0-9a-f]\{40\}\)",\{0,1\}$/\1/p' | head -n 1)
+    if [ "$tagged" = "$tcommit" ]; then echo "ok   xovi-tripletap $tversion is $tcommit"; else echo "FAIL xovi-tripletap $tversion is ${tagged:-not found}, the pin says $tcommit"; rc=1; fi
+    for entry in $tfiles; do
+        name=${entry%%:*}
+        sum=${entry#*:}
+        url="https://raw.githubusercontent.com/rmitchellscott/xovi-tripletap/$tcommit/$name"
+        if curl -fsSL --retry 3 --retry-all-errors -o "$tmp/tripletap" "$url"; then
+            got=$(sha256sum "$tmp/tripletap" | cut -d' ' -f1)
+            if [ "$got" = "$sum" ]; then echo "ok   $url"; else echo "FAIL $url: sha256 $got, the pin says $sum"; rc=1; fi
+        else
+            echo "FAIL $url"
+            rc=1
+        fi
+    done
+fi
 exit $rc
