@@ -10,6 +10,7 @@
 
 pub mod api;
 pub mod proxy;
+pub mod qrc;
 mod tar;
 #[cfg(test)]
 mod tests;
@@ -30,10 +31,10 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 7;
+pub const DISPATCHER_VERSION: u32 = 8;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
-/// it, BusyBox's head without -c left every written file empty).
-pub const CURRENT_DISPATCHER: u32 = 7;
+/// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts.
+pub const CURRENT_DISPATCHER: u32 = 8;
 /// The oldest dispatcher a link still works with: Check link and Fetch templates need no more. An action that needs
 /// a newer one says so (`Action::needs`).
 const OLDEST_DISPATCHER: u32 = 2;
@@ -156,6 +157,9 @@ pub fn link_plan() -> Plan {
 pub enum Action {
     /// The tablet's page templates, into this server's templates folder.
     FetchTemplates,
+    /// The fonts compiled into the tablet's interface, into this server's fonts folder; the program is read, kept in
+    /// memory only while its fonts are taken out, and never written here.
+    FetchFonts,
     /// This server's interface patches (the Home cloud page and pairing), written into xovi's patches.
     InstallPatches,
     /// Restarts the tablet's interface, which loads the patches; refused after more than two starts in 10 minutes.
@@ -171,6 +175,7 @@ pub enum Action {
 #[derive(Debug, Default)]
 pub struct Input {
     pub templates: PathBuf,
+    pub fonts: PathBuf,
     pub code: String,
     pub upstream: String,
 }
@@ -190,6 +195,7 @@ impl Action {
     pub fn from_name(name: &str) -> Option<Action> {
         match name {
             "fetch-templates" => Some(Action::FetchTemplates),
+            "fetch-fonts" => Some(Action::FetchFonts),
             "install-patches" => Some(Action::InstallPatches),
             "restart" => Some(Action::Restart),
             "pair" => Some(Action::Pair),
@@ -201,6 +207,7 @@ impl Action {
     pub fn name(self) -> &'static str {
         match self {
             Action::FetchTemplates => "fetch-templates",
+            Action::FetchFonts => "fetch-fonts",
             Action::InstallPatches => "install-patches",
             Action::Restart => "restart",
             Action::Pair => "pair",
@@ -212,9 +219,11 @@ impl Action {
     pub fn needs(self) -> u32 {
         match self {
             Action::FetchTemplates => 2,
-            // dispatcher 4 starts the interface through xovi's start; 7 writes a file only when it arrived whole
+            // dispatcher 4 starts the interface through xovi's start; 7 writes a file only when it arrived whole; 8
+            // reads the interface
             Action::Restart | Action::Reapply => 4,
             Action::InstallPatches | Action::Pair => 7,
+            Action::FetchFonts => 8,
         }
     }
 
@@ -245,6 +254,13 @@ impl Action {
                 steps: vec![
                     Step::Read { path: "/usr/share/remarkable/templates/*.template".into(), what: "the tablet's page templates".into() },
                     Step::Keep { what: "each one that is a valid template, in this server's templates folder; a file of the same name is replaced".into() },
+                ],
+            },
+            Action::FetchFonts => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Read { path: "/usr/bin/xochitl".into(), what: "the tablet's interface, whose resources hold its fonts; it is read into memory and never kept".into() },
+                    Step::Keep { what: "each font of reMarkable Sans and reMarkable Serif that typed text uses, in this server's fonts folder; a file of the same name is replaced".into() },
                 ],
             },
             Action::InstallPatches => Plan {
@@ -894,6 +910,19 @@ impl Links {
                     }
                     Ok(keep_templates(&input.templates, &out.data))
                 }
+                Action::FetchFonts => {
+                    let out = conn.run("program", b"").await?;
+                    if out.code != Some(0) || out.data.is_empty() {
+                        return Err(LinkError::Failed("the tablet could not read its interface".into()));
+                    }
+                    let program = out.data;
+                    let dir = input.fonts.clone();
+                    // the parse reads 25 MB: off the async workers; the program is dropped when it returns
+                    tokio::task::spawn_blocking(move || keep_fonts(&dir, &program))
+                        .await
+                        .map_err(|e| LinkError::Failed(e.to_string()))?
+                        .map_err(LinkError::Failed)
+                }
                 Action::InstallPatches => Ok(serde_json::json!({ "written": patch(&mut conn).await? })),
                 Action::Pair => {
                     // the proxy's installer restarts the interface: counted first, so nothing is written for nothing
@@ -1085,6 +1114,28 @@ pub fn keep_templates(dir: &Path, tar: &[u8]) -> serde_json::Value {
         }
     }
     serde_json::json!({"saved": saved, "refused": refused})
+}
+
+/// The fonts in a program's Qt resources, each checked as an upload in the Fonts tab is and kept in `dir` when it is
+/// one typed text uses. Only names and counts are returned; the program is never written or logged.
+pub fn keep_fonts(dir: &Path, program: &[u8]) -> Result<serde_json::Value, String> {
+    let fonts = qrc::files(program, |path| crate::pages::font_file_name(path.rsplit('/').next().unwrap_or("")))?;
+    let (mut saved, mut other) = (Vec::new(), 0usize);
+    let mut seen = std::collections::HashSet::new();
+    for (path, data) in fonts {
+        let file = path.rsplit('/').next().unwrap_or("").to_string();
+        if !seen.insert(file.clone()) {
+            continue;
+        }
+        match crate::pages::add_font_in(dir, &file, &data) {
+            Ok(faces) => saved.push(serde_json::json!({"file": file, "faces": faces.into_iter().map(crate::pages::face_name).collect::<Vec<_>>()})),
+            Err(_) => other += 1,
+        }
+    }
+    if !saved.is_empty() {
+        crate::pages::reload_fonts();
+    }
+    Ok(serde_json::json!({"saved": saved, "other": other}))
 }
 
 /// The line in `authorized_keys`: the key may only run the dispatcher, with no forwarding and no terminal. Dropbear

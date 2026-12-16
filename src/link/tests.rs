@@ -45,6 +45,11 @@ struct Tablet {
 impl Tablet {
     fn answer(&mut self, command: &str, input: &[u8]) -> (u32, Vec<u8>, String) {
         let (code, out, err) = self.answer_text(command, input);
+        if self.by_key && !self.unforced && command == "program" {
+            // a made-up program: a free font standing in for the owner's copy, and a font typed text does not use
+            let stand_in = std::fs::read(format!("{}/tests/fixtures/fonts/IBMPlexSans-Medium.ttf", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            return (0, super::qrc::tests::program(&[("reMarkableSans-Regular.ttf", &stand_in, 4), ("Icons.ttf", b"not a font", 0), ("main.qml", b"x", 0)]), String::new());
+        }
         if self.by_key && !self.unforced && command == "templates" {
             let mut t = super::tar::tests::entry("Lines.template", b'0', TEMPLATE.as_bytes());
             t.extend(super::tar::tests::entry("Broken.template", b'0', b"not a template"));
@@ -764,4 +769,43 @@ fn the_dispatcher_restarts_through_xovi_and_counts_the_starts_it_makes() {
     assert_eq!((code, said.as_str(), log.as_str()), (Some(0), "homecloud-link restarted none", "systemctl restart xochitl\n"));
     let (code, said, _) = run("proxy http://192.0.2.10:3000", 2);
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link proxy installed none"));
+}
+
+#[tokio::test]
+async fn the_fonts_in_the_tablets_interface_are_kept_and_the_program_is_not() {
+    let data = tempfile::tempdir().unwrap();
+    let fonts = data.path().join("fonts");
+    let links = Links::new(data.path());
+    let (address, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let plan = Action::FetchFonts.plan();
+    assert!(plan.check().is_ok() && !plan.steps.iter().any(|s| matches!(s, Step::Write { .. })), "nothing on the tablet changes");
+    assert_eq!(Action::from_name("fetch-fonts"), Some(Action::FetchFonts));
+    let result = links.run(DEVICE, Action::FetchFonts, &Input { fonts: fonts.clone(), ..Input::default() }).await.unwrap();
+    assert_eq!(result["saved"][0]["file"], "reMarkableSans-Regular.ttf");
+    assert_eq!(result["other"], 1, "{result}");
+    let kept: Vec<String> = std::fs::read_dir(&fonts).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(kept, ["reMarkableSans-Regular.ttf"]);
+    // nothing of the program is written anywhere in the data folder
+    let all: Vec<_> = walkdir(data.path());
+    assert!(all.iter().all(|p| !p.ends_with("xochitl") && std::fs::metadata(p).map_or(0, |m| m.len()) < 1 << 20), "{all:?}");
+    // an older dispatcher is asked to link again
+    let (address, _) = tablet_with(host_key(2), "SSH-2.0-dropbear_2025.89", false, 7).await;
+    links.probe("RM03B0000000000", &address).await.unwrap();
+    links.link("RM03B0000000000", Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(links.run("RM03B0000000000", Action::FetchFonts, &Input { fonts, ..Input::default() }).await.unwrap_err(), LinkError::Outdated);
+}
+
+fn walkdir(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walkdir(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
 }

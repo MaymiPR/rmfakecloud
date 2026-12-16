@@ -18,7 +18,7 @@ restore=/home/root/.vellum/bin/mount-restore
 mods=/home/root/xovi/start
 conf=/home/root/.config/remarkable/xochitl.conf
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=7
+dispatcher=8
 
 # how often the interface started in the last 10 minutes
 starts() { journalctl -u xochitl --since -10min --no-pager -o cat 2>/dev/null | grep -c '^Started' || true; }
@@ -84,6 +84,10 @@ case $action in
         # the page templates, as a tar stream of the .template files; nothing is written
         cd /usr/share/remarkable/templates || exit 1
         tar -cf - -- *.template
+        ;;
+    program)
+        # the interface's program, whose resources hold its fonts; nothing is written
+        cat /usr/bin/xochitl
         ;;
     patch)
         # one of the Home cloud patches, from the input, into xovi's qt-resource-rebuilder; at most 1 MB

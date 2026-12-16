@@ -48,6 +48,7 @@ once that is confirmed; each checks the tablet's software version and that the l
 | **Pair** | For a tablet added with **Add a tablet**: the patches, a pairing code into `/home/root/.config/homecloud/pair-code`, the cloud proxy's installer, then the installer run (below) |
 | **Re-apply** | Runs the cloud proxy's installer again, after a software update replaced the hosts file and the trust store |
 | **Install patches** | Writes this server's two interface patches (the Home cloud page and pairing) into `/home/root/xovi/exthome/qt-resource-rebuilder/`, then asks whether to restart the interface, which loads them |
+| **Fetch fonts** | Reads the tablet's interface (`/usr/bin/xochitl`, about 25 MB) into memory, takes the fonts out of its Qt resources and keeps each one typed text uses in this server's fonts folder, as **Users and server**, **Fonts** does; the program itself is never written or logged. A program whose resources are laid out otherwise is refused. Nothing on the tablet changes |
 | **Fetch templates** | Reads the tablet's page templates (`/usr/share/remarkable/templates/*.template`) and keeps each valid one in this server's templates folder, as **Users and server**, **Page templates** does. Nothing on the tablet changes |
 | **Check link** | Asks the dispatcher whether the link works, and the tablet's software version |
 | **Unlink** | Takes the key off the tablet (see below) |
