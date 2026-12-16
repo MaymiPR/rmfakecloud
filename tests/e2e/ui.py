@@ -454,10 +454,20 @@ with sync_playwright() as p:
     reapply = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/reapply')).json()", device)
     check(reapply["steps"][0]["kind"] == "run" and all(s.get("path", "/etc/hosts") in system for s in reapply["steps"]), "Re-apply is the cloud proxy alone: %s" % reapply)
     page.get_by_role("link", name="Devices").first.click()
+    added = []
+    note_add = lambda r: added.append(r.url) if r.method == "POST" and r.url.endswith("/ui/api/tablets") else None
+    page.on("request", note_add)
     page.get_by_role("button", name="Add a tablet").click()
     dialog = page.locator("dialog[open]")
     dialog.get_by_text("Tablet address").wait_for(timeout=15000)
     check(dialog.locator("button.primary").inner_text() == "Connect", "Add a tablet begins with the tablet's address")
+    # the page renders again on a live event while the dialog is open: the dialog keeps its one link
+    for _ in range(2):
+        page.evaluate("() => window.dispatchEvent(new CustomEvent('rmfakecloud:changed', {detail: {kind: 'device.paired'}}))")
+        page.wait_for_timeout(700)
+    page.remove_listener("request", note_add)
+    begun = page.evaluate("async () => (await (await fetch('/ui/api/tablets')).json()).links")
+    check(len(added) == 1 and len(begun) == 1, "Add a tablet begins one link however often the page renders: %s, %s" % (added, begun))
     dialog.get_by_role("button", name="Cancel").click()
     pending = page.evaluate("async () => (await (await fetch('/ui/api/tablets')).json()).links")
     check(all(not l["linked"] for l in pending) and page.locator("button.device-row:has-text('Not paired yet')").count() == 0, "a tablet not linked yet is not listed: %s" % pending)

@@ -78,9 +78,9 @@ async fn list(State(app): State<S>, admin: Admin) -> Response {
 
 /// A link for a tablet that is not paired yet: Devices, Add a tablet. Its id stands for the tablet until it pairs.
 async fn create(State(app): State<S>, admin: Admin) -> Response {
-    // a link begun and never finished is dropped when the next one begins
+    // a link begun and never finished is dropped when another begins an hour later; a younger one may still be in use
     for (id, i) in app.links.all() {
-        if unpaired(&id) && i.owner == admin.0.uid && !i.linked {
+        if unpaired(&id) && i.owner == admin.0.uid && !i.linked && app.links.age(&id).is_some_and(|a| a > std::time::Duration::from_secs(3600)) {
             app.links.forget(&id);
         }
     }
