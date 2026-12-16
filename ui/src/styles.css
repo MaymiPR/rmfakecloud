@@ -1663,6 +1663,41 @@ details.field > summary {
   margin-top: 1.25rem;
 }
 
+/* a section's own button below its rows, as far below them as the next section */
+.ob-actions {
+  margin: 1.25rem 0 0;
+}
+
+/* Add a tablet's steps: link, pair, on the tablet */
+.steps {
+  display: flex;
+  gap: 1rem;
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+}
+
+.steps li {
+  counter-increment: step;
+}
+
+.steps li::before {
+  content: counter(step) " ";
+  font-variant-numeric: tabular-nums;
+}
+
+.steps li.now {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.steps li.done::before {
+  content: "\2713  ";
+}
+
 .ob-group > h2 {
   margin: 0 0 0.5rem;
   font-size: 1rem;

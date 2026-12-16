@@ -18,22 +18,19 @@ restore=/home/root/.vellum/bin/mount-restore
 mods=/home/root/xovi/start
 conf=/home/root/.config/remarkable/xochitl.conf
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=9
+dispatcher=10
 
-# how often the interface started in the last 10 minutes
-starts() { journalctl -u xochitl --since -10min --no-pager -o cat 2>/dev/null | grep -c '^Started' || true; }
-# how long ago each of those starts was, in seconds, oldest first
-ages() {
-    now=$(date +%s)
-    journalctl -u xochitl --since -10min --no-pager -o short-unix 2>/dev/null | sed -n 's/^\([0-9]*\)\..*: Started .*/\1/p' |
-        while read -r t; do printf ' %s' $((now - t)); done
+# the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
+# reset before each start the link causes, so the link's own starts never reach that limit
+reset() { systemctl reset-failed xochitl.service 2>/dev/null || true; }
+# an interface that fails by itself right now (its unit failed, or systemd restarted it after a crash since it was
+# last started) is left alone, and its counter too: the link starts nothing
+steady() {
+    if systemctl is-failed --quiet xochitl.service 2>/dev/null; then failing; fi
+    n=$(systemctl show -p NRestarts --value xochitl.service 2>/dev/null)
+    [ "${n:-0}" = 0 ] || failing
 }
-# an action that starts the interface N times runs only when the last 10 minutes then hold at most 3 starts: the
-# interface's service reboots the tablet after more than 4
-room() {
-    n=$(starts)
-    [ $((n + $1)) -le 3 ] || { echo "homecloud-link: the interface started $n times in the last 10 minutes" >&2; exit 3; }
-}
+failing() { echo "homecloud-link: the interface is failing by itself" >&2; exit 3; }
 # the input, at most $2 bytes, into $1.homecloud, then moved over $1 only when its sha256 is $3: an input that did
 # not arrive whole leaves the old file in place. BusyBox's head has no -c, so dd reads it, in whole blocks.
 receive() {
@@ -50,6 +47,7 @@ receive() {
 xovi() { [ -x "$mods" ]; }
 # starts the interface: through xovi's start, which loads the mods, or else plainly
 start_ui() {
+    reset
     if xovi; then "$mods" >/dev/null 2>&1; else systemctl restart xochitl; fi
 }
 # whether the running interface has loaded xovi: yes, no, or none when the tablet has no xovi
@@ -89,6 +87,8 @@ case $action in
     templates)
         # the page templates, as a tar stream of the .template files; nothing is written
         cd /usr/share/remarkable/templates || exit 1
+        # the one glob the link expands, of the folder's own file names
+        set +f
         tar -cf - -- *.template
         ;;
     program)
@@ -168,23 +168,26 @@ case $action in
         [ -x "$proxy" ] || { echo "homecloud-link: the cloud proxy's installer is not on the tablet" >&2; exit 1; }
         # the installer starts the interface once without xovi (it unmounts /etc, which holds xovi's drop-in), and
         # xovi's start once more to load the mods
-        if xovi; then room 2; else room 1; fi
+        steady
+        reset
         if ! said=$("$proxy" install "$arg" </dev/null 2>&1); then
             printf '%s\n' "$said" | tail -n 5 >&2
             if [ -x "$restore" ]; then "$restore" >/dev/null 2>&1; fi
-            if xovi; then "$mods" >/dev/null 2>&1; fi
+            if xovi; then start_ui; fi
             exit 1
         fi
         if [ -x "$restore" ]; then "$restore" >/dev/null 2>&1; fi
-        if xovi; then "$mods" >/dev/null 2>&1; fi
+        if xovi; then start_ui; fi
         echo "homecloud-link proxy installed $(loaded)"
         ;;
-    starts)
-        echo "homecloud-link starts $(starts)$(ages)"
+    steady)
+        # whether the interface runs without failing by itself, so the link may start it
+        steady
+        echo "homecloud-link steady"
         ;;
     restart)
         # the interface restarts, through xovi's start when xovi is there, so the mods load
-        room 1
+        steady
         start_ui
         echo "homecloud-link restarted $(loaded)"
         ;;

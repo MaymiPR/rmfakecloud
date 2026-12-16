@@ -17,8 +17,8 @@ content. The history of the original project before this fork is in its
   then runs it after a question that says it changes system files and restarts the interface. The link becomes the
   paired device's. **Re-apply** runs the installer again after a software update.
 - **Install patches:** a linked tablet's page installs this server's interface patches (the Home cloud page and
-  pairing) through the link, then asks whether to restart the interface; the restart is refused after more than two
-  starts in 10 minutes. Linking a tablet again updates its dispatcher, which these actions need.
+  pairing) through the link, then asks whether to restart the interface; the restart is refused while the interface
+  fails by itself. Linking a tablet again updates its dispatcher, which these actions need.
 - **Setup script:** `--plan` prints what it would change and changes nothing; `--yes` makes the changes under
   `/home/root` without asking and leaves the proxy's step for a run that asks. Both set up the cloud only.
 
@@ -278,9 +278,14 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
-- **Pair waits for the tablet:** while the pairing code works, the tablet's page shows the step left on the tablet and
-  holds **Pair**, after a reload too; Pair asked again meanwhile writes a new code without a restart. A Pair refused
-  for the interface's recent starts says when to try again.
+- **Fetch templates:** dispatcher versions 3 to 9 listed no templates, since the dispatcher turned off globbing before
+  `*.template`; version 10 lists them again, and Fetch templates asks an older one to link again.
+- **No wait between restarts:** the dispatcher (version 10) resets the interface's start limit before each start it
+  causes, so Pair, Re-apply and Restart run as often as asked; an interface that fails by itself is left alone and
+  the action says to restart the tablet.
+- **Add a tablet as steps:** Link, Pair, On the tablet; the dialog waits for the tablet and ends with "The tablet is
+  paired". **Pair** on a tablet's page opens the same steps, and the page shows the step left after a reload too.
+  Pair asked again while its code works writes a new code without a restart.
 - **Empty patches:** Install patches and Pair wrote both patches as empty files, since the tablet's BusyBox `head`
   has no `-c`. The dispatcher (version 7) now reads a file with `dd` and keeps it only when its sha256 is the one the
   server sent, leaving the file before in place; Pair stops before any restart when a file did not arrive whole, and
