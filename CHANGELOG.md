@@ -104,6 +104,11 @@ content. The history of the original project before this fork is in its
 
 ### Improved
 
+- **Devices:** each device is one row, its dot and its name, that opens its own page: its status, model, pairing
+  date and id, **Rename** and **Unpair**, and for an admin the tablet link (**Link**; once linked **Check link**,
+  **Fetch templates** and **Unlink**). The link dialog asks for the address, then the password; **Use a command
+  instead** shows the command to run on the tablet, which also shows when the password is refused.
+
 - **Dropdowns and tooltips:** the web ui draws its own, styled as its menus, in place of the browser's: the kind of
   an integration and whom to share with are chosen in the app's own dropdown (arrows, Enter, Escape and a letter
   work as in a browser's), and dates, dots and icon buttons show their words in the app's own tooltip.
@@ -251,6 +256,9 @@ content. The history of the original project before this fork is in its
   `scripts/device/automagic.sh`. Nothing ran them; the Go server the parity check builds is unchanged.
 
 ### Fixed
+
+- **Text fields:** since the own dropdown came in, text fields, password fields and search boxes lost their style and
+  showed the browser's; they look as the dropdown again, in the light and the dark theme.
 
 - **Tablet link:** a reMarkable says whether it is locked before its SSH greeting (`unlocked`, then
   `SSH-2.0-dropbear_...`), as RFC 4253 allows; the link took that first line for another SSH server and refused the

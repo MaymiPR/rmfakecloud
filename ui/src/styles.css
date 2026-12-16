@@ -214,12 +214,34 @@ button {
   height: 1.4rem;
 }
 
+/* every text field looks as the web ui's own dropdown (.select) */
 input[type="text"],
 input[type="password"],
 input[type="email"],
 input[type="search"],
 input[type="url"],
-input:focus-visible {
+input[type="number"],
+input:not([type]),
+textarea {
+  width: 100%;
+  height: 2.25rem;
+  padding: 0 0.65rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+
+textarea {
+  height: auto;
+  min-height: 5rem;
+  padding: 0.5rem 0.65rem;
+  resize: vertical;
+}
+
+input:focus-visible,
+textarea:focus-visible {
   outline-offset: 0;
   border-color: var(--pen);
 }
@@ -1582,21 +1604,6 @@ details.fold > summary {
   cursor: pointer;
   color: var(--pen);
   font-weight: 600;
-}
-
-
-.device-link {
-  display: block;
-  margin-top: 0.15rem;
-}
-
-.fingerprint {
-  word-break: break-all;
-}
-
-.link-plan {
-  margin: 0 0 0.75rem;
-  padding-left: 1.2rem;
 }
 
 details.field > summary {

@@ -105,7 +105,7 @@ the installer changes.
 2. On the reMarkable, open **Settings**, then **Account** (on older software: **General**, then **Account**), choose
    to pair or connect, and type the code.
 
-**Check:** **Devices** lists the reMarkable with a green dot before its name; its tooltip says **Connected now**.
+**Check:** **Devices** lists the reMarkable with a green dot before its name; its page says **Connected now**.
 
 ## Page templates
 
@@ -120,7 +120,7 @@ scp 'root@10.11.99.1:/usr/share/remarkable/templates/*.template' .
 ```
 
 [`scp`](https://man.openbsd.org/scp) copies the files over SSH; `10.11.99.1` is the reMarkable's address over USB.
-With the [tablet link](remarkable/tablet-link.md), **Devices**, **Fetch templates** does the same from the web ui.
+With the [tablet link](remarkable/tablet-link.md), **Devices**, the tablet's page, **Fetch templates** does the same from the web ui.
 Then, in the web ui, open **Users and server**, **Page templates**, choose **Add templates** and pick every file it
 copied. They are kept in the `templates` folder of the data folder, and they are reMarkable's: keep them to yourself.
 
