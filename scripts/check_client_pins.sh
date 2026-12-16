@@ -71,7 +71,8 @@ if [ -z "$tversion" ] || [ -z "$tcommit" ] || [ -z "$tfiles" ]; then
     echo "FAIL: could not read the pins from src/link/tripletap.rs"
     rc=1
 else
-    tagged=$(curl -fsSL --retry 3 --retry-all-errors "https://api.github.com/repos/rmitchellscott/xovi-tripletap/git/ref/tags/$tversion" | sed -n 's/^ *"sha": "\([0-9a-f]\{40\}\)",\{0,1\}$/\1/p' | head -n 1)
+    # git's own protocol, not the API, which limits requests without a token
+    tagged=$(git ls-remote https://github.com/rmitchellscott/xovi-tripletap "refs/tags/$tversion" 2>/dev/null | cut -f1 || true)
     if [ "$tagged" = "$tcommit" ]; then echo "ok   xovi-tripletap $tversion is $tcommit"; else echo "FAIL xovi-tripletap $tversion is ${tagged:-not found}, the pin says $tcommit"; rc=1; fi
     for entry in $tfiles; do
         name=${entry%%:*}
