@@ -30,10 +30,10 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 5;
-/// The dispatcher every action works with; a newer one adds what an older one leaves out (5: whether the tablet still
-/// holds a device token).
-pub const CURRENT_DISPATCHER: u32 = 4;
+pub const DISPATCHER_VERSION: u32 = 7;
+/// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
+/// it, BusyBox's head without -c left every written file empty).
+pub const CURRENT_DISPATCHER: u32 = 7;
 /// The oldest dispatcher a link still works with: Check link and Fetch templates need no more. An action that needs
 /// a newer one says so (`Action::needs`).
 const OLDEST_DISPATCHER: u32 = 2;
@@ -212,8 +212,9 @@ impl Action {
     pub fn needs(self) -> u32 {
         match self {
             Action::FetchTemplates => 2,
-            // dispatcher 4 starts the interface through xovi's start, so the mods load again
-            Action::InstallPatches | Action::Restart | Action::Pair | Action::Reapply => 4,
+            // dispatcher 4 starts the interface through xovi's start; 7 writes a file only when it arrived whole
+            Action::Restart | Action::Reapply => 4,
+            Action::InstallPatches | Action::Pair => 7,
         }
     }
 
@@ -902,7 +903,7 @@ impl Links {
                     // without xovi the patches are left out, and the code is typed on the tablet
                     let written = match patch(&mut conn).await {
                         Ok(w) => w,
-                        Err(LinkError::Failed(e)) if e.contains("xovi") => Vec::new(),
+                        Err(LinkError::Failed(e)) if e.contains("is not installed") => Vec::new(),
                         Err(e) => return Err(e),
                     };
                     let out = conn.run(&format!("code {}", input.code), b"").await?;
@@ -988,7 +989,8 @@ async fn status(conn: &mut Conn) -> Result<(String, u32, String), LinkError> {
 async fn patch(conn: &mut Conn) -> Result<Vec<String>, LinkError> {
     let mut written = Vec::new();
     for (name, body) in crate::tablet::PATCHES {
-        let out = conn.run(&format!("patch {name}"), body.as_bytes()).await?;
+        // the dispatcher keeps it only when its sha256 is this one, and leaves the old file otherwise
+        let out = conn.run(&format!("patch {name} {}", proxy::sha256(body.as_bytes())), body.as_bytes()).await?;
         if out.code != Some(0) || !out.stdout.starts_with("homecloud-link written") {
             return Err(LinkError::Failed(format!("the tablet did not write {name}: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))));
         }
@@ -1005,7 +1007,7 @@ async fn deliver_installer(conn: &mut Conn, board: &str) -> Result<bool, LinkErr
         return Ok(false);
     }
     let body = proxy::fetch(asset, sum).await.map_err(LinkError::Failed)?;
-    let out = conn.run("installer", &body).await?;
+    let out = conn.run(&format!("installer {sum}"), &body).await?;
     if out.code != Some(0) || !out.stdout.starts_with("homecloud-link written") {
         return Err(LinkError::Failed(format!("the tablet did not keep the cloud proxy's installer: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))));
     }

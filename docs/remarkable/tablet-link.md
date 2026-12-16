@@ -99,6 +99,8 @@ and how it ended, without addresses, keys or passwords.
   may be opened over Tailscale to link a tablet that is at home.
 - **Host key:** the key seen at first contact is pinned. A tablet that answers with another key is refused: unlink
   and link again, after making sure it is the same tablet.
+- **Whole files:** a file written through the link is kept only when its sha256 is the one this server sent; one
+  that did not arrive whole leaves the file before in place, and the action stops before any restart.
 - **Writes:** an action writes only under `/home/root/`, and the cloud proxy's installer only its files above; never
   under the paths of the bootloader, the partitions, the A/B slots, the update mechanism or the firmware. A plan with
   any other write fails before it starts.

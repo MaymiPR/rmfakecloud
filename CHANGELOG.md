@@ -275,6 +275,10 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- **Empty patches:** Install patches and Pair wrote both patches as empty files, since the tablet's BusyBox `head`
+  has no `-c`. The dispatcher (version 7) now reads a file with `dd` and keeps it only when its sha256 is the one the
+  server sent, leaving the file before in place; Pair stops before any restart when a file did not arrive whole, and
+  says so when the tablet has not paired within 5 minutes. Linking the tablet again updates the dispatcher.
 - **Pair on a tablet unpaired only here:** such a tablet still holds its device token and shows as connected; Pair
   now says so and to disconnect on the tablet first. The token itself never leaves the tablet.
 - **Pair after a restart:** the tablet's interface starts again through xovi, so its mods load (also after the cloud

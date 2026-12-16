@@ -10,6 +10,8 @@ const PASSWORD: &str = "correct-horse-battery";
 
 #[derive(Default)]
 struct State {
+    /// the input of a write is lost on the way, as BusyBox's head without -c lost it
+    lose_input: bool,
     /// what the dispatcher says of xovi after a start: "" for yes, or "no", or "none"
     mods: &'static str,
     /// the keys the tablet takes, as the install command wrote them
@@ -76,9 +78,13 @@ impl Tablet {
                     let st = self.state.lock().unwrap();
                     (0, format!("homecloud-link installed {}\n", if st.installer.is_empty() { "none" } else { &st.installer }), String::new())
                 }
-                "installer" => {
+                c if c.starts_with("installer ") => {
                     let mut st = self.state.lock().unwrap();
-                    st.installer = super::proxy::sha256(input);
+                    let got = if st.lose_input { super::proxy::sha256(b"") } else { super::proxy::sha256(input) };
+                    if got != c.trim_start_matches("installer ") {
+                        return (4, String::new(), "homecloud-link: the installer did not arrive whole; the old file stays\n".into());
+                    }
+                    st.installer = got;
                     st.installer_written = true;
                     (0, "homecloud-link written /home/root/rmfakecloud/install.sh\n".into(), String::new())
                 }
@@ -98,9 +104,15 @@ impl Tablet {
                     (0, format!("homecloud-link proxy installed {}\n", if st.mods.is_empty() { "yes" } else { st.mods }), String::new())
                 }
                 c if c.starts_with("patch ") => {
-                    let name = c.trim_start_matches("patch ");
+                    let mut words = c.split(' ').skip(1);
+                    let (name, want) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
                     if !["homecloud-3.29.qmd", "pairing-3.29.qmd"].contains(&name) {
                         return (2, String::new(), "homecloud-link: not a patch of the link\n".into());
+                    }
+                    let input = if self.state.lock().unwrap().lose_input { &b""[..] } else { input };
+                    // the dispatcher keeps a file only when it arrived whole
+                    if input.is_empty() || super::proxy::sha256(input) != want {
+                        return (4, String::new(), format!("homecloud-link: {XOVI_PATCHES}/{name} did not arrive whole; the old file stays\n"));
                     }
                     self.state.lock().unwrap().patches.push((name.to_string(), String::from_utf8_lossy(input).into_owned()));
                     (0, format!("homecloud-link written {XOVI_PATCHES}/{name}\n"), String::new())
@@ -560,6 +572,15 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     let bad = Input { upstream: "https://local.appspot.com".into(), ..Input::default() };
     assert!(matches!(links.run(&id, Action::Pair, &bad).await, Err(LinkError::Refused(_))));
     assert!(state.lock().unwrap().code.is_empty());
+    // a patch that does not arrive whole stops Pair before the proxy and any restart
+    state.lock().unwrap().lose_input = true;
+    let err = links.run(&id, Action::Pair, &input).await.unwrap_err();
+    assert!(err.to_string().contains("did not arrive whole"), "{err}");
+    {
+        let mut st = state.lock().unwrap();
+        assert!(st.patches.is_empty() && st.proxy.is_empty() && st.restarted == 0 && st.code.is_empty());
+        st.lose_input = false;
+    }
     // past the restart limit Pair writes nothing
     // Pair makes two starts (the installer's and xovi's): with two in the window already it is refused
     state.lock().unwrap().starts = 2;
@@ -632,7 +653,7 @@ fn the_dispatcher_restarts_through_xovi_and_counts_the_starts_it_makes() {
         _ => unix(dir.path()),
     };
     let at = |p: &str| dir.path().join(p);
-    for d in ["bin", "home/root/xovi", "home/root/rmfakecloud", "home/root/.vellum/bin", "proc/123"] {
+    for d in ["bin", "home/root/xovi/exthome/qt-resource-rebuilder", "home/root/rmfakecloud", "home/root/.vellum/bin", "proc/123"] {
         std::fs::create_dir_all(at(d)).unwrap();
     }
     let script = |name: &str, body: &str| {
@@ -647,6 +668,8 @@ fn the_dispatcher_restarts_through_xovi_and_counts_the_starts_it_makes() {
     script("bin/journalctl", &format!("cat \"{root}/journal\""));
     script("bin/systemctl", &format!("echo \"systemctl $*\" >> \"{log}\""));
     script("bin/pidof", "echo 123");
+    // BusyBox's head on the tablet has no -c
+    script("bin/head", "case \"$1\" in -c*) echo \"head: invalid option -- 'c'\" >&2; exit 1 ;; esac\nexec /usr/bin/head \"$@\"");
     script("home/root/rmfakecloud/install.sh", &format!("echo \"installer $*\" >> \"{log}\""));
     script("home/root/.vellum/bin/mount-restore", &format!("echo mount-restore >> \"{log}\""));
     // the stand-ins come first on the dispatcher's PATH
@@ -655,13 +678,31 @@ fn the_dispatcher_restarts_through_xovi_and_counts_the_starts_it_makes() {
         .replace("/home/root/", &format!("{root}/home/root/"))
         .replace("\"/proc/", &format!("\"{root}/proc/"));
     std::fs::write(at("link.sh"), dispatcher).unwrap();
-    let run = |action: &str, started: usize| {
+    let run_with = |action: &str, started: usize, input: &[u8]| {
+        use std::io::Write;
         std::fs::write(at("journal"), "Started reMarkable main application.\n".repeat(started)).unwrap();
         let _ = std::fs::remove_file(at("log"));
-        let out = Command::new("sh").arg(unix(&at("link.sh"))).arg("rmfakecloud-link-test").env("SSH_ORIGINAL_COMMAND", action).output().unwrap();
+        let mut child = Command::new("sh")
+            .arg(unix(&at("link.sh")))
+            .arg("rmfakecloud-link-test")
+            .env("SSH_ORIGINAL_COMMAND", action)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // the input in pieces, as SSH hands it over
+        let mut stdin = child.stdin.take().unwrap();
+        for piece in input.chunks(1000) {
+            let _ = stdin.write_all(piece);
+            let _ = stdin.flush();
+        }
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
         let log = std::fs::read_to_string(at("log")).unwrap_or_default();
         (out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_string(), log)
     };
+    let run = |action: &str, started: usize| run_with(action, started, b"");
     let xovi_start = |on: bool| {
         if on {
             script("home/root/xovi/start", &format!("echo xovi-start >> \"{log}\""));
@@ -685,6 +726,31 @@ fn the_dispatcher_restarts_through_xovi_and_counts_the_starts_it_makes() {
     let (code, said, log) = run("proxy http://192.0.2.10:3000", 1);
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link proxy installed yes"));
     assert_eq!(log, "installer install http://192.0.2.10:3000\nmount-restore\nxovi-start\n");
+    // a patch is kept only when it arrived whole: the right bytes, in pieces, with the sum the server sent
+    let patch = format!("{root}/home/root/xovi/exthome/qt-resource-rebuilder/pairing-3.29.qmd");
+    let at_patch = at("home/root/xovi/exthome/qt-resource-rebuilder/pairing-3.29.qmd");
+    let body: Vec<u8> = (0..150_000u32).map(|i| b"made up patch\n"[(i % 14) as usize]).collect();
+    let sum = super::proxy::sha256(&body);
+    let (code, said, _) = run_with(&format!("patch pairing-3.29.qmd {sum}"), 0, &body);
+    assert_eq!((code, said), (Some(0), format!("homecloud-link written {patch}")));
+    assert_eq!(std::fs::read(&at_patch).unwrap(), body);
+    // nothing arrived, or other bytes: refused, and the file before stays
+    let (code, _, _) = run_with(&format!("patch pairing-3.29.qmd {sum}"), 0, b"");
+    assert_eq!(code, Some(4));
+    let (code, _, _) = run_with(&format!("patch pairing-3.29.qmd {sum}"), 0, &body[..1000]);
+    assert_eq!(code, Some(4));
+    assert_eq!(std::fs::read(&at_patch).unwrap(), body);
+    assert!(!at("home/root/xovi/exthome/qt-resource-rebuilder/pairing-3.29.qmd.homecloud").exists());
+    // the installer: only a pinned sum is taken, and then only its bytes
+    let pinned = super::proxy::INSTALLERS[0].1;
+    let (code, _, _) = run_with(&format!("installer {}", super::proxy::sha256(b"x")), 0, b"x");
+    assert_eq!(code, Some(2));
+    let (code, _, _) = run_with(&format!("installer {pinned}"), 0, b"not the installer");
+    assert_eq!(code, Some(4));
+    // the pairing code is read back after it is written
+    let (code, said, _) = run("code abcdefgh", 0);
+    assert_eq!((code, said.contains("pair-code")), (Some(0), true));
+    assert_eq!(std::fs::read_to_string(at("home/root/.config/homecloud/pair-code")).unwrap(), "abcdefgh\n");
     // whether the interface holds a device token, never the token
     std::fs::create_dir_all(at("home/root/.config/remarkable")).unwrap();
     std::fs::write(at("home/root/.config/remarkable/xochitl.conf"), "[General]\nUserToken=CHANGE_ME\ndevicetoken=CHANGE_ME\n").unwrap();

@@ -121,11 +121,31 @@ async function pairTablet(id) {
     // a tablet that still holds a device token thinks it is paired: it is disconnected first, then pairs
     const first = r.token === false ? "" : r.token ? "disconnect under Settings, Account, then " : "if it still shows as connected, disconnect under Settings, Account, then ";
     toast.success(r.typed ? `Set up. On the tablet, ${first}pair with the code ${r.code}` : `Set up. On the tablet, ${first}pair under Settings, Account: the code fills in by itself`);
+    waitForPairing(Date.now());
     return true;
   } catch (e) {
     toast.error(e.message);
     return false;
   }
+}
+
+// Pair is done only when the tablet registers: a tablet that has not paired while its code works (5 minutes) is said
+// to have failed, so a Pair never just looks finished.
+const PAIR_WAIT = 5 * 60 * 1000;
+function waitForPairing(since) {
+  const look = async () => {
+    const devices = await apiService.listDevices().catch(() => []);
+    if (devices.some((d) => d.pairedAt && new Date(d.pairedAt).getTime() >= since - 60000)) {
+      toast.success("The tablet is paired");
+      return;
+    }
+    if (Date.now() - since > PAIR_WAIT) {
+      toast.error("The tablet did not pair within 5 minutes. Choose Pair again for a new code");
+      return;
+    }
+    setTimeout(look, 5000);
+  };
+  setTimeout(look, 5000);
 }
 
 // The cloud proxy again, after a software update undid it.
