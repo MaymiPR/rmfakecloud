@@ -1,0 +1,168 @@
+//! The web ui's routes of the tablet link, for admins only. Each action leaves one audit line in the log: who, which
+//! device, which action and how it ended; never an address, a key or a password.
+
+use super::{fingerprint, link_plan, paste_command, private, LinkError, LinkInfo, Secret};
+use crate::api::{Admin, S};
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::net::{IpAddr, SocketAddr};
+
+pub fn routes() -> Router<S> {
+    Router::new()
+        .route("/ui/api/tablets", get(list))
+        .route("/ui/api/tablets/{device}", delete(unlink))
+        .route("/ui/api/tablets/{device}/probe", post(probe))
+        .route("/ui/api/tablets/{device}/link", post(link))
+        .route("/ui/api/tablets/{device}/check", post(check))
+}
+
+fn audit(admin: &Admin, action: &str, device: &str, result: &str) {
+    tracing::info!(target: "audit", "tablet link: {action} of device {device} by {}: {result}", admin.0.uid);
+}
+
+fn info_json(device: &str, i: &LinkInfo) -> Value {
+    json!({"device": device, "address": i.address, "linked": i.linked, "linkedAt": i.linked_at, "version": i.version, "fingerprint": fingerprint(&i.host_key)})
+}
+
+fn failed(e: &LinkError, paste: Option<String>) -> Response {
+    let code = match e {
+        LinkError::NotLinked => StatusCode::NOT_FOUND,
+        LinkError::Unreachable => StatusCode::BAD_GATEWAY,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    let mut body = json!({"error": e.to_string()});
+    if let Some(p) = paste {
+        body["pasteCommand"] = json!(p);
+    }
+    (code, Json(body)).into_response()
+}
+
+/// The device is one of the admin's own paired devices.
+fn own_device(app: &S, admin: &Admin, device: &str) -> Result<(), Response> {
+    let known = super::valid_device(device)
+        && app.db.devices(&admin.0.uid).is_ok_and(|list| list.iter().any(|d| d["id"].as_str() == Some(device)));
+    if known {
+        Ok(())
+    } else {
+        Err((StatusCode::NOT_FOUND, Json(json!({"error": "not one of your paired devices"}))).into_response())
+    }
+}
+
+/// The command to paste, when the key cannot be put on the tablet with the password.
+fn paste(app: &S, device: &str) -> Option<String> {
+    app.links.key_line(device).ok().map(|line| paste_command(device, &line))
+}
+
+async fn list(State(app): State<S>, _a: Admin) -> Response {
+    let links: Vec<Value> = app.links.all().iter().map(|(d, i)| info_json(d, i)).collect();
+    Json(json!({"links": links})).into_response()
+}
+
+#[derive(Deserialize)]
+struct Probe {
+    #[serde(default)]
+    address: String,
+}
+
+/// First contact: the tablet's host key to confirm, what linking writes, and the command to paste instead.
+async fn probe(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(req): Json<Probe>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.probe(&device, &req.address).await {
+        Ok(info) => {
+            audit(&admin, "first contact", &device, "host key kept to be pinned");
+            let mut body = info_json(&device, &info);
+            body["plan"] = json!(link_plan());
+            body["pasteCommand"] = json!(paste(&app, &device));
+            Json(body).into_response()
+        }
+        Err(e) => {
+            audit(&admin, "first contact", &device, &e.to_string());
+            failed(&e, None)
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct LinkForm {
+    #[serde(default)]
+    password: Secret,
+}
+
+/// Whether the password reaches the server privately: over HTTPS, or from a private network (the LAN, or a VPN
+/// such as Tailscale).
+fn private_origin(app: &S, addr: &SocketAddr, headers: &HeaderMap) -> bool {
+    let forwarded_https = app.cfg.trust_proxy
+        && headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).is_some_and(|p| p.split(',').next().map(str::trim) == Some("https"));
+    if app.cfg.tls_cert.is_some() || forwarded_https {
+        return true;
+    }
+    crate::api::ui::client_ip(app, addr, headers).parse::<IpAddr>().is_ok_and(private)
+}
+
+/// Links with the root password, used once. The body is read here, not by the usual JSON reader, so no parse error
+/// can echo the password into the log.
+async fn link(State(app): State<S>, admin: Admin, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(device): Path<String>, body: Bytes) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    if !private_origin(&app, &addr, &headers) {
+        audit(&admin, "link", &device, "refused: the page is neither HTTPS nor on a private network");
+        return failed(&LinkError::Refused("the password would cross an open network: open the web ui over HTTPS or from the LAN".into()), paste(&app, &device));
+    }
+    let Ok(form) = serde_json::from_slice::<LinkForm>(&body) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "the request is not a password form"}))).into_response();
+    };
+    drop(body);
+    match app.links.link(&device, form.password).await {
+        Ok(info) => {
+            audit(&admin, "link", &device, &format!("linked, software {}", info.version));
+            Json(info_json(&device, &info)).into_response()
+        }
+        Err(e) => {
+            audit(&admin, "link", &device, &e.to_string());
+            let offer = matches!(e, LinkError::PasswordRefused | LinkError::Unreachable | LinkError::Failed(_));
+            failed(&e, if offer { paste(&app, &device) } else { None })
+        }
+    }
+}
+
+/// Checks the link with the key: after the pasted command, or to see that it still works.
+async fn check(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.check(&device).await {
+        Ok(info) => {
+            audit(&admin, "check", &device, &format!("linked, software {}", info.version));
+            Json(info_json(&device, &info)).into_response()
+        }
+        Err(e) => {
+            audit(&admin, "check", &device, &e.to_string());
+            failed(&e, None)
+        }
+    }
+}
+
+async fn unlink(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.unlink(&device).await {
+        Ok(removed) => {
+            audit(&admin, "unlink", &device, if removed { "key taken off the tablet" } else { "forgotten here; the key stays on the tablet" });
+            Json(json!({"removedFromTablet": removed})).into_response()
+        }
+        Err(e) => {
+            audit(&admin, "unlink", &device, &e.to_string());
+            failed(&e, None)
+        }
+    }
+}

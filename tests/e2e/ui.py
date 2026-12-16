@@ -399,6 +399,22 @@ with sync_playwright() as p:
     check(True, "devices page lists the paired client")
     check(page.locator("tbody tr").first.locator(".device-status .ig-dot").count() == 1, "each device shows its status with a dot")
     shot("devices")
+    # the tablet link, for an admin: the address comes first; an address outside the private networks is refused
+    # before anything is sent, and an address where nothing answers says so
+    page.locator("tr", has_text="desktop").get_by_role("button", name="Link").click()
+    dialog = page.locator("dialog")
+    dialog.get_by_label("Tablet address").fill("198.51.100.1")
+    dialog.get_by_role("button", name="Connect").click()
+    dialog.get_by_role("alert").wait_for(timeout=15000)
+    check("not on a private network" in dialog.get_by_role("alert").inner_text(), "the link refuses an address outside the private networks")
+    dialog.get_by_label("Tablet address").fill("127.0.0.1:1")
+    dialog.get_by_role("button", name="Connect").click()
+    page.wait_for_function("() => /not reachable/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=15000)
+    check(True, "the link says when the tablet is not reachable")
+    check(dialog.locator("input[type=password]").count() == 0, "the password is asked only once the tablet answered")
+    dialog.get_by_role("button", name="Cancel").click()
+    links = page.evaluate("async () => (await (await fetch('/ui/api/tablets')).json()).links")
+    check(links == [], "no tablet is linked: %s" % links)
     page.locator("tr", has_text="desktop").get_by_role("button", name="Rename").click()
     page.locator("dialog input[type=text]").fill("Work laptop")
     page.get_by_role("button", name="Save name").click()
@@ -828,10 +844,13 @@ with sync_playwright() as p:
     page.get_by_role("button", name="Unpair").first.wait_for(timeout=15000)
     check(page.locator("tr", has_text="Work laptop").count() == 1, "paired devices follow the renamed account")
 
-    # refused on purpose above: a local folder from the web ui, a wrong Obsidian setup URI, a wrong Paprika password
-    unexpected = [b for b in bad if "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b and "400 " + base + "/ui/api/obsidian/connect" not in b and "400 " + base + "/ui/api/paprika/connect" not in b]
+    # refused on purpose above: a local folder from the web ui, a wrong Obsidian setup URI, a wrong Paprika password,
+    # a tablet link to a public address and to an address where nothing answers
+    linked = "/ui/api/tablets/"
+    unexpected = [b for b in bad if "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b and "400 " + base + "/ui/api/obsidian/connect" not in b and "400 " + base + "/ui/api/paprika/connect" not in b
+                  and not (b.startswith(("400 ", "502 ")) and linked in b and b.endswith("/probe"))]
     check(not unexpected, "no failed requests: %s" % unexpected[:5])
-    errors = [e for e in errors if "status of 403" not in e and "status of 401" not in e and "status of 400" not in e]
+    errors = [e for e in errors if "status of 403" not in e and "status of 401" not in e and "status of 400" not in e and "status of 502" not in e]
     check(not errors, "no script errors: %s" % errors[:5])
     browser.close()
 

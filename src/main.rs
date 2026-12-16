@@ -10,6 +10,7 @@ mod events;
 mod hub;
 mod hwr;
 mod integrations;
+mod link;
 mod logging;
 mod mqtt;
 mod notes;

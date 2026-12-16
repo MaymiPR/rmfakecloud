@@ -9,6 +9,11 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **Tablet link:** **Devices**, **Link** gives this server its own SSH key on a reMarkable, limited to the link's
+  dispatcher, so the web ui can run fixed actions on the tablet. The tablet's host key is pinned at first contact,
+  the root password is used once and never kept, writes stay under `/home/root/`, and **Unlink** takes the key off
+  again. Without the password, one command to paste does the same
+  ([remarkable/tablet-link.md](docs/remarkable/tablet-link.md)).
 - **Devices:** **Add a tablet** shows the commands that set a reMarkable up from a computer with this server's setup
   script, which asks before each change: the reMarkable patches, the cloud proxy's hosts entries and certificate,
   and the pairing code. **Repair after update** runs the proxy step again after a software update.
