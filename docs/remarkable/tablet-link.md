@@ -11,20 +11,20 @@ locked before its SSH greeting; a locked tablet that refuses SSH is asked to be 
 
 ## Link a tablet
 
-1. In the web ui, open **Devices** and choose **Link** on the tablet's row.
-2. Type the tablet's address: `10.11.99.1` over USB, or its Wi-Fi address. The server connects and shows the tablet's
-   host key, which it keeps, and what linking writes on the tablet.
+1. In the web ui, open **Devices**, choose the tablet, then **Link**.
+2. Type the tablet's address: `10.11.99.1` over USB, or its address on home Wi-Fi, and choose **Connect**. The server
+   keeps the tablet's host key.
 3. Type the tablet's root password (under **Settings**, **Help**, **About**, **Copyrights and licenses**) and choose
    **Link**. The server uses it once to write the dispatcher and its key, then checks the link with the key alone.
 
-**Check:** the tablet's row says **Linked** with its software version, and **Check link** says the link works.
+**Check:** the tablet's page says **Linked** with its software version, and **Check link** says the link works.
 
-Without the password, **Without the password** shows one command: paste it in an SSH session on the tablet, which
-writes what linking writes, then choose **Check the link**.
+Without the password, **Use a command instead** shows one command: run it in an SSH session on the tablet, which
+writes what linking writes, then choose **Check link**. The command also shows when the tablet refuses the password.
 
 ## Actions
 
-A linked tablet's row in **Devices** has its actions. Each one first says what it reads and writes, and runs only
+A linked tablet's page in **Devices** has its actions. Each one first says what it reads and writes, and runs only
 once that is confirmed; each checks the tablet's software version and that the link on the tablet is this server's.
 
 | Action | What it does |

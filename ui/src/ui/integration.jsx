@@ -14,10 +14,11 @@ import { copy } from "./clientFiles";
 // when something needs a look, hollow and grey while it starts or is off. The words are in its title and its label,
 // so the dot never says it by colour alone. `state` is { mood, title } (see integrationStates.js), or { mood: "off" }.
 const DOT = { ok: "on", paused: "paused", warn: "error", off: "off", "": "off" };
-export function StatusDot({ state, className = "" }) {
+// `still`: inside a button, the dot takes no focus of its own.
+export function StatusDot({ state, className = "", still }) {
   const kind = DOT[state?.mood || ""] || "off";
   const label = `Status: ${state?.title || "off"}`;
-  return <Tip text={label}><span className={`ig-dot ${kind} ${className}`} role="img" aria-label={label} tabIndex={0} /></Tip>;
+  return <Tip text={label}><span className={`ig-dot ${kind} ${className}`} role="img" aria-label={label} tabIndex={still ? undefined : 0} /></Tip>;
 }
 
 // The page of an integration: where it is, its name with how it is doing, and what can be done with all of it.

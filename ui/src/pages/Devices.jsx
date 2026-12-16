@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link, useHistory, useParams } from "react-router-dom";
 import apiService from "../services/api.service";
 import Tip from "../ui/Tip";
 import Icon from "../ui/Icon";
@@ -9,7 +10,7 @@ import { useLiveReload } from "../ui/live";
 import { ago, fullDate } from "../ui/time";
 import { NameDialog } from "./documents/dialogs";
 import { useTablet } from "../ui/clientFiles";
-import { Commands, StatusDot, TabletField, TABLET_HELP } from "../ui/integration";
+import { Commands, Group, Row, StatusDot, TabletField, TABLET_HELP } from "../ui/integration";
 
 // The reMarkable set up from a terminal, folded away: the setup script of this server, copied to the reMarkable's
 // /home, which a software update keeps, so "Repair after update" needs nothing downloaded again.
@@ -35,8 +36,8 @@ function AddTablet({ code }) {
   );
 }
 
-// The tablet link: this server's own SSH key on the tablet, limited to the link's actions. First the address, which
-// pins the tablet's host key; then the root password, used once, or a command to paste on the tablet instead.
+// The tablet link: this server's own SSH key on the tablet, limited to the link's actions. The address first, then
+// the root password, used once; a command to paste on the tablet is there for when the password is not at hand.
 function LinkDialog({ device, onClose, onLinked }) {
   const [address, setAddress] = useState("");
   const [probed, setProbed] = useState(null);
@@ -55,11 +56,7 @@ function LinkDialog({ device, onClose, onLinked }) {
     }
     setBusy(false);
   };
-  const probe = () => run(async () => {
-    const p = await apiService.probeTablet(device.id, address);
-    setProbed(p);
-    setPaste(null);
-  });
+  const probe = () => run(async () => setProbed(await apiService.probeTablet(device.id, address)));
   const done = (info) => {
     toast.success(`Linked, software ${info.version}`);
     onLinked();
@@ -70,43 +67,39 @@ function LinkDialog({ device, onClose, onLinked }) {
     done(await apiService.linkTablet(device.id, pw));
   });
   const check = () => run(async () => done(await apiService.checkTablet(device.id)));
-  const name = device.description || "this tablet";
-  const footer = !probed
-    ? <><button type="button" className="btn" onClick={onClose}>Cancel</button><button type="submit" className="btn primary" disabled={busy || !address.trim()}>Connect</button></>
-    : <><button type="button" className="btn" onClick={onClose}>Cancel</button><button type="submit" className="btn primary" disabled={busy || !password}>Link</button></>;
+  const step = !probed ? "address" : paste ? "paste" : "password";
+  const submit = { address: probe, password: link, paste: check }[step];
+  const primary = { address: ["Connect", !address.trim()], password: ["Link", !password], paste: ["Check link", false] }[step];
+  const footer = <>
+    <button type="button" className="btn" onClick={onClose}>Cancel</button>
+    <button type="submit" className="btn primary" disabled={busy || primary[1]}>{primary[0]}</button>
+  </>;
   return (
-    <Dialog title={`Link ${name}`} onClose={onClose} onSubmit={probed ? link : probe} footer={footer}>
-      <p className="muted">Lets this server run fixed actions on the tablet from here. It puts its own key on the tablet, limited to those actions; Unlink takes it off.</p>
-      {!probed && (
+    <Dialog title={`Link ${device.description || "the tablet"}`} onClose={onClose} onSubmit={submit} footer={footer}>
+      {step === "address" && (
         <label className="field">
           <span>Tablet address</span>
           <input type="text" value={address} autoFocus placeholder="10.11.99.1" onChange={(e) => setAddress(e.target.value)} />
-          <small>{TABLET_HELP} Not a Tailscale address: Tailscale SSH answers there instead of the tablet.</small>
+          <small>10.11.99.1 over USB, or its address on your home Wi-Fi.</small>
         </label>
       )}
-      {probed && (
+      {step === "password" && (
         <>
-          <p>Host key <code className="fingerprint">{probed.fingerprint}</code>, kept: a tablet answering with another key is refused.</p>
-          <p>Linking writes on the tablet:</p>
-          <ul className="link-plan">
-            {probed.plan.steps.map((s) => <li key={s.path}><code>{s.path}</code>: {s.what}</li>)}
-          </ul>
           <label className="field">
-            <span>The tablet's root password</span>
+            <span>Root password</span>
             <input type="password" value={password} autoFocus autoComplete="off" onChange={(e) => setPassword(e.target.value)} />
-            <small>Settings, Help, About, Copyrights and licenses. Used once to put the key on the tablet, never kept.</small>
+            <small>On the tablet: Settings, Help, About, Copyrights and licenses. Used once.</small>
           </label>
+          <button type="button" className="btn quiet small" onClick={() => setPaste(probed.pasteCommand)}>Use a command instead</button>
+        </>
+      )}
+      {step === "paste" && (
+        <>
+          <p>Run this on the tablet over SSH (<code>ssh root@{address.trim()}</code>), then check the link.</p>
+          <Commands label="Command that links the tablet" text={paste} where="" />
         </>
       )}
       {error && <div className="notice error" role="alert">{error}</div>}
-      {(paste || probed?.pasteCommand) && probed && (
-        <details className="fold" open={!!paste}>
-          <summary>Without the password</summary>
-          <p>In an SSH session on the tablet (<code>ssh root@{address.trim() || "10.11.99.1"}</code>), paste this, then check the link:</p>
-          <Commands label="Command that links the tablet" text={paste || probed.pasteCommand} where="" />
-          <p><button type="button" className="btn" onClick={check} disabled={busy}>Check the link</button></p>
-        </details>
-      )}
     </Dialog>
   );
 }
@@ -114,12 +107,138 @@ function LinkDialog({ device, onClose, onLinked }) {
 // A device is shown green while it is connected (its notification socket is open, as the tablet keeps it while
 // awake), or when it used the sync api in the last 15 minutes (an app without the socket).
 const FRESH = 15 * 60 * 1000;
+const status = (d) => {
+  const recent = !!d.lastSeen && Date.now() - new Date(d.lastSeen).getTime() < FRESH;
+  const said = d.connected ? "Connected now" : d.lastSeen ? `Active ${ago(d.lastSeen)}` : "Not active yet";
+  return { mood: d.connected || recent ? "ok" : "off", title: said };
+};
+const nameOf = (d) => d.description || d.id;
+
+// One device on the list: its dot, its name and the way to its page.
+function DeviceRow({ device, onOpen }) {
+  return (
+    <button type="button" className="ob-row ob-nav device-row" onClick={onOpen}>
+      <StatusDot state={status(device)} still />
+      <span className="ob-row-text"><strong>{nameOf(device)}</strong></span>
+      <Icon name="right" />
+    </button>
+  );
+}
+
+// A device's own page: what it is, and what can be done with it; for an admin, the tablet link.
+function DevicePage({ device, admin, link, onLinks, onChanged }) {
+  const history = useHistory();
+  const [renaming, setRenaming] = useState(false);
+  const [linking, setLinking] = useState(false);
+  const name = nameOf(device);
+  const state = status(device);
+
+  const rename = (n) => apiService.renameDevice(device.id, n)
+    .then(() => toast.success(n ? `Renamed to "${n}"` : `Name removed, it shows as "${device.model}" again`))
+    .catch((e) => toast.error(`Could not rename: ${reason(e)}`))
+    .finally(() => { setRenaming(false); onChanged(); });
+  const unpair = async () => {
+    if (!await confirm({ title: `Unpair ${name}?`, text: "It stops syncing until it is paired again.", action: "Unpair", danger: true })) return;
+    apiService.removeDevice(device.id)
+      .then(() => { toast.success(`Unpaired ${name}`); history.push("/devices"); })
+      .catch((e) => toast.error(`Could not unpair: ${reason(e)}`))
+      .finally(onChanged);
+  };
+  const checkLink = () => apiService.checkTablet(device.id)
+    .then((i) => toast.success(`The link works, software ${i.version}`))
+    .catch((e) => toast.error(e.message))
+    .finally(onLinks);
+  // an action shows what it does before it runs
+  const fetchTemplates = async () => {
+    let plan;
+    try {
+      plan = await apiService.tabletActionPlan(device.id, "fetch-templates");
+    } catch (e) {
+      return toast.error(e.message);
+    }
+    const writes = plan.steps.filter((s) => s.kind === "write").map((s) => s.path);
+    const text = writes.length ? `Also changes ${writes.join(", ")} on the tablet.` : "Copies the tablet's templates here. Nothing on the tablet changes.";
+    if (!await confirm({ title: "Fetch templates?", text, action: "Fetch" })) return;
+    toast.info("Fetching templates");
+    apiService.runTabletAction(device.id, "fetch-templates")
+      .then((r) => {
+        toast.success(`Fetched ${r.saved.length} ${r.saved.length === 1 ? "template" : "templates"}`);
+        for (const f of r.refused) toast.error(`${f.file}: ${f.reason}`);
+      })
+      .catch((e) => toast.error(e.message));
+  };
+  const unlink = async () => {
+    if (!await confirm({ title: `Unlink ${name}?`, text: "Takes this server's key off the tablet. Syncing goes on.", action: "Unlink", danger: true })) return;
+    apiService.unlinkTablet(device.id)
+      .then((r) => (r.removedFromTablet ? toast.success("Unlinked") : toast.error("Unlinked here; the tablet was not reachable, so its key stays on it")))
+      .catch((e) => toast.error(e.message))
+      .finally(onLinks);
+  };
+
+  return (
+    <div className="page ob">
+      <div className="page-head">
+        <div>
+          <div className="crumbs" role="heading" aria-level="1">
+            <Link to="/devices">Devices</Link>
+            <span><i>/</i> {name}</span>
+          </div>
+        </div>
+      </div>
+
+      <Group>
+        <Row name="Status" desc={state.title}><StatusDot state={state} /></Row>
+        <Row name="Model" desc={device.model || "Unknown"} />
+        <Row name="Paired" desc={device.pairedAt ? `${ago(device.pairedAt)}, ${fullDate(device.pairedAt)}` : "Before this was tracked"} />
+        <Row name="Device id" desc={<code>{device.id}</code>} />
+      </Group>
+
+      {admin && (
+        <Group heading="Tablet link">
+          {!link && (
+            <Row name="Not linked" desc="Lets this server fetch templates from the tablet.">
+              <button className="btn primary" onClick={() => setLinking(true)}>Link</button>
+            </Row>
+          )}
+          {link && (
+            <>
+              <Row name="Linked" desc={`Software ${link.version}`}>
+                <button className="btn" onClick={checkLink}>Check link</button>
+              </Row>
+              <Row name="Templates" desc="Copy the tablet's templates to this server.">
+                <button className="btn" onClick={fetchTemplates}>Fetch templates</button>
+              </Row>
+              <Row name="Unlink" desc="Takes this server's key off the tablet.">
+                <button className="btn danger" onClick={unlink}>Unlink</button>
+              </Row>
+            </>
+          )}
+        </Group>
+      )}
+
+      <Group heading="Device">
+        <Row name="Name" desc={device.named ? `Shown here instead of "${device.model}"` : "Shown as its model"}>
+          <button className="btn" onClick={() => setRenaming(true)}>Rename</button>
+        </Row>
+        <Row name="Unpair" desc="It stops syncing until it is paired again.">
+          <button className="btn danger" onClick={unpair}>Unpair</button>
+        </Row>
+      </Group>
+
+      {linking && <LinkDialog device={device} onClose={() => setLinking(false)} onLinked={() => { setLinking(false); onLinks(); }} />}
+      {renaming && (
+        <NameDialog title="Rename device" label="Name" action="Save name" allowEmpty initial={device.named ? device.description : ""}
+          hint={`Leave empty to show "${device.model}".`} onClose={() => setRenaming(false)} onSave={rename} />
+      )}
+    </div>
+  );
+}
 
 export default function Devices() {
+  const { deviceId } = useParams();
+  const history = useHistory();
   const [code, setCode] = useState("");
   const [devices, setDevices] = useState(null);
-  const [renaming, setRenaming] = useState(null);
-  const [linking, setLinking] = useState(null);
   const [links, setLinks] = useState({});
   const { state: { user } } = useAuthState();
   const admin = !!user && !!user.Roles && user.Roles[0] === "Admin";
@@ -148,53 +267,21 @@ export default function Devices() {
     return () => clearInterval(id);
   }, []);
 
-  const unpair = async (d) => {
-    const name = d.description || "this device";
-    if (!await confirm({ title: `Unpair ${name}?`, text: "It stops syncing until it is paired again with a new code. Documents on it stay.", action: "Unpair", danger: true })) return;
-    apiService.removeDevice(d.id)
-      .then(() => toast.success(`Unpaired ${name}`))
-      .catch((e) => toast.error(`Could not unpair: ${reason(e)}`))
-      .finally(load);
-  };
-
-  const checkLink = (d) => apiService.checkTablet(d.id)
-    .then((i) => toast.success(`The link works, software ${i.version}`))
-    .catch((e) => toast.error(e.message))
-    .finally(loadLinks);
-  // An action says what it reads and writes before it runs.
-  const fetchTemplates = async (d) => {
-    let plan;
-    try {
-      plan = await apiService.tabletActionPlan(d.id, "fetch-templates");
-    } catch (e) {
-      return toast.error(e.message);
+  if (deviceId) {
+    if (!devices) return <div className="page" />;
+    const device = devices.find((d) => d.id === deviceId);
+    if (!device) {
+      return (
+        <div className="page">
+          <div className="empty"><strong>This device is not paired</strong><Link to="/devices">All devices</Link></div>
+        </div>
+      );
     }
-    const said = plan.steps.map((s) => (s.kind === "read" ? `Reads ${s.path}: ${s.what}.` : s.kind === "write" ? `Writes ${s.path}: ${s.what}.` : `Keeps ${s.what}.`));
-    const writes = plan.steps.some((s) => s.kind === "write");
-    if (!await confirm({ title: `Fetch the templates of ${d.description || "this tablet"}?`, text: [...said, writes ? "" : "Nothing on the tablet changes."].join(" ").trim(), action: "Fetch templates" })) return;
-    toast.info("Fetching the templates");
-    apiService.runTabletAction(d.id, "fetch-templates")
-      .then((r) => {
-        toast.success(`Fetched ${r.saved.length} ${r.saved.length === 1 ? "template" : "templates"}`);
-        for (const f of r.refused) toast.error(`${f.file}: ${f.reason}`);
-      })
-      .catch((e) => toast.error(e.message));
-  };
-  const unlink = async (d) => {
-    if (!await confirm({ title: `Unlink ${d.description || "this tablet"}?`, text: "Takes this server's key off the tablet. Syncing is not changed.", action: "Unlink", danger: true })) return;
-    apiService.unlinkTablet(d.id)
-      .then((r) => (r.removedFromTablet ? toast.success("Unlinked") : toast.error("Unlinked here; the tablet was not reachable, so its key stays on it until it is linked again")))
-      .catch((e) => toast.error(e.message))
-      .finally(loadLinks);
-  };
-
-  const rename = (d, name) => apiService.renameDevice(d.id, name)
-    .then(() => toast.success(name ? `Renamed to "${name}"` : `Name removed, it shows as "${d.model}" again`))
-    .catch((e) => toast.error(`Could not rename: ${reason(e)}`))
-    .finally(() => { setRenaming(null); load(); });
+    return <DevicePage device={device} admin={admin} link={links[device.id]} onLinks={loadLinks} onChanged={load} />;
+  }
 
   return (
-    <div className="page">
+    <div className="page ob">
       <div className="page-head">
         <div>
           <h1>Devices</h1>
@@ -204,36 +291,9 @@ export default function Devices() {
 
       {devices && devices.length === 0 && <div className="empty"><strong>Nothing is paired yet</strong>Pair a tablet with the code below.</div>}
       {devices && devices.length > 0 && (
-        <table className="ruled">
-          <thead><tr><th>Device</th><th /></tr></thead>
-          <tbody>
-            {devices.map((d) => {
-              const recent = !!d.lastSeen && Date.now() - new Date(d.lastSeen).getTime() < FRESH;
-              const online = d.connected || recent;
-              const said = d.connected ? "Connected now" : d.lastSeen ? `Active ${ago(d.lastSeen)}, ${fullDate(d.lastSeen)}` : "Not active yet";
-              const paired = d.pairedAt ? `paired ${ago(d.pairedAt)}` : "paired before this was tracked";
-              return (
-                <tr key={d.id}>
-                  <td>
-                    <span className="name-cell device-name">
-                      <StatusDot state={online ? { mood: "ok", title: `${said}; ${paired}` } : { mood: "off", title: `${said}; ${paired}` }} />
-                      <Tip text={d.id}><span>{d.description || d.id}{d.named && <small className="muted"> ({d.model})</small>}</span></Tip>
-                    </span>
-                    {links[d.id] && <Tip text={`Host key ${links[d.id].fingerprint}`}><small className="muted device-link">Linked, software {links[d.id].version}</small></Tip>}
-                  </td>
-                  <td className="row-actions">
-                    {admin && !links[d.id] && <button className="btn small" onClick={() => setLinking(d)}>Link</button>}
-                    {admin && links[d.id] && <button className="btn small" onClick={() => fetchTemplates(d)}>Fetch templates</button>}
-                    {admin && links[d.id] && <button className="btn small" onClick={() => checkLink(d)}>Check link</button>}
-                    {admin && links[d.id] && <button className="btn small" onClick={() => unlink(d)}>Unlink</button>}
-                    <button className="btn small" onClick={() => setRenaming(d)}>Rename</button>
-                    <button className="btn small danger" onClick={() => unpair(d)}>Unpair</button>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <Group>
+          {devices.map((d) => <DeviceRow key={d.id} device={d} onOpen={() => history.push(`/devices/${encodeURIComponent(d.id)}`)} />)}
+        </Group>
       )}
 
       <h2>Add a device</h2>
@@ -244,13 +304,6 @@ export default function Devices() {
       </div>
 
       <AddTablet code={code} />
-
-      {linking && <LinkDialog device={linking} onClose={() => setLinking(null)} onLinked={() => { setLinking(null); loadLinks(); }} />}
-      {renaming && (
-        <NameDialog title="Rename device" label="Name" action="Save name" allowEmpty initial={renaming.named ? renaming.description : ""}
-          hint={`Shown here. Leave empty to show "${renaming.model}". The device itself is not changed.`}
-          onClose={() => setRenaming(null)} onSave={(name) => rename(renaming, name)} />
-      )}
     </div>
   );
 }
