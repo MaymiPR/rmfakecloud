@@ -9,6 +9,20 @@ the dispatcher's named actions, whatever the server sends. The link needs the ta
 SSH must be on: over USB, or on Wi-Fi with developer mode on the Paper Pro family. The tablet says whether it is
 locked before its SSH greeting; a locked tablet that refuses SSH is asked to be unlocked first.
 
+## Add a tablet
+
+A tablet is linked before it is paired, so a new tablet needs no setup by hand.
+
+1. In the web ui, open **Devices** and choose **Add a tablet**.
+2. Link it, as below from step 2.
+3. Choose **Pair**, and confirm **Pair and restart**. The server writes its two interface patches (when xovi is
+   there), a pairing code and the cloud proxy's installer, then runs the installer, which changes the system files
+   below and restarts the tablet's interface.
+
+**Check:** once the interface is back, the tablet pairs with the code and shows in **Devices** under its model's
+name; its link is the device's now. Until then it shows as **Not paired yet**, with **Pair** and **Remove**. Without
+xovi, the pairing code shows after **Pair**: type it on the tablet under **Settings**, **Account**.
+
 ## Link a tablet
 
 1. In the web ui, open **Devices**, choose the tablet, then **Link**.
@@ -29,11 +43,31 @@ once that is confirmed; each checks the tablet's software version and that the l
 
 | Action | What it does |
 |---|---|
+| **Pair** | For a tablet added with **Add a tablet**: the patches, a pairing code into `/home/root/.config/homecloud/pair-code`, the cloud proxy's installer, then the installer run (below) |
+| **Re-apply** | Runs the cloud proxy's installer again, after a software update replaced the hosts file and the trust store |
+| **Install patches** | Writes this server's two interface patches (the Home cloud page and pairing) into `/home/root/xovi/exthome/qt-resource-rebuilder/`, then asks whether to restart the interface, which loads them |
 | **Fetch templates** | Reads the tablet's page templates (`/usr/share/remarkable/templates/*.template`) and keeps each valid one in this server's templates folder, as **Users and server**, **Page templates** does. Nothing on the tablet changes |
 | **Check link** | Asks the dispatcher whether the link works, and the tablet's software version |
 | **Unlink** | Takes the key off the tablet (see below) |
 
-A link made by an older version of this server says so: link the tablet again to update its dispatcher.
+The cloud proxy's installer is a release of [ddvk/rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy)
+(MIT): `installer-rmpro.sh` for the Paper Pro family, `installer-rm12.sh` for reMarkable 1 and 2. The server
+downloads it from that release when the tablet does not have it, checks it against the sha256 pinned in
+[`src/link/proxy.rs`](../../src/link/proxy.rs), and the dispatcher checks the same sums before it keeps it as
+`/home/root/rmfakecloud/install.sh`. Neither this repository nor the image carries it. A server without internet
+says so, and the installer is put on the tablet by hand, as under **Add a tablet from a computer** in
+[Setup](setup.md).
+
+Pair and **Re-apply** run `/home/root/rmfakecloud/install.sh install <address>`, with the address the web ui is
+opened at; the dispatcher refuses an address the proxy answers for itself. It writes `/etc/hosts`, `/etc/systemd/system/rmfakecloud-proxy.service`,
+`/usr/local/share/ca-certificates/ca.crt` and the trust store in `/etc/ssl/certs/`, and restarts the interface; where
+Vellum is installed, `/home/root/.vellum/bin/mount-restore` then makes the system partition read-only again.
+
+The interface restarts only when its question is answered **Restart**, and only when it started at most twice in the
+last 10 minutes; the server counts the starts first, and the dispatcher counts them again just before it restarts.
+
+A link made by an older version of this server keeps **Check link** and **Fetch templates**; the other actions
+ask to link the tablet again, which updates its dispatcher.
 
 ## What is kept, and where
 
@@ -47,6 +81,7 @@ A link made by an older version of this server says so: link the tablet again to
 | `tablets/<device>/id_ed25519` | The server's private key for this tablet, readable by the server alone (0600, in a 0700 folder) |
 | `tablets/<device>/id_ed25519.pub` | Its public half |
 | `tablets/<device>/link.json` | The address, the pinned host key, when it was linked and the tablet's software version |
+| `tablets/new-<id>/` | A tablet added and not paired yet, with who added it and the pairing code it waits for; it becomes `tablets/<device>/` when the tablet pairs with that code |
 
 The password is never written or logged. The log has one audit line for each action: who, which device, which action
 and how it ended, without addresses, keys or passwords.
@@ -59,8 +94,11 @@ and how it ended, without addresses, keys or passwords.
   may be opened over Tailscale to link a tablet that is at home.
 - **Host key:** the key seen at first contact is pinned. A tablet that answers with another key is refused: unlink
   and link again, after making sure it is the same tablet.
-- **Writes:** an action writes only under `/home/root/`, and never under the paths of the bootloader, the partitions,
-  the A/B slots, the update mechanism or the firmware; a plan with any other write fails before it starts.
+- **Writes:** an action writes only under `/home/root/`, and the cloud proxy's installer only its files above; never
+  under the paths of the bootloader, the partitions, the A/B slots, the update mechanism or the firmware. A plan with
+  any other write fails before it starts.
+- **Restarts:** nothing restarts the interface on its own; a restart is asked for, and refused after more than two
+  starts in 10 minutes.
 - **Software:** the link checks the tablet's version and refuses one it was not checked on (today 3.29).
 - **Unlink** removes the key from the tablet, and the dispatcher when no other server's key uses it, then forgets the
   link. When the tablet is not reachable the link is forgotten here and the key stays on the tablet until it is

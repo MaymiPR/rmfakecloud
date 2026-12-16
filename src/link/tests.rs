@@ -14,6 +14,17 @@ struct State {
     keys: Vec<PublicKey>,
     /// every command run with the password, and its input
     ran: Vec<(String, String)>,
+    /// the patches the dispatcher wrote, by name
+    patches: Vec<(String, String)>,
+    /// the interface's starts in the last 10 minutes
+    starts: u32,
+    restarted: u32,
+    /// the pairing code written, and the address the proxy was installed for
+    code: String,
+    proxy: String,
+    /// the sha256 of the proxy's installer on the tablet, and whether one was written
+    installer: String,
+    installer_written: bool,
 }
 
 #[derive(Clone)]
@@ -47,6 +58,48 @@ impl Tablet {
                 "unlink" => {
                     self.state.lock().unwrap().keys.clear();
                     (0, "homecloud-link unlinked\n".into(), String::new())
+                }
+                "starts" => (0, format!("homecloud-link starts {}\n", self.state.lock().unwrap().starts), String::new()),
+                "restart" => {
+                    let mut st = self.state.lock().unwrap();
+                    if st.starts > MOST_STARTS {
+                        return (3, String::new(), "homecloud-link: the interface started too often\n".into());
+                    }
+                    st.starts += 1;
+                    st.restarted += 1;
+                    (0, "homecloud-link restarted\n".into(), String::new())
+                }
+                "installed" => {
+                    let st = self.state.lock().unwrap();
+                    (0, format!("homecloud-link installed {}\n", if st.installer.is_empty() { "none" } else { &st.installer }), String::new())
+                }
+                "installer" => {
+                    let mut st = self.state.lock().unwrap();
+                    st.installer = super::proxy::sha256(input);
+                    st.installer_written = true;
+                    (0, "homecloud-link written /home/root/rmfakecloud/install.sh\n".into(), String::new())
+                }
+                c if c.starts_with("code ") => {
+                    self.state.lock().unwrap().code = c.trim_start_matches("code ").to_string();
+                    (0, "homecloud-link written /home/root/.config/homecloud/pair-code\n".into(), String::new())
+                }
+                c if c.starts_with("proxy ") => {
+                    let mut st = self.state.lock().unwrap();
+                    if st.starts > MOST_STARTS {
+                        return (3, String::new(), "homecloud-link: the interface started too often\n".into());
+                    }
+                    st.proxy = c.trim_start_matches("proxy ").to_string();
+                    st.starts += 1;
+                    st.restarted += 1;
+                    (0, "homecloud-link proxy installed\n".into(), String::new())
+                }
+                c if c.starts_with("patch ") => {
+                    let name = c.trim_start_matches("patch ");
+                    if !["homecloud-3.29.qmd", "pairing-3.29.qmd"].contains(&name) {
+                        return (2, String::new(), "homecloud-link: not a patch of the link\n".into());
+                    }
+                    self.state.lock().unwrap().patches.push((name.to_string(), String::from_utf8_lossy(input).into_owned()));
+                    (0, format!("homecloud-link written {XOVI_PATCHES}/{name}\n"), String::new())
                 }
                 _ => (2, String::new(), "homecloud-link: not an action of the link\n".into()),
             };
@@ -275,7 +328,8 @@ fn a_write_outside_the_allowed_places_fails_the_plan() {
         assert!(check_write(path).is_ok(), "{path}");
     }
     for path in [
-        "/etc/hosts",
+        "/etc/shadow",
+        "/etc/ssl/openssl.cnf",
         "/usr/bin/xochitl",
         "/home/root",
         "/home/root/../../boot/x",
@@ -291,8 +345,8 @@ fn a_write_outside_the_allowed_places_fails_the_plan() {
     ] {
         assert!(check_write(path).is_err(), "{path}");
     }
-    let plan = Plan { action: "test", steps: vec![link_plan().steps[0].clone(), Step::Write { path: "/etc/hosts".into(), what: "x".into() }] };
-    assert!(plan.check().unwrap_err().contains("/etc/hosts"));
+    let plan = Plan { action: "test", steps: vec![link_plan().steps[0].clone(), Step::Write { path: "/etc/passwd".into(), what: "x".into() }] };
+    assert!(plan.check().unwrap_err().contains("/etc/passwd"));
 }
 
 #[test]
@@ -332,11 +386,11 @@ async fn the_tablet_s_templates_are_fetched() {
     let templates = data.path().join("templates");
     let links = Links::new(data.path());
     let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
-    assert_eq!(links.run(DEVICE, Action::FetchTemplates, &templates).await.unwrap_err(), LinkError::NotLinked);
+    assert_eq!(links.run(DEVICE, Action::FetchTemplates, &Input { templates: templates.clone(), ..Input::default() }).await.unwrap_err(), LinkError::NotLinked);
     links.probe(DEVICE, &address).await.unwrap();
     links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let written = state.lock().unwrap().ran.len();
-    let result = links.run(DEVICE, Action::FetchTemplates, &templates).await.unwrap();
+    let result = links.run(DEVICE, Action::FetchTemplates, &Input { templates: templates.clone(), ..Input::default() }).await.unwrap();
     assert_eq!(result["saved"], serde_json::json!(["Lines"]));
     let refused: Vec<&str> = result["refused"].as_array().unwrap().iter().map(|r| r["file"].as_str().unwrap()).collect();
     assert_eq!(refused, ["Broken.template", "notes.txt"]);
@@ -431,4 +485,114 @@ async fn the_greeting_skips_the_lines_before_the_identification() {
     let long = vec![b'x'; 10_000];
     let mut r: &[u8] = &long;
     assert_eq!(greeting(&mut r).await.0, Greeting::Missing);
+}
+
+#[tokio::test]
+async fn the_patches_are_installed_and_the_interface_restarts_only_within_the_limit() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let ran = state.lock().unwrap().ran.len();
+
+    let plan = Action::InstallPatches.plan();
+    assert!(plan.check().is_ok());
+    let paths: Vec<String> = plan.steps.iter().map(|s| match s { Step::Write { path, .. } => path.clone(), _ => panic!("{s:?}") }).collect();
+    assert_eq!(paths, [format!("{XOVI_PATCHES}/homecloud-3.29.qmd"), format!("{XOVI_PATCHES}/pairing-3.29.qmd")]);
+
+    let result = links.run(DEVICE, Action::InstallPatches, &Input::default()).await.unwrap();
+    assert_eq!(result["written"].as_array().unwrap().len(), 2);
+    {
+        let st = state.lock().unwrap();
+        assert_eq!(st.patches.len(), 2);
+        for ((name, body), (want, text)) in st.patches.iter().zip(crate::tablet::PATCHES) {
+            assert_eq!((name.as_str(), body.as_str()), (*want, *text));
+        }
+        assert_eq!(st.ran.len(), ran, "the patches go through the dispatcher, not a shell");
+        assert_eq!(st.restarted, 0, "installing the patches restarts nothing");
+    }
+
+    // two starts in the last 10 minutes: one more is allowed
+    state.lock().unwrap().starts = 2;
+    assert_eq!(links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap()["restarted"], true);
+    assert_eq!(state.lock().unwrap().restarted, 1);
+    // now three: refused, and nothing restarts
+    assert_eq!(links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap_err(), LinkError::Restarts(3));
+    assert_eq!(state.lock().unwrap().restarted, 1);
+    assert!(LinkError::Restarts(3).to_string().contains("restart it later"));
+    assert_eq!(Action::from_name("install-patches"), Some(Action::InstallPatches));
+    assert_eq!(Action::from_name("restart"), Some(Action::Restart));
+}
+
+#[tokio::test]
+async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    let id = links.create("admin").unwrap();
+    assert!(unpaired(&id) && valid_device(&id) && links.info(&id).unwrap().owner == "admin");
+    links.probe(&id, &address).await.unwrap();
+    assert_eq!(links.info(&id).unwrap().owner, "admin", "first contact keeps who began the link");
+    let linked = links.link(&id, Secret::new(PASSWORD)).await.unwrap();
+    assert!(linked.linked && linked.dispatcher == DISPATCHER_VERSION);
+
+    let plan = Action::Pair.plan_for("http://192.0.2.10:3000");
+    assert!(plan.check().is_ok(), "{plan:?}");
+    let input = Input { code: "abcdefgh".into(), upstream: "http://192.0.2.10:3000".into(), ..Input::default() };
+    // an address the proxy answers for itself is refused before anything is written
+    let bad = Input { upstream: "https://local.appspot.com".into(), ..Input::default() };
+    assert!(matches!(links.run(&id, Action::Pair, &bad).await, Err(LinkError::Refused(_))));
+    assert!(state.lock().unwrap().code.is_empty());
+    // past the restart limit Pair writes nothing
+    state.lock().unwrap().starts = MOST_STARTS + 1;
+    assert_eq!(links.run(&id, Action::Pair, &input).await.unwrap_err(), LinkError::Restarts(MOST_STARTS + 1));
+    assert!(state.lock().unwrap().code.is_empty() && state.lock().unwrap().patches.is_empty());
+    state.lock().unwrap().starts = 0;
+    // the tablet has the pinned installer already: it is not downloaded or written again
+    state.lock().unwrap().installer = super::proxy::for_board("reMarkable Chiappa").unwrap().1.to_string();
+    let result = links.run(&id, Action::Pair, &input).await.unwrap();
+    assert_eq!(result["written"].as_array().unwrap().len(), 2);
+    assert_eq!(result["installer"], false);
+    {
+        let st = state.lock().unwrap();
+        assert!(!st.installer_written);
+        assert_eq!(st.code, "abcdefgh");
+        assert_eq!((st.proxy.as_str(), st.restarted), ("http://192.0.2.10:3000", 1));
+    }
+
+    // the tablet pairs with that code: the link is the device's now, and its key keeps its first tag
+    assert!(!links.paired("zzzzzzzz", "RM03A0000000000"), "another code is not this link's");
+    assert!(links.paired("abcdefgh", "RM03A0000000000"));
+    assert!(links.info(&id).is_none());
+    let joined = links.info("RM03A0000000000").unwrap();
+    assert!(joined.linked && joined.owner.is_empty() && joined.pair_code.is_empty());
+    assert!(links.key_line("RM03A0000000000").unwrap().ends_with(&format!("rmfakecloud-link-{id}")));
+    assert!(links.check("RM03A0000000000").await.unwrap().linked, "the same key still works");
+    assert!(!links.paired("abcdefgh", "RM03B0000000000"), "a code joins once");
+}
+
+#[tokio::test]
+async fn a_link_with_the_older_dispatcher_keeps_working_and_asks_again_for_the_new_actions() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet_with(host_key(1), "SSH-2.0-dropbear_2025.89", false, 2).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    let linked = links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    assert!(linked.linked && linked.dispatcher == 2);
+    let templates = data.path().join("templates");
+    assert!(links.run(DEVICE, Action::FetchTemplates, &Input { templates, ..Input::default() }).await.is_ok());
+    assert_eq!(links.run(DEVICE, Action::InstallPatches, &Input::default()).await.unwrap_err(), LinkError::Outdated);
+    assert!(state.lock().unwrap().patches.is_empty());
+}
+
+#[test]
+fn the_proxy_writes_only_its_own_system_files() {
+    let plan = Action::Reapply.plan_for("http://192.0.2.10:3000");
+    assert!(plan.check().is_ok(), "{plan:?}");
+    assert_eq!(plan.steps.iter().filter(|s| matches!(s, Step::Write { path, .. } if !path.starts_with("/home/root/"))).count(), 4);
+    assert!(Action::Pair.plan_for("http://192.0.2.10:3000").check().is_ok());
+    for bad in ["/etc/passwd", "/etc/shadow", "/usr/bin/xochitl", "/etc/ssl/../shadow", "/etc/hostsx"] {
+        assert!(check_write(bad).is_err(), "{bad}");
+    }
 }

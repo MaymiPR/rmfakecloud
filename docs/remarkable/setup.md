@@ -119,6 +119,12 @@ It never touches the bootloader, the partitions, the update mechanism or the fir
 step 2 only, `sh /home/root/homecloud-setup.sh --repair`: a software update replaces the hosts file and the
 certificate store, and keeps `/home`.
 
+Two options run it without questions, for the cloud only (never rMPaprika's sidebar entry):
+
+- `--plan` prints each change it would make and makes none;
+- `--yes` makes the changes under `/home/root` (the patches and the pairing code) without asking, and leaves the
+  proxy's step, which writes system files, for a run that asks.
+
 ### Without typing the code
 
 [`tablet/pairing-3.29.qmd`](../../tablet/pairing-3.29.qmd) lets the reMarkable's **Pair your device** page, on

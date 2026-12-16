@@ -9,6 +9,16 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **Add a tablet:** **Devices** links a new tablet first, then **Pair** writes the patches, a pairing code and the
+  cloud proxy's installer (a pinned release of ddvk/rmfakecloud-proxy, downloaded and checked against its sha256),
+  then runs it after a question that says it changes system files and restarts the interface. The link becomes the
+  paired device's. **Re-apply** runs the installer again after a software update.
+- **Install patches:** a linked tablet's page installs this server's interface patches (the Home cloud page and
+  pairing) through the link, then asks whether to restart the interface; the restart is refused after more than two
+  starts in 10 minutes. Linking a tablet again updates its dispatcher, which these actions need.
+- **Setup script:** `--plan` prints what it would change and changes nothing; `--yes` makes the changes under
+  `/home/root` without asking and leaves the proxy's step for a run that asks. Both set up the cloud only.
+
 - **Tablet link:** **Devices**, **Link** gives this server its own SSH key on a reMarkable, limited to the link's
   dispatcher, so the web ui can run fixed actions on the tablet. The tablet's host key is pinned at first contact,
   the root password is used once and never kept, writes stay under `/home/root/`, and **Unlink** takes the key off
@@ -103,6 +113,10 @@ content. The history of the original project before this fork is in its
   menu; the note stays in the vault and no longer syncs.
 
 ### Improved
+
+- **Device page:** Status first, then Model and Device id side by side; the Paired row is gone.
+- **Page templates:** one line points to **Fetch templates** on a linked tablet's page instead of a command; the
+  command stays in [INSTALL.md](docs/INSTALL.md#page-templates).
 
 - **Devices:** a reMarkable is named by its model, as "reMarkable Paper Pro Move": from the board the tablet link
   reads on it, or else from its serial's prefix; "reMarkable" when neither tells. A tablet linked before this tells

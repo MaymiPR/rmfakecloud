@@ -1,7 +1,7 @@
 //! The web ui's routes of the tablet link, for admins only. Each action leaves one audit line in the log: who, which
 //! device, which action and how it ended; never an address, a key or a password.
 
-use super::{fingerprint, link_plan, paste_command, private, Action, LinkError, LinkInfo, Secret};
+use super::{fingerprint, link_plan, paste_command, private, unpaired, Action, Input, LinkError, LinkInfo, Secret, DISPATCHER_VERSION};
 use crate::api::{Admin, S};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
@@ -15,7 +15,7 @@ use std::net::{IpAddr, SocketAddr};
 
 pub fn routes() -> Router<S> {
     Router::new()
-        .route("/ui/api/tablets", get(list))
+        .route("/ui/api/tablets", get(list).post(create))
         .route("/ui/api/tablets/{device}", delete(unlink))
         .route("/ui/api/tablets/{device}/probe", post(probe))
         .route("/ui/api/tablets/{device}/link", post(link))
@@ -28,7 +28,14 @@ fn audit(admin: &Admin, action: &str, device: &str, result: &str) {
 }
 
 fn info_json(device: &str, i: &LinkInfo) -> Value {
-    json!({"device": device, "address": i.address, "linked": i.linked, "linkedAt": i.linked_at, "version": i.version, "fingerprint": fingerprint(&i.host_key)})
+    json!({
+        "device": device, "address": i.address, "linked": i.linked, "linkedAt": i.linked_at, "version": i.version,
+        "fingerprint": fingerprint(&i.host_key), "product": crate::product::name("remarkable", device, &i.board),
+        // made before pairing: it waits for Pair
+        "unpaired": unpaired(device),
+        // its dispatcher has every action; an older one does Check link and Fetch templates only
+        "current": i.dispatcher >= DISPATCHER_VERSION,
+    })
 }
 
 fn failed(e: &LinkError, paste: Option<String>) -> Response {
@@ -44,10 +51,14 @@ fn failed(e: &LinkError, paste: Option<String>) -> Response {
     (code, Json(body)).into_response()
 }
 
-/// The device is one of the admin's own paired devices.
+/// The device is one of the admin's own paired devices, or a link the admin made for a tablet not paired yet.
 fn own_device(app: &S, admin: &Admin, device: &str) -> Result<(), Response> {
     let known = super::valid_device(device)
-        && app.db.devices(&admin.0.uid).is_ok_and(|list| list.iter().any(|d| d["id"].as_str() == Some(device)));
+        && if unpaired(device) {
+            app.links.info(device).is_some_and(|i| i.owner == admin.0.uid)
+        } else {
+            app.db.devices(&admin.0.uid).is_ok_and(|list| list.iter().any(|d| d["id"].as_str() == Some(device)))
+        };
     if known {
         Ok(())
     } else {
@@ -57,12 +68,29 @@ fn own_device(app: &S, admin: &Admin, device: &str) -> Result<(), Response> {
 
 /// The command to paste, when the key cannot be put on the tablet with the password.
 fn paste(app: &S, device: &str) -> Option<String> {
-    app.links.key_line(device).ok().map(|line| paste_command(device, &line))
+    app.links.key_line(device).ok().map(|line| paste_command(&app.links.tag_id(device), &line))
 }
 
-async fn list(State(app): State<S>, _a: Admin) -> Response {
-    let links: Vec<Value> = app.links.all().iter().map(|(d, i)| info_json(d, i)).collect();
+async fn list(State(app): State<S>, admin: Admin) -> Response {
+    let links: Vec<Value> = app.links.all().iter().filter(|(d, i)| !unpaired(d) || i.owner == admin.0.uid).map(|(d, i)| info_json(d, i)).collect();
     Json(json!({"links": links})).into_response()
+}
+
+/// A link for a tablet that is not paired yet: Devices, Add a tablet. Its id stands for the tablet until it pairs.
+async fn create(State(app): State<S>, admin: Admin) -> Response {
+    // a link begun and never finished is dropped when the next one begins
+    for (id, i) in app.links.all() {
+        if unpaired(&id) && i.owner == admin.0.uid && !i.linked {
+            app.links.forget(&id);
+        }
+    }
+    match app.links.create(&admin.0.uid) {
+        Ok(id) => {
+            audit(&admin, "add", &id, "begun");
+            Json(json!({"device": id})).into_response()
+        }
+        Err(e) => failed(&e, None),
+    }
 }
 
 #[derive(Deserialize)]
@@ -153,28 +181,45 @@ async fn check(State(app): State<S>, admin: Admin, Path(device): Path<String>) -
 }
 
 /// What an action reads and writes, shown before it runs.
-async fn plan(State(app): State<S>, admin: Admin, Path((device, action)): Path<(String, String)>) -> Response {
+async fn plan(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((device, action)): Path<(String, String)>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
     match Action::from_name(&action) {
-        Some(a) => Json(json!(a.plan())).into_response(),
+        Some(a) => Json(json!(a.plan_for(&crate::tablet::upstream(&app, &headers)))).into_response(),
         None => (StatusCode::NOT_FOUND, Json(json!({"error": "not an action of the link"}))).into_response(),
     }
 }
 
-async fn act(State(app): State<S>, admin: Admin, Path((device, action)): Path<(String, String)>) -> Response {
+async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((device, action)): Path<(String, String)>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
     let Some(a) = Action::from_name(&action) else {
         return (StatusCode::NOT_FOUND, Json(json!({"error": "not an action of the link"}))).into_response();
     };
-    match app.links.run(&device, a, &crate::pages::templates_dir()).await {
+    let mut input = Input { templates: crate::pages::templates_dir(), upstream: crate::tablet::upstream(&app, &headers), ..Input::default() };
+    if a == Action::Pair {
+        // the code the tablet pairs with, for the admin's own account
+        input.code = match app.st.get_user(&admin.0.uid) {
+            Ok(user) => app.codes.new_code(&user.id),
+            Err(e) => return failed(&LinkError::Failed(e.to_string()), None),
+        };
+    }
+    match app.links.run(&device, a, &input).await {
         Ok(result) => {
-            let saved = result["saved"].as_array().map_or(0, Vec::len);
-            let refused = result["refused"].as_array().map_or(0, Vec::len);
-            audit(&admin, a.name(), &device, &format!("done: {saved} kept, {refused} refused"));
+            let said = match a {
+                Action::FetchTemplates => {
+                    let saved = result["saved"].as_array().map_or(0, Vec::len);
+                    let refused = result["refused"].as_array().map_or(0, Vec::len);
+                    format!("done: {saved} kept, {refused} refused")
+                }
+                Action::InstallPatches => format!("done: wrote {}", result["written"].as_array().map_or(0, Vec::len)),
+                Action::Restart => "done: the interface restarted".to_string(),
+                Action::Pair => format!("done: {} patches, a pairing code and the cloud proxy", result["written"].as_array().map_or(0, Vec::len)),
+                Action::Reapply => "done: the cloud proxy".to_string(),
+            };
+            audit(&admin, a.name(), &device, &said);
             Json(result).into_response()
         }
         Err(e) => {

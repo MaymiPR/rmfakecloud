@@ -1448,6 +1448,13 @@ dialog.sheet .sheet-text {
   color: var(--ink-soft);
 }
 
+/* two details side by side in one row, each taking half */
+.ob-row-pair > .ob-row-text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .ob-row-control {
   display: flex;
   align-items: center;

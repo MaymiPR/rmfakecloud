@@ -140,6 +140,8 @@ async fn new_device(State(app): State<S>, body: Bytes) -> Response {
         return status(StatusCode::BAD_REQUEST);
     };
     tracing::info!("pairing device {} ({}) for {uid}", req.device_id, req.device_desc);
+    // a tablet set up by the link's Pair: its link is this device's now
+    app.links.paired(&req.code.to_lowercase(), &req.device_id);
     let iat = app.st.get_user(&uid).map(|u| u.device_token_iat(&req.device_id)).unwrap_or_else(|_| Utc::now().timestamp());
     if let Err(e) = app.db.device_paired(&uid, &req.device_id, &req.device_desc) {
         tracing::error!("cannot record device: {e}");
