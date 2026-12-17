@@ -39,7 +39,8 @@ pub fn image_version(name: &str, board: &str) -> Option<String> {
 pub const OS_IMAGE_DISPATCHER: u32 = 35;
 
 /// The sw-description an image starts with: the first member of its cpio archive (newc, as swupdate writes it), at
-/// most 256 KiB of text. None when the file does not start with one.
+/// most 256 KiB of text, followed by its signature, `sw-description.sig`. None when the file does not start with
+/// both: an unsigned image is not sent.
 pub fn sw_description(path: &Path) -> Option<String> {
     use std::io::Read;
     let mut f = std::fs::File::open(path).ok()?;
@@ -58,9 +59,46 @@ pub fn sw_description(path: &Path) -> Option<String> {
     if &name[..name_size] != b"sw-description\0" {
         return None;
     }
-    let mut text = vec![0u8; size];
+    let mut text = vec![0u8; size + (4 - size % 4) % 4];
     f.read_exact(&mut text).ok()?;
+    text.truncate(size);
+    // the second member: its name only
+    f.read_exact(&mut head).ok()?;
+    if &head[..6] != b"070701" && &head[..6] != b"070702" {
+        return None;
+    }
+    let field = |i: usize| std::str::from_utf8(&head[6 + i * 8..14 + i * 8]).ok().and_then(|h| u32::from_str_radix(h, 16).ok()).map(|n| n as usize);
+    let name_size = field(11)?;
+    let mut name = vec![0u8; name_size];
+    f.read_exact(&mut name).ok()?;
+    if name != b"sw-description.sig\0" {
+        return None;
+    }
     String::from_utf8(text).ok()
+}
+
+/// The body of the section a board has in a description (`chiappa = { ... };`), braces balanced, quotes skipped.
+fn board_section<'a>(description: &'a str, board: &str) -> Option<&'a str> {
+    if board.is_empty() || !board.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        return None;
+    }
+    let re = regex::Regex::new(&format!(r"(?m)(?:^|[\s{{;]){}\s*[=:]\s*\{{", regex::escape(board))).ok()?;
+    let start = re.find(description)?.end();
+    let (mut depth, mut quoted) = (1usize, false);
+    for (i, c) in description[start..].char_indices() {
+        match (quoted, c) {
+            (true, '"') | (false, '"') => quoted = !quoted,
+            (false, '{') => depth += 1,
+            (false, '}') => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&description[start..start + i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The version an image's sw-description gives (its first `version`).
@@ -69,16 +107,26 @@ pub fn description_version(description: &str) -> Option<String> {
     re.captures(description).map(|c| c[1].to_string())
 }
 
-/// Whether an image's sw-description fits the tablet: with `hardware-compatibility` lists, the board's revision
-/// (`hw`, "board/revision") is in one of them, as itself or by a `#RE:` pattern, as swupdate checks it; without any,
-/// the description names the tablet's model.
-pub fn description_fits(description: &str, hw: &str, model: &str) -> bool {
-    let Ok(lists) = regex::Regex::new(r"hardware-compatibility\s*[=:]\s*\[") else { return false };
+/// Whether an image's sw-description fits the tablet: the board's own section (`hw` is "board/revision", from
+/// /etc/hwrevision) holds a `hardware-compatibility` list with the board's revision, as itself or by a `#RE:` pattern,
+/// as swupdate checks it. A list elsewhere in the description, for another board, does not count.
+pub fn description_fits(description: &str, hw: &str) -> bool {
+    let Some((board, revision)) = hw.split_once('/') else { return false };
+    let Some(section) = board_section(description, board) else { return false };
+    revisions(section).iter().any(|r| match r.strip_prefix("#RE:") {
+        Some(pattern) => regex::Regex::new(pattern).is_ok_and(|p| p.is_match(revision)),
+        None => r == revision,
+    })
+}
+
+/// The quoted entries of every `hardware-compatibility` list in `text`.
+fn revisions(text: &str) -> Vec<String> {
+    let Ok(lists) = regex::Regex::new(r"hardware-compatibility\s*[=:]\s*\[") else { return Vec::new() };
     // each list's quoted entries, up to its closing bracket outside quotes (a pattern may hold brackets)
     let mut revisions = Vec::new();
-    for start in lists.find_iter(description) {
+    for start in lists.find_iter(text) {
         let (mut quoted, mut entry) = (false, String::new());
-        for c in description[start.end()..].chars() {
+        for c in text[start.end()..].chars() {
             match (quoted, c) {
                 (false, ']') => break,
                 (false, '"') => quoted = true,
@@ -91,14 +139,7 @@ pub fn description_fits(description: &str, hw: &str, model: &str) -> bool {
             }
         }
     }
-    if lists.is_match(description) {
-        let Some((_, revision)) = hw.split_once('/') else { return false };
-        return revisions.iter().any(|r| match r.strip_prefix("#RE:") {
-            Some(pattern) => regex::Regex::new(pattern).is_ok_and(|p| p.is_match(revision)),
-            None => r == revision,
-        });
-    }
-    !model.is_empty() && description.to_ascii_lowercase().contains(&model.to_ascii_lowercase())
+    revisions
 }
 
 /// How a slot is remembered: "booted" or "done" with the version it held and the sha256 of its boot partition's
@@ -314,9 +355,8 @@ impl Links {
             let said = conn.run("os-state", &[]).await?;
             let f = fields(said.stdout.trim().strip_prefix("homecloud-link os-state ").unwrap_or(""));
             let hw = f.get("hw").cloned().unwrap_or_default();
-            let model = self.info(device).map(|i| i.board.rsplit(' ').next().unwrap_or("").to_string()).unwrap_or_default();
             let description = sw_description(upload).unwrap_or_default();
-            if description_fits(&description, &hw, &model) {
+            if description_fits(&description, &hw) {
                 Ok(())
             } else {
                 Err(LinkError::Refused("the image is not made for this tablet's hardware, so it was not sent".into()))

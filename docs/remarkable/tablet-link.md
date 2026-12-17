@@ -307,11 +307,14 @@ them only on the owner's own confirmed press. None of it restarts the tablet: wh
   it, and there is no cancel. Once installed, the image boots at the next restart, whatever causes it, and that
   cannot be undone from the page. `os-done` reads how it went once it ends, and removes the image.
 - Before it sends an image, the server reads the image's
-  [sw-description](https://sbabic.github.io/swupdate/sw-description.html), the first member of its cpio archive.
-  Its `version` must be the one the file name gives. Its `hardware-compatibility` lists must hold the board's
-  revision, which `os-state` reads from `/etc/hwrevision` (dispatcher 35), as itself or by a `#RE:` pattern. When it
-  has no such list, it must name the tablet's model. An image that fails a check is deleted on the server and never
-  sent.
+  [sw-description](https://sbabic.github.io/swupdate/sw-description.html), the first member of its cpio archive,
+  and requires `sw-description.sig` as the second, so an unsigned image is not sent. The description's `version`
+  must be the one the file name gives. `os-state` reads the board and its revision from `/etc/hwrevision` ("chiappa
+  1.0"). The board's own section of the description (`chiappa = { ... }`) must hold a `hardware-compatibility`
+  list with that revision, as itself or by a `#RE:` pattern; a list in another board's section does not count. An
+  image that fails a check is deleted on the server and never sent.
+- `os-install` takes the image's size and no more (dispatcher 39), and a run cut off before the updater has the
+  image removes it.
 
 These are built and tested against a stand-in tablet only, and have not yet run on a real one.
 

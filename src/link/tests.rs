@@ -2396,6 +2396,11 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     }
     let (code, _, log) = run_with(&format!("os-install {} {}", image.len() + 1, sum), &image);
     assert!(code == Some(4) && !log.contains("systemd-run") && !at("home/root/.homecloud/os/image.swu").exists(), "a short image is not installed: {log}");
+    // nor more than it says: what comes after is not taken, and nothing is left behind
+    let mut longer = image.clone();
+    longer.extend_from_slice(b" and more");
+    let (code, _, log) = run_with(&format!("os-install {} {sum}", image.len()), &longer);
+    assert!(code == Some(4) && !log.contains("systemd-run") && !at("home/root/.homecloud/os/image.swu").exists(), "a longer image is not installed: {log}");
     set("sys/class/power_supply/battery/capacity", "30");
     assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4), "not on a low battery");
     set("sys/class/power_supply/battery/capacity", "80");
@@ -2512,8 +2517,13 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     assert_eq!(run("os-state").0, Some(6));
 }
 
-/// A swupdate image as reMarkable ships it: a cpio archive (newc) whose first member is the sw-description.
+/// A swupdate image as reMarkable ships it: a cpio archive (newc) whose first member is the sw-description and the
+/// second its signature.
 fn swu(description: &str) -> Vec<u8> {
+    swu_with(description, Some("sw-description.sig"))
+}
+
+fn swu_with(description: &str, second: Option<&str>) -> Vec<u8> {
     fn member(out: &mut Vec<u8>, name: &str, data: &[u8]) {
         let fields = [1, 0o100644, 0, 0, 1, 0, data.len(), 0, 0, 0, 0, name.len() + 1, 0];
         out.extend_from_slice(b"070701");
@@ -2532,6 +2542,9 @@ fn swu(description: &str) -> Vec<u8> {
     }
     let mut out = Vec::new();
     member(&mut out, "sw-description", description.as_bytes());
+    if let Some(second) = second {
+        member(&mut out, second, b"made up signature");
+    }
     member(&mut out, "rootfs.ext4.gz", b"made up root filesystem");
     member(&mut out, "TRAILER!!!", b"");
     out
@@ -2542,15 +2555,22 @@ fn an_image_is_judged_by_its_sw_description() {
     use super::os::{description_fits, description_version, sw_description};
     let dir = tempfile::tempdir().unwrap();
     let at = dir.path().join("image.swu");
-    std::fs::write(&at, swu("software = {\n  version = \"3.30.0.1\";\n  hardware-compatibility: [ \"1.0\", \"#RE:^2\\.[0-9]$\" ];\n};\n")).unwrap();
+    let text = "software = {\n  version = \"3.30.0.1\";\n  ferrari = {\n    hardware-compatibility: [ \"1.0\", \"3.0\" ];\n  };\n  chiappa = {\n    hardware-compatibility: [ \"1.0\", \"#RE:^2\\.[0-9]$\" ];\n    images: ( { filename = \"rootfs.ext4.gz\"; device = \"/dev/mmcblk0p2\"; } );\n  };\n};\n";
+    std::fs::write(&at, swu(text)).unwrap();
     let description = sw_description(&at).unwrap();
     assert_eq!(description_version(&description).as_deref(), Some("3.30.0.1"));
-    for (hw, fits) in [("chiappa/1.0", true), ("chiappa/2.3", true), ("chiappa/3.0", false), ("chiappa/1.01", false), ("none", false), ("", false)] {
-        assert_eq!(description_fits(&description, hw, "chiappa"), fits, "{hw}");
+    // the board's own section only: a revision another board's list holds does not fit
+    for (hw, fits) in [("chiappa/1.0", true), ("chiappa/2.3", true), ("chiappa/3.0", false), ("chiappa/1.01", false), ("ferrari/3.0", true), ("ferrari/2.3", false), ("tatiana/1.0", false), ("none", false), ("", false)] {
+        assert_eq!(description_fits(&description, hw), fits, "{hw}");
     }
-    // without a list, the description names the tablet's model
-    assert!(description_fits("software = { version = \"3.30.0.1\"; chiappa = { }; };", "none", "chiappa"));
-    assert!(!description_fits("software = { version = \"3.30.0.1\"; ferrari = { }; };", "none", "chiappa"));
+    // a list outside any board's section, or a board with no list, does not fit either
+    assert!(!description_fits("software = { version = \"3.30.0.1\"; hardware-compatibility: [ \"1.0\" ]; chiappa = { }; };", "chiappa/1.0"));
+    assert!(!description_fits("software = { version = \"3.30.0.1\"; chiappas = { hardware-compatibility: [ \"1.0\" ]; }; };", "chiappa/1.0"));
+    // an image without its signature as the second member is not one
+    std::fs::write(&at, swu_with(text, None)).unwrap();
+    assert!(sw_description(&at).is_none());
+    std::fs::write(&at, swu_with(text, Some("rootfs.sig"))).unwrap();
+    assert!(sw_description(&at).is_none());
     // not an image: another first member, a header that is not cpio, one too large
     std::fs::write(&at, b"made up image").unwrap();
     assert!(sw_description(&at).is_none());
@@ -2606,7 +2626,7 @@ async fn the_os_tools_go_through_the_link_and_name_the_image_they_take() {
     std::fs::write(&upload, swu("software = { version = \"3.29.1.0\"; hardware-compatibility: [ \"1.0\" ]; };")).unwrap();
     assert!(matches!(links.os_install_start(DEVICE, name, upload.clone()), Err(LinkError::Refused(e)) if e.contains("not 3.30.0.1")));
     assert!(!upload.exists());
-    let image = swu("software =\n{\n    version = \"3.30.0.1\";\n    hardware-compatibility: [ \"1.0\", \"#RE:^2\\.[0-9]$\" ];\n};\n");
+    let image = swu("software =\n{\n    version = \"3.30.0.1\";\n    chiappa = {\n        hardware-compatibility: [ \"1.0\", \"#RE:^2\\.[0-9]$\" ];\n    };\n};\n");
     std::fs::write(&upload, &image).unwrap();
     assert_eq!(links.os_install_start(DEVICE, name, upload.clone()).unwrap(), "3.30.0.1");
     for _ in 0..100 {
