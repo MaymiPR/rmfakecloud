@@ -443,7 +443,7 @@ with sync_playwright() as p:
     ran = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/fetch-templates', {method: 'POST'})).status", device)
     check(ran == 404, "an action needs a linked tablet: %s" % ran)
     patches = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/install-patches')).json()", device)
-    check([s["kind"] for s in patches["steps"]] == ["write", "write"] and all(s["path"].startswith("/home/root/xovi/") for s in patches["steps"]), "Install patches writes the two patches under /home/root only: %s" % patches)
+    check([s["path"] for s in patches["steps"]] == ["/home/root/xovi/exthome/qt-resource-rebuilder/homecloud-3.29.qmd", "/home/root/xovi/exthome/qt-resource-rebuilder/pairing-3.29.qmd", "/home/root/.config/homecloud/config.qml"] and all(s["kind"] == "write" for s in patches["steps"]), "Install patches writes the two patches and their config.qml under /home/root only: %s" % patches)
     restart = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/restart')).json()", device)
     check([s["kind"] for s in restart["steps"]] == ["restart"], "a restart of the interface is its own action: %s" % restart)
     ran = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/restart', {method: 'POST'})).status", device)

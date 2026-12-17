@@ -901,6 +901,22 @@ fn menu_user(app: &S, headers: &HeaderMap) -> Result<(String, Arc<Runner>), Resp
     Ok((uid, r))
 }
 
+/// Who a request of the reMarkable's Home cloud page or menu is from: the cloud patches' token of a tablet still
+/// paired with that account, or else rMObsidian's menu token. The account's Obsidian sync comes with it when the
+/// account has one. A token that is sent and refused is a 401; neither token is ever logged or answered.
+fn tablet_user(app: &S, headers: &HeaderMap) -> Result<(String, Option<Arc<Runner>>), Response> {
+    let token = headers.get("authorization").and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("").trim();
+    if let Some((device, uid)) = app.links.cloud_user(token) {
+        let paired = app.db.devices(&uid).is_ok_and(|list| list.iter().any(|d| d["id"].as_str() == Some(device.as_str())));
+        if !paired {
+            return Err(err(StatusCode::UNAUTHORIZED, "the server refused the token"));
+        }
+        let runner = app.obsidian.config(&uid).and_then(|_| app.obsidian.runner(&uid));
+        return Ok((uid, runner));
+    }
+    menu_user(app, headers).map(|(uid, r)| (uid, Some(r)))
+}
+
 /// A document id as the reMarkable sends it, without its braces; anything that is not an id's characters is left
 /// out, so a made-up one cannot write into the log.
 fn document_id(raw: &str) -> String {
@@ -1003,8 +1019,8 @@ struct ArchiveReq {
 
 /// GET /api/v1/status (also /obsidian/api/status): what the reMarkable's Home cloud page shows. Anyone learns that
 /// the server answers, its version and the commit it was built from (as `/ui/api/version` tells), nothing more. With
-/// the menu's token (`Authorization: Bearer <token>`), which only an account with a linked vault has, also how its
-/// Obsidian sync stands: `paused`, and `livesync` with `state` ("syncing": a pass is running, "connected", "failed":
+/// a token (`Authorization: Bearer <token>`), the cloud patches' or rMObsidian's menu's, also, when the account has
+/// an Obsidian vault, how its Obsidian sync stands: `paused`, and `livesync` with `state` ("syncing": a pass is running, "connected", "failed":
 /// the last pass failed, "unreachable": the vault's database cannot be opened, or "starting"), `lastSyncAgo` (seconds since the last pass
 /// that finished without an error, while the server runs) and `generation` (the database generation LiveSync marked
 /// the database with, once it is open). For an account with Paprika connected also `paprika`, as
@@ -1015,10 +1031,15 @@ async fn tablet_status(State(app): State<S>, headers: HeaderMap) -> Response {
         v["revision"] = rev.into();
     }
     if headers.contains_key("authorization") {
-        let (uid, r) = match menu_user(&app, &headers) {
+        let (uid, r) = match tablet_user(&app, &headers) {
             Ok(x) => x,
             Err(resp) => return resp,
         };
+        if let Some(p) = app.paprika.home_cloud(&uid) {
+            v["paprika"] = p;
+        }
+        // the Obsidian sync, when the account has it
+        let Some(r) = r else { return no_store(Json(v).into_response()) };
         // the engine when it is free, else what the last pass wrote: a pass in progress never holds the page up
         let (paused, open) = match r.engine.try_lock() {
             Ok(g) => (g.as_ref().map(|e| e.settings.paused), g.is_some()),
@@ -1030,9 +1051,6 @@ async fn tablet_status(State(app): State<S>, headers: HeaderMap) -> Response {
         };
         v["paused"] = paused.unwrap_or(false).into();
         v["livesync"] = livesync_state(open, r.passing.load(Ordering::SeqCst), r.error.lock().unwrap().is_some(), *r.last_ok.lock().unwrap(), *r.generation.lock().unwrap());
-        if let Some(p) = app.paprika.home_cloud(&uid) {
-            v["paprika"] = p;
-        }
     }
     no_store(Json(v).into_response())
 }
@@ -1067,11 +1085,12 @@ struct PauseReq {
     paused: bool,
 }
 
-/// POST /obsidian/api/pause {"paused": true|false} with the menu's token: the switch of the "Obsidian sync" panel on Home cloud,
+/// POST /api/v1/pause (also /obsidian/api/pause) {"paused": true|false} with a token: the switch of the "Obsidian sync" panel on Home cloud,
 /// the same setting as "Pause everything" on the web ui's Obsidian page. Answers {"ok", "paused"}.
 async fn tablet_pause(State(app): State<S>, headers: HeaderMap, body: Bytes) -> Response {
-    let (_, r) = match menu_user(&app, &headers) {
-        Ok(x) => x,
+    let r = match tablet_user(&app, &headers) {
+        Ok((_, Some(r))) => r,
+        Ok((_, None)) => return err(StatusCode::NOT_FOUND, "this account has no Obsidian sync"),
         Err(resp) => return resp,
     };
     let p: PauseReq = match serde_json::from_slice(&body) {
@@ -1116,10 +1135,11 @@ async fn set_paused(e: &mut Engine, paused: bool) -> anyhow::Result<bool> {
     Ok(e.settings.paused)
 }
 
-/// POST /obsidian/api/archive {"id"} with "Authorization: Bearer <token>": "Archive" in the reMarkable's More menu.
-/// Any document goes to this server's archive; a note or notebook it belongs to stays in the vault and stops syncing.
+/// POST /api/v1/archive (also /obsidian/api/archive) {"id"} with "Authorization: Bearer <token>": "Archive to
+/// server" in the reMarkable's More menu. Any document goes to this server's archive; with an Obsidian sync, a note or
+/// notebook it belongs to stays in the vault and stops syncing.
 async fn tablet_archive(State(app): State<S>, headers: HeaderMap, body: Bytes) -> Response {
-    let (uid, r) = match menu_user(&app, &headers) {
+    let (uid, r) = match tablet_user(&app, &headers) {
         Ok(x) => x,
         Err(resp) => return resp,
     };
@@ -1128,6 +1148,7 @@ async fn tablet_archive(State(app): State<S>, headers: HeaderMap, body: Bytes) -
         Err(e) => return err(StatusCode::BAD_REQUEST, e),
     };
     let id = document_id(&a.id);
+    let Some(r) = r else { return archive_plain(&app, &uid, &id).await };
     r.menu_asked("Archive to server");
     let mut g = r.engine.lock().await;
     let Some(e) = g.as_mut() else { return err(StatusCode::SERVICE_UNAVAILABLE, "the server is still starting; try again in a moment") };
@@ -1153,6 +1174,35 @@ async fn tablet_archive(State(app): State<S>, headers: HeaderMap, body: Bytes) -
     }
 }
 
+/// Archive to server for an account without an Obsidian sync: the document goes to this server's archive, as the
+/// web ui's Archive does.
+async fn archive_plain(app: &S, uid: &str, id: &str) -> Response {
+    if id.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "no document");
+    }
+    if !app.st.get_user(uid).is_ok_and(|u| u.sync15) {
+        return err(StatusCode::NOT_FOUND, "this account is on the old sync protocol, which has no archive");
+    }
+    let (st, u, doc) = (app.st.clone(), uid.to_string(), id.to_string());
+    match tokio::task::spawn_blocking(move || st.archive_document(&u, &doc)).await {
+        Ok(Ok((name, typ, size))) => {
+            if let Err(e) = app.db.archive_add(uid, id, &name, &typ, size) {
+                return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            tracing::info!(target: crate::logging::AUDIT, "archive ({uid}) [reMarkable]: document {id} moved to this server's archive");
+            app.hub.notify_sync(uid, "homecloud-archive");
+            app.events.publish(uid, "doc.archived", json!({"id": id, "name": name}));
+            Json(json!({"ok": true, "message": format!("\"{name}\" is in this server's archive")})).into_response()
+        }
+        Ok(Err(e)) => {
+            let said = e.to_string();
+            let why = if said.contains("folder") { "a folder can not be archived; archive the documents in it".to_string() } else if said.contains("not found") || said.contains("no such") { "the server has not seen this document yet; let the reMarkable sync and try again".to_string() } else { said };
+            err(StatusCode::NOT_FOUND, why)
+        }
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 pub fn routes() -> Router<S> {
     Router::new()
         .route("/ui/api/obsidian", get(overview).delete(disconnect))
@@ -1171,6 +1221,8 @@ pub fn routes() -> Router<S> {
         .route("/obsidian/api/pause", post(tablet_pause))
         .route("/obsidian/api/status", get(tablet_status))
         .route("/api/v1/status", get(tablet_status))
+        .route("/api/v1/pause", post(tablet_pause))
+        .route("/api/v1/archive", post(tablet_archive))
         .route("/obsidian/api/health", get(|| async { Json(json!({"ok": true})) }))
 }
 

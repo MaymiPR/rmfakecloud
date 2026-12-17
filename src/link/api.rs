@@ -210,7 +210,15 @@ async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((devic
     let Some(a) = Action::from_name(&action) else {
         return (StatusCode::NOT_FOUND, Json(json!({"error": "not an action of the link"}))).into_response();
     };
-    let mut input = Input { templates: crate::pages::templates_dir(), fonts: crate::pages::fonts_dir().to_path_buf(), upstream: crate::tablet::upstream(&app, &headers), ..Input::default() };
+    let mut input = Input {
+        templates: crate::pages::templates_dir(),
+        fonts: crate::pages::fonts_dir().to_path_buf(),
+        upstream: crate::tablet::upstream(&app, &headers),
+        // the cloud patches' config.qml: the address the tablet's menu entries reach this server at, as rMObsidian's
+        cloud_url: app.cfg.storage_url.clone(),
+        uid: admin.0.uid.clone(),
+        ..Input::default()
+    };
     if a == Action::Pair {
         // the code the tablet pairs with, for the admin's own account
         input.code = match app.st.get_user(&admin.0.uid) {

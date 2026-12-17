@@ -9,6 +9,12 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **Home cloud stands alone:** the Home cloud page and **Archive to server** (for one held document or several) are
+  this server's patch now, with their own settings in `/home/root/.config/homecloud/config.qml`, which the tablet
+  link writes with the patches (dispatcher 15). Its token is the tablet's own and good for the page and Archive only;
+  it stops working when the tablet is removed. A tablet set up only with the cloud gets the page and Archive with no
+  Obsidian piece, and the page shows Obsidian and Paprika only when the server has them for the account. A menu
+  entry of rMObsidian's from before keeps its own Archive, and the patch then hides its own.
 - **Install from the integrations' pages:** the Obsidian page installs **Send to vault** (rMObsidian's menu entry)
   and the Paprika page the **rMPaprika app** on a linked tablet with one button, each with a new token, and shows the
   installed version. The files are downloaded at install time from their pinned commit or release and checked against
