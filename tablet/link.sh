@@ -6,8 +6,9 @@
 #   no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty,command="/home/root/.homecloud/link.sh TAG" KEY TAG
 #
 # TAG names the server's key (rmfakecloud-link-<id>); the action is the command the server sent
-# ($SSH_ORIGINAL_COMMAND). It never touches the bootloader, the partitions, the A/B slots, the update mechanism or
-# the firmware.
+# ($SSH_ORIGINAL_COMMAND). Only its updates and os- actions change the system slots or the updates switch, each on
+# the owner's own confirmed press and through the tablet's own tools (its updater, mmc); nothing else here touches
+# the bootloader, the partitions, the slots, the update mechanism or the firmware.
 
 tag=$1
 keys=/home/root/.ssh/authorized_keys
@@ -27,7 +28,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=27
+dispatcher=28
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -461,6 +462,126 @@ case $action in
         done
         set -f
         echo "homecloud-link updates autoupdate=$now engine=${engine:-none} backup=$kept mods=$started$crashed"
+        ;;
+    os-state | os-check | os-install | os-done | os-switch)
+        # the tablet's two system slots, for the OS tools of a Paper Pro on 3.22 or later. os-state and os-check only
+        # read (os-check mounts the other slot read only, under /run); os-install and os-switch run only on the
+        # owner's own confirmed press, and never restart the tablet: the new slot boots at the next restart.
+        clean() { tr -dc 'A-Za-z0-9./_-' | cut -c1-64; }
+        lpgpr=/sys/devices/platform/lpgpr
+        unit=homecloud-swupdate
+        image=/home/root/.homecloud/os/image.swu
+        [ -x /usr/sbin/rootdev ] && [ -x /usr/sbin/swupdate-from-image-file ] ||
+            { echo "homecloud-link: this tablet has no slots the link knows" >&2; exit 6; }
+        os=$(sed -n 's/^IMG_VERSION=//p' /etc/os-release 2>/dev/null | tr -d '"' | clean)
+        active=$(/usr/sbin/rootdev --active 2>/dev/null | clean)
+        next=$(/usr/sbin/rootdev --next-boot 2>/dev/null | clean)
+        pending=$(clean < "$lpgpr/swu_status" 2>/dev/null)
+        case $active in /dev/mmcblk0p2) other=3 ;; /dev/mmcblk0p3) other=2 ;; *) echo "homecloud-link: the running slot is not one the link knows" >&2; exit 6 ;; esac
+        install=none
+        case $(systemctl show -p ActiveState --value "$unit" 2>/dev/null) in
+            activating | active | reloading | deactivating)
+                install=running
+                [ "$(systemctl show -p SubState --value "$unit" 2>/dev/null)" = exited ] && install="done"
+                ;;
+            failed) install=failed ;;
+        esac
+        # the version a slot holds: its filesystem checked without writing, then mounted read only to read it
+        slot() {
+            dev=/dev/mmcblk0p$1
+            e2fsck -fn "$dev" >/dev/null 2>&1
+            case $? in 0) fsck=ok ;; 127) fsck=unavailable ;; *) fsck=bad ;; esac
+            at=/run/homecloud-slot
+            mkdir -p "$at"
+            version=none
+            if mount -o ro "$dev" "$at" 2>/dev/null; then
+                version=$(sed -n 's/^IMG_VERSION=//p' "$at/etc/os-release" 2>/dev/null | tr -d '"' | clean)
+                umount "$at" 2>/dev/null
+            fi
+            rmdir "$at" 2>/dev/null
+            [ -n "$version" ] || version=none
+        }
+        # at least 3.22, where the boot partition is set by mmc alone
+        recent() { echo "$1" | awk -F. '{ exit !($1 > 3 || ($1 == 3 && $2 >= 22)) }'; }
+        case $action in
+            os-state)
+                echo "homecloud-link os-state os=${os:-none} active=$active next=${next:-none} pending=${pending:-none} other=$other install=$install"
+                ;;
+            os-check)
+                [ "$arg" = "$other" ] || { echo "homecloud-link: only the slot that is not running is checked" >&2; exit 2; }
+                [ "$install" = running ] && { echo "homecloud-link: an install is writing that slot" >&2; exit 4; }
+                slot "$arg"
+                echo "homecloud-link os-check slot=$arg fsck=$fsck version=$version"
+                ;;
+            os-install)
+                # the image on the input, of the size and sha256 the server says; written to /home (not /tmp, which is
+                # memory), checked, then the stock updater runs it as its own unit, so a dropped link does not stop it
+                case "$arg" in "" | *[!0-9]*) echo "homecloud-link: os-install takes the image's size and sha256" >&2; exit 2 ;; esac
+                case "$want" in *[!0-9a-f]*) want=x ;; esac
+                [ ${#want} -eq 64 ] || { echo "homecloud-link: os-install takes the image's size and sha256" >&2; exit 2; }
+                recent "$os" || { echo "homecloud-link: an image is installed here only on 3.22 or later" >&2; exit 4; }
+                [ "$install" = none ] || { echo "homecloud-link: an install ran and is not read yet" >&2; exit 4; }
+                if [ "$pending" = 1 ] || [ "$active" != "$next" ]; then echo "homecloud-link: the tablet already starts another slot at its next restart" >&2; exit 4; fi
+                fuser "/dev/mmcblk0p$other" >/dev/null 2>&1 && { echo "homecloud-link: something holds the other slot open" >&2; exit 4; }
+                # the dispatcher runs with globbing off: it is on for this one read
+                set +f
+                battery=$(cat /sys/class/power_supply/*/capacity 2>/dev/null | head -n 1 | tr -dc 0-9)
+                set -f
+                if [ -n "$battery" ] && [ "$battery" -lt 50 ]; then echo "homecloud-link: the battery is at $battery%; charge it to 50% first" >&2; exit 4; fi
+                free=$(df -k /home/root/ | awk 'NR == 2 { print $4 }')
+                if [ "${free:-0}" -lt $((arg / 1024 + 65536)) ]; then echo "homecloud-link: the tablet has $((${free:-0} / 1024)) MB free and the image needs $((arg / 1048576 + 64)) MB" >&2; exit 4; fi
+                mkdir -p "${image%/*}"
+                chmod 700 "${image%/*}"
+                cat >"$image"
+                if [ "$(stat -c %s "$image" 2>/dev/null)" != "$arg" ] || [ "$(sha256sum "$image" | cut -d' ' -f1)" != "$want" ]; then
+                    rm -f "$image"
+                    echo "homecloud-link: the image did not arrive whole, so nothing was installed" >&2
+                    exit 4
+                fi
+                systemctl reset-failed "$unit" 2>/dev/null
+                systemd-run --no-block --remain-after-exit --unit="$unit" --service-type=oneshot /usr/sbin/swupdate-from-image-file "$image" >/dev/null 2>&1 ||
+                    { rm -f "$image"; echo "homecloud-link: the updater did not start" >&2; exit 4; }
+                echo "homecloud-link os-install started slot=$other"
+                ;;
+            os-done)
+                # an install that ended, read once: the updater's last lines, its unit stopped and the image removed
+                case $install in
+                    "done" | failed) ;;
+                    *) echo "homecloud-link: no install has ended" >&2; exit 4 ;;
+                esac
+                id=$(systemctl show -p InvocationID --value "$unit" 2>/dev/null | clean)
+                [ -n "$id" ] && journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$id" 2>/dev/null | tail -n 20 | tr -cd ' -~\n' | sed 's/^/log /'
+                systemctl stop "$unit" 2>/dev/null
+                systemctl reset-failed "$unit" 2>/dev/null
+                rm -f "$image"
+                echo "homecloud-link os-done result=$install pending=$(clean < "$lpgpr/swu_status" 2>/dev/null)"
+                ;;
+            os-switch)
+                # the next restart boots slot 2 or 3: the slot that is not next now. To another slot than the running
+                # one only when its filesystem is sound and it holds a version. Nothing restarts.
+                case $arg in 2 | 3) ;; *) echo "homecloud-link: os-switch takes 2 or 3" >&2; exit 2 ;; esac
+                recent "$os" || { echo "homecloud-link: the boot slot is switched here only on 3.22 or later" >&2; exit 4; }
+                [ "$next" != "/dev/mmcblk0p$arg" ] || { echo "homecloud-link: that slot already starts next" >&2; exit 4; }
+                [ "$install" = running ] && { echo "homecloud-link: an install is writing the other slot" >&2; exit 4; }
+                [ "$pending" = 1 ] && { echo "homecloud-link: an installed update waits for the next restart" >&2; exit 4; }
+                if [ "$arg" = "$other" ]; then
+                    fuser "/dev/mmcblk0p$arg" >/dev/null 2>&1 && { echo "homecloud-link: something holds that slot open" >&2; exit 4; }
+                    slot "$arg"
+                    if [ "$fsck" != ok ] || [ "$version" = none ]; then
+                        echo "homecloud-link: slot $arg did not pass its check (filesystem $fsck, version $version), so nothing was switched" >&2
+                        exit 4
+                    fi
+                fi
+                ab=a
+                [ "$arg" = 3 ] && ab=b
+                echo 0 >"$lpgpr/root${ab}_errcnt" 2>/dev/null
+                if [ "$arg" = 2 ]; then mmc bootpart enable 1 0 /dev/mmcblk0boot0; else mmc bootpart enable 2 0 /dev/mmcblk0boot1; fi
+                code=$?
+                now=$(/usr/sbin/rootdev --next-boot 2>/dev/null | clean)
+                echo "homecloud-link os-switch code=$code next=${now:-none}"
+                [ "$now" = "/dev/mmcblk0p$arg" ] || exit 4
+                ;;
+        esac
         ;;
     files-list | files-get | files-put | files-mkdir | files-rename | files-delete)
         # the Files tool: a path (two for a rename) on the first lines of the input, absolute and without control

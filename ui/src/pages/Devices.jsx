@@ -9,6 +9,7 @@ import { toast, reason } from "../ui/toast";
 import TabletBackups from "../ui/TabletBackups";
 import TabletConfig from "../ui/TabletConfig";
 import TabletFiles from "../ui/TabletFiles";
+import TabletSlots from "../ui/TabletSlots";
 import { useLiveReload } from "../ui/live";
 import { ago } from "../ui/time";
 import { NameDialog } from "./documents/dialogs";
@@ -705,6 +706,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
                     )}
                   </StateRow>
                 ))}
+                {link.current && link.system && <TabletSlots device={device.id} name={name} busy={busy} />}
               </Folder>
               <Folder name="Tools" desc="Settings, backups, files" open={isOpen("Tools")} onToggle={() => toggle("Tools")}>
                 <StateRow name="Settings" desc={link.tested === false ? `Not tested on ${link.version}.` : "The tablet's own settings, one at a time. Secrets stay hidden."}>

@@ -151,7 +151,7 @@ impl Links {
             .unwrap_or_default();
         list.sort();
         list.reverse();
-        let job = self.jobs.lock().unwrap().get(device).cloned().map(|mut j| {
+        let job = self.jobs.lock().unwrap().get(device).filter(|j| j.kind != "os-install").cloned().map(|mut j| {
             j.done = j.bytes.load(Ordering::Relaxed);
             j
         });
