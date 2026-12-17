@@ -27,7 +27,9 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=23
+dispatcher=24
+# an install tried on software it was not tested on: the files it replaces, kept until it is known to work
+trial=/home/root/.homecloud/trial
 
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
 # reset before each start the link causes, so the link's own starts never reach that limit
@@ -94,6 +96,44 @@ if [ -f "$owner" ]; then
 fi
 # what a start says after the mods: " crashed" when the interface crashed on its way out and was started again
 crashed=
+# while a trial is open, the file at $1 as it is now is kept (or noted as absent) before it is first replaced
+keep_old() {
+    [ -f "$trial/open" ] || return 0
+    awk -v p="$1" '$2 == p { found = 1 } END { exit !found }' "$trial/list" && return 0
+    if [ -f "$1" ]; then
+        n=$(wc -l < "$trial/list")
+        cp -p "$1" "$trial/$n" || { echo "homecloud-link: $1 could not be kept for putting back, so it was not replaced" >&2; exit 4; }
+        echo "$n $1" >> "$trial/list"
+    else
+        echo "- $1" >> "$trial/list"
+    fi
+}
+# the kept files back where they were, and the new ones that had none removed
+putback() {
+    while read -r n path; do
+        if [ "$n" = - ]; then rm -f "$path"; else cp -p "$trial/$n" "$path"; fi
+    done < "$trial/list"
+}
+# a trial the tablet's restart cut off (a patch can power the tablet off) is put back by the first call after it,
+# before its action: the trial notes the boot it was opened in, and that one is over
+boot=$(cat "/proc/sys/kernel/random/boot_id" 2>/dev/null)
+if [ -f "$trial/open" ] && [ "$(cat "$trial/open")" != "$boot" ]; then
+    putback
+    rm -rf "$trial"
+fi
+# the interface runs, with the mods where xovi is there, and keeps running for 15 seconds without a restart
+settle_for=15
+settle() {
+    [ "$(loaded)" = no ] && return 1
+    n0=$(systemctl show -p NRestarts --value xochitl.service 2>/dev/null)
+    i=0
+    while [ $i -lt "$settle_for" ]; do
+        sleep 1
+        systemctl is-active --quiet xochitl.service || return 1
+        [ "$(systemctl show -p NRestarts --value xochitl.service 2>/dev/null)" = "$n0" ] || return 1
+        i=$((i + 1))
+    done
+}
 # whether the tablet has xovi, whose start loads the mods
 xovi() { [ -x "$mods" ]; }
 # starts the interface again: stopped first, under the guard; a crash on its way out leaves the unit failed, which
@@ -158,6 +198,7 @@ case $action in
         esac
         [ -d "$xovi" ] || { echo "homecloud-link: xovi with qt-resource-rebuilder is not installed" >&2; exit 1; }
         receive "$xovi/$arg" 1048576 "$want"
+        keep_old "$xovi/$arg"
         mv "$xovi/$arg.homecloud" "$xovi/$arg"
         echo "homecloud-link written $xovi/$arg"
         ;;
@@ -312,8 +353,13 @@ case $action in
         mkdir -p "${to%/*}"
         receive "$to" "$most" "$want"
         case $arg in
+            # a config.qml stays as written: its new token is the one that works, and alone it changes nothing
             */config.qml) chmod 600 "$to.homecloud" ;;
             rm-convert/rm-convert | rm-convert/rm-convert.sh) chmod 755 "$to.homecloud" ;;
+        esac
+        case $arg in
+            */config.qml) ;;
+            *) keep_old "$to" ;;
         esac
         mv "$to.homecloud" "$to"
         echo "homecloud-link written $to"
@@ -591,6 +637,43 @@ case $action in
         # whether the interface runs without failing by itself, so the link may start it
         steady
         echo "homecloud-link steady"
+        ;;
+    trial)
+        # an install tried on software it was not tested on: begin keeps what it replaces; restart (or verify, after
+        # an action that restarted the interface itself) checks that the interface runs with the mods for 15 seconds,
+        # and when it does not, puts the kept files back and starts it again. All of it guarded, in this one run.
+        case $arg in
+            begin)
+                # a trial left open by a run that stopped on its way is put back first
+                [ -f "$trial/open" ] && putback
+                rm -rf "$trial"
+                mkdir -p "$trial" && chmod 700 "$trial" && : > "$trial/list" && echo "$boot" > "$trial/open" || exit 4
+                echo "homecloud-link trial begun"
+                ;;
+            restart | verify)
+                [ -f "$trial/open" ] || { echo "homecloud-link: no trial is open" >&2; exit 4; }
+                if [ "$arg" = restart ]; then
+                    steady
+                    start_ui
+                else
+                    guard
+                fi
+                if settle; then
+                    rm -rf "$trial"
+                    echo "homecloud-link trial worked $(loaded)$crashed"
+                else
+                    putback
+                    rm -rf "$trial"
+                    start_ui
+                    if settle; then
+                        echo "homecloud-link trial putback $(loaded)$crashed"
+                    else
+                        echo "homecloud-link trial putback-failing $(loaded)$crashed"
+                    fi
+                fi
+                ;;
+            *) echo "homecloud-link: trial takes begin, restart or verify" >&2; exit 2 ;;
+        esac
         ;;
     restart)
         # the interface restarts, through xovi's start when xovi is there, so the mods load

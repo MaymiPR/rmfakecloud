@@ -22,6 +22,12 @@ const CONFIG = {
 // A piece's state as [tone, word]; grey and empty while it is not known.
 export const pieceMark = (piece) => MARK[piece?.state] || ["unknown", ""];
 
+// What happens on software a piece was not tested on, said once before it is tried.
+export const ANYWAY_TEXT = (version) => `Not tested on ${version}. The entry may not appear, or the interface may not start; then the files before are put back and it starts again.`;
+
+// How an install tried on untested software went, for its row.
+export const triedText = (t) => (!t ? "" : t.worked ? `Worked on this tablet on ${t.version}.` : `Did not work on ${t.version}: put back.`);
+
 // The line under the name: the why while it is not there, the version once it is, what moves on an update.
 const detail = (p, desc) => ({
   none: desc,
@@ -31,22 +37,29 @@ const detail = (p, desc) => ({
 }[p?.state]);
 
 // `onRemove` adds a quiet Remove. `config` is the client's config.qml state ({state}); with `onRepair`, a refused one shows Repair.
-// `onRun(replace)` installs; `replace` is true for Reinstall. `extra` follows any state. `button` names the button
-// while the state is not known; `current` is a quiet button kept once it is installed (none by default). Without
-// `onRun` (the link is older than this server's) the row shows its state only.
-export default function PieceRow({ name, piece, desc, extra, busy, onRun, button, current, config, onRepair, onRemove }) {
+// `onRun(replace, anyway)` installs; `replace` is true for Reinstall. `extra` follows any state. `button` names the
+// button while the state is not known; `current` is a quiet button kept once it is installed (none by default).
+// Without `onRun` (the link is older than this server's) the row shows its state only. `untested` is the tablet's
+// software when the piece was not tested on it: its button says "anyway" and asks first; `tried` is how it went.
+export default function PieceRow({ name, piece, desc, extra, busy, onRun, button, current, config, onRepair, onRemove, untested, tried }) {
   const cfg = piece?.state === "current" || piece?.state === "changed" ? CONFIG[config?.state] : null;
   const broken = cfg && cfg[0] === "bad";
   const mark = cfg && (broken || piece?.state === "current") ? cfg : MARK[piece?.state];
   const text = broken ? cfg[2] : piece ? detail(piece, desc) : desc;
-  const label = !piece ? button : piece.state === "current" ? current : BUTTON[piece.state];
+  const plain = !piece ? button : piece.state === "current" ? current : BUTTON[piece.state];
   const quiet = piece?.state === "current";
+  const label = plain && untested && !quiet ? `${plain.split(" ")[0]} anyway` : plain;
   const run = async () => {
+    if (untested && !quiet) {
+      if (!await confirm({ title: `${label} ${name}?`, text: ANYWAY_TEXT(untested), action: label })) return;
+      onRun(piece?.state === "changed", true);
+      return;
+    }
     if (piece?.state === "changed" && !await confirm({ title: `Reinstall ${name}?`, text: "Replaces what was changed on the tablet.", action: "Reinstall" })) return;
     onRun(piece?.state === "changed");
   };
   return (
-    <StateRow name={name} desc={[text, extra].filter(Boolean).join(" ")} tone={mark?.[0]} word={mark?.[1]}>
+    <StateRow name={name} desc={[text, triedText(tried), extra].filter(Boolean).join(" ")} tone={mark?.[0]} word={mark?.[1]}>
       {onRemove && <button type="button" className="btn small quiet" disabled={!!busy} onClick={onRemove}>Remove</button>}
       {broken && onRepair && <button type="button" className="btn" disabled={!!busy} onClick={onRepair}>Repair</button>}
       {!broken && onRun && label && <button type="button" className={`btn${quiet ? " small quiet" : ""}`} disabled={!!busy} onClick={run}>{label}</button>}

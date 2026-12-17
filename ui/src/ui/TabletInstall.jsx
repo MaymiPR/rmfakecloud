@@ -29,11 +29,11 @@ export default function TabletInstall({ action, field, client, name, desc, onDon
       </Group>
     );
   }
-  const install = async (l, replace) => {
-    if (!replace && !await confirm({ title: `Install ${name}?`, text: "Writes its files on the tablet and restarts the interface. A new token replaces the one before.", action: "Install and restart" })) return;
+  const install = async (l, replace, anyway) => {
+    if (!replace && !anyway && !await confirm({ title: `Install ${name}?`, text: "Writes its files on the tablet and restarts the interface. A new token replaces the one before.", action: "Install and restart" })) return;
     setBusy(l.device);
     toast.info(`Installing ${name}, this takes a minute`);
-    apiService.runTabletAction(l.device, action, replace)
+    apiService.runTabletAction(l.device, action, replace, anyway)
       .then(() => { toast.success(`${name} installed`); if (onDone) onDone(); })
       .catch((e) => toast.error(e.message))
       .finally(() => { setBusy(null); load(); });
@@ -52,7 +52,9 @@ export default function TabletInstall({ action, field, client, name, desc, onDon
         l.current
           ? <PieceRow key={l.device} name={links.length > 1 ? `${name}, ${l.product}` : name} piece={l.pieces?.[field]} desc={desc} button="Install" current="Reinstall"
             config={l.configs?.[client]} onRepair={() => repair(l)}
-            busy={!!busy || working} onRun={(replace) => install(l, replace)} />
+            untested={l.tested === false && l.anyway ? l.version : undefined} tried={l.tries?.[field]}
+            extra={l.tested === false && !l.anyway ? `Not tested on ${l.version}.` : ""}
+            busy={!!busy || working} onRun={l.tested === false && !l.anyway ? undefined : (replace, anyway) => install(l, replace, anyway)} />
           : (
             <Row key={l.device} name={links.length > 1 ? `${name}, ${l.product}` : name} desc="The tablet link has an update first.">
               <Link className="btn" to={`/devices/${l.device}`}>Update the link</Link>

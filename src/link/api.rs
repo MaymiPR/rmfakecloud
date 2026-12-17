@@ -150,7 +150,12 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
         "system": i.system,
         // the software the patches are for, and whether the tablet runs it: after a software update they may not fit
         "patchesFor": super::patches_for(),
-        "fits": i.version.is_empty() || super::supported(&i.version),
+        "fits": i.version.is_empty() || super::tested(&i.version),
+        "tested": i.version.is_empty() || super::tested(&i.version),
+        // Install anyway is offered only once its put-back is proven on a tablet
+        "anyway": false,
+        // installs tried on software they were not tested on: by piece, the software and whether they worked
+        "tries": i.tries,
         // templates and fonts fetched from another software than the tablet's now
         "templatesStale": !i.templates_software.is_empty() && !i.version.is_empty() && i.templates_software != i.version,
         "fontsStale": !i.fonts_software.is_empty() && !i.version.is_empty() && i.fonts_software != i.version,
@@ -366,6 +371,10 @@ struct ActQuery {
     /// Repair: the client whose config.qml is written again.
     #[serde(default)]
     client: String,
+    /// Install anyway: on software the install was not tested on, it runs as a trial only when the request names the
+    /// action here, as the owner confirmed it on the page.
+    #[serde(default)]
+    anyway: String,
 }
 
 /// The actions that change the tablet's own system, each run only on the owner's own confirmed press.
@@ -392,6 +401,7 @@ async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((devic
         uid: admin.0.uid.clone(),
         replace: q.replace,
         client: q.client.clone(),
+        anyway: !q.anyway.is_empty() && q.anyway == a.name(),
         ..Input::default()
     };
     if a == Action::Pair {
