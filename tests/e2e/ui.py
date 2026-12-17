@@ -500,6 +500,15 @@ with sync_playwright() as p:
     page.get_by_text("Installed, 66f8b58b.").wait_for(timeout=15000)
     check(linkgroup.locator(".ob-row", has_text="Patches").get_by_role("button").count() == 0 and linkgroup.locator(".update-dot").count() == 0, "installed at the pinned version: no button and no dot")
     check(linkgroup.locator(".ob-row", has_text="Cloud proxy").get_by_role("button", name="Re-apply").count() == 1, "the cloud proxy keeps Re-apply for after a software update")
+    # a software update since: the patches are for another software, and templates fetched before may have changed
+    mine.update({"version": "3.30.0.1", "fits": False, "patchesFor": "3.29", "templatesStale": True, "fontsStale": False})
+    page.reload()
+    page.get_by_text("Patches are for 3.29; this tablet is on 3.30.0.1.").wait_for(timeout=15000)
+    check(linkgroup.get_by_role("button", name="Re-apply").count() == 0 and linkgroup.get_by_role("button", name="Fetch templates").is_disabled(), "on another software the link's actions wait, and the page says why in one line")
+    check(linkgroup.get_by_text("The tablet's OS changed: fetch again.").count() == 1, "templates fetched from another software say to fetch them again; fonts never fetched say nothing")
+    mine.update({"version": "3.29.1.0", "fits": True, "templatesStale": False})
+    page.reload()
+    page.get_by_text("Software 3.29.1.0").wait_for(timeout=15000)
     page.get_by_role("button", name="Fetch fonts").click()
     page.locator("dialog").get_by_role("button", name="Fetch").click()
     link_buttons = "() => [...document.querySelectorAll('.ob-group')].find((g) => g.querySelector('h2')?.innerText === 'Tablet link').querySelectorAll('button')"

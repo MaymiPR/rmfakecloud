@@ -122,7 +122,14 @@ the sha256 of the piece's main file on the tablet (triple-tap's version, the dis
 | Changed on the tablet | **Reinstall** | the file matches no pin this server ever had: it was changed by hand. Reinstall asks first; the server refuses to replace it otherwise |
 
 While an update waits, a small dot marks the tablet's row in **Devices** and the integration's entry under
-**Integrations**. A link made by an older version of this server keeps **Check link** and **Fetch templates**; its
+**Integrations**.
+
+The patches are made for one software version (3.29 today). After a software update to another one, the tablet's
+page says so in one line ("Patches are for 3.29; this tablet is on *version*") and its actions wait for a server
+made for that software. The **Templates** and **Fonts** rows remember the software they were fetched from and say
+"The tablet's OS changed: fetch again" when **Check link** sees another one.
+
+A link made by an older version of this server keeps **Check link** and **Fetch templates**; its
 **Tablet link** row says **Update available**, and **Update** links the tablet again, which updates its dispatcher.
 
 ## What is kept, and where
