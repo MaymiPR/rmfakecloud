@@ -30,8 +30,8 @@ if command -v shellcheck >/dev/null 2>&1; then
     [ "$here" = "$pinned" ] || results+=("shellcheck=$here-not-$pinned")
 fi
 run ui pnpm sh -c 'cd ui && pnpm install --frozen-lockfile && pnpm build'
-run clippy cargo cargo clippy --locked --all-targets -- -D warnings
-run tests cargo cargo test --locked
+run clippy cargo cargo clippy --locked --workspace --all-targets -- -D warnings
+run tests cargo cargo test --locked --workspace
 run image cargo scripts/check_image_inputs.sh
 if [ "${1:-}" = "--e2e" ]; then
     run e2e cargo sh -c "cargo build --release --locked && tests/e2e/run.sh '${2:?--e2e needs the rmapi binary}'"

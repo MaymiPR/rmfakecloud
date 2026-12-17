@@ -686,7 +686,11 @@ impl Runner {
 
 fn runner_of(app: &S, headers: &HeaderMap) -> Result<Arc<Runner>, ApiError> {
     let token = headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("").trim();
-    app.paprika.by_token(token).ok_or_else(|| refuse(StatusCode::UNAUTHORIZED, "missing or wrong token"))
+    app.paprika.by_token(token).ok_or_else(|| {
+        // the tablet link shows a token refused again and again on the tablet's page
+        crate::link::note_refused("rmpaprika");
+        refuse(StatusCode::UNAUTHORIZED, "missing or wrong token")
+    })
 }
 
 /// GET /paprika/api/state: the pantry and lists as the app draws them. With `?version=V&wait=25` the answer waits up
@@ -885,7 +889,11 @@ async fn connect(State(app): State<S>, web: Web, body: Bytes) -> Response {
     let cfg = Config {
         email: email.to_string(),
         password: c.password,
-        token_sha256: old.as_ref().map(|o| o.token_sha256.clone()).unwrap_or_default(),
+        // the token of before, or the one kept while disconnected: the tablet's config.qml goes on working
+        token_sha256: match old.as_ref() {
+            Some(o) => o.token_sha256.clone(),
+            None => m.dir(&web.uid).map(|d| crate::link::take_token_sum(&d)).unwrap_or_default(),
+        },
         interval: old.as_ref().map_or(default_interval(), |o| o.interval),
         idle: old.as_ref().map_or(default_idle(), |o| o.idle),
         heartbeat: old.as_ref().map(|o| o.heartbeat.clone()).unwrap_or_default(),
@@ -910,12 +918,17 @@ async fn connect(State(app): State<S>, web: Web, body: Bytes) -> Response {
 async fn disconnect(State(app): State<S>, web: Web) -> Response {
     let m = &app.paprika;
     m.stop(&web.uid);
+    let sum = m.config(&web.uid).map(|c| c.token_sha256).unwrap_or_default();
     if let Ok(dir) = m.dir(&web.uid) {
         for f in ["config.json", "state.json", "session", "recipes.json", "timers.json"] {
             let _ = std::fs::remove_file(dir.join(f));
         }
         let _ = std::fs::remove_dir_all(dir.join("photos"));
-        let _ = std::fs::remove_dir(dir);
+        // the tablet's token stays known, so connecting again does not refuse the app's config.qml
+        crate::link::keep_token_sum(&dir, &sum);
+        if sum.is_empty() {
+            let _ = std::fs::remove_dir(dir);
+        }
     }
     app.events.publish(&web.uid, "paprika.disconnected", json!({}));
     Json(json!({"ok": true})).into_response()
@@ -975,6 +988,12 @@ pub fn make_token(app: &S, uid: &str) -> Option<(String, String)> {
     let url = app_url(app);
     let qml = format!("import QtQuick 2.5\n\nQtObject {{\n    property string url: \"{url}\"\n    property string token: \"{token}\"\n    property bool tickedLast: false\n    property bool scrolling: false\n}}\n");
     Some((token, qml))
+}
+
+/// The sha256 of the token the app on the reMarkable must send, for the tablet link's check of its config.qml; None
+/// when Paprika is not set up or has no token.
+pub fn token_sum(app: &S, uid: &str) -> Option<String> {
+    app.paprika.config(uid).map(|c| c.token_sha256).filter(|s| !s.is_empty())
 }
 
 /// Makes `token` the app's; the one before no longer works.

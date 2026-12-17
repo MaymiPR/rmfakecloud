@@ -2397,3 +2397,87 @@ h1 .ig-dot {
 .mark.unknown i {
   border: 1.5px solid var(--ink-soft);
 }
+
+/* the package manager: its search box, Upgrade all, and an action's plan */
+.mods-search {
+  width: 100%;
+  max-width: 360px;
+  margin: 0 0 12px;
+}
+.mods-all {
+  margin: 0 0 12px;
+}
+.mods-plan {
+  margin: 0 0 12px;
+  padding-left: 18px;
+}
+.mods-plan li {
+  margin: 4px 0;
+}
+
+/* The NAS dialog's last test: a dot, a word, and the reason. */
+.nas-check {
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  margin: 0;
+}
+
+/* a row of states (StateRow): name, action, then the state in a fixed column, so every state lines up */
+.state-row .ob-row-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.state-act {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.5rem;
+  flex: none;
+}
+
+.state-st {
+  flex: none;
+  width: 9.5rem;
+  display: flex;
+  align-items: center;
+}
+
+/* the tablet's page as folders (Folder): each closed folder is one row with its state */
+.folder-row strong {
+  font-weight: 600;
+}
+
+.folder-rows {
+  padding-left: 1.6rem;
+}
+
+.folder-rows > .ob-row {
+  border-top-style: dashed;
+}
+
+@media (max-width: 40rem) {
+  .state-row,
+  .folder-row {
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .state-row .ob-row-text {
+    flex-basis: 100%;
+  }
+  .folder-row .ob-row-text {
+    flex-basis: auto;
+  }
+  .state-act {
+    flex: 1;
+    justify-content: flex-start;
+  }
+  .state-st {
+    width: 8rem;
+  }
+  .folder-rows {
+    padding-left: 0.6rem;
+  }
+}
