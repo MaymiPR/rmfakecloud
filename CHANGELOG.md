@@ -7,6 +7,15 @@ content. The history of the original project before this fork is in its
 
 ## Unreleased
 
+### Highlights
+
+The web app sets up and looks after a reMarkable: **Add a tablet** links and pairs it, and the tablet's page shows its
+state live and installs or updates the patches, the cloud proxy, triple-tap, Send to vault and the rMPaprika app.
+Obsidian and Paprika run inside the server, with no server of their own: notes and notebooks go both ways with a
+LiveSync vault, any PDF or notebook switches form on the reMarkable, and Paprika's pantry, groceries and recipes are
+in the rMPaprika app. The reMarkable's cloud settings become a Home cloud page, and the server says when a new release
+is out.
+
 ### New
 
 - **Convert on the reMarkable itself:** `rm-convert`, a program that runs on the tablet, makes a notebook of a PDF
@@ -21,12 +30,16 @@ content. The history of the original project before this fork is in its
   on the page at the next live read, from the update service, before the tablet writes its settings file.
 - **Templates and fonts on the server** say **On the server** in green with how many there are, whether they were
   fetched from a tablet or added in the web ui; only **Outdated** or none asks for a fetch.
+- **Paprika, cooking:** each recipe step comes with its durations and the ingredients it names, and timers started
+  on the reMarkable are kept on the server (never sent to Paprika), so a restart loses none.
 - **Paprika:** the server reads the account's recipes, categories and cookbooks for the rMPaprika app, read only.
   Only recipes that changed are fetched again. Photos are kept as small greyscale PNGs, and markup such as `<p>` is
   taken out of the text.
-- **The tablet's page, redesigned:** Overview (sync, link, software), Cloud, Interface, OS and Device. Every state
-  is a word with its colour, the same on every page (green good, yellow an update or something to do, red missing,
-  grey not known). Done rows step back to a quiet button.
+- **The tablet's page, redesigned:** a header line (name, model and software, the link's state), then the folders
+  Cloud, Interface, Fonts and templates, OS and Manage. A closed folder says its worst row in a few words, and the
+  browser remembers which are open. Every row is name, action, then state in one column, so all states line up.
+  Every state is a word with its colour, the same on every page (green good, yellow an update or something to do,
+  red missing, grey not known). Done rows step back to a quiet button.
 - **Live status:** the tablet's page reads the tablet as it opens and every 15 seconds while it is in view;
   **Check link** became the link's state (**Linked**, **Not reachable**, **Link again**) with a small button to read
   now. The server reads a tablet at most every 20 seconds, backs off to 5 minutes while it does not answer, and logs
@@ -263,7 +276,6 @@ content. The history of the original project before this fork is in its
   one segmented control beside the setting; longer ones (what happens when a note changes in both places, when a
   synced copy is deleted, how things are removed) are radio rows below it; **Add integration** shows every kind at
   once.
-- **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 226
 - **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 227
   units an inch. New notebook pages are its blank page, byte for byte the Paper Pro Move's.
 - **Integrations:** how an integration is doing is one dot before its name, in the list and on its page: filled when

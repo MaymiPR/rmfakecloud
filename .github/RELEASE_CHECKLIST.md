@@ -23,6 +23,11 @@ built from this commit.
 - [ ] Unpair the reMarkable, pair it again with a new code
 - [ ] With a second account that has a paired reMarkable: Share a copy reaches it
 - [ ] Whatever is configured: an integration, email, screen share, handwriting conversion
+- [ ] The linked tablet's page reads **Linked**, and each install row says what the tablet has
+- [ ] The reMarkable's Home cloud page shows the server online with this version
+- [ ] Obsidian: a note changed in the vault reaches the reMarkable, a notebook comes back as a note, and **Send to
+      vault** lands in `Inbox/reMarkable/`
+- [ ] Paprika: a tick in the rMPaprika app reaches Paprika and one made in Paprika comes back; a recipe opens
 - [ ] The server log has no `level=error` line
 
 ## Publishing
