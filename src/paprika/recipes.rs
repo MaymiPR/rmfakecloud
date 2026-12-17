@@ -345,6 +345,23 @@ impl Library {
         }))
     }
 
+    /// A recipe's name and its ingredient lines for the grocery list, scaled and converted as the app shows them:
+    /// (index of the line among the ingredients, the line as it goes on the list, the ingredient's name).
+    pub fn grocery_lines(&self, uid: &str, factor: f64, units: &str) -> Option<(String, Vec<GroceryLine>)> {
+        let r = self.data.recipes.get(uid)?;
+        let lines = lines(&plain(s(r, "ingredients")))
+            .into_iter()
+            .enumerate()
+            .filter(|(_, l)| heading(l).is_none())
+            .map(|(i, l)| {
+                let (qty, rest) = quantity(&l);
+                let (qty, rest) = super::scale::apply(&qty, &rest, factor, units);
+                (i, format!("{qty} {rest}").trim().to_string(), super::scale::ingredient(&rest).to_lowercase())
+            })
+            .collect();
+        Some((s(r, "name").to_string(), lines))
+    }
+
     pub fn marks(&self, uid: &str) -> Value {
         let m = self.data.marks.get(uid).cloned().unwrap_or_default();
         json!({"crossed": m.crossed, "step": m.step})
@@ -368,6 +385,9 @@ impl Library {
         Some(self.marks(uid))
     }
 }
+
+/// One ingredient line for the grocery list: its index among the ingredients, the line, the ingredient's name.
+pub type GroceryLine = (usize, String, String);
 
 /// Servings times the scale: the number at the start changes ("4 servings" by 1.5 is "6 servings").
 fn scaled_servings(text: &str, factor: f64) -> String {

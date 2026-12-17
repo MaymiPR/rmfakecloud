@@ -101,6 +101,19 @@ fn unit_of(rest: &str) -> Option<(Kind, f64, bool, &str)> {
         .map(|(_, kind, size, metric)| (*kind, *size, *metric, lower[end..].trim_start()))
 }
 
+/// The ingredient a line names, for the grocery list: the rest of the line without its unit, preparation note
+/// (after a comma or in brackets) and words such as "fresh" or "chopped". "cups all-purpose flour, sifted" names
+/// "all-purpose flour".
+pub fn ingredient(rest: &str) -> String {
+    let after = unit_of(rest).map(|u| u.3).unwrap_or(rest);
+    let main = after.split([',', '(', ';']).next().unwrap_or(after).trim();
+    let main = main.strip_prefix("of ").unwrap_or(main);
+    const NOTES: &[&str] = &["fresh", "large", "small", "medium", "chopped", "diced", "minced", "sliced", "finely", "roughly", "thinly", "softened", "melted", "beaten", "packed", "ground", "grated", "peeled", "whole"];
+    let words: Vec<&str> = main.split_whitespace().filter(|w| !NOTES.contains(&w.to_lowercase().as_str())).collect();
+    let name = words.join(" ");
+    if name.is_empty() { main.to_string() } else { name }
+}
+
 /// A number as a cook writes it: US units in quarters, thirds and eighths ("1 ½"), metric in round figures.
 fn show(n: f64, metric: bool) -> String {
     if metric {
