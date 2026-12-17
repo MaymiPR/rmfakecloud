@@ -41,6 +41,12 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
         // rMObsidian's menu entry and rMPaprika's app on the tablet: a version, "another version", or empty
         "obsidian": i.obsidian,
         "paprika": i.paprika,
+        // the software the patches are for, and whether the tablet runs it: after a software update they may not fit
+        "patchesFor": super::patches_for(),
+        "fits": i.version.is_empty() || super::supported(&i.version),
+        // templates and fonts fetched from another software than the tablet's now
+        "templatesStale": !i.templates_software.is_empty() && !i.version.is_empty() && i.templates_software != i.version,
+        "fontsStale": !i.fonts_software.is_empty() && !i.version.is_empty() && i.fonts_software != i.version,
         // each piece the link installs: not installed, installed, an update available or changed on the tablet
         "pieces": pieces,
         "updates": super::pieces::waiting(&pieces),
@@ -316,5 +322,22 @@ async fn unlink(State(app): State<S>, admin: Admin, Path(device): Path<String>) 
             audit(&admin, "unlink", &device, &e.to_string());
             failed(&e, None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_is_told_when_the_tablets_software_moved_on() {
+        let mut i = LinkInfo { linked: true, version: "3.29.1.0".into(), templates_software: "3.29.1.0".into(), dispatcher: CURRENT_DISPATCHER, ..LinkInfo::default() };
+        let v = info_json("RM03B0000000000", &i);
+        assert_eq!((v["fits"].as_bool(), v["templatesStale"].as_bool(), v["fontsStale"].as_bool(), v["patchesFor"].as_str()), (Some(true), Some(false), Some(false), Some("3.29")));
+        i.version = "3.29.2.0".into();
+        let v = info_json("RM03B0000000000", &i);
+        assert_eq!((v["fits"].as_bool(), v["templatesStale"].as_bool(), v["fontsStale"].as_bool()), (Some(true), Some(true), Some(false)), "fonts never fetched are not stale");
+        i.version = "3.30.0.1".into();
+        assert_eq!(info_json("RM03B0000000000", &i)["fits"].as_bool(), Some(false), "the patches are not for this software");
     }
 }
