@@ -234,6 +234,19 @@ time:
 
 A backup or a restore runs on its own, holding the tablet until it ends, and the row shows how far it is.
 
+## Over Tailscale
+
+**Over Tailscale** (in **Manage**, dispatcher 29) runs `tailnet-ssh on`. Where Tailscale runs on the tablet, it
+writes a hook into xovi's start (`/home/root/xovi/scripts/post-start/homecloud-ssh.sh`) and runs it. The hook starts
+a dropbear of the link's own as the unit `homecloud-ssh`, which is gone at the next boot until xovi's start runs
+it again: on the tablet's tailnet address alone, port 2222, with keys only (`-s`, no password logins), only in
+developer mode, and with the tablet's own host key. So the server's key and its forced command hold there as on port
+22. Nothing is written outside `/home/root`.
+
+The server reaches the tablet there with its key and the pinned host key before it keeps the address, and from then
+on tries it whenever the tablet's own address does not answer. A Tailscale address is taken on port 2222 only.
+`tailnet-ssh off` removes the hook and stops the unit, and the server forgets the address.
+
 ## Slots
 
 On a Paper Pro on 3.22 or later, the **OS** folder (dispatcher 28) reads the tablet's two system slots and changes
@@ -301,10 +314,10 @@ and how it ended, without addresses, keys or passwords.
 
 ## Limits
 
-- **Home Wi-Fi or USB only:** the tablet's address must be on a private network and not a Tailscale address
-  (100.64.0.0/10). There Tailscale SSH answers instead of Dropbear and does not read `authorized_keys`, so the link's
-  limits would not hold. Away from home, use the commands under **Set up from a computer**. The web ui itself
-  may be opened over Tailscale to link a tablet that is at home.
+- **Linked at home:** the tablet's address must be on a private network and not a Tailscale address
+  (100.64.0.0/10) on port 22. There Tailscale SSH answers instead of Dropbear and does not read `authorized_keys`, so
+  the link's limits would not hold. Once linked, **Over Tailscale** reaches it away from home (see below). The web
+  ui itself may be opened over Tailscale to link a tablet that is at home.
 - **Host key:** the key seen at first contact is pinned. A tablet that answers with another key is refused: unlink
   and link again, after making sure it is the same tablet.
 - **Whole files:** a file written through the link is kept only when its sha256 is the one this server sent; one

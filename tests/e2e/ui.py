@@ -782,6 +782,27 @@ with sync_playwright() as p:
     page.get_by_text("Installed. Slot 2 boots at the next restart.").wait_for(timeout=15000)
     check(any(u.endswith("/os/done") for m, u in os_calls), "an install that ended is read once")
     page.unroute("**/ui/api/tablets/*/os**")
+    # Over Tailscale: asked first, saying what it starts; then the server says the address it reaches
+    tailnet_calls = []
+    def answer_tailnet(r):
+        tailnet_calls.append(r.request.url)
+        mine["tailnet"] = r.request.url.endswith("/on")
+        r.fulfill(status=200, content_type="application/json", body=json.dumps({"on": mine["tailnet"], "running": True, "address": "100.100.1.2:2222", "reached": True}))
+    page.route("**/ui/api/tablets/*/tailnet/*", answer_tailnet)
+    if page.locator("button.folder-row", has_text="Manage").get_attribute("aria-expanded") != "true":
+        page.locator("button.folder-row", has_text="Manage").click()
+    manage = folder("Manage")
+    managerow = lambda name: manage.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^%s$" % name)))
+    managerow("Over Tailscale").get_by_role("button", name="Turn on").click()
+    confirm_text = page.locator("dialog[open]").inner_text()
+    page.locator("dialog[open]").get_by_role("button", name="Turn on").click()
+    page.get_by_text("Reached at 100.100.1.2:2222").wait_for(timeout=15000)
+    check("port 2222" in confirm_text and "no passwords" in confirm_text and tailnet_calls[-1].endswith("/tailnet/on"), "Over Tailscale asks first, naming the port and that it takes no passwords")
+    managerow("Over Tailscale").get_by_role("button", name="Turn off").wait_for(timeout=15000)
+    managerow("Over Tailscale").get_by_role("button", name="Turn off").click()
+    page.get_by_text("Not reached over Tailscale any more").wait_for(timeout=15000)
+    check(tailnet_calls[-1].endswith("/tailnet/off"), "Turn off runs at once")
+    page.unroute("**/ui/api/tablets/*/tailnet/*")
     # switched on the tablet itself: its switch stops the update service at once and writes its settings later; the
     # live read shows Off from the service, with no refresh
     reads.clear()

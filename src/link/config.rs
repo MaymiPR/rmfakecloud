@@ -73,8 +73,7 @@ impl Links {
         let held = self.hold(device)?;
         let info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
         let key = self.key(device)?;
-        let addr = super::resolve(&info.address).await?;
-        let mut conn = Conn::open(addr, Some(&Self::pinned(&info)?)).await?;
+        let mut conn = Self::reach(&info).await?;
         conn.key(&key).await?;
         let (version, dispatcher, _) = status(&mut conn).await?;
         if dispatcher < CONFIG_DISPATCHER {

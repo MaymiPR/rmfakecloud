@@ -15,6 +15,7 @@ pub mod backup;
 pub mod config;
 pub mod files;
 pub mod os;
+pub mod tailnet;
 pub mod converter;
 pub mod tripletap;
 pub mod pieces;
@@ -39,7 +40,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 28;
+pub const DISPATCHER_VERSION: u32 = 29;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -56,8 +57,9 @@ pub const DISPATCHER_VERSION: u32 = 28;
 /// (the tablet's settings read without their secrets, one changed at a time, and put back from a copy), and 26 has
 /// Backup and restore (the documents and settings sent as a tar, and put back over what is there), and 27 has the
 /// Files tool (anything listed and downloaded; what is under /home/root written, renamed and deleted), and 28 has
-/// the OS tools (the slots read, the other one checked, an image installed into it, and the next boot switched).
-pub const CURRENT_DISPATCHER: u32 = 28;
+/// the OS tools (the slots read, the other one checked, an image installed into it, and the next boot switched), and
+/// 29 starts the link's own SSH port on the tailnet.
+pub const CURRENT_DISPATCHER: u32 = 29;
 /// The dispatcher that runs Vellum.
 pub const VELLUM_DISPATCHER: u32 = 22;
 /// How long a Vellum action that writes may take: a package of some MB over the tablet's Wi-Fi.
@@ -786,7 +788,8 @@ async fn resolve(address: &str) -> Result<SocketAddr, LinkError> {
     if found.is_empty() {
         return Err(LinkError::Unreachable);
     }
-    if found.iter().any(|a| tailscale(a.ip())) {
+    // over Tailscale, Tailscale SSH answers port 22, not the tablet's own SSH server: only the link's own port there
+    if found.iter().any(|a| tailscale(a.ip())) && port != tailnet::TAILNET_PORT {
         return Err(LinkError::Tailscale);
     }
     if !found.iter().all(|a| private(a.ip())) {
@@ -1100,6 +1103,10 @@ pub struct LinkInfo {
     pub linked_at: String,
     #[serde(default)]
     pub version: String,
+    /// The link's own SSH port on the tablet's tailnet address (`100.x.y.z:2222`), once it is switched on; tried when
+    /// the address above does not answer.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tailnet: String,
     /// The tablet's board, as the dispatcher reads it ("reMarkable Chiappa"); empty before it said.
     #[serde(default)]
     pub board: String,
@@ -1368,6 +1375,17 @@ impl Links {
         Ok(info)
     }
 
+    /// A connection to a linked tablet, its host key checked against the pinned one: at its address, or, when that
+    /// does not answer, at its tailnet address, where the link has its own SSH port.
+    pub(crate) async fn reach(info: &LinkInfo) -> Result<Conn, LinkError> {
+        let pin = Self::pinned(info)?;
+        let lan = async { Conn::open(resolve(&info.address).await?, Some(&pin)).await }.await;
+        match lan {
+            Err(LinkError::Unreachable) if !info.tailnet.is_empty() => Conn::open(resolve(&info.tailnet).await?, Some(&pin)).await,
+            other => other,
+        }
+    }
+
     fn pinned(info: &LinkInfo) -> Result<PublicKey, LinkError> {
         PublicKey::from_openssh(&info.host_key).map_err(|e| LinkError::Failed(format!("the pinned host key is unreadable: {e}")))
     }
@@ -1381,8 +1399,7 @@ impl Links {
         {
             let plan = link_plan();
             plan.check().map_err(LinkError::Refused)?;
-            let addr = resolve(&info.address).await?;
-            let mut conn = Conn::open(addr, Some(&Self::pinned(&info)?)).await?;
+            let mut conn = Self::reach(&info).await?;
             let authed = conn.password(&password).await;
             drop(password);
             authed?;
@@ -1408,8 +1425,7 @@ impl Links {
     async fn check_held(&self, device: &str) -> Result<LinkInfo, LinkError> {
         let mut info = self.info(device).ok_or(LinkError::NotLinked)?;
         let key = self.key(device)?;
-        let addr = resolve(&info.address).await?;
-        let mut conn = Conn::open(addr, Some(&Self::pinned(&info)?)).await?;
+        let mut conn = Self::reach(&info).await?;
         conn.key(&key).await?;
         let (version, dispatcher, board) = match status(&mut conn).await {
             Ok(v) => v,
@@ -1493,8 +1509,7 @@ impl Links {
         let _held = self.hold(device)?;
         let info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
         let key = self.key(device)?;
-        let addr = resolve(&info.address).await?;
-        let mut conn = Conn::open(addr, Some(&Self::pinned(&info)?)).await?;
+        let mut conn = Self::reach(&info).await?;
         conn.key(&key).await?;
         let result = async {
             let (version, dispatcher, _) = status(&mut conn).await?;
@@ -1554,8 +1569,7 @@ impl Links {
             return Err(LinkError::Refused("this server has no address for the tablet's Home cloud page".into()));
         }
         let key = self.key(device)?;
-        let addr = resolve(&info.address).await?;
-        let mut conn = Conn::open(addr, Some(&Self::pinned(&info)?)).await?;
+        let mut conn = Self::reach(&info).await?;
         conn.key(&key).await?;
         let mut seen = 0;
         let result = async {

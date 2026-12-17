@@ -13,7 +13,7 @@ import TabletSlots from "../ui/TabletSlots";
 import { useLiveReload } from "../ui/live";
 import { ago } from "../ui/time";
 import { NameDialog } from "./documents/dialogs";
-import { useTabletBusy } from "../ui/tabletBusy";
+import { tabletWork, useTabletBusy } from "../ui/tabletBusy";
 import { copy, useTablet } from "../ui/clientFiles";
 import { Folder, Group, Mark, Row, StateRow, StatusDot, summarize, TabletField, TABLET_HELP, TERMINAL_WHERE, useFolders } from "../ui/integration";
 import useWhileVisible from "../ui/useWhileVisible";
@@ -484,6 +484,14 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
     .then(() => toast.success(n ? `Renamed to "${n}"` : `Name removed, it shows as "${device.product}" again`))
     .catch((e) => toast.error(`Could not rename: ${reason(e)}`))
     .finally(() => { setRenaming(false); onChanged(); });
+  // the link's own SSH port on the tablet's tailnet address, keys only
+  const switchTailnet = async (on) => {
+    if (on && !await confirm({ title: "Reach it over Tailscale?", text: "Starts a second SSH server on the tablet, on its Tailscale address only (port 2222), that takes this server's key and no passwords. Tailscale must run on the tablet.", action: "Turn on" })) return;
+    tabletWork(apiService.switchTabletTailnet(device.id, on ? "on" : "off"))
+      .then((r) => toast.success(on ? `Reached at ${r.address}` : "Not reached over Tailscale any more"))
+      .catch((e) => toast.error(reason(e)))
+      .finally(onLinks);
+  };
   const unpair = async () => {
     if (!await confirm({ title: `Unpair ${name}?`, text: "It stops syncing until it is paired again.", action: "Unpair", danger: true })) return;
     apiService.removeDevice(device.id)
@@ -727,6 +735,11 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
               <span className="ob-row-text"><strong>Model</strong><small>{device.product || "reMarkable"}</small></span>
               <span className="ob-row-text"><strong>Device id</strong><small><code>{device.id}</code></small></span>
             </div>
+            {admin && link && link.current && (
+              <StateRow name="Over Tailscale" desc={link.tailnet ? "Reached at its Tailscale address too, when it is away from home." : "Reach the tablet away from home, through Tailscale on the tablet."}>
+                <button className="btn" disabled={busy} onClick={() => switchTailnet(!link.tailnet)}>{link.tailnet ? "Turn off" : "Turn on"}</button>
+              </StateRow>
+            )}
             {admin && link && (
               <StateRow name="Unlink" desc="Takes this server's key off the tablet. Syncing goes on.">
                 <button className="btn danger" disabled={busy} onClick={unlink}>Unlink</button>

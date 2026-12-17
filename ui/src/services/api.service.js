@@ -208,6 +208,8 @@ class ApiServices {
   tabletConfig(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/config`); }
   setTabletConfig(device, section, key, value) { return this.tabletLink("PUT", `/${encodeURIComponent(device)}/config`, { section, key, value }); }
   restoreTabletConfig(device, copy) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/config/restore`, { copy }); }
+  // the link's own SSH port on the tablet's tailnet: on, off or state
+  switchTabletTailnet(device, what) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/tailnet/${what}`); }
   // the tablet's two system slots: read, the other checked, the next boot switched, an image installed (confirmed)
   tabletSlots(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/os`, undefined, true); }
   tabletSlotsDone(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/done`, undefined, true); }
