@@ -172,7 +172,8 @@ class ApiServices {
   listArchive() { return this.getJson("archive"); }
   // The tablet link answers a failure with its words and, when it helps, the command to paste instead.
   // Everything but a read is work on the tablet: the link's buttons wait while it runs.
-  tabletLink(method, path, body) {
+  // `quiet`: a read the page makes by itself, which leaves the buttons as they are
+  tabletLink(method, path, body, quiet) {
     const asked = fetch(`${constants.ROOT_URL}/tablets${path}`, {
       method,
       headers: this.header(),
@@ -184,13 +185,16 @@ class ApiServices {
       if (data.crashedOnExit) toast.info("The tablet's interface crashed on its way out and was started again.");
       return data;
     });
-    return method === "GET" ? asked : tabletWork(asked);
+    return method === "GET" || quiet ? asked : tabletWork(asked);
   }
   listTabletLinks() { return this.tabletLink("GET", ""); }
   addTablet() { return this.tabletLink("POST", ""); }
   probeTablet(device, address) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/probe`, { address }); }
   linkTablet(device, password) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/link`, { password }); }
   checkTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/check`); }
+  // the same check, made by the tablet's page as it opens: no toast, buttons untouched; a tablet busy with an action
+  // answers that it is busy, and the page keeps what it had
+  readTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/check`, undefined, true); }
   tabletActionPlan(device, action) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/actions/${action}`); }
   // `replace`: Reinstall, which replaces a file changed on the tablet
   runTabletAction(device, action, replace) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/${action}${replace ? "?replace=true" : ""}`); }

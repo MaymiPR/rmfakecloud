@@ -316,6 +316,9 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- The tablet's page reads the tablet as it opens, so a change made on the tablet (automatic updates switched off,
+  for one) shows without **Check link**.
+- In **Set up from a computer**, the tablet's address comes before the commands that use it.
 - rMPaprika 1.0.0-rc.1 has no sidebar package: the server no longer asks for one at every start and warns of a
   404, and the install row says the app needs AppLoad. The pin check fails when a release's sidebar package and the
   server disagree.
