@@ -18,6 +18,13 @@ is out.
 
 ### New
 
+- **Package manager** under Integrations (admins): Vellum's mods for a linked tablet in three folders, Discover,
+  Installed and Upgrades, each package marked Not installed, Installed, Update available or Changed on the tablet.
+  Install, Upgrade and Remove show what they bring or take with them first: dependencies, the newest version for the
+  tablet's software and model, packages that exclude each other. The server reads Vellum's package list itself and
+  uses it only when its signature checks out against Vellum's key, pinned in the server; a daily check (a switch) and
+  Check now read it again, and nothing about the tablets is sent. It needs the tablet link's Vellum actions.
+
 - **Automatic updates switch** on the tablet's page (OS): **Turn off** sets `AutoUpdate=false` in the tablet's
   settings after keeping a copy, stops the update service and reads both back; **Turn on** undoes it. Only on the
   owner's own confirmed press. The interface restarts under the guard while the line changes (dispatcher 20), as it

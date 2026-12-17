@@ -1,0 +1,218 @@
+//! Vellum's published package index, read by this server: `https://packages.vellum.delivery/<arch>/APKINDEX.tar.gz`.
+//!
+//! The file is two gzip streams: a tar holding `.SIGN.RSA.<key name>`, an RSA signature (PKCS#1 v1.5, SHA-1) of the
+//! second stream's bytes, and the second stream, a tar holding `APKINDEX`. The signature is checked against Vellum's
+//! signing key, pinned here (from github.com/vellum-dev/vellum, `keys/packages.rsa.pub` at commit
+//! b8b9ba1c2b38a4d81f8d3cd59b182bdb57a82e43, sha256 below); an index it does not verify is never used. The request
+//! carries nothing of this server or its tablets: no cookie, no user agent of ours, no device.
+
+use super::version::{deps, Dep};
+use flate2::bufread::GzDecoder;
+use std::io::Read;
+use std::time::Duration;
+
+pub const BASE: &str = "https://packages.vellum.delivery";
+pub const KEY_NAME: &str = "packages.rsa.pub";
+pub const KEY: &str = "-----BEGIN PUBLIC KEY-----
+MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEA5a3KPj5+t1kSR24p4NI9
+sEAZ4G77l9YzH5Uq4LN1vmSzsbQRdDhKLz9h7YcTgBRAUsnH7bmd2WYPiFzCNz3E
+1q8qQ5n28FWnp41at9Dog0Pp4kaa8SWqITXe5hg94ZXmLeLjagYaiYWbevPIiGxH
+7vKkp+uYuOFbrUdQMGn3+3qffmCyT7tt5PuZnPP4bUYFxIDl1haJlKrKECVnNth4
+Xj9cr8kV2eFCmnbvW/HcwD5oRXS7G+aZn7Z2AobdRI9VktrYyCDCO3BGR2/Mrnhb
+OaH5BiLo7il+DI67NFcDhjlhaoCfCSomr7HerE0xY5iyPhIKyYt/dI6/mLYqJOP/
+T+dq0kspk8C64aZKWcCIzvMV7nWwKmUqoc4qBvjfHcqRcQGvKD8UTg/vFJxjedDq
+cgcF58em3eAtVf2mtyx+ca4c24TaIXCwFH1GLHOEBbL9m+rAGWLKb7rKyd0jRchN
+5J1hEyFR+ABZAY6zkoqhow+OSpSj8cfPJJsjaT3+j46TV9AHUZ1xaZ3KWyZx9NhZ
+s6sKMa6vhfRFv9T8pjJTHc1sdOpOWRPMVmPiQHpZTXfyYarWAHd7uorrR/FtS97T
+LtUQYeecH1hAFznWmqhzYuqyjbBuA4v4aEILDeOM9Y52zG2wd342Lzhnu1Z7/cf3
+c8ZqyT+TlEw1lhCL+G0YMbMCAwEAAQ==
+-----END PUBLIC KEY-----
+";
+/// The sha256 of the key file as published, with its last newline; the tests hold [`KEY`] to it.
+#[cfg(test)]
+pub const KEY_SHA256: &str = "2cf3d32486a5b231170586475221fc222887ccb8a3b9345b577a88d2908bc847";
+/// The most the index may be; today it is under 50 kB packed and 250 kB unpacked.
+const LARGEST: usize = 8 << 20;
+
+/// One package version of the index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Package {
+    pub name: String,
+    pub version: String,
+    pub arch: String,
+    pub description: String,
+    pub url: String,
+    pub license: String,
+    /// the recipe it was built from (`o:`): subpackages share it
+    pub origin: String,
+    /// the packed size, in bytes
+    pub size: u64,
+    pub depends: Vec<Dep>,
+    /// other names it answers to (`p:`), as `launcher`
+    pub provides: Vec<Dep>,
+    /// installed by itself when all of these are (`i:`)
+    pub install_if: Vec<Dep>,
+}
+
+/// Reads the text of `APKINDEX`: records separated by an empty line, one `X:value` per line.
+pub fn parse(text: &str) -> Vec<Package> {
+    let mut out = Vec::new();
+    for record in text.split("\n\n") {
+        let mut p = Package {
+            name: String::new(),
+            version: String::new(),
+            arch: String::new(),
+            description: String::new(),
+            url: String::new(),
+            license: String::new(),
+            origin: String::new(),
+            size: 0,
+            depends: Vec::new(),
+            provides: Vec::new(),
+            install_if: Vec::new(),
+        };
+        for line in record.lines() {
+            let Some((k, v)) = line.split_once(':') else { continue };
+            match k {
+                "P" => p.name = v.to_string(),
+                "V" => p.version = v.to_string(),
+                "A" => p.arch = v.to_string(),
+                "T" => p.description = v.to_string(),
+                "U" => p.url = v.to_string(),
+                "L" => p.license = v.to_string(),
+                "o" => p.origin = v.to_string(),
+                "S" => p.size = v.parse().unwrap_or(0),
+                "D" => p.depends = deps(v),
+                "p" => p.provides = deps(v),
+                "i" => p.install_if = deps(v),
+                _ => {}
+            }
+        }
+        if super::valid_name(&p.name) && !p.version.is_empty() {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// The files of a tar (ustar), by name; a tar without its end blocks (as apk writes the signature's) is read too.
+fn tar_files(data: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at + 512 <= data.len() {
+        let head = &data[at..at + 512];
+        // an empty block: the end of one tar, which may be followed by another (apk joins them)
+        if head.iter().all(|&b| b == 0) {
+            at += 512;
+            continue;
+        }
+        let name = String::from_utf8_lossy(&head[..100]).trim_end_matches('\0').to_string();
+        let size = std::str::from_utf8(&head[124..136]).ok().and_then(|s| u64::from_str_radix(s.trim_matches(|c: char| c == '\0' || c == ' '), 8).ok()).unwrap_or(0) as usize;
+        let start = at + 512;
+        let Some(end) = start.checked_add(size).filter(|&e| e <= data.len()) else { break };
+        if matches!(head[156], b'0' | 0) {
+            out.push((name, data[start..end].to_vec()));
+        }
+        at = start + size.div_ceil(512) * 512;
+    }
+    out
+}
+
+fn gunzip(data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    GzDecoder::new(data).take(LARGEST as u64 + 1).read_to_end(&mut out).map_err(|e| format!("the index is not a gzip file: {e}"))?;
+    if out.len() > LARGEST {
+        return Err("the index is too large".into());
+    }
+    Ok(out)
+}
+
+/// The RSA public key inside a PEM `PUBLIC KEY` (SubjectPublicKeyInfo), as the PKCS#1 `RSAPublicKey` ring reads.
+fn rsa_key(pem: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    let b64: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    let der = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())?;
+    // one DER element: its tag, and its contents
+    fn element(d: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+        let (&tag, rest) = d.split_first()?;
+        let (&first, rest) = rest.split_first()?;
+        let (len, rest) = if first < 0x80 {
+            (first as usize, rest)
+        } else {
+            let n = (first & 0x7f) as usize;
+            if n == 0 || n > 4 || rest.len() < n {
+                return None;
+            }
+            (rest[..n].iter().fold(0usize, |a, &b| a << 8 | b as usize), &rest[n..])
+        };
+        (rest.len() >= len).then(|| (tag, &rest[..len], &rest[len..]))
+    }
+    let bad = || "the pinned key is not an RSA public key".to_string();
+    let (tag, spki, _) = element(&der).ok_or_else(bad)?;
+    if tag != 0x30 {
+        return Err(bad());
+    }
+    let (_, _algorithm, rest) = element(spki).ok_or_else(bad)?;
+    let (tag, bits, _) = element(rest).ok_or_else(bad)?;
+    match (tag, bits.split_first()) {
+        (0x03, Some((0, key))) => Ok(key.to_vec()),
+        _ => Err(bad()),
+    }
+}
+
+/// Checks a downloaded `APKINDEX.tar.gz` against the key `key_pem` named `key_name`, and reads it. Nothing of an
+/// index that does not verify is read.
+pub fn verify(file: &[u8], key_name: &str, key_pem: &str) -> Result<Vec<Package>, String> {
+    if file.len() > LARGEST {
+        return Err("the index is too large".into());
+    }
+    // the first gzip stream alone: the decoder stops at its end, and what it leaves is the signed part
+    let mut first = GzDecoder::new(file);
+    let mut sig_tar = Vec::new();
+    (&mut first).take(1 << 20).read_to_end(&mut sig_tar).map_err(|e| format!("the index is not a gzip file: {e}"))?;
+    let signed = first.into_inner();
+    if signed.is_empty() {
+        return Err("the index is not signed".into());
+    }
+    let (alg, sig): (&'static dyn ring::signature::VerificationAlgorithm, Vec<u8>) = tar_files(&sig_tar)
+        .into_iter()
+        .find_map(|(name, body)| {
+            if name == format!(".SIGN.RSA.{key_name}") {
+                Some((&ring::signature::RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY as _, body))
+            } else if name == format!(".SIGN.RSA256.{key_name}") {
+                Some((&ring::signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY as _, body))
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| format!("the index is not signed with {key_name}"))?;
+    let key = rsa_key(key_pem)?;
+    ring::signature::UnparsedPublicKey::new(alg, &key).verify(signed, &sig).map_err(|_| "the index's signature does not verify: it is not used".to_string())?;
+    let body = gunzip(signed)?;
+    let text = tar_files(&body).into_iter().find(|(n, _)| n == "APKINDEX").map(|(_, b)| b).ok_or("the index holds no APKINDEX")?;
+    let text = String::from_utf8(text).map_err(|_| "the index is not text".to_string())?;
+    Ok(parse(&text))
+}
+
+/// The architecture's index from Vellum, verified; the bytes are answered too, to be kept as they came.
+pub async fn fetch(base: &str, arch: &str, key: (&str, &str)) -> Result<(Vec<u8>, Vec<Package>), String> {
+    if !matches!(arch, "aarch64" | "armv7") {
+        return Err(format!("Vellum has no packages for {arch}"));
+    }
+    let url = format!("{}/{arch}/APKINDEX.tar.gz", base.trim_end_matches('/'));
+    let body = async {
+        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(60)).build()?;
+        let resp = http.get(&url).send().await?.error_for_status()?;
+        resp.bytes().await
+    }
+    .await
+    .map_err(|e| {
+        tracing::warn!("package manager: the index of {arch}: {e}");
+        "this server could not download Vellum's package index: try again later".to_string()
+    })?;
+    let packages = verify(&body, key.0, key.1)?;
+    if packages.is_empty() {
+        return Err("Vellum's package index is empty".into());
+    }
+    Ok((body.to_vec(), packages))
+}

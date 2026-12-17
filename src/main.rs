@@ -17,6 +17,7 @@ mod mqtt;
 mod notes;
 mod obsidian;
 mod pages;
+mod mods;
 mod paprika;
 #[cfg(test)]
 mod real_services;
@@ -90,6 +91,7 @@ async fn run(cfg: Arc<config::Config>) -> Result<()> {
     search::start(app.st.clone(), app.db.clone(), cfg.clone(), &app.events, app.hub.clone());
     app.obsidian.start(&app.events);
     app.paprika.start();
+    app.mods.start();
     updates::start(cfg.data_dir.clone());
 
     // mqtt speaks no http, so its TLS config must not offer ALPN
