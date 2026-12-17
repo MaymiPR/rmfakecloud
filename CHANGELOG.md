@@ -347,6 +347,10 @@ is out.
 
 ### Fixed
 
+- The tablet's page checks each client's `config.qml` against the token the server keeps: **Connected**, or **Token
+  refused** with a one-click **Repair** that writes it again, restarts the interface and checks it. Installed clients
+  keep a quiet **Reinstall**, and disconnecting Paprika or Obsidian no longer refuses the tablet's token when it
+  connects again.
 - The tablet's page reads the tablet as it opens, so a change made on the tablet (automatic updates switched off,
   for one) shows without **Check link**.
 - In **Set up from a computer**, the tablet's address comes before the commands that use it.

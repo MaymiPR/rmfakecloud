@@ -531,6 +531,18 @@ with sync_playwright() as p:
     page.get_by_text("Version 66f8b58b.").wait_for(timeout=15000)
     check(linkgroup.locator(".ob-row", has_text="Patches").get_by_role("button").count() == 0 and marks("Patches") == ["Installed"] and page.locator(".ob-row", has_text="Patches").locator(".mark.good").count() == 1, "installed at the pinned version: Installed in green, no button")
     check(linkgroup.locator(".ob-row", has_text="Cloud proxy").locator("button.quiet", has_text="Re-apply").count() == 1, "the cloud proxy keeps a quiet Re-apply for after a software update")
+    # each client's config.qml, checked against the token the server keeps: Connected, or Token refused with Repair
+    mine["configs"] = {"homecloud": {"state": "ok"}, "rmpaprika": {"state": "refused"}}
+    page.reload()
+    page.get_by_text("The tablet's token no longer works.").wait_for(timeout=15000)
+    check(marks("Patches") == ["Connected"] and marks("rMPaprika app") == ["Token refused"], "a working token says Connected, a refused one Token refused: %s %s" % (marks("Patches"), marks("rMPaprika app")))
+    repaired = []
+    page.route("**/actions/repair-config*", lambda r: (repaired.append(r.request.url), r.fulfill(status=200, content_type="application/json", body='{"client": "rmpaprika", "restarted": true, "mods": true}')))
+    page.locator(".state-row:not(.folder-row)", has_text="rMPaprika app").get_by_role("button", name="Repair").click()
+    page.get_by_text("rMPaprika app repaired").wait_for(timeout=10000)
+    check(len(repaired) == 1 and repaired[0].endswith("client=rmpaprika"), "Repair is one click and names the client: %s" % repaired)
+    page.unroute("**/actions/repair-config*")
+    mine.pop("configs")
     # a software update since: the patches are for another software, and templates fetched before may have changed
     mine.update({"version": "3.30.0.1", "fits": False, "patchesFor": "3.29", "templatesStale": True, "fontsStale": False})
     page.reload()
@@ -897,7 +909,17 @@ with sync_playwright() as p:
     linked["pieces"] = {"obsidian": {"state": "current", "installed": pinned, "pinned": pinned}}
     page.reload()
     tap.locator(".mark.good", has_text="Installed").wait_for(timeout=15000)
-    check(tap.get_by_role("button").count() == 0 and ("Version %s." % pinned) in tap.inner_text(), "once installed: Installed in green, its version and no button: %s" % pinned)
+    check(tap.locator("button.quiet", has_text="Reinstall").count() == 1 and tap.get_by_role("button").count() == 1 and ("Version %s." % pinned) in tap.inner_text(), "once installed: Installed in green, its version and a quiet Reinstall, always one click away: %s" % pinned)
+    # the tablet's config.qml checked: a refused token is red with Repair in place of Reinstall
+    linked["configs"] = {"rmobsidian": {"state": "refused"}}
+    page.reload()
+    tap.locator(".mark.bad", has_text="Token refused").wait_for(timeout=15000)
+    check(tap.get_by_role("button", name="Repair").count() == 1 and tap.get_by_role("button", name="Reinstall").count() == 0, "a refused token: Token refused in red, and Repair")
+    linked["configs"] = {"rmobsidian": {"state": "ok"}}
+    page.reload()
+    tap.locator(".mark.good", has_text="Connected").wait_for(timeout=15000)
+    check(True, "a token the server accepts: Connected in green")
+    linked.pop("configs")
     linked["pieces"] = {"obsidian": {"state": "update", "installed": "7e2981fb", "pinned": pinned}}
     page.reload()
     tap.locator(".mark.warn", has_text="Update").wait_for(timeout=15000)
