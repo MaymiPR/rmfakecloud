@@ -8,6 +8,7 @@ import { ago } from "../ui/time";
 import { useLiveReload } from "../ui/live";
 import { Choice, Commands, Group, Guide, IntegrationPage, Monitor, NavRow, NotConnected, Row, StatusCard, Step, TabletField, Toggle, TABLET_HELP } from "../ui/integration";
 import { RMOBSIDIAN, copy, downloadAll, useTablet } from "../ui/clientFiles";
+import TabletInstall from "../ui/TabletInstall";
 import { obsidianState } from "./integrationStates";
 
 // The Obsidian integration, opened from its row in Integrations. The front page says how the sync is doing, holds
@@ -423,7 +424,12 @@ export default function Obsidian() {
         </Group>
       </>
     ),
-    switch: o.switch ? <MenuGuide hasToken={o.switch.token} lastAsked={o.switch.lastAsked} /> : <Group><Row name="Not available on this server" /></Group>,
+    switch: o.switch
+      ? <>
+        <TabletInstall action="install-obsidian" field="obsidian" name="Send to vault" desc="Adds Send to vault and Convert to a document's More menu." version={RMOBSIDIAN.ref.slice(0, 8)} onDone={load} />
+        <MenuGuide hasToken={o.switch.token} lastAsked={o.switch.lastAsked} />
+      </>
+      : <Group><Row name="Not available on this server" /></Group>,
     advanced: (
       <Group>
         <Choice label="When a note changes in both places" help="For changes made before the two could sync." value={s.conflicts.mode} options={CONFLICT_MODES} onChange={(v) => change({ conflicts: { mode: v } })} />

@@ -1,7 +1,7 @@
 //! The web ui's routes of the tablet link, for admins only. Each action leaves one audit line in the log: who, which
 //! device, which action and how it ended; never an address, a key or a password.
 
-use super::{fingerprint, link_plan, paste_command, private, unpaired, Action, Input, LinkError, LinkInfo, Secret, CURRENT_DISPATCHER};
+use super::{fingerprint, link_plan, paste_command, private, unpaired, Action, Input, Keep, LinkError, LinkInfo, Secret, CURRENT_DISPATCHER};
 use crate::api::{Admin, S};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
@@ -37,6 +37,9 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
         "current": i.dispatcher >= CURRENT_DISPATCHER,
         // xovi-tripletap's version on the tablet, or empty
         "tripletap": i.tripletap,
+        // rMObsidian's menu entry and rMPaprika's app on the tablet: a version, "another version", or empty
+        "obsidian": i.obsidian,
+        "paprika": i.paprika,
         // Pair wrote a code that still works: the page waits for the tablet
         "pairing": i.pairing_left().filter(|_| unpaired(device)).map(|left| json!({
             "left": left, "token": i.pair_token, "code": if i.pair_typed { i.pair_code.as_str() } else { "" },
@@ -214,6 +217,21 @@ async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((devic
             Err(e) => return failed(&LinkError::Failed(e.to_string()), None),
         };
     }
+    // an integration's client gets a config.qml with a new token, which works once the client is installed
+    if matches!(a, Action::InstallObsidian | Action::InstallPaprika) {
+        let obsidian = a == Action::InstallObsidian;
+        let uid = admin.0.uid.clone();
+        let made = if obsidian { crate::obsidian::make_token(&app, &uid) } else { crate::paprika::make_token(&app, &uid) };
+        let Some((token, config)) = made else {
+            return failed(&LinkError::Refused(format!("{} is not set up", if obsidian { "Obsidian" } else { "Paprika" })), None);
+        };
+        input.config = config;
+        let app = app.clone();
+        input.keep = Some(Keep(std::sync::Arc::new(move || {
+            let kept = if obsidian { crate::obsidian::keep_token(&app, &uid, &token) } else { crate::paprika::keep_token(&app, &uid, &token) };
+            kept.map_err(|e| e.to_string())
+        })));
+    }
     match app.links.run(&device, a, &input).await {
         Ok(result) => {
             let said = match a {
@@ -228,7 +246,10 @@ async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((devic
                 Action::Pair => format!("done: {} patches, a pairing code and the cloud proxy", result["written"].as_array().map_or(0, Vec::len)),
                 Action::Reapply => "done: the cloud proxy".to_string(),
                 Action::InstallTripletap => format!("done: triple-tap {}", super::tripletap::VERSION),
+                Action::InstallObsidian => format!("done: rMObsidian's menu entry {}", result["obsidian"].as_str().unwrap_or("")),
+                Action::InstallPaprika => format!("done: rMPaprika {}", result["paprika"].as_str().unwrap_or("")),
             };
+
             audit(&admin, a.name(), &device, &said);
             Json(result).into_response()
         }

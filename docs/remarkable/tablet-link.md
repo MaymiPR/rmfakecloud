@@ -54,7 +54,7 @@ once that is confirmed; each checks the tablet's software version and that the l
 | **Fetch fonts** | Reads the tablet's interface (`/usr/bin/xochitl`, about 25 MB) into memory, takes the fonts out of its Qt resources and keeps each one typed text uses in this server's fonts folder, as **Users and server**, **Fonts** does; the program itself is never written or logged. A program whose resources are laid out otherwise is refused. Nothing on the tablet changes |
 | **Fetch templates** | Reads the tablet's page templates (`/usr/share/remarkable/templates/*.template`) and keeps each valid one in this server's templates folder, as **Users and server**, **Page templates** does. Nothing on the tablet changes |
 | **Install triple-tap** | Installs [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) v1.1.1 (GPL-3.0): pressing the power button three times starts xovi again, so the mods come back. Its files are downloaded from the pinned commit, each checked against its sha256 by this server and again by the dispatcher, into `/home/root/xovi-tripletap/`; its own `enable.sh` then copies `/etc/systemd/system/xovi-tripletap.service` and enables it, Vellum's mount-restore makes the system partition read-only again, and xovi's start loads the mods. The tablet's page shows its version once installed |
-| **Check link** | Asks the dispatcher whether the link works, the tablet's software version and triple-tap's |
+| **Check link** | Asks the dispatcher whether the link works, the tablet's software version, triple-tap's, and which integrations' clients the tablet has |
 | **Unlink** | Takes the key off the tablet (see below) |
 
 The cloud proxy's installer is a release of [ddvk/rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy)
@@ -79,6 +79,19 @@ which also resets the start rate counter, before each start it causes: before th
 and before a restart. An interface that fails by itself (its unit failed, or systemd restarted it after a crash)
 is left alone, its counter too: the server checks first, and the dispatcher again just before, and the action asks
 to restart the tablet.
+
+The Obsidian and Paprika pages install their clients on a linked tablet the same way, each from a row under **On
+the tablet**; a page whose user has no linked tablet says to link one in **Devices**.
+
+| Action | What it does |
+|---|---|
+| **Send to vault** (Obsidian, **Switch notes on the reMarkable**) | Writes [rMObsidian](https://github.com/MaymiPR/rMObsidian)'s menu entry at its pinned commit into `/home/root/xovi/exthome/qt-resource-rebuilder/rmobsidian-3.29.qmd`, and its `config.qml` (this server's address and a new token) and two icons into `/home/root/.config/rmobsidian/`, then restarts the interface through xovi's start |
+| **rMPaprika app** (Paprika, **The app on the reMarkable**) | Writes [rMPaprika](https://github.com/MaymiPR/rMPaprika)'s app from its pinned release into `/home/root/xovi/exthome/appload/rmpaprika/` where AppLoad is installed, its sidebar entry when the release has one, and its `config.qml` with a new token into `/home/root/.config/rmpaprika/`, then restarts the interface through xovi's start |
+
+Their files are downloaded when they are installed, from the owner's own repositories at the pins in
+[`src/link/clients.rs`](../../src/link/clients.rs), and checked against their sha256; the dispatcher keeps each one
+only at its one place under `/home/root/`. The new token works once the tablet has its `config.qml`, and the one
+before stops working then. The row shows the installed version, or **Update** for another one.
 
 A link made by an older version of this server keeps **Check link** and **Fetch templates**; the other actions
 ask to link the tablet again, which updates its dispatcher.

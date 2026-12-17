@@ -63,6 +63,14 @@ pub async fn rmpaprika_sidebar(wait: bool) -> Option<Arc<Parts>> {
     }
 }
 
+/// The sidebar package as if it had been fetched: the tests, which reach no network.
+#[cfg(test)]
+pub fn preload_sidebar(parts: Parts) {
+    let mut s = SIDEBAR.lock().unwrap();
+    s.parts = Some(Arc::new(parts));
+    s.tried = Some(Instant::now());
+}
+
 async fn fetch_sidebar(version: &str) -> anyhow::Result<Parts> {
     let url = format!("https://github.com/MaymiPR/rMPaprika/releases/download/{version}/rmpaprika-{version}-sidebar.zip");
     let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(20)).build()?;

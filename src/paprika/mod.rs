@@ -800,20 +800,34 @@ async fn put_settings(State(app): State<S>, web: Web, body: Bytes) -> Response {
 
 /// A new token for the app on the reMarkable: shown once, only its hash is kept. The one before stops working.
 async fn new_token(State(app): State<S>, web: Web) -> Response {
-    let m = &app.paprika;
-    let Some(mut cfg) = m.config(&web.uid) else { return err(StatusCode::CONFLICT, "Paprika is not set up") };
+    let Some((token, qml)) = make_token(&app, &web.uid) else { return err(StatusCode::CONFLICT, "Paprika is not set up") };
+    if let Err(e) = keep_token(&app, &web.uid, &token) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    Json(json!({"token": token, "url": app_url(&app), "configQml": qml})).into_response()
+}
+
+/// A new token for the app and the config.qml that holds it; it works once `keep_token` keeps its hash. None when
+/// Paprika is not set up.
+pub fn make_token(app: &S, uid: &str) -> Option<(String, String)> {
+    app.paprika.config(uid)?;
     let token: String = {
         use rand::Rng;
         let mut rng = rand::thread_rng();
         (0..40).map(|_| rng.sample(rand::distributions::Alphanumeric) as char).collect()
     };
-    cfg.token_sha256 = sha256(&token);
-    if let Err(e) = m.save_config(&web.uid, &cfg) {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
-    }
-    let url = app_url(&app);
+    let url = app_url(app);
     let qml = format!("import QtQuick 2.5\n\nQtObject {{\n    property string url: \"{url}\"\n    property string token: \"{token}\"\n    property bool tickedLast: false\n    property bool scrolling: false\n}}\n");
-    Json(json!({"token": token, "url": url, "configQml": qml})).into_response()
+    Some((token, qml))
+}
+
+/// Makes `token` the app's; the one before no longer works.
+pub fn keep_token(app: &S, uid: &str, token: &str) -> anyhow::Result<()> {
+    let m = &app.paprika;
+    let mut cfg = m.config(uid).ok_or_else(|| anyhow::anyhow!("Paprika is not set up"))?;
+    cfg.token_sha256 = sha256(token);
+    m.save_config(uid, &cfg)?;
+    Ok(())
 }
 
 /// "Check now" in the web ui: asks Paprika at once.

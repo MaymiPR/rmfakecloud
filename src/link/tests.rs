@@ -25,6 +25,9 @@ struct State {
     /// triple-tap's files the dispatcher kept, and its version once installed
     tripletap_files: Vec<String>,
     tripletap: String,
+    /// the integrations' client files the dispatcher kept, by name with their content, and whether AppLoad is missing
+    clients: Vec<(String, Vec<u8>)>,
+    no_appload: bool,
     restarted: u32,
     /// the pairing code written, and the address the proxy was installed for
     code: String,
@@ -88,6 +91,25 @@ impl Tablet {
                     let name = c.split(' ').nth(1).unwrap_or("").to_string();
                     self.state.lock().unwrap().tripletap_files.push(name.clone());
                     (0, format!("homecloud-link written /home/root/xovi-tripletap/{name}\n"), String::new())
+                }
+                c if c.starts_with("client-file ") => {
+                    let mut st = self.state.lock().unwrap();
+                    let name = c.split(' ').nth(1).unwrap_or("").to_string();
+                    let input = if st.lose_input { &b""[..] } else { input };
+                    if c.split(' ').nth(2) != Some(super::proxy::sha256(input).as_str()) {
+                        return (4, String::new(), format!("homecloud-link: {name} did not arrive whole; the old file stays\n"));
+                    }
+                    if st.no_appload && ["manifest.json", "icon.png", "resources.rcc"].iter().any(|f| name == format!("rmpaprika/{f}")) {
+                        return (1, String::new(), "homecloud-link: AppLoad is not installed\n".into());
+                    }
+                    st.clients.retain(|(n, _)| *n != name);
+                    st.clients.push((name.clone(), input.to_vec()));
+                    (0, format!("homecloud-link written /home/root/{name}\n"), String::new())
+                }
+                "clients" => {
+                    let st = self.state.lock().unwrap();
+                    let sum = |name: &str| st.clients.iter().find(|(n, _)| n == name).map_or("none".to_string(), |(_, b)| super::proxy::sha256(b));
+                    (0, format!("homecloud-link clients {} {} {}\n", sum("rmobsidian/rmobsidian-3.29.qmd"), sum("rmpaprika/manifest.json"), sum("rmpaprika/rmpaprika-sidebar-3.29.qmd")), String::new())
                 }
                 "tripletap-version" => {
                     let st = self.state.lock().unwrap();
@@ -715,6 +737,59 @@ async fn triple_tap_is_installed_from_its_pinned_files_and_shows_its_version() {
     assert_eq!(links.check(DEVICE).await.unwrap().tripletap, "");
 }
 
+#[tokio::test]
+async fn the_integrations_clients_are_installed_with_a_new_token_kept_once_the_tablet_has_it() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    let linked = links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!((linked.obsidian.as_str(), linked.paprika.as_str()), ("", ""), "nothing installed yet");
+    super::clients::preload(b"made up entry");
+    crate::tablet::preload_sidebar(vec![("rmpaprika-sidebar-3.29.qmd", "made up entry".into()), ("rmpaprika.qml", "made up app".into())]);
+    let kept = Arc::new(Mutex::new(0));
+    let k = kept.clone();
+    let input = Input { config: "made up config".into(), keep: Some(Keep(Arc::new(move || { *k.lock().unwrap() += 1; Ok(()) }))), ..Input::default() };
+    // refused while the interface fails by itself, before anything is written or a token kept
+    state.lock().unwrap().failing = true;
+    assert_eq!(links.run(DEVICE, Action::InstallObsidian, &input).await.unwrap_err(), LinkError::Failing);
+    assert!(state.lock().unwrap().clients.is_empty() && *kept.lock().unwrap() == 0);
+    state.lock().unwrap().failing = false;
+    // rMObsidian's menu entry, its icons and config.qml, then a restart through xovi's start
+    let done = links.run(DEVICE, Action::InstallObsidian, &input).await.unwrap();
+    assert_eq!((done["obsidian"].as_str(), done["mods"].as_bool()), (Some("7e2981fb"), Some(true)));
+    {
+        let st = state.lock().unwrap();
+        let names: Vec<_> = st.clients.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["rmobsidian/rmobsidian-3.29.qmd", "rmobsidian/archive-cloud.svg", "rmobsidian/archive-server.svg", "rmobsidian/config.qml"]);
+        assert_eq!(st.clients[3].1, b"made up config");
+        assert_eq!(st.restarted, 1);
+    }
+    assert_eq!(*kept.lock().unwrap(), 1, "the token is kept once the tablet has the config.qml");
+    // rMPaprika: the app for AppLoad, the sidebar entry and config.qml
+    let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
+    assert_eq!((done["appload"].as_bool(), done["sidebar"].as_bool(), done["paprika"].as_str()), (Some(true), Some(true), Some(crate::tablet::RMPAPRIKA_VERSION)));
+    assert_eq!(state.lock().unwrap().clients.len(), 4 + 6);
+    // without AppLoad the sidebar entry alone opens the app
+    state.lock().unwrap().no_appload = true;
+    let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
+    assert_eq!((done["appload"].as_bool(), done["sidebar"].as_bool()), (Some(false), Some(true)));
+    assert_eq!(*kept.lock().unwrap(), 3);
+    // Check link reads what is on the tablet: a menu entry of another commit, and the app
+    let check = links.check(DEVICE).await.unwrap();
+    assert_eq!((check.obsidian.as_str(), check.paprika.as_str()), ("another version", "another version"));
+    // a file that did not arrive whole keeps no token
+    state.lock().unwrap().lose_input = true;
+    let before = *kept.lock().unwrap();
+    assert!(links.run(DEVICE, Action::InstallObsidian, &input).await.is_err());
+    assert_eq!(*kept.lock().unwrap(), before);
+    for a in [Action::InstallObsidian, Action::InstallPaprika] {
+        let plan = a.plan();
+        assert!(plan.check().is_ok() && plan.steps.iter().all(|s| !matches!(s, Step::Write { path, .. } if !path.starts_with("/home/root/"))), "{plan:?}");
+        assert_eq!(Action::from_name(a.name()), Some(a));
+    }
+}
+
 #[test]
 fn the_proxy_writes_only_its_own_system_files() {
     let plan = Action::Reapply.plan_for("http://192.0.2.10:3000");
@@ -902,6 +977,32 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!(log, format!("enable.sh\nmount-restore\n{reset}xovi-start\n"));
     assert_eq!(std::fs::read_to_string(at("home/root/xovi-tripletap/config")).unwrap(), "made up");
     assert_eq!(std::fs::read_to_string(at("home/root/xovi-tripletap/version.txt")).unwrap(), "v1.1.1\n");
+    // the integrations' clients: each name into its one place under /home/root, only when it arrived whole
+    let entry = b"made up menu entry";
+    let (code, said, _) = run_with(&format!("client-file rmobsidian/rmobsidian-3.29.qmd {}", super::proxy::sha256(entry)), "", entry);
+    assert_eq!((code, said), (Some(0), format!("homecloud-link written {root}/home/root/xovi/exthome/qt-resource-rebuilder/rmobsidian-3.29.qmd")));
+    let config = b"made up config";
+    let (code, _, _) = run_with(&format!("client-file rmpaprika/config.qml {}", super::proxy::sha256(config)), "", config);
+    assert_eq!(code, Some(0));
+    assert_eq!(std::fs::read(at("home/root/.config/rmpaprika/config.qml")).unwrap(), config);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(at("home/root/.config/rmpaprika/config.qml")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let (code, _, _) = run_with(&format!("client-file rmpaprika/config.qml {}", super::proxy::sha256(config)), "", b"other");
+    assert_eq!(code, Some(4));
+    for name in ["rmobsidian/../../.ssh/authorized_keys", "rmpaprika/other.qml", "../link.sh"] {
+        assert_eq!(run_with(&format!("client-file {name} {}", super::proxy::sha256(b"x")), "", b"x").0, Some(2), "{name}");
+    }
+    // the app for AppLoad only where AppLoad is
+    let icon = b"made up icon";
+    assert_eq!(run_with(&format!("client-file rmpaprika/icon.png {}", super::proxy::sha256(icon)), "", icon).0, Some(1));
+    std::fs::create_dir_all(at("home/root/xovi/exthome/appload")).unwrap();
+    assert_eq!(run_with(&format!("client-file rmpaprika/icon.png {}", super::proxy::sha256(icon)), "", icon).0, Some(0));
+    assert!(at("home/root/xovi/exthome/appload/rmpaprika/icon.png").exists());
+    // what is installed: the sum of each client's main file, or none
+    assert_eq!(run("clients", "").1, format!("homecloud-link clients {} none none", super::proxy::sha256(entry)));
     // without xovi: a plain restart, the limit reset first
     xovi_start(false);
     let (code, said, log) = run("restart", "");

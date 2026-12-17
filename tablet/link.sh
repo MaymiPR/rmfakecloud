@@ -18,8 +18,9 @@ restore=/home/root/.vellum/bin/mount-restore
 mods=/home/root/xovi/start
 conf=/home/root/.config/remarkable/xochitl.conf
 tripletap=/home/root/xovi-tripletap
+appload=/home/root/xovi/exthome/appload
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=11
+dispatcher=12
 
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
 # reset before each start the link causes, so the link's own starts never reach that limit
@@ -232,6 +233,38 @@ case $action in
         else
             echo "homecloud-link tripletap none"
         fi
+        ;;
+    client-file)
+        # one file of the integrations' tablet clients (rMObsidian's menu entry, rMPaprika's app and sidebar entry),
+        # from the input, at most 1 MB, into its one place under /home/root
+        case $arg in
+            rmobsidian/rmobsidian-3.29.qmd | rmpaprika/rmpaprika-sidebar-3.29.qmd) to=$xovi/${arg#*/} ;;
+            rmobsidian/config.qml | rmobsidian/archive-cloud.svg | rmobsidian/archive-server.svg | \
+                rmpaprika/config.qml) to=/home/root/.config/$arg ;;
+            rmpaprika/manifest.json | rmpaprika/icon.png | rmpaprika/resources.rcc) to=$appload/$arg ;;
+            rmpaprika/rmpaprika.qml) to=/home/root/.local/share/$arg ;;
+            *) echo "homecloud-link: not a file of the integrations" >&2; exit 2 ;;
+        esac
+        case $to in
+            "$xovi"/*) [ -d "$xovi" ] || { echo "homecloud-link: xovi with qt-resource-rebuilder is not installed" >&2; exit 1; } ;;
+            "$appload"/*) [ -d "$appload" ] || { echo "homecloud-link: AppLoad is not installed" >&2; exit 1; } ;;
+        esac
+        mkdir -p "${to%/*}"
+        receive "$to" 1048576 "$want"
+        case $arg in
+            */config.qml) chmod 600 "$to.homecloud" ;;
+        esac
+        mv "$to.homecloud" "$to"
+        echo "homecloud-link written $to"
+        ;;
+    clients)
+        # the sha256 of each integration's main file on the tablet, or none: rMObsidian's menu entry, rMPaprika's app
+        # and its sidebar entry
+        said="homecloud-link clients"
+        for f in "$xovi/rmobsidian-3.29.qmd" "$appload/rmpaprika/manifest.json" "$xovi/rmpaprika-sidebar-3.29.qmd"; do
+            if [ -f "$f" ]; then said="$said $(sha256sum "$f" | cut -d' ' -f1)"; else said="$said none"; fi
+        done
+        echo "$said"
         ;;
     steady)
         # whether the interface runs without failing by itself, so the link may start it

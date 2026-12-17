@@ -9,6 +9,10 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **Install from the integrations' pages:** the Obsidian page installs **Send to vault** (rMObsidian's menu entry)
+  and the Paprika page the **rMPaprika app** on a linked tablet with one button, each with a new token, and shows the
+  installed version. The files are downloaded at install time from their pinned commit or release and checked against
+  their sha256. Linking the tablet again (dispatcher 12) adds the actions.
 - **Install triple-tap:** a linked tablet's page installs
   [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) v1.1.1: pressing the power button three times
   brings the mods back. Its files are downloaded at install time from the pinned commit and checked against their
