@@ -2404,6 +2404,7 @@ h1 .ig-dot {
   gap: 0.5rem;
   align-items: baseline;
   margin: 0;
+}
 
 /* a row of states (StateRow): name, action, then the state in a fixed column, so every state lines up */
 .state-row .ob-row-text {
