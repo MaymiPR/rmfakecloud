@@ -260,7 +260,7 @@ impl Links {
             self.set_total(device, used * 1024);
             let mut file = tokio::fs::File::create(&part).await.map_err(|e| LinkError::Failed(format!("cannot keep the backup: {e}")))?;
             restrict(&part, 0o600);
-            let out = conn.run_into("backup", &mut file, bytes, TRANSFER).await?;
+            let out = conn.run_into("backup", b"", &mut file, bytes, u64::MAX, TRANSFER).await?;
             drop(file);
             if out.code != Some(0) {
                 return Err(LinkError::Failed(format!("the tablet did not send its documents: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))));

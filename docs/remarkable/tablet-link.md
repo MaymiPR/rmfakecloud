@@ -234,6 +234,19 @@ time:
 
 A backup or a restore runs on its own, holding the tablet until it ends, and the row shows how far it is.
 
+## Files
+
+**Files** (in **Tools**, dispatcher 27) browses the tablet. The path goes on the first line of the input (two for a
+rename), absolute, in plain characters, without `.` or `..` parts:
+
+- `files-list` and `files-get` list any folder and send any file (at most 512 MB) as it is.
+- `files-put`, `files-mkdir`, `files-rename` and `files-delete` change only what is under `/home/root`, checked on
+  the real folder it is in, so a link does not lead out of it. The link's own files (`.ssh`, `.homecloud`) and the
+  folders the documents live in are out of reach. An upload is written beside its name and renamed over it; a
+  delete takes a file, a link or an empty folder, and asks first.
+
+The server keeps nothing of a transfer once it is done.
+
 ## Vellum
 
 The link runs [Vellum](https://github.com/vellum-dev/vellum), the tablet's package manager, for the package manager

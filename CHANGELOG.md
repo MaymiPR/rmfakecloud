@@ -23,6 +23,8 @@ is out.
 - **Backups** on a tablet's page, under **Tools**: its documents and settings kept on this server with one press,
   downloaded, or put back over what the tablet has (documents made since stay; the settings come back as a copy
   under Settings). Dispatcher 26: Link again.
+- **Files** on a tablet's page, under **Tools**: any folder browsed and any file downloaded; under `/home/root`,
+  files uploaded, folders made, and files or empty folders renamed or deleted. Dispatcher 27: Link again.
 - **Package manager** under Integrations (admins): Vellum's mods for a linked tablet in three folders, Discover,
   Installed and Upgrades, each package marked Not installed, Installed, Update available or Changed on the tablet.
   Install, Upgrade and Remove show what they bring or take with them first: dependencies, the newest version for the

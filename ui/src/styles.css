@@ -2507,3 +2507,27 @@ h1 .ig-dot {
 .backup-list small {
   color: var(--ink-soft);
 }
+
+.file-path {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1rem;
+  margin-bottom: 0.5rem;
+}
+
+.file-tools {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.file-list .file-name {
+  flex: 1;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  padding: 0;
+}

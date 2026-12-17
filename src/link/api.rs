@@ -26,6 +26,10 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/actions/{action}", get(plan).post(act))
         .route("/ui/api/tablets/{device}/config", get(conf_read).put(conf_set))
         .route("/ui/api/tablets/{device}/config/restore", post(conf_restore))
+        .route("/ui/api/tablets/{device}/files", get(files_list).put(files_put).delete(files_delete).layer(axum::extract::DefaultBodyLimit::max(super::files::LARGEST_FILE as usize + 4096)))
+        .route("/ui/api/tablets/{device}/files/download", get(files_get))
+        .route("/ui/api/tablets/{device}/files/folder", post(files_mkdir))
+        .route("/ui/api/tablets/{device}/files/rename", post(files_rename))
         .route("/ui/api/tablets/{device}/backups", get(backups).post(backup_make))
         .route("/ui/api/tablets/{device}/backups/{name}", get(backup_download).delete(backup_delete))
         .route("/ui/api/tablets/{device}/backups/{name}/restore", post(backup_restore))
@@ -385,6 +389,127 @@ struct ActQuery {
 /// The actions that change the tablet's own system, each run only on the owner's own confirmed press.
 fn needs_confirming(a: Action) -> bool {
     matches!(a, Action::UpdatesOff | Action::UpdatesOn)
+}
+
+#[derive(Deserialize)]
+struct FilePath {
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct FileRename {
+    from: String,
+    to: String,
+}
+
+/// A file of the server's own for one transfer, in the tablet's folder, readable by the server alone.
+fn transfer_file(app: &S, device: &str) -> std::path::PathBuf {
+    let mut bytes = [0u8; 8];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
+    app.links.folder(device).join(format!(".transfer-{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+}
+
+/// GET ?path=: a folder's entries, folders first.
+async fn files_list(State(app): State<S>, admin: Admin, Path(device): Path<String>, Query(q): Query<FilePath>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.files_list(&device, &q.path).await {
+        Ok(items) => Json(json!({"path": q.path, "items": items})).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// GET ?path=: one of the tablet's files, downloaded.
+async fn files_get(State(app): State<S>, admin: Admin, Path(device): Path<String>, Query(q): Query<FilePath>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    let sink = transfer_file(&app, &device);
+    let got = app.links.files_get(&device, &q.path, &sink).await;
+    let file = std::fs::File::open(&sink);
+    // the server keeps nothing of it: the open file is read to its end, the name is gone at once
+    let _ = std::fs::remove_file(&sink);
+    let (size, file) = match (got, file) {
+        (Ok(size), Ok(file)) => (size, file),
+        (Err(e), _) => return failed(&e, None),
+        (_, Err(e)) => return failed(&LinkError::Failed(e.to_string()), None),
+    };
+    let name: String = q.path.rsplit('/').next().unwrap_or("file").chars().filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\' || *c == ' ').collect();
+    let mut resp = Response::new(axum::body::Body::from_stream(tokio_util::io::ReaderStream::with_capacity(tokio::fs::File::from_std(file), 1 << 16)));
+    let headers = resp.headers_mut();
+    headers.insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static("application/octet-stream"));
+    headers.insert(axum::http::header::CONTENT_LENGTH, axum::http::HeaderValue::from(size));
+    if let Ok(v) = axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
+        headers.insert(axum::http::header::CONTENT_DISPOSITION, v);
+    }
+    resp
+}
+
+/// PUT ?path= with the file as the body: written on the tablet, under /home/root only.
+async fn files_put(State(app): State<S>, admin: Admin, Path(device): Path<String>, Query(q): Query<FilePath>, body: axum::body::Body) -> Response {
+    use futures::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    if !super::files::plain_path(&q.path) {
+        return failed(&LinkError::Refused("not a path the link takes".into()), None);
+    }
+    let upload = transfer_file(&app, &device);
+    let kept = async {
+        let mut file = tokio::fs::File::create(&upload).await?;
+        super::restrict(&upload, 0o600);
+        file.write_all(format!("{}\n", q.path).as_bytes()).await?;
+        let mut stream = body.into_data_stream();
+        while let Some(chunk) = stream.next().await {
+            file.write_all(&chunk.map_err(std::io::Error::other)?).await?;
+        }
+        file.flush().await
+    }
+    .await;
+    let done = match kept {
+        Ok(()) => app.links.files_put(&device, &q.path, &upload).await,
+        Err(e) => Err(LinkError::Failed(format!("the upload did not arrive whole: {e}"))),
+    };
+    let _ = std::fs::remove_file(&upload);
+    match done {
+        Ok(size) => Json(json!({"size": size})).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// DELETE ?path=: a file, a link or an empty folder deleted, under /home/root only.
+async fn files_delete(State(app): State<S>, admin: Admin, Path(device): Path<String>, Query(q): Query<FilePath>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.files_change(&device, "files-delete", &[&q.path]).await {
+        Ok(()) => Json(json!({})).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// POST {path}: a folder made, under /home/root only.
+async fn files_mkdir(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(q): Json<FilePath>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.files_change(&device, "files-mkdir", &[&q.path]).await {
+        Ok(()) => Json(json!({})).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// POST {from, to}: a file or folder renamed or moved, under /home/root only.
+async fn files_rename(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(q): Json<FileRename>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.files_change(&device, "files-rename", &[&q.from, &q.to]).await {
+        Ok(()) => Json(json!({})).into_response(),
+        Err(e) => failed(&e, None),
+    }
 }
 
 /// GET: the backups kept for the tablet, newest first, and the backup or restore running on it.

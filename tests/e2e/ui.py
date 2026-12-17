@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 from playwright.sync_api import sync_playwright
 
 base = sys.argv[1].rstrip("/")
@@ -509,7 +510,7 @@ with sync_playwright() as p:
     head = lambda: page.locator(".tablet-page .state-row").first.locator(".mark").all_inner_texts()
     folder = lambda name: page.locator(".folder", has=page.locator("button.folder-row strong", has_text=re.compile("^%s$" % re.escape(name)))).locator(".folder-rows")
     summary = lambda: [" ".join(t.split()) for t in page.locator("button.folder-row").all_inner_texts()]
-    check(summary() == ["Cloud Patches: changed", "Interface Triple-tap: not installed", "Fonts and templates 2 to fetch", "OS 3.29.1.0", "Tools Settings, backups", "Manage Rename, unlink, unpair"], "closed, each folder says its worst row in a few words: %s" % summary())
+    check(summary() == ["Cloud Patches: changed", "Interface Triple-tap: not installed", "Fonts and templates 2 to fetch", "OS 3.29.1.0", "Tools Settings, backups, files", "Manage Rename, unlink, unpair"], "closed, each folder says its worst row in a few words: %s" % summary())
     check(page.locator(".folder-row", has_text="Interface").locator(".mark.bad").count() == 1 and page.locator(".folder-row", has_text="Cloud").locator(".mark.warn").count() == 1, "a folder's dot is its worst row's colour")
     columns = page.evaluate("() => [...new Set([...document.querySelectorAll('.tablet-page .state-st')].filter((e) => e.offsetParent).map((e) => Math.round(e.getBoundingClientRect().left)))]")
     check(len(columns) == 1, "every state on the page starts in one column: %s" % columns)
@@ -700,6 +701,33 @@ with sync_playwright() as p:
     page.get_by_text("Backup put back").wait_for(timeout=15000)
     page.locator("dialog[open]").get_by_role("button", name="Close").click()
     page.unroute("**/ui/api/tablets/*/backups**")
+    # Files: any folder listed, any file downloaded; changes only under /home/root, deletes asked first
+    file_calls = []
+    def answer_files(r):
+        file_calls.append((r.request.method, r.request.url, r.request.post_data_buffer))
+        path = urllib.parse.parse_qs(urllib.parse.urlparse(r.request.url).query).get("path", [""])[0]
+        items = [{"name": "notes", "kind": "folder", "size": 4096, "modified": 0}, {"name": "a.txt", "kind": "file", "size": 2048, "modified": 0}] if path.startswith("/home") else [{"name": "home", "kind": "folder", "size": 4096, "modified": 0}]
+        r.fulfill(status=200, content_type="application/json", body=json.dumps({"path": path, "items": items} if r.request.method == "GET" else {"size": 5}))
+    page.route("**/ui/api/tablets/*/files**", answer_files)
+    toolrow("Files").get_by_role("button", name="Open").click()
+    sheet = page.locator("dialog[open]")
+    sheet.get_by_text("a.txt").wait_for(timeout=15000)
+    download = sheet.get_by_role("link", name="Download")
+    check("2 KB" in sheet.inner_text() and download.get_attribute("href").endswith("/files/download?path=%2Fhome%2Froot%2Fa.txt") and sheet.get_by_role("button", name="Upload").is_enabled(),
+          "Files opens in /home/root, folders first, with a download for each file and Upload")
+    sheet.get_by_role("button", name="Delete").last.click()
+    confirm_text = page.locator("dialog[open]").last.inner_text()
+    page.locator("dialog[open]").last.get_by_role("button", name="Delete").click()
+    page.get_by_text("a.txt deleted").wait_for(timeout=15000)
+    check("cannot be undone" in confirm_text and any(m == "DELETE" and u.endswith("/files?path=%2Fhome%2Froot%2Fa.txt") for m, u, _ in file_calls), "Delete asks first, then deletes that file")
+    sheet.get_by_label("File to upload").set_input_files({"name": "up.txt", "mimeType": "text/plain", "buffer": b"hello"})
+    page.get_by_text("up.txt is on").wait_for(timeout=15000)
+    check(any(m == "PUT" and u.endswith("/files?path=%2Fhome%2Froot%2Fup.txt") and b == b"hello" for m, u, b in file_calls), "an upload goes into the folder shown, as it is")
+    sheet.locator(".file-path").get_by_role("button", name="/").first.click()
+    sheet.get_by_role("button", name="home/").wait_for(timeout=15000)
+    check(sheet.get_by_role("button", name="Upload").is_disabled() and "Read only here" in sheet.inner_text() and sheet.get_by_role("button", name="Delete").count() == 0, "outside /home/root it is read only, and says so")
+    sheet.get_by_role("button", name="Close").click()
+    page.unroute("**/ui/api/tablets/*/files**")
     # switched on the tablet itself: its switch stops the update service at once and writes its settings later; the
     # live read shows Off from the service, with no refresh
     reads.clear()

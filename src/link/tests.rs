@@ -72,6 +72,10 @@ impl Tablet {
             let stand_in = std::fs::read(format!("{}/tests/fixtures/fonts/IBMPlexSans-Medium.ttf", env!("CARGO_MANIFEST_DIR"))).unwrap();
             return (0, super::qrc::tests::program(&[("reMarkableSans-Regular.ttf", &stand_in, 4), ("Icons.ttf", b"not a font", 0), ("main.qml", b"x", 0)]), String::new());
         }
+        if self.by_key && !self.unforced && command == "files-get" {
+            self.state.lock().unwrap().ran.push((command.to_string(), String::from_utf8_lossy(input).into_owned()));
+            return if input == b"/home/root/big\n" { (0, vec![7u8; 600 << 20], String::new()) } else { (0, b"\x00binary\xff".to_vec(), String::new()) };
+        }
         if self.by_key && !self.unforced && command == "backup" {
             let mut t = super::tar::tests::entry("./.local/share/remarkable/xochitl/aaaa-1111.metadata", b'0', b"{}");
             t.extend(super::tar::tests::entry("./.config/remarkable/xochitl.conf", b'0', b"[General]\nUserToken=CHANGE_ME\n"));
@@ -105,6 +109,16 @@ impl Tablet {
                             (0, format!("homecloud-link trial {} yes\n", if st.trial_ends.is_empty() { "worked" } else { st.trial_ends }), String::new())
                         }
                     }
+                }
+                "files-list" => (0, "homecloud-link files\nf 3 1797404345 b.txt\nd 4096 1797404345 Zeta\nd 4096 1797404345 alpha\nl 9 1797404345 out\nf 1 1 bad/name\nnot a line\n".into(), String::new()),
+                c if c.starts_with("files-") => {
+                    let mut st = self.state.lock().unwrap();
+                    st.ran.push((c.to_string(), String::from_utf8_lossy(input).into_owned()));
+                    if input.starts_with(b"/etc/") {
+                        return (2, String::new(), "homecloud-link: only files under /home/root are written".into());
+                    }
+                    let said = if c == "files-put" { format!(" {}", input.len() - input.iter().position(|b| *b == b'\n').unwrap() - 1) } else { String::new() };
+                    (0, format!("homecloud-link {c}{said}\n"), String::new())
                 }
                 "backup-size" => (0, "homecloud-link backup-size used=4 free=100000\n".into(), String::new()),
                 "conf-read" => (
@@ -1629,6 +1643,50 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     }
     assert_eq!(run_with("restore 999999999999999", "", &stream).0, Some(4), "not without the room");
     assert_eq!(run_with(&format!("restore {size}"), "failed", &stream).0, Some(3), "not while the interface fails by itself");
+    // Files: anything listed or read; only what is under /home/root written, and never the link's own
+    let home = format!("{root}/home/root");
+    let (code, said, _) = run_with("files-list", "", format!("{home}/.local/share/remarkable/xochitl\n").as_bytes());
+    assert_eq!(code, Some(0), "{said}");
+    let listed: Vec<&str> = said.lines().skip(1).collect();
+    assert!(listed.iter().any(|l| l.starts_with("d ") && l.ends_with(" aaaa-1111")) && listed.iter().any(|l| l.starts_with("f ") && l.ends_with(" bbbb-2222.metadata")), "{said}");
+    let (code, said, _) = run_with("files-get", "", format!("{home}/.local/share/remarkable/xochitl/aaaa-1111/page.rm\n").as_bytes());
+    assert_eq!((code, said.as_str()), (Some(0), "lines"));
+    let mut put = format!("{home}/notes with space.txt\n").into_bytes();
+    put.extend_from_slice(b"two\nlines");
+    let (code, said, _) = run_with("files-put", "", &put);
+    assert_eq!((code, said.as_str(), std::fs::read_to_string(at("home/root/notes with space.txt")).unwrap()), (Some(0), "homecloud-link files-put 9", "two\nlines".to_string()));
+    assert_eq!(run_with("files-mkdir", "", format!("{home}/made\n").as_bytes()).0, Some(0));
+    assert!(at("home/root/made").is_dir());
+    assert_eq!(run_with("files-rename", "", format!("{home}/notes with space.txt\n{home}/made/notes.txt\n").as_bytes()).0, Some(0));
+    assert!(at("home/root/made/notes.txt").exists());
+    assert_eq!(run_with("files-delete", "", format!("{home}/made\n").as_bytes()).0, Some(4), "a folder with something in it stays");
+    assert_eq!(run_with("files-delete", "", format!("{home}/made/notes.txt\n").as_bytes()).0, Some(0));
+    assert_eq!(run_with("files-delete", "", format!("{home}/made\n").as_bytes()).0, Some(0));
+    assert!(!at("home/root/made").exists());
+    std::fs::create_dir_all(at("home/root/.ssh")).unwrap();
+    std::fs::write(at("home/root/.ssh/authorized_keys"), "key").unwrap();
+    for (action, input) in [
+        ("files-put", "/etc/passwd\nx".to_string()),
+        ("files-put", format!("{home}/../escape\nx")),
+        ("files-put", format!("{home}/.ssh/authorized_keys\nx")),
+        ("files-delete", format!("{home}/.ssh/authorized_keys\n")),
+        ("files-delete", format!("{home}/.ssh\n")),
+        ("files-delete", format!("{home}/.homecloud/backup\n")),
+        ("files-rename", format!("{home}/.ssh\n{home}/gone\n")),
+        ("files-delete", format!("{home}/.local/share/remarkable/xochitl\n")),
+        ("files-mkdir", "relative\n".to_string()),
+        ("files-list", format!("{home}/x\u{1b}[2J\n")),
+    ] {
+        assert_eq!(run_with(action, "", input.as_bytes()).0, Some(2), "{action} {input}");
+    }
+    assert_eq!(std::fs::read_to_string(at("home/root/.ssh/authorized_keys")).unwrap(), "key");
+    // a link under /home/root that leads out of it is not written through
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.path().join("run"), at("home/root/out")).unwrap();
+        assert_eq!(run_with("files-put", "", format!("{home}/out/x\ny").as_bytes()).0, Some(2));
+        assert!(!at("run/x").exists());
+    }
     // without xovi: a plain restart, the limit reset first
     xovi_start(false);
     let (code, said, log) = run("restart", "");
@@ -1953,4 +2011,38 @@ async fn settings_and_backups_go_through_the_link() {
     assert!(matches!(links.backup_start(DEVICE, Some("../link.json".into())), Err(LinkError::Refused(_))));
     links.backup_delete(DEVICE, &name).unwrap();
     assert!(links.backup_list(DEVICE)["backups"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn files_go_through_the_link_with_the_path_on_the_input() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let items = links.files_list(DEVICE, "/home/root").await.unwrap();
+    let names: Vec<(&str, &str)> = items.iter().map(|i| (i["name"].as_str().unwrap(), i["kind"].as_str().unwrap())).collect();
+    assert_eq!(names, [("alpha", "folder"), ("Zeta", "folder"), ("b.txt", "file"), ("out", "link")], "folders first, by name; a name with a slash is left out");
+    // a file comes as it is, bytes and all; one too large ends the transfer
+    let sink = data.path().join("got");
+    assert_eq!(links.files_get(DEVICE, "/home/root/b.txt", &sink).await.unwrap(), 8);
+    assert_eq!(std::fs::read(&sink).unwrap(), b"\x00binary\xff");
+    assert_eq!(state.lock().unwrap().ran.last().unwrap(), &("files-get".to_string(), "/home/root/b.txt\n".to_string()));
+    assert!(matches!(links.files_get(DEVICE, "/home/root/big", &sink).await, Err(LinkError::Failed(e)) if e.contains("too large")));
+    let upload = data.path().join("up");
+    std::fs::write(&upload, b"/home/root/new file.txt\nhello").unwrap();
+    assert_eq!(links.files_put(DEVICE, "/home/root/new file.txt", &upload).await.unwrap(), 5);
+    links.files_change(DEVICE, "files-rename", &["/home/root/a", "/home/root/b"]).await.unwrap();
+    assert_eq!(state.lock().unwrap().ran.last().unwrap(), &("files-rename".to_string(), "/home/root/a\n/home/root/b\n".to_string()));
+    // the tablet's refusal is a refusal here; what is not a plain path never reaches it
+    assert!(matches!(links.files_change(DEVICE, "files-delete", &["/etc/passwd"]).await, Err(LinkError::Refused(e)) if e.contains("/home/root")));
+    let before = state.lock().unwrap().ran.len();
+    for bad in ["relative", "/home/root/../etc", "/home//root", "/home/root/x\ny", "/home/root/./x"] {
+        assert!(matches!(links.files_list(DEVICE, bad).await, Err(LinkError::Refused(_))), "{bad:?}");
+        assert!(matches!(links.files_change(DEVICE, "files-delete", &[bad]).await, Err(LinkError::Refused(_))), "{bad:?}");
+    }
+    assert!(matches!(links.files_change(DEVICE, "files-rename", &["/home/root/a"]).await, Err(LinkError::Refused(_))));
+    assert!(matches!(links.files_change(DEVICE, "restart", &["/home/root/a"]).await, Err(LinkError::Refused(_))));
+    assert_eq!(state.lock().unwrap().ran.len(), before);
+    assert!(super::files::plain_path("/") && super::files::plain_path("/home/root/a b.txt") && !super::files::plain_path("/home/root/"));
 }
