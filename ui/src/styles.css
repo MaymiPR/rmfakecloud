@@ -2397,3 +2397,11 @@ h1 .ig-dot {
 .mark.unknown i {
   border: 1.5px solid var(--ink-soft);
 }
+
+/* The NAS dialog's last test: a dot, a word, and the reason. */
+.nas-check {
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  margin: 0;
+}

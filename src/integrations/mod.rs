@@ -21,6 +21,7 @@ pub const GOOGLE: &str = "google";
 pub const ONEDRIVE: &str = "onedrive";
 pub const LOCALFS: &str = "localfs";
 pub const ICS: &str = "ics";
+pub const SMB: &str = crate::smb::PROVIDER;
 /// Kinds no longer offered, taken off every account at start by [`drop_retired`]: the Obsidian vault inbox, whose job
 /// Send to vault does.
 pub const RETIRED: &[&str] = &["vaultinbox"];
@@ -100,7 +101,7 @@ fn tablet_provider_name(n: &str) -> &str {
     match n {
         WEBHOOK | SLACK => "Slack",
         FTP | DROPBOX => "Dropbox",
-        GOOGLE | LOCALFS | WEBDAV | OBSIDIAN_FILES => "GoogleDrive",
+        GOOGLE | LOCALFS | WEBDAV | OBSIDIAN_FILES | SMB => "GoogleDrive",
         ONEDRIVE => "OneDrive",
         ICS => "IcsCalendar",
         other => other,
@@ -110,7 +111,7 @@ fn tablet_provider_name(n: &str) -> &str {
 pub fn provider_type(n: &str) -> &str {
     match n {
         WEBHOOK | SLACK => "Messaging",
-        FTP | DROPBOX | LOCALFS | WEBDAV | GOOGLE | ONEDRIVE | OBSIDIAN_FILES => "Storage",
+        FTP | DROPBOX | LOCALFS | WEBDAV | GOOGLE | ONEDRIVE | OBSIDIAN_FILES | SMB => "Storage",
         ICS => "Calendar",
         other => other,
     }
@@ -290,6 +291,8 @@ pub enum StorageProvider {
     Ftp(IntegrationConfig),
     Cloud(cloud::CloudDrive),
     Vault { obsidian: std::sync::Arc<crate::obsidian::Manager>, uid: String },
+    /// a folder on a NAS, read only; `id` is the integration's, for its status mark
+    Smb { source: crate::smb::Source, id: String },
 }
 
 pub fn storage_provider(user: &User, id: &str, obsidian: &std::sync::Arc<crate::obsidian::Manager>) -> Result<StorageProvider> {
@@ -299,6 +302,7 @@ pub fn storage_provider(user: &User, id: &str, obsidian: &std::sync::Arc<crate::
         LOCALFS => StorageProvider::LocalFs { root: PathBuf::from(&cfg.path) },
         WEBDAV => StorageProvider::WebDav(WebDav::new(cfg)?),
         FTP => StorageProvider::Ftp(cfg.clone()),
+        SMB => StorageProvider::Smb { source: crate::smb::Source::from_config(cfg)?, id: cfg.id.clone() },
         DROPBOX | GOOGLE | ONEDRIVE => StorageProvider::Cloud(cloud::CloudDrive {
             kind: cloud::Kind::of(&cfg.provider).expect("a cloud provider"),
             uid: user.id.clone(),
@@ -344,6 +348,11 @@ impl StorageProvider {
                 tokio::task::spawn_blocking(move || ftp::read_dir(&cfg, &path)).await?
             }
             StorageProvider::Cloud(c) => c.read_dir(path).await,
+            StorageProvider::Smb { source, id } => {
+                let r = source.read_dir(path).await;
+                crate::smb::note(id, &r);
+                Ok(r?)
+            }
             StorageProvider::Vault { obsidian, uid } => Ok(obsidian
                 .vault_listing(uid, clean_rooted(path).trim_start_matches('/'))
                 .await?
@@ -359,6 +368,7 @@ impl StorageProvider {
             StorageProvider::WebDav(_) => "WebDav root",
             StorageProvider::Ftp(_) => "FTP root",
             StorageProvider::Vault { .. } => "Obsidian",
+            StorageProvider::Smb { .. } => "NAS",
             StorageProvider::Cloud(c) => match c.kind {
                 cloud::Kind::Dropbox => "Dropbox",
                 cloud::Kind::Google => "Google Drive",
@@ -402,10 +412,18 @@ impl StorageProvider {
             }
             StorageProvider::Cloud(c) => c.download(&path).await,
             StorageProvider::Vault { obsidian, uid } => Ok(Download::Bytes(obsidian.vault_read(uid, path.trim_start_matches('/')).await?)),
+            StorageProvider::Smb { source, id } => {
+                let r = source.download(&path).await;
+                crate::smb::note(id, &r);
+                Ok(Download::Bytes(r?))
+            }
         }
     }
 
     pub async fn upload(&self, folder_id: &str, name: &str, file_type: &str, data: Vec<u8>) -> Result<String> {
+        if let StorageProvider::Smb { .. } = self {
+            bail!("the NAS is a source for Import files and is not written to");
+        }
         if let StorageProvider::Cloud(c) = self {
             // the provider may pick another name (or, Google, another path) when one is taken
             let folder = if folder_id == ROOT_FOLDER { "/".to_string() } else { clean_rooted(&decode_name(folder_id)?) };
@@ -426,7 +444,7 @@ impl StorageProvider {
                 let (cfg, t) = (cfg.clone(), target.clone());
                 tokio::task::spawn_blocking(move || ftp::upload(&cfg, &t, data)).await??
             }
-            StorageProvider::Cloud(_) | StorageProvider::Vault { .. } => unreachable!("handled above"),
+            StorageProvider::Cloud(_) | StorageProvider::Vault { .. } | StorageProvider::Smb { .. } => unreachable!("handled above"),
         }
         Ok(encode_name(&target))
     }

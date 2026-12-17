@@ -231,6 +231,11 @@ class ApiServices {
   serverLog() { return this.getJson("admin/logs"); }
   listTemplates() { return this.getJson("templates"); }
   oauthProviders() { return this.getJson("integrations/oauth"); }
+  // connects to a NAS with the dialog's settings and lists the chosen folder: { ok, message, at }
+  smbTest(form) {
+    return fetch(`${constants.ROOT_URL}/smb/test`, { method: "POST", headers: this.header(), body: JSON.stringify(form) })
+      .then(async (r) => { await handleError(r); return r.json(); });
+  }
   obsidian() { return this.getJson("obsidian"); }
   obsidianConnect(uri, passphrase, address) { return this.send("POST", "obsidian/connect", { uri, passphrase, address }); }
   obsidianDisconnect() { return this.send("DELETE", "obsidian"); }

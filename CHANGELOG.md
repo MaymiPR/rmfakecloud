@@ -18,6 +18,10 @@ is out.
 
 ### New
 
+- **NAS (SMB share)** integration: the reMarkable imports PDF and EPUB files from a folder of a NAS share under
+  Import files, read only. The server speaks SMB 2 and 3 itself, so nothing is mounted; a NAS with only SMB1 is
+  refused. **Test connection** says in a line what it found or why it cannot connect, the dot before its name says how
+  the last test or use went, and the password stays on the server.
 - **Automatic updates switch** on the tablet's page (OS): **Turn off** sets `AutoUpdate=false` in the tablet's
   settings after keeping a copy, stops the update service and reads both back; **Turn on** undoes it. Only on the
   owner's own confirmed press. The interface restarts under the guard while the line changes (dispatcher 20), as it
