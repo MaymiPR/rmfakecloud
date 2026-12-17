@@ -490,7 +490,7 @@ with sync_playwright() as p:
     page.route("**/actions/fetch-fonts", lambda r: held_action.append(r) if r.request.method == "POST" else r.continue_())
     # the tablet's page reads the tablet as it opens, quietly: what changed on the tablet shows without Check link
     reads = []
-    page.route("**/ui/api/tablets/*/check", lambda r: (reads.append(1), r.fulfill(status=200, content_type="application/json", body=json.dumps(mine))))
+    page.route("**/ui/api/tablets/*/check*", lambda r: (reads.append(1), r.fulfill(status=200, content_type="application/json", body=json.dumps(mine))))
     # an update waits: a quiet dot on the tablet's row in the list, and the link's row on its page says it in one line
     mine.update({"current": False, "updates": 2, "pieces": {"dispatcher": {"state": "update", "installed": "15", "pinned": "16"}, "patches": {"state": "changed", "pinned": "66f8b58b"}, "tripletap": {"state": "none", "pinned": "v1.1.1"}}})
     page.goto(base + "/devices")
@@ -526,7 +526,14 @@ with sync_playwright() as p:
     page.get_by_text("The next start uses the same.").wait_for(timeout=15000)
     headings = [h.strip() for h in page.locator(".ob-group h2").all_inner_texts()]
     check(headings == ["Overview", "Cloud", "Interface", "OS", "Device"], "the tablet's page is in groups: %s" % headings)
-    check(marks("Templates") == ["Fetched"] and templates.locator("button.quiet", has_text="Fetch again").count() == 1, "templates fetched for this software are Fetched in green, with a quiet Fetch again")
+    check(marks("Templates") == ["On the server"] and templates.locator("button.quiet", has_text="Fetch again").count() == 1, "templates fetched for this software are On the server in green, with a quiet Fetch again")
+    # fonts the server already holds, added in the web ui rather than fetched here: green too, no fetch asked
+    mine["fontsHeld"] = 12
+    page.reload()
+    page.get_by_text("12 fonts.").wait_for(timeout=15000)
+    fonts = page.locator(".ob-row", has=page.locator("strong", has_text="Fonts"))
+    check(marks("Fonts") == ["On the server"] and fonts.locator("button.quiet", has_text="Fetch again").count() == 1, "fonts the server holds say On the server with their count, whoever added them")
+    mine.pop("fontsHeld")
     check(marks("Tablet link") == ["Linked"] and page.get_by_role("button", name="Check link").count() == 0 and page.get_by_role("button", name="Read the tablet now").count() == 1, "the link is a state, Linked, with a small button to read the tablet now")
     shot("tablet")
     interface = page.locator(".ob-group", has=page.locator("h2", has_text="Interface"))
@@ -538,17 +545,24 @@ with sync_playwright() as p:
     asked_updates = []
     def answer_updates(r):
         asked_updates.append(r.request.url)
-        r.fulfill(status=200, content_type="application/json", body=json.dumps({"autoupdate": "off", "engine": "inactive", "backup": "/home/root/.homecloud/backup/xochitl.conf.x"}))
+        r.fulfill(status=200, content_type="application/json", body=json.dumps({"autoupdate": "off", "engine": "inactive", "backup": "/home/root/.homecloud/backup/xochitl.conf.x", "restarted": True, "mods": True}))
     page.route("**/actions/updates-*", answer_updates)
     osgroup.get_by_role("button", name="Turn off").click()
     confirm_text = page.locator("dialog[open]").inner_text()
     page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
-    check(asked_updates == [] and "AutoUpdate=false" in confirm_text and "copy" in confirm_text and "runs again after the tablet restarts" in confirm_text, "Turn off asks first, naming the line it sets, the copy kept and what lasts")
+    check(asked_updates == [] and "interface restarts" in confirm_text and "copy" in confirm_text, "Turn off asks first, saying the interface restarts and a copy is kept")
     osgroup.get_by_role("button", name="Turn off").click()
-    page.locator("dialog[open]").get_by_role("button", name="Turn off").click()
-    page.get_by_text("Automatic updates are off; the update service is inactive").wait_for(timeout=15000)
+    page.locator("dialog[open]").get_by_role("button", name="Turn off and restart").click()
+    page.get_by_text("Automatic updates are off").wait_for(timeout=15000)
     check(len(asked_updates) == 1 and asked_updates[0].endswith("/actions/updates-off?confirmed=updates-off"), "confirmed, it runs once and says what the tablet reads back: %s" % asked_updates)
     page.unroute("**/actions/updates-*")
+    # switched on the tablet itself: its switch stops the update service at once and writes its settings later; the
+    # live read shows Off from the service, with no refresh
+    reads.clear()
+    mine["system"]["engine"] = "inactive"
+    page.wait_for_timeout(16000)
+    check(len(reads) >= 1 and marks("Automatic updates") == ["Off"], "a switch turned off on the tablet shows within one live read, without a refresh: %s" % marks("Automatic updates"))
+    mine["system"]["engine"] = "active"
     mine["system"].update({"pending": "1", "next": "/dev/mmcblk0p2", "autoupdate": "off", "engine": "inactive", "mods": "no", "vellumos": "3.28.0.1", "hashtabos": "3.28.0.1"})
     mine["reach"] = "unreachable"
     page.reload()
@@ -576,7 +590,7 @@ with sync_playwright() as p:
     page.wait_for_function("() => [...(%s)()].every((b) => !b.disabled)" % link_buttons, timeout=10000)
     check(True, "the buttons come back once the action ends")
     page.unroute("**/actions/fetch-fonts")
-    page.unroute("**/ui/api/tablets/*/check")
+    page.unroute("**/ui/api/tablets/*/check*")
     page.unroute("**/ui/api/tablets")
     page.get_by_role("link", name="Devices").first.click()
     added = []

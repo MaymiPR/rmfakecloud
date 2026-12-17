@@ -24,7 +24,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=19
+dispatcher=20
 
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
 # reset before each start the link causes, so the link's own starts never reach that limit
@@ -322,11 +322,14 @@ case $action in
         # (a copy of the file is kept first, the new one is written beside it and renamed over it, and only that one
         # line differs), then the update service stopped or started, as the tablet's own switch does. Nothing is
         # disabled or enabled, so /etc is not written; at the next start the service runs again and the line stays.
+        # The interface keeps its settings in memory and shows its own value, so the line is changed while it is
+        # stopped, under the guard, and it reads the new one as it starts again.
         case $arg in
             on) want=true ;;
             off) want=false ;;
             *) echo "homecloud-link: updates takes on or off" >&2; exit 2 ;;
         esac
+        steady
         # the AutoUpdate lines under [General], as "value" lines
         general() { awk '/^\[/ { g = ($0 == "[General]") } g && /^AutoUpdate=/ { print substr($0, 12) }' "$1"; }
         [ -f "$conf" ] || { echo "homecloud-link: the tablet has no xochitl.conf" >&2; exit 4; }
@@ -351,16 +354,37 @@ case $action in
             echo "homecloud-link: the new xochitl.conf did not come out as one changed line, so nothing was changed" >&2
             exit 4
         fi
+        guard
+        systemctl stop xochitl.service 2>/dev/null
+        if systemctl is-failed --quiet xochitl.service 2>/dev/null; then crashed=" crashed"; fi
+        reset
+        # what the interface wrote on its way out is in $conf now: the line is set in that, as above
+        awk -v want="$want" '
+            /^\[/ { if (general && !done) { print "AutoUpdate=" want; done = 1 } general = ($0 == "[General]") }
+            general && /^AutoUpdate=/ { if (!done) { print "AutoUpdate=" want; done = 1 } next }
+            { print }
+            END { if (general && !done) print "AutoUpdate=" want }
+        ' "$conf" >"$new"
         sync
-        mv -f "$new" "$conf"
+        if [ "$(grep -v '^AutoUpdate=' "$conf" | sha256sum)" = "$(grep -v '^AutoUpdate=' "$new" | sha256sum)" ] && [ "$(general "$new")" = "$want" ]; then
+            mv -f "$new" "$conf"
+        else
+            rm -f "$new"
+        fi
         sync
         if [ "$want" = false ]; then systemctl stop update-engine.service 2>/dev/null; else systemctl start update-engine.service 2>/dev/null; fi
         # read back what lasts and what runs now
         now=on
         if [ "$(general "$conf")" = false ]; then now=off; fi
         engine=$(systemctl is-active update-engine.service 2>/dev/null | tr -dc 'a-z-')
+        failed=
         if [ "$now" != "$arg" ]; then
             cp -p "$kept" "$conf"
+            failed=1
+        fi
+        if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
+        started=$(loaded)
+        if [ -n "$failed" ]; then
             echo "homecloud-link: xochitl.conf did not keep the change; the copy was put back" >&2
             exit 4
         fi
@@ -372,7 +396,7 @@ case $action in
             if [ "$n" -gt 5 ] && [ -f "$old" ]; then rm -f "$old"; n=$((n - 1)); fi
         done
         set -f
-        echo "homecloud-link updates autoupdate=$now engine=${engine:-none} backup=$kept"
+        echo "homecloud-link updates autoupdate=$now engine=${engine:-none} backup=$kept mods=$started$crashed"
         ;;
     system)
         # what the tablet's system is doing, read only: nothing here writes, starts or stops anything, and the

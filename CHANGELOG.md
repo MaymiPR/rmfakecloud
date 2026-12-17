@@ -11,14 +11,18 @@ content. The history of the original project before this fork is in its
 
 - **Automatic updates switch** on the tablet's page (OS): **Turn off** sets `AutoUpdate=false` in the tablet's
   settings after keeping a copy, stops the update service and reads both back; **Turn on** undoes it. Only on the
-  owner's own confirmed press (dispatcher 19).
+  owner's own confirmed press. The interface restarts under the guard while the line changes (dispatcher 20), as it
+  keeps its settings in memory: the tablet's own Settings then show the change. A switch turned on the tablet shows
+  on the page at the next live read, from the update service, before the tablet writes its settings file.
+- **Templates and fonts on the server** say **On the server** in green with how many there are, whether they were
+  fetched from a tablet or added in the web ui; only **Outdated** or none asks for a fetch.
 - **Paprika:** the server reads the account's recipes, categories and cookbooks for the rMPaprika app, read only.
   Only recipes that changed are fetched again. Photos are kept as small greyscale PNGs, and markup such as `<p>` is
   taken out of the text.
 - **The tablet's page, redesigned:** Overview (sync, link, software), Cloud, Interface, OS and Device. Every state
   is a word with its colour, the same on every page (green good, yellow an update or something to do, red missing,
   grey not known). Done rows step back to a quiet button.
-- **Live status:** the tablet's page reads the tablet as it opens and every 30 seconds while it is in view;
+- **Live status:** the tablet's page reads the tablet as it opens and every 15 seconds while it is in view;
   **Check link** became the link's state (**Linked**, **Not reachable**, **Link again**) with a small button to read
   now. The server reads a tablet at most every 20 seconds, backs off to 5 minutes while it does not answer, and logs
   a read only when the state changes. The Devices list and the install rows stay current too.
