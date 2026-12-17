@@ -161,6 +161,7 @@ original project, which tested sync up to software 3.27.1; this version has not 
 | [Integration with OneDrive](docs/usage/integrations.md#dropbox-google-drive-and-onedrive) | ✅ | With a Microsoft app registration of your own. Not yet confirmed on a real account (see below) |
 | Integration with WebDAV | ✅ | Nextcloud, ownCloud, ... Tested against Nextcloud |
 | Integration with FTP | ✅ | With or without TLS. Tested against vsftpd |
+| [Integration with a NAS (SMB share)](docs/usage/integrations.md#nas-smb-share) | ✅ | Import files from a share over SMB 2 or 3, read only, nothing mounted; SMB1 refused. Tested against an in-process server, not yet against a real NAS |
 | Messaging integrations | ✅ |  |
 | [Messaging integration through webhook](docs/usage/integrations.md#messaging-webhook) | ✅ |  |
 | Calendar integration | ✅ | ICS feeds |
