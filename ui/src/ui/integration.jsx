@@ -104,6 +104,13 @@ function RowText({ name, htmlFor, desc }) {
 }
 
 // One setting or fact: its name, one line about it, and its control on the right.
+// A state in a word with its colour, the same everywhere: good (green), warn (yellow: an update, or something to
+// do), bad (red: missing or broken), unknown (grey ring: not read, or not reachable). The word says it; the colour
+// only repeats it.
+export function Mark({ tone = "unknown", children }) {
+  return <span className={`mark ${tone}`}><i aria-hidden="true" />{children}</span>;
+}
+
 export function Row({ name, desc, children }) {
   return (
     <div className="ob-row">

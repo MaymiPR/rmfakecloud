@@ -480,6 +480,14 @@ fn the_software_version_is_read_and_checked() {
     let sys = system_of("homecloud-link system os=3.29.1.0 active=/dev/mmcblk0p3 next=none pending=0 xoviversion= mods=yes\n").unwrap();
     assert_eq!(sys.into_iter().collect::<Vec<_>>(), [("active".into(), "/dev/mmcblk0p3".into()), ("mods".into(), "yes".into()), ("os".into(), "3.29.1.0".into()), ("pending".into(), "0".into())], "what the tablet could not read is left out");
     assert_eq!(system_of("something else"), None);
+    // a table's head as the tablet's own reads (3.29.1.0): its notice, then the software under its key
+    let head = "000000000000000000000026486173687461622066696c6520666f7220514d4c444946462e20446f206e6f7420656469742ef45906d1817f427700000008332e32392e312e304b4054518d0bd3730000001d5f6461746554696d65436f6e7461696e65725469746c654865696768744e771e087317a1930000000f656e747279";
+    assert_eq!(hashtab_software(head).as_deref(), Some("3.29.1.0"));
+    let sys = system_of(&format!("homecloud-link system os=3.29.1.0 hashtab=yes hashtabhead={head}")).unwrap();
+    assert_eq!((sys.get("hashtabos").map(String::as_str), sys.contains_key("hashtabhead")), (Some("3.29.1.0"), false), "the head is read, not kept");
+    assert_eq!(hashtab_software(&head.replace("f45906d1817f4277", "0011223344556677")), None, "another key is not the software");
+    assert_eq!(hashtab_software(&head[..100]), None, "a cut head says nothing");
+    assert_eq!(hashtab_software("zz"), None);
     assert_eq!(patches_for(), "3.29");
 }
 
@@ -1263,10 +1271,10 @@ fn the_system_action_only_reads() {
     let block = DISPATCHER.split("\n    system)\n").nth(1).unwrap().split("\n        ;;\n").next().unwrap();
     // its commands, not its comments
     let block: String = block.lines().filter(|l| !l.trim_start().starts_with('#')).collect::<Vec<_>>().join("\n");
-    for word in ["rm ", "mv ", "cp ", "dd ", "tee", " >", ">>", "systemctl stop", "systemctl start", "systemctl restart", "mask", "--switch", "09-swupdate-args", "swupdate", "mount", "kill", "reboot", "echo 1"] {
+    for word in ["rm ", "mv ", "cp ", " of=", "tee", " >", ">>", "systemctl stop", "systemctl start", "systemctl restart", "mask", "--switch", "09-swupdate-args", "swupdate", "mount", "kill", "reboot", "echo 1"] {
         assert!(!block.contains(word), "the system action has {word:?}");
     }
-    for read in ["rootdev --active", "rootdev --next-boot", "swu_status", "AutoUpdate", "is-active update-engine", "/proc/$p/maps", "apk/db/installed", "state/osver"] {
+    for read in ["rootdev --active", "rootdev --next-boot", "swu_status", "AutoUpdate", "is-active update-engine", "/proc/$p/maps", "apk/db/installed", "state/osver", "is-enabled update-engine", "hexdump"] {
         assert!(block.contains(read), "the system action reads {read:?}");
     }
 }

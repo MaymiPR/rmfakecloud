@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Link } from "react-router-dom";
 import apiService from "../services/api.service";
 import { confirm } from "./Dialog";
 import { toast } from "./toast";
 import { Group, Row } from "./integration";
 import PieceRow from "./PieceRow";
+import useWhileVisible from "./useWhileVisible";
 import { useTabletBusy } from "./tabletBusy";
 
 // An integration's client, installed on the linked tablets through the tablet link: one row per tablet, in the
@@ -18,7 +19,8 @@ export default function TabletInstall({ action, field, name, desc, onDone }) {
       .then((r) => setLinks(r.links.filter((l) => l.linked && !l.unpaired)))
       .catch(() => setLinks(false));
   }, []);
-  useEffect(load, [load]);
+  // what the tablet has, as the server last read it, kept current while the page is in view
+  useWhileVisible(load, 30000);
   if (!links) return null;
   if (!links.length) {
     return (

@@ -11,7 +11,10 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 pub fn routes() -> Router<S> {
     Router::new()
@@ -27,9 +30,62 @@ fn audit(admin: &Admin, action: &str, device: &str, result: &str) {
     tracing::info!(target: "audit", "tablet link: {action} of device {device} by {}: {result}", admin.0.uid);
 }
 
+/// How the last read of each tablet went, kept in memory: the page's own reads (`?quiet=true`) reach a tablet at
+/// most every `QUIET_EVERY`, less often while it does not answer, and the page shows the link's state from it.
+struct Read {
+    at: Instant,
+    failures: u32,
+    /// "ok", or the failure's `reach` and its message
+    failure: Option<(&'static str, String)>,
+}
+static READS: LazyLock<Mutex<HashMap<String, Read>>> = LazyLock::new(Default::default);
+const QUIET_EVERY: Duration = Duration::from_secs(20);
+const QUIET_MOST: Duration = Duration::from_secs(300);
+
+/// How long the page's reads leave a tablet alone after `failures` reads in a row it did not answer: 20 s, doubling
+/// to 5 minutes.
+fn quiet_gap(failures: u32) -> Duration {
+    (QUIET_EVERY * 2u32.pow(failures.min(4))).min(QUIET_MOST)
+}
+
+/// What a failure means for the link: the tablet is not reachable now, the link needs Link again, or another action
+/// holds the tablet.
+fn reach(e: &LinkError) -> &'static str {
+    match e {
+        LinkError::Unreachable | LinkError::Dropped => "unreachable",
+        LinkError::Busy => "busy",
+        LinkError::NotLinked | LinkError::KeyRefused | LinkError::HostKeyChanged | LinkError::NotForced | LinkError::Outdated => "relink",
+        _ => "error",
+    }
+}
+
+/// The link's state from the last read: "ok", "unreachable", "relink", "error", or null before any read.
+fn last_reach(device: &str) -> Value {
+    let reads = READS.lock().unwrap_or_else(|p| p.into_inner());
+    reads.get(device).map_or(Value::Null, |r| json!(r.failure.as_ref().map_or("ok", |f| f.0)))
+}
+
+/// Keeps how a read went; says whether it differs from the last one.
+fn remember(device: &str, outcome: Result<(), &LinkError>) -> bool {
+    let mut reads = READS.lock().unwrap_or_else(|p| p.into_inner());
+    let before = reads.get(device).map(|r| r.failure.as_ref().map(|f| f.0));
+    let (failures, failure) = match outcome {
+        Ok(()) => (0, None),
+        Err(e) => (reads.get(device).map_or(0, |r| r.failures) + 1, Some((reach(e), e.to_string()))),
+    };
+    let now = failure.as_ref().map(|f| f.0);
+    reads.insert(device.to_string(), Read { at: Instant::now(), failures, failure });
+    before != Some(now)
+}
+
 fn info_json(device: &str, i: &LinkInfo) -> Value {
     let pieces = super::pieces::states(&i.installed, i.dispatcher);
     json!({
+        // how the last read went: "ok", "unreachable", "relink", "error", or null before any read
+        "reach": last_reach(device),
+        // templates and fonts fetched at least once
+        "templatesFetched": !i.templates_software.is_empty(),
+        "fontsFetched": !i.fonts_software.is_empty(),
         "device": device, "address": i.address, "linked": i.linked, "linkedAt": i.linked_at, "version": i.version,
         "fingerprint": fingerprint(&i.host_key), "product": crate::product::name("remarkable", device, &i.board),
         // made before pairing: it waits for Pair
@@ -68,7 +124,7 @@ fn failed(e: &LinkError, paste: Option<String>) -> Response {
         LinkError::Busy => StatusCode::CONFLICT,
         _ => StatusCode::BAD_REQUEST,
     };
-    let mut body = json!({"error": e.to_string()});
+    let mut body = json!({"error": e.to_string(), "reach": reach(e)});
     if let Some(p) = paste {
         body["pasteCommand"] = json!(p);
     }
@@ -187,18 +243,52 @@ async fn link(State(app): State<S>, admin: Admin, ConnectInfo(addr): ConnectInfo
     }
 }
 
-/// Checks the link with the key: after the pasted command, or to see that it still works.
-async fn check(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+#[derive(Deserialize, Default)]
+struct CheckQuery {
+    /// the page's own read, made as it opens and while it is open
+    #[serde(default)]
+    quiet: bool,
+}
+
+/// Checks the link with the key: after the pasted command, to see that it still works, or (`quiet`) as the tablet's
+/// page reads it by itself. A quiet read answers from the last read while that is recent, leaves a tablet that does
+/// not answer alone for longer each time (up to 5 minutes), never waits for an action that holds the tablet, and
+/// leaves an audit line only when the link's state changes.
+async fn check(State(app): State<S>, admin: Admin, Path(device): Path<String>, Query(q): Query<CheckQuery>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
+    if q.quiet {
+        let recent = {
+            let reads = READS.lock().unwrap_or_else(|p| p.into_inner());
+            reads.get(&device).filter(|r| r.at.elapsed() < quiet_gap(r.failures)).map(|r| r.failure.clone())
+        };
+        match recent {
+            Some(None) => {
+                if let Some(info) = app.links.info(&device) {
+                    return Json(info_json(&device, &info)).into_response();
+                }
+            }
+            Some(Some((reach, error))) => {
+                let code = if reach == "unreachable" { StatusCode::BAD_GATEWAY } else { StatusCode::BAD_REQUEST };
+                return (code, Json(json!({"error": error, "reach": reach}))).into_response();
+            }
+            None => {}
+        }
+    }
     match app.links.check(&device).await {
         Ok(info) => {
-            audit(&admin, "check", &device, &format!("linked, software {}", info.version));
+            if remember(&device, Ok(())) || !q.quiet {
+                audit(&admin, "check", &device, &format!("linked, software {}", info.version));
+            }
             Json(info_json(&device, &info)).into_response()
         }
+        // another action holds the tablet: the read waits for the next time
+        Err(LinkError::Busy) => failed(&LinkError::Busy, None),
         Err(e) => {
-            audit(&admin, "check", &device, &e.to_string());
+            if remember(&device, Err(&e)) || !q.quiet {
+                audit(&admin, "check", &device, &e.to_string());
+            }
             failed(&e, None)
         }
     }
@@ -341,5 +431,21 @@ mod tests {
         assert_eq!((v["fits"].as_bool(), v["templatesStale"].as_bool(), v["fontsStale"].as_bool()), (Some(true), Some(true), Some(false)), "fonts never fetched are not stale");
         i.version = "3.30.0.1".into();
         assert_eq!(info_json("RM03B0000000000", &i)["fits"].as_bool(), Some(false), "the patches are not for this software");
+        assert_eq!((v["templatesFetched"].as_bool(), v["fontsFetched"].as_bool()), (Some(true), Some(false)));
+    }
+
+    #[test]
+    fn the_pages_reads_leave_a_quiet_tablet_alone_for_longer() {
+        let gaps: Vec<u64> = (0..7).map(|n| quiet_gap(n).as_secs()).collect();
+        assert_eq!(gaps, [20, 40, 80, 160, 300, 300, 300]);
+        assert_eq!((reach(&LinkError::Unreachable), reach(&LinkError::KeyRefused), reach(&LinkError::HostKeyChanged), reach(&LinkError::Busy)), ("unreachable", "relink", "relink", "busy"));
+        let d = "RM03B0000000001";
+        assert_eq!(last_reach(d), Value::Null, "before any read the state is not known");
+        assert!(remember(d, Ok(())), "the first read is a change");
+        assert!(!remember(d, Ok(())), "the same state again is not");
+        assert!(remember(d, Err(&LinkError::Unreachable)) && !remember(d, Err(&LinkError::Unreachable)));
+        assert_eq!((last_reach(d), READS.lock().unwrap()[d].failures), (json!("unreachable"), 2));
+        assert!(remember(d, Ok(())));
+        assert_eq!((last_reach(d), READS.lock().unwrap()[d].failures), (json!("ok"), 0), "an answer starts the count again");
     }
 }
