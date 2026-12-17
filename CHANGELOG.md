@@ -402,6 +402,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Fixed
 
+- An OS image is sent only when it is signed and its own board's section lists the tablet's revision, and a cut-off
+  install leaves no image behind. Dispatcher 39: Link again.
 - Boot slot next checks that the slot still holds the version and boot partition it had when it was last seen
   working, reads the bootloader header with the tablet's own tools, and is offered on the Paper Pro Move only.
   Dispatcher 38: Link again.

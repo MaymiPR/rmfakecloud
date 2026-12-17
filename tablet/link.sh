@@ -28,7 +28,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=38
+dispatcher=39
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -747,7 +747,9 @@ HOOK
                 if [ "${free:-0}" -lt $((arg / 1024 + 65536)) ]; then echo "homecloud-link: the tablet has $((${free:-0} / 1024)) MB free and the image needs $((arg / 1048576 + 64)) MB" >&2; exit 4; fi
                 mkdir -p "${image%/*}"
                 chmod 700 "${image%/*}"
-                cat >"$image"
+                # the image and no more, removed again by finish when the run is cut off before the updater has it
+                upload_part=$image
+                dd bs=65536 count=$((arg / 65536 + 1)) iflag=fullblock of="$image" 2>/dev/null
                 if [ "$(stat -c %s "$image" 2>/dev/null)" != "$arg" ] || [ "$(sha256sum "$image" | cut -d' ' -f1)" != "$want" ]; then
                     rm -f "$image"
                     echo "homecloud-link: the image did not arrive whole, so nothing was installed" >&2
@@ -756,6 +758,7 @@ HOOK
                 systemctl reset-failed "$unit" 2>/dev/null
                 systemd-run --no-block --remain-after-exit --unit="$unit" --service-type=oneshot /usr/sbin/swupdate-from-image-file "$image" >/dev/null 2>&1 ||
                     { rm -f "$image"; echo "homecloud-link: the updater did not start" >&2; exit 4; }
+                upload_part=
                 echo "homecloud-link os-install started slot=$other"
                 ;;
             os-done)
