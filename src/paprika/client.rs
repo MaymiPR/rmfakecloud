@@ -145,7 +145,7 @@ impl Client {
         }
     }
 
-    async fn upload(&self, path: &str, records: &[Value]) -> Result<(), Error> {
+    async fn upload<T: serde::Serialize + ?Sized>(&self, path: &str, records: &T) -> Result<(), Error> {
         let boundary = uuid::Uuid::new_v4().simple().to_string();
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         gz.write_all(&serde_json::to_vec(records).unwrap_or_default()).map_err(|e| Error::Other(e.to_string()))?;
@@ -184,6 +184,12 @@ impl Client {
     /// Whole pantry records; `"deleted": true` removes one.
     pub async fn save_pantry(&self, records: &[Value]) -> Result<(), Error> {
         self.upload("/v3/sync/pantry/", records).await
+    }
+
+    /// Saves one whole recipe, the way Paprika's apps do after an edit: the gzip-compressed recipe in `data`. Its
+    /// `hash` must be new, or the apps keep their copy.
+    pub async fn save_recipe(&self, uid: &str, recipe: &Value) -> Result<(), Error> {
+        self.upload(&format!("/v2/sync/recipe/{}/", urlencoding::encode(uid)), recipe).await
     }
 
     /// Every recipe's uid and hash; a recipe itself is one request of its own.
