@@ -819,6 +819,11 @@ async fn the_recipes_are_read_once_and_shown_without_markup() {
     assert_eq!(r["steps"].as_array().unwrap().iter().map(|x| x["text"].clone()).collect::<Vec<_>>(), [json!("Mix."), json!("Bake for 30 minutes.")]);
     assert_eq!(r["steps"][1]["pieces"][1], json!({"text": "30 minutes", "seconds": 1800, "upto": 0}), "a duration to start a timer from");
     assert_eq!(r["ingredients"][0], json!({"heading": false, "qty": "1 1/4", "text": "cup flour"}));
+    // scaled and converted by the server: the app does no arithmetic
+    let (_, big) = b.get("recipe/R1?scale=2&units=metric").await;
+    assert_eq!((&big["ingredients"][0], &big["scale"], &big["units"]), (&json!({"heading": false, "qty": "590", "text": "ml flour"}), &json!(2.0), &json!("metric")));
+    assert_eq!(big["ingredients"][1]["qty"], "4");
+    assert_eq!(b.get("recipe/R1?scale=nonsense").await.1["scale"], 1.0, "an unreadable scale is the recipe as it is");
     // the photo: greyscale PNG, as a data address the app can show
     let (code, p) = b.get("photo/R1?size=s").await;
     assert_eq!(code, 200);

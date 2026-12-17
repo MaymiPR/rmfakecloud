@@ -15,6 +15,7 @@ pub mod common_items;
 pub mod model;
 pub mod cook;
 pub mod recipes;
+pub mod scale;
 
 use crate::api::{Web, S};
 use axum::body::Bytes;
@@ -698,7 +699,12 @@ async fn tablet_get(State(app): State<S>, Path(path): Path<String>, RawQuery(que
         None if path == "timers" => return reply(StatusCode::OK, r.timers.lock().unwrap().list(cook::now_ms())),
         None if path == "recipes" => return reply(StatusCode::OK, r.library.lock().unwrap().list(param("view"), param("sort"), param("q"), param("cookbook"))),
         Some(("recipe", uid)) => {
-            return match r.library.lock().unwrap().detail(uid) {
+            let factor = scale::factor(param("scale")).unwrap_or(1.0);
+            let units = match param("units") {
+                u @ ("us" | "metric") => u,
+                _ => "",
+            };
+            return match r.library.lock().unwrap().detail(uid, factor, units) {
                 Some(d) => reply(StatusCode::OK, d),
                 None => refuse(StatusCode::NOT_FOUND, "no such recipe").into_response(),
             }
