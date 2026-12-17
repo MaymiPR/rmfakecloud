@@ -85,12 +85,13 @@ export default function TabletSlots({ device, name, busy }) {
     ? (slots.job && !slots.job.ended ? "Sending the image…" : `Installing into slot ${other}. Leave the tablet charging and awake.`)
     : `A reMarkable image for this tablet, written into slot ${other} by the tablet's own updater.`;
   // the other slot only once it is checked, and only when it ran before or its last install ended well
-  const canSwitch = target === slots.running || (checked?.sound && checked.version && (slots.bootable || []).includes(target));
+  const canSwitch = slots.switch !== "unsupported" && (target === slots.running || (checked?.sound && checked.version && (slots.bootable || []).includes(target)));
   return (
     <>
       <StateRow name="Slots" desc={slotsDesc}>
         {target === other && <button className="btn" disabled={!ready || slots.pending} onClick={check}>{working === "check" ? "Checking…" : `Check slot ${other}`}</button>}
         {canSwitch && <button className="btn" disabled={!ready || slots.pending} onClick={switchTo}>{`Boot slot ${target} next`}</button>}
+        {slots.switch === "unsupported" && <small>Switching slots is not supported on this model</small>}
       </StateRow>
       <StateRow name="Install OS image" desc={installDesc}>
         <button className="btn" disabled={!ready || slots.pending || slots.next !== slots.running} onClick={() => chooser.current.click()}>Choose image</button>

@@ -770,7 +770,7 @@ with sync_playwright() as p:
     # OS: the slots read, the other one checked before the next boot can be switched to it, and an image installed
     # into it; each change names what it does and asks first, and the request names it again
     os_calls = []
-    slots = {"os": "3.29.1.0", "running": 3, "next": 3, "other": 2, "pending": False, "install": "none", "job": None, "bootable": [3]}
+    slots = {"os": "3.29.1.0", "running": 3, "next": 3, "other": 2, "pending": False, "install": "none", "job": None, "bootable": [3], "switch": "supported"}
     def answer_os(r):
         url = r.request.url
         os_calls.append((r.request.method, url))
@@ -797,6 +797,12 @@ with sync_playwright() as p:
     slotrow("Slots").get_by_role("button", name="Check slot 2").click()
     slotrow("Slots").get_by_text("Slot 2: 3.28.0.2, sound.").wait_for(timeout=15000)
     check(slotrow("Slots").get_by_role("button", name="Boot slot 2 next").count() == 0, "a sound slot never seen running, nor installed here, is not offered for the next boot")
+    # a model whose bootloader the link does not know: said so, with no switch offered
+    slots["switch"] = "unsupported"
+    page.reload()
+    slotrow("Slots").get_by_text("Switching slots is not supported on this model").wait_for(timeout=15000)
+    check(slotrow("Slots").get_by_role("button", name="Boot slot 3 next").count() == 0, "a model the link cannot check offers no switch, and says so")
+    slots["switch"] = "supported"
     slots["bootable"] = [2, 3]
     page.reload()
     slotrow("Slots").get_by_role("button", name="Check slot 2").click()

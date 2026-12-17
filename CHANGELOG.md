@@ -402,6 +402,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Fixed
 
+- Boot slot next checks that the slot still holds the version and boot partition it had when it was last seen
+  working, reads the bootloader header with the tablet's own tools, and is offered on the Paper Pro Move only.
+  Dispatcher 38: Link again.
 - A put back swaps whole documents, with a journal that finishes a swap cut off by a flat battery, and keeps what
   each one replaced for 30 days, to **Take back** from the Backups list. Dispatcher 37: Link again.
 - Files asks before an upload replaces a file, checks the tablet has room and that the upload arrived whole, and
