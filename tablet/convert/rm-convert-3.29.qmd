@@ -104,16 +104,17 @@ AFFECT /qml/device/view/navigator/ActionHeader.qml
                     };
                     xhr.onreadystatechange = function () {
                         if (xhr.readyState !== XMLHttpRequest.DONE || gone) return;
-                        if (xhr.status === 404) {
+                        var list = null;
+                        if (xhr.status === 200) {
+                            try { list = JSON.parse(xhr.responseText).ids; } catch (e) {}
+                        }
+                        // a server from before this question answers 404, or 200 with its web page
+                        if (xhr.status === 404 || (xhr.status === 200 && !list)) {
                             gone = true;
                             rmConvertPatience.stop();
                             busy = false;
                             away(ids, to, "");
                             return;
-                        }
-                        var list = null;
-                        if (xhr.status === 200) {
-                            try { list = JSON.parse(xhr.responseText).ids; } catch (e) {}
                         }
                         if (!list) {
                             go();
