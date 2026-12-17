@@ -337,6 +337,13 @@ function UnpairedPage({ link, onLinks, onPair }) {
 
 // What the tablet's interface runs, as the last read found it: the mods and what they need, each a word with its
 // colour. A row shows only what the tablet has; before anything is read, only triple-tap is shown.
+// The clients whose config.qml the link writes, by the name the pages give them.
+const CLIENTS = [
+  { client: "homecloud", name: "Home cloud page" },
+  { client: "rmobsidian", name: "Send to vault" },
+  { client: "rmpaprika", name: "rMPaprika app" },
+];
+
 function interfaceRows(link) {
   const sys = link.system || {};
   const v = (name) => (sys[`${name}version`] || "").replace(/-r\d+$/, "");
@@ -558,6 +565,14 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       .catch((e) => toast.error(e.message))
       .finally(onLinks);
   };
+  // a client's config.qml written again with a new token, the interface restarted, the file checked
+  const repair = (client, what) => {
+    toast.info(`Repairing ${what}, this takes a minute`);
+    apiService.repairTabletConfig(device.id, client)
+      .then(() => toast.success(`${what} repaired`))
+      .catch((e) => toast.error(e.message))
+      .finally(onLinks);
+  };
   const unlink = async () => {
     if (!await confirm({ title: `Unlink ${name}?`, text: "Takes this server's key off the tablet. Syncing goes on.", action: "Unlink", danger: true })) return;
     apiService.unlinkTablet(device.id)
@@ -582,7 +597,11 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       ? <button className="btn" disabled={busy} onClick={() => setLinking(true)}>Link again</button>
       : <button className="btn small quiet icon" aria-label="Read the tablet now" title="Read the tablet now" disabled={busy} onClick={readNow}><Icon name="refresh" /></button>;
   }
-  const cloud = link ? [[...sync, "Sync"], [...pieceMark(link.pieces?.patches), "Patches"], [...pieceMark(link.pieces?.proxy), "Cloud proxy"]] : [];
+  // the integrations' clients whose token the server refuses: shown here too, each with its Repair
+  const refused = link ? CLIENTS.filter((c) => c.client !== "homecloud" && link.configs?.[c.client] && link.configs[c.client].state !== "ok") : [];
+  const patchesBroken = link?.configs?.homecloud && link.configs.homecloud.state !== "ok";
+  const cloud = link ? [[...sync, "Sync"], patchesBroken ? ["bad", "token refused", "Patches"] : [...pieceMark(link.pieces?.patches), "Patches"], [...pieceMark(link.pieces?.proxy), "Cloud proxy"],
+    ...refused.map((c) => ["bad", "token refused", c.name])] : [];
   const iface = link ? interfaceRows(link) : [];
   const ifaceFine = iface.some((r) => r.name === "Mods" && r.word === "Running") ? "Running" : "All set";
   const templates = fetchRow({ name: "Templates", fetched: link?.templatesFetched, held: link?.templatesHeld, stale: link?.templatesStale });
@@ -620,9 +639,14 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
               <Folder name="Cloud" {...fold("Cloud", cloud, "All set")}>
                 <StateRow name="Sync" desc={state.title} tone={sync[0]} word={sync[1]} />
                 <PieceRow name="Patches" piece={link.pieces?.patches} desc="The Home cloud page and pairing." button="Install patches" busy={busy}
+                  config={link.configs?.homecloud} onRepair={link.current ? () => repair("homecloud", "the Home cloud page") : undefined}
                   onRun={link.current && link.fits !== false ? installPatches : undefined} />
                 <PieceRow name="Cloud proxy" piece={link.pieces?.proxy} desc="Set it up again after a software update." button="Re-apply" busy={busy}
                   current="Re-apply" onRun={link.current && link.fits !== false ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
+                {refused.map((c) => (
+                  <PieceRow key={c.client} name={c.name} piece={{ state: "current" }} config={link.configs[c.client]} busy={busy}
+                    onRepair={link.current ? () => repair(c.client, c.name) : undefined} />
+                ))}
               </Folder>
               <Folder name="Interface" {...fold("Interface", [...asSummary(iface), [...pieceMark(link.pieces?.tripletap), "Triple-tap"]], ifaceFine)}>
                 {iface.map((r) => <StateRow key={r.name} name={r.name} desc={r.desc} tone={r.tone} word={r.word} />)}

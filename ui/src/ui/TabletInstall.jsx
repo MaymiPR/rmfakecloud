@@ -10,7 +10,7 @@ import { useTabletBusy } from "./tabletBusy";
 
 // An integration's client, installed on the linked tablets through the tablet link: one row per tablet, in the
 // install rows' states (PieceRow). Only an admin links tablets; others see nothing here.
-export default function TabletInstall({ action, field, name, desc, onDone }) {
+export default function TabletInstall({ action, field, client, name, desc, onDone }) {
   const [links, setLinks] = useState(null);
   const [busy, setBusy] = useState(null);
   const working = useTabletBusy();
@@ -38,11 +38,20 @@ export default function TabletInstall({ action, field, name, desc, onDone }) {
       .catch((e) => toast.error(e.message))
       .finally(() => { setBusy(null); load(); });
   };
+  const repair = (l) => {
+    setBusy(l.device);
+    toast.info(`Repairing ${name}, this takes a minute`);
+    apiService.repairTabletConfig(l.device, client)
+      .then(() => { toast.success(`${name} repaired`); if (onDone) onDone(); })
+      .catch((e) => toast.error(e.message))
+      .finally(() => { setBusy(null); load(); });
+  };
   return (
     <Group heading="On the tablet">
       {links.map((l) => (
         l.current
-          ? <PieceRow key={l.device} name={links.length > 1 ? `${name}, ${l.product}` : name} piece={l.pieces?.[field]} desc={desc} button="Install"
+          ? <PieceRow key={l.device} name={links.length > 1 ? `${name}, ${l.product}` : name} piece={l.pieces?.[field]} desc={desc} button="Install" current="Reinstall"
+            config={l.configs?.[client]} onRepair={() => repair(l)}
             busy={!!busy || working} onRun={(replace) => install(l, replace)} />
           : (
             <Row key={l.device} name={links.length > 1 ? `${name}, ${l.product}` : name} desc="The tablet link has an update first.">
