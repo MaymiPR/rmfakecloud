@@ -40,7 +40,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 36;
+pub const DISPATCHER_VERSION: u32 = 37;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -65,8 +65,9 @@ pub const DISPATCHER_VERSION: u32 = 36;
 /// the tablet and starts the interface again when a run that stopped it is cut off, and 34 keeps Wi-Fi passphrases out
 /// of the settings and more of the system's secrets out of Files, and 35 says the board's revision, which an image's
 /// hardware-compatibility is checked against before it is sent, and 36 takes an upload's size and asks before it
-/// replaces a file, and puts the settings back when the interface does not run with a change.
-pub const CURRENT_DISPATCHER: u32 = 36;
+/// replaces a file, and puts the settings back when the interface does not run with a change, and 37 swaps a put back
+/// in document by document with a journal and keeps what each one replaced, to take back from Backups.
+pub const CURRENT_DISPATCHER: u32 = 37;
 /// The dispatcher that runs Vellum.
 pub const VELLUM_DISPATCHER: u32 = 22;
 /// How long a Vellum action that writes may take: a package of some MB over the tablet's Wi-Fi.
