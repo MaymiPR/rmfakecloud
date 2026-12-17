@@ -2341,3 +2341,23 @@ h1 .ig-dot {
   background: var(--pen);
   vertical-align: 0.15em;
 }
+
+/* a newer server version, under the version in the sidebar: one quiet line that opens Users and server */
+.server-update {
+  display: block;
+  overflow: hidden;
+  padding-left: 1rem;
+  color: var(--ink-soft);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-decoration: none;
+}
+
+.server-update:hover {
+  color: var(--ink);
+}
+
+.server-update .update-dot {
+  margin: 0 0.4rem 0 0;
+}

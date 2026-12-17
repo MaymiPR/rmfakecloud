@@ -905,7 +905,35 @@ with sync_playwright() as p:
     page.wait_for_selector("text=No integrations yet", timeout=15000)
     check(page.request.get(base + "/paprika/api/state", headers={"Authorization": "Bearer " + token}).status == 401, "disconnecting ends the app's token")
 
+    # the server's own update check, answered here without the network: the sidebar line, the commands, the switch
+    upd = {"auto": True, "checkedAt": 1700000000, "running": "1.1.0", "available": None, "commands": ["docker compose pull", "docker compose up -d"]}
+    upd_asked = []
+    def answer_updates(r):
+        upd_asked.append((r.request.method, r.request.url.split("/ui/api/")[1], r.request.post_data))
+        if r.request.method == "PUT":
+            upd["auto"] = json.loads(r.request.post_data)["auto"]
+        if r.request.method == "POST":
+            upd["available"] = "1.2.0"
+        r.fulfill(status=200, content_type="application/json", body=json.dumps(upd))
+    page.route("**/ui/api/admin/updates**", answer_updates)
     page.goto(base + "/admin")
+    page.get_by_text("Version 1.1.0").wait_for(timeout=15000)
+    updates = page.locator(".ob-group", has_text="Updates")
+    check(page.locator(".server-update").count() == 0 and updates.locator("pre").count() == 0, "no update: no sidebar line and no commands")
+    updates.get_by_role("button", name="Check for updates").click()
+    updates.get_by_text("Update available: 1.2.0").wait_for(timeout=15000)
+    page.locator(".server-update", has_text="Update available: 1.2.0").wait_for(timeout=15000)
+    check(updates.get_by_label("Commands to update").inner_text() == "docker compose pull\ndocker compose up -d", "an update shows the two commands to run on the host")
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    updates.get_by_role("button", name="Copy").click()
+    copied = page.evaluate("navigator.clipboard.readText()").replace("\r\n", "\n")
+    check(copied == "docker compose pull\ndocker compose up -d", "Copy puts the two commands on the clipboard: %r" % copied)
+    updates.get_by_role("switch", name="Check automatically").click()
+    page.wait_for_timeout(300)
+    check(("PUT", "admin/updates", '{"auto":false}') in upd_asked, "the switch turns the automatic check off: %s" % upd_asked)
+    page.unroute("**/ui/api/admin/updates**")
+    # the server's own answer again: nothing checked here, so no update and no commands on the page
+    page.reload()
     page.wait_for_selector("tr:has-text('test')", timeout=15000)
     check(True, "admin page lists the user")
     page.get_by_role("button", name="Add user").click()

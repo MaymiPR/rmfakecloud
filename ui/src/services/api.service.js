@@ -205,6 +205,20 @@ class ApiServices {
   listEmails() { return this.getJson("emails"); }
   listDevices() { return this.getJson("devices"); }
   version() { return this.getJson("version"); }
+  // the server's own update check (an admin's)
+  updates() { return this.getJson("admin/updates"); }
+  checkUpdates() { return this.sendJson("POST", "admin/updates/check"); }
+  autoUpdates(auto) { return this.sendJson("PUT", "admin/updates", { auto }); }
+  sendJson(method, path, body) {
+    return fetch(`${constants.ROOT_URL}/${path}`, {
+      method,
+      headers: this.header(),
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }).then(async (r) => {
+      await handleError(r);
+      return r.json();
+    });
+  }
   renameDevice(id, name) { return this.send("PATCH", `devices/${encodeURIComponent(id)}`, { name }); }
   removeDevice(id) { return this.send("DELETE", `devices/${encodeURIComponent(id)}`); }
   serverLog() { return this.getJson("admin/logs"); }

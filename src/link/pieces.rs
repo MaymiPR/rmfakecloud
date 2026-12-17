@@ -68,6 +68,10 @@ fn short(sum: &str) -> &str {
 pub fn states(installed: &BTreeMap<String, String>, dispatcher: u32) -> BTreeMap<&'static str, Piece> {
     let get = |k: &str| installed.get(k).map(String::as_str);
     let mut out = BTreeMap::new();
+    // a link not made yet has no dispatcher to update
+    if dispatcher == 0 {
+        return out;
+    }
     out.insert(
         "dispatcher",
         if dispatcher >= CURRENT_DISPATCHER {

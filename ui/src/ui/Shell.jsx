@@ -65,8 +65,18 @@ function ServerDot({ up, at }) {
 
 // Which server runs, at a glance: whether it answers, then the version; below them, for an image between releases,
 // its channel and when it was built, on one line that does not wrap.
-function ServerVersion() {
+function ServerVersion({ admin }) {
   const [v, setV] = useState(null);
+  // for an admin, a newer release or image: one quiet line that opens Users and server
+  const [update, setUpdate] = useState(null);
+  useEffect(() => {
+    if (!admin) return undefined;
+    const ask = () => apiService.updates().then((r) => setUpdate(r.available || null)).catch(() => {});
+    ask();
+    const id = setInterval(ask, 60 * 60 * 1000);
+    window.addEventListener("rm-updates", ask);
+    return () => { clearInterval(id); window.removeEventListener("rm-updates", ask); };
+  }, [admin]);
   const [up, setUp] = useState({ up: null, at: null });
   useEffect(() => {
     const ask = () => apiService.version()
@@ -89,6 +99,7 @@ function ServerVersion() {
         </Tip>
       </div>
       {v.channel && <div className="server-channel">{when ? `${v.channel}, ${when}` : v.channel}</div>}
+      {update && <Link className="server-update" to="/admin"><span className="update-dot" aria-hidden="true" />Update available: {update}</Link>}
     </div>
   );
 }
@@ -129,7 +140,7 @@ export default function Shell({ children }) {
         </nav>
         {admin && <nav aria-label="Server">{item("/admin", "users", "Users and server")}</nav>}
         <div className="side-end">
-          <ServerVersion />
+          <ServerVersion admin={admin} />
           <div className="who">
             <Menu up className="btn quiet" label="Account menu" button={<><Icon name="user" />{user.UserID}</>}
               items={[

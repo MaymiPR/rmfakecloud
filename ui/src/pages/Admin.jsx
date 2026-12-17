@@ -6,7 +6,8 @@ import Icon from "../ui/Icon";
 import Menu from "../ui/Menu";
 import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
-import { fullDate, size } from "../ui/time";
+import { ago, fullDate, size } from "../ui/time";
+import { BlockRow, Commands, Group, Row, Toggle, UpdateDot } from "../ui/integration";
 
 function UserDialog({ user, isMe, onClose, onSaved }) {
   const { dispatch } = useAuthState();
@@ -312,11 +313,44 @@ function Fonts() {
 
 const FONT_FILE = /\.(ttf|otf|ttc)$/i;
 
+// The server's own update check: the version that runs, when it was last checked, a newer one with the commands that
+// install it on the host, and the switch for the daily check. The server never updates itself.
+function Updates() {
+  const [u, setU] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { apiService.updates().then(setU).catch(() => setU(null)); }, []);
+  if (!u) return null;
+  const done = (r) => { setU(r); window.dispatchEvent(new Event("rm-updates")); };
+  const checkNow = () => {
+    setBusy(true);
+    apiService.checkUpdates()
+      .then((r) => { done(r); if (!r.available) toast.success("This is the latest version"); })
+      .catch((e) => toast.error(reason(e)))
+      .finally(() => setBusy(false));
+  };
+  const checked = u.checkedAt ? `Checked ${ago(new Date(u.checkedAt * 1000).toISOString())}.` : "Not checked yet.";
+  return (
+    <Group heading="Updates">
+      <Row name={u.available ? <>Update available: {u.available}<UpdateDot /></> : `Version ${u.running}`} desc={u.available ? `Running ${u.running}. ${checked}` : checked}>
+        <button type="button" className="btn" disabled={busy} onClick={checkNow}>Check for updates</button>
+      </Row>
+      {u.available && (
+        <BlockRow name="Install it" desc="On the host, in the folder of the compose file.">
+          <Commands text={u.commands.join("\n")} label="Commands to update" where="" />
+        </BlockRow>
+      )}
+      <Toggle label="Check automatically" help="About once a day. Sends nothing about this server." checked={u.auto}
+        onChange={(auto) => apiService.autoUpdates(auto).then(done).catch((e) => toast.error(reason(e)))} />
+    </Group>
+  );
+}
+
 export default function Admin() {
   const [tab, setTab] = useState("users");
   return (
     <div className="page">
       <div className="page-head"><div><h1>Users and server</h1></div></div>
+      <div className="ob"><Updates /></div>
       <div className="tabs" role="tablist">
         <button role="tab" aria-selected={tab === "users"} onClick={() => setTab("users")}>Users</button>
         <button role="tab" aria-selected={tab === "templates"} onClick={() => setTab("templates")}>Page templates</button>
