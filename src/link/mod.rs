@@ -761,6 +761,11 @@ pub fn version_of(os_release: &str) -> Option<String> {
     os_release.lines().find_map(|l| l.strip_prefix("IMG_VERSION=")).map(|v| v.trim().trim_matches('"').to_string()).filter(|v| !v.is_empty())
 }
 
+/// The software the patches are made for, as the page names it ("3.29").
+pub fn patches_for() -> String {
+    SUPPORTED.iter().map(|p| p.trim_end_matches('.')).collect::<Vec<_>>().join(", ")
+}
+
 pub fn supported(version: &str) -> bool {
     SUPPORTED.iter().any(|p| version.starts_with(p))
 }
@@ -813,6 +818,12 @@ pub struct LinkInfo {
     pub obsidian: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub paprika: String,
+    /// The tablet's software when its templates and its fonts were last fetched: when it runs another one since, they
+    /// may have changed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub templates_software: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fonts_software: String,
     /// What of each piece the link installs the tablet has, as its dispatcher said at the last check or action: the
     /// sha256 of the piece's main file, triple-tap's version, or "none" (`pieces::states` reads it).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1165,7 +1176,11 @@ impl Links {
                     if out.code != Some(0) {
                         return Err(LinkError::Failed(format!("the tablet could not read its templates: {}", out.stderr.trim())));
                     }
-                    Ok(keep_templates(&input.templates, &out.data))
+                    let kept = keep_templates(&input.templates, &out.data);
+                    // the software they came from: another one may have other templates
+                    info.templates_software = version.clone();
+                    self.save(device, &info)?;
+                    Ok(kept)
                 }
                 Action::FetchFonts => {
                     let out = conn.run("program", b"").await?;
@@ -1175,10 +1190,13 @@ impl Links {
                     let program = out.data;
                     let dir = input.fonts.clone();
                     // the parse reads 25 MB: off the async workers; the program is dropped when it returns
-                    tokio::task::spawn_blocking(move || keep_fonts(&dir, &program))
+                    let kept = tokio::task::spawn_blocking(move || keep_fonts(&dir, &program))
                         .await
                         .map_err(|e| LinkError::Failed(e.to_string()))?
-                        .map_err(LinkError::Failed)
+                        .map_err(LinkError::Failed)?;
+                    info.fonts_software = version.clone();
+                    self.save(device, &info)?;
+                    Ok(kept)
                 }
                 Action::InstallPatches => {
                     let mut written = patch(&mut conn).await?;

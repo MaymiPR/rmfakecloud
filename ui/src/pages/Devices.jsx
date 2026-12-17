@@ -320,8 +320,8 @@ function UnpairedPage({ link, onLinks, onPair }) {
             <button className="btn" onClick={onPair}>Steps</button>
           </Row>
         ) : (
-          <Row name="Not paired yet" desc={link.pairExpired ? "The code ran out. Pair again for a new one." : "Pair sets it up for this server."}>
-            <button className="btn primary" disabled={busy} onClick={onPair}>Pair</button>
+          <Row name="Not paired yet" desc={link.fits === false ? misfit(link) : link.pairExpired ? "The code ran out. Pair again for a new one." : "Pair sets it up for this server."}>
+            <button className="btn primary" disabled={busy || link.fits === false} onClick={onPair}>Pair</button>
           </Row>
         )}
         <Row name="Model" desc={link.product} />
@@ -333,6 +333,9 @@ function UnpairedPage({ link, onLinks, onPair }) {
     </div>
   );
 }
+
+// After a software update the patches may not fit: the link's actions wait for a server made for that software.
+const misfit = (link) => `Patches are for ${link.patchesFor}; this tablet is on ${link.version}.`;
 
 // A device is shown green while it is connected (its notification socket is open, as the tablet keeps it while
 // awake), or when it used the sync api in the last 15 minutes (an app without the socket).
@@ -475,23 +478,23 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
           )}
           {link && (
             <>
-              <Row name="Linked" desc={`Software ${link.version}`}>
+              <Row name="Linked" desc={link.fits === false ? misfit(link) : `Software ${link.version}`}>
                 <button className="btn" disabled={busy} onClick={checkLink}>Check link</button>
               </Row>
               {!link.current && (
                 <PieceRow name="Tablet link" piece={link.pieces?.dispatcher || { state: "update", pinned: "" }} extra="Then everything below installs from here." busy={busy} onRun={() => setLinking(true)} />
               )}
               <PieceRow name="Patches" piece={link.pieces?.patches} desc="The Home cloud page and pairing." button="Install patches" busy={busy}
-                onRun={link.current ? installPatches : undefined} />
+                onRun={link.current && link.fits !== false ? installPatches : undefined} />
               <PieceRow name="Cloud proxy" piece={link.pieces?.proxy} desc="After a software update, set it up again." button="Re-apply" busy={busy}
-                current="Re-apply" onRun={link.current ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
+                current="Re-apply" onRun={link.current && link.fits !== false ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
               <PieceRow name="Triple-tap" piece={link.pieces?.tripletap} desc="Triple-press the power button to bring the mods back." button="Install triple-tap" busy={busy}
-                onRun={link.current ? installTripletap : undefined} />
-              <Row name="Templates" desc="Copy the tablet's templates to this server.">
-                <button className="btn" disabled={busy} onClick={fetchTemplates}>Fetch templates</button>
+                onRun={link.current && link.fits !== false ? installTripletap : undefined} />
+              <Row name="Templates" desc={link.templatesStale ? "The tablet's OS changed: fetch again." : "Copy the tablet's templates to this server."}>
+                <button className="btn" disabled={busy || link.fits === false} onClick={fetchTemplates}>Fetch templates</button>
               </Row>
-              <Row name="Fonts" desc="Copy the tablet's fonts to this server.">
-                <button className="btn" disabled={busy} onClick={fetchFonts}>Fetch fonts</button>
+              <Row name="Fonts" desc={link.fontsStale ? "The tablet's OS changed: fetch again." : "Copy the tablet's fonts to this server."}>
+                <button className="btn" disabled={busy || link.fits === false} onClick={fetchFonts}>Fetch fonts</button>
               </Row>
               <Row name="Unlink" desc="Takes this server's key off the tablet.">
                 <button className="btn danger" disabled={busy} onClick={unlink}>Unlink</button>

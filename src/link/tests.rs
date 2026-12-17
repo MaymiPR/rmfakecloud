@@ -474,6 +474,7 @@ fn the_software_version_is_read_and_checked() {
     assert_eq!(version_of("IMG_VERSION=3.29.1.0").as_deref(), Some("3.29.1.0"));
     assert!(version_of("VERSION_ID=6.0").is_none());
     assert!(supported("3.29.1.0") && !supported("3.30.0.1") && !supported(""));
+    assert_eq!(patches_for(), "3.29");
 }
 
 #[tokio::test]
@@ -493,6 +494,7 @@ async fn the_tablet_s_templates_are_fetched() {
     assert_eq!(std::fs::read_to_string(templates.join("Lines.template")).unwrap(), TEMPLATE);
     assert!(!templates.join("Broken.template").exists());
     assert_eq!(state.lock().unwrap().ran.len(), written, "fetching writes nothing on the tablet");
+    assert_eq!(links.info(DEVICE).unwrap().templates_software, "3.29.1.0", "the software they came from is kept");
     assert!(Action::FetchTemplates.plan().check().is_ok());
     assert_eq!(Action::from_name("fetch-templates"), Some(Action::FetchTemplates));
     assert_eq!(Action::from_name("rm -rf /"), None);
@@ -1226,6 +1228,7 @@ async fn the_fonts_in_the_tablets_interface_are_kept_and_the_program_is_not() {
     assert_eq!(result["other"], 1, "{result}");
     let kept: Vec<String> = std::fs::read_dir(&fonts).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(kept, ["reMarkableSans-Regular.ttf"]);
+    assert_eq!(links.info(DEVICE).unwrap().fonts_software, "3.29.1.0", "the software they came from is kept");
     // nothing of the program is written anywhere in the data folder
     let all: Vec<_> = walkdir(data.path());
     assert!(all.iter().all(|p| !p.ends_with("xochitl") && std::fs::metadata(p).map_or(0, |m| m.len()) < 1 << 20), "{all:?}");

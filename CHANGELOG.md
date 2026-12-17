@@ -9,6 +9,9 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **Software updates on the tablet:** after the tablet moves to software the patches are not made for, its page
+  says so in one line ("Patches are for 3.29; this tablet is on ...") and its actions wait. Templates and fonts
+  fetched from another software than the tablet's now say "The tablet's OS changed: fetch again".
 - **Install rows show updates:** every piece the tablet link installs (the patches, the cloud proxy, triple-tap,
   Send to vault, the rMPaprika app and the link itself) says **Not installed**, **Installed**, **Update available:
   old to new** or **Changed on the tablet**, with the one button it needs. A file changed by hand is replaced only
