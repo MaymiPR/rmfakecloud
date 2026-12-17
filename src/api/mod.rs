@@ -412,7 +412,7 @@ async fn fallback(method: Method, uri: Uri, headers: axum::http::HeaderMap) -> R
 /// The commit the program was built from, when the build said (the published images do).
 pub const REVISION: Option<&str> = option_env!("RM_REVISION");
 /// "latest" for an image built from main between releases.
-const CHANNEL: Option<&str> = option_env!("RM_CHANNEL");
+pub const CHANNEL: Option<&str> = option_env!("RM_CHANNEL");
 /// When the commit it was built from was made (RFC 3339).
 const BUILT: Option<&str> = option_env!("RM_BUILT");
 
@@ -459,6 +459,7 @@ pub fn router(app: S) -> axum::Router {
         .merge(crate::paprika::routes())
         .merge(crate::tablet::routes())
         .merge(crate::link::api::routes())
+        .merge(crate::updates::routes())
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(SMALL_BODY))
         // gzip for pages, scripts and json; document and blob downloads (octet-stream) and event streams are left alone

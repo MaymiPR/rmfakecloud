@@ -167,6 +167,14 @@ docker compose pull && docker compose up -d
 restarts the server with it. `latest` is the newest build of `main` that passed every test. To stay on a release,
 replace `latest` in `compose.yml` with its version.
 
+The server says when there is something to update: **Users and server**, **Updates** shows the version that runs, a
+newer one when there is one with these two commands and **Copy**, and **Check for updates**; the sidebar shows one
+line under the version until it is installed. A release image looks for a newer release, a `latest` image also for a
+newer commit on `main`. With **Check automatically** on (the default) it checks about once a day. It reads two
+public pages of this repository (where its latest release redirects to, and the branch heads git lists), sends
+nothing about the server, its accounts or its devices, keeps the answer in `update-check.json` in the data folder,
+and never downloads or installs anything itself.
+
 ## Backups
 
 Everything the server keeps is in `~/rmfakecloud/data`. Copy that folder and `.env` while the server is stopped

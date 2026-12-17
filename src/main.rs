@@ -25,6 +25,7 @@ mod search;
 mod state;
 mod storage;
 mod tablet;
+mod updates;
 mod user;
 mod util;
 
@@ -89,6 +90,7 @@ async fn run(cfg: Arc<config::Config>) -> Result<()> {
     search::start(app.st.clone(), app.db.clone(), cfg.clone(), &app.events, app.hub.clone());
     app.obsidian.start(&app.events);
     app.paprika.start();
+    updates::start(cfg.data_dir.clone());
 
     // mqtt speaks no http, so its TLS config must not offer ALPN
     let mqtt_tls = tls.as_ref().map(|t| {
