@@ -172,6 +172,19 @@ impl Tablet {
                     (0, format!("homecloud-link updates autoupdate={word} engine={engine} backup=/home/root/.homecloud/backup/xochitl.conf.20260101T000000Z.1\n"), String::new())
                 }
                 "system" if self.state.lock().unwrap().updates_off => (0, "homecloud-link system os=3.29.1.0 autoupdate=off engine=inactive\n".into(), String::new()),
+                "configs" => {
+                    let st = self.state.lock().unwrap();
+                    let mut said = "homecloud-link configs".to_string();
+                    for c in super::CLIENTS {
+                        let qml = st.clients.iter().rev().find(|(n, _)| *n == format!("{c}/config.qml")).map(|(_, b)| String::from_utf8_lossy(b).to_string());
+                        let field = |q: &str, k: &str| q.lines().find_map(|l| l.trim().strip_prefix(&format!("property string {k}: \"")).map(|r| r.trim_end_matches('"').to_string()));
+                        said += &match qml {
+                            Some(q) => format!(" {c}={},{}", field(&q, "url").unwrap_or("none".into()), field(&q, "token").map_or("none".into(), |t| super::proxy::sha256(t.as_bytes()))),
+                            None => format!(" {c}=none"),
+                        };
+                    }
+                    (0, said + "\n", String::new())
+                }
                 "system" => (0, "homecloud-link system os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 autoupdate=on engine=active mods=yes xovi=yes xoviversion=0.3.3-r3 qrr=yes qrrversion=19.0.1-r1 appload=no apploadversion= hashtab=yes vellum=no vellumversion= vellumos=\n".into(), String::new()),
                 "pieces" => {
                     let st = self.state.lock().unwrap();
@@ -1240,6 +1253,36 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         assert_eq!(run(&format!("client-remove {name}"), "").0, Some(2), "{name}");
     }
     assert!(at("home/root/.config/rmpaprika/config.qml").exists());
+    // the clients' config.qml: the address and the token's sha256, never the token; a client without one is none
+    let before: Vec<(std::path::PathBuf, Option<Vec<u8>>)> = ["homecloud", "rmobsidian", "rmpaprika"]
+        .iter()
+        .map(|c| {
+            let f = at(&format!("home/root/.config/{c}/config.qml"));
+            let b = std::fs::read(&f).ok();
+            (f, b)
+        })
+        .collect();
+    std::fs::create_dir_all(at("home/root/.config/rmobsidian")).unwrap();
+    std::fs::write(at("home/root/.config/rmobsidian/config.qml"), "import QtQuick 2.5\n\nQtObject {\n    property string url: \"https://cloud.example.com/obsidian\"\n    property string token: \"CHANGE_ME_TOKEN\"\n    property string vaultAddress: \"\"\n}\n").unwrap();
+    std::fs::create_dir_all(at("home/root/.config/homecloud")).unwrap();
+    std::fs::write(at("home/root/.config/homecloud/config.qml"), "QtObject {\n    property string url: \"https://cloud.example.com\"\n}\n").unwrap();
+    let (code, said, log) = run("configs", "");
+    assert_eq!(code, Some(0), "{said}");
+    let read = super::configs_of(&said).unwrap();
+    assert_eq!(read["rmobsidian"], super::ClientConfig { url: "https://cloud.example.com/obsidian".into(), sum: super::proxy::sha256(b"CHANGE_ME_TOKEN") });
+    assert_eq!(read["homecloud"].sum, "", "a config.qml without a token");
+    let gone = at("home/root/.config/rmpaprika/config.qml");
+    let _ = std::fs::remove_file(&gone);
+    assert!(!super::configs_of(&run("configs", "").1).unwrap().contains_key("rmpaprika"), "no file, no entry");
+    assert!(!said.contains("CHANGE_ME_TOKEN") && log.is_empty(), "the token is never said, and nothing runs: {said}");
+    for (f, b) in before {
+        match b {
+            Some(b) => std::fs::write(&f, b).unwrap(),
+            None => {
+                let _ = std::fs::remove_file(&f);
+            }
+        }
+    }
     // automatic updates: one line of xochitl.conf, a copy kept first, the service stopped or started, and read back
     let conf = at("home/root/.config/remarkable/xochitl.conf");
     std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
@@ -1354,4 +1397,67 @@ fn the_system_action_only_reads() {
     for read in ["rootdev --active", "rootdev --next-boot", "swu_status", "AutoUpdate", "is-active update-engine", "/proc/$p/maps", "apk/db/installed", "state/osver", "is-enabled update-engine", "hexdump"] {
         assert!(block.contains(read), "the system action reads {read:?}");
     }
+}
+
+#[test]
+fn the_configs_say_an_address_and_a_sum_never_a_token() {
+    let sum = "a".repeat(64);
+    let read = super::configs_of(&format!("homecloud-link configs homecloud=https://cloud.example.com,{sum} rmobsidian=none rmpaprika=https://cloud.example.com/paprika,none\n")).unwrap();
+    assert_eq!(read.len(), 2);
+    assert_eq!(read["homecloud"], super::ClientConfig { url: "https://cloud.example.com".into(), sum: sum.clone() });
+    assert_eq!(read["rmpaprika"].sum, "", "a config.qml without a token");
+    assert!(super::configs_of("homecloud-link configs homecloud=https://x,CHANGE_ME").is_none(), "only a sha256 is taken");
+    assert!(super::configs_of("something else").is_none());
+    // the dispatcher's read writes nothing and prints the token's sum only
+    let block = DISPATCHER.split("\n    configs)\n").nth(1).unwrap().split("\n        ;;\n").next().unwrap();
+    let block: String = block.lines().filter(|l| !l.trim_start().starts_with('#')).collect::<Vec<_>>().join("\n");
+    for word in ["rm ", "mv ", "cp ", " of=", "tee", " >", ">>", "systemctl"] {
+        assert!(!block.contains(word), "the configs action has {word:?}");
+    }
+    // the token goes into sha256sum only, and never into what is said
+    assert!(block.lines().filter(|l| l.contains("$tok")).all(|l| l.contains("sha256sum") || l.contains("[ -n \"$tok\" ]") || l.contains("tok=$(")), "{block}");
+    assert!(block.lines().filter(|l| l.contains("said=")).all(|l| !l.contains("tok")));
+}
+
+#[tokio::test]
+async fn repair_writes_a_clients_config_again_restarts_and_checks_it() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    // the Home cloud page's config: a new token, written, the interface restarted, the file read back
+    let cloud = Input { cloud_url: "https://cloud.example.com".into(), uid: "admin".into(), client: "homecloud".into(), ..Input::default() };
+    let done = links.run(DEVICE, Action::RepairConfig, &cloud).await.unwrap();
+    let info = links.info(DEVICE).unwrap();
+    assert_eq!((done["restarted"].as_bool(), done["url"].as_str()), (Some(true), Some("https://cloud.example.com")));
+    assert_eq!(info.configs["homecloud"].sum, info.cloud_token, "the tablet's file holds the token this server keeps");
+    assert_eq!(state.lock().unwrap().restarted, 1);
+    // a client's: its config.qml with the token, kept here once the tablet has it, then a restart
+    let kept = Arc::new(Mutex::new(0));
+    let k = kept.clone();
+    let paprika = Input { client: "rmpaprika".into(), config: "    property string url: \"https://cloud.example.com/paprika\"\n    property string token: \"T\"\n".into(), keep: Some(Keep(Arc::new(move || { *k.lock().unwrap() += 1; Ok(()) }))), ..Input::default() };
+    let done = links.run(DEVICE, Action::RepairConfig, &paprika).await.unwrap();
+    assert_eq!((done["sum"].as_str(), *kept.lock().unwrap(), state.lock().unwrap().restarted), (Some(super::proxy::sha256(b"T").as_str()), 1, 2));
+    assert_eq!(links.info(DEVICE).unwrap().configs["rmpaprika"].url, "https://cloud.example.com/paprika");
+    // refused while the interface fails by itself, before anything is written; another name is refused
+    state.lock().unwrap().failing = true;
+    assert_eq!(links.run(DEVICE, Action::RepairConfig, &paprika).await.unwrap_err(), LinkError::Failing);
+    state.lock().unwrap().failing = false;
+    assert_eq!(*kept.lock().unwrap(), 1);
+    let other = Input { client: "../ssh".into(), ..Input::default() };
+    assert!(matches!(links.run(DEVICE, Action::RepairConfig, &other).await.unwrap_err(), LinkError::Refused(_)));
+    // Check link reads the files again
+    state.lock().unwrap().clients.clear();
+    assert!(links.check(DEVICE).await.unwrap().configs.is_empty(), "no config.qml left on the tablet");
+    let plan = Action::RepairConfig.plan();
+    assert!(plan.check().is_ok() && Action::from_name("repair-config") == Some(Action::RepairConfig) && plan.steps.iter().any(|s| matches!(s, Step::Restart { .. })));
+    // refusals counted for the page, forgotten after a repair
+    for _ in 0..3 {
+        super::note_refused("rmpaprika");
+    }
+    super::note_refused("not-a-client");
+    assert_eq!((super::refused_lately("rmpaprika"), super::refused_lately("not-a-client")), (3, 0));
+    super::forget_refused("rmpaprika");
+    assert_eq!(super::refused_lately("rmpaprika"), 0);
 }

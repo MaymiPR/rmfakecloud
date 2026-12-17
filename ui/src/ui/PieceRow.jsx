@@ -10,6 +10,15 @@ export { UpdateDot };
 const MARK = { none: ["bad", "Not installed"], current: ["good", "Installed"], update: ["warn", "Update"], changed: ["warn", "Changed"] };
 const BUTTON = { none: "Install", update: "Update", changed: "Reinstall" };
 
+// A client's config.qml on the tablet, checked by the server: its token works, or it does not and Repair writes it
+// again. "lately": the file is right, but the interface still sends an older token.
+const CONFIG = {
+  ok: ["good", "Connected", ""],
+  refused: ["bad", "Token refused", "The tablet's token no longer works."],
+  address: ["bad", "Old address", "The tablet calls another address."],
+  lately: ["bad", "Token refused", "The tablet still sends an older token."],
+};
+
 // A piece's state as [tone, word]; grey and empty while it is not known.
 export const pieceMark = (piece) => MARK[piece?.state] || ["unknown", ""];
 
@@ -21,12 +30,15 @@ const detail = (p, desc) => ({
   changed: "Changed on the tablet.",
 }[p?.state]);
 
+// `config` is the client's config.qml state ({state}); with `onRepair`, a refused one shows Repair.
 // `onRun(replace)` installs; `replace` is true for Reinstall. `extra` follows any state. `button` names the button
 // while the state is not known; `current` is a quiet button kept once it is installed (none by default). Without
 // `onRun` (the link is older than this server's) the row shows its state only.
-export default function PieceRow({ name, piece, desc, extra, busy, onRun, button, current }) {
-  const mark = MARK[piece?.state];
-  const text = piece ? detail(piece, desc) : desc;
+export default function PieceRow({ name, piece, desc, extra, busy, onRun, button, current, config, onRepair }) {
+  const cfg = piece?.state === "current" || piece?.state === "changed" ? CONFIG[config?.state] : null;
+  const broken = cfg && cfg[0] === "bad";
+  const mark = cfg && (broken || piece?.state === "current") ? cfg : MARK[piece?.state];
+  const text = broken ? cfg[2] : piece ? detail(piece, desc) : desc;
   const label = !piece ? button : piece.state === "current" ? current : BUTTON[piece.state];
   const quiet = piece?.state === "current";
   const run = async () => {
@@ -35,7 +47,8 @@ export default function PieceRow({ name, piece, desc, extra, busy, onRun, button
   };
   return (
     <StateRow name={name} desc={[text, extra].filter(Boolean).join(" ")} tone={mark?.[0]} word={mark?.[1]}>
-      {onRun && label && <button type="button" className={`btn${quiet ? " small quiet" : ""}`} disabled={!!busy} onClick={run}>{label}</button>}
+      {broken && onRepair && <button type="button" className="btn" disabled={!!busy} onClick={onRepair}>Repair</button>}
+      {!broken && onRun && label && <button type="button" className={`btn${quiet ? " small quiet" : ""}`} disabled={!!busy} onClick={run}>{label}</button>}
     </StateRow>
   );
 }
