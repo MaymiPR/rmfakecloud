@@ -177,6 +177,20 @@ impl Library {
         self.generation += 1;
     }
 
+    /// The uids of the categories there are.
+    pub fn category_uids(&self) -> Vec<String> {
+        self.data.categories.iter().map(|c| s(c, "uid").to_string()).collect()
+    }
+
+    /// Keeps a recipe the server has just saved to Paprika, with its new hash, so it is not read again for nothing.
+    /// Its photos stay.
+    pub fn edited(&mut self, recipe: Value) {
+        let (uid, hash) = (s(&recipe, "uid").to_string(), s(&recipe, "hash").to_string());
+        self.data.index.insert(uid, hash);
+        self.put(recipe, None);
+        self.save();
+    }
+
     /// A kept photo as PNG bytes.
     pub fn photo(&self, uid: &str, size: &str) -> Option<Vec<u8>> {
         if !self.data.photos.contains_key(uid) {
@@ -334,7 +348,8 @@ impl Library {
         let source = host(s(r, "source_url")).unwrap_or_else(|| s(r, "source").trim().to_string());
         Some(json!({
             "ok": true, "uid": uid, "name": s(r, "name"), "rating": r["rating"].as_i64().unwrap_or(0).clamp(0, 5),
-            "favorite": r.get("on_favorites") == Some(&Value::Bool(true)),
+            "favorite": r.get("on_favorites") == Some(&Value::Bool(true)), "pinned": r.get("is_pinned") == Some(&Value::Bool(true)),
+            "categoryUids": r["categories"].as_array().cloned().unwrap_or_default(),
             "cookbook": self.cookbook_name(r), "categories": if cats.is_empty() { vec!["Uncategorized".to_string()] } else { cats },
             "prep": s(r, "prep_time").trim(), "cook": s(r, "cook_time").trim(), "total": s(r, "total_time").trim(),
             "servings": scaled_servings(&plain(s(r, "servings")), factor), "scale": factor, "units": units, "difficulty": plain(s(r, "difficulty")), "source": source,

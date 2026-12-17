@@ -14,6 +14,7 @@ pub mod client;
 pub mod common_items;
 pub mod model;
 pub mod cook;
+pub mod edit;
 pub mod recipes;
 pub mod scale;
 
@@ -631,6 +632,8 @@ impl Runner {
                 let from = section_of(&core, body, "from")?;
                 Ok(self.act(&mut core, &[mark(from, model::ACTION_REMOVE)], &[]))
             }
+            // a small edit to a recipe, saved to Paprika at once
+            "recipe/edit" => self.edit_recipe(body).await,
             // a recipe's chosen lines onto a grocery list: a write to Paprika, like adding a typed item
             "recipe/groceries" => {
                 let uid = text(body, "uid")?;
@@ -660,6 +663,45 @@ impl Runner {
             "refresh" => self.refresh().await,
             _ => Err(refuse(StatusCode::NOT_FOUND, "no such address")),
         }
+    }
+
+    /// Reads the recipe from Paprika again, changes one field, and saves it back with a new hash. Answers with the
+    /// recipe as the app shows it, at the scale and units it asked for.
+    async fn edit_recipe(&self, body: &Value) -> Result<Value, ApiError> {
+        let uid = text(body, "uid")?;
+        let change = edit::parse(body).map_err(|e| refuse(StatusCode::BAD_REQUEST, e))?;
+        if self.library.lock().unwrap().detail(uid, 1.0, "").is_none() {
+            return Err(refuse(StatusCode::NOT_FOUND, "no such recipe"));
+        }
+        if now() < self.core.lock().unwrap().state.pause_until {
+            return Err(refuse(StatusCode::TOO_MANY_REQUESTS, "Paprika asked for a pause; try the edit again in a few minutes"));
+        }
+        let unreachable = |e: Error| match e {
+            Error::RateLimited => refuse(StatusCode::TOO_MANY_REQUESTS, "Paprika says too many requests; try the edit again in a few minutes"),
+            Error::Login(_) => refuse(StatusCode::BAD_GATEWAY, "Paprika refused the login. Enter it again in the web ui, under Integrations"),
+            Error::Other(e) => refuse(StatusCode::BAD_GATEWAY, format!("could not reach Paprika: {e}")),
+        };
+        let mut recipe = self.client.recipe(uid).await.map_err(unreachable)?;
+        if recipe["in_trash"] == true {
+            return Err(refuse(StatusCode::CONFLICT, "This recipe is in Paprika's trash"));
+        }
+        let known = self.library.lock().unwrap().category_uids();
+        edit::apply(&mut recipe, &change, &known).map_err(|e| refuse(StatusCode::CONFLICT, e))?;
+        edit::rehash(&mut recipe);
+        let mut sent = recipe.clone();
+        if let Some(o) = sent.as_object_mut() {
+            o.remove("photo_url");
+        }
+        self.client.save_recipe(uid, &sent).await.map_err(unreachable)?;
+        if let Err(e) = self.client.notify().await {
+            tracing::warn!("paprika ({}): the edit is saved, but Paprika's apps were not told: {e}", self.uid);
+        }
+        tracing::info!("paprika ({}): from the app: a recipe's {} changed", self.uid, edit::what(&change));
+        let factor = body["scale"].as_str().and_then(scale::factor).unwrap_or(1.0);
+        let units = body["units"].as_str().filter(|u| matches!(*u, "us" | "metric")).unwrap_or_default();
+        let mut lib = self.library.lock().unwrap();
+        lib.edited(recipe);
+        Ok(json!({"ok": true, "recipe": lib.detail(uid, factor, units)}))
     }
 
     /// Checks Paprika now, whatever the regular pace is: for "I just changed something on my phone" and for the

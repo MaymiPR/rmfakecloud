@@ -169,6 +169,24 @@ async fn fake_recipe(State(f): State<Shared>, headers: HeaderMap, axum::extract:
     gzip(&json!({"result": r})).into_response()
 }
 
+/// A whole recipe saved, as Paprika's apps send it after an edit.
+async fn fake_recipe_save(State(f): State<Shared>, headers: HeaderMap, axum::extract::Path(uid): axum::extract::Path<String>, mut form: Multipart) -> Response {
+    let field = form.next_field().await.unwrap().unwrap();
+    assert_eq!(field.name(), Some("data"));
+    let mut plain = String::new();
+    flate2::read::GzDecoder::new(&field.bytes().await.unwrap()[..]).read_to_string(&mut plain).unwrap();
+    let recipe: Value = serde_json::from_str(&plain).unwrap();
+    let mut f = f.lock().unwrap();
+    if !signed_in(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    assert_eq!(recipe["uid"], json!(uid));
+    f.recipes.insert(uid, recipe.clone());
+    *f.counters.entry("recipes").or_default() += 1;
+    f.uploads.push(("recipe", vec![recipe]));
+    Json(json!({"result": true})).into_response()
+}
+
 /// The signed photo address: no session needed.
 async fn fake_photo(State(f): State<Shared>, headers: HeaderMap) -> Response {
     let mut f = f.lock().unwrap();
@@ -204,7 +222,7 @@ async fn serve_fake(f: Shared) -> String {
         .route("/api/v2/sync/categories/", list!("categories"))
         .route("/api/v3/sync/cookbooks/", list!("cookbooks"))
         .route("/api/v2/sync/recipes/", get(fake_recipe_index))
-        .route("/api/v2/sync/recipe/{uid}/", get(fake_recipe))
+        .route("/api/v2/sync/recipe/{uid}/", get(fake_recipe).post(fake_recipe_save))
         .route("/photos/{name}", get(fake_photo))
         .with_state(f.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -914,4 +932,40 @@ async fn a_recipe_goes_onto_a_grocery_list_without_what_the_pantry_has() {
     assert_eq!((&egg["list_uid"], &egg["ingredient"], &egg["recipe"], &egg["recipe_uid"]), (&json!("L2"), &json!("eggs"), &json!("Test pie"), &json!("R1")));
     assert_eq!(b.post("recipe/groceries", json!({"uid": "R1", "list": "nope", "items": [0]})).await.0, 404);
     assert_eq!(b.post("recipe/groceries", json!({"uid": "nope", "list": "L2", "items": [0]})).await.0, 404);
+}
+
+#[tokio::test]
+async fn a_small_edit_is_saved_to_paprika_with_a_new_hash() {
+    let fake = fake();
+    with_recipes(&fake);
+    let b = Bench::start_with(fake).await;
+    b.loaded().await;
+    for _ in 0..100 {
+        if b.get("recipe/R2").await.0 == 200 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // a change on the phone meanwhile is kept: the server reads the recipe again before it edits
+    b.fake.lock().unwrap().recipes.get_mut("R2").unwrap()["notes"] = json!("from the phone");
+    let v = b.ok("recipe/edit", json!({"uid": "R2", "field": "step", "i": 0, "value": "Knead well."})).await;
+    assert_eq!(v["recipe"]["steps"][0]["text"], "Knead well.", "{v}");
+    let saved = b.uploaded("recipe").await;
+    assert_eq!((&saved[0]["directions"], &saved[0]["notes"], &saved[0]["name"]), (&json!("Knead well."), &json!("from the phone"), &json!("Bread")));
+    assert!(saved[0]["hash"].as_str().is_some_and(|h| h != "h2"), "a new hash");
+    assert!(saved[0].get("photo_url").is_none());
+    assert!(b.fake.lock().unwrap().notified > 0, "Paprika's apps are told");
+
+    let v = b.ok("recipe/edit", json!({"uid": "R2", "field": "pinned", "value": true})).await;
+    assert_eq!(v["recipe"]["pinned"], true);
+    let v = b.ok("recipe/edit", json!({"uid": "R2", "field": "categories", "value": ["C1"]})).await;
+    assert_eq!(v["recipe"]["categories"], json!(["Desserts"]));
+    let v = b.ok("recipe/edit", json!({"uid": "R2", "field": "ingredient", "i": 0, "value": "600 g flour", "scale": "2"})).await;
+    assert_eq!(v["recipe"]["ingredients"][0]["qty"], "1200", "answered at the scale the app shows");
+    assert_eq!(b.fake.lock().unwrap().recipes["R2"]["ingredients"], "600 g flour", "saved as written");
+
+    assert_eq!(b.post("recipe/edit", json!({"uid": "R2", "field": "rating", "value": 9})).await.0, 400);
+    assert_eq!(b.post("recipe/edit", json!({"uid": "R2", "field": "categories", "value": ["C9"]})).await.0, 409);
+    assert_eq!(b.post("recipe/edit", json!({"uid": "R1", "field": "step", "i": 0, "value": "x"})).await.0, 409, "formatted directions are left to Paprika");
+    assert_eq!(b.post("recipe/edit", json!({"uid": "nope", "field": "rating", "value": 1})).await.0, 404);
 }
