@@ -5,8 +5,6 @@
 use super::backup::Job;
 use super::{status, Conn, LinkError, Links, Output};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -170,25 +168,7 @@ impl Links {
     }
 
     async fn os_send(&self, device: &str, upload: &Path, bytes: &AtomicU64) -> Result<String, LinkError> {
-        let path = upload.to_path_buf();
-        let (size, sum) = tokio::task::spawn_blocking(move || -> std::io::Result<(u64, String)> {
-            let mut file = std::fs::File::open(&path)?;
-            let mut hash = Sha256::new();
-            let mut buf = vec![0u8; 1 << 16];
-            let mut size = 0u64;
-            loop {
-                let n = file.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                hash.update(&buf[..n]);
-                size += n as u64;
-            }
-            Ok((size, hash.finalize().iter().map(|b| format!("{b:02x}")).collect()))
-        })
-        .await
-        .map_err(|e| LinkError::Failed(e.to_string()))?
-        .map_err(|e| LinkError::Failed(format!("the image could not be read: {e}")))?;
+        let (size, sum) = super::file_sum(upload).await.map_err(|e| LinkError::Failed(format!("the image could not be read: {e}")))?;
         if let Some(j) = self.jobs.lock().unwrap().get_mut(device) {
             j.total = size;
         }

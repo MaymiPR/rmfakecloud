@@ -1660,19 +1660,33 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let conf_now = std::fs::read_to_string(&conf).unwrap();
     let stream = std::fs::read(at("restore.tar")).unwrap();
     assert_eq!(stream.len() as u64, size);
-    let (code, said, log) = run_with(&format!("restore {size}"), "", &stream);
+    let sum = super::proxy::sha256(&stream);
+    // a stream cut short, or with another sum, changes nothing and stops nothing
+    for (args, input) in [(format!("restore {size} {sum}"), &stream[..stream.len() / 2]), (format!("restore {size} {}", "0".repeat(64)), &stream[..])] {
+        let (code, _, log) = run_with(&args, "", input);
+        assert_eq!(code, Some(4), "{args}");
+        assert!(!log.contains("systemctl stop") && !at("home/root/.homecloud/restore").exists(), "{log}");
+        assert_eq!(std::fs::read_to_string(docs.join("aaaa-1111.metadata")).unwrap(), "changed", "nothing was unpacked");
+    }
+    let (code, said, log) = run_with(&format!("restore {size} {sum}"), "", &stream);
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link restore code=0 mods=yes"));
     assert!(log.contains("systemctl stop xochitl.service guarded") && log.contains("xovi-start guarded") && !at("masked").exists(), "{log}");
     assert_eq!(std::fs::read_to_string(docs.join("aaaa-1111/page.rm")).unwrap(), "lines");
     assert!(std::fs::read_to_string(docs.join("aaaa-1111.metadata")).unwrap().contains("Notes"));
     assert!(docs.join("bbbb-2222.metadata").exists(), "a document made since stays");
+    // what the backup's documents replaced is kept aside, whole, and nothing is left of the work
+    let replaced: Vec<_> = std::fs::read_dir(at("home/root/.homecloud/replaced")).unwrap().flatten().collect();
+    assert_eq!(replaced.len(), 1);
+    assert_eq!(std::fs::read_to_string(replaced[0].path().join("aaaa-1111.metadata")).unwrap(), "changed");
+    assert!(replaced[0].path().join("aaaa-1111").is_dir() && !replaced[0].path().join("bbbb-2222.metadata").exists());
+    assert!(!at("home/root/.homecloud/restore").exists());
     assert_eq!(std::fs::read_to_string(&conf).unwrap(), conf_now, "the settings are not put back over the tablet's");
     assert!(at("home/root/.homecloud/backup/xochitl.conf.20261217T000000Z.0").exists(), "they come back as a copy for Settings");
-    for bad in ["restore", "restore 12x", "restore -1"] {
-        assert_eq!(run_with(bad, "", &stream).0, Some(2), "{bad}");
+    for bad in ["restore".to_string(), "restore 12x".into(), "restore -1".into(), format!("restore {size}"), format!("restore {size} {}", "G".repeat(64)), format!("restore {size} abc")] {
+        assert_eq!(run_with(&bad, "", &stream).0, Some(2), "{bad}");
     }
-    assert_eq!(run_with("restore 999999999999999", "", &stream).0, Some(4), "not without the room");
-    assert_eq!(run_with(&format!("restore {size}"), "failed", &stream).0, Some(3), "not while the interface fails by itself");
+    assert_eq!(run_with(&format!("restore 999999999999999 {sum}"), "", &stream).0, Some(4), "not without room for it twice");
+    assert_eq!(run_with(&format!("restore {size} {sum}"), "failed", &stream).0, Some(3), "not while the interface fails by itself");
     // Files: anything listed or read; only what is under /home/root written, and never the link's own
     let home = format!("{root}/home/root");
     let (code, said, _) = run_with("files-list", "", format!("{home}/.local/share/remarkable/xochitl\n").as_bytes());
@@ -2050,7 +2064,7 @@ async fn settings_and_backups_go_through_the_link() {
     assert_eq!((list["job"]["kind"].as_str(), list["job"]["ended"].as_str()), (Some("restore"), Some("restored")), "{list}");
     let (command, input) = state.lock().unwrap().ran.last().unwrap().clone();
     let sent: Vec<String> = super::tar::files(input.as_bytes()).into_iter().map(|(n, _)| n).collect();
-    assert_eq!(command, format!("restore {}", input.len()));
+    assert_eq!(command, format!("restore {} {}", input.len(), super::proxy::sha256(input.as_bytes())), "the size and the sha256 of what is sent");
     assert_eq!(sent, [".local/share/remarkable/xochitl/aaaa-1111.metadata".to_string(), format!(".homecloud/backup/xochitl.conf.{}.0", name.trim_end_matches(".tar"))]);
     assert_eq!(std::fs::read_dir(kept.parent().unwrap()).unwrap().count(), 1, "the stream sent is not kept");
     // a restore on software it was not tested on is refused, and says so in the job

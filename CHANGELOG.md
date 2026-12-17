@@ -27,8 +27,10 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - **Settings** on a tablet's page, under **Tools**: the tablet's own settings, changed one at a time, or all put
   back from one of the copies kept before each change. Tokens, passwords and e-mail addresses stay hidden.
 - **Backups** on a tablet's page, under **Tools**: its documents and settings kept on this server with one press,
-  downloaded, or put back over what the tablet has (documents made since stay; the settings come back as a copy
-  under Settings). Dispatcher 26: Link again. Putting a backup back has not yet run on a real tablet.
+  downloaded, or put back over what the tablet has. A put back arrives whole and is checked before anything
+  changes, then swaps documents in one by one and keeps the copies it replaces on the tablet. Documents made since
+  stay, and the settings come back as a copy under Settings. Dispatcher 31: Link again. Putting a backup back has
+  not yet run on a real tablet.
 - **Over Tailscale** on a tablet's page, under **Manage**: the link reaches the tablet away from home, through a
   key-only SSH port of its own on the tablet's Tailscale address. Dispatcher 29: Link again. Not yet run on a real
   tablet.

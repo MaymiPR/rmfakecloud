@@ -225,12 +225,21 @@ time:
   The server writes it as it comes to `tablets/<device>/backups/<time>Z.tar` and keeps it only once it reads back
   whole. A backup holds the tablet's settings with their secrets, so it is readable by the server alone (0600, in a
   0700 folder), like the link's key. **Download** gives a copy.
-- **Put back** asks first, then runs `restore SIZE` with a tar the server makes from the backup: only its folders
-  and files under the documents folder, and its settings as a copy for **Settings**
-  (`.homecloud/backup/xochitl.conf.<time>Z.0`), never over the tablet's own. A backup with an entry of any other kind
-  (a link, a long name) is refused whole. The tablet checks the room first, stops the interface under the guard,
-  unpacks it over what is there, so a document made since stays, and starts the interface again. It does not run
-  while the interface fails by itself, nor on software the link was not tested on.
+- **Put back** asks first, saying that documents changed since the backup go back to how they were then. It runs
+  `restore SIZE SHA256` (dispatcher 31) with a tar the server makes from the backup: only its folders and files
+  under the documents folder, and its settings as a copy for **Settings**
+  (`.homecloud/backup/xochitl.conf.<time>Z.0`), never over the tablet's own. A backup with an entry of any other
+  kind (a link, a long name) is refused whole.
+  - The tablet checks room for the backup twice over, then receives the whole tar into
+    `.homecloud/restore/` and checks its size and sha256. A tar cut short or changed on its way changes nothing.
+  - It unpacks the tar into a folder beside the documents while the interface runs.
+  - Then it stops the interface under the guard and swaps in each document of the backup. The document's current
+    files move aside into `.homecloud/replaced/<time>/` first, kept there until the next put back, so a document is
+    whole, either from before or from the backup. A document made since stays.
+  - It starts the interface again.
+
+  It does not run while the interface fails by itself, nor on software the link was not tested on, nor through an
+  older dispatcher.
 
 A backup or a restore runs on its own, holding the tablet until it ends, and the row shows how far it is.
 
