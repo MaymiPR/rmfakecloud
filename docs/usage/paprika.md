@@ -1,6 +1,6 @@
 # Paprika
 
-The server puts the pantry and the grocery lists of a [Paprika](https://www.paprikaapp.com) account on the reMarkable.
+The server puts the pantry, the grocery lists and the recipes of a [Paprika](https://www.paprikaapp.com) account on the reMarkable.
 It is the server of the [rMPaprika](https://github.com/MaymiPR/rMPaprika) app:
 
 - **The lists on the reMarkable.** The rMPaprika app (an [AppLoad](https://github.com/asivery/rm-appload) app) shows
@@ -118,7 +118,8 @@ through a restart of the server.
 
 ### Recipes
 
-The server reads the account's recipes, categories and cookbooks for the app, and never changes them. Paprika lists
+The server reads the account's recipes, categories and cookbooks for the app, and changes a recipe only through the
+small edits and the grocery lines below. Paprika lists
 every recipe's hash and gives each recipe by a request of its own, so the server fetches only recipes whose hash
 changed, 40 at a time with a short pause between them. A first read goes on where it stopped after a restart. It
 reads the list again when Paprika's change counters for recipes, categories or cookbooks move, and at least every six
@@ -140,8 +141,7 @@ start (cups, spoons, ounces and pounds to millilitres, litres, grams and kilogra
 as a cook does: US amounts in halves, thirds, quarters and eighths, metric ones rounded. A line without a readable
 quantity stays as it is. The servings scale with it. Nothing is saved: the recipe in Paprika is unchanged.
 
-Add to groceries on the reMarkable puts a recipe's ingredients on a grocery list, the one write the recipes make
-so far. The server lists each line, scaled and converted as shown, with its aisle. A line whose ingredient the pantry
+Add to groceries on the reMarkable puts a recipe's ingredients on a grocery list. The server lists each line, scaled and converted as shown, with its aisle. A line whose ingredient the pantry
 has in stock, or that the list has already, starts unticked, as in Paprika. The chosen lines go onto the list filed
 under their aisles and marked with the recipe, and reach Paprika like any other change from the reMarkable.
 

@@ -9,12 +9,18 @@ content. The history of the original project before this fork is in its
 
 ### Highlights
 
-The web app sets up and looks after a reMarkable: **Add a tablet** links and pairs it, and the tablet's page shows its
-state live and installs or updates the patches, the cloud proxy, triple-tap, Send to vault and the rMPaprika app.
-Obsidian and Paprika run inside the server, with no server of their own: notes and notebooks go both ways with a
-LiveSync vault, any PDF or notebook switches form on the reMarkable, and Paprika's pantry, groceries and recipes are
-in the rMPaprika app. The reMarkable's cloud settings become a Home cloud page, and the server says when a new release
-is out.
+The web app sets up and looks after a reMarkable: **Add a tablet** links and pairs it, and the tablet's page, in
+folders, shows its state live, installs or updates the patches, the cloud proxy, triple-tap, Send to vault, the
+rMPaprika app and the on-tablet converter, and repairs a client whose token is refused. **Tools** brings the tablet's
+settings, backups on the server and its files; a Paper Pro's OS folder handles its system slots; **Over Tailscale**
+reaches it away from home; and a package manager installs Vellum's mods. Obsidian and Paprika run inside the server,
+with no server of their own: notes and notebooks go both ways with a LiveSync vault, any PDF or notebook switches form
+on the reMarkable, and Paprika's pantry, groceries and recipes (with cook mode, timers, scaling, add to groceries and
+small edits) are in the rMPaprika app. A NAS share is a new source for Import files. The reMarkable's cloud settings
+become a Home cloud page, and the server says when a new release is out.
+
+Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting a backup back, and Over Tailscale.
+**Install anyway** is built and stays off until its put-back is proven on a tablet.
 
 ### New
 
@@ -22,12 +28,14 @@ is out.
   back from one of the copies kept before each change. Tokens, passwords and e-mail addresses stay hidden.
 - **Backups** on a tablet's page, under **Tools**: its documents and settings kept on this server with one press,
   downloaded, or put back over what the tablet has (documents made since stay; the settings come back as a copy
-  under Settings). Dispatcher 26: Link again.
+  under Settings). Dispatcher 26: Link again. Putting a backup back has not yet run on a real tablet.
 - **Over Tailscale** on a tablet's page, under **Manage**: the link reaches the tablet away from home, through a
-  key-only SSH port of its own on the tablet's Tailscale address. Dispatcher 29: Link again.
+  key-only SSH port of its own on the tablet's Tailscale address. Dispatcher 29: Link again. Not yet run on a real
+  tablet.
 - **Slots** in a Paper Pro's **OS** folder: the other system slot checked, the slot the next restart boots switched,
   and a reMarkable OS image installed into the other slot by the tablet's own updater. Each asks first and names
-  what it does; none restarts the tablet. Dispatcher 28: Link again.
+  what it does; none restarts the tablet. Dispatcher 28: Link again. Built and tested against a stand-in tablet
+  only, not yet on a real one.
 - **Files** on a tablet's page, under **Tools**: any folder browsed and any file downloaded; under `/home/root`,
   files uploaded, folders made, and files or empty folders renamed or deleted. Keys, passwords, Wi-Fi settings and
   the link's own files are kept back; a file that holds a cloud token downloads after a confirmation. Dispatcher

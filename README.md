@@ -55,9 +55,20 @@ original Go server stays in the repository as the reference: every change is che
 - **Live.** The page follows every sync as it happens.
 - **Your tablet from the browser.** **Devices**, **Add a tablet** links a reMarkable over SSH with a key that runs only
   fixed actions, writes the interface patches, the cloud proxy and a pairing code, and pairs it. The tablet's own page
-  then shows its sync, link, software, mods and automatic updates as they are, and installs or updates each piece it
-  offers (the patches, the cloud proxy, triple-tap, Send to vault, the rMPaprika app) with one button
-  ([remarkable/tablet-link.md](docs/remarkable/tablet-link.md)).
+  then shows its sync, link, software, mods and automatic updates as they are, in folders, and installs or updates
+  each piece it offers (the patches, the cloud proxy, triple-tap, Send to vault, the rMPaprika app, the converter)
+  with one button. It checks each client's token on the tablet and repairs a refused one with **Repair**, and says
+  whether the tablet's software is **Tested** or **Not tested**. **Tools** has the tablet's own **Settings**,
+  **Backups** kept on the server, and **Files**, which keeps keys, passwords and the link's own files back; a Paper
+  Pro's **OS** folder checks the other system slot, picks the slot the next restart boots and installs a reMarkable
+  OS image; **Over Tailscale** reaches the tablet away from home
+  ([remarkable/tablet-link.md](docs/remarkable/tablet-link.md)). Not yet run on a real tablet: the OS slot controls,
+  putting a backup back and Over Tailscale. **Install anyway**, for software not tested, is built and stays off.
+- **Convert on the reMarkable.** `rm-convert` runs on the tablet itself and makes a notebook of a PDF or a PDF of a
+  notebook, with no server and no Wi-Fi ([usage/convert.md](docs/usage/convert.md)).
+- **Package manager.** Vellum's mods for a linked tablet, in Discover, Installed and Upgrades, with what an install,
+  upgrade or removal brings or takes with it shown first; the package list is used only when Vellum's signature checks
+  out ([remarkable/tablet-link.md](docs/remarkable/tablet-link.md#vellum)).
 - **Home cloud on the reMarkable.** The reMarkable's cloud settings become a Home cloud page with **Sync now**, the
   server's state and the Obsidian and Paprika syncs; **Archive to server** sits in the More menu.
 - **Obsidian.** Notes of an Obsidian vault arrive on the reMarkable as PDFs, notebooks come back as notes with their
@@ -65,7 +76,9 @@ original Go server stays in the repository as the reference: every change is che
   notebook switches form, **Send to vault** and **Send by email** put a document into the vault's inbox, and the
   vault shows under **Import files** ([usage/obsidian.md](docs/usage/obsidian.md)).
 - **Paprika.** The pantry and grocery lists of a Paprika account in the rMPaprika app on the reMarkable, ticks going
-  both ways, and the account's recipes, read only ([usage/paprika.md](docs/usage/paprika.md)).
+  both ways, and the account's recipes: steps with their durations and timers kept on the server, scaled and in US or
+  metric units, a recipe's lines onto a grocery list minus what the pantry has, and small edits saved back to Paprika
+  ([usage/paprika.md](docs/usage/paprika.md)).
 - **Updates.** **Users and server**, **Updates** says when a newer release is out and gives the two commands that
   install it; the server never updates itself.
 
@@ -115,6 +128,8 @@ sharing and integrations; administrators also see the accounts and the server lo
 | Give someone a copy | **Share a copy** and choose the account |
 | Pair a reMarkable or an app | **Devices** shows a one-time code; rename or unpair devices there too |
 | Set up and look after a tablet | **Devices**, **Add a tablet**; then the tablet's page installs, updates and repairs |
+| Back up a tablet, or change its settings or files | The tablet's page, **Tools**: **Backups**, **Settings**, **Files** |
+| Add or update the tablet's mods | **Integrations**, **Add integration**, **Package manager** (administrators) |
 | Connect Obsidian or Paprika | **Integrations**, **Add integration**; its page has the settings and the reMarkable's part |
 | Update the server | **Users and server**, **Updates** shows a newer release and the commands for it |
 
