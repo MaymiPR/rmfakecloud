@@ -1,0 +1,324 @@
+//! Backup and restore (dispatcher 26): a tablet's documents and settings kept on the server as a tar, and put back
+//! over what the tablet has. A backup holds the tablet's settings with their secrets (the Wi-Fi, the developer
+//! password, the cloud's tokens), so it is kept like the link's key: readable by the server alone.
+
+use super::{restrict, status, steady, tested, Conn, LinkError, Links};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// The dispatcher that has Backup and restore.
+pub const BACKUP_DISPATCHER: u32 = 26;
+/// A backup or a restore of a full tablet over Wi-Fi.
+const TRANSFER: Duration = Duration::from_secs(60 * 60);
+
+const DOCS: &str = ".local/share/remarkable/xochitl";
+const CONF: &str = ".config/remarkable/xochitl.conf";
+
+/// A backup or a restore running on a tablet, as its page shows it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Job {
+    pub kind: &'static str,
+    #[serde(skip)]
+    pub bytes: Arc<AtomicU64>,
+    /// the bytes moved so far, when the page reads it
+    pub done: u64,
+    /// what a restore sends, or what the tablet said a backup holds, in bytes
+    pub total: u64,
+    pub started: String,
+    /// how it ended: empty while it runs
+    pub ended: String,
+    pub error: String,
+}
+
+/// A backup's name, as the server makes them: `<time>Z.tar`.
+pub fn backup_name(n: &str) -> bool {
+    n.len() == 20 && n.ends_with("Z.tar") && n[..15].bytes().enumerate().all(|(i, b)| if i == 8 { b == b'T' } else { b.is_ascii_digit() })
+}
+
+fn now_name() -> String {
+    chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string()
+}
+
+/// The path of an entry as it is put back, when it is one a restore may write: under the documents folder, with no
+/// `..`; the settings file becomes a copy for Settings named after the backup's time. Others are left out.
+fn restored_name(name: &str, time: &str) -> Option<String> {
+    let name = name.trim_start_matches("./").trim_end_matches('/');
+    if name.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+        return None;
+    }
+    if name == CONF {
+        return Some(format!(".homecloud/backup/xochitl.conf.{time}.0"));
+    }
+    (name == DOCS || name.starts_with(&format!("{DOCS}/"))).then(|| name.to_string())
+}
+
+fn header_field(h: &[u8], from: usize, to: usize) -> String {
+    let f = &h[from..to];
+    let end = f.iter().position(|b| *b == 0).unwrap_or(f.len());
+    String::from_utf8_lossy(&f[..end]).into_owned()
+}
+
+/// A ustar header with a new name (a name of up to 255 bytes is split into prefix and name) and its checksum again.
+fn renamed(header: &[u8; 512], name: &str) -> Option<[u8; 512]> {
+    let mut h = *header;
+    let (prefix, base) = if name.len() <= 100 {
+        ("", name)
+    } else {
+        let at = name.char_indices().filter(|(i, c)| *c == '/' && *i <= 155 && name.len() - i - 1 <= 100).map(|(i, _)| i).next_back()?;
+        (&name[..at], &name[at + 1..])
+    };
+    h[0..100].fill(0);
+    h[..base.len()].copy_from_slice(base.as_bytes());
+    h[345..500].fill(0);
+    h[345..345 + prefix.len()].copy_from_slice(prefix.as_bytes());
+    h[257..263].copy_from_slice(b"ustar\0");
+    h[263..265].copy_from_slice(b"00");
+    h[148..156].fill(b' ');
+    let sum: u32 = h.iter().map(|b| *b as u32).sum();
+    h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    Some(h)
+}
+
+#[cfg(test)]
+pub fn renamed_for_tests(header: &[u8; 512], name: &str) -> [u8; 512] {
+    renamed(header, name).unwrap()
+}
+
+/// What a restore sends, made from a kept backup: only its folders and regular files under the documents folder,
+/// and its settings as a copy for Settings. An entry of another kind (a link, a long name) refuses the whole
+/// backup, as one the server did not make. Returns the bytes written.
+pub fn restore_stream(backup: &Path, out: &Path, time: &str) -> Result<u64, String> {
+    let mut src = std::io::BufReader::new(std::fs::File::open(backup).map_err(|e| e.to_string())?);
+    let mut dst = std::io::BufWriter::new(std::fs::File::create(out).map_err(|e| e.to_string())?);
+    let mut written = 0u64;
+    let mut header = [0u8; 512];
+    let mut entries = 0;
+    loop {
+        src.read_exact(&mut header).map_err(|_| "the backup is cut short".to_string())?;
+        if header.iter().all(|b| *b == 0) {
+            break;
+        }
+        let stored: u32 = u32::from_str_radix(header_field(&header, 148, 156).trim(), 8).map_err(|_| "the backup is not a tar")?;
+        let mut check = header;
+        check[148..156].fill(b' ');
+        if check.iter().map(|b| *b as u32).sum::<u32>() != stored {
+            return Err("the backup is damaged".into());
+        }
+        let size = u64::from_str_radix(header_field(&header, 124, 136).trim(), 8).map_err(|_| "the backup is not a tar")?;
+        let padded = size.div_ceil(512) * 512;
+        let kind = header[156];
+        let prefix = if &header[257..262] == b"ustar" { header_field(&header, 345, 500) } else { String::new() };
+        let name = if prefix.is_empty() { header_field(&header, 0, 100) } else { format!("{prefix}/{}", header_field(&header, 0, 100)) };
+        let keep = match kind {
+            b'0' | 0 | b'5' => restored_name(&name, time),
+            _ => return Err(format!("the backup holds an entry the server does not make ({})", kind as char)),
+        };
+        match keep.and_then(|n| renamed(&header, &n)) {
+            Some(h) => {
+                dst.write_all(&h).map_err(|e| e.to_string())?;
+                std::io::copy(&mut (&mut src).take(padded), &mut dst).map_err(|e| e.to_string())?;
+                written += 512 + padded;
+                entries += 1;
+            }
+            None => {
+                src.seek(SeekFrom::Current(padded as i64)).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    if entries == 0 {
+        return Err("the backup holds no documents".into());
+    }
+    dst.write_all(&[0u8; 1024]).map_err(|e| e.to_string())?;
+    dst.flush().map_err(|e| e.to_string())?;
+    Ok(written + 1024)
+}
+
+impl Links {
+    fn backups(&self, device: &str) -> PathBuf {
+        self.folder(device).join("backups")
+    }
+
+    /// The backups kept for a tablet, newest first, and what runs on it now.
+    pub fn backup_list(&self, device: &str) -> Value {
+        let mut list: Vec<(String, u64)> = std::fs::read_dir(self.backups(device))
+            .map(|d| d.filter_map(Result::ok).filter_map(|e| Some((e.file_name().into_string().ok().filter(|n| backup_name(n))?, e.metadata().ok()?.len()))).collect())
+            .unwrap_or_default();
+        list.sort();
+        list.reverse();
+        let job = self.jobs.lock().unwrap().get(device).cloned().map(|mut j| {
+            j.done = j.bytes.load(Ordering::Relaxed);
+            j
+        });
+        json!({
+            "backups": list.into_iter().map(|(name, size)| json!({"name": name, "size": size})).collect::<Vec<_>>(),
+            "job": job,
+        })
+    }
+
+    /// One backup deleted.
+    pub fn backup_delete(&self, device: &str, name: &str) -> Result<(), LinkError> {
+        if !backup_name(name) {
+            return Err(LinkError::Refused("not a backup".into()));
+        }
+        std::fs::remove_file(self.backups(device).join(name)).map_err(|_| LinkError::Refused("no such backup".into()))?;
+        tracing::info!(target: "audit", "tablet link: backup {name} of device {device} deleted");
+        Ok(())
+    }
+
+    /// The path of a kept backup, for a download.
+    pub fn backup_path(&self, device: &str, name: &str) -> Option<PathBuf> {
+        let path = self.backups(device).join(name);
+        (backup_name(name) && path.is_file()).then_some(path)
+    }
+
+    /// A connection to a linked tablet whose dispatcher has Backup and restore.
+    async fn backup_conn(&self, device: &str) -> Result<Conn, LinkError> {
+        let info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
+        let key = self.key(device)?;
+        let addr = super::resolve(&info.address).await?;
+        let mut conn = Conn::open(addr, Some(&Self::pinned(&info)?)).await?;
+        conn.key(&key).await?;
+        // a backup only reads, on any software; a restore checks the software before it writes
+        let (_, dispatcher, _) = status(&mut conn).await?;
+        if dispatcher < BACKUP_DISPATCHER {
+            conn.close().await;
+            return Err(LinkError::Outdated);
+        }
+        Ok(conn)
+    }
+
+    /// Starts a backup or a restore on its own, holding the tablet until it ends; its state is in `backup_list`.
+    /// A second one, or any action while it runs, is refused as busy.
+    pub fn backup_start(self: &Arc<Self>, device: &str, restore: Option<String>) -> Result<(), LinkError> {
+        if let Some(name) = &restore {
+            if self.backup_path(device, name).is_none() {
+                return Err(LinkError::Refused("no such backup".into()));
+            }
+        }
+        if self.info(device).filter(|i| i.linked).is_none() {
+            return Err(LinkError::NotLinked);
+        }
+        // held from here until the task ends, whatever way: a press made meanwhile is refused at once
+        if !self.busy.lock().unwrap().insert(device.to_string()) {
+            return Err(LinkError::Busy);
+        }
+        struct Owned(Arc<Links>, String);
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                self.0.busy.lock().unwrap().remove(&self.1);
+            }
+        }
+        let held = Owned(self.clone(), device.to_string());
+        let kind = if restore.is_some() { "restore" } else { "backup" };
+        let job = Job { kind, bytes: Arc::default(), done: 0, total: 0, started: chrono::Utc::now().to_rfc3339(), ended: String::new(), error: String::new() };
+        let bytes = job.bytes.clone();
+        self.jobs.lock().unwrap().insert(device.to_string(), job);
+        let (links, device) = (self.clone(), device.to_string());
+        tokio::spawn(async move {
+            let ended = match &restore {
+                Some(name) => links.restore(&device, name, &bytes).await,
+                None => links.backup(&device, &bytes).await,
+            };
+            drop(held);
+            tracing::info!(target: "audit", "tablet link: {kind} of device {device}: {}", if ended.is_ok() { "ok" } else { "failed" });
+            if let Some(j) = links.jobs.lock().unwrap().get_mut(&device) {
+                j.done = bytes.load(Ordering::Relaxed);
+                match ended {
+                    Ok(said) => j.ended = said,
+                    Err(e) => {
+                        j.ended = "failed".into();
+                        j.error = e.to_string();
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+
+    fn set_total(&self, device: &str, total: u64) {
+        if let Some(j) = self.jobs.lock().unwrap().get_mut(device) {
+            j.total = total;
+        }
+    }
+
+    async fn backup(&self, device: &str, bytes: &AtomicU64) -> Result<String, LinkError> {
+        let dir = self.backups(device);
+        std::fs::create_dir_all(&dir).map_err(|e| LinkError::Failed(format!("cannot keep the backup: {e}")))?;
+        restrict(&dir, 0o700);
+        let name = format!("{}.tar", now_name());
+        let part = dir.join(format!("{name}.part"));
+        let mut conn = self.backup_conn(device).await?;
+        let result = async {
+            let size = conn.run("backup-size", b"").await?;
+            let used: u64 = size.stdout.split_whitespace().find_map(|kv| kv.strip_prefix("used=")).and_then(|v| v.parse().ok()).unwrap_or(0);
+            self.set_total(device, used * 1024);
+            let mut file = tokio::fs::File::create(&part).await.map_err(|e| LinkError::Failed(format!("cannot keep the backup: {e}")))?;
+            restrict(&part, 0o600);
+            let out = conn.run_into("backup", &mut file, bytes, TRANSFER).await?;
+            drop(file);
+            if out.code != Some(0) {
+                return Err(LinkError::Failed(format!("the tablet did not send its documents: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))));
+            }
+            // a backup is kept only when it reads back whole, with its documents
+            let check = dir.join(format!("{name}.check"));
+            let read = restore_stream(&part, &check, "00000000T000000Z");
+            let _ = std::fs::remove_file(&check);
+            read.map_err(|e| LinkError::Failed(format!("the tablet's backup is not whole: {e}")))?;
+            std::fs::rename(&part, dir.join(&name)).map_err(|e| LinkError::Failed(format!("cannot keep the backup: {e}")))?;
+            Ok(name.clone())
+        }
+        .await;
+        conn.close().await;
+        if result.is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+        result
+    }
+
+    async fn restore(&self, device: &str, name: &str, bytes: &AtomicU64) -> Result<String, LinkError> {
+        let backup = self.backup_path(device, name).ok_or_else(|| LinkError::Refused("no such backup".into()))?;
+        let stream = self.backups(device).join(format!("{name}.restore"));
+        let time = name.trim_end_matches(".tar").to_string();
+        let result = async {
+            let (from, to) = (backup.clone(), stream.clone());
+            let size = tokio::task::spawn_blocking(move || restore_stream(&from, &to, &time))
+                .await
+                .map_err(|e| LinkError::Failed(e.to_string()))?
+                .map_err(|e| LinkError::Failed(format!("this backup cannot be put back: {e}")))?;
+            self.set_total(device, size);
+            let mut conn = self.backup_conn(device).await?;
+            let out = async {
+                let info = self.info(device).ok_or(LinkError::NotLinked)?;
+                if !tested(&info.version) {
+                    return Err(LinkError::Untested(info.version));
+                }
+                steady(&mut conn).await?;
+                let file = tokio::fs::File::open(&stream).await.map_err(|e| LinkError::Failed(e.to_string()))?;
+                conn.run_from(&format!("restore {size}"), file, TRANSFER).await
+            }
+            .await;
+            conn.close().await;
+            let out = out?;
+            bytes.store(size, Ordering::Relaxed);
+            if out.code == Some(3) {
+                return Err(LinkError::Failing);
+            }
+            let said = out.stdout.trim().strip_prefix("homecloud-link restore ").filter(|_| out.code == Some(0)).map(str::to_string);
+            let said = said.ok_or_else(|| LinkError::Failed(format!("the tablet did not put the backup back: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))))?;
+            let read: std::collections::BTreeMap<&str, &str> = said.split_whitespace().filter_map(|kv| kv.split_once('=')).collect();
+            if read.get("code") != Some(&"0") {
+                return Err(LinkError::Failed("the tablet did not unpack the whole backup; the interface runs again".into()));
+            }
+            Ok(if matches!(read.get("mods"), Some(&"yes") | Some(&"none")) { "restored".to_string() } else { "restored, mods not loaded".to_string() })
+        }
+        .await;
+        let _ = std::fs::remove_file(&stream);
+        result
+    }
+}

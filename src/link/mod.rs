@@ -11,6 +11,8 @@
 pub mod api;
 pub mod proxy;
 pub mod clients;
+pub mod backup;
+pub mod config;
 pub mod converter;
 pub mod tripletap;
 pub mod pieces;
@@ -35,7 +37,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 24;
+pub const DISPATCHER_VERSION: u32 = 26;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -48,8 +50,10 @@ pub const DISPATCHER_VERSION: u32 = 24;
 /// holds (its address and its token's sha256), so the server can tell whether it still accepts it, and 22 runs
 /// Vellum for the package manager (its state read from its files, and add, del and upgrade under the guard), and 23
 /// installs and removes rm-convert, the converter on the tablet, and 24 tries an install on software it was not
-/// tested on, putting back what it replaced when the interface does not run with it.
-pub const CURRENT_DISPATCHER: u32 = 24;
+/// tested on, putting back what it replaced when the interface does not run with it, and 25 has the Config tool
+/// (the tablet's settings read without their secrets, one changed at a time, and put back from a copy), and 26 has
+/// Backup and restore (the documents and settings sent as a tar, and put back over what is there).
+pub const CURRENT_DISPATCHER: u32 = 26;
 /// The dispatcher that runs Vellum.
 pub const VELLUM_DISPATCHER: u32 = 22;
 /// How long a Vellum action that writes may take: a package of some MB over the tablet's Wi-Fi.
@@ -998,6 +1002,63 @@ impl Conn {
         Ok(out)
     }
 
+    /// Runs one of the link's commands and writes its standard output into `sink` as it comes, for an answer too
+    /// large to hold (a backup); `progress` counts the bytes written. The standard error and the exit status come
+    /// back as an `Output` with no data.
+    pub async fn run_into(&mut self, command: &str, sink: &mut tokio::fs::File, progress: &std::sync::atomic::AtomicU64, limit: Duration) -> Result<Output, LinkError> {
+        use tokio::io::AsyncWriteExt;
+        let failed = |e: russh::Error| LinkError::Failed(format!("SSH: {e}"));
+        let work = async {
+            let mut ch = self.handle.channel_open_session().await.map_err(failed)?;
+            ch.exec(true, command).await.map_err(failed)?;
+            ch.eof().await.map_err(failed)?;
+            let (mut err, mut code) = (Vec::new(), None);
+            while let Some(msg) = ch.wait().await {
+                match msg {
+                    ChannelMsg::Data { data } => {
+                        sink.write_all(&data).await.map_err(|e| LinkError::Failed(format!("cannot keep what the tablet sends: {e}")))?;
+                        progress.fetch_add(data.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    ChannelMsg::ExtendedData { data, ext: 1 } if err.len() < 1 << 16 => err.extend_from_slice(&data),
+                    ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
+                    _ => {}
+                }
+            }
+            if code.is_none() {
+                return Err(LinkError::Dropped);
+            }
+            sink.flush().await.map_err(|e| LinkError::Failed(format!("cannot keep what the tablet sends: {e}")))?;
+            Ok(Output { code, data: Vec::new(), stdout: String::new(), stderr: String::from_utf8_lossy(&err).into_owned() })
+        };
+        tokio::time::timeout(limit, work).await.map_err(|_| LinkError::Failed("the tablet did not answer in time".into()))?
+    }
+
+    /// Runs one of the link's commands with a file on its standard input, sent as it is read (a restore).
+    pub async fn run_from(&mut self, command: &str, source: tokio::fs::File, limit: Duration) -> Result<Output, LinkError> {
+        let failed = |e: russh::Error| LinkError::Failed(format!("SSH: {e}"));
+        let work = async {
+            let mut ch = self.handle.channel_open_session().await.map_err(failed)?;
+            ch.exec(true, command).await.map_err(failed)?;
+            ch.data(source).await.map_err(failed)?;
+            ch.eof().await.map_err(failed)?;
+            let (mut out, mut err, mut code) = (Vec::new(), Vec::new(), None);
+            while let Some(msg) = ch.wait().await {
+                match msg {
+                    ChannelMsg::Data { data } if out.len() < 1 << 16 => out.extend_from_slice(&data),
+                    ChannelMsg::ExtendedData { data, ext: 1 } if err.len() < 1 << 16 => err.extend_from_slice(&data),
+                    ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
+                    _ => {}
+                }
+            }
+            if code.is_none() {
+                return Err(LinkError::Dropped);
+            }
+            let stdout = String::from_utf8_lossy(&out).into_owned();
+            Ok(Output { code, data: out, stdout, stderr: String::from_utf8_lossy(&err).into_owned() })
+        };
+        tokio::time::timeout(limit, work).await.map_err(|_| LinkError::Failed("the tablet did not answer in time".into()))?
+    }
+
     pub async fn close(self) {
         let _ = self.handle.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     }
@@ -1121,12 +1182,14 @@ pub struct Links {
     /// Install anyway: off until its put-back is proven on a real tablet (the trial is built and tested on the
     /// harness). While it is off, what depends on the software is refused on software it was not tested on.
     pub anyway: bool,
+    /// a backup or a restore running on a tablet, by device, for its page
+    pub(crate) jobs: Mutex<std::collections::HashMap<String, backup::Job>>,
     /// the tablets an action runs on now: one action at a time on each, a second one is refused at once
     busy: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 /// A tablet held for one action; let go when it is dropped, whatever way the action ends.
-struct Held<'a> {
+pub(crate) struct Held<'a> {
     links: &'a Links,
     device: String,
 }
@@ -1156,11 +1219,11 @@ fn restrict(_: &Path, _: u32) {}
 
 impl Links {
     pub fn new(data_dir: &Path) -> Links {
-        Links { dir: data_dir.join("tablets"), anyway: false, busy: std::sync::Mutex::new(std::collections::HashSet::new()) }
+        Links { dir: data_dir.join("tablets"), anyway: false, jobs: Mutex::default(), busy: std::sync::Mutex::new(std::collections::HashSet::new()) }
     }
 
     /// Holds the tablet for one action, or refuses at once when another runs on it.
-    fn hold(&self, device: &str) -> Result<Held<'_>, LinkError> {
+    pub(crate) fn hold(&self, device: &str) -> Result<Held<'_>, LinkError> {
         if !self.busy.lock().unwrap().insert(device.to_string()) {
             return Err(LinkError::Busy);
         }

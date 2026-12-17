@@ -1,0 +1,80 @@
+import { useCallback, useState } from "react";
+import apiService from "../services/api.service";
+import constants from "../common/constants";
+import { Dialog, confirm } from "./Dialog";
+import { StateRow } from "./integration";
+import useWhileVisible from "./useWhileVisible";
+import { toast, reason } from "./toast";
+
+const mb = (bytes) => (bytes >= 1 << 30 ? `${(bytes / (1 << 30)).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / (1 << 20)))} MB`);
+// a backup's name, 20261217T165439Z.tar, as the time it was made
+const when = (name) => {
+  const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z/.exec(name);
+  return m ? new Date(Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6])).toLocaleString() : name;
+};
+
+// The Backups row of a tablet's Tools: its documents and settings kept on this server, made on a press, and put back
+// from the list. A backup or a restore runs on its own; the row follows it.
+export default function TabletBackups({ device, name, canRestore, busy }) {
+  const [list, setList] = useState(null);
+  const [open, setOpen] = useState(false);
+  const running = list?.job && !list.job.ended;
+  const [seen, setSeen] = useState("");
+  const read = useCallback(() => apiService.tabletBackups(device).then((l) => {
+    setList(l);
+    // a job that ended since the last read says how
+    const j = l.job;
+    if (j?.ended && j.started !== seen) {
+      setSeen(j.started);
+      if (seen !== "" || running) {
+        if (j.error) toast.error(`The ${j.kind} did not finish: ${j.error}`);
+        else toast.success(j.kind === "backup" ? "Backup kept" : j.ended === "restored" ? "Backup put back" : `Backup put back; ${j.ended.replace("restored, ", "")}`);
+      }
+    } else if (j && !j.ended && seen === "") {
+      setSeen("running");
+    }
+  }).catch(() => {}), [device, seen, running]);
+  useWhileVisible(read, running ? 2000 : 30000);
+
+  const start = (promise) => promise.then(setList).catch((e) => toast.error(reason(e)));
+  const backUp = () => { setSeen("running"); start(apiService.backupTablet(device)); };
+  const putBack = async (b) => {
+    if (!await confirm({ title: "Put back this backup?", text: `Writes the documents from ${when(b.name)} over the same ones on ${name}, and restarts its interface. Documents made since stay. Its settings come back as a copy under Settings.`, action: "Put back and restart", danger: true })) return;
+    setSeen("running");
+    start(apiService.restoreTabletBackup(device, b.name));
+  };
+  const remove = async (b) => {
+    if (!await confirm({ title: "Delete this backup?", text: `The backup from ${when(b.name)} is deleted from this server.`, action: "Delete", danger: true })) return;
+    apiService.deleteTabletBackup(device, b.name).then(setList).catch((e) => toast.error(reason(e)));
+  };
+
+  const backups = list?.backups || [];
+  const progress = running && (list.job.total ? `${mb(list.job.done)} of about ${mb(list.job.total)}` : mb(list.job.done));
+  const desc = running
+    ? `${list.job.kind === "backup" ? "Backing up" : "Putting back"}… ${progress}`
+    : backups.length ? `${backups.length} kept, the newest from ${when(backups[0].name)}.` : "Documents and settings, kept on this server.";
+  return (
+    <>
+      <StateRow name="Backups" desc={desc}>
+        <button className="btn" disabled={busy || running} onClick={backUp}>Back up now</button>
+        {backups.length > 0 && <button className="btn" onClick={() => setOpen(true)}>Open</button>}
+      </StateRow>
+      {open && (
+        <Dialog title="Backups" onClose={() => setOpen(false)}
+          footer={<button type="button" className="btn" onClick={() => setOpen(false)}>Close</button>}>
+          <p className="sheet-text">They hold the tablet's settings with its passwords, so keep a download somewhere safe.</p>
+          <ul className="backup-list">
+            {backups.map((b) => (
+              <li key={b.name}>
+                <span><strong>{when(b.name)}</strong><small>{mb(b.size)}</small></span>
+                <a className="btn quiet" href={`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/backups/${b.name}`} download>Download</a>
+                <button type="button" className="btn" disabled={busy || running || !canRestore} onClick={() => putBack(b)}>Put back</button>
+                <button type="button" className="btn quiet" disabled={running} onClick={() => remove(b)}>Delete</button>
+              </li>
+            ))}
+          </ul>
+        </Dialog>
+      )}
+    </>
+  );
+}

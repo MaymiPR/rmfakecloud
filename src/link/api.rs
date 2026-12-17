@@ -24,6 +24,11 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/link", post(link))
         .route("/ui/api/tablets/{device}/check", post(check))
         .route("/ui/api/tablets/{device}/actions/{action}", get(plan).post(act))
+        .route("/ui/api/tablets/{device}/config", get(conf_read).put(conf_set))
+        .route("/ui/api/tablets/{device}/config/restore", post(conf_restore))
+        .route("/ui/api/tablets/{device}/backups", get(backups).post(backup_make))
+        .route("/ui/api/tablets/{device}/backups/{name}", get(backup_download).delete(backup_delete))
+        .route("/ui/api/tablets/{device}/backups/{name}/restore", post(backup_restore))
 }
 
 fn audit(admin: &Admin, action: &str, device: &str, result: &str) {
@@ -380,6 +385,111 @@ struct ActQuery {
 /// The actions that change the tablet's own system, each run only on the owner's own confirmed press.
 fn needs_confirming(a: Action) -> bool {
     matches!(a, Action::UpdatesOff | Action::UpdatesOn)
+}
+
+/// GET: the backups kept for the tablet, newest first, and the backup or restore running on it.
+async fn backups(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    Json(app.links.backup_list(&device)).into_response()
+}
+
+/// POST: a backup made now, on its own; the page follows it in the list.
+async fn backup_make(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.backup_start(&device, None) {
+        Ok(()) => (StatusCode::ACCEPTED, Json(app.links.backup_list(&device))).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// POST ?confirmed=restore: a backup put back on the tablet, on its own, only as the owner's confirmed press.
+async fn backup_restore(State(app): State<S>, admin: Admin, Path((device, name)): Path<(String, String)>, Query(q): Query<ActQuery>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    if q.confirmed != "restore" {
+        return failed(&LinkError::Refused("a restore writes over the tablet's documents and runs only once confirmed on its page".into()), None);
+    }
+    match app.links.backup_start(&device, Some(name)) {
+        Ok(()) => (StatusCode::ACCEPTED, Json(app.links.backup_list(&device))).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// GET: a backup downloaded, as a tar.
+async fn backup_download(State(app): State<S>, admin: Admin, Path((device, name)): Path<(String, String)>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    let Some(path) = app.links.backup_path(&device, &name) else {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": "no such backup"}))).into_response();
+    };
+    let size = std::fs::metadata(&path).map(|m| m.len()).ok();
+    let mut resp = crate::api::file_response(&path, size, "application/x-tar");
+    if let Ok(v) = axum::http::HeaderValue::from_str(&format!("attachment; filename=\"tablet-{name}\"")) {
+        resp.headers_mut().insert(axum::http::header::CONTENT_DISPOSITION, v);
+    }
+    resp
+}
+
+/// DELETE: a backup deleted.
+async fn backup_delete(State(app): State<S>, admin: Admin, Path((device, name)): Path<(String, String)>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.backup_delete(&device, &name) {
+        Ok(()) => Json(app.links.backup_list(&device)).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+#[derive(Deserialize)]
+struct ConfSet {
+    section: String,
+    key: String,
+    value: String,
+}
+
+#[derive(Deserialize)]
+struct ConfRestore {
+    copy: String,
+}
+
+/// GET: the tablet's settings without their secrets, and the copies kept before each change.
+async fn conf_read(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.conf_read(&device).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// PUT {section, key, value}: one setting changed; the interface restarts to read it.
+async fn conf_set(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(c): Json<ConfSet>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.conf_set(&device, &c.section, &c.key, &c.value).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// POST {copy}: the settings put back from a copy; the interface restarts to read them.
+async fn conf_restore(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(c): Json<ConfRestore>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.conf_restore(&device, &c.copy).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => failed(&e, None),
+    }
 }
 
 async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((device, action)): Path<(String, String)>, Query(q): Query<ActQuery>) -> Response {
