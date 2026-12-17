@@ -491,8 +491,8 @@ with sync_playwright() as p:
     check(page.locator("button.device-row .update-dot").count() == 1 and page.locator(".update-dot").first.get_attribute("aria-label") == "2 updates available", "the tablet's row in Devices has one quiet dot for its updates")
     page.goto(base + "/devices/" + device)
     page.get_by_text("Update available: 15 to 16.").wait_for(timeout=15000)
-    linkgroup = page.locator(".ob-group", has_text="Tablet link")
-    check(linkgroup.locator(".ob-row", has_text="Tablet link").get_by_role("button", name="Update").count() == 1, "an older dispatcher is an update of the tablet link, with one Update button")
+    linkgroup = page.locator(".page.ob").first
+    check(page.locator(".ob-group", has_text="Link").locator(".ob-row", has_text="Dispatcher").get_by_role("button", name="Update").count() == 1, "an older dispatcher is an update under Link, with one Update button")
     check("Changed on the tablet." in linkgroup.inner_text() and "Not installed." in linkgroup.inner_text(), "the patches say they were changed on the tablet, triple-tap that it is not installed")
     check(linkgroup.get_by_role("button", name="Reinstall").count() == 0 and linkgroup.get_by_role("button", name="Install").count() == 0, "while the link is older, the pieces show their state only")
     mine.update({"current": True, "updates": 0, "pieces": {"dispatcher": {"state": "current", "installed": "16", "pinned": "16"}, "patches": {"state": "current", "installed": "66f8b58b", "pinned": "66f8b58b"}, "tripletap": {"state": "current", "installed": "v1.1.1", "pinned": "v1.1.1"}, "proxy": {"state": "current", "installed": "v0.0.11", "pinned": "v0.0.11"}}})
@@ -507,11 +507,29 @@ with sync_playwright() as p:
     check(linkgroup.get_by_role("button", name="Re-apply").count() == 0 and linkgroup.get_by_role("button", name="Fetch templates").is_disabled(), "on another software the link's actions wait, and the page says why in one line")
     check(linkgroup.get_by_text("The tablet's OS changed: fetch again.").count() == 1, "templates fetched from another software say to fetch them again; fonts never fetched say nothing")
     mine.update({"version": "3.29.1.0", "fits": True, "templatesStale": False})
+    # the tablet's page in folder-style groups; the system read by Check link, shown read only
+    mine["system"] = {"os": "3.29.1.0", "active": "/dev/mmcblk0p3", "next": "/dev/mmcblk0p3", "pending": "0", "autoupdate": "on", "engine": "active", "mods": "yes", "xovi": "yes", "xoviversion": "0.3.3-r3", "qrr": "yes", "qrrversion": "19.0.1-r1", "appload": "no", "hashtab": "yes", "vellum": "yes", "vellumversion": "0.3.3-r0", "vellumos": "3.29.1.0"}
     page.reload()
-    page.get_by_text("Software 3.29.1.0").wait_for(timeout=15000)
+    page.get_by_text("Runs from mmcblk0p3; the next start uses the same.").wait_for(timeout=15000)
+    headings = [h.strip() for h in page.locator(".ob-group h2").all_inner_texts()]
+    check(headings == ["Overview", "Cloud", "Interface", "OS", "Link", "Device"], "the tablet's page is in groups: %s" % headings)
+    interface = page.locator(".ob-group", has=page.locator("h2", has_text="Interface"))
+    check("Running, 0.3.3." in interface.inner_text() and "19.0.1. Hash table present." in interface.inner_text() and "Vellum" in interface.inner_text(), "Interface says the mods run, with xovi's, qt-resource-rebuilder's and Vellum's versions")
+    check(interface.locator(".ob-row", has_text="AppLoad").count() == 0, "a row for what the tablet does not have is hidden")
+    osgroup = page.locator(".ob-group", has=page.locator("h2", has_text="OS"))
+    check("None waiting." in osgroup.inner_text() and "On." in osgroup.inner_text() and osgroup.get_by_role("button").count() == 0, "OS shows the update state and automatic updates, read only, with no button")
+    mine["system"].update({"pending": "1", "next": "/dev/mmcblk0p2", "autoupdate": "off", "engine": "inactive", "mods": "no", "vellumos": "3.28.0.1"})
+    page.reload()
+    page.get_by_text("An update is installed; it applies at the next restart.").wait_for(timeout=15000)
+    check("the next start uses mmcblk0p2." in osgroup.inner_text() and "Off." in osgroup.inner_text(), "a pending update and the other slot are said as they are")
+    check("Not running." in interface.inner_text() and "Set up on 3.28.0.1." in interface.inner_text(), "mods not running, and Vellum set up on another software, are said")
+    del mine["system"]
+    page.reload()
+    page.locator(".ob-row", has_text="Software").get_by_text("3.29.1.0").wait_for(timeout=15000)
+    check(page.locator(".ob-group h2", has_text="OS").count() == 0, "with nothing read yet, the OS group is not shown")
     page.get_by_role("button", name="Fetch fonts").click()
     page.locator("dialog").get_by_role("button", name="Fetch").click()
-    link_buttons = "() => [...document.querySelectorAll('.ob-group')].find((g) => g.querySelector('h2')?.innerText === 'Tablet link').querySelectorAll('button')"
+    link_buttons = "() => [...document.querySelectorAll('.ob-group')].filter((g) => ['Cloud', 'Interface', 'Link'].includes(g.querySelector('h2')?.innerText)).flatMap((g) => [...g.querySelectorAll('button')])"
     page.wait_for_function("() => (%s)().length > 0 && [...(%s)()].every((b) => b.disabled)" % (link_buttons, link_buttons), timeout=10000)
     check(len(held_action) == 1, "while an action runs on the tablet, every button of the link waits")
     held_action[0].fulfill(status=200, content_type="application/json", body='{"saved": [], "other": 0}')

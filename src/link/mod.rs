@@ -34,14 +34,17 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 16;
+pub const DISPATCHER_VERSION: u32 = 17;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
 /// the integrations' clients, 13 keeps a crash of the interface on its way out from rebooting the tablet, 14 clears
 /// the masks of a run that was killed before it could, 15 writes the cloud patches' own config.qml, and 16 says what
-/// of each piece is installed and removes the icons rMObsidian's menu entry no longer uses.
-pub const CURRENT_DISPATCHER: u32 = 16;
+/// of each piece is installed and removes the icons rMObsidian's menu entry no longer uses, and 17 says what the
+/// tablet's system is doing (read only) for the tablet's page.
+pub const CURRENT_DISPATCHER: u32 = 17;
+/// The dispatcher that says what the tablet's system is doing.
+pub const SYSTEM_DISPATCHER: u32 = 17;
 /// The oldest dispatcher a link still works with: Check link and Fetch templates need no more. An action that needs
 /// a newer one says so (`Action::needs`).
 const OLDEST_DISPATCHER: u32 = 2;
@@ -824,6 +827,11 @@ pub struct LinkInfo {
     pub templates_software: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fonts_software: String,
+    /// What the tablet's system was doing at the last check, as dispatcher 17 says it (`system_of`): its software,
+    /// boot slots, a pending update, automatic updates, whether the mods run, and xovi's, qt-resource-rebuilder's,
+    /// AppLoad's and Vellum's presence and versions. Nothing of it is changed by the link.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub system: std::collections::BTreeMap<String, String>,
     /// What of each piece the link installs the tablet has, as its dispatcher said at the last check or action: the
     /// sha256 of the piece's main file, triple-tap's version, or "none" (`pieces::states` reads it).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1106,6 +1114,8 @@ impl Links {
             let installer = conn.run("installed", b"").await.ok().map(|o| o.stdout);
             Some(pieces::from_older(tripletap.as_deref(), said.as_deref(), installer.as_deref()))
         };
+        // what the system is doing, read only, from a dispatcher that can say
+        let system = if dispatcher >= SYSTEM_DISPATCHER { conn.run("system", b"").await.ok().and_then(|o| system_of(&o.stdout)) } else { None };
         let other = conn.run("echo not-an-action", b"").await?;
         conn.close().await;
         if other.code == Some(0) || other.stdout.contains("not-an-action") {
@@ -1126,6 +1136,9 @@ impl Links {
         }
         if let Some(i) = installed {
             info.installed = i;
+        }
+        if let Some(s) = system {
+            info.system = s;
         }
         if !board.is_empty() {
             info.board = board;
@@ -1455,6 +1468,18 @@ pub(crate) async fn pieces(conn: &mut Conn) -> Result<std::collections::BTreeMap
     let out = conn.run("pieces", b"").await?;
     let said = out.stdout.trim().strip_prefix("homecloud-link pieces").filter(|_| out.code == Some(0)).ok_or_else(|| LinkError::Failed("the tablet did not say what it has installed".into()))?;
     Ok(said.split_whitespace().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect())
+}
+
+/// What the dispatcher's `system` says, by name; values the tablet could not read are left out.
+pub(crate) fn system_of(said: &str) -> Option<std::collections::BTreeMap<String, String>> {
+    let said = said.trim().strip_prefix("homecloud-link system")?;
+    Some(
+        said.split_whitespace()
+            .filter_map(|kv| kv.split_once('='))
+            .filter(|(_, v)| !v.is_empty() && *v != "none")
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    )
 }
 
 /// The dispatcher that says what of each piece is installed.

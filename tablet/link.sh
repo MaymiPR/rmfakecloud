@@ -24,7 +24,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=16
+dispatcher=17
 
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
 # reset before each start the link causes, so the link's own starts never reach that limit
@@ -316,6 +316,37 @@ case $action in
             *) echo "homecloud-link: not a file the link removes" >&2; exit 2 ;;
         esac
         echo "homecloud-link removed $arg"
+        ;;
+    system)
+        # what the tablet's system is doing, read only: nothing here writes, starts or stops anything, and the
+        # updater's own scripts are not run (sourcing 09-swupdate-args writes swu_status). One line of name=value.
+        clean() { tr -dc 'A-Za-z0-9./_-' | cut -c1-64; }
+        os=$(sed -n 's/^IMG_VERSION=//p' /etc/os-release 2>/dev/null | tr -d '"' | clean)
+        active=none; next=none
+        if [ -x /usr/sbin/rootdev ]; then
+            active=$(/usr/sbin/rootdev --active 2>/dev/null | clean)
+            next=$(/usr/sbin/rootdev --next-boot 2>/dev/null | clean)
+        fi
+        pending=$(clean < /sys/devices/platform/lpgpr/swu_status 2>/dev/null)
+        auto=on
+        if grep -qi '^AutoUpdate=false' "$conf" 2>/dev/null; then auto=off; fi
+        engine=$(systemctl is-active update-engine.service 2>/dev/null | clean)
+        running=none
+        if p=$(pidof xochitl); then
+            running=no
+            grep -q xovi "/proc/$p/maps" 2>/dev/null && running=yes
+        fi
+        has() { if [ -e "$1" ]; then echo yes; else echo no; fi; }
+        # the versions Vellum installed, where it keeps them (apk's database: P: name, V: version)
+        db=/home/root/.vellum/lib/apk/db/installed
+        ver() { [ -f "$db" ] && awk -v n="$1" '/^P:/ { p = substr($0, 3) } /^V:/ && p == n { print substr($0, 3); exit }' "$db" | clean; }
+        vellumos=$(clean < /home/root/.vellum/state/osver 2>/dev/null)
+        echo "homecloud-link system os=${os:-none} active=${active:-none} next=${next:-none} pending=${pending:-none}" \
+            "autoupdate=$auto engine=${engine:-none} mods=$running xovi=$(has /home/root/xovi/xovi.so)" \
+            "xoviversion=$(ver xovi) qrr=$(has /home/root/xovi/extensions.d/qt-resource-rebuilder.so)" \
+            "qrrversion=$(ver qt-resource-rebuilder) appload=$(has /home/root/xovi/extensions.d/appload.so)" \
+            "apploadversion=$(ver appload) hashtab=$(has "$xovi/hashtab") vellum=$(has /home/root/.vellum/bin/vellum)" \
+            "vellumversion=$(ver vellum) vellumos=${vellumos:-}"
         ;;
     pieces)
         # what is installed of each piece the link puts on the tablet, as name=value: the sha256 of its main file,

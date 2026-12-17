@@ -334,6 +334,46 @@ function UnpairedPage({ link, onLinks, onPair }) {
   );
 }
 
+// What the tablet's interface runs, as the last Check link read it: the mods and what they need. A row shows only
+// what the tablet has; with nothing read yet (an older dispatcher) only triple-tap is shown.
+function Interface({ link, busy, onTripletap }) {
+  const sys = link.system || {};
+  const v = (x) => (x ? x.replace(/-r\d+$/, "") : "");
+  const with_ = (name) => (sys[`${name}version`] ? `, ${v(sys[`${name}version`])}` : "");
+  return (
+    <Group heading="Interface">
+      {sys.xovi === "yes" && (
+        <Row name="Mods" desc={sys.mods === "yes" ? `Running${with_("xovi")}.` : sys.mods === "no" ? "Not running." : "The interface is not running."} />
+      )}
+      {sys.qrr === "yes" && (
+        <Row name="qt-resource-rebuilder" desc={`Installed${with_("qrr")}. ${sys.hashtab === "yes" ? "Hash table present." : "No hash table yet."}`} />
+      )}
+      {sys.appload === "yes" && <Row name="AppLoad" desc={`Installed${with_("appload")}.`} />}
+      {sys.vellum === "yes" && (
+        <Row name="Vellum" desc={`Installed${with_("vellum")}.${sys.vellumos && sys.os && sys.vellumos !== sys.os ? ` Set up on ${sys.vellumos}.` : ""}`} />
+      )}
+      <PieceRow name="Triple-tap" piece={link.pieces?.tripletap} desc="Triple-press the power button to bring the mods back." button="Install triple-tap" busy={busy} onRun={onTripletap} />
+    </Group>
+  );
+}
+
+// The tablet's system, read only: where it starts from, an update waiting, and automatic updates. Nothing here
+// changes the tablet; shown once the dispatcher can say it.
+function OsGroup({ system }) {
+  const sys = system || {};
+  if (!sys.os) return null;
+  const part = (p) => (p || "").replace(/^\/dev\//, "");
+  return (
+    <Group heading="OS">
+      {sys.active && (
+        <Row name="Boot slot" desc={`Runs from ${part(sys.active)}; the next start uses ${sys.next && sys.next !== sys.active ? part(sys.next) : "the same"}.`} />
+      )}
+      {sys.pending && <Row name="Update" desc={sys.pending === "1" ? "An update is installed; it applies at the next restart." : "None waiting."} />}
+      <Row name="Automatic updates" desc={sys.autoupdate === "off" ? (sys.engine === "active" ? "Off in the settings; the update service runs." : "Off.") : "On."} />
+    </Group>
+  );
+}
+
 // After a software update the patches may not fit: the link's actions wait for a server made for that software.
 const misfit = (link) => `Patches are for ${link.patchesFor}; this tablet is on ${link.version}.`;
 
@@ -461,47 +501,50 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
         </div>
       </div>
 
-      <Group>
+      <Group heading="Overview">
         <Row name="Status" desc={state.title}><StatusDot state={state} /></Row>
         <div className="ob-row ob-row-pair">
           <span className="ob-row-text"><strong>Model</strong><small>{device.product || "reMarkable"}</small></span>
           <span className="ob-row-text"><strong>Device id</strong><small><code>{device.id}</code></small></span>
         </div>
+        {admin && link && <Row name="Software" desc={link.fits === false ? misfit(link) : link.version} />}
+        {admin && (
+          <Row name="Tablet link" desc={link ? "Linked." : "Lets this server work on the tablet."}>
+            {!link && <button className="btn primary" disabled={busy} onClick={() => setLinking(true)}>Link</button>}
+          </Row>
+        )}
       </Group>
 
-      {admin && (
-        <Group heading="Tablet link">
-          {!link && (
-            <Row name="Not linked" desc="Lets this server fetch templates from the tablet.">
-              <button className="btn primary" disabled={busy} onClick={() => setLinking(true)}>Link</button>
+      {admin && link && (
+        <>
+          <Group heading="Cloud">
+            <PieceRow name="Patches" piece={link.pieces?.patches} desc="The Home cloud page and pairing." button="Install patches" busy={busy}
+              onRun={link.current && link.fits !== false ? installPatches : undefined} />
+            <PieceRow name="Cloud proxy" piece={link.pieces?.proxy} desc="After a software update, set it up again." button="Re-apply" busy={busy}
+              current="Re-apply" onRun={link.current && link.fits !== false ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
+            <Row name="Templates" desc={link.templatesStale ? "The tablet's OS changed: fetch again." : "Copy the tablet's templates to this server."}>
+              <button className="btn" disabled={busy || link.fits === false} onClick={fetchTemplates}>Fetch templates</button>
             </Row>
-          )}
-          {link && (
-            <>
-              <Row name="Linked" desc={link.fits === false ? misfit(link) : `Software ${link.version}`}>
-                <button className="btn" disabled={busy} onClick={checkLink}>Check link</button>
-              </Row>
-              {!link.current && (
-                <PieceRow name="Tablet link" piece={link.pieces?.dispatcher || { state: "update", pinned: "" }} extra="Then everything below installs from here." busy={busy} onRun={() => setLinking(true)} />
-              )}
-              <PieceRow name="Patches" piece={link.pieces?.patches} desc="The Home cloud page and pairing." button="Install patches" busy={busy}
-                onRun={link.current && link.fits !== false ? installPatches : undefined} />
-              <PieceRow name="Cloud proxy" piece={link.pieces?.proxy} desc="After a software update, set it up again." button="Re-apply" busy={busy}
-                current="Re-apply" onRun={link.current && link.fits !== false ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
-              <PieceRow name="Triple-tap" piece={link.pieces?.tripletap} desc="Triple-press the power button to bring the mods back." button="Install triple-tap" busy={busy}
-                onRun={link.current && link.fits !== false ? installTripletap : undefined} />
-              <Row name="Templates" desc={link.templatesStale ? "The tablet's OS changed: fetch again." : "Copy the tablet's templates to this server."}>
-                <button className="btn" disabled={busy || link.fits === false} onClick={fetchTemplates}>Fetch templates</button>
-              </Row>
-              <Row name="Fonts" desc={link.fontsStale ? "The tablet's OS changed: fetch again." : "Copy the tablet's fonts to this server."}>
-                <button className="btn" disabled={busy || link.fits === false} onClick={fetchFonts}>Fetch fonts</button>
-              </Row>
-              <Row name="Unlink" desc="Takes this server's key off the tablet.">
-                <button className="btn danger" disabled={busy} onClick={unlink}>Unlink</button>
-              </Row>
-            </>
-          )}
-        </Group>
+            <Row name="Fonts" desc={link.fontsStale ? "The tablet's OS changed: fetch again." : "Copy the tablet's fonts to this server."}>
+              <button className="btn" disabled={busy || link.fits === false} onClick={fetchFonts}>Fetch fonts</button>
+            </Row>
+          </Group>
+
+          <Interface link={link} busy={busy} onTripletap={link.current && link.fits !== false ? installTripletap : undefined} />
+          <OsGroup system={link.system} />
+
+          <Group heading="Link">
+            {!link.current && (
+              <PieceRow name="Dispatcher" piece={link.pieces?.dispatcher || { state: "update", pinned: "" }} extra="Then everything above installs from here." busy={busy} onRun={() => setLinking(true)} />
+            )}
+            <Row name="Check link" desc="Reads the tablet's state again.">
+              <button className="btn" disabled={busy} onClick={checkLink}>Check link</button>
+            </Row>
+            <Row name="Unlink" desc="Takes this server's key off the tablet.">
+              <button className="btn danger" disabled={busy} onClick={unlink}>Unlink</button>
+            </Row>
+          </Group>
+        </>
       )}
 
       <Group heading="Device">

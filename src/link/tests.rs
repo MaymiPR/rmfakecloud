@@ -161,6 +161,7 @@ impl Tablet {
                     st.restarted += 2;
                     (0, format!("homecloud-link proxy installed {}\n", if st.mods.is_empty() { "yes" } else { st.mods }), String::new())
                 }
+                "system" => (0, "homecloud-link system os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 autoupdate=on engine=active mods=yes xovi=yes xoviversion=0.3.3-r3 qrr=yes qrrversion=19.0.1-r1 appload=no apploadversion= hashtab=yes vellum=no vellumversion= vellumos=\n".into(), String::new()),
                 "pieces" => {
                     let st = self.state.lock().unwrap();
                     let homecloud = st.patches.iter().rev().find(|(n, _)| n == "homecloud-3.29.qmd").map_or("none".to_string(), |(_, b)| super::proxy::sha256(b.as_bytes()));
@@ -333,6 +334,8 @@ async fn a_tablet_is_linked_checked_and_unlinked() {
     }
     let checked = links.check(DEVICE).await.unwrap();
     assert!(checked.linked && checked.board == "reMarkable Chiappa", "the board is kept: {checked:?}");
+    assert_eq!((checked.system.get("mods").map(String::as_str), checked.system.get("qrrversion").map(String::as_str), checked.system.get("appload").map(String::as_str)), (Some("yes"), Some("19.0.1-r1"), Some("no")), "Check link reads what the system is doing: {:?}", checked.system);
+    assert!(!checked.system.contains_key("vellumversion"), "what the tablet could not read is left out");
     assert_eq!(crate::product::name("remarkable", DEVICE, &links.info(DEVICE).unwrap().board), "reMarkable Paper Pro Move");
     assert_eq!(links.all().len(), 1);
 
@@ -474,6 +477,9 @@ fn the_software_version_is_read_and_checked() {
     assert_eq!(version_of("IMG_VERSION=3.29.1.0").as_deref(), Some("3.29.1.0"));
     assert!(version_of("VERSION_ID=6.0").is_none());
     assert!(supported("3.29.1.0") && !supported("3.30.0.1") && !supported(""));
+    let sys = system_of("homecloud-link system os=3.29.1.0 active=/dev/mmcblk0p3 next=none pending=0 xoviversion= mods=yes\n").unwrap();
+    assert_eq!(sys.into_iter().collect::<Vec<_>>(), [("active".into(), "/dev/mmcblk0p3".into()), ("mods".into(), "yes".into()), ("os".into(), "3.29.1.0".into()), ("pending".into(), "0".into())], "what the tablet could not read is left out");
+    assert_eq!(system_of("something else"), None);
     assert_eq!(patches_for(), "3.29");
 }
 
@@ -1250,4 +1256,17 @@ fn walkdir(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         }
     }
     out
+}
+
+#[test]
+fn the_system_action_only_reads() {
+    let block = DISPATCHER.split("\n    system)\n").nth(1).unwrap().split("\n        ;;\n").next().unwrap();
+    // its commands, not its comments
+    let block: String = block.lines().filter(|l| !l.trim_start().starts_with('#')).collect::<Vec<_>>().join("\n");
+    for word in ["rm ", "mv ", "cp ", "dd ", "tee", " >", ">>", "systemctl stop", "systemctl start", "systemctl restart", "mask", "--switch", "09-swupdate-args", "swupdate", "mount", "kill", "reboot", "echo 1"] {
+        assert!(!block.contains(word), "the system action has {word:?}");
+    }
+    for read in ["rootdev --active", "rootdev --next-boot", "swu_status", "AutoUpdate", "is-active update-engine", "/proc/$p/maps", "apk/db/installed", "state/osver"] {
+        assert!(block.contains(read), "the system action reads {read:?}");
+    }
 }
