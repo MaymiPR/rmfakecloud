@@ -42,6 +42,12 @@ if curl -fsSL --retry 3 --retry-all-errors -o "$tmp/entry" "$entry"; then
     echo "ok   $entry"
     got=$(sha256sum "$tmp/entry" | cut -d' ' -f1)
     if [ "$got" = "$sum" ]; then echo "ok   sha256 $sum"; else echo "FAIL sha256 $got, the pin says $sum"; rc=1; fi
+    # each brace the entry opens outside its strings and comments it closes: one too many and qmldiff drops the file
+    if awk '{ gsub(/"([^"\\]|\\.)*"/, ""); sub(/\/\/.*/, ""); o += gsub(/\{/, "{"); c += gsub(/\}/, "}"); if (c > o) { print "line " NR; exit 1 } } END { exit (o != c) }' "$tmp/entry"; then
+        echo "ok   the entry closes each brace it opens"
+    else
+        echo "FAIL the entry's braces do not balance"; rc=1
+    fi
     for p in $props; do
         if grep -q "\\.$p\\b" "$tmp/entry"; then echo "ok   the entry reads $p"; else echo "FAIL the entry does not read $p, which config.qml holds"; rc=1; fi
     done

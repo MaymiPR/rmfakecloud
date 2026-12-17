@@ -33,13 +33,14 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 15;
+pub const DISPATCHER_VERSION: u32 = 16;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
 /// the integrations' clients, 13 keeps a crash of the interface on its way out from rebooting the tablet, 14 clears
-/// the masks of a run that was killed before it could, and 15 writes the cloud patches' own config.qml.
-pub const CURRENT_DISPATCHER: u32 = 15;
+/// the masks of a run that was killed before it could, 15 writes the cloud patches' own config.qml, and 16 says what
+/// of each piece is installed and removes the icons rMObsidian's menu entry no longer uses.
+pub const CURRENT_DISPATCHER: u32 = 16;
 /// The oldest dispatcher a link still works with: Check link and Fetch templates need no more. An action that needs
 /// a newer one says so (`Action::needs`).
 const OLDEST_DISPATCHER: u32 = 2;
@@ -121,6 +122,8 @@ pub fn check_write(path: &str) -> Result<(), String> {
 pub enum Step {
     /// A file written (or changed) on the tablet.
     Write { path: String, what: String },
+    /// A file removed from the tablet, under the same places as a write.
+    Remove { path: String, what: String },
     /// Files read from the tablet; nothing there changes.
     Read { path: String, what: String },
     /// What is kept on this server.
@@ -141,7 +144,7 @@ impl Plan {
     /// Every write of the plan is allowed; one that is not fails the whole plan before anything runs.
     pub fn check(&self) -> Result<(), String> {
         self.steps.iter().try_for_each(|s| match s {
-            Step::Write { path, .. } => check_write(path),
+            Step::Write { path, .. } | Step::Remove { path, .. } => check_write(path),
             Step::Read { .. } | Step::Keep { .. } | Step::Restart { .. } | Step::Run { .. } => Ok(()),
         })
     }
@@ -286,7 +289,9 @@ impl Action {
             // from rebooting the tablet, and 14 clears what a killed run left of that, so every action that starts the
             // interface needs it
             Action::FetchFonts => 8,
-            Action::Restart | Action::Reapply | Action::InstallTripletap | Action::InstallObsidian | Action::InstallPaprika => 14,
+            Action::Restart | Action::Reapply | Action::InstallTripletap | Action::InstallPaprika => 14,
+            // 16 says which Home cloud patch the tablet has, which rMObsidian's menu entry needs, and removes its old icons
+            Action::InstallObsidian => 16,
             // 15 writes the cloud patches' own config.qml, which both write with the patches
             Action::InstallPatches | Action::Pair => 15,
         }
@@ -358,8 +363,8 @@ impl Action {
                 steps: vec![
                     Step::Write { path: format!("{XOVI_PATCHES}/{}", clients::RMOBSIDIAN_FILE), what: format!("rMObsidian's menu entry from github.com/MaymiPR, at commit {}", &clients::RMOBSIDIAN_REF[..8]) },
                     Step::Write { path: format!("{}/config.qml", clients::RMOBSIDIAN_DIR), what: "this server's address and a new token; the token before stops working".into() },
-                    Step::Write { path: format!("{}/archive-cloud.svg", clients::RMOBSIDIAN_DIR), what: "an icon of the More menu".into() },
-                    Step::Write { path: format!("{}/archive-server.svg", clients::RMOBSIDIAN_DIR), what: "an icon of the More menu".into() },
+                    Step::Remove { path: format!("{}/archive-cloud.svg", clients::RMOBSIDIAN_DIR), what: "an icon the menu entry no longer uses".into() },
+                    Step::Remove { path: format!("{}/archive-server.svg", clients::RMOBSIDIAN_DIR), what: "an icon the menu entry no longer uses".into() },
                     Step::Restart { what: "xovi's start, so the menu entry loads; refused while the interface fails by itself".into() },
                 ],
             },
@@ -1210,13 +1215,19 @@ impl Links {
                 }
                 Action::InstallObsidian => {
                     steady(&mut conn).await?;
-                    let entry = clients::rmobsidian().await.map_err(LinkError::Failed)?;
-                    let mut files: Vec<(String, Vec<u8>)> = vec![(format!("rmobsidian/{}", clients::RMOBSIDIAN_FILE), entry)];
-                    files.extend(clients::ICONS.iter().map(|(name, svg)| (format!("rmobsidian/{name}"), svg.as_bytes().to_vec())));
-                    for (name, body) in &files {
-                        client_file(&mut conn, name, body).await?;
+                    // the menu entry runs on the Home cloud patch's pieces: this server's own must be there first
+                    if pieces(&mut conn).await?.get("homecloud").map(String::as_str) != Some(homecloud_sum().as_str()) {
+                        return Err(LinkError::Refused("Send to vault needs this server's Home cloud patch: Install patches on the tablet's page first".into()));
                     }
+                    let entry = clients::rmobsidian().await.map_err(LinkError::Failed)?;
+                    client_file(&mut conn, &format!("rmobsidian/{}", clients::RMOBSIDIAN_FILE), &entry).await?;
                     client_config(&mut conn, "rmobsidian/config.qml", input).await?;
+                    for name in clients::OLD_ICONS {
+                        let out = conn.run(&format!("client-remove rmobsidian/{name}"), b"").await?;
+                        if out.code != Some(0) {
+                            return Err(LinkError::Failed(format!("the tablet did not remove {name}: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))));
+                        }
+                    }
                     let mods = restart(&mut conn, "the menu entry is installed").await?;
                     info.obsidian = clients::RMOBSIDIAN_REF[..8].to_string();
                     self.save(device, &info)?;
@@ -1371,6 +1382,19 @@ async fn patch(conn: &mut Conn) -> Result<Vec<String>, LinkError> {
         written.push(format!("{XOVI_PATCHES}/{name}"));
     }
     Ok(written)
+}
+
+/// What of each piece the link puts on the tablet is installed there, by name: the sha256 of its main file, triple-tap's
+/// version, or "none".
+pub(crate) async fn pieces(conn: &mut Conn) -> Result<std::collections::BTreeMap<String, String>, LinkError> {
+    let out = conn.run("pieces", b"").await?;
+    let said = out.stdout.trim().strip_prefix("homecloud-link pieces").filter(|_| out.code == Some(0)).ok_or_else(|| LinkError::Failed("the tablet did not say what it has installed".into()))?;
+    Ok(said.split_whitespace().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect())
+}
+
+/// The sha256 of this server's Home cloud patch.
+pub(crate) fn homecloud_sum() -> String {
+    crate::tablet::PATCHES.iter().find(|(name, _)| *name == "homecloud-3.29.qmd").map(|(_, body)| proxy::sha256(body.as_bytes())).unwrap_or_default()
 }
 
 /// The pinned proxy installer onto the tablet, unless it has it already: true when it was written.

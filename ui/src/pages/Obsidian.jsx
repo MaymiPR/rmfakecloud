@@ -88,13 +88,6 @@ const PAGES = {
 const ALIASES = { vault: "advanced" };
 const QMD = RMOBSIDIAN.file;
 const CONFIG_DIR = "/home/root/.config/rmobsidian";
-// the icons of the two archive entries in the reMarkable's More menu, as in rMObsidian's remarkable/ folder: a cloud
-// and a server, each with an arrow into it
-const ICON_START = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke="black" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">';
-const ICONS = {
-  "archive-cloud.svg": `${ICON_START}<path d="M14 30h-1a8 8 0 0 1-1-15.94A12 12 0 0 1 35 12.5 8 8 0 0 1 36 30h-2"/><path d="M24 45V26M18.5 31.5 24 26l5.5 5.5"/></svg>\n`,
-  "archive-server.svg": `${ICON_START}<rect x="8" y="4" width="32" height="10" rx="2"/><rect x="8" y="18" width="32" height="10" rx="2"/><path d="M14 9h.01M14 23h.01"/><path d="M24 45V33M18.5 38.5 24 33l5.5 5.5"/></svg>\n`,
-};
 const QMD_DIR = "/home/root/xovi/exthome/qt-resource-rebuilder";
 
 const parentOf = (p) => (p === "" ? null : p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : null);
@@ -215,21 +208,20 @@ function MenuGuide({ hasToken, lastAsked }) {
   const [busy, setBusy] = useState(false);
   const [tablet, setTablet, at] = useTablet();
   const fetchEntry = () => fetch(RMOBSIDIAN.url).then((r) => (r.ok ? r.text() : Promise.reject(new Error(`GitHub answered ${r.status}`))));
-  // the menu entry and the icons, and with `config` a new config.qml too
+  // the menu entry, and with `config` a new config.qml too
   const get = async (config) => {
     // a file was made before, on this page or earlier: its token stops working the moment a new one is made
-    if (config && (made || hasToken) && !await confirm({ title: "Make a new config.qml?", text: "The config.qml on the reMarkable stops working: its menu entries answer \"The server refused the token\" until the new file is put in place (step 2). The menu entry and the icons stay as they are.", action: "Make a new file" })) return;
+    if (config && (made || hasToken) && !await confirm({ title: "Make a new config.qml?", text: "The config.qml on the reMarkable stops working: its menu entries answer \"The server refused the token\" until the new file is put in place (step 2). The menu entry stays as it is.", action: "Make a new file" })) return;
     setBusy(true);
     try {
       const files = {};
       if (config) files["config.qml"] = (await apiService.obsidianToken()).configQml;
-      Object.assign(files, ICONS);
       let missing = false;
       try { files[QMD] = await fetchEntry(); } catch { missing = true; }
       downloadAll(files);
       if (config) setMade(true);
       if (missing) toast.error(`${QMD} could not be fetched from GitHub. Open its link in step 1 and save it beside the other files.`);
-      else toast.success(config ? `config.qml, the two icons and ${QMD} are downloaded` : `The two icons and ${QMD} are downloaded`);
+      else toast.success(config ? `config.qml and ${QMD} are downloaded` : `${QMD} is downloaded`);
     } catch (e) {
       toast.error(reason(e));
     }
@@ -237,8 +229,8 @@ function MenuGuide({ hasToken, lastAsked }) {
   };
   const commands = [
     `ssh ${at} "mkdir -p ${CONFIG_DIR} ${QMD_DIR}"`,
-    `scp config.qml archive-cloud.svg archive-server.svg ${QMD} ${at}:/tmp/`,
-    `ssh ${at} "cd /tmp && mv config.qml archive-cloud.svg archive-server.svg ${CONFIG_DIR}/ && chmod 600 ${CONFIG_DIR}/config.qml && mv ${QMD} ${QMD_DIR}/"`,
+    `scp config.qml ${QMD} ${at}:/tmp/`,
+    `ssh ${at} "cd /tmp && mv config.qml ${CONFIG_DIR}/ && chmod 600 ${CONFIG_DIR}/config.qml && mv ${QMD} ${QMD_DIR}/"`,
   ].join("\n");
   const has = hasToken || made;
   const state = lastAsked
@@ -246,12 +238,12 @@ function MenuGuide({ hasToken, lastAsked }) {
     : has ? "A config.qml was made. The reMarkable has not asked since this server started." : "Not set up.";
   return (
     <Guide heading="Menu entries" state={state} done={!!lastAsked}
-      intro={<p>Adds <strong>Convert to notebook</strong>, <strong>Convert to PDF</strong>, <strong>Send to vault as PDF</strong>, <strong>Send to vault as PNG</strong> and <strong>Archive to server</strong> to a document's More menu, for the reMarkable's software {RMOBSIDIAN.software} with xovi and qt-resource-rebuilder. Without it, tag a document <strong>Edit</strong> for a notebook.</p>}>
+      intro={<p>Adds <strong>Convert to notebook</strong>, <strong>Convert to PDF</strong>, <strong>Send to vault as PDF</strong>, <strong>Send to vault as PNG</strong> to a document's More menu, for the reMarkable's software {RMOBSIDIAN.software} with xovi, qt-resource-rebuilder and this server's Home cloud patch (Devices, Install patches). Without it, tag a document <strong>Edit</strong> for a notebook.</p>}>
       <Step n={1} name="Download the files" done={has}
-        desc={<>config.qml (this server's address and a token), two icons and <a href={RMOBSIDIAN.url} target="_blank" rel="noopener noreferrer">{QMD}</a> at commit <code>{RMOBSIDIAN.ref.slice(0, 8)}</code>. A new config.qml stops the old one.</>}>
+        desc={<>config.qml (this server's address and a token) and <a href={RMOBSIDIAN.url} target="_blank" rel="noopener noreferrer">{QMD}</a> at commit <code>{RMOBSIDIAN.ref.slice(0, 8)}</code>. A new config.qml stops the old one.</>}>
         {has
           ? <>
-            <button type="button" className="btn" disabled={busy} onClick={() => get(false)}><Icon name="download" />Download the menu entry and icons</button>
+            <button type="button" className="btn" disabled={busy} onClick={() => get(false)}><Icon name="download" />Download the menu entry</button>
             <button type="button" className="btn" disabled={busy} onClick={() => get(true)}>Make a new config.qml</button>
           </>
           : <button type="button" className="btn primary" disabled={busy} onClick={() => get(true)}><Icon name="download" />Download the files</button>}

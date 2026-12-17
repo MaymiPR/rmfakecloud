@@ -10,8 +10,8 @@ use std::time::Duration;
 
 /// rMObsidian's menu entry for the software 3.29: its file, the commit it is fetched at, and its sha256.
 pub const RMOBSIDIAN_FILE: &str = "rmobsidian-3.29.qmd";
-pub const RMOBSIDIAN_REF: &str = "7e2981fb9cc8286002ec7bd998ae78100d5fdea79406e75dd147849977f2cc43";
-pub const RMOBSIDIAN_SHA256: &str = "e1c9774bea71aa751358326edf520e18b5465a3f244544755395adf0d02dda27";
+pub const RMOBSIDIAN_REF: &str = "25641b3d4245e612fd40eea2d378e8ae947efcc90e26c1aef598de460441bede";
+pub const RMOBSIDIAN_SHA256: &str = "9b377eab6e900cc59e131988397dd0858e0bb3088394e82642f8df0bf6a31733";
 /// rMPaprika's app for AppLoad: the release's zip and its sha256, and the files taken from it with theirs.
 pub const RMPAPRIKA_ZIP_SHA256: &str = "30ecb6891f57f7bb93898087f663d4bebb8237639a01b1de2939173903101f3d";
 pub const RMPAPRIKA_APP: &[(&str, &str)] = &[
@@ -25,19 +25,9 @@ pub const RMPAPRIKA_DIR: &str = "/home/root/.config/rmpaprika";
 pub const APPLOAD_DIR: &str = "/home/root/xovi/exthome/appload/rmpaprika";
 pub const SIDEBAR_QML: &str = "/home/root/.local/share/rmpaprika/rmpaprika.qml";
 
-/// The icons of the two archive entries in the More menu, as the Obsidian page offers them for the manual setup.
-pub const ICONS: &[(&str, &str)] = &[
-    ("archive-cloud.svg", concat!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke="black" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">"#,
-        r#"<path d="M14 30h-1a8 8 0 0 1-1-15.94A12 12 0 0 1 35 12.5 8 8 0 0 1 36 30h-2"/><path d="M24 45V26M18.5 31.5 24 26l5.5 5.5"/></svg>"#,
-        "\n"
-    )),
-    ("archive-server.svg", concat!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke="black" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">"#,
-        r#"<rect x="8" y="4" width="32" height="10" rx="2"/><rect x="8" y="18" width="32" height="10" rx="2"/><path d="M14 9h.01M14 23h.01"/><path d="M24 45V33M18.5 38.5 24 33l5.5 5.5"/></svg>"#,
-        "\n"
-    )),
-];
+/// The icons of rMObsidian's archive entry before the Home cloud patch took it over: removed from the tablet when the
+/// menu entry is installed.
+pub const OLD_ICONS: &[&str] = &["archive-cloud.svg", "archive-server.svg"];
 
 const LARGEST: usize = 4 << 20;
 
@@ -149,17 +139,15 @@ mod tests {
     #[test]
     fn the_dispatcher_and_the_web_ui_place_and_pin_the_same_files() {
         let dispatcher = include_str!("../../tablet/link.sh");
-        for name in ["rmobsidian/config.qml", "rmobsidian/archive-cloud.svg", "rmobsidian/archive-server.svg", "rmpaprika/config.qml", "rmpaprika/rmpaprika.qml"] {
+        for name in ["rmobsidian/config.qml", "rmpaprika/config.qml", "rmpaprika/rmpaprika.qml"] {
             assert!(dispatcher.contains(name), "tablet/link.sh does not place {name}");
         }
         for (name, _) in RMPAPRIKA_APP {
             assert!(dispatcher.contains(&format!("rmpaprika/{name}")), "tablet/link.sh does not place {name}");
         }
         assert!(dispatcher.contains(&format!("rmobsidian/{RMOBSIDIAN_FILE}")));
-        let page = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/src/pages/Obsidian.jsx")).unwrap();
-        for (name, svg) in ICONS {
-            let body = svg.split_once('>').unwrap().1.trim_end().trim_end_matches("</svg>");
-            assert!(page.contains(body), "the Obsidian page draws {name} differently");
+        for name in OLD_ICONS {
+            assert!(dispatcher.contains(&format!("rmobsidian/{name}) rm -f")) || dispatcher.contains(&format!("rmobsidian/{name} |")), "tablet/link.sh does not remove {name}");
         }
         let pins = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/src/ui/clientFiles.js")).unwrap();
         assert!(pins.contains(RMOBSIDIAN_REF) && pins.contains(RMOBSIDIAN_SHA256) && pins.contains(RMOBSIDIAN_FILE));
@@ -168,7 +156,7 @@ mod tests {
     #[test]
     fn what_is_installed_is_read_from_the_sums() {
         let ours = format!("homecloud-link clients {RMOBSIDIAN_SHA256} {} none", RMPAPRIKA_APP[0].1);
-        assert_eq!(installed(&ours), Some(("7e2981fb".into(), crate::tablet::RMPAPRIKA_VERSION.into())));
+        assert_eq!(installed(&ours), Some(("25641b3d".into(), crate::tablet::RMPAPRIKA_VERSION.into())));
         assert_eq!(installed("homecloud-link clients none none none"), Some((String::new(), String::new())));
         let other = format!("homecloud-link clients {} none {}", "0".repeat(64), "1".repeat(64));
         assert_eq!(installed(&other), Some(("another version".into(), crate::tablet::RMPAPRIKA_VERSION.into())));

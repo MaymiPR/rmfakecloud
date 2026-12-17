@@ -20,6 +20,8 @@ struct State {
     ran: Vec<(String, String)>,
     /// the patches the dispatcher wrote, by name
     patches: Vec<(String, String)>,
+    /// the files the link removed
+    removed: Vec<String>,
     /// the interface fails by itself right now
     failing: bool,
     /// the tablet reboots in the middle of a restart: its session ends without an exit status
@@ -156,6 +158,19 @@ impl Tablet {
                     // the installer's own start, then xovi's
                     st.restarted += 2;
                     (0, format!("homecloud-link proxy installed {}\n", if st.mods.is_empty() { "yes" } else { st.mods }), String::new())
+                }
+                "pieces" => {
+                    let st = self.state.lock().unwrap();
+                    let homecloud = st.patches.iter().rev().find(|(n, _)| n == "homecloud-3.29.qmd").map_or("none".to_string(), |(_, b)| super::proxy::sha256(b.as_bytes()));
+                    (0, format!("homecloud-link pieces homecloud={homecloud} pairing=none rmobsidian=none rmpaprika=none sidebar=none installer=none tripletap=none\n"), String::new())
+                }
+                c if c.starts_with("client-remove ") => {
+                    let name = c.split(' ').nth(1).unwrap_or("").to_string();
+                    if !["rmobsidian/archive-cloud.svg", "rmobsidian/archive-server.svg"].contains(&name.as_str()) {
+                        return (2, String::new(), "homecloud-link: not a file the link removes\n".into());
+                    }
+                    self.state.lock().unwrap().removed.push(name.clone());
+                    (0, format!("homecloud-link removed {name}\n"), String::new())
                 }
                 c if c.starts_with("patch ") => {
                     let mut words = c.split(' ').skip(1);
@@ -831,21 +846,28 @@ async fn the_integrations_clients_are_installed_with_a_new_token_kept_once_the_t
     assert_eq!(links.run(DEVICE, Action::InstallObsidian, &input).await.unwrap_err(), LinkError::Failing);
     assert!(state.lock().unwrap().clients.is_empty() && *kept.lock().unwrap() == 0);
     state.lock().unwrap().failing = false;
-    // rMObsidian's menu entry, its icons and config.qml, then a restart through xovi's start
+    // without this server's Home cloud patch on the tablet, refused before anything is written
+    assert!(matches!(links.run(DEVICE, Action::InstallObsidian, &input).await.unwrap_err(), LinkError::Refused(e) if e.contains("Install patches")));
+    assert!(state.lock().unwrap().clients.is_empty() && *kept.lock().unwrap() == 0);
+    let cloud = Input { cloud_url: "https://cloud.example.com".into(), uid: "admin".into(), ..Input::default() };
+    links.run(DEVICE, Action::InstallPatches, &cloud).await.unwrap();
+    state.lock().unwrap().clients.clear();
+    // rMObsidian's menu entry and config.qml, the icons it no longer uses removed, then a restart through xovi's start
     let done = links.run(DEVICE, Action::InstallObsidian, &input).await.unwrap();
-    assert_eq!((done["obsidian"].as_str(), done["mods"].as_bool()), (Some("7e2981fb"), Some(true)));
+    assert_eq!((done["obsidian"].as_str(), done["mods"].as_bool()), (Some("25641b3d"), Some(true)));
     {
         let st = state.lock().unwrap();
         let names: Vec<_> = st.clients.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["rmobsidian/rmobsidian-3.29.qmd", "rmobsidian/archive-cloud.svg", "rmobsidian/archive-server.svg", "rmobsidian/config.qml"]);
-        assert_eq!(st.clients[3].1, b"made up config");
+        assert_eq!(names, ["rmobsidian/rmobsidian-3.29.qmd", "rmobsidian/config.qml"]);
+        assert_eq!(st.clients[1].1, b"made up config");
+        assert_eq!(st.removed, ["rmobsidian/archive-cloud.svg", "rmobsidian/archive-server.svg"]);
         assert_eq!(st.restarted, 1);
     }
     assert_eq!(*kept.lock().unwrap(), 1, "the token is kept once the tablet has the config.qml");
     // rMPaprika: the app for AppLoad, the sidebar entry and config.qml
     let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
     assert_eq!((done["appload"].as_bool(), done["sidebar"].as_bool(), done["paprika"].as_str()), (Some(true), Some(true), Some(crate::tablet::RMPAPRIKA_VERSION)));
-    assert_eq!(state.lock().unwrap().clients.len(), 4 + 6);
+    assert_eq!(state.lock().unwrap().clients.len(), 2 + 6);
     // without AppLoad the sidebar entry alone opens the app
     state.lock().unwrap().no_appload = true;
     let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
@@ -1129,7 +1151,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(at("home/root/.config/homecloud/config.qml")).unwrap().permissions().mode() & 0o777, 0o600);
     }
-    for name in ["rmobsidian/../../.ssh/authorized_keys", "rmpaprika/other.qml", "../link.sh", "homecloud/pair-code", "homecloud/other.qml"] {
+    for name in ["rmobsidian/../../.ssh/authorized_keys", "rmpaprika/other.qml", "../link.sh", "homecloud/pair-code", "homecloud/other.qml", "rmobsidian/archive-cloud.svg"] {
         assert_eq!(run_with(&format!("client-file {name} {}", super::proxy::sha256(b"x")), "", b"x").0, Some(2), "{name}");
     }
     // the app for AppLoad only where AppLoad is
@@ -1140,6 +1162,23 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert!(at("home/root/xovi/exthome/appload/rmpaprika/icon.png").exists());
     // what is installed: the sum of each client's main file, or none
     assert_eq!(run("clients", "").1, format!("homecloud-link clients {} none none", super::proxy::sha256(entry)));
+    // what of each piece is there, by name
+    let said = run("pieces", "").1;
+    let pieces: Vec<(&str, &str)> = said.strip_prefix("homecloud-link pieces ").unwrap().split(' ').map(|kv| kv.split_once('=').unwrap()).collect();
+    let keys: Vec<&str> = pieces.iter().map(|(k, _)| *k).collect();
+    assert_eq!(keys, ["homecloud", "pairing", "rmobsidian", "rmpaprika", "sidebar", "installer", "tripletap"], "{said}");
+    let rmobsidian = super::proxy::sha256(entry);
+    assert!(pieces.contains(&("homecloud", "none")) && pieces.contains(&("rmobsidian", rmobsidian.as_str())) && pieces.contains(&("rmpaprika", "none")), "{said}");
+    // the icons rMObsidian's entry no longer uses go, and nothing else can be removed
+    std::fs::create_dir_all(at("home/root/.config/rmobsidian")).unwrap();
+    std::fs::write(at("home/root/.config/rmobsidian/archive-cloud.svg"), "old").unwrap();
+    assert_eq!(run("client-remove rmobsidian/archive-cloud.svg", "").1, "homecloud-link removed rmobsidian/archive-cloud.svg");
+    assert!(!at("home/root/.config/rmobsidian/archive-cloud.svg").exists());
+    assert_eq!(run("client-remove rmobsidian/archive-server.svg", "").0, Some(0), "one that is not there is no error");
+    for name in ["rmobsidian/config.qml", "rmobsidian/../../.ssh/authorized_keys", "../link.sh"] {
+        assert_eq!(run(&format!("client-remove {name}"), "").0, Some(2), "{name}");
+    }
+    assert!(at("home/root/.config/rmpaprika/config.qml").exists());
     // without xovi: a plain restart, the limit reset first
     xovi_start(false);
     let (code, said, log) = run("restart", "");
