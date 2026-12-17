@@ -1,0 +1,446 @@
+//! The package manager against a fake index (`testdata/APKINDEX`, signed with a key made for these tests only, whose
+//! private half was thrown away) and a fake tablet that answers the link's Vellum actions as the dispatcher does.
+
+use super::index::{self, Package};
+use super::resolve::World;
+use super::tablet;
+use super::*;
+use crate::link::{LinkError, Output};
+use std::collections::BTreeMap;
+
+const TEXT: &str = include_str!("testdata/APKINDEX");
+const SIGNED: &[u8] = include_bytes!("testdata/APKINDEX.tar.gz");
+const TEST_KEY: &str = include_str!("testdata/test.rsa.pub");
+const MOVE: &str = "reMarkable Chiappa";
+
+fn packages() -> Vec<Package> {
+    index::parse(TEXT)
+}
+
+fn installed(list: &[(&str, &str)]) -> BTreeMap<String, String> {
+    list.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect()
+}
+
+fn base() -> Vec<(&'static str, &'static str)> {
+    vec![("vellum", "0.3.3-r0"), ("mount-utils", "1.2.0-r1"), ("remarkable-os", "3.29.1.0-r0"), ("rmppmove", "1.0.0-r0")]
+}
+
+fn world_of<'a>(p: &'a [Package], os: &str, have: &[(&str, &str)], world: &[&str]) -> World<'a> {
+    World::new(p, os, MOVE, &installed(have), &world.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+}
+
+fn steps(plan: &resolve::Plan) -> Vec<String> {
+    plan.steps.iter().map(|s| format!("{} {} {}", s.verb, s.name, if s.to.is_empty() { &s.from } else { &s.to })).collect()
+}
+
+#[test]
+fn the_signed_index_verifies_and_reads() {
+    let p = index::verify(SIGNED, "test.rsa.pub", TEST_KEY).unwrap();
+    assert_eq!(p.len(), packages().len());
+    assert_eq!(p, packages());
+    let appload = p.iter().find(|x| x.name == "appload" && x.version == "0.6.0-r2").unwrap();
+    assert_eq!(appload.provides[0].name, "launcher");
+    assert_eq!(appload.license, "GPL-3.0");
+}
+
+#[test]
+fn an_index_that_does_not_verify_is_not_read() {
+    // one byte of the signed part changed
+    let mut bad = SIGNED.to_vec();
+    let n = bad.len();
+    bad[n - 20] ^= 1;
+    assert!(index::verify(&bad, "test.rsa.pub", TEST_KEY).is_err());
+    // signed by another key than the one asked for
+    assert!(index::verify(SIGNED, index::KEY_NAME, index::KEY).unwrap_err().contains("not signed with"));
+    // the right name, another key
+    assert!(index::verify(SIGNED, "test.rsa.pub", index::KEY).unwrap_err().contains("does not verify"));
+    assert!(index::verify(b"not a gzip file", "test.rsa.pub", TEST_KEY).is_err());
+}
+
+#[test]
+fn vellums_key_is_the_one_pinned() {
+    use sha2::Digest;
+    assert_eq!(hex::encode(sha2::Sha256::digest(index::KEY.as_bytes())), index::KEY_SHA256);
+}
+
+#[test]
+fn package_names_are_checked() {
+    assert!(valid_name("qt-resource-rebuilder") && valid_name("zig-doc") && valid_name("a.b+c_d"));
+    assert!(!valid_name("") && !valid_name("-rf") && !valid_name("a b") && !valid_name("a;b") && !valid_name("../x") && !valid_name(&"a".repeat(65)));
+}
+
+#[test]
+fn an_install_brings_its_dependencies_in_order() {
+    let p = packages();
+    let w = world_of(&p, "3.29.1.0", &base(), &["vellum", "mount-utils"]);
+    let plan = w.install("appload");
+    assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+    assert_eq!(steps(&plan), ["add xovi 0.3.3-r3", "add xovi-extensions 19.0.1-r1", "add qt-resource-rebuilder 19.0.1-r1", "add appload 0.6.0-r2"]);
+    assert_eq!(plan.steps[0].why, "xovi-extensions needs it");
+    assert_eq!(plan.steps[3].why, "");
+}
+
+#[test]
+fn the_newest_version_for_the_tablets_software_is_chosen() {
+    let p = packages();
+    let w = world_of(&p, "3.27.3.0", &base(), &[]);
+    assert_eq!(w.install("appload").steps.last().unwrap().to, "0.5.3-r3");
+    // too new for one, too old for the other
+    let w = world_of(&p, "3.30.0.0", &base(), &[]);
+    let plan = w.install("appload");
+    assert_eq!(plan.problems, ["appload needs software 3.28 or later and before 3.30; the tablet has 3.30.0.0"]);
+}
+
+#[test]
+fn a_package_not_for_this_tablet_says_why() {
+    let p = packages();
+    let w = world_of(&p, "3.29.1.0", &base(), &[]);
+    assert_eq!(w.install("framebuffer-spy").problems, ["framebuffer-spy needs software before 3.29; the tablet has 3.29.1.0"]);
+    assert_eq!(w.install("big-screen-mod").problems, ["big-screen-mod not for the Paper Pro Move"]);
+    assert_eq!(w.install("nothing-of-the-kind").problems, ["Vellum does not offer nothing-of-the-kind"]);
+}
+
+#[test]
+fn a_dependency_already_there_is_not_added_again() {
+    let p = packages();
+    let mut have = base();
+    have.extend([("xovi", "0.3.3-r3"), ("xovi-extensions", "19.0.1-r1")]);
+    let plan = world_of(&p, "3.29.1.0", &have, &[]).install("qt-resource-rebuilder");
+    assert_eq!(steps(&plan), ["add qt-resource-rebuilder 19.0.1-r1"]);
+    // too old: upgraded with it
+    let mut have = base();
+    have.push(("xovi", "0.3.1-r0"));
+    let plan = world_of(&p, "3.29.1.0", &have, &[]).install("xovi-extensions");
+    assert_eq!(steps(&plan), ["upgrade xovi 0.3.3-r3", "add xovi-extensions 19.0.1-r1"]);
+}
+
+#[test]
+fn a_provided_name_is_met_by_a_package_that_provides_it() {
+    let p = packages();
+    let plan = world_of(&p, "3.29.1.0", &base(), &[]).install("launcherctl");
+    assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+    assert!(steps(&plan).contains(&"add appload 0.6.0-r2".to_string()));
+    assert_eq!(plan.steps.iter().find(|s| s.name == "appload").unwrap().why, "launcherctl needs it");
+}
+
+#[test]
+fn packages_that_exclude_each_other_are_refused() {
+    let p = packages();
+    let mut have = base();
+    have.extend([("xovi", "0.3.3-r3"), ("tripletap", "1.1.1-r1")]);
+    let plan = world_of(&p, "3.29.1.0", &have, &[]).install("launcherctl");
+    assert_eq!(plan.problems, ["launcherctl cannot be installed together with tripletap"]);
+    // and the other way round
+    let mut have = base();
+    have.extend([("xovi", "0.3.3-r3"), ("xovi-extensions", "19.0.1-r1"), ("qt-resource-rebuilder", "19.0.1-r1"), ("appload", "0.6.0-r2"), ("launcherctl", "1.0.0-r0")]);
+    let plan = world_of(&p, "3.29.1.0", &have, &[]).install("tripletap");
+    assert_eq!(plan.problems, ["launcherctl cannot be installed together with tripletap"]);
+}
+
+#[test]
+fn the_models_part_comes_by_itself() {
+    let p = packages();
+    let plan = world_of(&p, "3.29.1.0", &base(), &[]).install("vnsee-qtfb");
+    assert_eq!(steps(&plan).last().unwrap(), "auto vnsee-qtfb-rmppm 1.1.0-r1");
+    // not on another model
+    let plan = World::new(&p, "3.29.1.0", "reMarkable Ferrari", &installed(&base()), &[]).install("vnsee-qtfb");
+    assert!(!steps(&plan).iter().any(|s| s.starts_with("auto")));
+}
+
+fn appload_stack() -> Vec<(&'static str, &'static str)> {
+    let mut have = base();
+    have.extend([("xovi", "0.3.3-r3"), ("xovi-extensions", "19.0.1-r1"), ("qt-resource-rebuilder", "19.0.1-r1"), ("appload", "0.6.0-r2"), ("tripletap", "1.1.1-r1")]);
+    have
+}
+
+#[test]
+fn a_removal_takes_what_needs_it_first() {
+    let p = packages();
+    let w = world_of(&p, "3.29.1.0", &appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);
+    let plan = w.remove("xovi");
+    assert!(plan.problems.is_empty());
+    let order: Vec<&str> = plan.steps.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(order.last(), Some(&"xovi"));
+    let at = |n: &str| order.iter().position(|o| *o == n).unwrap();
+    assert!(at("appload") < at("qt-resource-rebuilder") && at("qt-resource-rebuilder") < at("xovi-extensions") && at("xovi-extensions") < at("xovi"));
+    assert!(at("tripletap") < at("xovi"));
+    assert_eq!(plan.steps[at("xovi-extensions")].why, "it needs xovi");
+    // a leaf goes alone, and what came only for it is said
+    let plan = w.remove("appload");
+    assert_eq!(steps(&plan), ["remove appload 0.6.0-r2"]);
+    assert_eq!(plan.notes, ["Vellum also removes qt-resource-rebuilder, which nothing else needs", "Vellum also removes xovi-extensions, which nothing else needs"]);
+}
+
+#[test]
+fn vellum_itself_stays() {
+    let p = packages();
+    let w = world_of(&p, "3.29.1.0", &appload_stack(), &[]);
+    assert_eq!(w.remove("vellum").problems, ["vellum is part of Vellum and stays"]);
+    assert_eq!(w.remove("tailscale").problems, ["tailscale is not installed"]);
+}
+
+#[test]
+fn upgrades_are_found_and_planned() {
+    let p = packages();
+    let mut have = base();
+    have.extend([("tailscale", "1.100.0-r0"), ("xovi", "0.3.3-r3")]);
+    let w = world_of(&p, "3.29.1.0", &have, &[]);
+    assert_eq!(w.upgrade_of("tailscale").map(|x| x.version.as_str()), Some("1.104.5-r1"));
+    assert!(w.upgrade_of("xovi").is_none());
+    assert_eq!(steps(&w.upgrade(None)), ["upgrade tailscale 1.104.5-r1"]);
+    assert_eq!(w.upgrade(Some("xovi")).problems, ["xovi is the newest version this tablet can take"]);
+}
+
+fn state_text(have: &[(&str, &str)], world: &[&str], files: &[&str]) -> String {
+    let mut s = "homecloud-link vellum-state present=yes os=3.29.1.0 osver=3.29.1.0 arch=aarch64 machine=reMarkable_Chiappa reenable=unneeded\n".to_string();
+    for (n, v) in have {
+        s += &format!("installed {n} {v}\n");
+    }
+    for w in world {
+        s += &format!("world {w}\n");
+    }
+    for f in files {
+        s += &format!("{f}\n");
+    }
+    s
+}
+
+#[test]
+fn the_tablets_state_is_read() {
+    // sha1 of "abc": a9993e364706816aba3e25717850c26c9cd0d89d, as apk writes it: Q1qZk+NkcGgWq6PiVxeFDCbJzQ2J0=
+    let text = state_text(&appload_stack(), &["appload", "tripletap>=1.0"], &[
+        "file xovi Q1qZk+NkcGgWq6PiVxeFDCbJzQ2J0= a9993e364706816aba3e25717850c26c9cd0d89d home/root/xovi/xovi.so",
+        "file appload Q1qZk+NkcGgWq6PiVxeFDCbJzQ2J0= 0000000000000000000000000000000000000000 home/root/xovi/extensions.d/appload.so",
+        "file tripletap Q1qZk+NkcGgWq6PiVxeFDCbJzQ2J0= missing home/root/xovi-tripletap/main.sh",
+        "file xovi-extensions Q1qZk+NkcGgWq6PiVxeFDCbJzQ2J0= a9993e364706816aba3e25717850c26c9cd0d89d",
+        "file bad;name Q1x= missing",
+    ]);
+    let s = tablet::parse(&text).unwrap();
+    assert!(s.present);
+    assert_eq!(s.machine, "reMarkable Chiappa");
+    assert_eq!(s.installed["appload"], "0.6.0-r2");
+    assert_eq!(s.world, ["appload", "tripletap>=1.0"]);
+    assert_eq!(s.changed.iter().collect::<Vec<_>>(), ["appload", "tripletap"]);
+    assert!(tablet::parse("homecloud-link something else").is_none());
+    let none = tablet::parse("homecloud-link vellum-state present=no os=3.29.1.0\n").unwrap();
+    assert!(!none.present && none.installed.is_empty());
+}
+
+#[test]
+fn rows_carry_the_four_states() {
+    let p = packages();
+    let mut have = appload_stack();
+    have.push(("tailscale", "1.100.0-r0"));
+    let mut s = tablet::parse(&state_text(&have, &["appload"], &[])).unwrap();
+    s.changed.insert("tripletap".into());
+    let rows = Manager::rows(&p, &s);
+    let row = |n: &str| rows.iter().find(|r| r["name"] == n).unwrap().clone();
+    assert_eq!(row("appload")["state"], "installed");
+    assert_eq!(row("tailscale")["state"], "update");
+    assert_eq!(row("tailscale")["version"], "1.104.5-r1");
+    assert_eq!(row("tailscale")["installed"], "1.100.0-r0");
+    assert_eq!(row("tripletap")["state"], "changed");
+    assert_eq!(row("launcherctl")["state"], "none");
+    assert_eq!(row("launcherctl")["notWith"], json!(["tripletap"]));
+    assert_eq!(row("appload")["needs"], json!(["qt-resource-rebuilder"]));
+    assert_eq!(row("framebuffer-spy")["fits"], false);
+    assert_eq!(row("framebuffer-spy")["why"], "needs software before 3.29; the tablet has 3.29.1.0");
+    assert_eq!(row("vellum")["kept"], true);
+    // the system's own names are no rows
+    assert!(!rows.iter().any(|r| r["name"] == "remarkable-os" || r["name"] == "rmppmove"));
+}
+
+#[test]
+fn a_writing_actions_answer_is_read() {
+    let out = |code, stdout: &str| Output { code: Some(code), data: Vec::new(), stdout: stdout.into(), stderr: "homecloud-link: why".into() };
+    assert_eq!(tablet::outcome(&out(0, "(1/1) Installing x (1.0)\nOK\nhomecloud-link vellum vellum-add x code=0 ui=started\n")).unwrap(), (0, "started".to_string(), vec!["(1/1) Installing x (1.0)".to_string(), "OK".to_string()]));
+    assert_eq!(tablet::outcome(&out(0, "ERROR: unable to select packages\nhomecloud-link vellum vellum-add x code=1\n")).unwrap().0, 1);
+    assert!(tablet::outcome(&out(5, "")).unwrap_err().contains("another Vellum action"));
+    assert!(tablet::outcome(&out(6, "")).unwrap_err().contains("not installed"));
+    assert_eq!(tablet::outcome(&out(2, "")).unwrap_err(), "the tablet did not run Vellum: why");
+    // no last line: not run
+    assert!(tablet::outcome(&out(0, "something")).is_err());
+}
+
+/// A tablet with Vellum, answering the link's Vellum actions; installs as the fake index's resolver says apk would.
+struct Fake {
+    have: Mutex<Vec<(String, String)>>,
+    world: Mutex<Vec<String>>,
+    calls: Mutex<Vec<String>>,
+}
+
+impl Fake {
+    fn new(have: &[(&str, &str)], world: &[&str]) -> Arc<Fake> {
+        Arc::new(Fake {
+            have: Mutex::new(have.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()),
+            world: Mutex::new(world.iter().map(|s| s.to_string()).collect()),
+            calls: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn answer(&self, action: &str, arg: &str) -> Output {
+        self.calls.lock().unwrap().push(format!("{action} {arg}"));
+        let have: Vec<(String, String)> = self.have.lock().unwrap().clone();
+        let pairs: Vec<(&str, &str)> = have.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        let world: Vec<String> = self.world.lock().unwrap().clone();
+        let ok = |lines: &str, code: i32| Output { code: Some(0), data: Vec::new(), stdout: format!("{lines}homecloud-link vellum {action} {arg} code={code} ui=running\n"), stderr: String::new() };
+        let p = packages();
+        let w = World::new(&p, "3.29.1.0", MOVE, &installed(&pairs), &world);
+        match action {
+            tablet::STATE => {
+                let wr: Vec<&str> = world.iter().map(String::as_str).collect();
+                Output { code: Some(0), data: Vec::new(), stdout: state_text(&pairs, &wr, &[]), stderr: String::new() }
+            }
+            tablet::ADD | tablet::UPGRADE => {
+                let plan = if action == tablet::ADD { w.install(arg) } else { w.upgrade(if arg == "all" { None } else { Some(arg) }) };
+                if !plan.problems.is_empty() {
+                    return ok("ERROR: unable to select packages\n", 1);
+                }
+                let mut h = self.have.lock().unwrap();
+                for s in &plan.steps {
+                    h.retain(|(n, _)| n != &s.name);
+                    h.push((s.name.clone(), s.to.clone()));
+                }
+                if action == tablet::ADD {
+                    self.world.lock().unwrap().push(arg.to_string());
+                }
+                ok(&format!("(1/{0}) Installing {arg}\nOK: {0} packages\n", plan.steps.len()), 0)
+            }
+            tablet::DEL => {
+                if !w.remove(arg).steps.last().is_some_and(|s| s.name == arg) || w.remove(arg).steps.len() > 1 {
+                    return ok(&format!("ERROR: {arg} is still needed\n"), 1);
+                }
+                self.have.lock().unwrap().retain(|(n, _)| n != arg);
+                self.world.lock().unwrap().retain(|n| n != arg);
+                ok(&format!("(1/1) Purging {arg}\n"), 0)
+            }
+            _ => Output { code: Some(2), data: Vec::new(), stdout: String::new(), stderr: "homecloud-link: not an action of the link".into() },
+        }
+    }
+}
+
+fn manager(fake: Arc<Fake>) -> (Arc<Manager>, tempdir::Dir) {
+    let dir = tempdir::Dir::new();
+    std::fs::create_dir_all(dir.0.join("mods")).unwrap();
+    std::fs::write(dir.0.join("mods/APKINDEX-aarch64.tar.gz"), SIGNED).unwrap();
+    let runner: Runner = Arc::new(move |_device, action, arg| {
+        let fake = fake.clone();
+        Box::pin(async move { Ok::<_, LinkError>(fake.answer(action, &arg)) })
+    });
+    // an address that answers nothing: the index kept here is the one used
+    let m = Manager::with_index(&dir.0, runner, "http://192.0.2.1:9", ("test.rsa.pub", TEST_KEY));
+    (m, dir)
+}
+
+mod tempdir {
+    pub struct Dir(pub std::path::PathBuf);
+    impl Dir {
+        pub fn new() -> Dir {
+            let p = std::env::temp_dir().join(format!("rmfakecloud-mods-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&p).unwrap();
+            Dir(p)
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_install_runs_one_named_action_and_says_what_changed() {
+    let fake = Fake::new(&base(), &["vellum", "mount-utils"]);
+    let (m, _dir) = manager(fake.clone());
+    let (plan, _) = m.plan("dev1", "add", "appload").await.unwrap();
+    assert_eq!(plan.steps.len(), 4);
+    let r = m.act("dev1", "add", "appload").await.unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["restart"], true);
+    assert_eq!(r["ui"], "running");
+    assert_eq!(r["changed"].as_array().unwrap().len(), 4);
+    let calls = fake.calls.lock().unwrap().clone();
+    assert_eq!(calls.iter().filter(|c| !c.starts_with(tablet::STATE)).collect::<Vec<_>>(), ["vellum-add appload"]);
+    // what the tablet has is kept, and counts its upgrades
+    let kept = m.tablet("dev1").unwrap();
+    assert_eq!(kept.installed["appload"], "0.6.0-r2");
+    assert_eq!(m.upgrades(&kept), 0);
+}
+
+#[tokio::test]
+async fn a_removal_runs_one_action_per_package_in_order() {
+    let fake = Fake::new(&appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);
+    let (m, _dir) = manager(fake.clone());
+    let r = m.act("dev1", "remove", "xovi-extensions").await.unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    let calls: Vec<String> = fake.calls.lock().unwrap().iter().filter(|c| c.starts_with(tablet::DEL)).cloned().collect();
+    assert_eq!(calls, ["vellum-del appload", "vellum-del qt-resource-rebuilder", "vellum-del xovi-extensions"]);
+    assert!(m.tablet("dev1").unwrap().installed.contains_key("xovi"));
+}
+
+#[tokio::test]
+async fn a_refused_plan_runs_nothing() {
+    let fake = Fake::new(&base(), &[]);
+    let (m, _dir) = manager(fake.clone());
+    assert_eq!(m.act("dev1", "add", "framebuffer-spy").await.unwrap_err(), "framebuffer-spy needs software before 3.29; the tablet has 3.29.1.0");
+    assert!(m.act("dev1", "add", "bad;name").await.is_err());
+    assert!(m.act("dev1", "fly", "xovi").await.is_err());
+    assert!(fake.calls.lock().unwrap().iter().all(|c| c.starts_with(tablet::STATE)));
+}
+
+#[tokio::test]
+async fn an_upgrade_runs_and_a_failure_says_why() {
+    let mut have = base();
+    have.push(("tailscale", "1.100.0-r0"));
+    let fake = Fake::new(&have, &["tailscale"]);
+    let (m, _dir) = manager(fake.clone());
+    assert_eq!(m.upgrades(&m.read("dev1").await.unwrap()), 1);
+    let r = m.act("dev1", "upgrade", "all").await.unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["changed"], json!([{"name": "tailscale", "from": "1.100.0-r0", "to": "1.104.5-r1"}]));
+    // a Vellum that fails: its error lines come back
+    let failing: Runner = Arc::new(move |_d, action, arg| {
+        let fake = fake.clone();
+        Box::pin(async move {
+            if action == tablet::STATE {
+                return Ok(fake.answer(action, &arg));
+            }
+            Ok(Output { code: Some(0), data: Vec::new(), stdout: format!("fetch failed\nERROR: network error\nhomecloud-link vellum {action} {arg} code=1 ui=running\n"), stderr: String::new() })
+        })
+    });
+    let dir = tempdir::Dir::new();
+    std::fs::create_dir_all(dir.0.join("mods")).unwrap();
+    std::fs::write(dir.0.join("mods/APKINDEX-aarch64.tar.gz"), SIGNED).unwrap();
+    let m = Manager::with_index(&dir.0, failing, "http://192.0.2.1:9", ("test.rsa.pub", TEST_KEY));
+    let r = m.act("dev1", "add", "xovi").await.unwrap();
+    assert_eq!(r["ok"], false);
+    assert_eq!(r["error"], "Vellum could not install xovi (exit 1)");
+    assert_eq!(r["lines"], json!(["ERROR: network error"]));
+}
+
+#[tokio::test]
+async fn one_action_at_a_time_per_tablet() {
+    let (m, _dir) = manager(Fake::new(&base(), &[]));
+    let held = m.hold("dev1").unwrap();
+    assert!(m.act("dev1", "add", "xovi").await.unwrap_err().contains("another package action"));
+    assert!(m.hold("dev2").is_some());
+    drop(held);
+    assert_eq!(m.act("dev1", "add", "xovi").await.unwrap()["ok"], true);
+}
+
+#[test]
+fn settings_are_kept() {
+    let (m, dir) = manager(Fake::new(&base(), &[]));
+    assert!(!m.settings().added);
+    m.change(|s| {
+        s.added = true;
+        s.auto_check = true;
+    })
+    .unwrap();
+    let again = Manager::with_index(&dir.0, m.runner.clone(), "http://192.0.2.1:9", ("test.rsa.pub", TEST_KEY));
+    assert!(again.settings().added && again.settings().auto_check);
+    // the kept index is verified again as it is read; one that does not verify is not used
+    std::fs::write(dir.0.join("mods/APKINDEX-aarch64.tar.gz"), b"changed").unwrap();
+    let again = Manager::with_index(&dir.0, m.runner.clone(), "http://192.0.2.1:9", ("test.rsa.pub", TEST_KEY));
+    assert!(again.packages("aarch64").is_none());
+}

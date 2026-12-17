@@ -1,0 +1,576 @@
+//! The package manager: the mods Vellum publishes for the reMarkable, listed, installed, upgraded and removed on a
+//! linked tablet from the web ui. It is an integration, off until an admin adds it.
+//!
+//! The server reads Vellum's package index itself and checks its signature against Vellum's key pinned here
+//! ([`index`]); it works out what an action does, with its dependencies, before the owner confirms ([`resolve`]);
+//! and the tablet runs only the link's named Vellum actions (`vellum-add NAME`, `vellum-del NAME`,
+//! `vellum-upgrade NAME`), one at a time per tablet ([`tablet`]). What a package writes on the tablet is its
+//! recipe's: the owner chose any published package (option A of the design).
+//!
+//! Kept in `<data>/mods/`: `settings.json`, the last verified index of each architecture as it came, and what each
+//! tablet's Vellum had at its last read (`tablets/<device>.json`).
+
+pub mod index;
+pub mod resolve;
+pub mod tablet;
+pub mod version;
+#[cfg(test)]
+mod tests;
+
+use crate::api::{Admin, S};
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use index::Package;
+use resolve::{Plan, World};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tablet::{Runner, State as TabletState};
+
+/// How often the index is read again while the daily check is on.
+const EVERY: Duration = Duration::from_secs(24 * 3600);
+
+/// A package name as apk takes it.
+pub fn valid_name(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 64 && n.as_bytes()[0].is_ascii_alphanumeric() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    /// the integration is added
+    pub added: bool,
+    /// the daily check is on; on when the integration is added
+    pub auto_check: bool,
+    /// when the index was last read, and why it failed then, if it did
+    pub checked_at: String,
+    pub check_error: String,
+}
+
+struct Cached {
+    packages: Arc<Vec<Package>>,
+}
+
+pub struct Manager {
+    dir: PathBuf,
+    base: String,
+    /// the key the index is checked against: Vellum's, pinned in [`index`]
+    key: (String, String),
+    runner: Runner,
+    settings: Mutex<Settings>,
+    index: Mutex<HashMap<String, Cached>>,
+    /// tablets an action runs on now
+    busy: Mutex<HashSet<String>>,
+}
+
+/// Holds a tablet for one action; let go when dropped.
+struct Held<'a>(&'a Manager, String);
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.busy.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.1);
+    }
+}
+
+impl Manager {
+    pub fn new(data_dir: &std::path::Path, runner: Runner) -> Arc<Manager> {
+        Self::with_index(data_dir, runner, index::BASE, (index::KEY_NAME, index::KEY))
+    }
+
+    /// With another index and key: the tests' own.
+    pub fn with_index(data_dir: &std::path::Path, runner: Runner, base: &str, key: (&str, &str)) -> Arc<Manager> {
+        let dir = data_dir.join("mods");
+        let settings = std::fs::read(dir.join("settings.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+        Arc::new(Manager { dir, base: base.to_string(), key: (key.0.to_string(), key.1.to_string()), runner, settings: Mutex::new(settings), index: Mutex::new(HashMap::new()), busy: Mutex::new(HashSet::new()) })
+    }
+
+    /// The link's Vellum actions, through the tablet link (dispatcher 22).
+    pub fn link_runner(links: Arc<crate::link::Links>) -> Runner {
+        Arc::new(move |device, action, arg| {
+            let links = links.clone();
+            Box::pin(async move { links.vellum(&device, action, &arg).await })
+        })
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn change(&self, f: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
+        let mut s = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+        f(&mut s);
+        let data = serde_json::to_vec_pretty(&*s).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        crate::storage::write_atomic(&self.dir.join("settings.json"), &data).map_err(|e| format!("cannot keep the settings: {e}"))?;
+        Ok(s.clone())
+    }
+
+    fn hold(&self, device: &str) -> Option<Held<'_>> {
+        self.busy.lock().unwrap_or_else(|p| p.into_inner()).insert(device.to_string()).then(|| Held(self, device.to_string()))
+    }
+
+    fn index_file(&self, arch: &str) -> PathBuf {
+        self.dir.join(format!("APKINDEX-{arch}.tar.gz"))
+    }
+
+    /// The index of an architecture: in memory, or the copy kept here, verified again as it is read.
+    pub fn packages(&self, arch: &str) -> Option<Arc<Vec<Package>>> {
+        if let Some(c) = self.index.lock().unwrap_or_else(|p| p.into_inner()).get(arch) {
+            return Some(c.packages.clone());
+        }
+        let data = std::fs::read(self.index_file(arch)).ok()?;
+        match index::verify(&data, &self.key.0, &self.key.1) {
+            Ok(p) => {
+                let p = Arc::new(p);
+                self.index.lock().unwrap_or_else(|p| p.into_inner()).insert(arch.to_string(), Cached { packages: p.clone() });
+                Some(p)
+            }
+            Err(e) => {
+                tracing::warn!("package manager: the kept index of {arch} is not used: {e}");
+                None
+            }
+        }
+    }
+
+    /// The index read again from Vellum, for every architecture a tablet here has (aarch64 at least).
+    pub async fn check(&self) -> Result<usize, String> {
+        let mut arches: Vec<String> = self.tablets().into_values().map(|s| tablet::apk_arch(&s.arch).to_string()).collect();
+        arches.push("aarch64".into());
+        arches.sort();
+        arches.dedup();
+        let mut count = 0;
+        let mut error = String::new();
+        for arch in &arches {
+            match self.fetch(arch).await {
+                Ok(n) => count += n,
+                Err(e) => error = e,
+            }
+        }
+        self.change(|s| {
+            s.checked_at = crate::util::now_rfc3339nano();
+            s.check_error = error.clone();
+        })?;
+        if error.is_empty() {
+            Ok(count)
+        } else {
+            Err(error)
+        }
+    }
+
+    async fn fetch(&self, arch: &str) -> Result<usize, String> {
+        let (bytes, packages) = index::fetch(&self.base, arch, (&self.key.0, &self.key.1)).await?;
+        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        crate::storage::write_atomic(&self.index_file(arch), &bytes).map_err(|e| e.to_string())?;
+        let n = packages.len();
+        self.index.lock().unwrap_or_else(|p| p.into_inner()).insert(arch.to_string(), Cached { packages: Arc::new(packages) });
+        Ok(n)
+    }
+
+    /// The index of an architecture, read from Vellum when this server has none yet.
+    async fn packages_or_fetch(&self, arch: &str) -> Result<Arc<Vec<Package>>, String> {
+        if let Some(p) = self.packages(arch) {
+            return Ok(p);
+        }
+        self.fetch(arch).await?;
+        self.packages(arch).ok_or_else(|| "Vellum's package index could not be read".into())
+    }
+
+    fn tablet_file(&self, device: &str) -> PathBuf {
+        self.dir.join("tablets").join(format!("{device}.json"))
+    }
+
+    /// What each tablet's Vellum had at its last read.
+    pub fn tablets(&self) -> BTreeMap<String, TabletState> {
+        let mut out = BTreeMap::new();
+        if let Ok(dir) = std::fs::read_dir(self.dir.join("tablets")) {
+            for e in dir.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if let (Some(device), Ok(data)) = (name.strip_suffix(".json"), std::fs::read(e.path())) {
+                    if let Ok(s) = serde_json::from_slice(&data) {
+                        out.insert(device.to_string(), s);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn tablet(&self, device: &str) -> Option<TabletState> {
+        serde_json::from_slice(&std::fs::read(self.tablet_file(device)).ok()?).ok()
+    }
+
+    fn keep_tablet(&self, device: &str, s: &TabletState) {
+        let kept = std::fs::create_dir_all(self.dir.join("tablets")).map_err(|e| e.to_string()).and_then(|_| {
+            let data = serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?;
+            crate::storage::write_atomic(&self.tablet_file(device), &data).map_err(|e| e.to_string())
+        });
+        if let Err(e) = kept {
+            tracing::warn!("package manager: device {device}: what its Vellum has was not kept: {e}");
+        }
+    }
+
+    /// Reads what the tablet's Vellum has, and keeps it.
+    pub async fn read(&self, device: &str) -> Result<TabletState, String> {
+        let out = (self.runner)(device.to_string(), tablet::STATE, String::new()).await.map_err(|e| e.to_string())?;
+        if out.code != Some(0) {
+            return Err(format!("the tablet did not say what Vellum has: {}", out.stderr.trim().trim_start_matches("homecloud-link: ")));
+        }
+        let s = tablet::parse(&out.stdout).ok_or("the tablet did not say what Vellum has")?;
+        self.keep_tablet(device, &s);
+        Ok(s)
+    }
+
+    /// The world a plan is made in for a tablet, from its last read.
+    fn world<'a>(packages: &'a [Package], s: &TabletState) -> World<'a> {
+        World::new(packages, &s.os, &s.machine, &s.installed, &s.world)
+    }
+
+    /// The rows of the three views for a tablet.
+    pub fn rows(packages: &[Package], s: &TabletState) -> Vec<Value> {
+        let w = Self::world(packages, s);
+        let mut names: Vec<&str> = packages.iter().map(|p| p.name.as_str()).collect();
+        names.extend(w.installed.keys().map(String::as_str));
+        names.sort_unstable();
+        names.dedup();
+        names
+            .into_iter()
+            .map(|name| {
+                let best = w.best(name, None);
+                let shown = best.or_else(|| w.newest(name));
+                let have = w.installed.get(name);
+                let state = match (have, s.changed.contains(name), w.upgrade_of(name)) {
+                    (None, _, _) => "none",
+                    (Some(_), true, _) => "changed",
+                    (Some(_), false, Some(_)) => "update",
+                    (Some(_), false, None) => "installed",
+                };
+                let needs: Vec<&str> = shown.map_or(Vec::new(), |p| p.depends.iter().filter(|d| !d.not && d.name != resolve::OS && d.name != "/bin/sh" && !resolve::DEVICES.contains(&d.name.as_str())).map(|d| d.name.as_str()).collect());
+                let not_with: Vec<&str> = shown.map_or(Vec::new(), |p| p.depends.iter().filter(|d| d.not && !resolve::DEVICES.contains(&d.name.as_str())).map(|d| d.name.as_str()).collect());
+                json!({
+                    "name": name,
+                    "description": shown.map_or("Not in Vellum's index", |p| p.description.as_str()),
+                    "version": shown.map_or("", |p| p.version.as_str()),
+                    "installed": have.map_or("", String::as_str),
+                    "state": state,
+                    "license": shown.map_or("", |p| p.license.as_str()),
+                    "url": shown.map_or("", |p| p.url.as_str()),
+                    "size": shown.map_or(0, |p| p.size),
+                    "needs": needs,
+                    "notWith": not_with,
+                    "fits": best.is_some(),
+                    "why": if best.is_none() { shown.and_then(|p| w.unfit(p)).unwrap_or_default() } else { String::new() },
+                    "chosen": w.world.contains(name),
+                    "kept": resolve::KEPT.contains(&name),
+                })
+            })
+            .collect()
+    }
+
+    /// The number of upgrades a tablet can take, from its last read.
+    pub fn upgrades(&self, s: &TabletState) -> usize {
+        let Some(p) = self.packages(tablet::apk_arch(&s.arch)) else { return 0 };
+        let w = Self::world(&p, s);
+        w.installed.keys().filter(|n| w.upgrade_of(n).is_some()).count()
+    }
+
+    fn plan_for(packages: &[Package], s: &TabletState, verb: &str, name: &str) -> Result<Plan, String> {
+        let w = Self::world(packages, s);
+        match verb {
+            "add" => Ok(w.install(name)),
+            "remove" => Ok(w.remove(name)),
+            "upgrade" if name == "all" => Ok(w.upgrade(None)),
+            "upgrade" => Ok(w.upgrade(Some(name))),
+            _ => Err("not an action of the package manager".into()),
+        }
+    }
+
+    /// What an action would do on a tablet, from a fresh read of it.
+    pub async fn plan(&self, device: &str, verb: &str, name: &str) -> Result<(Plan, TabletState), String> {
+        if !(valid_name(name) || (verb == "upgrade" && name == "all")) {
+            return Err("not a package name".into());
+        }
+        let s = self.read(device).await?;
+        if !s.present {
+            return Err("Vellum is not installed on the tablet".into());
+        }
+        let p = self.packages_or_fetch(tablet::apk_arch(&s.arch)).await?;
+        let mut plan = Self::plan_for(&p, &s, verb, name)?;
+        if !s.osver.is_empty() && s.osver != s.os && verb != "remove" {
+            plan.notes.push(format!("Vellum was set up for software {}; the tablet runs {}: Vellum takes the new one first", s.osver, s.os));
+        }
+        if s.reenable == "needed" {
+            plan.notes.push("after the software update the packages need Re-enable on the tablet's page".into());
+        }
+        Ok((plan, s))
+    }
+
+    /// Runs an action on a tablet: the plan is made again from a fresh read and runs only without problems; then the
+    /// tablet is read again and the result said from what it has.
+    pub async fn act(&self, device: &str, verb: &str, name: &str) -> Result<Value, String> {
+        let _held = self.hold(device).ok_or("another package action runs on this tablet: wait for it")?;
+        let (plan, before) = self.plan(device, verb, name).await?;
+        if let Some(p) = plan.problems.first() {
+            return Err(p.clone());
+        }
+        let calls: Vec<(&'static str, String)> = match verb {
+            "add" => vec![(tablet::ADD, name.to_string())],
+            "upgrade" => vec![(tablet::UPGRADE, name.to_string())],
+            _ => plan.steps.iter().filter(|s| s.verb == "remove").map(|s| (tablet::DEL, s.name.clone())).collect(),
+        };
+        let mut lines = Vec::new();
+        let mut failure = None;
+        let mut ui = String::new();
+        for (action, arg) in calls {
+            let out = (self.runner)(device.to_string(), action, arg.clone()).await.map_err(|e| e.to_string())?;
+            let (code, state, said) = tablet::outcome(&out)?;
+            lines.extend(said);
+            if !state.is_empty() {
+                ui = state;
+            }
+            if code != 0 {
+                failure = Some(format!("Vellum could not {} {arg} (exit {code})", if action == tablet::DEL { "remove" } else if action == tablet::ADD { "install" } else { "upgrade" }));
+                break;
+            }
+        }
+        let after = self.read(device).await.unwrap_or(before.clone());
+        let changed: Vec<Value> = changes(&before, &after);
+        if let Some(f) = failure {
+            return Ok(json!({ "ok": false, "error": f, "lines": tablet::failure_lines(&lines), "changed": changed, "ui": ui }));
+        }
+        let missing: Vec<&str> = plan.steps.iter().filter(|s| match s.verb {
+            "remove" => after.installed.contains_key(&s.name),
+            "auto" => false,
+            _ => after.installed.get(&s.name) != Some(&s.to),
+        }).map(|s| s.name.as_str()).collect();
+        let mods = plan.steps.iter().any(|s| s.verb != "remove") && after.installed.contains_key("xovi");
+        Ok(json!({
+            "ok": missing.is_empty(),
+            "error": if missing.is_empty() { String::new() } else { format!("the tablet does not have what was planned for {}", missing.join(", ")) },
+            "changed": changed,
+            "restart": mods,
+            // the interface after it: running, started again (a package's hook stopped it), or down
+            "ui": ui,
+            "lines": if missing.is_empty() { Vec::new() } else { tablet::failure_lines(&lines) },
+        }))
+    }
+
+    /// Reads the index again once a day while the integration is added and the check is on.
+    pub fn start(self: &Arc<Self>) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                let s = me.settings();
+                let due = chrono::DateTime::parse_from_rfc3339(&s.checked_at).map_or(true, |t| chrono::Utc::now().signed_duration_since(t).to_std().unwrap_or_default() >= EVERY);
+                if s.added && s.auto_check && due {
+                    match me.check().await {
+                        Ok(n) => tracing::info!("package manager: Vellum's index read, {n} package versions"),
+                        Err(e) => tracing::warn!("package manager: the daily check failed: {e}"),
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// What differs between two reads of a tablet: each package added, removed or with another version.
+fn changes(before: &TabletState, after: &TabletState) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (n, v) in &after.installed {
+        match before.installed.get(n) {
+            None => out.push(json!({"name": n, "to": v})),
+            Some(b) if b != v => out.push(json!({"name": n, "from": b, "to": v})),
+            _ => {}
+        }
+    }
+    for (n, v) in &before.installed {
+        if !after.installed.contains_key(n) {
+            out.push(json!({"name": n, "from": v}));
+        }
+    }
+    out
+}
+
+// ---- the web ui's routes, for admins only
+
+pub fn routes() -> Router<S> {
+    Router::new()
+        .route("/ui/api/mods", get(overview).post(add).delete(remove_integration))
+        .route("/ui/api/mods/settings", put(put_settings))
+        .route("/ui/api/mods/check", post(check_now))
+        .route("/ui/api/mods/tablets/{device}", get(tablet_view))
+        .route("/ui/api/mods/tablets/{device}/{verb}/{name}", get(plan).post(act))
+}
+
+fn refuse(code: StatusCode, msg: impl Into<String>) -> Response {
+    (code, Json(json!({"error": msg.into()}))).into_response()
+}
+
+fn audit(admin: &Admin, what: &str, device: &str, result: &str) {
+    tracing::info!(target: "audit", "package manager: {what} on device {device} by {}: {result}", admin.0.uid);
+}
+
+/// The admin's own linked tablets: device id, name, model.
+fn own_tablets(app: &S, admin: &Admin) -> Vec<(String, String, String)> {
+    let devices = app.db.devices(&admin.0.uid).unwrap_or_default();
+    app.links
+        .all()
+        .into_iter()
+        .filter(|(_, i)| i.linked)
+        .filter_map(|(id, i)| {
+            let d = devices.iter().find(|d| d["id"].as_str() == Some(id.as_str()))?;
+            let model = i.board.trim_start_matches("reMarkable ").to_string();
+            Some((id, d["description"].as_str().unwrap_or("").to_string(), model))
+        })
+        .collect()
+}
+
+fn own(app: &S, admin: &Admin, device: &str) -> Result<(), Response> {
+    if !crate::link::valid_device(device) || !own_tablets(app, admin).iter().any(|(d, _, _)| d == device) {
+        return Err(refuse(StatusCode::NOT_FOUND, "not one of your linked tablets"));
+    }
+    if !app.mods.settings().added {
+        return Err(refuse(StatusCode::CONFLICT, "the package manager is not added: add it under Integrations"));
+    }
+    Ok(())
+}
+
+fn overview_json(app: &S, admin: &Admin) -> Value {
+    let s = app.mods.settings();
+    let kept = app.mods.tablets();
+    let tablets: Vec<Value> = own_tablets(app, admin)
+        .into_iter()
+        .map(|(id, name, model)| {
+            let st = kept.get(&id);
+            json!({
+                "device": id, "name": name, "model": model,
+                "readAt": st.map_or("", |s| s.read_at.as_str()),
+                "vellum": st.map(|s| s.present),
+                "upgrades": st.map_or(0, |s| app.mods.upgrades(s)),
+            })
+        })
+        .collect();
+    json!({
+        "added": s.added, "autoCheck": s.auto_check, "checkedAt": s.checked_at, "checkError": s.check_error,
+        "packages": app.mods.packages("aarch64").map_or(0, |p| p.len()),
+        "tablets": tablets,
+    })
+}
+
+async fn overview(State(app): State<S>, admin: Admin) -> Response {
+    Json(overview_json(&app, &admin)).into_response()
+}
+
+async fn add(State(app): State<S>, admin: Admin) -> Response {
+    if let Err(e) = app.mods.change(|s| {
+        s.added = true;
+        s.auto_check = true;
+    }) {
+        return refuse(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    audit(&admin, "added", "-", "the package manager is on");
+    // the index at once, so Discover has packages
+    let mods = app.mods.clone();
+    tokio::spawn(async move {
+        if let Err(e) = mods.check().await {
+            tracing::warn!("package manager: the first read of the index failed: {e}");
+        }
+    });
+    Json(overview_json(&app, &admin)).into_response()
+}
+
+async fn remove_integration(State(app): State<S>, admin: Admin) -> Response {
+    if let Err(e) = app.mods.change(|s| s.added = false) {
+        return refuse(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    audit(&admin, "removed", "-", "the package manager is off; the tablets keep their packages");
+    Json(overview_json(&app, &admin)).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PutSettings {
+    auto_check: bool,
+}
+
+async fn put_settings(State(app): State<S>, admin: Admin, Json(req): Json<PutSettings>) -> Response {
+    match app.mods.change(|s| s.auto_check = req.auto_check) {
+        Ok(_) => Json(overview_json(&app, &admin)).into_response(),
+        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn check_now(State(app): State<S>, admin: Admin) -> Response {
+    if !app.mods.settings().added {
+        return refuse(StatusCode::CONFLICT, "the package manager is not added: add it under Integrations");
+    }
+    match app.mods.check().await {
+        Ok(_) => Json(overview_json(&app, &admin)).into_response(),
+        Err(e) => refuse(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ViewQuery {
+    #[serde(default)]
+    read: bool,
+}
+
+async fn tablet_view(State(app): State<S>, admin: Admin, Path(device): Path<String>, Query(q): Query<ViewQuery>) -> Response {
+    if let Err(r) = own(&app, &admin, &device) {
+        return r;
+    }
+    let (state, error) = match (q.read, app.mods.tablet(&device)) {
+        (false, Some(s)) => (Some(s), String::new()),
+        (_, kept) => match app.mods.read(&device).await {
+            Ok(s) => (Some(s), String::new()),
+            Err(e) => (kept, e),
+        },
+    };
+    let Some(s) = state else {
+        return refuse(StatusCode::BAD_GATEWAY, error);
+    };
+    let packages = match app.mods.packages_or_fetch(tablet::apk_arch(&s.arch)).await {
+        Ok(p) => p,
+        Err(e) => return refuse(StatusCode::BAD_GATEWAY, e),
+    };
+    let device_name = resolve::device(&s.machine).map_or("this tablet", |(d, _)| resolve::model_words(d));
+    Json(json!({
+        "device": device, "model": device_name, "os": s.os, "osver": s.osver, "vellum": s.present, "reenable": s.reenable,
+        "readAt": s.read_at, "error": error, "busy": app.mods.busy.lock().unwrap_or_else(|p| p.into_inner()).contains(&device),
+        "rows": Manager::rows(&packages, &s),
+    }))
+    .into_response()
+}
+
+async fn plan(State(app): State<S>, admin: Admin, Path((device, verb, name)): Path<(String, String, String)>) -> Response {
+    if let Err(r) = own(&app, &admin, &device) {
+        return r;
+    }
+    match app.mods.plan(&device, &verb, &name).await {
+        Ok((plan, _)) => Json(json!(plan)).into_response(),
+        Err(e) => refuse(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn act(State(app): State<S>, admin: Admin, Path((device, verb, name)): Path<(String, String, String)>) -> Response {
+    if let Err(r) = own(&app, &admin, &device) {
+        return r;
+    }
+    let what = format!("{verb} {name}");
+    match app.mods.act(&device, &verb, &name).await {
+        Ok(result) => {
+            audit(&admin, &what, &device, if result["ok"].as_bool() == Some(true) { "done" } else { result["error"].as_str().unwrap_or("failed") });
+            Json(result).into_response()
+        }
+        Err(e) => {
+            audit(&admin, &what, &device, &e);
+            refuse(StatusCode::BAD_REQUEST, e)
+        }
+    }
+}

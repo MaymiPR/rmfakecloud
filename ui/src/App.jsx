@@ -21,6 +21,7 @@ import Devices from "./pages/Devices";
 import Integrations from "./pages/Integrations";
 import Obsidian from "./pages/Obsidian";
 import Paprika from "./pages/Paprika";
+import Mods from "./pages/Mods";
 import Account from "./pages/Account";
 import Admin from "./pages/Admin";
 import ScreenShare from "./pages/ScreenShare";
@@ -72,6 +73,7 @@ export default function App() {
           <Private path="/screenshare" component={ScreenShare} />
           <Private path="/integrations/obsidian/:page?" component={Obsidian} />
           <Private path="/integrations/paprika/:page?" component={Paprika} />
+          <Private path="/integrations/mods/:page?" component={Mods} />
           <Private path="/integrations" component={Integrations} />
           <Redirect from="/obsidian" to="/integrations/obsidian" />
           <Private path="/account" component={Account} />
