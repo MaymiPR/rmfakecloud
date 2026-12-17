@@ -7,7 +7,7 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -30,6 +30,11 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/files/download", get(files_get))
         .route("/ui/api/tablets/{device}/files/folder", post(files_mkdir))
         .route("/ui/api/tablets/{device}/files/rename", post(files_rename))
+        .route("/ui/api/tablets/{device}/os", get(os_state))
+        .route("/ui/api/tablets/{device}/os/check/{slot}", post(os_check))
+        .route("/ui/api/tablets/{device}/os/done", post(os_done))
+        .route("/ui/api/tablets/{device}/os/switch/{slot}", post(os_switch))
+        .route("/ui/api/tablets/{device}/os/image", put(os_install).layer(axum::extract::DefaultBodyLimit::max(super::os::LARGEST_IMAGE as usize)))
         .route("/ui/api/tablets/{device}/backups", get(backups).post(backup_make))
         .route("/ui/api/tablets/{device}/backups/{name}", get(backup_download).delete(backup_delete))
         .route("/ui/api/tablets/{device}/backups/{name}/restore", post(backup_restore))
@@ -508,6 +513,96 @@ async fn files_rename(State(app): State<S>, admin: Admin, Path(device): Path<Str
     }
     match app.links.files_change(&device, "files-rename", &[&q.from, &q.to]).await {
         Ok(()) => Json(json!({})).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+#[derive(Deserialize)]
+struct OsImage {
+    name: String,
+    #[serde(default)]
+    confirmed: String,
+}
+
+/// GET: the tablet's slots and an install's state. Read only.
+async fn os_state(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.os_state(&device).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// POST: the other slot checked read only.
+async fn os_check(State(app): State<S>, admin: Admin, Path((device, slot)): Path<(String, u32)>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.os_check(&device, slot).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// POST: an install that ended, read once.
+async fn os_done(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.os_done(&device).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// POST ?confirmed=os-switch: the slot the next restart boots, switched; only as the owner's confirmed press.
+async fn os_switch(State(app): State<S>, admin: Admin, Path((device, slot)): Path<(String, u32)>, Query(q): Query<ActQuery>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    if q.confirmed != "os-switch" {
+        return failed(&LinkError::Refused("switching the boot slot runs only once confirmed on the tablet's page".into()), None);
+    }
+    match app.links.os_switch(&device, slot).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// PUT ?name=&confirmed=os-install with the image as the body: sent to the tablet and installed into the other slot
+/// by its own updater, on its own; only as the owner's confirmed press.
+async fn os_install(State(app): State<S>, admin: Admin, Path(device): Path<String>, Query(q): Query<OsImage>, body: axum::body::Body) -> Response {
+    use futures::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    if q.confirmed != "os-install" {
+        return failed(&LinkError::Refused("installing an OS image runs only once confirmed on the tablet's page".into()), None);
+    }
+    let board = app.links.info(&device).map(|i| i.board).unwrap_or_default();
+    if super::os::image_version(&q.name, &board).is_none() {
+        return failed(&LinkError::Refused(format!("{} is not a reMarkable image for this tablet, of 3.22 or later", q.name)), None);
+    }
+    let upload = transfer_file(&app, &device);
+    let kept = async {
+        let mut file = tokio::fs::File::create(&upload).await?;
+        super::restrict(&upload, 0o600);
+        let mut stream = body.into_data_stream();
+        while let Some(chunk) = stream.next().await {
+            file.write_all(&chunk.map_err(std::io::Error::other)?).await?;
+        }
+        file.flush().await
+    }
+    .await;
+    if let Err(e) = kept {
+        let _ = std::fs::remove_file(&upload);
+        return failed(&LinkError::Failed(format!("the image did not arrive whole: {e}")), None);
+    }
+    match app.links.os_install_start(&device, &q.name, upload) {
+        Ok(version) => (StatusCode::ACCEPTED, Json(json!({"version": version}))).into_response(),
         Err(e) => failed(&e, None),
     }
 }

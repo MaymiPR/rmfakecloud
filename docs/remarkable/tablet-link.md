@@ -234,6 +234,26 @@ time:
 
 A backup or a restore runs on its own, holding the tablet until it ends, and the row shows how far it is.
 
+## Slots
+
+On a Paper Pro on 3.22 or later, the **OS** folder (dispatcher 28) reads the tablet's two system slots and changes
+them only on the owner's own confirmed press. None of it restarts the tablet: what changes boots at the next restart.
+
+- `os-state` reads the software, the running slot, the slot the next restart boots, whether an installed update
+  waits (`swu_status`), and an install's state.
+- `os-check N` checks the slot that is not running: `e2fsck -fn` and a read-only mount under `/run` that reads the
+  version it holds.
+- `os-switch N` sets the slot the next restart boots. To the other slot only once it passes that check, and not
+  while an install writes or an installed update waits. It resets the slot's error count, runs
+  `mmc bootpart enable`, and reads the next boot back.
+- `os-install SIZE SHA256` takes a reMarkable image (`remarkable-production-image-<version>-<model>-public.swu`, for
+  the tablet's model, 3.22 or later) on the input. It checks first: no update waits, the other slot is free, the
+  battery is at 50% or more, and there is room in `/home`. Once the image is whole it runs the tablet's own updater,
+  which checks reMarkable's signature, as a unit of its own (`homecloud-swupdate`), so a dropped link does not stop
+  it, and there is no cancel. `os-done` reads how it went once it ends, and removes the image.
+
+These are built and tested against a stand-in tablet only.
+
 ## Files
 
 **Files** (in **Tools**, dispatcher 27) browses the tablet. The path goes on the first line of the input (two for a

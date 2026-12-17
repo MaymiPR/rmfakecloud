@@ -208,6 +208,20 @@ class ApiServices {
   tabletConfig(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/config`); }
   setTabletConfig(device, section, key, value) { return this.tabletLink("PUT", `/${encodeURIComponent(device)}/config`, { section, key, value }); }
   restoreTabletConfig(device, copy) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/config/restore`, { copy }); }
+  // the tablet's two system slots: read, the other checked, the next boot switched, an image installed (confirmed)
+  tabletSlots(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/os`, undefined, true); }
+  tabletSlotsDone(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/done`, undefined, true); }
+  checkTabletSlot(device, slot) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/check/${slot}`); }
+  switchTabletSlot(device, slot) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/switch/${slot}?confirmed=os-switch`); }
+  installTabletImage(device, file) {
+    return fetch(`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/os/image?name=${encodeURIComponent(file.name)}&confirmed=os-install`, { method: "PUT", body: file })
+      .then(async (r) => {
+        const data = await r.json().catch(() => ({}));
+        if (r.status === 401) await handleError(r);
+        if (!r.ok) throw new Error(data.error || r.statusText);
+        return data;
+      });
+  }
   // the tablet's files: listed anywhere, changed under /home/root only
   tabletFiles(device, path) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/files?path=${encodeURIComponent(path)}`); }
   changeTabletFiles(device, what, body) {

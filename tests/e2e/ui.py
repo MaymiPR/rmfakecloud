@@ -495,6 +495,8 @@ with sync_playwright() as p:
     page.route("**/actions/fetch-fonts", lambda r: held_action.append(r) if r.request.method == "POST" else r.continue_())
     # the tablet's page reads the tablet as it opens, quietly: what changed on the tablet shows without Check link
     reads = []
+    # the tablet's slots, read by the OS folder: none here until the OS step says what they are
+    page.route("**/ui/api/tablets/*/os", lambda r: r.fulfill(status=200, content_type="application/json", body="{}"))
     page.route("**/ui/api/tablets/*/check*", lambda r: (reads.append(1), r.fulfill(status=200, content_type="application/json", body=json.dumps(mine))))
     # an update waits: a quiet dot on the tablet's row in the list, and the link's row on its page says it in one line
     mine.update({"current": False, "updates": 2, "pieces": {"dispatcher": {"state": "update", "installed": "15", "pinned": "16"}, "patches": {"state": "changed", "pinned": "66f8b58b"}, "tripletap": {"state": "none", "pinned": "v1.1.1"}}})
@@ -728,6 +730,58 @@ with sync_playwright() as p:
     check(sheet.get_by_role("button", name="Upload").is_disabled() and "Read only here" in sheet.inner_text() and sheet.get_by_role("button", name="Delete").count() == 0, "outside /home/root it is read only, and says so")
     sheet.get_by_role("button", name="Close").click()
     page.unroute("**/ui/api/tablets/*/files**")
+    # OS: the slots read, the other one checked before the next boot can be switched to it, and an image installed
+    # into it; each change names what it does and asks first, and the request names it again
+    os_calls = []
+    slots = {"os": "3.29.1.0", "running": 3, "next": 3, "other": 2, "pending": False, "install": "none", "job": None}
+    def answer_os(r):
+        url = r.request.url
+        os_calls.append((r.request.method, url))
+        if "/os/check/" in url:
+            body = {"slot": 2, "sound": True, "fsck": "ok", "version": "3.28.0.2"}
+        elif "/os/switch/" in url:
+            slots["next"] = 2
+            body = {"next": 2}
+        elif "/os/image" in url:
+            slots["install"] = "running"
+            body = {"version": "3.30.0.1"}
+        elif url.endswith("/os/done"):
+            slots["install"] = "none"
+            body = {"worked": True, "pending": True, "log": ["Software updated"]}
+        else:
+            body = slots
+        r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+    page.route("**/ui/api/tablets/*/os**", answer_os)
+    page.reload()
+    osgroup = folder("OS")
+    slotrow = lambda name: osgroup.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^%s$" % name)))
+    slotrow("Slots").get_by_text("Runs 3.29.1.0 from slot 3. The next restart boots the same.").wait_for(timeout=15000)
+    check(slotrow("Slots").get_by_role("button", name="Boot slot 2 next").count() == 0, "the other slot is booted only after it is checked")
+    slotrow("Slots").get_by_role("button", name="Check slot 2").click()
+    slotrow("Slots").get_by_text("Slot 2: 3.28.0.2, sound.").wait_for(timeout=15000)
+    slotrow("Slots").get_by_role("button", name="Boot slot 2 next").click()
+    confirm_text = page.locator("dialog[open]").inner_text()
+    page.locator("dialog[open]").get_by_role("button", name="Switch boot slot").click()
+    page.get_by_text("Slot 2 boots at the next restart").wait_for(timeout=15000)
+    check("starts 3.28.0.2 from slot 2" in confirm_text and "Nothing restarts now" in confirm_text and any(u.endswith("/os/switch/2?confirmed=os-switch") for m, u in os_calls),
+          "Boot slot 2 next names the version, says nothing restarts, and is sent confirmed: %s" % os_calls)
+    slotrow("Slots").get_by_role("button", name="Boot slot 3 next").wait_for(timeout=15000)
+    check(slotrow("Install OS image").get_by_role("button", name="Choose image").is_disabled(), "no install while another slot boots next")
+    slots["next"] = 3
+    page.reload()
+    slotrow("Install OS image").get_by_role("button", name="Choose image").wait_for(timeout=15000)
+    osgroup.get_by_label("OS image").set_input_files({"name": "update.swu", "mimeType": "application/octet-stream", "buffer": b"x"})
+    page.get_by_text("is not a reMarkable image").wait_for(timeout=15000)
+    osgroup.get_by_label("OS image").set_input_files({"name": "remarkable-production-image-3.30.0.1-chiappa-public.swu", "mimeType": "application/octet-stream", "buffer": b"image"})
+    confirm_text = page.locator("dialog[open]").inner_text()
+    page.locator("dialog[open]").get_by_role("button", name="Install into slot 2").click()
+    slotrow("Install OS image").get_by_text("Installing into slot 2.").wait_for(timeout=15000)
+    check("Install 3.30.0.1 into slot 2?" in confirm_text and "cannot be stopped" in confirm_text and any(m == "PUT" and "/os/image?name=remarkable-production-image-3.30.0.1-chiappa-public.swu&confirmed=os-install" in u for m, u in os_calls),
+          "an image is installed only once confirmed, with its version and that it cannot be stopped: %s" % os_calls)
+    slots["install"] = "done"
+    page.get_by_text("Installed. Slot 2 boots at the next restart.").wait_for(timeout=15000)
+    check(any(u.endswith("/os/done") for m, u in os_calls), "an install that ended is read once")
+    page.unroute("**/ui/api/tablets/*/os**")
     # switched on the tablet itself: its switch stops the update service at once and writes its settings later; the
     # live read shows Off from the service, with no refresh
     reads.clear()

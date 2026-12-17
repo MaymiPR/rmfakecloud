@@ -14,6 +14,7 @@ pub mod clients;
 pub mod backup;
 pub mod config;
 pub mod files;
+pub mod os;
 pub mod converter;
 pub mod tripletap;
 pub mod pieces;
@@ -38,7 +39,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 27;
+pub const DISPATCHER_VERSION: u32 = 28;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -54,8 +55,9 @@ pub const DISPATCHER_VERSION: u32 = 27;
 /// tested on, putting back what it replaced when the interface does not run with it, and 25 has the Config tool
 /// (the tablet's settings read without their secrets, one changed at a time, and put back from a copy), and 26 has
 /// Backup and restore (the documents and settings sent as a tar, and put back over what is there), and 27 has the
-/// Files tool (anything listed and downloaded; what is under /home/root written, renamed and deleted).
-pub const CURRENT_DISPATCHER: u32 = 27;
+/// Files tool (anything listed and downloaded; what is under /home/root written, renamed and deleted), and 28 has
+/// the OS tools (the slots read, the other one checked, an image installed into it, and the next boot switched).
+pub const CURRENT_DISPATCHER: u32 = 28;
 /// The dispatcher that runs Vellum.
 pub const VELLUM_DISPATCHER: u32 = 22;
 /// How long a Vellum action that writes may take: a package of some MB over the tablet's Wi-Fi.

@@ -23,6 +23,9 @@ is out.
 - **Backups** on a tablet's page, under **Tools**: its documents and settings kept on this server with one press,
   downloaded, or put back over what the tablet has (documents made since stay; the settings come back as a copy
   under Settings). Dispatcher 26: Link again.
+- **Slots** in a Paper Pro's **OS** folder: the other system slot checked, the slot the next restart boots switched,
+  and a reMarkable OS image installed into the other slot by the tablet's own updater. Each asks first and names
+  what it does; none restarts the tablet. Dispatcher 28: Link again.
 - **Files** on a tablet's page, under **Tools**: any folder browsed and any file downloaded; under `/home/root`,
   files uploaded, folders made, and files or empty folders renamed or deleted. Dispatcher 27: Link again.
 - **Package manager** under Integrations (admins): Vellum's mods for a linked tablet in three folders, Discover,

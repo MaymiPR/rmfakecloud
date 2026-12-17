@@ -110,6 +110,19 @@ impl Tablet {
                         }
                     }
                 }
+                "os-state" => (0, "homecloud-link os-state os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 other=2 install=none\n".into(), String::new()),
+                "os-check 2" => (0, "homecloud-link os-check slot=2 fsck=ok version=3.28.0.2\n".into(), String::new()),
+                "os-done" => (0, "log Software updated\nhomecloud-link os-done result=done pending=1\n".into(), String::new()),
+                c if c.starts_with("os-") => {
+                    let mut st = self.state.lock().unwrap();
+                    st.ran.push((c.to_string(), String::from_utf8_lossy(input).into_owned()));
+                    match c {
+                        "os-switch 2" => (0, "homecloud-link os-switch code=0 next=/dev/mmcblk0p2\n".into(), String::new()),
+                        "os-check 3" | "os-switch 3" => (4, String::new(), "homecloud-link: that slot already starts next".into()),
+                        c if c.starts_with("os-install ") => (0, "homecloud-link os-install started slot=2\n".into(), String::new()),
+                        _ => (2, String::new(), "homecloud-link: unknown".into()),
+                    }
+                }
                 "files-list" => (0, "homecloud-link files\nf 3 1797404345 b.txt\nd 4096 1797404345 Zeta\nd 4096 1797404345 alpha\nl 9 1797404345 out\nf 1 1 bad/name\nnot a line\n".into(), String::new()),
                 c if c.starts_with("files-") => {
                     let mut st = self.state.lock().unwrap();
@@ -2045,4 +2058,195 @@ async fn files_go_through_the_link_with_the_path_on_the_input() {
     assert!(matches!(links.files_change(DEVICE, "restart", &["/home/root/a"]).await, Err(LinkError::Refused(_))));
     assert_eq!(state.lock().unwrap().ran.len(), before);
     assert!(super::files::plain_path("/") && super::files::plain_path("/home/root/a b.txt") && !super::files::plain_path("/home/root/"));
+}
+
+#[test]
+fn the_os_tools_check_before_they_write_and_never_restart() {
+    use std::process::Command;
+    if Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
+        eprintln!("no sh here: skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let unix = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
+    let root = match unix(dir.path()).split_once(":/") {
+        Some((drive, rest)) if drive.len() == 1 => format!("/{}/{rest}", drive.to_lowercase()),
+        _ => unix(dir.path()),
+    };
+    let at = |p: &str| dir.path().join(p);
+    for d in ["bin", "usr/sbin", "etc", "run", "home/root", "sys/devices/platform/lpgpr", "sys/class/power_supply/battery", "proc/sys/kernel/random"] {
+        std::fs::create_dir_all(at(d)).unwrap();
+    }
+    let set = |p: &str, v: &str| std::fs::write(at(p), v).unwrap();
+    let get = |p: &str| std::fs::read_to_string(at(p)).unwrap_or_default();
+    let script = |name: &str, body: &str| {
+        std::fs::write(at(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(at(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    };
+    let log = format!("{root}/log");
+    // the slots: what runs, what boots next, and the other slot's version and health, as files
+    script("usr/sbin/rootdev", &format!("case \"$1\" in --active) cat \"{root}/active\" ;; --next-boot) cat \"{root}/next\" ;; esac"));
+    script("usr/sbin/swupdate-from-image-file", "exit 0");
+    script("bin/e2fsck", &format!("echo \"e2fsck $*\" >> \"{log}\"; exit $(cat \"{root}/fsck\")"));
+    script("bin/mount", &format!("echo \"mount $*\" >> \"{log}\"; [ -f \"{root}/standby\" ] || exit 32; mkdir -p \"$4/etc\"; echo \"IMG_VERSION=\\\"$(cat \"{root}/standby\")\\\"\" > \"$4/etc/os-release\""));
+    script("bin/umount", &format!("echo \"umount $*\" >> \"{log}\"; rm -rf \"$1/etc\""));
+    script("bin/fuser", &format!("[ -f \"{root}/held\" ]"));
+    script("bin/mmc", &format!("echo \"mmc $*\" >> \"{log}\"; [ -f \"{root}/mmcfail\" ] && exit 1; case \"$3\" in 1) echo /dev/mmcblk0p2 ;; 2) echo /dev/mmcblk0p3 ;; esac > \"{root}/next\""));
+    script("bin/systemd-run", &format!("echo \"systemd-run $*\" >> \"{log}\"; echo active > \"{root}/unitstate\"; echo running > \"{root}/unitsub\""));
+    script("bin/journalctl", "echo 'Software updated'");
+    script(
+        "bin/systemctl",
+        &format!(
+            "case \"$1 $3\" in 'show ActiveState') cat \"{root}/unitstate\" 2>/dev/null || echo inactive ;; 'show SubState') cat \"{root}/unitsub\" 2>/dev/null ;; 'show InvocationID') echo abc ;; \
+             *) echo \"systemctl $*\" >> \"{log}\"; [ \"$1\" = stop ] && rm -f \"{root}/unitstate\" \"{root}/unitsub\" ;; esac"
+        ),
+    );
+    script("bin/reboot", &format!("echo reboot >> \"{log}\""));
+    let dispatcher = DISPATCHER
+        .replacen("\n", &format!("\nPATH=\"{root}/bin:$PATH\"\n"), 1)
+        .replace("/home/root/", &format!("{root}/home/root/"))
+        .replace("/usr/sbin/rootdev", &format!("{root}/usr/sbin/rootdev"))
+        .replace("/usr/sbin/swupdate-from-image-file", &format!("{root}/usr/sbin/swupdate-from-image-file"))
+        .replace("/sys/", &format!("{root}/sys/"))
+        .replace(" /etc/os-release", &format!(" {root}/etc/os-release"))
+        .replace("/run/homecloud", &format!("{root}/run/homecloud"))
+        .replace("\"/proc/", &format!("\"{root}/proc/"));
+    std::fs::write(at("link.sh"), dispatcher).unwrap();
+    let run_with = |action: &str, input: &[u8]| {
+        use std::io::Write;
+        let _ = std::fs::remove_file(at("log"));
+        let mut child = Command::new("sh")
+            .arg(unix(&at("link.sh")))
+            .arg("rmfakecloud-link-test")
+            .env("SSH_ORIGINAL_COMMAND", action)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let _ = stdin.write_all(input);
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_string(), std::fs::read_to_string(at("log")).unwrap_or_default())
+    };
+    let run = |action: &str| run_with(action, b"");
+    set("etc/os-release", "IMG_VERSION=\"3.29.1.0\"\n");
+    set("active", "/dev/mmcblk0p3");
+    set("next", "/dev/mmcblk0p3");
+    set("sys/devices/platform/lpgpr/swu_status", "0");
+    set("sys/class/power_supply/battery/capacity", "80");
+    set("fsck", "0");
+    set("standby", "3.28.0.2");
+    assert_eq!(run("os-state").1, "homecloud-link os-state os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 other=2 install=none");
+    // the other slot is checked read only, and the mount is gone after
+    let (code, said, log) = run("os-check 2");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link os-check slot=2 fsck=ok version=3.28.0.2"));
+    assert!(log.contains("e2fsck -fn /dev/mmcblk0p2") && log.contains("mount -o ro /dev/mmcblk0p2") && log.contains("umount") && !at("run/homecloud-slot").exists(), "{log}");
+    assert_eq!(run("os-check 3").0, Some(2), "not the running slot");
+    // an image: only the one the server announced, whole, and then the stock updater as a unit of its own
+    let image = b"made up image".to_vec();
+    let sum = super::proxy::sha256(&image);
+    for bad in ["os-install", "os-install 12 abc", &format!("os-install x {sum}")] {
+        assert_eq!(run_with(bad, &image).0, Some(2), "{bad}");
+    }
+    let (code, _, log) = run_with(&format!("os-install {} {}", image.len() + 1, sum), &image);
+    assert!(code == Some(4) && !log.contains("systemd-run") && !at("home/root/.homecloud/os/image.swu").exists(), "a short image is not installed: {log}");
+    set("sys/class/power_supply/battery/capacity", "30");
+    assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4), "not on a low battery");
+    set("sys/class/power_supply/battery/capacity", "80");
+    set("held", "");
+    assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4), "not while the other slot is held open");
+    std::fs::remove_file(at("held")).unwrap();
+    let (code, said, log) = run_with(&format!("os-install {} {sum}", image.len()), &image);
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link os-install started slot=2"));
+    assert!(log.contains("--no-block --remain-after-exit --unit=homecloud-swupdate --service-type=oneshot") && log.contains("home/root/.homecloud/os/image.swu"), "{log}");
+    assert_eq!(std::fs::read(at("home/root/.homecloud/os/image.swu")).unwrap(), image);
+    assert!(run("os-state").1.ends_with(" install=running"));
+    assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4), "one at a time");
+    assert_eq!(run("os-switch 2").0, Some(4), "no switch while it writes");
+    assert_eq!(run("os-done").0, Some(4), "not before it ends");
+    set("unitsub", "exited");
+    set("sys/devices/platform/lpgpr/swu_status", "1");
+    let (code, said, _) = run("os-done");
+    assert_eq!((code, said.lines().last()), (Some(0), Some("homecloud-link os-done result=done pending=1")));
+    assert!(said.starts_with("log Software updated") && !at("home/root/.homecloud/os/image.swu").exists());
+    assert!(run("os-state").1.ends_with(" install=none"));
+    assert_eq!(run("os-switch 2").0, Some(4), "not while an installed update waits for the restart");
+    set("sys/devices/platform/lpgpr/swu_status", "0");
+    // the switch: only to a sound slot that holds a version, read back, and nothing restarts
+    set("fsck", "4");
+    let (code, _, log) = run("os-switch 2");
+    assert!(code == Some(4) && !log.contains("mmc bootpart"), "a slot whose filesystem has errors is not switched to: {log}");
+    set("fsck", "0");
+    std::fs::remove_file(at("standby")).unwrap();
+    assert!(!run("os-switch 2").2.contains("mmc bootpart"), "nor one that does not mount");
+    set("standby", "3.28.0.2");
+    assert_eq!(run("os-switch 3").0, Some(4), "the slot that starts next already");
+    assert_eq!(run("os-switch 4").0, Some(2));
+    let (code, said, log) = run("os-switch 2");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link os-switch code=0 next=/dev/mmcblk0p2"));
+    assert!(log.contains("mmc bootpart enable 1 0 /dev/mmcblk0boot0") && !log.contains("reboot") && !log.contains("systemctl"), "{log}");
+    assert_eq!(get("sys/devices/platform/lpgpr/roota_errcnt").trim(), "0");
+    // back to the running slot: no check of it, the other boot partition
+    let (code, said, log) = run("os-switch 3");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link os-switch code=0 next=/dev/mmcblk0p3"));
+    assert!(log.contains("mmc bootpart enable 2 0 /dev/mmcblk0boot1") && !log.contains("e2fsck"), "{log}");
+    // a switch that does not read back says so
+    set("mmcfail", "");
+    assert_eq!(run("os-switch 2").0, Some(4));
+    std::fs::remove_file(at("mmcfail")).unwrap();
+    // on software below 3.22 neither writes
+    set("etc/os-release", "IMG_VERSION=\"3.20.0.1\"\n");
+    assert_eq!(run("os-switch 2").0, Some(4));
+    assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4));
+    // a tablet without the slot tools
+    std::fs::remove_file(at("usr/sbin/rootdev")).unwrap();
+    assert_eq!(run("os-state").0, Some(6));
+}
+
+#[tokio::test]
+async fn the_os_tools_go_through_the_link_and_name_the_image_they_take() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Arc::new(Links::new(data.path()));
+    let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let st = links.os_state(DEVICE).await.unwrap();
+    assert_eq!((st["running"].as_u64(), st["next"].as_u64(), st["other"].as_u64(), st["pending"].as_bool()), (Some(3), Some(3), Some(2), Some(false)));
+    let check = links.os_check(DEVICE, 2).await.unwrap();
+    assert_eq!((check["sound"].as_bool(), check["version"].as_str()), (Some(true), Some("3.28.0.2")));
+    assert!(matches!(links.os_check(DEVICE, 4).await, Err(LinkError::Refused(_))));
+    assert!(matches!(links.os_switch(DEVICE, 3).await, Err(LinkError::Failed(e)) if e.contains("already starts next")));
+    assert_eq!(links.os_switch(DEVICE, 2).await.unwrap()["next"].as_u64(), Some(2));
+    // an image: only one named for this tablet's model, of 3.22 or later; sent with its size and sha256
+    let board = links.info(DEVICE).unwrap().board;
+    assert_eq!(super::os::image_version("remarkable-production-image-3.30.0.1-chiappa-public.swu", &board).as_deref(), Some("3.30.0.1"));
+    for bad in ["remarkable-production-image-3.30.0.1-ferrari-public.swu", "remarkable-production-image-3.20.0.1-chiappa-public.swu", "image.swu", "remarkable-production-image-3.30-chiappa-public.swu", "remarkable-production-image-../x-chiappa-public.swu"] {
+        assert!(super::os::image_version(bad, &board).is_none(), "{bad}");
+    }
+    let upload = data.path().join("image");
+    std::fs::write(&upload, b"made up image").unwrap();
+    assert!(matches!(links.os_install_start(DEVICE, "image.swu", upload.clone()), Err(LinkError::Refused(_))));
+    assert!(!upload.exists(), "a refused upload is not kept");
+    std::fs::write(&upload, b"made up image").unwrap();
+    assert_eq!(links.os_install_start(DEVICE, "remarkable-production-image-3.30.0.1-chiappa-public.swu", upload.clone()).unwrap(), "3.30.0.1");
+    for _ in 0..100 {
+        if links.os_state(DEVICE).await.ok().and_then(|s| s["job"]["ended"].as_str().map(str::to_string)).is_some_and(|e| !e.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let st = links.os_state(DEVICE).await.unwrap();
+    assert_eq!((st["job"]["ended"].as_str(), st["job"]["total"].as_u64()), (Some("started"), Some(13)), "{st}");
+    let (command, input) = state.lock().unwrap().ran.iter().rfind(|(c, _)| c.starts_with("os-install")).unwrap().clone();
+    assert_eq!((command, input), (format!("os-install 13 {}", super::proxy::sha256(b"made up image")), "made up image".to_string()));
+    assert!(!upload.exists(), "the server keeps no image once it is sent");
+    assert!(links.backup_list(DEVICE)["job"].is_null(), "an install is not a backup");
+    let done = links.os_done(DEVICE).await.unwrap();
+    assert_eq!((done["worked"].as_bool(), done["pending"].as_bool(), done["log"][0].as_str()), (Some(true), Some(true), Some("Software updated")));
 }
