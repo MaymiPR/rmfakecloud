@@ -212,7 +212,8 @@ time:
 
 - `conf-read` lists each setting whose section and name are plain words. A setting whose name says it holds a secret
   (a token, a password, a passphrase, a key or an e-mail address) is listed without its value, and the link never
-  changes it.
+  changes it. From dispatcher 34 the same holds for every key of `[wifinetworks]` and every value Qt stores typed
+  (`@Variant(...)`, `@ByteArray(...)`), where a Wi-Fi passphrase can be; a new value cannot start with `@`.
 - `conf-set SECTION KEY` sets one setting that is there already to the one line it is given (at most 300 plain
   characters). `conf-restore NAME` puts the whole file back from a copy.
 - Each keeps a copy of the file first in `/home/root/.homecloud/backup/` (the five newest stay), stops the
@@ -228,7 +229,8 @@ time:
   `.local/share/remarkable/xochitl` and `.config/remarkable/xochitl.conf` as one tar. The interface keeps running.
   The server writes it as it comes to `tablets/<device>/backups/<time>Z.tar` and keeps it only once it reads back
   whole. A backup holds the tablet's settings with their secrets, so it is readable by the server alone (0600, in a
-  0700 folder), like the link's key. **Download** gives a copy.
+  0700 folder), like the link's key. **Download** gives a copy once confirmed: the confirmation says it holds the
+  tablet's cloud token, and the server sends it only with `?confirmed=token`.
 - **Put back** asks first, saying that documents changed since the backup go back to how they were then. It runs
   `restore SIZE SHA256` (dispatcher 31) with a tar the server makes from the backup: only its folders and files
   under the documents folder, and its settings as a copy for **Settings**
@@ -298,7 +300,7 @@ rename), absolute, in plain characters, without `.` or `..` parts:
 - `files-list` and `files-get` list any folder and send a file (at most 512 MB) as it is. From dispatcher 30 a file
   is judged by where it really is: keys (`*.key`, `*_key`, `id_*`, `/etc/dropbear`, `/etc/ssh`), the link's own
   files (`.ssh`, `.homecloud`), passwords (`/etc/shadow`), Wi-Fi settings and Tailscale's state are kept back and
-  never sent; `xochitl.conf` and the clients' `config.qml`, which hold a cloud token, are sent only with
+  never sent, and from dispatcher 34 also `*.pem`, `/proc/kcore`, a process's `pagemap` and `/sys/firmware`; `xochitl.conf` and the clients' `config.qml`, which hold a cloud token, are sent only with
   `confirmed` on the next line of the input, after a confirmation that names the risk. The listing marks each such
   file, and the server sends no file through an older dispatcher. Every list and download is in the audit log, with
   its path.

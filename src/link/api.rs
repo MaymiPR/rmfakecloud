@@ -658,9 +658,18 @@ async fn backup_restore(State(app): State<S>, admin: Admin, Path((device, name))
 }
 
 /// GET: a backup downloaded, as a tar.
-async fn backup_download(State(app): State<S>, admin: Admin, Path((device, name)): Path<(String, String)>) -> Response {
+#[derive(Deserialize)]
+struct Confirmed {
+    confirmed: Option<String>,
+}
+
+/// GET: a backup, once its download is confirmed (`?confirmed=token`): it holds the tablet's cloud token.
+async fn backup_download(State(app): State<S>, admin: Admin, Path((device, name)): Path<(String, String)>, Query(q): Query<Confirmed>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
+    }
+    if q.confirmed.as_deref() != Some("token") {
+        return failed(&LinkError::Refused("it holds the tablet's cloud token: confirm to download it".into()), None);
     }
     let Some(path) = app.links.backup_path(&device, &name) else {
         return (StatusCode::NOT_FOUND, Json(json!({"error": "no such backup"}))).into_response();

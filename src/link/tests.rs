@@ -1622,7 +1622,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     }
     assert_eq!(std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().count(), 5);
     // the Config tool: the settings read with their secrets left out, and the copies
-    let settings = "[General]\nAutoUpdate=true\nDeveloperPassword=CHANGE_ME\nUserToken=CHANGE_ME\ndevicetoken=CHANGE_ME\nShareEmailAddresses=a@example.com\nWebInterfaceEnabled=false\nLastOpen=x y\n[Weird Section]\nA=1\n[Wifi]\nwifiEnabledBeforeAirplaneMode=true\n";
+    let settings = "[General]\nAutoUpdate=true\nDeveloperPassword=CHANGE_ME\nUserToken=CHANGE_ME\ndevicetoken=CHANGE_ME\nShareEmailAddresses=a@example.com\nWebInterfaceEnabled=false\nLastOpen=x y\nBlob=@ByteArray(CHANGE_ME)\n[Weird Section]\nA=1\n[Wifi]\nwifiEnabledBeforeAirplaneMode=true\nnetwork=@Variant(CHANGE_ME)\n[wifinetworks]\nhome=CHANGE_ME\n";
     std::fs::write(&conf, settings).unwrap();
     let (code, said, log) = run("conf-read", "");
     assert_eq!(code, Some(0), "{said}");
@@ -1631,8 +1631,11 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let general = &read["sections"][0];
     assert_eq!(general["name"], "General");
     let keys: Vec<(&str, bool)> = general["settings"].as_array().unwrap().iter().map(|s| (s["key"].as_str().unwrap(), s["hidden"].as_bool().unwrap_or(false))).collect();
-    assert_eq!(keys, [("AutoUpdate", false), ("DeveloperPassword", true), ("UserToken", true), ("devicetoken", true), ("ShareEmailAddresses", true), ("WebInterfaceEnabled", false), ("LastOpen", false)]);
-    assert_eq!(read["sections"].as_array().unwrap().len(), 2, "a section that is not a plain word is left out");
+    assert_eq!(keys, [("AutoUpdate", false), ("DeveloperPassword", true), ("UserToken", true), ("devicetoken", true), ("ShareEmailAddresses", true), ("WebInterfaceEnabled", false), ("LastOpen", false), ("Blob", true)]);
+    assert_eq!(read["sections"].as_array().unwrap().len(), 3, "a section that is not a plain word is left out");
+    // every key of [wifinetworks] and every typed value (a Wi-Fi passphrase can hide in either) is hidden too
+    let hidden = |section: &str, key: &str| read["sections"].as_array().unwrap().iter().filter(|s| s["name"] == section).flat_map(|s| s["settings"].as_array().unwrap()).any(|s| s["key"] == key && s["hidden"] == true);
+    assert!(hidden("Wifi", "network") && hidden("wifinetworks", "home"), "{said}");
     assert_eq!(read["copies"].as_array().unwrap().len(), 5);
     assert!(log.is_empty(), "reading starts and stops nothing: {log}");
     // one setting set: a copy first, under the guard, in what the interface wrote, nothing else changed
@@ -1653,6 +1656,10 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         ("conf-set General", b"x\n", 2),
         ("conf-set General Last/Open", b"x\n", 2),
         ("conf-set General LastOpen", "\u{1b}[2J\n".as_bytes(), 2),
+        ("conf-set General LastOpen", b"@Variant(x)\n", 2),
+        ("conf-set General Blob", b"x\n", 2),
+        ("conf-set Wifi network", b"x\n", 2),
+        ("conf-set wifinetworks home", b"x\n", 2),
         ("conf-restore ../etc/passwd", b"", 2),
         ("conf-restore xochitl.conf.20990101T000000Z.1", b"", 4),
     ] {
@@ -1733,8 +1740,14 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     std::fs::write(at("home/root/rmfakecloud/proxy.key"), "CHANGE_ME").unwrap();
     std::fs::create_dir_all(at("home/root/.homecloud")).unwrap();
     std::fs::write(at("home/root/.homecloud/link.sh"), "CHANGE_ME").unwrap();
-    for kept in [".ssh/authorized_keys", "rmfakecloud/proxy.key", ".homecloud/link.sh"] {
+    std::fs::write(at("home/root/rmfakecloud/proxy.pem"), "CHANGE_ME").unwrap();
+    for kept in [".ssh/authorized_keys", "rmfakecloud/proxy.key", ".homecloud/link.sh", "rmfakecloud/proxy.pem"] {
         let (code, said, _) = run_with("files-get", "", format!("{home}/{kept}\n").as_bytes());
+        assert_eq!((code, said.as_str()), (Some(2), ""), "{kept}");
+    }
+    // the kernel's memory, a process's page map and the firmware's tables neither
+    for kept in ["/proc/kcore", "/proc/1/pagemap", "/sys/firmware/efi/efivars/x", "/etc/ssl/private/server.pem"] {
+        let (code, said, _) = run_with("files-get", "", format!("{kept}\n").as_bytes());
         assert_eq!((code, said.as_str()), (Some(2), ""), "{kept}");
     }
     std::fs::create_dir_all(at("home/root/.config/remarkable")).unwrap();

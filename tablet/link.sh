@@ -28,7 +28,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=33
+dispatcher=34
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -704,7 +704,7 @@ HOOK
                 /home/root/.ssh/* | /home/root/.homecloud/* | /etc/dropbear/* | /etc/ssh/* | *.key | *_key | */id_rsa | \
                     */id_ecdsa | */id_ed25519 | */id_dsa | /etc/shadow | /etc/gshadow | /etc/shadow- | /etc/gshadow- | \
                     */system-connections/* | */wpa_supplicant*.conf | /var/lib/tailscale/* | */tailscaled.state | \
-                    /proc/*/environ | /proc/*/mem) echo kept ;;
+                    /proc/*/environ | /proc/*/mem | /proc/*/pagemap | /proc/kcore | /sys/firmware/* | *.pem) echo kept ;;
                 /home/root/.config/remarkable/* | /home/root/.config/*/config.qml | */xochitl.conf) echo token ;;
                 *) echo plain ;;
             esac
@@ -754,6 +754,8 @@ HOOK
                 set -f
                 ;;
             files-get)
+                # what is kept back first, so whether it is there is not said either
+                [ "$(secret "$one")" = kept ] && { echo "homecloud-link: kept back: it holds a key, a password or the link's own files" >&2; exit 2; }
                 [ -f "$one" ] || { echo "homecloud-link: not a file" >&2; exit 4; }
                 case $(secret "$one") in
                     kept) echo "homecloud-link: kept back: it holds a key, a password or the link's own files" >&2; exit 2 ;;
@@ -899,7 +901,8 @@ HOOK
     conf-read)
         # the tablet's settings (xochitl.conf), for the Config tool: "set SECTION KEY=VALUE" for each setting whose
         # section and name are plain words, "hidden SECTION KEY" for one that holds a secret (a token, a password,
-        # an e-mail address), whose value is never said, and "copy NAME" for each copy kept before a change
+        # an e-mail address, every key of [wifinetworks], a Qt @Variant or @ByteArray value, which can hold a Wi-Fi
+        # passphrase), whose value is never said, and "copy NAME" for each copy kept before a change
         [ -f "$conf" ] || { echo "homecloud-link: the tablet has no xochitl.conf" >&2; exit 4; }
         echo "homecloud-link conf"
         awk '
@@ -907,7 +910,7 @@ HOOK
             /^\[/ { s = ""; next }
             s != "" && /^[A-Za-z0-9_]+=/ {
                 k = $0; sub(/=.*/, "", k); v = substr($0, length(k) + 2)
-                if (tolower(k) ~ /token|password|passphrase|secret|email|key/) { print "hidden " s " " k; next }
+                if (tolower(k) ~ /token|password|passphrase|secret|email|key/ || tolower(s) == "wifinetworks" || v ~ /^@(Variant|ByteArray)\(/) { print "hidden " s " " k; next }
                 gsub(/[^ -~]/, "", v)
                 print "set " s " " k "=" substr(v, 1, 300)
             }' "$conf"
@@ -929,17 +932,32 @@ HOOK
             case $(echo "$want" | tr '[:upper:]' '[:lower:]') in
                 *token* | *password* | *passphrase* | *secret* | *email* | *key*) echo "homecloud-link: that setting holds a secret, which the link does not change" >&2; exit 2 ;;
             esac
+            if [ "$(echo "$arg" | tr '[:upper:]' '[:lower:]')" = wifinetworks ]; then
+                echo "homecloud-link: that setting holds a secret, which the link does not change" >&2
+                exit 2
+            fi
             value=$(dd bs=512 count=1 2>/dev/null | head -n 1)
             if [ ${#value} -gt 300 ] || [ -n "$(printf '%s' "$value" | tr -d ' -~')" ]; then
                 echo "homecloud-link: a value is one line of at most 300 plain characters" >&2
                 exit 2
             fi
+            # a value Qt reads as a typed one (@Variant, @ByteArray) is neither written nor replaced here
+            case $value in @*)
+                echo "homecloud-link: a value cannot start with @" >&2
+                exit 2
+                ;;
+            esac
             # the settings other than this one, to check that nothing else changes
             others() { awk -v sec="$arg" -v key="$want" '/^\[/ { s = substr($0, 2, length($0) - 2) } s == sec && index($0, key "=") == 1 { next } { print }' "$1" | sha256sum; }
             current() { awk -v sec="$arg" -v key="$want" '/^\[/ { s = substr($0, 2, length($0) - 2) } s == sec && index($0, key "=") == 1 { print substr($0, length(key) + 2); exit }' "$1"; }
             setone() { VALUE="$value" awk -v sec="$arg" -v key="$want" '/^\[/ { s = substr($0, 2, length($0) - 2) } s == sec && index($0, key "=") == 1 { print key "=" ENVIRON["VALUE"]; next } { print }' "$1"; }
             awk -v sec="$arg" -v key="$want" '/^\[/ { s = substr($0, 2, length($0) - 2) } s == sec && index($0, key "=") == 1 { f = 1 } END { exit !f }' "$conf" ||
                 { echo "homecloud-link: xochitl.conf has no such setting" >&2; exit 4; }
+            case $(current "$conf") in @*)
+                echo "homecloud-link: that setting holds a secret, which the link does not change" >&2
+                exit 2
+                ;;
+            esac
         else
             case $arg in
                 xochitl.conf.[0-9]*T[0-9]*Z.[0-9]*) ;;
