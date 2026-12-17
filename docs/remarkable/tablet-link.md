@@ -80,6 +80,20 @@ and before a restart. An interface that fails by itself (its unit failed, or sys
 is left alone, its counter too: the server checks first, and the dispatcher again just before, and the action asks
 to restart the tablet.
 
+The interface sometimes crashes on its way out, and its unit's `OnFailure=` then starts `remarkable-fail.service`
+and `emergency.target`, which reboot the tablet. A drop-in cannot empty `OnFailure=`, as it lists dependencies, so
+before each stop it causes the dispatcher masks those two units in memory with
+[`systemctl mask --runtime`](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html#mask%20UNIT%E2%80%A6),
+which writes two links to `/dev/null` in `/run/systemd/system/`, and unmasks them with `systemctl unmask --runtime`
+once the interface runs again with the mods, on every way the dispatcher ends; a reboot empties `/run` all the same.
+It stops the interface itself first: when it crashed on its way out, its unit is failed, `reset-failed` clears it,
+it is started as usual, and the action says so rather than failing. When the units cannot be masked, nothing
+restarts.
+
+One action runs on a tablet at a time: another one asked meanwhile is refused at once, and the page's link buttons
+wait while one runs. When the tablet restarts in the middle of an action, the action says so, and the server checks
+the link again every 20 seconds for five minutes until the tablet is back.
+
 The Obsidian and Paprika pages install their clients on a linked tablet the same way, each from a row under **On
 the tablet**; a page whose user has no linked tablet says to link one in **Devices**.
 
@@ -123,8 +137,9 @@ and how it ended, without addresses, keys or passwords.
   and link again, after making sure it is the same tablet.
 - **Whole files:** a file written through the link is kept only when its sha256 is the one this server sent; one
   that did not arrive whole leaves the file before in place, and the action stops before any restart.
-- **Writes:** an action writes only under `/home/root/`, the cloud proxy's installer only its files above, and
-  triple-tap's `enable.sh` only its service and the link that enables it; never
+- **Writes:** an action writes only under `/home/root/`, the cloud proxy's installer only its files above,
+  triple-tap's `enable.sh` only its service and the link that enables it, and a restart only the two runtime masks
+  in `/run/systemd/system/` while it lasts; never
   under the paths of the bootloader, the partitions, the A/B slots, the update mechanism or the firmware. A plan with
   any other write fails before it starts.
 - **Restarts:** nothing restarts the interface on its own; a restart is asked for, and refused while the interface

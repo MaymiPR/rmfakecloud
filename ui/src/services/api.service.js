@@ -1,5 +1,7 @@
 import constants from "../common/constants";
 import { jwtDecode } from "jwt-decode";
+import { tabletWork } from "../ui/tabletBusy";
+import { toast } from "../ui/toast";
 
 class ApiServices {
   header() {
@@ -169,8 +171,9 @@ class ApiServices {
   }
   listArchive() { return this.getJson("archive"); }
   // The tablet link answers a failure with its words and, when it helps, the command to paste instead.
+  // Everything but a read is work on the tablet: the link's buttons wait while it runs.
   tabletLink(method, path, body) {
-    return fetch(`${constants.ROOT_URL}/tablets${path}`, {
+    const asked = fetch(`${constants.ROOT_URL}/tablets${path}`, {
       method,
       headers: this.header(),
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -178,8 +181,10 @@ class ApiServices {
       const data = await r.json().catch(() => ({}));
       if (r.status === 401) await handleError(r);
       if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { pasteCommand: data.pasteCommand });
+      if (data.crashedOnExit) toast.info("The tablet's interface crashed on its way out and was started again.");
       return data;
     });
+    return method === "GET" ? asked : tabletWork(asked);
   }
   listTabletLinks() { return this.tabletLink("GET", ""); }
   addTablet() { return this.tabletLink("POST", ""); }

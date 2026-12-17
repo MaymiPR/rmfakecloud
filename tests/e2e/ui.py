@@ -458,6 +458,22 @@ with sync_playwright() as p:
     check(all(p.startswith("/home/root/xovi-tripletap/") or p in ("/etc/systemd/system/xovi-tripletap.service", "/etc/systemd/system/multi-user.target.wants/xovi-tripletap.service") for p in tapped) and tripletap["steps"][-1]["kind"] == "restart", "Install triple-tap writes its own files and its service only: %s" % tapped)
     reapply = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/reapply')).json()", device)
     check(reapply["steps"][0]["kind"] == "run" and all(s.get("path", "/etc/hosts") in system for s in reapply["steps"]), "Re-apply is the cloud proxy alone: %s" % reapply)
+    # one action at a time: while one runs, every button of the link waits, not only the one pressed
+    mine = {"device": device, "linked": True, "unpaired": False, "current": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "tripletap": "", "obsidian": "", "paprika": "", "pairing": None, "pairExpired": False}
+    held_action = []
+    page.route("**/ui/api/tablets", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"links": [mine]})))
+    page.route("**/actions/fetch-fonts", lambda r: held_action.append(r) if r.request.method == "POST" else r.continue_())
+    page.reload()
+    page.get_by_role("button", name="Fetch fonts").click()
+    page.locator("dialog").get_by_role("button", name="Fetch").click()
+    link_buttons = "() => [...document.querySelectorAll('.ob-group')].find((g) => g.querySelector('h2')?.innerText === 'Tablet link').querySelectorAll('button')"
+    page.wait_for_function("() => (%s)().length > 0 && [...(%s)()].every((b) => b.disabled)" % (link_buttons, link_buttons), timeout=10000)
+    check(len(held_action) == 1, "while an action runs on the tablet, every button of the link waits")
+    held_action[0].fulfill(status=200, content_type="application/json", body='{"saved": [], "other": 0}')
+    page.wait_for_function("() => [...(%s)()].every((b) => !b.disabled)" % link_buttons, timeout=10000)
+    check(True, "the buttons come back once the action ends")
+    page.unroute("**/actions/fetch-fonts")
+    page.unroute("**/ui/api/tablets")
     page.get_by_role("link", name="Devices").first.click()
     added = []
     note_add = lambda r: added.append(r.url) if r.method == "POST" and r.url.endswith("/ui/api/tablets") else None

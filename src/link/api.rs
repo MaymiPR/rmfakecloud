@@ -52,7 +52,8 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
 fn failed(e: &LinkError, paste: Option<String>) -> Response {
     let code = match e {
         LinkError::NotLinked => StatusCode::NOT_FOUND,
-        LinkError::Unreachable => StatusCode::BAD_GATEWAY,
+        LinkError::Unreachable | LinkError::Dropped => StatusCode::BAD_GATEWAY,
+        LinkError::Busy => StatusCode::CONFLICT,
         _ => StatusCode::BAD_REQUEST,
     };
     let mut body = json!({"error": e.to_string()});
@@ -255,9 +256,31 @@ async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((devic
         }
         Err(e) => {
             audit(&admin, a.name(), &device, &e.to_string());
+            if e == LinkError::Dropped {
+                recheck(app, device);
+            }
             failed(&e, None)
         }
     }
+}
+
+/// After a tablet restarted in the middle of an action: Check link once it is back, so its page shows where it
+/// stands. It is asked every 20 seconds for 5 minutes.
+fn recheck(app: S, device: String) {
+    tokio::spawn(async move {
+        for _ in 0..15 {
+            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            match app.links.check(&device).await {
+                Ok(info) => {
+                    tracing::info!(target: "audit", "tablet link: device {device} is back after a restart, software {}", info.version);
+                    return;
+                }
+                Err(LinkError::NotLinked) => return,
+                Err(_) => {}
+            }
+        }
+        tracing::info!(target: "audit", "tablet link: device {device} did not come back within 5 minutes of a restart");
+    });
 }
 
 async fn unlink(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {

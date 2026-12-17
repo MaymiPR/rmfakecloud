@@ -9,6 +9,7 @@ import { toast, reason } from "../ui/toast";
 import { useLiveReload } from "../ui/live";
 import { ago } from "../ui/time";
 import { NameDialog } from "./documents/dialogs";
+import { useTabletBusy } from "../ui/tabletBusy";
 import { copy, useTablet } from "../ui/clientFiles";
 import { Commands, Group, Row, StatusDot, TabletField, TABLET_HELP } from "../ui/integration";
 
@@ -168,11 +169,12 @@ function PairDialog({ link, onClose, onLinks }) {
     return () => clearInterval(look);
   }, [phase, id, onLinks]);
   const at = { ready: 1, pairing: 1, waiting: 2, paired: 3 }[phase];
+  const busy = useTabletBusy();
   const footer = phase === "paired"
     ? <button type="submit" className="btn primary">Done</button>
     : <>
       <button type="button" className="btn" onClick={onClose}>{phase === "waiting" ? "Close" : "Later"}</button>
-      {phase !== "waiting" && <button type="submit" className="btn primary" disabled={phase === "pairing"}>{phase === "pairing" ? "Pairing…" : "Pair"}</button>}
+      {phase !== "waiting" && <button type="submit" className="btn primary" disabled={phase === "pairing" || busy}>{phase === "pairing" ? "Pairing…" : "Pair"}</button>}
     </>;
   return (
     <Dialog title="Add a tablet" onClose={onClose} onSubmit={phase === "paired" ? onClose : pair} footer={footer}>
@@ -214,6 +216,7 @@ function AddTabletDialog({ onClose, onLinked }) {
 // A tablet linked and not paired yet: it waits for Pair.
 function UnpairedPage({ link, onLinks, onPair }) {
   const history = useHistory();
+  const busy = useTabletBusy();
   // while Pair waits for the tablet, look every few seconds: it pairs, or its code runs out
   const pairing = link.pairing;
   useEffect(() => {
@@ -245,13 +248,13 @@ function UnpairedPage({ link, onLinks, onPair }) {
           </Row>
         ) : (
           <Row name="Not paired yet" desc={link.pairExpired ? "The code ran out. Pair again for a new one." : "Pair sets it up for this server."}>
-            <button className="btn primary" onClick={onPair}>Pair</button>
+            <button className="btn primary" disabled={busy} onClick={onPair}>Pair</button>
           </Row>
         )}
         <Row name="Model" desc={link.product} />
         <Row name="Linked" desc={`Software ${link.version}`} />
         <Row name="Remove" desc="Takes this server's key off the tablet.">
-          <button className="btn danger" onClick={forget}>Remove</button>
+          <button className="btn danger" disabled={busy} onClick={forget}>Remove</button>
         </Row>
       </Group>
     </div>
@@ -285,6 +288,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
   const history = useHistory();
   const [renaming, setRenaming] = useState(false);
   const [linking, setLinking] = useState(false);
+  const busy = useTabletBusy();
   const name = nameOf(device);
   const state = status(device);
 
@@ -392,39 +396,39 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
         <Group heading="Tablet link">
           {!link && (
             <Row name="Not linked" desc="Lets this server fetch templates from the tablet.">
-              <button className="btn primary" onClick={() => setLinking(true)}>Link</button>
+              <button className="btn primary" disabled={busy} onClick={() => setLinking(true)}>Link</button>
             </Row>
           )}
           {link && (
             <>
               <Row name="Linked" desc={`Software ${link.version}`}>
-                <button className="btn" onClick={checkLink}>Check link</button>
+                <button className="btn" disabled={busy} onClick={checkLink}>Check link</button>
               </Row>
               {link.current ? (
                 <>
                   <Row name="Patches" desc="The Home cloud page and pairing.">
-                    <button className="btn" onClick={installPatches}>Install patches</button>
+                    <button className="btn" disabled={busy} onClick={installPatches}>Install patches</button>
                   </Row>
                   <Row name="Cloud proxy" desc="After a software update, set it up again.">
-                    <button className="btn" onClick={() => reapplyProxy(device.id)}>Re-apply</button>
+                    <button className="btn" disabled={busy} onClick={() => reapplyProxy(device.id)}>Re-apply</button>
                   </Row>
                   <Row name="Triple-tap" desc={link.tripletap ? `Installed, ${link.tripletap}. Triple-press the power button to bring the mods back.` : "Triple-press the power button to bring the mods back."}>
-                    {!link.tripletap && <button className="btn" onClick={installTripletap}>Install triple-tap</button>}
+                    {!link.tripletap && <button className="btn" disabled={busy} onClick={installTripletap}>Install triple-tap</button>}
                   </Row>
                 </>
               ) : (
                 <Row name="Patches and cloud proxy" desc="Link again to install them from here.">
-                  <button className="btn" onClick={() => setLinking(true)}>Link again</button>
+                  <button className="btn" disabled={busy} onClick={() => setLinking(true)}>Link again</button>
                 </Row>
               )}
               <Row name="Templates" desc="Copy the tablet's templates to this server.">
-                <button className="btn" onClick={fetchTemplates}>Fetch templates</button>
+                <button className="btn" disabled={busy} onClick={fetchTemplates}>Fetch templates</button>
               </Row>
               <Row name="Fonts" desc="Copy the tablet's fonts to this server.">
-                <button className="btn" onClick={fetchFonts}>Fetch fonts</button>
+                <button className="btn" disabled={busy} onClick={fetchFonts}>Fetch fonts</button>
               </Row>
               <Row name="Unlink" desc="Takes this server's key off the tablet.">
-                <button className="btn danger" onClick={unlink}>Unlink</button>
+                <button className="btn danger" disabled={busy} onClick={unlink}>Unlink</button>
               </Row>
             </>
           )}
