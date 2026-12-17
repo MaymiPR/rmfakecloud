@@ -1,5 +1,5 @@
 import { confirm } from "./Dialog";
-import { Mark, Row, UpdateDot } from "./integration";
+import { StateRow, UpdateDot } from "./integration";
 
 export { UpdateDot };
 
@@ -9,6 +9,9 @@ export { UpdateDot };
 // pins; a piece it does not know yet shows `desc` and its `button`.
 const MARK = { none: ["bad", "Not installed"], current: ["good", "Installed"], update: ["warn", "Update"], changed: ["warn", "Changed"] };
 const BUTTON = { none: "Install", update: "Update", changed: "Reinstall" };
+
+// A piece's state as [tone, word]; grey and empty while it is not known.
+export const pieceMark = (piece) => MARK[piece?.state] || ["unknown", ""];
 
 // The line under the name: the why while it is not there, the version once it is, what moves on an update.
 const detail = (p, desc) => ({
@@ -31,9 +34,8 @@ export default function PieceRow({ name, piece, desc, extra, busy, onRun, button
     onRun(piece?.state === "changed");
   };
   return (
-    <Row name={name} desc={[text, extra].filter(Boolean).join(" ")}>
-      {mark && <Mark tone={mark[0]}>{mark[1]}</Mark>}
+    <StateRow name={name} desc={[text, extra].filter(Boolean).join(" ")} tone={mark?.[0]} word={mark?.[1]}>
       {onRun && label && <button type="button" className={`btn${quiet ? " small quiet" : ""}`} disabled={!!busy} onClick={run}>{label}</button>}
-    </Row>
+    </StateRow>
   );
 }

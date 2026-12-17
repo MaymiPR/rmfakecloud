@@ -68,7 +68,8 @@ pub fn parse(said: &str) -> Option<State> {
                 s.installed.insert(name.to_string(), version.to_string());
             }
             ["world", entry] => s.world.push(entry.to_string()),
-            ["file", name, z, hex] if super::valid_name(name) && (*hex == "missing" || !same_sum(z, hex)) => {
+            // `file NAME Z SHA1 PATH` (dispatcher 22), or without the path
+            ["file", name, z, hex, ..] if super::valid_name(name) && (*hex == "missing" || !same_sum(z, hex)) => {
                 s.changed.insert(name.to_string());
             }
             _ => {}
@@ -85,15 +86,16 @@ pub fn apk_arch(uname: &str) -> &'static str {
     }
 }
 
-/// What a writing action said: Vellum's own exit code, from the dispatcher's last line, and Vellum's lines.
-pub fn outcome(out: &Output) -> Result<(i32, Vec<String>), String> {
+/// What a writing action said, from the dispatcher's last line (`homecloud-link vellum ACTION ARG code=N ui=STATE`):
+/// Vellum's own exit code, the interface's state after it (running, started again, or down), and Vellum's lines.
+pub fn outcome(out: &Output) -> Result<(i32, String, Vec<String>), String> {
     let lines: Vec<String> = out.stdout.lines().map(str::to_string).collect();
-    let code = lines
-        .iter()
-        .rev()
-        .find_map(|l| l.strip_prefix("homecloud-link vellum ").and_then(|r| r.rsplit_once("code=")).and_then(|(_, c)| c.trim().parse().ok()));
+    let last = lines.iter().rev().find_map(|l| l.strip_prefix("homecloud-link vellum "));
+    let word = |k: &str| last.and_then(|l| l.split_whitespace().find_map(|w| w.strip_prefix(k)).map(str::to_string));
+    let code = word("code=").and_then(|c| c.parse().ok());
+    let ui = word("ui=").unwrap_or_default();
     match (out.code, code) {
-        (Some(0), Some(c)) => Ok((c, lines.into_iter().filter(|l| !l.starts_with("homecloud-link ")).collect())),
+        (Some(0), Some(c)) => Ok((c, ui, lines.into_iter().filter(|l| !l.starts_with("homecloud-link ")).collect())),
         (Some(3), _) => Err(LinkError::Failing.to_string()),
         (Some(5), _) => Err("another Vellum action runs on the tablet: wait for it, then try again".into()),
         (Some(6), _) => Err("Vellum is not installed on the tablet".into()),

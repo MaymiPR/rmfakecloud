@@ -5,7 +5,7 @@ import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
 import { ago } from "../ui/time";
 import { useTabletBusy } from "../ui/tabletBusy";
-import { Choice, Group, IntegrationPage, Mark, NavRow, NotConnected, Row, StatusCard, Toggle } from "../ui/integration";
+import { Choice, Group, IntegrationPage, NavRow, NotConnected, Row, StateRow, StatusCard, Toggle } from "../ui/integration";
 import { modsState } from "./integrationStates";
 
 // The package manager, opened from its row in Integrations: Vellum's mods for a linked tablet, in three folders
@@ -94,10 +94,9 @@ function PackageRow({ r, view, busy, onAsk }) {
   if (view === "upgrades" && r.state === "update") verb = "upgrade";
   if (view === "installed" && r.state !== "none" && !r.kept) verb = "remove";
   return (
-    <Row name={r.name} desc={detail(r)}>
-      <Mark tone={tone}>{word}</Mark>
+    <StateRow name={r.name} desc={detail(r)} tone={tone} word={word}>
       {verb && <button type="button" className={`btn small${verb === "remove" ? " danger" : ""}`} disabled={busy} onClick={() => onAsk({ verb, name: r.name })}>{VERBS[verb]}</button>}
-    </Row>
+    </StateRow>
   );
 }
 
@@ -178,7 +177,9 @@ export default function Mods() {
   };
   const done = (r) => {
     setAsk(null);
-    if (r?.restart) toast.info("Restart the tablet's interface from its page to load the mods.");
+    if (r?.ui === "down") toast.error("The tablet's interface did not start again: restart it from the tablet's page.");
+    else if (r?.ui === "started") toast.info("The tablet's interface was started again.");
+    else if (r?.restart) toast.info("Restart the tablet's interface from its page to load the mods.");
     readTablet(false);
     load();
   };
@@ -191,8 +192,23 @@ export default function Mods() {
   if (page && VIEWS[page]) trail.push({ label: VIEWS[page] });
   const noVellum = tablet && !tablet.vellum;
 
+  const settings = (
+    <Group heading="Settings">
+      <Toggle label="Check for updates daily" help="Reads Vellum's package list once a day. Nothing about your tablets is sent." checked={o.autoCheck}
+        onChange={(v) => apiService.modsSettings({ autoCheck: v }).then(setO).catch((e) => toast.error(reason(e)))} />
+      <Row name="Check now" desc="Reads Vellum's package list again.">
+        <button type="button" className="btn small" disabled={checking} onClick={check}>{checking ? "Checking..." : "Check now"}</button>
+      </Row>
+      <Row name="Remove the package manager" desc="The tablets keep their packages.">
+        <button type="button" className="btn small danger" onClick={remove}>Remove</button>
+      </Row>
+    </Group>
+  );
   const body = !o.tablets.length ? (
-    <div className="empty"><strong>No linked tablet</strong>Link a tablet on its page under Devices first.</div>
+    <>
+      <div className="empty"><strong>No linked tablet</strong>Link a tablet on its page under Devices first.</div>
+      {settings}
+    </>
   ) : page && VIEWS[page] ? (
     <>
       {tabletError && <div className="notice error">{tabletError}</div>}
@@ -216,16 +232,7 @@ export default function Mods() {
             onOpen={() => history.push(`/integrations/mods/${id}`)} />
         ))}
       </Group>
-      <Group heading="Settings">
-        <Toggle label="Check for updates daily" help="Reads Vellum's package list once a day. Nothing about your tablets is sent." checked={o.autoCheck}
-          onChange={(v) => apiService.modsSettings({ autoCheck: v }).then(setO).catch((e) => toast.error(reason(e)))} />
-        <Row name="Check now" desc="Reads Vellum's package list again.">
-          <button type="button" className="btn small" disabled={checking} onClick={check}>{checking ? "Checking..." : "Check now"}</button>
-        </Row>
-        <Row name="Remove the package manager" desc="The tablets keep their packages.">
-          <button type="button" className="btn small danger" onClick={remove}>Remove</button>
-        </Row>
-      </Group>
+      {settings}
     </>
   );
 

@@ -209,9 +209,10 @@ fn state_text(have: &[(&str, &str)], world: &[&str], files: &[&str]) -> String {
 fn the_tablets_state_is_read() {
     // sha1 of "abc": a9993e364706816aba3e25717850c26c9cd0d89d, as apk writes it: Q1qZk+NkcGgWq6PiVxeFDCbJzQ2J0=
     let text = state_text(&appload_stack(), &["appload", "tripletap>=1.0"], &[
-        "file xovi Q1qZk+NkcGgWq6PiVxeFDCbJzQ2J0= a9993e364706816aba3e25717850c26c9cd0d89d",
-        "file appload Q1qZk+NkcGgWq6PiVxeFDCbJzQ2J0= 0000000000000000000000000000000000000000",
-        "file tripletap Q1qZk+NkcGgWq6PiVxeFDCbJzQ2J0= missing",
+        "file xovi Q1qZk+NkcGgWq6PiVxeFDCbJzQ2J0= a9993e364706816aba3e25717850c26c9cd0d89d home/root/xovi/xovi.so",
+        "file appload Q1qZk+NkcGgWq6PiVxeFDCbJzQ2J0= 0000000000000000000000000000000000000000 home/root/xovi/extensions.d/appload.so",
+        "file tripletap Q1qZk+NkcGgWq6PiVxeFDCbJzQ2J0= missing home/root/xovi-tripletap/main.sh",
+        "file xovi-extensions Q1qZk+NkcGgWq6PiVxeFDCbJzQ2J0= a9993e364706816aba3e25717850c26c9cd0d89d",
         "file bad;name Q1x= missing",
     ]);
     let s = tablet::parse(&text).unwrap();
@@ -252,7 +253,7 @@ fn rows_carry_the_four_states() {
 #[test]
 fn a_writing_actions_answer_is_read() {
     let out = |code, stdout: &str| Output { code: Some(code), data: Vec::new(), stdout: stdout.into(), stderr: "homecloud-link: why".into() };
-    assert_eq!(tablet::outcome(&out(0, "(1/1) Installing x (1.0)\nOK\nhomecloud-link vellum vellum-add x code=0\n")).unwrap(), (0, vec!["(1/1) Installing x (1.0)".to_string(), "OK".to_string()]));
+    assert_eq!(tablet::outcome(&out(0, "(1/1) Installing x (1.0)\nOK\nhomecloud-link vellum vellum-add x code=0 ui=started\n")).unwrap(), (0, "started".to_string(), vec!["(1/1) Installing x (1.0)".to_string(), "OK".to_string()]));
     assert_eq!(tablet::outcome(&out(0, "ERROR: unable to select packages\nhomecloud-link vellum vellum-add x code=1\n")).unwrap().0, 1);
     assert!(tablet::outcome(&out(5, "")).unwrap_err().contains("another Vellum action"));
     assert!(tablet::outcome(&out(6, "")).unwrap_err().contains("not installed"));
@@ -282,7 +283,7 @@ impl Fake {
         let have: Vec<(String, String)> = self.have.lock().unwrap().clone();
         let pairs: Vec<(&str, &str)> = have.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
         let world: Vec<String> = self.world.lock().unwrap().clone();
-        let ok = |lines: &str, code: i32| Output { code: Some(0), data: Vec::new(), stdout: format!("{lines}homecloud-link vellum {action} {arg} code={code}\n"), stderr: String::new() };
+        let ok = |lines: &str, code: i32| Output { code: Some(0), data: Vec::new(), stdout: format!("{lines}homecloud-link vellum {action} {arg} code={code} ui=running\n"), stderr: String::new() };
         let p = packages();
         let w = World::new(&p, "3.29.1.0", MOVE, &installed(&pairs), &world);
         match action {
@@ -356,6 +357,7 @@ async fn an_install_runs_one_named_action_and_says_what_changed() {
     let r = m.act("dev1", "add", "appload").await.unwrap();
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(r["restart"], true);
+    assert_eq!(r["ui"], "running");
     assert_eq!(r["changed"].as_array().unwrap().len(), 4);
     let calls = fake.calls.lock().unwrap().clone();
     assert_eq!(calls.iter().filter(|c| !c.starts_with(tablet::STATE)).collect::<Vec<_>>(), ["vellum-add appload"]);
@@ -403,7 +405,7 @@ async fn an_upgrade_runs_and_a_failure_says_why() {
             if action == tablet::STATE {
                 return Ok(fake.answer(action, &arg));
             }
-            Ok(Output { code: Some(0), data: Vec::new(), stdout: format!("fetch failed\nERROR: network error\nhomecloud-link vellum {action} {arg} code=1\n"), stderr: String::new() })
+            Ok(Output { code: Some(0), data: Vec::new(), stdout: format!("fetch failed\nERROR: network error\nhomecloud-link vellum {action} {arg} code=1 ui=running\n"), stderr: String::new() })
         })
     });
     let dir = tempdir::Dir::new();

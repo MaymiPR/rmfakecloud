@@ -322,10 +322,14 @@ impl Manager {
         };
         let mut lines = Vec::new();
         let mut failure = None;
+        let mut ui = String::new();
         for (action, arg) in calls {
             let out = (self.runner)(device.to_string(), action, arg.clone()).await.map_err(|e| e.to_string())?;
-            let (code, said) = tablet::outcome(&out)?;
+            let (code, state, said) = tablet::outcome(&out)?;
             lines.extend(said);
+            if !state.is_empty() {
+                ui = state;
+            }
             if code != 0 {
                 failure = Some(format!("Vellum could not {} {arg} (exit {code})", if action == tablet::DEL { "remove" } else if action == tablet::ADD { "install" } else { "upgrade" }));
                 break;
@@ -334,7 +338,7 @@ impl Manager {
         let after = self.read(device).await.unwrap_or(before.clone());
         let changed: Vec<Value> = changes(&before, &after);
         if let Some(f) = failure {
-            return Ok(json!({ "ok": false, "error": f, "lines": tablet::failure_lines(&lines), "changed": changed }));
+            return Ok(json!({ "ok": false, "error": f, "lines": tablet::failure_lines(&lines), "changed": changed, "ui": ui }));
         }
         let missing: Vec<&str> = plan.steps.iter().filter(|s| match s.verb {
             "remove" => after.installed.contains_key(&s.name),
@@ -347,6 +351,8 @@ impl Manager {
             "error": if missing.is_empty() { String::new() } else { format!("the tablet does not have what was planned for {}", missing.join(", ")) },
             "changed": changed,
             "restart": mods,
+            // the interface after it: running, started again (a package's hook stopped it), or down
+            "ui": ui,
             "lines": if missing.is_empty() { Vec::new() } else { tablet::failure_lines(&lines) },
         }))
     }

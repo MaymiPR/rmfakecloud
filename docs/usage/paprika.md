@@ -129,7 +129,12 @@ Each recipe's photo is kept as two small greyscale PNGs. The recipes are kept in
 
 Crossing off an ingredient or highlighting a step on the reMarkable is kept on the server only.
 
-Disconnecting Paprika removes the recipes and photos with the rest. If reading the recipes fails, the lists go on as
+For cooking, the server finds the durations in each step ("12 min", "1 hour 20 minutes", "5 to 7 minutes"; a range
+starts a timer at its shorter end) and the ingredients each step names. Timers started on the reMarkable are kept in
+`timers.json`, at most 20, and never sent to Paprika. A running timer keeps when it ends and a paused one how long is
+left, so a restart of the app, the reMarkable or the server does not lose one.
+
+Disconnecting Paprika removes the recipes, photos and timers with the rest. If reading the recipes fails, the lists go on as
 before and the recipes are tried again ten minutes later.
 
 ## Moving from the rMPaprika Server

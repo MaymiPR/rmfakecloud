@@ -25,6 +25,11 @@ is out.
   uses it only when its signature checks out against Vellum's key, pinned in the server; a daily check (a switch) and
   Check now read it again, and nothing about the tablets is sent. It needs the tablet link's Vellum actions.
 
+- **Convert on the reMarkable itself:** `rm-convert`, a program that runs on the tablet, makes a notebook of a PDF
+  and a PDF of a notebook from the tablet's own files, with no server and no Wi-Fi. Its **Convert** entry takes a
+  whole selection in one go, without a wait for a sync between documents. The replaced form is kept on the tablet
+  and comes back with the next convert. Notes sent from an Obsidian vault and documents the server converted before
+  stay the server's: the menu asks the server which those are ([usage/convert.md](docs/usage/convert.md)).
 - **Automatic updates switch** on the tablet's page (OS): **Turn off** sets `AutoUpdate=false` in the tablet's
   settings after keeping a copy, stops the update service and reads both back; **Turn on** undoes it. Only on the
   owner's own confirmed press. The interface restarts under the guard while the line changes (dispatcher 20), as it
@@ -32,12 +37,16 @@ is out.
   on the page at the next live read, from the update service, before the tablet writes its settings file.
 - **Templates and fonts on the server** say **On the server** in green with how many there are, whether they were
   fetched from a tablet or added in the web ui; only **Outdated** or none asks for a fetch.
+- **Paprika, cooking:** each recipe step comes with its durations and the ingredients it names, and timers started
+  on the reMarkable are kept on the server (never sent to Paprika), so a restart loses none.
 - **Paprika:** the server reads the account's recipes, categories and cookbooks for the rMPaprika app, read only.
   Only recipes that changed are fetched again. Photos are kept as small greyscale PNGs, and markup such as `<p>` is
   taken out of the text.
-- **The tablet's page, redesigned:** Overview (sync, link, software), Cloud, Interface, OS and Device. Every state
-  is a word with its colour, the same on every page (green good, yellow an update or something to do, red missing,
-  grey not known). Done rows step back to a quiet button.
+- **The tablet's page, redesigned:** a header line (name, model and software, the link's state), then the folders
+  Cloud, Interface, Fonts and templates, OS and Manage. A closed folder says its worst row in a few words, and the
+  browser remembers which are open. Every row is name, action, then state in one column, so all states line up.
+  Every state is a word with its colour, the same on every page (green good, yellow an update or something to do,
+  red missing, grey not known). Done rows step back to a quiet button.
 - **Live status:** the tablet's page reads the tablet as it opens and every 15 seconds while it is in view;
   **Check link** became the link's state (**Linked**, **Not reachable**, **Link again**) with a small button to read
   now. The server reads a tablet at most every 20 seconds, backs off to 5 minutes while it does not answer, and logs
