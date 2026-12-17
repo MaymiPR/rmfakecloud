@@ -13,7 +13,7 @@ import { useTabletBusy } from "../ui/tabletBusy";
 import { copy, useTablet } from "../ui/clientFiles";
 import { Folder, Group, Mark, Row, StateRow, StatusDot, summarize, TabletField, TABLET_HELP, TERMINAL_WHERE, useFolders } from "../ui/integration";
 import useWhileVisible from "../ui/useWhileVisible";
-import PieceRow, { pieceMark, UpdateDot } from "../ui/PieceRow";
+import PieceRow, { ANYWAY_TEXT, pieceMark, triedText, UpdateDot } from "../ui/PieceRow";
 
 // The other ways to connect, tucked away behind one row of the Devices page: pairing with a code, and setting a
 // tablet up from a computer with the setup script. One of the two is open at a time, none at first; opening one makes
@@ -218,10 +218,11 @@ function PairDialog({ link, onClose, onLinks }) {
   const [pairing, setPairing] = useState(link.pairing || null);
   const [error, setError] = useState(link.pairExpired ? "The code ran out. Pair again for a new one." : null);
   const pair = async () => {
+    if (link.tested === false && link.anyway && !await confirm({ title: "Pair anyway?", text: ANYWAY_TEXT(link.version), action: "Pair anyway" })) return;
     setPhase("pairing");
     setError(null);
     try {
-      const r = await apiService.runTabletAction(id, "pair");
+      const r = await apiService.runTabletAction(id, "pair", false, link.tested === false && link.anyway);
       setPairing({ token: r.token, code: r.typed ? r.code : "" });
       setPhase("waiting");
     } catch (e) {
@@ -321,8 +322,8 @@ function UnpairedPage({ link, onLinks, onPair }) {
             <button className="btn" onClick={onPair}>Steps</button>
           </Row>
         ) : (
-          <Row name="Not paired yet" desc={link.fits === false ? misfit(link) : link.pairExpired ? "The code ran out. Pair again for a new one." : "Pair sets it up for this server."}>
-            <button className="btn primary" disabled={busy || link.fits === false} onClick={onPair}>Pair</button>
+          <Row name="Not paired yet" desc={[link.tested === false && misfit(link), triedText(link.tries?.patches), link.pairExpired ? "The code ran out. Pair again for a new one." : "Pair sets it up for this server."].filter(Boolean).join(" ")}>
+            <button className="btn primary" disabled={busy || (link.tested === false && !link.anyway)} onClick={onPair}>{link.tested === false && link.anyway ? "Pair anyway" : "Pair"}</button>
           </Row>
         )}
         <Row name="Model" desc={link.product} />
@@ -383,9 +384,9 @@ function osRows(link) {
   const sys = link.system || {};
   const rows = [{
     name: "Software",
-    desc: link.fits === false ? misfit(link) : "",
-    tone: link.fits === false ? "warn" : "good",
-    word: link.version || "Not read",
+    desc: [link.version, link.tested === false && misfit(link)].filter(Boolean).join(". "),
+    tone: link.tested === false ? "warn" : "good",
+    word: link.tested === false ? "Not tested" : "Tested",
   }];
   if (!sys.os) return rows;
   const part = (p) => (p || "").replace(/^\/dev\//, "");
@@ -440,7 +441,7 @@ function FetchRow({ row, busy, disabled, onFetch }) {
 const asSummary = (rows) => rows.map((r) => [r.tone, r.word, r.name, r.brief]);
 
 // After a software update the patches may not fit: the link's actions wait for a server made for that software.
-const misfit = (link) => `Patches are for ${link.patchesFor}; this tablet is on ${link.version}.`;
+const misfit = (link) => `The interface patches are tested on ${link.patchesFor}.`;
 
 // A device is shown green while it is connected (its notification socket is open, as the tablet keeps it while
 // awake), or when it used the sync api in the last 15 minutes (an app without the socket).
@@ -546,7 +547,18 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       .finally(onLinks);
   };
   // the patches are written first; the interface restarts only when the owner says so
-  const installPatches = async (replace) => {
+  const installPatches = async (replace, anyway) => {
+    // tried on software it was not tested on: one run installs, restarts and checks, and puts back what did not work
+    if (anyway) {
+      toast.info("Installing the patches and restarting the interface, this takes a minute");
+      try {
+        await apiService.runTabletAction(device.id, "install-patches", replace, true);
+        toast.success("Patches installed: the interface runs with them");
+      } catch (e) {
+        toast.error(e.message);
+      }
+      return onLinks();
+    }
     let plan;
     try {
       plan = await apiService.tabletActionPlan(device.id, "install-patches");
@@ -654,10 +666,11 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
               <Folder name="Cloud" {...fold("Cloud", cloud, "All set")}>
                 <StateRow name="Sync" desc={state.title} tone={sync[0]} word={sync[1]} />
                 <PieceRow name="Patches" piece={link.pieces?.patches} desc="The Home cloud page and pairing." button="Install patches" busy={busy}
+                  untested={link.tested === false && link.anyway ? link.version : undefined} tried={link.tries?.patches}
                   config={link.configs?.homecloud} onRepair={link.current ? () => repair("homecloud", "the Home cloud page") : undefined}
-                  onRun={link.current && link.fits !== false ? installPatches : undefined} />
+                  onRun={link.current && (link.tested !== false || link.anyway) ? installPatches : undefined} />
                 <PieceRow name="Cloud proxy" piece={link.pieces?.proxy} desc="Set it up again after a software update." button="Re-apply" busy={busy}
-                  current="Re-apply" onRun={link.current && link.fits !== false ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
+                  current="Re-apply" onRun={link.current ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
                 {refused.map((c) => (
                   <PieceRow key={c.client} name={c.name} piece={{ state: "current" }} config={link.configs[c.client]} busy={busy}
                     onRepair={link.current ? () => repair(c.client, c.name) : undefined} />
@@ -668,21 +681,21 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
                 {link.pieces?.converter && (
                   <PieceRow name="Convert" piece={link.pieces.converter} desc="Turns a PDF into a notebook and back, on the tablet itself." button="Install"
                     extra={link.system?.webui === "false" ? "Needs the USB web interface on, in the tablet's Storage settings." : ""} busy={busy}
-                    onRun={link.current && link.fits !== false ? installConverter : undefined}
+                    onRun={link.current && link.tested !== false ? installConverter : undefined}
                     onRemove={link.current && link.pieces.converter.state !== "none" ? removeConverter : undefined} />
                 )}
                 <PieceRow name="Triple-tap" piece={link.pieces?.tripletap} desc="Triple-press the power button to bring the mods back." button="Install triple-tap" busy={busy}
-                  onRun={link.current && link.fits !== false ? installTripletap : undefined} />
+                  onRun={link.current ? installTripletap : undefined} />
               </Folder>
               <Folder name="Fonts and templates" open={isOpen("Fonts and templates")} onToggle={() => toggle("Fonts and templates")}
                 tone={toFetch ? "warn" : "good"} word={toFetch ? `${toFetch} to fetch` : "On the server"}>
-                <FetchRow row={templates} busy={busy} disabled={link.fits === false} onFetch={fetchTemplates} />
-                <FetchRow row={fonts} busy={busy} disabled={link.fits === false} onFetch={fetchFonts} />
+                <FetchRow row={templates} busy={busy} onFetch={fetchTemplates} />
+                <FetchRow row={fonts} busy={busy} onFetch={fetchFonts} />
               </Folder>
               <Folder name="OS" {...fold("OS", asSummary(os), updatesRow ? (updatesRow.off ? "Updates off" : "Updates on") : link.version)}>
                 {os.map((r) => (
                   <StateRow key={r.name} name={r.name} desc={r.desc} tone={r.tone} word={r.word}>
-                    {r === updatesRow && link.current && link.fits !== false && (
+                    {r === updatesRow && link.current && (
                       <button className="btn" disabled={busy} onClick={() => switchUpdates(!r.off)}>{r.off ? "Turn on" : "Turn off"}</button>
                     )}
                   </StateRow>

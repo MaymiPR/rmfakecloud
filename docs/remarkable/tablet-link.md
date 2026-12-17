@@ -72,7 +72,7 @@ The hash table (`/home/root/xovi/exthome/qt-resource-rebuilder/hashtab`) is a ru
 when that is the tablet's software, **Rebuild** when it is another (after a software update the patches find
 nothing until it is rebuilt on the tablet), and **Missing** when there is none.
 
-Each action first says what it reads and writes, and runs only once that is confirmed; each checks the tablet's software version and that the link on the tablet is this server's.
+Each action first says what it reads and writes, and runs only once that is confirmed; each checks that the link on the tablet is this server's.
 
 | Action | What it does |
 |---|---|
@@ -161,11 +161,33 @@ the sha256 of the piece's main file on the tablet (triple-tap's version, the dis
 While an update waits, a small dot marks the tablet's row in **Devices** and the integration's entry under
 **Integrations**.
 
-The patches are made for one software version (3.29 today). After a software update to another one, the tablet's
-page says so in one line ("Patches are for 3.29; this tablet is on *version*") and its actions wait for a server
-made for that software. The **Templates** and **Fonts** rows say **On the server** with how many the server holds,
-whether they were fetched from a tablet or added in the web ui. Fetched from a tablet, they remember the software
-they came from, and say **Outdated** when the tablet runs another one.
+The link goes by the tablet's software version, not its model. The **Software** row says **Tested** on the versions
+the interface patches were built and checked on (3.29 today) and **Not tested** on any other. Only the pieces that
+change the interface depend on it: **Install patches**, **Pair**, **Send to vault**, the rMPaprika app and
+**Convert**. On software they were not tested on, they wait with no button, and the server refuses them. The cloud
+proxy, templates, fonts, triple-tap, the system read and the updates switch run on any version.
+
+**Install anyway** is built but off: it is offered (the link's `anyway` says so) only once its put-back is proven on
+a tablet. Then, on software they were not tested on, the button says **Install anyway** (or **Pair anyway**) and asks
+once, saying that the entry may not appear or the interface may not start, and that the files before are then put
+back.
+
+**Install anyway** runs as a trial (dispatcher 24). `trial begin` opens it in `/home/root/.homecloud/trial/`; while it
+is open, each patch or client file the action replaces is first copied there, and a file that was not there is
+noted. `trial restart` then starts the interface through xovi's start under the guard, and checks that it runs with
+the mods and is not restarted for 15 seconds. When it does not, the kept files go back, the new ones are removed,
+the interface starts again under the guard, and the row says **Did not work on *version*: put back**. Either way the
+trial folder is removed and the guard lifts its masks. A patch can also make the interface power the tablet off,
+which ends the trial with it: the trial notes the boot it was opened in, and the first call of the dispatcher in a
+later boot puts its files back before its action. A trial left open in the same boot is put back when the next one
+begins. **Pair anyway** checks the interface the proxy's installer
+started with `trial verify` in the same way. The server remembers the result per piece with the software it was
+tried on, and the row says **Worked on this tablet on *version*** or **Did not work on *version*: put back**. The
+server refuses the trial unless the request names the action in `?anyway=`, as the page does once it is confirmed.
+
+The **Templates** and **Fonts** rows say **On the server** with how many the server holds, whether they were fetched
+from a tablet or added in the web ui. Fetched from a tablet, they remember the software they came from, and say
+**Outdated** when the tablet runs another one.
 
 A link made by an older version of this server keeps its reads and **Fetch templates**; its **Link software** row
 says **Update**, and **Update** links the tablet again, which updates its dispatcher.
@@ -227,7 +249,9 @@ and how it ended, without addresses, keys or passwords.
   any other write fails before it starts.
 - **Restarts:** nothing restarts the interface on its own; a restart is asked for, and refused while the interface
   fails by itself.
-- **Software:** the link checks the tablet's version and refuses one it was not checked on (today 3.29).
+- **Software:** an install that changes the interface does not run on a version it was not tested on (3.29 today).
+  **Install anyway**, a trial that puts the files back when the interface does not run with them, is off until its
+  put-back is proven on a tablet.
 - **Unlink** removes the key from the tablet, and the dispatcher when no other server's key uses it, then forgets the
   link. When the tablet is not reachable the link is forgotten here and the key stays on the tablet until it is
   linked again.
