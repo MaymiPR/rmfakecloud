@@ -11,6 +11,7 @@
 pub mod api;
 pub mod proxy;
 pub mod clients;
+pub mod converter;
 pub mod tripletap;
 pub mod pieces;
 pub mod qrc;
@@ -34,7 +35,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 22;
+pub const DISPATCHER_VERSION: u32 = 24;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -45,8 +46,10 @@ pub const DISPATCHER_VERSION: u32 = 22;
 /// update service starts at boot, 19 switches automatic updates on and off, and 20 does it while the interface is
 /// stopped, so the interface reads the new setting as it starts again, and 21 says what each client's config.qml
 /// holds (its address and its token's sha256), so the server can tell whether it still accepts it, and 22 runs
-/// Vellum for the package manager (its state read from its files, and add, del and upgrade under the guard).
-pub const CURRENT_DISPATCHER: u32 = 22;
+/// Vellum for the package manager (its state read from its files, and add, del and upgrade under the guard), and 23
+/// installs and removes rm-convert, the converter on the tablet, and 24 tries an install on software it was not
+/// tested on, putting back what it replaced when the interface does not run with it.
+pub const CURRENT_DISPATCHER: u32 = 24;
 /// The dispatcher that runs Vellum.
 pub const VELLUM_DISPATCHER: u32 = 22;
 /// How long a Vellum action that writes may take: a package of some MB over the tablet's Wi-Fi.
@@ -131,6 +134,55 @@ pub fn configs_of(stdout: &str) -> Option<std::collections::BTreeMap<String, Cli
 
 async fn read_configs(conn: &mut Conn) -> Option<std::collections::BTreeMap<String, ClientConfig>> {
     conn.run("configs", b"").await.ok().and_then(|o| configs_of(&o.stdout))
+}
+
+/// The dispatcher that tries an install on software it was not tested on.
+pub const TRIAL_DISPATCHER: u32 = 24;
+/// An install tried on software it was not tested on.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Try {
+    pub version: String,
+    pub worked: bool,
+}
+
+/// How a trial ended: the interface ran with the new files, or they were put back (and whether it ran again then).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Trial {
+    Worked(bool),
+    PutBack { runs: bool },
+}
+
+async fn trial_begin(conn: &mut Conn) -> Result<(), LinkError> {
+    let out = conn.run("trial begin", b"").await?;
+    if out.code != Some(0) || out.stdout.trim() != "homecloud-link trial begun" {
+        return Err(LinkError::Failed(format!("the tablet could not keep its files for putting back, so nothing was written: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))));
+    }
+    Ok(())
+}
+
+/// The end of a trial: `restart` starts the interface first, `verify` checks one an action just started.
+async fn trial_end(conn: &mut Conn, step: &str) -> Result<Trial, LinkError> {
+    let out = conn.run(&format!("trial {step}"), b"").await?;
+    if out.code == Some(3) {
+        return Err(LinkError::Failing);
+    }
+    let said = out.stdout.trim().strip_prefix("homecloud-link trial ").filter(|_| out.code == Some(0)).ok_or_else(|| LinkError::Failed(format!("the tablet did not say how the trial ended: {}", out.stderr.trim())))?;
+    let mut words = said.split_whitespace();
+    match (words.next(), words.next()) {
+        (Some("worked"), mods) => Ok(Trial::Worked(mods == Some("yes"))),
+        (Some("putback"), _) => Ok(Trial::PutBack { runs: true }),
+        (Some("putback-failing"), _) => Ok(Trial::PutBack { runs: false }),
+        _ => Err(LinkError::Failed(format!("the tablet said {said:?} of the trial"))),
+    }
+}
+
+/// What the page says when a trial put the files back.
+fn did_not_work(version: &str, runs: bool) -> LinkError {
+    LinkError::Failed(if runs {
+        format!("Did not work on {version}: put back")
+    } else {
+        format!("Did not work on {version}: put back, but the interface still does not run: restart the tablet")
+    })
 }
 
 /// The dispatcher that says what the tablet's system is doing.
@@ -283,6 +335,11 @@ pub enum Action {
     UpdatesOff,
     /// Automatic updates on again: `AutoUpdate=true`, and the update service started.
     UpdatesOn,
+    /// rm-convert, the converter on the tablet: its program, xovi's start hook that runs it, and the Convert entry,
+    /// then the interface restarted through xovi's start, which starts it.
+    InstallConverter,
+    /// rm-convert taken off the tablet: the three files, its unit stopped, the interface restarted.
+    RemoveConverter,
     /// One client's config.qml written again with this server's address and a new token, the interface restarted
     /// so the client reads it, and the file checked: the one click that repairs a refused token.
     RepairConfig,
@@ -311,6 +368,8 @@ pub struct Input {
     pub replace: bool,
     /// The client whose config.qml Repair writes: one of `CLIENTS`.
     pub client: String,
+    /// Install anyway: an install that depends on the software runs on software it was not tested on, as a trial.
+    pub anyway: bool,
 }
 
 /// The cloud patches' own settings on the tablet: this server's address and the tablet's token for the Home cloud page
@@ -377,6 +436,8 @@ impl Action {
             "updates-off" => Some(Action::UpdatesOff),
             "updates-on" => Some(Action::UpdatesOn),
             "repair-config" => Some(Action::RepairConfig),
+            "install-converter" => Some(Action::InstallConverter),
+            "remove-converter" => Some(Action::RemoveConverter),
             _ => None,
         }
     }
@@ -395,16 +456,30 @@ impl Action {
             Action::UpdatesOff => "updates-off",
             Action::UpdatesOn => "updates-on",
             Action::RepairConfig => "repair-config",
+            Action::InstallConverter => "install-converter",
+            Action::RemoveConverter => "remove-converter",
         }
     }
 
     /// The piece the action installs, by its name in `pieces::states`: one changed on the tablet is not replaced unasked.
+    /// The piece whose files depend on the tablet's software (interface patches, for qt-resource-rebuilder's hash
+    /// table): on software it was not tested on, it installs only as a trial, with Install anyway.
+    pub fn tried_piece(self) -> Option<&'static str> {
+        match self {
+            Action::InstallPatches | Action::Pair => Some("patches"),
+            Action::InstallObsidian => Some("obsidian"),
+            Action::InstallPaprika => Some("paprika"),
+            _ => None,
+        }
+    }
+
     pub fn piece(self) -> Option<&'static str> {
         match self {
             Action::InstallPatches => Some("patches"),
             Action::Reapply => Some("proxy"),
             Action::InstallObsidian => Some("obsidian"),
             Action::InstallPaprika => Some("paprika"),
+            Action::InstallConverter => Some("converter"),
             _ => None,
         }
     }
@@ -424,6 +499,7 @@ impl Action {
             Action::InstallPatches | Action::Pair => 15,
             Action::UpdatesOff | Action::UpdatesOn => 20,
             Action::RepairConfig => CONFIGS_DISPATCHER,
+            Action::InstallConverter | Action::RemoveConverter => 23,
         }
     }
 
@@ -474,6 +550,25 @@ impl Action {
             Action::Restart => Plan {
                 action: self.name(),
                 steps: vec![Step::Restart { what: "the tablet's interface restarts; the screen goes blank for a moment".into() }],
+            },
+            Action::InstallConverter => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Write { path: converter::TABLET_PROGRAM.into(), what: "rm-convert, the converter, from this server's image".into() },
+                    Step::Write { path: converter::TABLET_HOOK.into(), what: "xovi's start hook, which runs it as a unit that is gone at the next boot".into() },
+                    Step::Write { path: converter::TABLET_PATCH.into(), what: "the Convert entry of a document's More menu".into() },
+                    Step::Restart { what: "the interface restarts through xovi's start, which starts the converter; refused while it fails by itself".into() },
+                ],
+            },
+            Action::RemoveConverter => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Remove { path: converter::TABLET_PATCH.into(), what: "the Convert entry".into() },
+                    Step::Remove { path: converter::TABLET_HOOK.into(), what: "xovi's start hook".into() },
+                    Step::Remove { path: converter::TABLET_PROGRAM.into(), what: "the program; the documents it kept stay".into() },
+                    Step::Run { command: "systemctl stop rm-convert".into(), what: "the converter stops".into() },
+                    Step::Restart { what: "the interface restarts without the Convert entry".into() },
+                ],
             },
             Action::RepairConfig => Plan {
                 action: self.name(),
@@ -555,6 +650,8 @@ pub enum LinkError {
     KeyRefused,
     NotForced,
     Unsupported(String),
+    /// Not tested on this software, and Install anyway is off: refused outright.
+    Untested(String),
     NotLinked,
     Locked,
     Outdated,
@@ -580,7 +677,8 @@ impl std::fmt::Display for LinkError {
             Self::PasswordRefused => write!(f, "the tablet did not accept the password: check it in the tablet's settings, or install the key with the command below"),
             Self::KeyRefused => write!(f, "the tablet did not accept this server's key: link it again"),
             Self::NotForced => write!(f, "the tablet runs any command with this server's key, not only the link's actions: unlink"),
-            Self::Unsupported(v) => write!(f, "the tablet runs software {v}, which the link was not checked on"),
+            Self::Unsupported(v) => write!(f, "this was not tested on software {v}: Install anyway tries it, and puts the tablet's files back if the interface does not run with it"),
+            Self::Untested(v) => write!(f, "this was not tested on software {v}: it waits for a server made for that software"),
             Self::NotLinked => write!(f, "this tablet is not linked"),
             Self::Locked => write!(f, "the tablet is locked and refuses SSH: unlock it first, then try again"),
             Self::Outdated => write!(f, "the link on the tablet is older than this server: link it again"),
@@ -905,17 +1003,14 @@ impl Conn {
     }
 }
 
-/// The software version in `/etc/os-release` (`IMG_VERSION`).
-pub fn version_of(os_release: &str) -> Option<String> {
-    os_release.lines().find_map(|l| l.strip_prefix("IMG_VERSION=")).map(|v| v.trim().trim_matches('"').to_string()).filter(|v| !v.is_empty())
-}
-
 /// The software the patches are made for, as the page names it ("3.29").
 pub fn patches_for() -> String {
     SUPPORTED.iter().map(|p| p.trim_end_matches('.')).collect::<Vec<_>>().join(", ")
 }
 
-pub fn supported(version: &str) -> bool {
+/// Whether the interface patches were tested on this software. Everything else the link does runs on any; an install
+/// that depends on it runs on other software only when the owner chose Install anyway.
+pub fn tested(version: &str) -> bool {
     SUPPORTED.iter().any(|p| version.starts_with(p))
 }
 
@@ -982,6 +1077,10 @@ pub struct LinkInfo {
     /// a client without one is left out. The tablet's token is never kept here.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub configs: std::collections::BTreeMap<String, ClientConfig>,
+    /// Installs tried on software they were not tested on, by piece ("patches", "obsidian", "paprika"): the software
+    /// and whether the interface ran with them.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tries: std::collections::BTreeMap<String, Try>,
     /// What of each piece the link installs the tablet has, as its dispatcher said at the last check or action: the
     /// sha256 of the piece's main file, triple-tap's version, or "none" (`pieces::states` reads it).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1019,6 +1118,9 @@ pub fn unpaired(id: &str) -> bool {
 /// the server reads (0700).
 pub struct Links {
     dir: PathBuf,
+    /// Install anyway: off until its put-back is proven on a real tablet (the trial is built and tested on the
+    /// harness). While it is off, what depends on the software is refused on software it was not tested on.
+    pub anyway: bool,
     /// the tablets an action runs on now: one action at a time on each, a second one is refused at once
     busy: std::sync::Mutex<std::collections::HashSet<String>>,
 }
@@ -1054,7 +1156,7 @@ fn restrict(_: &Path, _: u32) {}
 
 impl Links {
     pub fn new(data_dir: &Path) -> Links {
-        Links { dir: data_dir.join("tablets"), busy: std::sync::Mutex::new(std::collections::HashSet::new()) }
+        Links { dir: data_dir.join("tablets"), anyway: false, busy: std::sync::Mutex::new(std::collections::HashSet::new()) }
     }
 
     /// Holds the tablet for one action, or refuses at once when another runs on it.
@@ -1211,12 +1313,7 @@ impl Links {
             let authed = conn.password(&password).await;
             drop(password);
             authed?;
-            let os = conn.run("cat /etc/os-release", b"").await?;
-            let version = version_of(&os.stdout).unwrap_or_default();
-            if !supported(&version) {
-                conn.close().await;
-                return Err(LinkError::Unsupported(if version.is_empty() { "unknown".into() } else { version }));
-            }
+            // any software: the link's own files depend on none
             for (command, input) in install_commands(&self.tag_id(device), &line) {
                 let out = conn.run(&command, input.as_bytes()).await?;
                 if out.code != Some(0) {
@@ -1331,8 +1428,8 @@ impl Links {
             if dispatcher < VELLUM_DISPATCHER {
                 return Err(LinkError::Outdated);
             }
-            if !supported(&version) {
-                return Err(LinkError::Unsupported(version));
+            if !tested(&version) {
+                return Err(LinkError::Untested(version));
             }
             if !writes {
                 return conn.run_for("vellum-state", b"", VELLUM_READ).await;
@@ -1395,9 +1492,28 @@ impl Links {
             if dispatcher < action.needs() || (action == Action::FetchTemplates && (3..10).contains(&dispatcher)) {
                 return Err(LinkError::Outdated);
             }
-            if !supported(&version) {
-                return Err(LinkError::Unsupported(version));
+            // only what depends on the software waits for Install anyway on one it was not tested on, and then runs as
+            // a trial: what it replaces is kept, and put back when the interface does not run with it
+            // the converter's Convert entry is a patch of the interface too, and has no trial
+            if action == Action::InstallConverter && !tested(&version) {
+                return Err(LinkError::Untested(version));
             }
+            let trying = action.tried_piece().filter(|_| !tested(&version));
+            if trying.is_some() {
+                if !(self.anyway && input.anyway) {
+                    let v = if version.is_empty() { "unknown".into() } else { version };
+                    return Err(if self.anyway { LinkError::Unsupported(v) } else { LinkError::Untested(v) });
+                }
+                if dispatcher < TRIAL_DISPATCHER {
+                    return Err(LinkError::Outdated);
+                }
+            }
+            // records how a trial went, for the row
+            let tried = |info: &mut LinkInfo, worked: bool| {
+                if let Some(piece) = trying {
+                    info.tries.insert(piece.to_string(), Try { version: version.clone(), worked });
+                }
+            };
             // a file changed on the tablet by hand is replaced only when the owner chose Reinstall
             if let (Some(piece), true) = (action.piece(), dispatcher >= PIECES_DISPATCHER && !input.replace) {
                 let had = pieces(&mut conn).await?;
@@ -1433,6 +1549,19 @@ impl Links {
                     self.save(device, &info)?;
                     Ok(kept)
                 }
+                Action::InstallPatches if trying.is_some() => {
+                    steady(&mut conn).await?;
+                    trial_begin(&mut conn).await?;
+                    let mut written = patch(&mut conn).await?;
+                    written.push(self.cloud_token(&mut conn, device, &mut info, input).await?);
+                    let end = trial_end(&mut conn, "restart").await?;
+                    tried(&mut info, matches!(end, Trial::Worked(_)));
+                    self.save(device, &info)?;
+                    match end {
+                        Trial::Worked(mods) => Ok(serde_json::json!({ "written": written, "restarted": true, "mods": mods, "tried": "worked" })),
+                        Trial::PutBack { runs } => Err(did_not_work(&version, runs)),
+                    }
+                }
                 Action::InstallPatches => {
                     let mut written = patch(&mut conn).await?;
                     written.push(self.cloud_token(&mut conn, device, &mut info, input).await?);
@@ -1455,6 +1584,9 @@ impl Links {
                     steady(&mut conn).await?;
                     // the installer first: without it the tablet cannot reach this server, so nothing else is written
                     let delivered = deliver_installer(&mut conn, &info.board).await?;
+                    if trying.is_some() {
+                        trial_begin(&mut conn).await?;
+                    }
                     // without xovi the patches are left out, and the code is typed on the tablet
                     let mut written = match patch(&mut conn).await {
                         Ok(w) => w,
@@ -1470,6 +1602,15 @@ impl Links {
                     // a tablet that still holds a device token thinks it is paired: it is disconnected on the tablet first
                     let token = has_token(&mut conn).await;
                     let mods = proxy(&mut conn, &input.upstream).await?;
+                    // tried: the proxy's installer started the interface; it must run with the patches
+                    if trying.is_some() {
+                        let end = trial_end(&mut conn, "verify").await?;
+                        tried(&mut info, matches!(end, Trial::Worked(_)));
+                        if let Trial::PutBack { runs } = end {
+                            self.save(device, &info)?;
+                            return Err(LinkError::Failed(format!("{}. The cloud proxy is set up: pair with a code instead (Devices, Other ways to connect)", did_not_work(&version, runs))));
+                        }
+                    }
                     // done: the page waits for the tablet while the code works
                     info.pair_code = input.code.clone();
                     info.pair_at = crate::util::now_rfc3339nano();
@@ -1511,6 +1652,9 @@ impl Links {
                         return Err(LinkError::Refused("Send to vault needs this server's Home cloud patch: Install patches on the tablet's page first".into()));
                     }
                     let entry = clients::rmobsidian().await.map_err(LinkError::Failed)?;
+                    if trying.is_some() {
+                        trial_begin(&mut conn).await?;
+                    }
                     client_file(&mut conn, &format!("rmobsidian/{}", clients::RMOBSIDIAN_FILE), &entry).await?;
                     client_config(&mut conn, "rmobsidian/config.qml", input).await?;
                     for name in clients::OLD_ICONS {
@@ -1519,7 +1663,20 @@ impl Links {
                             return Err(LinkError::Failed(format!("the tablet did not remove {name}: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))));
                         }
                     }
-                    let mods = restart(&mut conn, "the menu entry is installed").await?;
+                    let mods = match trying {
+                        Some(_) => match trial_end(&mut conn, "restart").await? {
+                            Trial::Worked(mods) => {
+                                tried(&mut info, true);
+                                mods
+                            }
+                            Trial::PutBack { runs } => {
+                                tried(&mut info, false);
+                                self.save(device, &info)?;
+                                return Err(did_not_work(&version, runs));
+                            }
+                        },
+                        None => restart(&mut conn, "the menu entry is installed").await?,
+                    };
                     info.obsidian = clients::RMOBSIDIAN_REF[..8].to_string();
                     self.save(device, &info)?;
                     Ok(serde_json::json!({ "obsidian": info.obsidian, "mods": mods }))
@@ -1528,6 +1685,9 @@ impl Links {
                     steady(&mut conn).await?;
                     let app = clients::rmpaprika_app().await.map_err(LinkError::Failed)?;
                     let sidebar = crate::tablet::rmpaprika_sidebar(true).await;
+                    if trying.is_some() {
+                        trial_begin(&mut conn).await?;
+                    }
                     // the app for AppLoad, when the tablet has it; else the sidebar entry alone opens it
                     let mut appload = true;
                     for (name, body, _) in &app {
@@ -1545,7 +1705,20 @@ impl Links {
                         }
                     }
                     client_config(&mut conn, "rmpaprika/config.qml", input).await?;
-                    let mods = restart(&mut conn, "rMPaprika is installed").await?;
+                    let mods = match trying {
+                        Some(_) => match trial_end(&mut conn, "restart").await? {
+                            Trial::Worked(mods) => {
+                                tried(&mut info, true);
+                                mods
+                            }
+                            Trial::PutBack { runs } => {
+                                tried(&mut info, false);
+                                self.save(device, &info)?;
+                                return Err(did_not_work(&version, runs));
+                            }
+                        },
+                        None => restart(&mut conn, "rMPaprika is installed").await?,
+                    };
                     info.paprika = crate::tablet::RMPAPRIKA_VERSION.to_string();
                     self.save(device, &info)?;
                     Ok(serde_json::json!({ "paprika": info.paprika, "appload": appload, "sidebar": sidebar.is_some(), "mods": mods }))
@@ -1582,6 +1755,24 @@ impl Links {
                     }
                     let mods = read.get("mods").copied().unwrap_or("");
                     Ok(serde_json::json!({ "autoupdate": word, "engine": read.get("engine").unwrap_or(&"unknown"), "backup": read.get("backup").unwrap_or(&""), "restarted": true, "mods": mods == "yes" || mods == "none" }))
+                }
+                Action::InstallConverter => {
+                    steady(&mut conn).await?;
+                    let program = converter::program().ok_or_else(|| LinkError::Refused("this server's image has no rm-convert".into()))?;
+                    client_file(&mut conn, "rm-convert/rm-convert", &program).await?;
+                    client_file(&mut conn, "rm-convert/rm-convert.sh", converter::HOOK.as_bytes()).await?;
+                    client_file(&mut conn, "rm-convert/rm-convert-3.29.qmd", converter::PATCH.as_bytes()).await?;
+                    let mods = restart(&mut conn, "rm-convert is installed").await?;
+                    Ok(serde_json::json!({ "converter": converter::sum().map(|s| s[..8].to_string()), "mods": mods }))
+                }
+                Action::RemoveConverter => {
+                    steady(&mut conn).await?;
+                    let out = conn.run("converter-remove", b"").await?;
+                    if out.code != Some(0) || !out.stdout.starts_with("homecloud-link removed") {
+                        return Err(LinkError::Failed(format!("the tablet did not remove rm-convert: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))));
+                    }
+                    let mods = restart(&mut conn, "rm-convert is removed").await?;
+                    Ok(serde_json::json!({ "removed": true, "mods": mods }))
                 }
                 Action::RepairConfig => {
                     let client = input.client.as_str();

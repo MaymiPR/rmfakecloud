@@ -26,6 +26,10 @@ struct State {
     hand: Vec<(String, String)>,
     /// the interface fails by itself right now
     failing: bool,
+    /// the tablet's software, when not 3.29.1.0, and how a trial ends ("worked", "putback"), with the trial commands run
+    version: Option<String>,
+    trial_ends: &'static str,
+    trials: Vec<String>,
     /// automatic updates switched off, and the switch's runs
     updates_off: bool,
     updates_runs: u32,
@@ -81,7 +85,21 @@ impl Tablet {
     fn answer_text(&mut self, command: &str, input: &[u8]) -> (u32, String, String) {
         if self.by_key && !self.unforced {
             return match command {
-                "status" => (0, format!("homecloud-link ok 3.29.1.0 {} reMarkable Chiappa\n", self.dispatcher), String::new()),
+                "status" => {
+                    let version = self.state.lock().unwrap().version.clone().unwrap_or_else(|| "3.29.1.0".into());
+                    (0, format!("homecloud-link ok {version} {} reMarkable Chiappa\n", self.dispatcher), String::new())
+                }
+                c if c.starts_with("trial ") => {
+                    let mut st = self.state.lock().unwrap();
+                    st.trials.push(c.to_string());
+                    match c {
+                        "trial begin" => (0, "homecloud-link trial begun\n".into(), String::new()),
+                        _ => {
+                            st.restarted += u32::from(c == "trial restart");
+                            (0, format!("homecloud-link trial {} yes\n", if st.trial_ends.is_empty() { "worked" } else { st.trial_ends }), String::new())
+                        }
+                    }
+                }
                 "unlink" => {
                     self.state.lock().unwrap().keys.clear();
                     (0, "homecloud-link unlinked\n".into(), String::new())
@@ -173,6 +191,10 @@ impl Tablet {
                     (0, format!("homecloud-link updates autoupdate={word} engine={engine} backup=/home/root/.homecloud/backup/xochitl.conf.20260101T000000Z.1\n"), String::new())
                 }
                 "system" if self.state.lock().unwrap().updates_off => (0, "homecloud-link system os=3.29.1.0 autoupdate=off engine=inactive\n".into(), String::new()),
+                "converter-remove" => {
+                    self.state.lock().unwrap().removed.push("rm-convert".into());
+                    (0, "homecloud-link removed rm-convert\n".into(), String::new())
+                }
                 "vellum-state" => (0, "homecloud-link vellum-state present=yes os=3.29.1.0 osver=3.29.1.0 arch=aarch64 machine=x reenable=ok\ninstalled demo 1.0.0-r1\n".into(), String::new()),
                 c if c.starts_with("vellum-") => {
                     self.state.lock().unwrap().vellum.push(c.to_string());
@@ -350,9 +372,9 @@ async fn a_tablet_is_linked_checked_and_unlinked() {
     let linked = links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
     assert!(linked.linked && linked.version == "3.29.1.0", "{linked:?}");
     let ran = state.lock().unwrap().ran.clone();
-    assert_eq!(ran.len(), 3, "the version, the dispatcher and the key line");
-    assert_eq!(ran[1].1, DISPATCHER);
-    assert!(ran[2].1.starts_with("no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty,command=\"/home/root/.homecloud/link.sh rmfakecloud-link-"));
+    assert_eq!(ran.len(), 2, "the dispatcher and the key line, on any software");
+    assert_eq!(ran[0].1, DISPATCHER);
+    assert!(ran[1].1.starts_with("no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty,command=\"/home/root/.homecloud/link.sh rmfakecloud-link-"));
 
     let folder = data.path().join("tablets").join(DEVICE);
     assert!(folder.join("id_ed25519").exists() && folder.join("link.json").exists());
@@ -503,10 +525,7 @@ fn only_private_addresses_are_linked() {
 
 #[test]
 fn the_software_version_is_read_and_checked() {
-    assert_eq!(version_of("NAME=x\nIMG_VERSION=\"3.29.1.0\"\n").as_deref(), Some("3.29.1.0"));
-    assert_eq!(version_of("IMG_VERSION=3.29.1.0").as_deref(), Some("3.29.1.0"));
-    assert!(version_of("VERSION_ID=6.0").is_none());
-    assert!(supported("3.29.1.0") && !supported("3.30.0.1") && !supported(""));
+    assert!(tested("3.29.1.0") && !tested("3.30.0.1") && !tested(""));
     let sys = system_of("homecloud-link system os=3.29.1.0 active=/dev/mmcblk0p3 next=none pending=0 xoviversion= mods=yes\n").unwrap();
     assert_eq!(sys.into_iter().collect::<Vec<_>>(), [("active".into(), "/dev/mmcblk0p3".into()), ("mods".into(), "yes".into()), ("os".into(), "3.29.1.0".into()), ("pending".into(), "0".into())], "what the tablet could not read is left out");
     assert_eq!(system_of("something else"), None);
@@ -670,6 +689,42 @@ async fn the_patches_are_installed_and_the_interface_restarts_only_within_the_li
         assert_eq!(st.ran.len(), ran, "the patches go through the dispatcher, not a shell");
         assert_eq!(st.restarted, 0, "installing the patches restarts nothing");
     }
+
+    // on software the patches were not tested on: refused without Install anyway; with it, a trial that keeps what it
+    // replaces, restarts and is put back when the interface does not run; the row remembers how it went
+    state.lock().unwrap().version = Some("3.30.0.1".into());
+    // while Install anyway is off, refused outright, even when the request asks for it
+    let anyway = Input { anyway: true, ..cloud.clone() };
+    let err = links.run(DEVICE, Action::InstallPatches, &anyway).await.unwrap_err();
+    assert!(matches!(err, LinkError::Untested(ref v) if v == "3.30.0.1") && !err.to_string().contains("anyway"), "{err}");
+    assert!(state.lock().unwrap().trials.is_empty(), "nothing is written");
+    let mut links = links;
+    links.anyway = true;
+    let err = links.run(DEVICE, Action::InstallPatches, &cloud).await.unwrap_err();
+    assert!(matches!(err, LinkError::Unsupported(ref v) if v == "3.30.0.1") && err.to_string().contains("Install anyway"), "{err}");
+    assert!(state.lock().unwrap().trials.is_empty(), "nothing is written");
+    let done = links.run(DEVICE, Action::InstallPatches, &anyway).await.unwrap();
+    assert_eq!((done["tried"].as_str(), done["restarted"].as_bool()), (Some("worked"), Some(true)));
+    assert_eq!(std::mem::take(&mut state.lock().unwrap().trials), ["trial begin", "trial restart"]);
+    assert_eq!(links.info(DEVICE).unwrap().tries.get("patches"), Some(&Try { version: "3.30.0.1".into(), worked: true }));
+    state.lock().unwrap().trial_ends = "putback";
+    let err = links.run(DEVICE, Action::InstallPatches, &anyway).await.unwrap_err();
+    assert_eq!(err.to_string(), "Did not work on 3.30.0.1: put back");
+    assert_eq!(links.info(DEVICE).unwrap().tries.get("patches"), Some(&Try { version: "3.30.0.1".into(), worked: false }));
+    state.lock().unwrap().trial_ends = "putback-failing";
+    assert!(links.run(DEVICE, Action::InstallPatches, &anyway).await.unwrap_err().to_string().contains("restart the tablet"));
+    // what does not depend on the software runs on any, with no trial
+    links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap();
+    {
+        let mut st = state.lock().unwrap();
+        st.trials.clear();
+        st.trial_ends = "";
+        st.version = None;
+        st.restarted = 0;
+    }
+    // on tested software Install anyway changes nothing: no trial
+    links.run(DEVICE, Action::InstallPatches, &anyway).await.unwrap();
+    assert!(state.lock().unwrap().trials.is_empty());
 
     // restarts, as often as asked, and the mods loaded again
     for n in 1..=5 {
@@ -1026,7 +1081,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
              [ \"$2\" = xochitl.service ] && [ -f \"{root}/onstop\" ] && sh \"{root}/onstop\" ;; \
              mask) [ -f \"{root}/nomask\" ] && exit 1; echo \"systemctl $*\" >> \"{log}\"; : > \"{masked}\" ;; unmask) echo \"systemctl $*\" >> \"{log}\"; rm -f \"{masked}\" ;; \
              reset-failed) echo \"systemctl $*\" >> \"{log}\"; : > \"{unit}\" ;; \
-             is-active) echo \"systemctl $*\" >> \"{log}\"; [ \"$2\" = --quiet ] && exit 0; [ -f \"{root}/state\" ] && cat \"{root}/state\"; exit 0 ;; *) echo \"systemctl $*\" >> \"{log}\" ;; esac"
+             is-active) echo \"systemctl $*\" >> \"{log}\"; [ \"$2\" = --quiet ] && {{ [ ! -f \"{root}/down\" ]; exit; }}; [ -f \"{root}/state\" ] && cat \"{root}/state\"; exit 0 ;; *) echo \"systemctl $*\" >> \"{log}\" ;; esac"
         ),
     );
     script("bin/pidof", "echo 123");
@@ -1043,7 +1098,9 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         .replace("/run/homecloud-link", &format!("{root}/run/homecloud-link"))
         .replace("/run/homecloud-vellum", &format!("{root}/run/homecloud-vellum"))
         .replace("\"/proc/", &format!("\"{root}/proc/"))
-        .replace("/usr/share/remarkable/templates", &format!("{root}/usr/share/remarkable/templates"));
+        .replace("/usr/share/remarkable/templates", &format!("{root}/usr/share/remarkable/templates"))
+        // a trial watches the interface for a second here, not 15
+        .replace("settle_for=15", "settle_for=1");
     std::fs::write(at("link.sh"), dispatcher).unwrap();
     let run_with = |action: &str, unit: &str, input: &[u8]| {
         use std::io::Write;
@@ -1167,6 +1224,66 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!(code, Some(4));
     assert_eq!(std::fs::read(&at_patch).unwrap(), body);
     assert!(!at("home/root/xovi/exthome/qt-resource-rebuilder/pairing-3.29.qmd.homecloud").exists());
+    // a trial: what a patch replaces is kept, and put back when the interface does not run with it. Here xovi's start
+    // brings the interface down while a patch says BROKEN
+    script(
+        "home/root/xovi/start",
+        &format!("{guarded}\necho \"xovi-start$(guarded)\" >> \"{root}/log\"\nif grep -qs BROKEN \"{patch}\"; then : > \"{root}/down\"; else rm -f \"{root}/down\"; fi"),
+    );
+    let at_home = at("home/root/xovi/exthome/qt-resource-rebuilder/homecloud-3.29.qmd");
+    let _ = std::fs::remove_file(&at_home);
+    assert_eq!(run("trial restart", "").0, Some(4), "no trial is open");
+    assert_eq!(run("trial begin", "").1, "homecloud-link trial begun");
+    let broken = b"BROKEN patch\n".to_vec();
+    assert_eq!(run_with(&format!("patch pairing-3.29.qmd {}", super::proxy::sha256(&broken)), "", &broken).0, Some(0));
+    let new = b"a new patch\n".to_vec();
+    assert_eq!(run_with(&format!("patch homecloud-3.29.qmd {}", super::proxy::sha256(&new)), "", &new).0, Some(0));
+    let (code, said, log) = run("trial restart", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link trial putback yes"), "{log}");
+    assert_eq!(std::fs::read(&at_patch).unwrap(), body, "the patch before is back");
+    assert!(!at_home.exists() && !at("down").exists(), "the file that was not there before is gone, and the interface runs");
+    assert!(log.matches("xovi-start guarded").count() == 2 && log.ends_with(unmask), "started twice, both under the guard, and the masks lifted: {log}");
+    assert!(!at("masked").exists() && !at("home/root/.homecloud/trial").exists(), "nothing of the trial stays");
+    // a patch the interface runs with stays
+    run("trial begin", "");
+    assert_eq!(run_with(&format!("patch homecloud-3.29.qmd {}", super::proxy::sha256(&new)), "", &new).0, Some(0));
+    let (code, said, _) = run("trial restart", "");
+    assert_eq!((code, said.as_str(), std::fs::read(&at_home).unwrap()), (Some(0), "homecloud-link trial worked yes", new.clone()));
+    assert!(!at("masked").exists() && !at("home/root/.homecloud/trial").exists());
+    // put back, and still down: said, and the masks lifted all the same
+    run("trial begin", "");
+    std::fs::write(at("home/root/xovi/exthome/qt-resource-rebuilder/pairing-3.29.qmd"), "BROKEN before too\n").unwrap();
+    assert_eq!(run_with(&format!("patch homecloud-3.29.qmd {}", super::proxy::sha256(&broken)), "", &broken).0, Some(0));
+    let (code, said, _) = run("trial restart", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link trial putback-failing yes"));
+    assert_eq!(std::fs::read(&at_home).unwrap(), new, "the homecloud patch before is back");
+    assert!(!at("masked").exists());
+    std::fs::write(&at_patch, &body).unwrap();
+    let _ = std::fs::remove_file(at("down"));
+    assert_eq!(run("trial maybe", "").0, Some(2));
+    // a patch that powers the tablet off cuts the trial short: the first call after the restart puts it back
+    std::fs::create_dir_all(at("proc/sys/kernel/random")).unwrap();
+    std::fs::write(at("proc/sys/kernel/random/boot_id"), "boot-1\n").unwrap();
+    run("trial begin", "");
+    assert_eq!(run_with(&format!("patch homecloud-3.29.qmd {}", super::proxy::sha256(&broken)), "", &broken).0, Some(0));
+    assert_eq!(std::fs::read(&at_home).unwrap(), broken);
+    assert!(run("status", "").1.starts_with("homecloud-link ok"), "the same boot: the trial stays open");
+    assert!(at("home/root/.homecloud/trial/open").exists());
+    std::fs::write(at("proc/sys/kernel/random/boot_id"), "boot-2\n").unwrap();
+    assert!(run("status", "").1.starts_with("homecloud-link ok"));
+    assert_eq!(std::fs::read(&at_home).unwrap(), new, "put back by the first call after the restart");
+    assert!(!at("home/root/.homecloud/trial").exists());
+    // a trial left open in the same boot is put back when the next one begins
+    run("trial begin", "");
+    assert_eq!(run_with(&format!("patch homecloud-3.29.qmd {}", super::proxy::sha256(&broken)), "", &broken).0, Some(0));
+    run("trial begin", "");
+    assert_eq!(std::fs::read(&at_home).unwrap(), new);
+    std::fs::remove_dir_all(at("home/root/.homecloud/trial")).unwrap();
+    // without a trial open, a patch is written as always and nothing is kept
+    assert_eq!(run_with(&format!("patch homecloud-3.29.qmd {}", super::proxy::sha256(&new)), "", &new).0, Some(0));
+    assert!(!at("home/root/.homecloud/trial").exists());
+    std::fs::remove_file(&at_home).unwrap();
+    xovi_start(true);
     // the installer: only a pinned sum is taken, and then only its bytes
     let pinned = super::proxy::INSTALLERS[0].1;
     let (code, _, _) = run_with(&format!("installer {}", super::proxy::sha256(b"x")), "", b"x");
@@ -1248,7 +1365,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let said = run("pieces", "").1;
     let pieces: Vec<(&str, &str)> = said.strip_prefix("homecloud-link pieces ").unwrap().split(' ').map(|kv| kv.split_once('=').unwrap()).collect();
     let keys: Vec<&str> = pieces.iter().map(|(k, _)| *k).collect();
-    assert_eq!(keys, ["homecloud", "pairing", "rmobsidian", "rmpaprika", "sidebar", "installer", "tripletap"], "{said}");
+    assert_eq!(keys, ["homecloud", "pairing", "rmobsidian", "rmpaprika", "sidebar", "installer", "tripletap", "converter"], "{said}");
     let rmobsidian = super::proxy::sha256(entry);
     assert!(pieces.contains(&("homecloud", "none")) && pieces.contains(&("rmobsidian", rmobsidian.as_str())) && pieces.contains(&("rmpaprika", "none")), "{said}");
     // the icons rMObsidian's entry no longer uses go, and nothing else can be removed
@@ -1565,4 +1682,45 @@ async fn vellum_actions_run_through_the_link_with_their_names_checked_first() {
     other.probe("RM02B0000000002", &older).await.unwrap();
     other.link("RM02B0000000002", Secret::new(PASSWORD)).await.unwrap();
     assert_eq!(other.vellum("RM02B0000000002", "vellum-state", "").await.unwrap_err(), LinkError::Outdated);
+}
+
+#[tokio::test]
+async fn the_converter_is_installed_from_the_image_and_removed() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    // an image without the program refuses before anything is written
+    super::converter::set_program(Some(data.path().join("no-such-program")));
+    assert!(matches!(links.run(DEVICE, Action::InstallConverter, &Input::default()).await.unwrap_err(), LinkError::Refused(e) if e.contains("no rm-convert")));
+    assert!(state.lock().unwrap().clients.is_empty());
+    let program = data.path().join("rm-convert");
+    std::fs::write(&program, b"made up program").unwrap();
+    super::converter::set_program(Some(program));
+    let done = links.run(DEVICE, Action::InstallConverter, &Input::default()).await.unwrap();
+    let ours = super::proxy::sha256(b"made up program");
+    assert_eq!((done["converter"].as_str(), done["mods"].as_bool()), (Some(&ours[..8]), Some(true)));
+    {
+        let st = state.lock().unwrap();
+        let names: Vec<_> = st.clients.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["rm-convert/rm-convert", "rm-convert/rm-convert.sh", "rm-convert/rm-convert-3.29.qmd"]);
+        assert_eq!((st.clients[0].1.as_slice(), st.clients[1].1.as_slice()), (&b"made up program"[..], super::converter::HOOK.as_bytes()));
+        assert_eq!(st.restarted, 1);
+    }
+    assert!(Action::InstallConverter.plan().check().is_ok() && Action::RemoveConverter.plan().check().is_ok(), "everything it writes or removes is under /home/root");
+    // the row: the program's sum against the image's
+    let states = |s: &str| super::pieces::states(&[("converter".to_string(), s.to_string())].into_iter().collect(), DISPATCHER_VERSION).get("converter").map(|p| p.state);
+    assert_eq!((states("none"), states(&ours), states(&"a".repeat(64))), (Some("none"), Some("current"), Some("update")));
+    // removed: the files and the unit by the dispatcher, then a restart
+    let done = links.run(DEVICE, Action::RemoveConverter, &Input::default()).await.unwrap();
+    assert_eq!(done["removed"].as_bool(), Some(true));
+    {
+        let st = state.lock().unwrap();
+        assert_eq!((st.removed.last().map(String::as_str), st.restarted), (Some("rm-convert"), 2));
+    }
+    // a server without the program shows no row for a tablet without it
+    super::converter::set_program(Some(data.path().join("no-such-program")));
+    assert_eq!(states("none"), None);
+    super::converter::set_program(None);
 }

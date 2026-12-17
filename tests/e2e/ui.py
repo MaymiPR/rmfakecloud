@@ -543,14 +543,47 @@ with sync_playwright() as p:
     check(len(repaired) == 1 and repaired[0].endswith("client=rmpaprika"), "Repair is one click and names the client: %s" % repaired)
     page.unroute("**/actions/repair-config*")
     mine.pop("configs")
-    # a software update since: the patches are for another software, and templates fetched before may have changed
-    mine.update({"version": "3.30.0.1", "fits": False, "patchesFor": "3.29", "templatesStale": True, "fontsStale": False})
+    # the converter on the tablet: Install while it is not there, a quiet Remove once it is, and what it needs
+    mine["pieces"]["converter"] = {"state": "none", "pinned": "07b208e5"}
     page.reload()
-    page.get_by_text("Patches are for 3.29; this tablet is on 3.30.0.1.").wait_for(timeout=15000)
+    convert = page.locator(".state-row:not(.folder-row)", has=page.locator("strong", has_text="Convert"))
+    convert.wait_for(timeout=15000)
+    check(convert.get_by_role("button", name="Install", exact=True).count() == 1 and convert.get_by_role("button", name="Remove").count() == 0, "Convert not installed: Install, no Remove")
+    mine["pieces"]["converter"] = {"state": "current", "installed": "07b208e5", "pinned": "07b208e5"}
+    mine["system"] = {"os": "3.29.1.0", "webui": "false", "converter": "active"}
+    page.reload()
+    page.get_by_text("Needs the USB web interface on").wait_for(timeout=15000)
+    check(marks("Convert") == ["Installed"] and convert.locator("button.quiet", has_text="Remove").count() == 1, "Convert installed: Installed, a quiet Remove, and the one thing it needs said")
+    del mine["pieces"]["converter"]
+    del mine["system"]
+    check(marks("Software") == ["Tested"], "software the patches were checked on says Tested: %s" % marks("Software"))
+    # a software update since: not tested, and templates fetched before may have changed
+    mine.update({"version": "3.30.0.1", "fits": False, "tested": False, "patchesFor": "3.29", "templatesStale": True, "fontsStale": False})
+    mine["pieces"]["patches"] = {"state": "none", "installed": "", "pinned": "66f8b58b"}
+    mine["tries"] = {"patches": {"version": "3.30.0.1", "worked": False}}
+    page.reload()
+    page.get_by_text("The interface patches are tested on 3.29.").wait_for(timeout=15000)
     templates = page.locator(".ob-row", has=page.locator("strong", has_text="Templates"))
-    check(linkgroup.get_by_role("button", name="Re-apply").count() == 0 and templates.get_by_role("button", name="Fetch").is_disabled(), "on another software the link's actions wait, and the page says why in one line")
+    check(marks("Software") == ["Not tested"] and linkgroup.get_by_role("button", name="Re-apply").count() == 1 and templates.get_by_role("button", name="Fetch").is_enabled(), "on software not tested only the interface patches wait for Install anyway; the rest runs")
     check(marks("Templates") == ["Outdated"] and marks("Fonts") == ["Not fetched"], "templates fetched from another software are Outdated; fonts never fetched are Not fetched")
-    mine.update({"version": "3.29.1.0", "fits": True, "templatesStale": False, "templatesFetched": True})
+    patches = page.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^Patches$")))
+    check(patches.get_by_role("button").count() == 0, "while Install anyway is off, the patches wait on software they were not tested on, with no button")
+    # Install anyway, once the server offers it
+    mine["anyway"] = True
+    page.reload()
+    page.get_by_text("The interface patches are tested on 3.29.").wait_for(timeout=15000)
+    check(patches.get_by_text("Did not work on 3.30.0.1: put back.").count() == 1, "a trial that was put back is remembered in the row")
+    patches.get_by_role("button", name="Install anyway").click()
+    dialog = page.locator("dialog[open]")
+    dialog.get_by_text("The entry may not appear, or the interface may not start").wait_for(timeout=5000)
+    shot("anyway")
+    dialog.get_by_role("button", name="Cancel").click()
+    mine["tries"] = {"patches": {"version": "3.30.0.1", "worked": True}}
+    mine["pieces"]["patches"] = {"state": "current", "installed": "66f8b58b", "pinned": "66f8b58b"}
+    page.reload()
+    page.get_by_text("Worked on this tablet on 3.30.0.1.").wait_for(timeout=15000)
+    mine.update({"version": "3.29.1.0", "fits": True, "tested": True, "anyway": False, "templatesStale": False, "templatesFetched": True})
+    mine.pop("tries")
     # the tablet's page in folder-style groups; the system read by Check link, shown read only
     mine["system"] = {"os": "3.29.1.0", "active": "/dev/mmcblk0p3", "next": "/dev/mmcblk0p3", "pending": "0", "autoupdate": "on", "engine": "active", "mods": "yes", "xovi": "yes", "xoviversion": "0.3.3-r3", "qrr": "yes", "qrrversion": "19.0.1-r1", "appload": "no", "hashtab": "yes", "vellum": "yes", "vellumversion": "0.3.3-r0", "vellumos": "3.29.1.0"}
     page.reload()
@@ -859,8 +892,8 @@ with sync_playwright() as p:
     page.locator("dialog input[name=password]").fill("CHANGE_ME")
     page.locator("dialog").get_by_role("button", name="Test connection").click()
     page.wait_for_selector("dialog .nas-check", timeout=30000)
-    check("Cannot connect" in page.inner_text("dialog .nas-check") and "does not answer" in page.inner_text("dialog .nas-check"),
-          "Test connection says that the NAS does not answer: " + page.inner_text("dialog .nas-check"))
+    check("Cannot connect" in page.inner_text("dialog .nas-check") and "refuses the connection" in page.inner_text("dialog .nas-check"),
+          "Test connection says that the NAS refuses the connection: " + page.inner_text("dialog .nas-check"))
     page.locator("dialog").get_by_role("button", name="Add integration").click()
     page.wait_for_selector("tr:has-text('Books')", timeout=15000)
     nas_listed = page.evaluate("async () => await (await fetch('/ui/api/integrations')).text()")
