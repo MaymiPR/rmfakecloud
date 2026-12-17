@@ -21,6 +21,7 @@ mod paprika;
 #[cfg(test)]
 mod real_services;
 mod s3;
+mod smb;
 mod search;
 mod state;
 mod storage;

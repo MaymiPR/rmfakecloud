@@ -84,6 +84,9 @@ pub struct IntegrationConfig {
     /// Slack: the channel pages are posted to
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub channel: String,
+    /// NAS (SMB): the share's name; `address` is the NAS, `path` the folder in the share
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub share: String,
 }
 
 impl IntegrationConfig {
@@ -103,6 +106,13 @@ impl IntegrationConfig {
         }
         if self.provider == crate::integrations::SLACK {
             v["Channel"] = self.channel.clone().into();
+        }
+        // a NAS's password stays on the server: the web ui only learns whether one is set
+        if self.provider == crate::smb::PROVIDER {
+            v["Password"] = "".into();
+            v["PasswordSet"] = (!self.password.is_empty()).into();
+            v["Share"] = self.share.clone().into();
+            v["Check"] = serde_json::to_value(crate::smb::last_check(&self.id)).unwrap_or_default();
         }
         v
     }

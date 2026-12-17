@@ -2,6 +2,7 @@
 //! rMObsidian did through rmapi and its rmpatch helper; here no client is needed, and the tablets are told to sync
 //! after every change.
 
+pub use rmconvert::doc::{next_idx, next_idx_n, notebook_content, page_order, pdf_pages};
 use crate::storage::tree::{self, COLLECTION_TYPE};
 use crate::storage::Storage;
 use anyhow::{anyhow, bail, Result};
@@ -80,37 +81,6 @@ pub struct Account {
     reused: HashMap<String, (String, String)>,
 }
 
-/// A text of the tablet's: what it writes into a new document's .content.
-fn notebook_content(page_ids: &[String], author: &str, tags: &serde_json::Value, size: usize) -> serde_json::Value {
-    let pages: Vec<serde_json::Value> = page_ids
-        .iter()
-        .enumerate()
-        .map(|(k, id)| {
-            serde_json::json!({"id": id, "idx": {"timestamp": "1:2", "value": next_idx_n(k)}, "modifed": tree::now_millis(),
-                "template": {"timestamp": "1:2", "value": "Blank"}})
-        })
-        .collect();
-    serde_json::json!({
-        "cPages": {"lastOpened": {"timestamp": "0:0", "value": ""}, "original": {"timestamp": "0:0", "value": -1},
-                   "pages": pages, "uuids": [{"first": author, "second": 1}]},
-        "coverPageNumber": -1, "customZoomCenterX": 0, "customZoomCenterY": 936, "customZoomOrientation": "portrait",
-        "customZoomPageHeight": 1872, "customZoomPageWidth": 1404, "customZoomScale": 1, "documentMetadata": {},
-        "extraMetadata": {}, "fileType": "notebook", "fontName": "", "formatVersion": 2, "lineHeight": 100,
-        "orientation": "portrait", "pageCount": page_ids.len(), "pageTags": [], "sizeInBytes": size.to_string(), "tags": tags,
-        "textAlignment": "justify", "textScale": 1, "zoomMode": "bestFit",
-    })
-}
-
-/// Page order keys as the tablet makes them: "ba", "bb", ... (compared as strings).
-fn next_idx_n(k: usize) -> String {
-    let mut s = "ba".to_string();
-    for _ in 0..k {
-        s = next_idx(&s);
-    }
-    s
-}
-
-/// An order key that sorts after `last`.
 /// The id of the document an .rmdoc holds (its `.metadata` file's name), and whether it is a PDF.
 pub fn rmdoc_id(data: &[u8]) -> Result<(String, bool)> {
     let zr = zip::ZipArchive::new(std::io::Cursor::new(data))?;
@@ -120,35 +90,6 @@ pub fn rmdoc_id(data: &[u8]) -> Result<(String, bool)> {
     Ok((id.to_string(), pdf))
 }
 
-pub fn next_idx(last: &str) -> String {
-    if last.is_empty() {
-        return "ba".into();
-    }
-    let mut c: Vec<char> = last.chars().collect();
-    let end = *c.last().unwrap();
-    if end < 'z' {
-        *c.last_mut().unwrap() = char::from_u32(end as u32 + 1).unwrap_or('z');
-        c.into_iter().collect()
-    } else {
-        format!("{last}b")
-    }
-}
-
-/// Page ids in order with their templates, from a .content.
-pub fn page_order(content: &serde_json::Value) -> Vec<(String, String)> {
-    if let Some(pages) = content.get("pages").and_then(|p| p.as_array()).filter(|p| !p.is_empty()) {
-        let names = content.get("pageTemplates").and_then(|t| t.as_array()).cloned().unwrap_or_default();
-        return pages.iter().enumerate().filter_map(|(i, p)| Some((p.as_str()?.to_string(), names.get(i).and_then(|n| n.as_str()).unwrap_or("").to_string()))).collect();
-    }
-    let mut cp: Vec<&serde_json::Value> = content.pointer("/cPages/pages").and_then(|p| p.as_array()).map(|a| a.iter().collect()).unwrap_or_default();
-    cp.sort_by_key(|p| p.pointer("/idx/value").and_then(|v| v.as_str()).unwrap_or("").to_string());
-    cp.into_iter()
-        .filter(|p| p.get("deleted").is_none())
-        .filter_map(|p| Some((p.get("id")?.as_str()?.to_string(), p.pointer("/template/value").and_then(|t| t.as_str()).unwrap_or("").to_string())))
-        .collect()
-}
-
-/// (page id, PDF page index) in order: pages added on the reMarkable have no PDF page behind them.
 /// True for a document's file that holds something the user put on a page.
 fn written_on(name: &str) -> bool {
     name.ends_with(".rm") || (name.ends_with(".json") && name.contains(".highlights/"))
@@ -218,19 +159,6 @@ impl KeptPdf {
         zw.finish()?;
         Ok(out.into_inner())
     }
-}
-
-pub fn pdf_pages(content: &serde_json::Value) -> Vec<(String, Option<usize>)> {
-    let mut cp: Vec<&serde_json::Value> = content.pointer("/cPages/pages").and_then(|p| p.as_array()).map(|a| a.iter().collect()).unwrap_or_default();
-    if !cp.is_empty() {
-        cp.sort_by_key(|p| p.pointer("/idx/value").and_then(|v| v.as_str()).unwrap_or("").to_string());
-        return cp
-            .into_iter()
-            .filter(|p| p.get("deleted").is_none())
-            .filter_map(|p| Some((p.get("id")?.as_str()?.to_string(), p.pointer("/redir/value").and_then(|r| r.as_u64()).map(|r| r as usize))))
-            .collect();
-    }
-    content.get("pages").and_then(|p| p.as_array()).map(|a| a.iter().enumerate().filter_map(|(i, p)| Some((p.as_str()?.to_string(), Some(i)))).collect()).unwrap_or_default()
 }
 
 impl Account {
@@ -390,7 +318,7 @@ impl Account {
         let (doc_id, page_id) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
         let now = tree::now_millis();
         let tags = if tagged { serde_json::json!([{"name": super::engine::EDIT_TAG, "timestamp": now.parse::<i64>().unwrap_or(0)}]) } else { serde_json::json!([]) };
-        let content = notebook_content(std::slice::from_ref(&page_id), author, &tags, page.len());
+        let content = notebook_content(std::slice::from_ref(&page_id), author, &tags, page.len(), &now);
         let metadata = serde_json::json!({"createdTime": now, "lastModified": now, "lastOpened": "0", "lastOpenedPage": 0, "new": false,
             "parent": parent, "pinned": false, "source": "", "type": "DocumentType", "visibleName": name});
         let mut zip = std::io::Cursor::new(Vec::new());

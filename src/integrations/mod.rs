@@ -21,6 +21,7 @@ pub const GOOGLE: &str = "google";
 pub const ONEDRIVE: &str = "onedrive";
 pub const LOCALFS: &str = "localfs";
 pub const ICS: &str = "ics";
+pub const SMB: &str = crate::smb::PROVIDER;
 /// Kinds no longer offered, taken off every account at start by [`drop_retired`]: the Obsidian vault inbox, whose job
 /// Send to vault does.
 pub const RETIRED: &[&str] = &["vaultinbox"];
@@ -100,7 +101,7 @@ fn tablet_provider_name(n: &str) -> &str {
     match n {
         WEBHOOK | SLACK => "Slack",
         FTP | DROPBOX => "Dropbox",
-        GOOGLE | LOCALFS | WEBDAV | OBSIDIAN_FILES => "GoogleDrive",
+        GOOGLE | LOCALFS | WEBDAV | OBSIDIAN_FILES | SMB => "GoogleDrive",
         ONEDRIVE => "OneDrive",
         ICS => "IcsCalendar",
         other => other,
@@ -110,7 +111,7 @@ fn tablet_provider_name(n: &str) -> &str {
 pub fn provider_type(n: &str) -> &str {
     match n {
         WEBHOOK | SLACK => "Messaging",
-        FTP | DROPBOX | LOCALFS | WEBDAV | GOOGLE | ONEDRIVE | OBSIDIAN_FILES => "Storage",
+        FTP | DROPBOX | LOCALFS | WEBDAV | GOOGLE | ONEDRIVE | OBSIDIAN_FILES | SMB => "Storage",
         ICS => "Calendar",
         other => other,
     }
@@ -153,6 +154,16 @@ pub fn vault_files(u: &User) -> bool {
     u.integrations.iter().any(|i| i.provider == OBSIDIAN_FILES)
 }
 
+/// The vault's integration id: the same every time for one account. The reMarkable fetches the list only when it
+/// starts or wakes, so a vault listed again under a new id would be missing there until it wakes again.
+fn vault_files_id(uid: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let h = Sha256::digest(format!("obsidian vault files of {uid}").as_bytes());
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&h[..16]);
+    uuid::Builder::from_random_bytes(b).into_uuid().to_string()
+}
+
 /// Lists the Obsidian vault under Import files, as one integration named Obsidian, or takes it away. Whether
 /// anything changed.
 pub fn set_vault_files(u: &mut User, on: bool) -> bool {
@@ -160,7 +171,7 @@ pub fn set_vault_files(u: &mut User, on: bool) -> bool {
         return false;
     }
     if on {
-        u.integrations.push(IntegrationConfig { id: uuid::Uuid::new_v4().to_string(), provider: OBSIDIAN_FILES.into(), name: "Obsidian".into(), ..Default::default() });
+        u.integrations.push(IntegrationConfig { id: vault_files_id(&u.id), provider: OBSIDIAN_FILES.into(), name: "Obsidian".into(), ..Default::default() });
     } else {
         u.integrations.retain(|i| i.provider != OBSIDIAN_FILES);
     }
@@ -290,6 +301,8 @@ pub enum StorageProvider {
     Ftp(IntegrationConfig),
     Cloud(cloud::CloudDrive),
     Vault { obsidian: std::sync::Arc<crate::obsidian::Manager>, uid: String },
+    /// a folder on a NAS, read only; `id` is the integration's, for its status mark
+    Smb { source: crate::smb::Source, id: String },
 }
 
 pub fn storage_provider(user: &User, id: &str, obsidian: &std::sync::Arc<crate::obsidian::Manager>) -> Result<StorageProvider> {
@@ -299,6 +312,7 @@ pub fn storage_provider(user: &User, id: &str, obsidian: &std::sync::Arc<crate::
         LOCALFS => StorageProvider::LocalFs { root: PathBuf::from(&cfg.path) },
         WEBDAV => StorageProvider::WebDav(WebDav::new(cfg)?),
         FTP => StorageProvider::Ftp(cfg.clone()),
+        SMB => StorageProvider::Smb { source: crate::smb::Source::from_config(cfg)?, id: cfg.id.clone() },
         DROPBOX | GOOGLE | ONEDRIVE => StorageProvider::Cloud(cloud::CloudDrive {
             kind: cloud::Kind::of(&cfg.provider).expect("a cloud provider"),
             uid: user.id.clone(),
@@ -344,6 +358,11 @@ impl StorageProvider {
                 tokio::task::spawn_blocking(move || ftp::read_dir(&cfg, &path)).await?
             }
             StorageProvider::Cloud(c) => c.read_dir(path).await,
+            StorageProvider::Smb { source, id } => {
+                let r = source.read_dir(path).await;
+                crate::smb::note(id, &r);
+                Ok(r?)
+            }
             StorageProvider::Vault { obsidian, uid } => Ok(obsidian
                 .vault_listing(uid, clean_rooted(path).trim_start_matches('/'))
                 .await?
@@ -359,6 +378,7 @@ impl StorageProvider {
             StorageProvider::WebDav(_) => "WebDav root",
             StorageProvider::Ftp(_) => "FTP root",
             StorageProvider::Vault { .. } => "Obsidian",
+            StorageProvider::Smb { .. } => "NAS",
             StorageProvider::Cloud(c) => match c.kind {
                 cloud::Kind::Dropbox => "Dropbox",
                 cloud::Kind::Google => "Google Drive",
@@ -402,10 +422,18 @@ impl StorageProvider {
             }
             StorageProvider::Cloud(c) => c.download(&path).await,
             StorageProvider::Vault { obsidian, uid } => Ok(Download::Bytes(obsidian.vault_read(uid, path.trim_start_matches('/')).await?)),
+            StorageProvider::Smb { source, id } => {
+                let r = source.download(&path).await;
+                crate::smb::note(id, &r);
+                Ok(Download::Bytes(r?))
+            }
         }
     }
 
     pub async fn upload(&self, folder_id: &str, name: &str, file_type: &str, data: Vec<u8>) -> Result<String> {
+        if let StorageProvider::Smb { .. } = self {
+            bail!("the NAS is a source for Import files and is not written to");
+        }
         if let StorageProvider::Cloud(c) = self {
             // the provider may pick another name (or, Google, another path) when one is taken
             let folder = if folder_id == ROOT_FOLDER { "/".to_string() } else { clean_rooted(&decode_name(folder_id)?) };
@@ -426,7 +454,7 @@ impl StorageProvider {
                 let (cfg, t) = (cfg.clone(), target.clone());
                 tokio::task::spawn_blocking(move || ftp::upload(&cfg, &t, data)).await??
             }
-            StorageProvider::Cloud(_) | StorageProvider::Vault { .. } => unreachable!("handled above"),
+            StorageProvider::Cloud(_) | StorageProvider::Vault { .. } | StorageProvider::Smb { .. } => unreachable!("handled above"),
         }
         Ok(encode_name(&target))
     }
@@ -926,6 +954,22 @@ mod tests {
         assert_eq!(u.integrations.len(), 1);
         assert_eq!((u.integrations[0].provider.as_str(), u.integrations[0].name.as_str()), (OBSIDIAN_FILES, "Obsidian"));
         assert!(set_vault_files(&mut u, false) && u.integrations.is_empty());
+    }
+
+    #[test]
+    fn the_vault_keeps_its_id_when_it_is_switched_off_and_on() {
+        // the reMarkable holds the list it fetched when it last woke: a vault listed again under a new id is
+        // missing there (answered 404) until it wakes again, so it comes back under the id it had
+        let mut u = User::new("u", "p").unwrap();
+        set_vault_files(&mut u, true);
+        let first = u.integrations[0].id.clone();
+        set_vault_files(&mut u, false);
+        set_vault_files(&mut u, true);
+        assert_eq!(u.integrations[0].id, first);
+        let mut other = User::new("v", "p").unwrap();
+        set_vault_files(&mut other, true);
+        assert_ne!(other.integrations[0].id, first, "each account has its own");
+        assert_eq!(first.len(), 36, "shaped as the other integrations' ids: {first}");
     }
 
     #[test]

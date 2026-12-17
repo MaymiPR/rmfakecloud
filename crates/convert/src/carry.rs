@@ -145,7 +145,7 @@ mod tests {
     use super::*;
 
     fn fixture(name: &str) -> Vec<u8> {
-        std::fs::read(format!("{}/tests/fixtures/rm6/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+        std::fs::read(format!("{}/../../tests/fixtures/rm6/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
     }
 
     fn author() -> Uuid {
@@ -301,7 +301,8 @@ mod tests {
 
 /// A v6 page with its strokes moved from "Layer 1" into a group of their own inside it, as software 3.29 writes a
 /// page whose strokes were grouped: `read_strokes` reads them in "Layer 1", and emptying that layer takes them too.
-#[cfg(test)]
+/// For tests, here and in the server.
+#[doc(hidden)]
 pub fn nested_page(page: &[u8]) -> Vec<u8> {
     let block = |typ: u8, cur: u8, body: &[u8]| {
         let mut b = (body.len() as u32).to_le_bytes().to_vec();
@@ -345,7 +346,7 @@ mod nested {
     /// handwriting comes off such a page whole and the rest of the page stays.
     #[test]
     fn strokes_in_a_nested_group_are_taken_off_the_page() {
-        let raw = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let raw = std::fs::read(format!("{}/../../tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
         let page = super::nested_page(&raw);
         let strokes = rmapi::ink::read_strokes(&page).unwrap();
         assert!(strokes.len() == rmapi::ink::read_strokes(&raw).unwrap().len() && strokes.iter().all(|s| s.layer == "Layer 1"));
