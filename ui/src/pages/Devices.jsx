@@ -78,6 +78,7 @@ function LinkDialog({ device, title, steps, onClose, onLinked }) {
   return (
     <Dialog title={title || `Link ${nameOf(device)}`} onClose={onClose} onSubmit={submit} footer={footer}>
       {steps && <Steps at={0} />}
+      <div className="step-body" data-step="link">
       {step === "address" && (
         <label className="field">
           <span>Tablet address</span>
@@ -106,6 +107,7 @@ function LinkDialog({ device, title, steps, onClose, onLinked }) {
         </>
       )}
       {error && <div className="notice error" role="alert">{error}</div>}
+      </div>
     </Dialog>
   );
 }
@@ -117,8 +119,13 @@ const SYSTEM = "Changes /etc/hosts, the proxy's service and certificates, and re
 const STEPS = ["Link", "Pair", "On the tablet"];
 function Steps({ at }) {
   return (
-    <ol className="steps">
-      {STEPS.map((s, i) => <li key={s} className={i < at ? "done" : i === at ? "now" : undefined}>{s}</li>)}
+    <ol className="stepper">
+      {STEPS.map((s, i) => (
+        <li key={s} className={i < at ? "done" : i === at ? "now" : undefined} aria-current={i === at ? "step" : undefined}>
+          <span className="stepper-dot">{i < at ? <Icon name="check" /> : i + 1}</span>
+          <span className="stepper-name">{s}</span>
+        </li>
+      ))}
     </ol>
   );
 }
@@ -170,11 +177,13 @@ function PairDialog({ link, onClose, onLinks }) {
   return (
     <Dialog title="Add a tablet" onClose={onClose} onSubmit={phase === "paired" ? onClose : pair} footer={footer}>
       <Steps at={at} />
-      {phase === "ready" && <p>{SYSTEM}</p>}
-      {phase === "pairing" && <p aria-live="polite">Pairing. This takes a minute.</p>}
-      {phase === "waiting" && <p aria-live="polite"><strong>{nextStep(pairing)}</strong></p>}
-      {phase === "paired" && <p aria-live="polite">The tablet is paired.</p>}
-      {error && <div className="notice error" role="alert">{error}</div>}
+      <div className="step-body" data-step={at === 1 ? "pair" : "tablet"} aria-live="polite">
+        {phase === "ready" && <p>{SYSTEM}</p>}
+        {phase === "pairing" && <p><span className="spinner" /> Pairing, this takes a minute.</p>}
+        {phase === "waiting" && <p><span className="spinner" /> On the tablet: {nextStep(pairing)}</p>}
+        {phase === "paired" && <p className="step-ok"><Icon name="check" /> The tablet is paired.</p>}
+        {error && <div className="notice error" role="alert">{error}</div>}
+      </div>
     </Dialog>
   );
 }

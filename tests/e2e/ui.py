@@ -467,7 +467,9 @@ with sync_playwright() as p:
     page.get_by_role("button", name="Add a tablet").click()
     dialog = page.locator("dialog[open]")
     dialog.get_by_text("Tablet address").wait_for(timeout=15000)
-    check(dialog.locator("button.primary").inner_text() == "Connect" and dialog.locator(".steps li.now").inner_text().endswith("Link"), "Add a tablet begins with the tablet's address, its first step")
+    check(dialog.locator("button.primary").inner_text() == "Connect" and dialog.locator(".stepper li.now").inner_text().endswith("Link"), "Add a tablet begins with the tablet's address, its first step")
+    bodies = dialog.locator(".step-body").evaluate_all("(b) => b.filter((e) => e.offsetParent !== null).map((e) => e.dataset.step)")
+    check(bodies == ["link"] and dialog.locator(".stepper li.done").count() == 0, "Add a tablet shows the one step's content, Link's: %s" % bodies)
     # the page renders again on a live event while the dialog is open: the dialog keeps its one link
     for _ in range(2):
         page.evaluate("() => window.dispatchEvent(new CustomEvent('rmfakecloud:changed', {detail: {kind: 'device.paired'}}))")
@@ -493,10 +495,12 @@ with sync_playwright() as p:
     # its steps: linked and paired, now on the tablet
     held.get_by_role("button", name="Steps").click()
     sheet = page.locator("dialog[open]")
-    sheet.locator(".steps li.now").wait_for(timeout=5000)
-    now = sheet.locator(".steps li.now").inner_text()
-    done = sheet.locator(".steps li.done").count()
-    check(now.endswith("On the tablet") and done == 2 and "disconnect, then pair" in sheet.inner_text(), "Pair's steps wait on the tablet's step: %s, %s done" % (now, done))
+    sheet.locator(".stepper li.now").wait_for(timeout=5000)
+    now = sheet.locator(".stepper li.now").inner_text()
+    done = sheet.locator(".stepper li.done svg").count()
+    bodies = sheet.locator(".step-body").evaluate_all("(b) => b.filter((e) => e.offsetParent !== null).map((e) => e.dataset.step)")
+    check(now.endswith("On the tablet") and done == 2 and "disconnect, then pair" in sheet.inner_text(), "Pair's steps wait on the tablet's step, the two before it ticked: %s, %s done" % (now, done))
+    check(bodies == ["tablet"] and sheet.locator(".step-body .spinner").count() == 1 and sheet.locator("button.primary").count() == 0, "while it waits, the dialog shows only the tablet's step: a spinner and one line: %s" % bodies)
     sheet.get_by_role("button", name="Close").click()
     page.unroute("**/ui/api/tablets")
     page.goto(back)

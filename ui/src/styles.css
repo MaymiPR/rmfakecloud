@@ -1190,17 +1190,6 @@ dialog.sheet .sheet-text {
   min-height: 2.75rem;
 }
 
-.steps {
-  margin: 0 0 2.5rem;
-  padding-left: 1.25rem;
-  color: var(--ink-soft);
-  max-width: 60ch;
-}
-
-.steps li {
-  margin: 0.25rem 0;
-}
-
 .section {
   margin-top: 2.5rem;
 }
@@ -1668,34 +1657,83 @@ details.field > summary {
   margin: 1.25rem 0 0;
 }
 
-/* Add a tablet's steps: link, pair, on the tablet */
-.steps {
+/* Add a tablet's steps: numbered dots on one line, the finished ones ticked, then the one step's content */
+.stepper {
   display: flex;
-  gap: 1rem;
-  margin: 0 0 1rem;
+  align-items: center;
+  margin: 0 0 1.5rem;
   padding: 0;
   list-style: none;
-  counter-reset: step;
   color: var(--ink-soft);
   font-size: 0.875rem;
 }
 
-.steps li {
-  counter-increment: step;
+.stepper li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  white-space: nowrap;
 }
 
-.steps li::before {
-  content: counter(step) " ";
+/* the rule between two steps */
+.stepper li + li::before {
+  content: "";
+  width: 1.5rem;
+  height: 1px;
+  margin: 0 0.75rem;
+  background: var(--rule);
+}
+
+.stepper-dot {
+  display: inline-grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 1px solid var(--rule);
+  border-radius: 50%;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
 }
 
-.steps li.now {
+.stepper-dot svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.stepper li.now {
   color: var(--ink);
   font-weight: 600;
 }
 
-.steps li.done::before {
-  content: "\2713  ";
+.stepper li.now .stepper-dot {
+  border-color: var(--pen);
+  background: var(--pen);
+  color: var(--on-pen);
+}
+
+.stepper li.done .stepper-dot {
+  border-color: var(--pen-soft);
+  background: var(--pen-soft);
+  color: var(--pen);
+}
+
+.step-body {
+  min-height: 3rem;
+}
+
+.step-body > p {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.step-ok {
+  color: var(--ok);
+}
+
+.step-ok svg {
+  width: 1rem;
+  height: 1rem;
 }
 
 .ob-group > h2 {
