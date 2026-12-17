@@ -27,6 +27,8 @@ is out.
   whole selection in one go, without a wait for a sync between documents. The replaced form is kept on the tablet
   and comes back with the next convert. Notes sent from an Obsidian vault and documents the server converted before
   stay the server's: the menu asks the server which those are ([usage/convert.md](docs/usage/convert.md)).
+- **Convert** has an install row on the tablet's page (in **Interface**): it puts rm-convert on the tablet from this
+  server's image and takes it off again with **Remove**, and says when the tablet's USB web interface is off.
 - The tablet link can read and run Vellum, the tablet's package manager, for the package manager in the web ui: its
   state is read from Vellum's files, and add, remove and upgrade run one at a time under the link's guard.
 - **Automatic updates switch** on the tablet's page (OS): **Turn off** sets `AutoUpdate=false` in the tablet's

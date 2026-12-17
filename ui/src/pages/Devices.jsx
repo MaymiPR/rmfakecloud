@@ -511,6 +511,21 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       .then((r) => { toast.success(`Triple-tap ${r.tripletap} installed`); onLinks(); })
       .catch((e) => toast.error(e.message));
   };
+  const installConverter = async () => {
+    if (!await confirm({ title: "Install Convert?", text: "Adds Convert to a document's More menu and restarts the interface.", action: "Install and restart" })) return;
+    toast.info("Installing Convert, this takes a minute");
+    apiService.runTabletAction(device.id, "install-converter")
+      .then(() => toast.success("Convert installed"))
+      .catch((e) => toast.error(e.message))
+      .finally(onLinks);
+  };
+  const removeConverter = async () => {
+    if (!await confirm({ title: "Remove Convert?", text: "Takes Convert off the tablet and restarts the interface. Documents stay as they are.", action: "Remove and restart", danger: true })) return;
+    apiService.runTabletAction(device.id, "remove-converter")
+      .then(() => toast.success("Convert removed"))
+      .catch((e) => toast.error(e.message))
+      .finally(onLinks);
+  };
   const fetchTemplates = async () => {
     let plan;
     try {
@@ -648,8 +663,14 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
                     onRepair={link.current ? () => repair(c.client, c.name) : undefined} />
                 ))}
               </Folder>
-              <Folder name="Interface" {...fold("Interface", [...asSummary(iface), [...pieceMark(link.pieces?.tripletap), "Triple-tap"]], ifaceFine)}>
+              <Folder name="Interface" {...fold("Interface", [...asSummary(iface), [...pieceMark(link.pieces?.tripletap), "Triple-tap"], ...(link.pieces?.converter ? [[...pieceMark(link.pieces.converter), "Convert"]] : [])], ifaceFine)}>
                 {iface.map((r) => <StateRow key={r.name} name={r.name} desc={r.desc} tone={r.tone} word={r.word} />)}
+                {link.pieces?.converter && (
+                  <PieceRow name="Convert" piece={link.pieces.converter} desc="Turns a PDF into a notebook and back, on the tablet itself." button="Install"
+                    extra={link.system?.webui === "false" ? "Needs the USB web interface on, in the tablet's Storage settings." : ""} busy={busy}
+                    onRun={link.current && link.fits !== false ? installConverter : undefined}
+                    onRemove={link.current && link.pieces.converter.state !== "none" ? removeConverter : undefined} />
+                )}
                 <PieceRow name="Triple-tap" piece={link.pieces?.tripletap} desc="Triple-press the power button to bring the mods back." button="Install triple-tap" busy={busy}
                   onRun={link.current && link.fits !== false ? installTripletap : undefined} />
               </Folder>

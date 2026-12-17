@@ -170,6 +170,15 @@ they came from, and say **Outdated** when the tablet runs another one.
 A link made by an older version of this server keeps its reads and **Fetch templates**; its **Link software** row
 says **Update**, and **Update** links the tablet again, which updates its dispatcher.
 
+## Convert
+
+**Convert** (in **Interface**) installs [rm-convert](../usage/convert.md), the converter that runs on the tablet
+itself, from this server's image: its program into `/home/root/rm-convert/rm-convert`, xovi's start hook into
+`/home/root/xovi/scripts/post-start/rm-convert.sh`, which runs it as a unit that is gone at the next boot, and the
+Convert entry into the qt-resource-rebuilder folder. The interface then restarts through xovi's start, which starts it.
+**Remove** deletes the three files, stops the unit and restarts the interface; the forms it kept stay. It needs the
+tablet's USB web interface on, and the row says so when it is off.
+
 ## Vellum
 
 The link runs [Vellum](https://github.com/vellum-dev/vellum), the tablet's package manager, for the package manager

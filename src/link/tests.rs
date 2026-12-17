@@ -173,6 +173,10 @@ impl Tablet {
                     (0, format!("homecloud-link updates autoupdate={word} engine={engine} backup=/home/root/.homecloud/backup/xochitl.conf.20260101T000000Z.1\n"), String::new())
                 }
                 "system" if self.state.lock().unwrap().updates_off => (0, "homecloud-link system os=3.29.1.0 autoupdate=off engine=inactive\n".into(), String::new()),
+                "converter-remove" => {
+                    self.state.lock().unwrap().removed.push("rm-convert".into());
+                    (0, "homecloud-link removed rm-convert\n".into(), String::new())
+                }
                 "vellum-state" => (0, "homecloud-link vellum-state present=yes os=3.29.1.0 osver=3.29.1.0 arch=aarch64 machine=x reenable=ok\ninstalled demo 1.0.0-r1\n".into(), String::new()),
                 c if c.starts_with("vellum-") => {
                     self.state.lock().unwrap().vellum.push(c.to_string());
@@ -1248,7 +1252,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let said = run("pieces", "").1;
     let pieces: Vec<(&str, &str)> = said.strip_prefix("homecloud-link pieces ").unwrap().split(' ').map(|kv| kv.split_once('=').unwrap()).collect();
     let keys: Vec<&str> = pieces.iter().map(|(k, _)| *k).collect();
-    assert_eq!(keys, ["homecloud", "pairing", "rmobsidian", "rmpaprika", "sidebar", "installer", "tripletap"], "{said}");
+    assert_eq!(keys, ["homecloud", "pairing", "rmobsidian", "rmpaprika", "sidebar", "installer", "tripletap", "converter"], "{said}");
     let rmobsidian = super::proxy::sha256(entry);
     assert!(pieces.contains(&("homecloud", "none")) && pieces.contains(&("rmobsidian", rmobsidian.as_str())) && pieces.contains(&("rmpaprika", "none")), "{said}");
     // the icons rMObsidian's entry no longer uses go, and nothing else can be removed
@@ -1565,4 +1569,45 @@ async fn vellum_actions_run_through_the_link_with_their_names_checked_first() {
     other.probe("RM02B0000000002", &older).await.unwrap();
     other.link("RM02B0000000002", Secret::new(PASSWORD)).await.unwrap();
     assert_eq!(other.vellum("RM02B0000000002", "vellum-state", "").await.unwrap_err(), LinkError::Outdated);
+}
+
+#[tokio::test]
+async fn the_converter_is_installed_from_the_image_and_removed() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    // an image without the program refuses before anything is written
+    super::converter::set_program(Some(data.path().join("no-such-program")));
+    assert!(matches!(links.run(DEVICE, Action::InstallConverter, &Input::default()).await.unwrap_err(), LinkError::Refused(e) if e.contains("no rm-convert")));
+    assert!(state.lock().unwrap().clients.is_empty());
+    let program = data.path().join("rm-convert");
+    std::fs::write(&program, b"made up program").unwrap();
+    super::converter::set_program(Some(program));
+    let done = links.run(DEVICE, Action::InstallConverter, &Input::default()).await.unwrap();
+    let ours = super::proxy::sha256(b"made up program");
+    assert_eq!((done["converter"].as_str(), done["mods"].as_bool()), (Some(&ours[..8]), Some(true)));
+    {
+        let st = state.lock().unwrap();
+        let names: Vec<_> = st.clients.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["rm-convert/rm-convert", "rm-convert/rm-convert.sh", "rm-convert/rm-convert-3.29.qmd"]);
+        assert_eq!((st.clients[0].1.as_slice(), st.clients[1].1.as_slice()), (&b"made up program"[..], super::converter::HOOK.as_bytes()));
+        assert_eq!(st.restarted, 1);
+    }
+    assert!(Action::InstallConverter.plan().check().is_ok() && Action::RemoveConverter.plan().check().is_ok(), "everything it writes or removes is under /home/root");
+    // the row: the program's sum against the image's
+    let states = |s: &str| super::pieces::states(&[("converter".to_string(), s.to_string())].into_iter().collect(), DISPATCHER_VERSION).get("converter").map(|p| p.state);
+    assert_eq!((states("none"), states(&ours), states(&"a".repeat(64))), (Some("none"), Some("current"), Some("update")));
+    // removed: the files and the unit by the dispatcher, then a restart
+    let done = links.run(DEVICE, Action::RemoveConverter, &Input::default()).await.unwrap();
+    assert_eq!(done["removed"].as_bool(), Some(true));
+    {
+        let st = state.lock().unwrap();
+        assert_eq!((st.removed.last().map(String::as_str), st.restarted), (Some("rm-convert"), 2));
+    }
+    // a server without the program shows no row for a tablet without it
+    super::converter::set_program(Some(data.path().join("no-such-program")));
+    assert_eq!(states("none"), None);
+    super::converter::set_program(None);
 }
