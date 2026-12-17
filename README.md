@@ -16,7 +16,8 @@
 # rmfakecloud-rs
 
 Your own cloud for your reMarkable. It syncs your reMarkables like reMarkable's cloud does, on a server you run, and
-shows your notebooks and documents in a web app.
+shows your notebooks and documents in a web app. The web app also sets a tablet up and looks after it, and keeps an
+Obsidian vault and a Paprika account in step with it.
 
 <p align="center">
   <picture>
@@ -52,10 +53,21 @@ original Go server stays in the repository as the reference: every change is che
 - **More than one person.** Accounts with administrators, a copy of a document shared with someone else's reMarkable,
   each person's history and sent emails.
 - **Live.** The page follows every sync as it happens.
-- **Obsidian.** Notes of an Obsidian vault arrive on the reMarkable as PDFs, notebooks come back as notes, and edits
-  go both ways, with the vault synced by Self-hosted LiveSync ([usage/obsidian.md](docs/usage/obsidian.md)).
+- **Your tablet from the browser.** **Devices**, **Add a tablet** links a reMarkable over SSH with a key that runs only
+  fixed actions, writes the interface patches, the cloud proxy and a pairing code, and pairs it. The tablet's own page
+  then shows its sync, link, software, mods and automatic updates as they are, and installs or updates each piece it
+  offers (the patches, the cloud proxy, triple-tap, Send to vault, the rMPaprika app) with one button
+  ([remarkable/tablet-link.md](docs/remarkable/tablet-link.md)).
+- **Home cloud on the reMarkable.** The reMarkable's cloud settings become a Home cloud page with **Sync now**, the
+  server's state and the Obsidian and Paprika syncs; **Archive to server** sits in the More menu.
+- **Obsidian.** Notes of an Obsidian vault arrive on the reMarkable as PDFs, notebooks come back as notes with their
+  handwriting, and edits go both ways, with the vault synced by Self-hosted LiveSync. On the reMarkable, any PDF or
+  notebook switches form, **Send to vault** and **Send by email** put a document into the vault's inbox, and the
+  vault shows under **Import files** ([usage/obsidian.md](docs/usage/obsidian.md)).
 - **Paprika.** The pantry and grocery lists of a Paprika account in the rMPaprika app on the reMarkable, ticks going
-  both ways ([usage/paprika.md](docs/usage/paprika.md)).
+  both ways, and the account's recipes, read only ([usage/paprika.md](docs/usage/paprika.md)).
+- **Updates.** **Users and server**, **Updates** says when a newer release is out and gives the two commands that
+  install it; the server never updates itself.
 
 <p align="center">
   <img src="docs/screenshots/reader.png" alt="A notebook open in the web app: one line written with each of the reMarkable's pens" width="49%">
@@ -80,8 +92,10 @@ You need a machine with Docker that is always on, an HTTPS address for it, and S
 
 2. **Put HTTPS in front of it**, for example with Caddy: `reverse_proxy localhost:3000` for your host name.
 3. **Create your account** at your address. A server with no account asks for one, its administrator.
-4. **Point the reMarkable at it** with [rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy) and pair it with
-   the code under **Devices**.
+4. **Set up the reMarkable** from **Devices**, **Add a tablet**: the server links the tablet, installs the cloud proxy
+   ([rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy)) and its patches, and pairs it
+   ([remarkable/tablet-link.md](docs/remarkable/tablet-link.md)). **Other ways to connect** has a setup script to run
+   from a computer instead, and a pairing code ([remarkable/setup.md](docs/remarkable/setup.md)).
 
 The image `ghcr.io/maymipr/rmfakecloud-rs` runs on amd64 and arm64, a Raspberry Pi included. Coming from the original
 server: change the image name and keep your data folder and `JWT_SECRET_KEY`.
@@ -100,6 +114,9 @@ sharing and integrations; administrators also see the accounts and the server lo
 | Keep a document off the reMarkables | **Archive**; **Archive** in the sidebar restores it |
 | Give someone a copy | **Share a copy** and choose the account |
 | Pair a reMarkable or an app | **Devices** shows a one-time code; rename or unpair devices there too |
+| Set up and look after a tablet | **Devices**, **Add a tablet**; then the tablet's page installs, updates and repairs |
+| Connect Obsidian or Paprika | **Integrations**, **Add integration**; its page has the settings and the reMarkable's part |
+| Update the server | **Users and server**, **Updates** shows a newer release and the commands for it |
 
 <p align="center">
   <img src="docs/screenshots/download.png" alt="Two documents ticked and the download dialog asking for PDF or reMarkable file" width="49%">

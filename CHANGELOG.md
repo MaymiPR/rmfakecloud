@@ -7,6 +7,15 @@ content. The history of the original project before this fork is in its
 
 ## Unreleased
 
+### Highlights
+
+The web app sets up and looks after a reMarkable: **Add a tablet** links and pairs it, and the tablet's page shows its
+state live and installs or updates the patches, the cloud proxy, triple-tap, Send to vault and the rMPaprika app.
+Obsidian and Paprika run inside the server, with no server of their own: notes and notebooks go both ways with a
+LiveSync vault, any PDF or notebook switches form on the reMarkable, and Paprika's pantry, groceries and recipes are
+in the rMPaprika app. The reMarkable's cloud settings become a Home cloud page, and the server says when a new release
+is out.
+
 ### New
 
 - **Automatic updates switch** on the tablet's page (OS): **Turn off** sets `AutoUpdate=false` in the tablet's
@@ -260,7 +269,6 @@ content. The history of the original project before this fork is in its
   one segmented control beside the setting; longer ones (what happens when a note changes in both places, when a
   synced copy is deleted, how things are removed) are radio rows below it; **Add integration** shows every kind at
   once.
-- **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 226
 - **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 227
   units an inch. New notebook pages are its blank page, byte for byte the Paper Pro Move's.
 - **Integrations:** how an integration is doing is one dot before its name, in the list and on its page: filled when
