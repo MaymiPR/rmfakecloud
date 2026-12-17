@@ -402,6 +402,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Fixed
 
+- Wi-Fi passwords stay on the tablet: a backup leaves its Wi-Fi networks out, and Files keeps `xochitl.conf` back.
+  Dispatcher 40: Link again.
 - An OS image is sent only when it is signed and its own board's section lists the tablet's revision, and a cut-off
   install leaves no image behind. Dispatcher 39: Link again.
 - Boot slot next checks that the slot still holds the version and boot partition it had when it was last seen

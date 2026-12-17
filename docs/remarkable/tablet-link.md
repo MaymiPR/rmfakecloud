@@ -231,8 +231,9 @@ time:
 - **Back up now** runs `backup-size`, then `backup`, which flushes what the interface wrote and sends
   `.local/share/remarkable/xochitl` and `.config/remarkable/xochitl.conf` as one tar. The interface keeps running.
   The server writes it as it comes to `tablets/<device>/backups/<time>Z.tar` and keeps it only once it reads back
-  whole. A backup holds the tablet's settings with their secrets, so it is readable by the server alone (0600, in a
-  0700 folder), like the link's key. **Download** gives a copy once confirmed: the confirmation says it holds the
+  whole. From dispatcher 40 the tablet sends its settings without their `[wifinetworks]` section, as
+  `.homecloud/send/xochitl.conf`, so the Wi-Fi passwords stay on the tablet. A backup still holds the cloud token,
+  so it is readable by the server alone (0600, in a 0700 folder), like the link's key. **Download** gives a copy once confirmed: the confirmation says it holds the
   tablet's cloud token, and the server sends it only with `?confirmed=token`.
 - **Put back** asks first, saying that documents changed since the backup go back to how they were then. It runs
   `restore SIZE SHA256` (dispatcher 31) with a tar the server makes from the backup: only its folders and files
@@ -326,8 +327,10 @@ rename), absolute, in plain characters, without `.` or `..` parts:
 - `files-list` and `files-get` list any folder and send a file (at most 512 MB) as it is. From dispatcher 30 a file
   is judged by where it really is: keys (`*.key`, `*_key`, `id_*`, `/etc/dropbear`, `/etc/ssh`), the link's own
   files (`.ssh`, `.homecloud`), passwords (`/etc/shadow`), Wi-Fi settings and Tailscale's state are kept back and
-  never sent, and from dispatcher 34 also `*.pem`, `/proc/kcore`, a process's `pagemap` and `/sys/firmware`; `xochitl.conf` and the clients' `config.qml`, which hold a cloud token, are sent only with
-  `confirmed` on the next line of the input, after a confirmation that names the risk. The listing marks each such
+  never sent, and from dispatcher 34 also `*.pem`, `/proc/kcore`, a process's `pagemap` and `/sys/firmware`.
+  From dispatcher 40 `xochitl.conf` is kept back too, as it holds the Wi-Fi passwords; Settings shows and changes
+  it. The clients' `config.qml`, which hold a cloud token, are sent only with `confirmed` on the next line of the
+  input, after a confirmation that names the risk. The listing marks each such
   file, and the server sends no file through an older dispatcher. Every list and download is in the audit log, with
   its path.
 - `files-put`, `files-mkdir`, `files-rename` and `files-delete` change only what is under `/home/root`, checked on
