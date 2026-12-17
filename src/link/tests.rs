@@ -689,6 +689,27 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
 }
 
 #[tokio::test]
+async fn a_tablet_added_again_takes_the_place_of_its_link_before() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    // the tablet's link before, made on its device page
+    let (address, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let before = links.key_line(DEVICE).unwrap();
+    // added again and paired with a code: the new link is the device's
+    let id = links.create("admin").unwrap();
+    links.probe(&id, &address).await.unwrap();
+    links.link(&id, Secret::new(PASSWORD)).await.unwrap();
+    let mut info = links.info(&id).unwrap();
+    info.pair_code = "abcdefgh".into();
+    links.save(&id, &info).unwrap();
+    assert!(links.paired("abcdefgh", DEVICE));
+    assert!(links.info(&id).is_none() && links.key_line(DEVICE).unwrap() != before);
+    assert!(links.check(DEVICE).await.unwrap().linked, "the new key works");
+}
+
+#[tokio::test]
 async fn a_link_with_the_older_dispatcher_keeps_working_and_asks_again_for_the_new_actions() {
     let data = tempfile::tempdir().unwrap();
     let links = Links::new(data.path());

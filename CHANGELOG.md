@@ -294,6 +294,8 @@ content. The history of the original project before this fork is in its
 - **Add a tablet as steps:** Link, Pair, On the tablet; the dialog waits for the tablet and ends with "The tablet is
   paired". **Pair** on a tablet's page opens the same steps, and the page shows the step left after a reload too.
   Pair asked again while its code works writes a new code without a restart.
+  Once the tablet pairs, all three steps are ticked and the dialog says so, also for a tablet that was linked
+  before, whose new link takes the place of the old one.
   The steps are numbered dots on one line, the finished ones ticked; the dialog shows one step at a time, with one
   button, and waits for the tablet with a spinner and one line.
 - **Empty patches:** Install patches and Pair wrote both patches as empty files, since the tablet's BusyBox `head`

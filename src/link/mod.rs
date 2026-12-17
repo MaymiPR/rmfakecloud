@@ -845,10 +845,18 @@ impl Links {
     /// A tablet paired with `code`: the link Pair wrote that code with becomes the link of `device`. False when no link
     /// waits for this code, or `device` already has one.
     pub fn paired(&self, code: &str, device: &str) -> bool {
-        if code.is_empty() || !valid_device(device) || self.folder(device).exists() {
+        if code.is_empty() || !valid_device(device) || unpaired(device) {
             return false;
         }
         let Some((id, mut info)) = self.all().into_iter().find(|(id, i)| unpaired(id) && i.pair_code == code) else { return false };
+        // a tablet linked before, added again: the new link replaces the old one, whose key on the tablet stays
+        // without its private half here and so works for no one
+        if self.folder(device).exists() {
+            if std::fs::remove_dir_all(self.folder(device)).is_err() {
+                return false;
+            }
+            tracing::info!(target: "audit", "the tablet link of {device} is replaced by {id}");
+        }
         info.pair_code.clear();
         info.pair_at.clear();
         info.pair_token = None;

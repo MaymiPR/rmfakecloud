@@ -486,7 +486,8 @@ with sync_playwright() as p:
     # a tablet Pair waits for: its page shows the step left on the tablet and no Pair to press, after a reload too
     back = page.url
     waiting = {"device": "new-0123456789ab", "linked": True, "unpaired": True, "current": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "pairing": {"left": 250, "token": True, "code": ""}, "pairExpired": False}
-    page.route("**/ui/api/tablets", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"links": [waiting]})))
+    listed = [waiting]
+    page.route("**/ui/api/tablets", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"links": listed})))
     page.goto(base + "/devices/new-0123456789ab")
     held = page.locator(".ob-row:has-text('Waiting for the tablet')")
     held.wait_for(timeout=15000)
@@ -501,7 +502,13 @@ with sync_playwright() as p:
     bodies = sheet.locator(".step-body").evaluate_all("(b) => b.filter((e) => e.offsetParent !== null).map((e) => e.dataset.step)")
     check(now.endswith("On the tablet") and done == 2 and "disconnect, then pair" in sheet.inner_text(), "Pair's steps wait on the tablet's step, the two before it ticked: %s, %s done" % (now, done))
     check(bodies == ["tablet"] and sheet.locator(".step-body .spinner").count() == 1 and sheet.locator("button.primary").count() == 0, "while it waits, the dialog shows only the tablet's step: a spinner and one line: %s" % bodies)
-    sheet.get_by_role("button", name="Close").click()
+    # the tablet pairs: its link becomes the device's, and the dialog says so with all three steps ticked
+    listed.clear()
+    sheet.get_by_text("The tablet is paired").wait_for(timeout=10000)
+    ticked = sheet.locator(".stepper li.done svg").count()
+    buttons = [b.strip() for b in sheet.get_by_role("button").all_inner_texts()]
+    check(ticked == 3 and sheet.locator(".spinner").count() == 0 and buttons == ["Done"], "once the tablet pairs, all three steps are ticked and Done is the one button: %s ticked, %s" % (ticked, buttons))
+    sheet.get_by_role("button", name="Done").click()
     page.unroute("**/ui/api/tablets")
     page.goto(back)
     page.get_by_role("button", name="Rename").wait_for(timeout=15000)

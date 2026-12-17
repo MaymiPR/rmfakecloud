@@ -502,57 +502,61 @@ export default function Devices() {
     {pairingLink && <PairDialog key={pairingId} link={pairingLink} onClose={() => { setPairingId(null); loadLinks(); }} onLinks={loadLinks} />}
   </>;
 
-  if (deviceId) {
-    const unpaired = waiting.find((l) => l.device === deviceId);
-    if (unpaired) return <>{steps}<UnpairedPage link={unpaired} onLinks={loadLinks} onPair={() => setPairingId(unpaired.device)} /></>;
-    if (!devices) return <div className="page">{steps}</div>;
-    const device = devices.find((d) => d.id === deviceId);
-    if (!device) {
-      return (
-        <div className="page">
-          {steps}
-          <div className="empty"><strong>This device is not paired</strong><Link to="/devices">All devices</Link></div>
-        </div>
-      );
+  // the steps stay in one place whatever the page shows, so they keep their state while the page changes under them
+  // (the tablet pairs, and its page goes to Devices)
+  return <>{steps}{view()}</>;
+
+  function view() {
+    if (deviceId) {
+      const unpaired = waiting.find((l) => l.device === deviceId);
+      if (unpaired) return <UnpairedPage link={unpaired} onLinks={loadLinks} onPair={() => setPairingId(unpaired.device)} />;
+      if (!devices) return <div className="page" />;
+      const device = devices.find((d) => d.id === deviceId);
+      if (!device) {
+        return (
+          <div className="page">
+            <div className="empty"><strong>This device is not paired</strong><Link to="/devices">All devices</Link></div>
+          </div>
+        );
+      }
+      return <DevicePage device={device} admin={admin} link={links[device.id]} onLinks={loadLinks} onChanged={load} />;
     }
-    return <>{steps}<DevicePage device={device} admin={admin} link={links[device.id]} onLinks={loadLinks} onChanged={load} /></>;
-  }
 
-  return (
-    <div className="page ob">
-      {steps}
-      <div className="page-head">
-        <div>
-          <h1>Devices</h1>
-          <p>Your paired tablets and apps.</p>
+    return (
+      <div className="page ob">
+        <div className="page-head">
+          <div>
+            <h1>Devices</h1>
+            <p>Your paired tablets and apps.</p>
+          </div>
         </div>
+
+        {devices && devices.length === 0 && waiting.length === 0 && <div className="empty"><strong>Nothing is paired yet</strong>Pair a tablet with the code below.</div>}
+        {devices && (devices.length > 0 || waiting.length > 0) && (
+          <Group>
+            {devices.map((d) => <DeviceRow key={d.id} device={d} onOpen={() => history.push(`/devices/${encodeURIComponent(d.id)}`)} />)}
+            {waiting.map((l) => (
+              <button key={l.device} type="button" className="ob-row ob-nav device-row" onClick={() => history.push(`/devices/${encodeURIComponent(l.device)}`)}>
+                <StatusDot state={{ title: l.pairing ? "Waiting for the tablet" : "Not paired yet" }} still />
+                <span className="ob-row-text"><strong>{l.product}</strong><small>{l.pairing ? "Waiting for the tablet" : "Not paired yet"}</small></span>
+                <Icon name="right" />
+              </button>
+            ))}
+          </Group>
+        )}
+        {admin && (
+          <div className="ob-actions"><button className="btn primary" onClick={() => setAdding(true)}>Add a tablet</button></div>
+        )}
+
+        <h2>Add a device</h2>
+        <p>On the tablet: Settings, Account, then pair and type this code. It works once, for a few minutes.</p>
+        <div className="code">
+          <output aria-label="Pairing code" aria-live="polite">{code}</output>
+          <button className="btn" onClick={newCode}><Icon name="refresh" />New code</button>
+        </div>
+
+        <AddTablet code={code} />
       </div>
-
-      {devices && devices.length === 0 && waiting.length === 0 && <div className="empty"><strong>Nothing is paired yet</strong>Pair a tablet with the code below.</div>}
-      {devices && (devices.length > 0 || waiting.length > 0) && (
-        <Group>
-          {devices.map((d) => <DeviceRow key={d.id} device={d} onOpen={() => history.push(`/devices/${encodeURIComponent(d.id)}`)} />)}
-          {waiting.map((l) => (
-            <button key={l.device} type="button" className="ob-row ob-nav device-row" onClick={() => history.push(`/devices/${encodeURIComponent(l.device)}`)}>
-              <StatusDot state={{ title: l.pairing ? "Waiting for the tablet" : "Not paired yet" }} still />
-              <span className="ob-row-text"><strong>{l.product}</strong><small>{l.pairing ? "Waiting for the tablet" : "Not paired yet"}</small></span>
-              <Icon name="right" />
-            </button>
-          ))}
-        </Group>
-      )}
-      {admin && (
-        <div className="ob-actions"><button className="btn primary" onClick={() => setAdding(true)}>Add a tablet</button></div>
-      )}
-
-      <h2>Add a device</h2>
-      <p>On the tablet: Settings, Account, then pair and type this code. It works once, for a few minutes.</p>
-      <div className="code">
-        <output aria-label="Pairing code" aria-live="polite">{code}</output>
-        <button className="btn" onClick={newCode}><Icon name="refresh" />New code</button>
-      </div>
-
-      <AddTablet code={code} />
-    </div>
-  );
+    );
+  }
 }
