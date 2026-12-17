@@ -463,7 +463,8 @@ with sync_playwright() as p:
     held_action = []
     page.route("**/ui/api/tablets", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"links": [mine]})))
     page.route("**/actions/fetch-fonts", lambda r: held_action.append(r) if r.request.method == "POST" else r.continue_())
-    page.reload()
+    # the page of that device (the server may know more than one)
+    page.goto(base + "/devices/" + device)
     page.get_by_role("button", name="Fetch fonts").click()
     page.locator("dialog").get_by_role("button", name="Fetch").click()
     link_buttons = "() => [...document.querySelectorAll('.ob-group')].find((g) => g.querySelector('h2')?.innerText === 'Tablet link').querySelectorAll('button')"
