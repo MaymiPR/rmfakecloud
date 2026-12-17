@@ -129,7 +129,7 @@ impl Tablet {
                 }
                 "os-state" => (0, "homecloud-link os-state os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 other=2 install=none\n".into(), String::new()),
                 "os-check 2" => (0, "homecloud-link os-check slot=2 fsck=ok version=3.28.0.2\n".into(), String::new()),
-                "os-done" => (0, "log Software updated\nhomecloud-link os-done result=done pending=1\n".into(), String::new()),
+                "os-done" => (0, "log Software updated\nhomecloud-link os-done result=done slot=2 pending=1\n".into(), String::new()),
                 c if c.starts_with("os-") => {
                     let mut st = self.state.lock().unwrap();
                     st.ran.push((c.to_string(), String::from_utf8_lossy(input).into_owned()));
@@ -2171,7 +2171,16 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
         .replace("/sys/", &format!("{root}/sys/"))
         .replace(" /etc/os-release", &format!(" {root}/etc/os-release"))
         .replace("/run/homecloud", &format!("{root}/run/homecloud"))
+        .replace("/dev/mmcblk0boot", &format!("{root}/dev/mmcblk0boot"))
         .replace("\"/proc/", &format!("\"{root}/proc/"));
+    // the two boot partitions, each with an i.MX container header: at the start of one, at 32 KiB in the other
+    std::fs::create_dir_all(at("dev")).unwrap();
+    let mut boot0 = vec![0u8; 65536];
+    boot0[..4].copy_from_slice(&[0x00, 0x20, 0x00, 0x87]);
+    std::fs::write(at("dev/mmcblk0boot0"), &boot0).unwrap();
+    let mut boot1 = vec![0u8; 65536];
+    boot1[32768..32772].copy_from_slice(&[0x00, 0x20, 0x00, 0x87]);
+    std::fs::write(at("dev/mmcblk0boot1"), &boot1).unwrap();
     std::fs::write(at("link.sh"), dispatcher).unwrap();
     let run_with = |action: &str, input: &[u8]| {
         use std::io::Write;
@@ -2230,7 +2239,7 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     set("unitsub", "exited");
     set("sys/devices/platform/lpgpr/swu_status", "1");
     let (code, said, _) = run("os-done");
-    assert_eq!((code, said.lines().last()), (Some(0), Some("homecloud-link os-done result=done pending=1")));
+    assert_eq!((code, said.lines().last()), (Some(0), Some("homecloud-link os-done result=done slot=2 pending=1")));
     assert!(said.starts_with("log Software updated") && !at("home/root/.homecloud/os/image.swu").exists());
     assert!(run("os-state").1.ends_with(" install=none"));
     assert_eq!(run("os-switch 2").0, Some(4), "not while an installed update waits for the restart");
@@ -2242,17 +2251,25 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     set("fsck", "0");
     std::fs::remove_file(at("standby")).unwrap();
     assert!(!run("os-switch 2").2.contains("mmc bootpart"), "nor one that does not mount");
+    // nor one older than 3.22, nor one whose boot partition holds no bootloader image
+    set("standby", "3.20.0.1");
+    let (code, _, log) = run("os-switch 2");
+    assert!(code == Some(4) && !log.contains("mmc bootpart"), "{log}");
     set("standby", "3.28.0.2");
+    std::fs::write(at("dev/mmcblk0boot0"), vec![0u8; 65536]).unwrap();
+    let (code, _, log) = run("os-switch 2");
+    assert!(code == Some(4) && !log.contains("mmc bootpart"), "{log}");
+    std::fs::write(at("dev/mmcblk0boot0"), &boot0).unwrap();
     assert_eq!(run("os-switch 3").0, Some(4), "the slot that starts next already");
     assert_eq!(run("os-switch 4").0, Some(2));
     let (code, said, log) = run("os-switch 2");
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link os-switch code=0 next=/dev/mmcblk0p2"));
-    assert!(log.contains("mmc bootpart enable 1 0 /dev/mmcblk0boot0") && !log.contains("reboot") && !log.contains("systemctl"), "{log}");
+    assert!(log.contains(&format!("mmc bootpart enable 1 0 {root}/dev/mmcblk0boot0")) && !log.contains("reboot") && !log.contains("systemctl"), "{log}");
     assert_eq!(get("sys/devices/platform/lpgpr/roota_errcnt").trim(), "0");
     // back to the running slot: no check of it, the other boot partition
     let (code, said, log) = run("os-switch 3");
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link os-switch code=0 next=/dev/mmcblk0p3"));
-    assert!(log.contains("mmc bootpart enable 2 0 /dev/mmcblk0boot1") && !log.contains("e2fsck"), "{log}");
+    assert!(log.contains(&format!("mmc bootpart enable 2 0 {root}/dev/mmcblk0boot1")) && !log.contains("e2fsck"), "{log}");
     // a switch that does not read back says so
     set("mmcfail", "");
     assert_eq!(run("os-switch 2").0, Some(4));
@@ -2298,8 +2315,11 @@ async fn the_os_tools_go_through_the_link_and_name_the_image_they_take() {
     let check = links.os_check(DEVICE, 2).await.unwrap();
     assert_eq!((check["sound"].as_bool(), check["version"].as_str()), (Some(true), Some("3.28.0.2")));
     assert!(matches!(links.os_check(DEVICE, 4).await, Err(LinkError::Refused(_))));
+    // the running slot ran; the other one was never seen running here, so the next boot is not switched to it
+    assert_eq!(st["bootable"], serde_json::json!([3]));
     assert!(matches!(links.os_switch(DEVICE, 3).await, Err(LinkError::Failed(e)) if e.contains("already starts next")));
-    assert_eq!(links.os_switch(DEVICE, 2).await.unwrap()["next"].as_u64(), Some(2));
+    assert!(matches!(links.os_switch(DEVICE, 2).await, Err(LinkError::Refused(e)) if e.contains("not seen running")));
+    assert!(!state.lock().unwrap().ran.iter().any(|(c, _)| c == "os-switch 2"), "the tablet is not asked");
     // an image: only one named for this tablet's model, of 3.22 or later; sent with its size and sha256
     let board = links.info(DEVICE).unwrap().board;
     assert_eq!(super::os::image_version("remarkable-production-image-3.30.0.1-chiappa-public.swu", &board).as_deref(), Some("3.30.0.1"));
@@ -2324,8 +2344,12 @@ async fn the_os_tools_go_through_the_link_and_name_the_image_they_take() {
     assert_eq!((command, input), (format!("os-install 13 {}", super::proxy::sha256(b"made up image")), "made up image".to_string()));
     assert!(!upload.exists(), "the server keeps no image once it is sent");
     assert!(links.backup_list(DEVICE)["job"].is_null(), "an install is not a backup");
+    assert_eq!(links.info(DEVICE).unwrap().slots.get("2").map(String::as_str), Some("installing"));
     let done = links.os_done(DEVICE).await.unwrap();
     assert_eq!((done["worked"].as_bool(), done["pending"].as_bool(), done["log"][0].as_str()), (Some(true), Some(true), Some("Software updated")));
+    // an install that ended well makes its slot one the next boot may be switched to
+    assert_eq!(links.os_state(DEVICE).await.unwrap()["bootable"], serde_json::json!([2, 3]));
+    assert_eq!(links.os_switch(DEVICE, 2).await.unwrap()["next"].as_u64(), Some(2));
 }
 
 #[tokio::test]

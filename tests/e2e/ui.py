@@ -739,7 +739,7 @@ with sync_playwright() as p:
     # OS: the slots read, the other one checked before the next boot can be switched to it, and an image installed
     # into it; each change names what it does and asks first, and the request names it again
     os_calls = []
-    slots = {"os": "3.29.1.0", "running": 3, "next": 3, "other": 2, "pending": False, "install": "none", "job": None}
+    slots = {"os": "3.29.1.0", "running": 3, "next": 3, "other": 2, "pending": False, "install": "none", "job": None, "bootable": [3]}
     def answer_os(r):
         url = r.request.url
         os_calls.append((r.request.method, url))
@@ -765,6 +765,11 @@ with sync_playwright() as p:
     check(slotrow("Slots").get_by_role("button", name="Boot slot 2 next").count() == 0, "the other slot is booted only after it is checked")
     slotrow("Slots").get_by_role("button", name="Check slot 2").click()
     slotrow("Slots").get_by_text("Slot 2: 3.28.0.2, sound.").wait_for(timeout=15000)
+    check(slotrow("Slots").get_by_role("button", name="Boot slot 2 next").count() == 0, "a sound slot never seen running, nor installed here, is not offered for the next boot")
+    slots["bootable"] = [2, 3]
+    page.reload()
+    slotrow("Slots").get_by_role("button", name="Check slot 2").click()
+    slotrow("Slots").get_by_text("Slot 2: 3.28.0.2, sound.").wait_for(timeout=15000)
     slotrow("Slots").get_by_role("button", name="Boot slot 2 next").click()
     confirm_text = page.locator("dialog[open]").inner_text()
     page.locator("dialog[open]").get_by_role("button", name="Switch boot slot").click()
@@ -782,7 +787,7 @@ with sync_playwright() as p:
     confirm_text = page.locator("dialog[open]").inner_text()
     page.locator("dialog[open]").get_by_role("button", name="Install into slot 2").click()
     slotrow("Install OS image").get_by_text("Installing into slot 2.").wait_for(timeout=15000)
-    check("Install 3.30.0.1 into slot 2?" in confirm_text and "cannot be stopped" in confirm_text and any(m == "PUT" and "/os/image?name=remarkable-production-image-3.30.0.1-chiappa-public.swu&confirmed=os-install" in u for m, u in os_calls),
+    check("Install 3.30.0.1 into slot 2?" in confirm_text and "cannot be stopped" in confirm_text and "cannot be undone here" in confirm_text and any(m == "PUT" and "/os/image?name=remarkable-production-image-3.30.0.1-chiappa-public.swu&confirmed=os-install" in u for m, u in os_calls),
           "an image is installed only once confirmed, with its version and that it cannot be stopped: %s" % os_calls)
     slots["install"] = "done"
     page.get_by_text("Installed. Slot 2 boots at the next restart.").wait_for(timeout=15000)

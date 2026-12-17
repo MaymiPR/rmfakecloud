@@ -1,6 +1,9 @@
 //! The OS tools (dispatcher 28), for a Paper Pro on 3.22 or later: the two system slots read, the other one checked
 //! read only, an OS image installed into it by the stock updater, and the slot the next restart boots switched.
-//! Writing runs only on the owner's own confirmed press, and nothing here restarts the tablet.
+//! Writing runs only on the owner's own confirmed press, and nothing here restarts the tablet. The server remembers,
+//! per tablet, which slot it saw running and how the last install into each slot ended: the next boot is switched
+//! only to a slot that ran before or whose last install ended well (dispatcher 32 also checks its version and its
+//! boot partition).
 
 use super::backup::Job;
 use super::{status, Conn, LinkError, Links, Output};
@@ -12,6 +15,9 @@ use std::time::Duration;
 
 /// The dispatcher that has the OS tools.
 pub const OS_DISPATCHER: u32 = 28;
+/// The dispatcher that switches the next boot only to a slot of 3.22 or later whose boot partition holds a
+/// bootloader: an older one is not asked to switch.
+pub const OS_SWITCH_DISPATCHER: u32 = 32;
 /// The largest image taken.
 pub const LARGEST_IMAGE: u64 = 2 << 30;
 const TRANSFER: Duration = Duration::from_secs(60 * 60);
@@ -38,14 +44,28 @@ fn slot_of(dev: &str) -> Option<u32> {
 }
 
 impl Links {
+    /// How a slot was last seen: "booted" (it ran), "done" or "failed" (how the last install into it ended).
+    fn remember_slot(&self, device: &str, slot: u32, how: &str) {
+        if let Some(mut info) = self.info(device) {
+            if info.slots.get(&slot.to_string()).map(String::as_str) != Some(how) {
+                info.slots.insert(slot.to_string(), how.to_string());
+                let _ = self.save(device, &info);
+            }
+        }
+    }
+
     /// A connection to a linked tablet whose dispatcher has the OS tools.
     async fn os_conn(&self, device: &str) -> Result<Conn, LinkError> {
+        self.os_conn_at(device, OS_DISPATCHER).await
+    }
+
+    async fn os_conn_at(&self, device: &str, least: u32) -> Result<Conn, LinkError> {
         let info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
         let key = self.key(device)?;
         let mut conn = Self::reach(&info).await?;
         conn.key(&key).await?;
         let (_, dispatcher, _) = status(&mut conn).await?;
-        if dispatcher < OS_DISPATCHER {
+        if dispatcher < least {
             conn.close().await;
             return Err(LinkError::Outdated);
         }
@@ -62,8 +82,9 @@ impl Links {
     }
 
     async fn os_run(&self, device: &str, command: &str, limit: Duration, what: &str) -> Result<Output, LinkError> {
+        let least = if command.starts_with("os-switch ") { OS_SWITCH_DISPATCHER } else { OS_DISPATCHER };
         let _held = self.hold(device)?;
-        let mut conn = self.os_conn(device).await?;
+        let mut conn = self.os_conn_at(device, least).await?;
         let out = conn.run_for(command, b"", limit).await;
         conn.close().await;
         let out = out?;
@@ -79,7 +100,14 @@ impl Links {
         let out = self.os_run(device, "os-state", Duration::from_secs(60), "the tablet did not say its slots").await?;
         let f = fields(out.stdout.trim().strip_prefix("homecloud-link os-state ").unwrap_or(""));
         let slot = |k: &str| f.get(k).and_then(|d| slot_of(d));
+        // the running slot ran: remembered, so the next boot may be switched back to it later
+        if let Some(running) = slot("active") {
+            self.remember_slot(device, running, "booted");
+        }
+        let known = self.info(device).map(|i| i.slots).unwrap_or_default();
         Ok(json!({
+            // the slots the next boot may be switched to: one that ran, or whose last install ended well
+            "bootable": known.iter().filter(|(_, how)| *how == "booted" || *how == "done").filter_map(|(s, _)| s.parse::<u32>().ok()).collect::<Vec<_>>(),
             "os": f.get("os"),
             "running": slot("active"),
             "next": slot("next"),
@@ -109,6 +137,9 @@ impl Links {
         let last = out.stdout.lines().last().unwrap_or("");
         let f = fields(last);
         let log: Vec<&str> = out.stdout.lines().filter_map(|l| l.strip_prefix("log ")).collect();
+        if let (Some(slot), Some(result)) = (f.get("slot").and_then(|s| s.parse::<u32>().ok()), f.get("result")) {
+            self.remember_slot(device, slot, if result == "done" { "done" } else { "failed" });
+        }
         tracing::info!(target: "audit", "tablet link: os-done of device {device}: {}", f.get("result").map(String::as_str).unwrap_or("unknown"));
         Ok(json!({"worked": f.get("result").map(String::as_str) == Some("done"), "pending": f.get("pending").map(String::as_str) == Some("1"), "log": log}))
     }
@@ -117,6 +148,10 @@ impl Links {
     pub async fn os_switch(&self, device: &str, slot: u32) -> Result<Value, LinkError> {
         if slot != 2 && slot != 3 {
             return Err(LinkError::Refused("a slot is 2 or 3".into()));
+        }
+        let how = self.info(device).and_then(|i| i.slots.get(&slot.to_string()).cloned()).unwrap_or_default();
+        if how != "booted" && how != "done" {
+            return Err(LinkError::Refused(format!("slot {slot} was not seen running here, and no install into it ended well, so the next boot is not switched to it")));
         }
         let result = self.os_run(device, &format!("os-switch {slot}"), CHECK, "the tablet did not switch").await;
         tracing::info!(target: "audit", "tablet link: os-switch {slot} of device {device}: {}", if result.is_ok() { "ok" } else { "failed" });
@@ -183,6 +218,10 @@ impl Links {
         bytes.store(size, Ordering::Relaxed);
         if out.code != Some(0) {
             return Err(Self::os_failed(&out, "the tablet did not start the install"));
+        }
+        // the slot being written is no longer the one that ran, until its install ends and it runs
+        if let Some(slot) = fields(out.stdout.trim()).get("slot").and_then(|s| s.parse::<u32>().ok()) {
+            self.remember_slot(device, slot, "installing");
         }
         Ok("started".into())
     }

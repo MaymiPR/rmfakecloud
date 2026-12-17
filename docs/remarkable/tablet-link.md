@@ -269,14 +269,20 @@ them only on the owner's own confirmed press. None of it restarts the tablet: wh
   waits (`swu_status`), and an install's state.
 - `os-check N` checks the slot that is not running: `e2fsck -fn` and a read-only mount under `/run` that reads the
   version it holds.
-- `os-switch N` sets the slot the next restart boots. To the other slot only once it passes that check, and not
-  while an install writes or an installed update waits. It resets the slot's error count, runs
-  `mmc bootpart enable`, and reads the next boot back.
+- `os-switch N` sets the slot the next restart boots. It refuses while an install writes or an installed update
+  waits. To the other slot it switches only when all of these hold (dispatcher 32):
+  - the slot passes that check and holds 3.22 or later;
+  - its boot partition holds a bootloader image (an i.MX container header at its start or at 32 KiB);
+  - the server saw the slot running, or the last install into it ended well. The server remembers this per tablet
+    (`slots` in `link.json`): "booted", "installing", "done" or "failed".
+
+  It resets the slot's error count, runs `mmc bootpart enable`, and reads the next boot back.
 - `os-install SIZE SHA256` takes a reMarkable image (`remarkable-production-image-<version>-<model>-public.swu`, for
   the tablet's model, 3.22 or later) on the input. It checks first: no update waits, the other slot is free, the
   battery is at 50% or more, and there is room in `/home`. Once the image is whole it runs the tablet's own updater,
   which checks reMarkable's signature, as a unit of its own (`homecloud-swupdate`), so a dropped link does not stop
-  it, and there is no cancel. `os-done` reads how it went once it ends, and removes the image.
+  it, and there is no cancel. Once installed, the image boots at the next restart, whatever causes it, and that
+  cannot be undone from the page. `os-done` reads how it went once it ends, and removes the image.
 
 These are built and tested against a stand-in tablet only, and have not yet run on a real one.
 

@@ -28,7 +28,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=31
+dispatcher=32
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -542,6 +542,16 @@ HOOK
         }
         # at least 3.22, where the boot partition is set by mmc alone
         recent() { echo "$1" | awk -F. '{ exit !($1 > 3 || ($1 == 3 && $2 >= 22)) }'; }
+        # whether a boot partition holds a bootloader image: an i.MX container header (version 0, tag 0x87) at its
+        # start or at 32 KiB. Read only; without od nothing is switched.
+        bootable() {
+            command -v od >/dev/null 2>&1 || return 1
+            for off in 0 32768; do
+                h=$(od -An -tx1 -j "$off" -N4 "$1" 2>/dev/null | tr -d ' \n')
+                case $h in 00????87) return 0 ;; esac
+            done
+            return 1
+        }
         case $action in
             os-state)
                 echo "homecloud-link os-state os=${os:-none} active=$active next=${next:-none} pending=${pending:-none} other=$other install=$install"
@@ -593,7 +603,7 @@ HOOK
                 systemctl stop "$unit" 2>/dev/null
                 systemctl reset-failed "$unit" 2>/dev/null
                 rm -f "$image"
-                echo "homecloud-link os-done result=$install pending=$(clean < "$lpgpr/swu_status" 2>/dev/null)"
+                echo "homecloud-link os-done result=$install slot=$other pending=$(clean < "$lpgpr/swu_status" 2>/dev/null)"
                 ;;
             os-switch)
                 # the next restart boots slot 2 or 3: the slot that is not next now. To another slot than the running
@@ -610,7 +620,13 @@ HOOK
                         echo "homecloud-link: slot $arg did not pass its check (filesystem $fsck, version $version), so nothing was switched" >&2
                         exit 4
                     fi
+                    # a slot older than 3.22 is not booted by mmc alone
+                    recent "$version" || { echo "homecloud-link: slot $arg holds $version, older than 3.22, so nothing was switched" >&2; exit 4; }
                 fi
+                # the boot partition that goes with the slot must hold a bootloader
+                boot=/dev/mmcblk0boot0
+                [ "$arg" = 3 ] && boot=/dev/mmcblk0boot1
+                bootable "$boot" || { echo "homecloud-link: ${boot##*/} holds no bootloader image the link knows, so nothing was switched" >&2; exit 4; }
                 ab=a
                 [ "$arg" = 3 ] && ab=b
                 echo 0 >"$lpgpr/root${ab}_errcnt" 2>/dev/null

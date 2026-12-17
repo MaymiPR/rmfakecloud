@@ -66,7 +66,7 @@ export default function TabletSlots({ device, name, busy }) {
     if (!version) { toast.error(`${file.name} is not a reMarkable image (remarkable-production-image-<version>-<model>-public.swu)`); return; }
     if (!await confirm({
       title: `Install ${version} into slot ${other}?`,
-      text: `Writes slot ${other} of ${name} with the tablet's own updater, which checks reMarkable's signature. It takes about ten minutes and cannot be stopped once it writes. Keep the tablet charging and awake. Slot ${slots.running} stays as it is; the new one boots at the next restart.`,
+      text: `Writes slot ${other} of ${name} with the tablet's own updater, which checks reMarkable's signature. It takes about ten minutes and cannot be stopped once it writes. Keep the tablet charging and awake. Slot ${slots.running} stays as it is. Once installed, the new one boots at the next restart, whatever causes it, and that cannot be undone here.`,
       action: `Install into slot ${other}`,
       danger: true,
     })) return;
@@ -84,7 +84,8 @@ export default function TabletSlots({ device, name, busy }) {
   const installDesc = installing
     ? (slots.job && !slots.job.ended ? "Sending the image…" : `Installing into slot ${other}. Leave the tablet charging and awake.`)
     : `A reMarkable image for this tablet, written into slot ${other} by the tablet's own updater.`;
-  const canSwitch = target === slots.running || (checked?.sound && checked.version);
+  // the other slot only once it is checked, and only when it ran before or its last install ended well
+  const canSwitch = target === slots.running || (checked?.sound && checked.version && (slots.bootable || []).includes(target));
   return (
     <>
       <StateRow name="Slots" desc={slotsDesc}>

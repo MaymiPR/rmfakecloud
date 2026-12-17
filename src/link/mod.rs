@@ -40,7 +40,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 31;
+pub const DISPATCHER_VERSION: u32 = 32;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -60,8 +60,9 @@ pub const DISPATCHER_VERSION: u32 = 31;
 /// the OS tools (the slots read, the other one checked, an image installed into it, and the next boot switched), and
 /// 29 starts the link's own SSH port on the tailnet, and 30 keeps the tablet's keys, passwords and the link's own
 /// files from a download and asks before one of a file that holds a cloud token, and 31 puts a backup back only once
-/// it arrived whole, document by document, keeping the ones it replaces.
-pub const CURRENT_DISPATCHER: u32 = 31;
+/// it arrived whole, document by document, keeping the ones it replaces, and 32 boots another slot next only when
+/// it holds 3.22 or later and its boot partition a bootloader.
+pub const CURRENT_DISPATCHER: u32 = 32;
 /// The dispatcher that runs Vellum.
 pub const VELLUM_DISPATCHER: u32 = 22;
 /// How long a Vellum action that writes may take: a package of some MB over the tablet's Wi-Fi.
@@ -1109,6 +1110,10 @@ pub struct LinkInfo {
     /// the address above does not answer.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tailnet: String,
+    /// How each system slot ("2", "3") was last seen: "booted", "installing", "done" or "failed"; the next boot is
+    /// switched only to one that booted or whose last install was done.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub slots: std::collections::BTreeMap<String, String>,
     /// The tablet's board, as the dispatcher reads it ("reMarkable Chiappa"); empty before it said.
     #[serde(default)]
     pub board: String,
