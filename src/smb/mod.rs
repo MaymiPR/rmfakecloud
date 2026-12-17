@@ -34,7 +34,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub const PROVIDER: &str = "smb";
 const DEFAULT_PORT: u16 = 445;
 /// The largest file the reMarkable may import from the NAS.
-const MAX_FILE: u64 = 512 * 1024 * 1024;
+/// The whole file is held in memory on its way to the tablet, so this stays well below what a Raspberry Pi has.
+const MAX_FILE: u64 = 256 * 1024 * 1024;
 
 /// The time limits: for one answer of the NAS, and for whole steps.
 #[derive(Clone, Copy, Debug)]
@@ -47,11 +48,13 @@ pub struct Limits {
     pub list: Duration,
     /// reading one file
     pub download: Duration,
+    /// the largest file read
+    pub max_file: u64,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { message: Duration::from_secs(8), connect: Duration::from_secs(15), list: Duration::from_secs(30), download: Duration::from_secs(600) }
+        Limits { message: Duration::from_secs(8), connect: Duration::from_secs(15), list: Duration::from_secs(30), download: Duration::from_secs(600), max_file: MAX_FILE }
     }
 }
 
@@ -62,8 +65,13 @@ pub enum Failure {
     NoShare,
     UnknownName(String),
     NoAnswer(String),
+    Refused(String),
+    NotSmb(String),
     Smb1Only,
     Login,
+    GuestRefused,
+    AccountLocked,
+    PasswordExpired,
     ShareMissing(String),
     Denied,
     FolderMissing(String),
@@ -81,13 +89,18 @@ impl std::fmt::Display for Failure {
             Failure::UnknownName(h) => write!(f, "The name {h} is not known on this network. Enter the NAS's IP address instead."),
             Failure::NoAnswer(at) => write!(f, "The NAS does not answer at {at}. Check that it is on and that file sharing (SMB) is switched on."),
             Failure::Smb1Only => write!(f, "The NAS offers only SMB1, which is not safe and is not used. Switch on SMB2 or SMB3 on the NAS."),
+            Failure::Refused(at) => write!(f, "The NAS at {at} refuses the connection. Switch on file sharing (SMB) on the NAS, or add its port to the address."),
+            Failure::NotSmb(at) => write!(f, "Something answers at {at}, but not as an SMB 2 or 3 file server. Check the address and the port."),
             Failure::Login => write!(f, "The NAS did not accept the user name or password."),
+            Failure::GuestRefused => write!(f, "The NAS does not let guests in. Enter a user of the NAS and its password."),
+            Failure::AccountLocked => write!(f, "The NAS account is locked or switched off. Unlock it on the NAS."),
+            Failure::PasswordExpired => write!(f, "The NAS account's password has expired. Change it on the NAS."),
             Failure::ShareMissing(s) => write!(f, "The NAS has no share named {s}."),
             Failure::Denied => write!(f, "This user may not open that share or folder."),
             Failure::FolderMissing(p) => write!(f, "The folder {p} is not on the share."),
             Failure::BadPath => write!(f, "That path is outside the chosen folder."),
             Failure::NotImportable => write!(f, "Only PDF and EPUB files can be imported."),
-            Failure::TooBig => write!(f, "The file is larger than 512 MB."),
+            Failure::TooBig => write!(f, "The file is larger than 256 MB, the most the server brings over from a NAS."),
             Failure::Other(m) => write!(f, "The NAS answered with an error: {m}"),
         }
     }
@@ -171,7 +184,16 @@ pub fn importable(name: &str) -> bool {
 /// The failure an error of the SMB client stands for.
 fn failure(e: &smb2::Error, at: &str, what: &str) -> Failure {
     use smb2::ErrorKind as K;
+    match e.status().map(|s| s.0) {
+        // STATUS_ACCOUNT_LOCKED_OUT, STATUS_ACCOUNT_DISABLED, STATUS_ACCOUNT_EXPIRED
+        Some(0xC000_0234 | 0xC000_0072 | 0xC000_0193) => return Failure::AccountLocked,
+        // STATUS_PASSWORD_EXPIRED, STATUS_PASSWORD_MUST_CHANGE
+        Some(0xC000_0071 | 0xC000_0224) => return Failure::PasswordExpired,
+        _ => {}
+    }
     match e.kind() {
+        // a wrong password on a NAS that maps unknown logins to guest comes back as a guest session
+        K::GuestSessionRefused => Failure::Login,
         K::AuthRequired => Failure::Login,
         K::AccessDenied => Failure::Denied,
         K::NotFound | K::NotADirectory | K::IsADirectory => Failure::FolderMissing(what.to_string()),
@@ -186,8 +208,9 @@ fn failure(e: &smb2::Error, at: &str, what: &str) -> Failure {
 }
 
 /// Asks a server that does not answer SMB 2 whether it speaks SMB1: one SMB1 NEGOTIATE that offers SMB 2 too. An
-/// SMB 2 server answers in SMB 2; one that answers in SMB1 offers nothing else. Nothing more is sent.
-async fn speaks_only_smb1(addr: SocketAddr, limit: Duration) -> bool {
+/// SMB 2 server answers in SMB 2; one that answers in SMB1 offers nothing else. Nothing more is sent. The answer is
+/// the first bytes that came back, if any did.
+async fn probe_smb1(addr: SocketAddr, limit: Duration) -> Option<[u8; 8]> {
     let probe = async {
         let mut s = tokio::net::TcpStream::connect(addr).await.ok()?;
         let mut m = vec![0xff, b'S', b'M', b'B', 0x72, 0, 0, 0, 0, 0x18, 0x01, 0x28];
@@ -208,9 +231,9 @@ async fn speaks_only_smb1(addr: SocketAddr, limit: Duration) -> bool {
         s.write_all(&frame).await.ok()?;
         let mut head = [0u8; 8];
         s.read_exact(&mut head).await.ok()?;
-        Some(head[4] == 0xff && &head[5..8] == b"SMB")
+        Some(head)
     };
-    matches!(tokio::time::timeout(limit, probe).await, Ok(Some(true)))
+    tokio::time::timeout(limit, probe).await.ok().flatten()
 }
 
 impl Source {
@@ -263,6 +286,12 @@ impl Source {
 
     async fn open(&self) -> Result<(SmbClient, Tree), Failure> {
         let addr = self.resolve().await?;
+        // the TCP connection alone first, so a NAS that refuses is told from one that does not answer
+        match tokio::time::timeout(self.limits.connect, tokio::net::TcpStream::connect(addr)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => return Err(Failure::Refused(self.at())),
+            _ => return Err(Failure::NoAnswer(self.at())),
+        }
         let (domain, user) = match self.user.split_once('\\') {
             Some((d, u)) => (d.to_string(), u.to_string()),
             None => (String::new(), self.user.clone()),
@@ -284,12 +313,12 @@ impl Source {
             Ok(Ok(c)) => c,
             Ok(Err(e)) => {
                 let f = failure(&e, &self.at(), "");
-                if matches!(f, Failure::Login | Failure::Denied | Failure::UnknownName(_)) {
-                    return Err(f);
+                if matches!(f, Failure::Login | Failure::Denied | Failure::UnknownName(_) | Failure::AccountLocked | Failure::PasswordExpired) {
+                    return Err(if f == Failure::Login && self.user.is_empty() { Failure::GuestRefused } else { f });
                 }
-                return Err(if speaks_only_smb1(addr, self.limits.message).await { Failure::Smb1Only } else { Failure::NoAnswer(self.at()) });
+                return Err(self.not_smb2(addr).await);
             }
-            Err(_) => return Err(if speaks_only_smb1(addr, self.limits.message).await { Failure::Smb1Only } else { Failure::NoAnswer(self.at()) }),
+            Err(_) => return Err(self.not_smb2(addr).await),
         };
         match tokio::time::timeout(self.limits.connect, client.connect_share(&self.share)).await {
             Ok(Ok(tree)) => Ok((client, tree)),
@@ -302,6 +331,17 @@ impl Source {
                 },
             }),
             Err(_) => Err(Failure::NoAnswer(self.at())),
+        }
+    }
+
+    /// Why a server that took the TCP connection did not go on in SMB 2: it offers only SMB1, it answered in
+    /// something else, or it went quiet.
+    async fn not_smb2(&self, addr: SocketAddr) -> Failure {
+        match probe_smb1(addr, self.limits.message).await {
+            Some(h) if &h[4..8] == b"\xffSMB" => Failure::Smb1Only,
+            Some(h) if &h[4..8] == b"\xfeSMB" => Failure::NoAnswer(self.at()),
+            Some(_) => Failure::NotSmb(self.at()),
+            None => Failure::NoAnswer(self.at()),
         }
     }
 
@@ -358,13 +398,13 @@ impl Source {
             let mut s = self.session().await?;
             let (client, tree) = &mut *s;
             let mut d = client.download(tree, &path).await.map_err(|e| failure(&e, &self.at(), &shown))?;
-            if d.size() > MAX_FILE {
+            if d.size() > self.limits.max_file {
                 return Err(Failure::TooBig);
             }
             let mut data = Vec::with_capacity(d.size() as usize);
             while let Some(chunk) = d.next_chunk().await {
                 data.extend_from_slice(&chunk.map_err(|e| failure(&e, &self.at(), &shown))?);
-                if data.len() as u64 > MAX_FILE {
+                if data.len() as u64 > self.limits.max_file {
                     return Err(Failure::TooBig);
                 }
             }

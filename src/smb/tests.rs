@@ -23,7 +23,7 @@ fn share() -> tempfile::TempDir {
 }
 
 fn quick() -> Limits {
-    Limits { message: Duration::from_millis(500), connect: Duration::from_secs(2), list: Duration::from_secs(5), download: Duration::from_secs(5) }
+    Limits { message: Duration::from_millis(500), connect: Duration::from_secs(4), list: Duration::from_secs(10), download: Duration::from_secs(10), max_file: 64 * 1024 * 1024 }
 }
 
 async fn nas(mode: Mode, root: &std::path::Path) -> FakeSmb {
@@ -119,12 +119,104 @@ async fn a_nas_that_never_answers_does_not_hold_the_request() {
     let r = source(&fake, "books", "docs", PASSWORD).read_dir("/").await;
     assert_eq!(r.unwrap_err(), Failure::NoAnswer(fake.addr.to_string()));
     assert!(started.elapsed() < Duration::from_secs(6), "gave up after {:?}", started.elapsed());
-    // a port nobody listens on
+}
+
+#[tokio::test]
+async fn a_closed_port_is_told_from_a_silent_nas() {
     let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = closed.local_addr().unwrap();
     drop(closed);
     let s = Source::new(&addr.to_string(), "books", "", USER, PASSWORD).unwrap().with_limits(quick());
-    assert!(matches!(s.read_dir("/").await, Err(Failure::NoAnswer(_))));
+    let f = s.read_dir("/").await.unwrap_err();
+    assert_eq!(f, Failure::Refused(addr.to_string()));
+    assert!(f.to_string().contains("Switch on file sharing (SMB)"), "{f}");
+}
+
+#[tokio::test]
+async fn every_refusal_says_what_to_do() {
+    let d = share();
+    let at = |fake: &FakeSmb| fake.addr.to_string();
+    let locked = nas(Mode::Locked, d.path()).await;
+    assert_eq!(source(&locked, "books", "docs", PASSWORD).read_dir("/").await.unwrap_err(), Failure::AccountLocked);
+    let http = nas(Mode::NotSmb, d.path()).await;
+    assert_eq!(source(&http, "books", "docs", PASSWORD).read_dir("/").await.unwrap_err(), Failure::NotSmb(at(&http)));
+    let ok = nas(Mode::Smb2, d.path()).await;
+    let guest = Source::new(&at(&ok), "books", "docs", "", "").unwrap().with_limits(quick());
+    assert_eq!(guest.read_dir("/").await.unwrap_err(), Failure::GuestRefused);
+    // the words the owner reads
+    let said: Vec<String> = [Failure::Login, Failure::ShareMissing("films".into()), Failure::Smb1Only, Failure::NoAnswer("192.0.2.10".into()), Failure::FolderMissing("/nothing".into())]
+        .iter()
+        .map(|f| f.to_string())
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "The NAS did not accept the user name or password.",
+            "The NAS has no share named films.",
+            "The NAS offers only SMB1, which is not safe and is not used. Switch on SMB2 or SMB3 on the NAS.",
+            "The NAS does not answer at 192.0.2.10. Check that it is on and that file sharing (SMB) is switched on.",
+            "The folder /nothing is not on the share.",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_large_folder_comes_whole() {
+    let d = tempfile::tempdir().unwrap();
+    let big = d.path().join("big");
+    std::fs::create_dir(&big).unwrap();
+    for i in 0..3000 {
+        let name = if i % 3 == 0 { format!("notes {i:04}.txt") } else { format!("a rather long book title number {i:04}.pdf") };
+        std::fs::write(big.join(name), b"%PDF").unwrap();
+    }
+    let fake = nas(Mode::Smb2, d.path()).await;
+    let started = Instant::now();
+    let list = source(&fake, "books", "big", PASSWORD).read_dir("/").await.unwrap();
+    assert_eq!(list.len(), 2000, "every PDF, over several answers of the NAS");
+    assert!(list.windows(2).all(|w| w[0].name.to_lowercase() <= w[1].name.to_lowercase()), "sorted by name");
+    assert!(started.elapsed() < Duration::from_secs(8), "listed in {:?}", started.elapsed());
+}
+
+#[tokio::test]
+async fn a_large_file_comes_whole_and_a_too_large_one_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let data: Vec<u8> = (0..20 * 1024 * 1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    std::fs::write(d.path().join("scan.pdf"), &data).unwrap();
+    let fake = nas(Mode::Smb2, d.path()).await;
+    let got = source(&fake, "books", "", PASSWORD).download("/scan.pdf").await.unwrap();
+    assert!(got == data, "20 MB read back the same");
+    let small = Limits { max_file: 1024 * 1024, ..quick() };
+    let s = Source::new(&fake.addr.to_string(), "books", "", USER, PASSWORD).unwrap().with_limits(small);
+    assert_eq!(s.download("/scan.pdf").await, Err(Failure::TooBig));
+}
+
+#[tokio::test]
+async fn the_remarkable_walks_nested_folders() {
+    use crate::integrations::{decode_name, encode_name, Download, StorageProvider, ROOT_FOLDER};
+    let d = share();
+    let deeper = d.path().join("docs").join("sub").join("deeper");
+    std::fs::create_dir_all(&deeper).unwrap();
+    std::fs::write(deeper.join("d.pdf"), b"%PDF-1.4 deep").unwrap();
+    let fake = nas(Mode::Smb2, d.path()).await;
+    let p = StorageProvider::Smb { source: source(&fake, "books", "docs", PASSWORD), id: "nas-test".into() };
+    // what the reMarkable asks: the top, three levels deep, over one connection
+    let top = p.list(ROOT_FOLDER, 3).await.unwrap();
+    assert_eq!(top.name, "NAS");
+    let sub = top.sub_folders.iter().find(|f| f.name == "sub").expect("sub");
+    let deep = sub.sub_folders.iter().find(|f| f.name == "deeper").expect("deeper");
+    let file = deep.files.first().expect("d.pdf");
+    assert_eq!((file.name.as_str(), file.file_extension.as_str()), ("d", "pdf"));
+    assert_eq!(decode_name(&file.id).unwrap(), "/sub/deeper/d.pdf");
+    // a folder opened later by its id, and the file imported
+    let opened = p.list(&deep.id, 1).await.unwrap();
+    assert_eq!(opened.files.len(), 1);
+    match p.download(&file.id).await.unwrap() {
+        Download::Bytes(b) => assert_eq!(b, b"%PDF-1.4 deep"),
+        _ => panic!("the NAS gives bytes"),
+    }
+    assert!(p.download(&encode_name("/../secret.pdf")).await.is_err(), "the file outside the folder stays out");
+    assert!(last_check("nas-test").is_some_and(|c| !c.ok), "the last use is noted for the row's dot");
+    assert!(p.upload(ROOT_FOLDER, "x", "pdf", vec![1]).await.is_err(), "nothing is written to the NAS");
 }
 
 #[test]

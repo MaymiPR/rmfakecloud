@@ -21,7 +21,9 @@ is out.
 - **NAS (SMB share)** integration: the reMarkable imports PDF and EPUB files from a folder of a NAS share under
   Import files, read only. The server speaks SMB 2 and 3 itself, so nothing is mounted; a NAS with only SMB1 is
   refused. **Test connection** says in a line what it found or why it cannot connect, the dot before its name says how
-  the last test or use went, and the password stays on the server.
+  the last test or use went, and the password stays on the server. Each reason says what to do: a wrong password,
+  a guest refused, a locked account, a host that does not answer or refuses, a missing share or folder, and a server
+  with only SMB1. Large folders list whole, nested folders open at any depth, and files of up to 256 MB import.
 - **Convert on the reMarkable itself:** `rm-convert`, a program that runs on the tablet, makes a notebook of a PDF
   and a PDF of a notebook from the tablet's own files, with no server and no Wi-Fi. Its **Convert** entry takes a
   whole selection in one go, without a wait for a sync between documents. The replaced form is kept on the tablet
