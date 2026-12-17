@@ -215,34 +215,34 @@ for the PDF.
 
 rMObsidian's patch for reMarkable software 3.29.1 (it needs [xovi](https://github.com/asivery/xovi) with
 qt-resource-rebuilder) adds **Convert to notebook** and **Convert to PDF** under **More** for a held document, with
-**Send to vault as PDF**, **Send to vault as PNG** and **Archive to server**. It asks this server, at your address
+**Send to vault as PDF** and **Send to vault as PNG**; **Archive to server** is this server's Home cloud patch's, which
+the menu entry needs (**Devices**, the tablet, **Install patches**). It asks this server, at your address
 followed by `/obsidian`. With several documents selected, the entries take all of them: the server is asked for one
 document after the other, and one notice at the end counts them and gives the reason for any that did not go. The
 convert entries show when every selected document is of one kind.
 
 ![The guide: download the files, copy them to the reMarkable, restart xovi](../screenshots/obsidian-guide.png)
 
-1. In the Obsidian settings, open **Switch notes on the reMarkable** and choose **Download the files**. Four files
+1. In the Obsidian settings, open **Switch notes on the reMarkable** and choose **Download the files**. Two files
    arrive: `config.qml`, which holds this server's address, a token made for it and the vault address its
-   **Send to vault as PDF** and **Send to vault as PNG** send to; `archive-cloud.svg` and
-   `archive-server.svg`, the icons of the two archive entries in the **More** menu; and `rmobsidian-3.29.qmd`, the
-   menu entry itself. The entry is fetched from rMObsidian's repository at the commit this server is made for, so
-   the two cannot drift apart; the step names that commit and links the file.
-2. Give the reMarkable's address (`10.11.99.1` over the USB cable), open a terminal in the folder the four files are
+   **Send to vault as PDF** and **Send to vault as PNG** send to; and `rmobsidian-3.29.qmd`, the menu entry itself.
+   The entry is fetched from rMObsidian's repository at the commit this server is made for, so the two cannot drift
+   apart; the step names that commit and links the file.
+2. Give the reMarkable's address (`10.11.99.1` over the USB cable), open a terminal in the folder the two files are
    in, and run the commands shown. They use [ssh](https://man.openbsd.org/ssh) and [scp](https://man.openbsd.org/scp)
    and ask for the reMarkable's SSH password (under **Settings**, **Help**, **About**, **Copyrights and licenses**):
 
    ```sh
    ssh root@10.11.99.1 "mkdir -p /home/root/.config/rmobsidian /home/root/xovi/exthome/qt-resource-rebuilder"
-   scp config.qml archive-cloud.svg archive-server.svg rmobsidian-3.29.qmd root@10.11.99.1:/tmp/
-   ssh root@10.11.99.1 "cd /tmp && mv config.qml archive-cloud.svg archive-server.svg /home/root/.config/rmobsidian/ && chmod 600 /home/root/.config/rmobsidian/config.qml && mv rmobsidian-3.29.qmd /home/root/xovi/exthome/qt-resource-rebuilder/"
+   scp config.qml rmobsidian-3.29.qmd root@10.11.99.1:/tmp/
+   ssh root@10.11.99.1 "cd /tmp && mv config.qml /home/root/.config/rmobsidian/ && chmod 600 /home/root/.config/rmobsidian/config.qml && mv rmobsidian-3.29.qmd /home/root/xovi/exthome/qt-resource-rebuilder/"
    ```
 
 3. Restart xovi.
 
 A step is marked done when the server has seen it: a `config.qml` was made, the reMarkable asked. Once the reMarkable
-has used an entry the guide is one line that says when, and **Steps** opens its steps in a dialog. **Download the menu entry and icons** fetches
-those three files again without touching the token. A new `config.qml` replaces the old one: the page asks before it
+has used an entry the guide is one line that says when, and **Steps** opens its steps in a dialog. **Download the menu entry** fetches
+that file again without touching the token. A new `config.qml` replaces the old one: the page asks before it
 makes one, since the file on the reMarkable stops working until the new one is in its place. The
 server answers the patch at `/obsidian/api/switch`; it needs no other port.
 

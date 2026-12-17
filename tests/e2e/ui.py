@@ -678,7 +678,7 @@ with sync_playwright() as p:
         commands = guide.locator("pre[aria-label=Commands]").inner_text()
         check("config.qml" in commands, "the guide gives the commands that put its files on the reMarkable")
         check(not commands.startswith("cd ") and "open a terminal in the folder" in guide.locator(".ig-commands-where").inner_text().lower(), "the commands are only the commands, after one line on where to run them")
-        check("archive-server.svg" in commands and " cp " not in commands, "the icons go there once, under the names the menu entry reads")
+        check("archive-server.svg" not in commands and " cp " not in commands, "the commands put config.qml and the menu entry in place, and no icons")
         check("/MaymiPR/rMObsidian/" in guide.get_by_role("link", name="rmobsidian-3.29.qmd").get_attribute("href") and "Send to vault as PNG" in guide.inner_text() and "Back to PDF" not in guide.inner_text(), "the menu entry is offered at the version this server answers, under its own labels")
         with page.expect_download():
             guide.get_by_role("button", name="Download the files").click()

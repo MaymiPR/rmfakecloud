@@ -161,6 +161,55 @@ fn setup(server: &str, sidebar: Option<&Parts>) -> String {
 mod tests {
     use super::*;
 
+    /// The braces of a patch, outside its strings and comments: each opened one is closed, and none closes before it
+    /// opens. One brace too many ends a directive early, and qmldiff then drops the whole file when it loads.
+    pub(crate) fn braces_balance(qmd: &str) -> Result<(), String> {
+        let (mut depth, mut line, mut chars) = (0i64, 1, qmd.chars().peekable());
+        while let Some(c) = chars.next() {
+            match c {
+                '\n' => line += 1,
+                '"' | '\'' | '`' => {
+                    while let Some(d) = chars.next() {
+                        match d {
+                            '\\' => { chars.next(); }
+                            '\n' => { line += 1; if c != '`' { break; } }
+                            d if d == c => break,
+                            _ => {}
+                        }
+                    }
+                }
+                '/' if chars.peek() == Some(&'/') => while chars.next_if(|d| *d != '\n').is_some() {},
+                '/' if chars.peek() == Some(&'*') => {
+                    let mut last = ' ';
+                    for d in chars.by_ref() {
+                        if d == '\n' { line += 1; }
+                        if last == '*' && d == '/' { break; }
+                        last = d;
+                    }
+                }
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return Err(format!("line {line} closes a brace that is not open"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if depth == 0 { Ok(()) } else { Err(format!("{depth} brace(s) left open")) }
+    }
+
+    #[test]
+    fn every_patch_closes_each_brace_it_opens() {
+        for (name, body) in PATCHES {
+            braces_balance(body).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+        assert!(braces_balance("AFFECT a {\n INSERT { x: \"}\" } // }\n}\n").is_ok());
+        assert_eq!(braces_balance("AFFECT a {\n INSERT { x }\n}\n}\n").unwrap_err(), "line 4 closes a brace that is not open");
+        assert!(braces_balance("AFFECT a {\n").is_err());
+    }
+
     #[test]
     fn the_setup_script_carries_every_patch_whole_after_its_end() {
         let s = setup("https://cloud.example.com/", None);

@@ -13,6 +13,10 @@ content. The history of the original project before this fork is in its
   setup script (**Set up from a computer**) are one quiet row under **Add a tablet** now, which opens a page with the
   two as rows that open below themselves, one at a time. Each shows its code or command with **Copy** above it; a
   code is made when its row opens, not when the page loads.
+- **Send to vault on the Home cloud patch:** rMObsidian's menu entry is at commit `25641b3d`, which leaves
+  **Archive to server** to this server's Home cloud patch, so the More menu shows one Archive. **Install Send to
+  vault** asks for **Install patches** first when the tablet lacks this server's patch, and removes the two icons the
+  older entry used (dispatcher 16). The manual setup downloads two files instead of four.
 - **Home cloud stands alone:** the Home cloud page and **Archive to server** (for one held document or several) are
   this server's patch now, with their own settings in `/home/root/.config/homecloud/config.qml`, which the tablet
   link writes with the patches (dispatcher 15). Its token is the tablet's own and good for the page and Archive only;

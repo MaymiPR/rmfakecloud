@@ -24,7 +24,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=15
+dispatcher=16
 
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
 # reset before each start the link causes, so the link's own starts never reach that limit
@@ -291,8 +291,7 @@ case $action in
         # the cloud patches' own config.qml, from the input, at most 1 MB, into its one place under /home/root
         case $arg in
             rmobsidian/rmobsidian-3.29.qmd | rmpaprika/rmpaprika-sidebar-3.29.qmd) to=$xovi/${arg#*/} ;;
-            rmobsidian/config.qml | rmobsidian/archive-cloud.svg | rmobsidian/archive-server.svg | \
-                rmpaprika/config.qml | homecloud/config.qml) to=/home/root/.config/$arg ;;
+            rmobsidian/config.qml | rmpaprika/config.qml | homecloud/config.qml) to=/home/root/.config/$arg ;;
             rmpaprika/manifest.json | rmpaprika/icon.png | rmpaprika/resources.rcc) to=$appload/$arg ;;
             rmpaprika/rmpaprika.qml) to=/home/root/.local/share/$arg ;;
             *) echo "homecloud-link: not a file of the integrations" >&2; exit 2 ;;
@@ -308,6 +307,25 @@ case $action in
         esac
         mv "$to.homecloud" "$to"
         echo "homecloud-link written $to"
+        ;;
+    client-remove)
+        # a file an integration's client no longer uses, from a closed list: the icons of rMObsidian's old archive
+        # entry, which the Home cloud patch draws itself now
+        case $arg in
+            rmobsidian/archive-cloud.svg | rmobsidian/archive-server.svg) rm -f "/home/root/.config/$arg" ;;
+            *) echo "homecloud-link: not a file the link removes" >&2; exit 2 ;;
+        esac
+        echo "homecloud-link removed $arg"
+        ;;
+    pieces)
+        # what is installed of each piece the link puts on the tablet, as name=value: the sha256 of its main file,
+        # triple-tap's version while its service is enabled, or none
+        sum() { if [ -f "$1" ]; then sha256sum "$1" | cut -d' ' -f1; else echo none; fi; }
+        v=$(tr -dc 'A-Za-z0-9.-' < "$tripletap/version.txt" 2>/dev/null)
+        systemctl is-enabled --quiet xovi-tripletap.service 2>/dev/null || v=
+        echo "homecloud-link pieces homecloud=$(sum "$xovi/homecloud-3.29.qmd") pairing=$(sum "$xovi/pairing-3.29.qmd")" \
+            "rmobsidian=$(sum "$xovi/rmobsidian-3.29.qmd") rmpaprika=$(sum "$appload/rmpaprika/manifest.json")" \
+            "sidebar=$(sum "$xovi/rmpaprika-sidebar-3.29.qmd") installer=$(sum "$proxy") tripletap=${v:-none}"
         ;;
     clients)
         # the sha256 of each integration's main file on the tablet, or none: rMObsidian's menu entry, rMPaprika's app

@@ -102,7 +102,7 @@ the tablet**; a page whose user has no linked tablet says to link one in **Devic
 
 | Action | What it does |
 |---|---|
-| **Send to vault** (Obsidian, **Switch notes on the reMarkable**) | Writes [rMObsidian](https://github.com/MaymiPR/rMObsidian)'s menu entry at its pinned commit into `/home/root/xovi/exthome/qt-resource-rebuilder/rmobsidian-3.29.qmd`, and its `config.qml` (this server's address and a new token) and two icons into `/home/root/.config/rmobsidian/`, then restarts the interface through xovi's start |
+| **Send to vault** (Obsidian, **Switch notes on the reMarkable**) | Writes [rMObsidian](https://github.com/MaymiPR/rMObsidian)'s menu entry at its pinned commit into `/home/root/xovi/exthome/qt-resource-rebuilder/rmobsidian-3.29.qmd`, and its `config.qml` (this server's address and a new token) into `/home/root/.config/rmobsidian/`, removes the two icons its older version used there, then restarts the interface through xovi's start. It needs this server's Home cloud patch, whose **Archive to server** it leaves to it: without it the action asks for **Install patches** first |
 | **rMPaprika app** (Paprika, **The app on the reMarkable**) | Writes [rMPaprika](https://github.com/MaymiPR/rMPaprika)'s app from its pinned release into `/home/root/xovi/exthome/appload/rmpaprika/` where AppLoad is installed, its sidebar entry when the release has one, and its `config.qml` with a new token into `/home/root/.config/rmpaprika/`, then restarts the interface through xovi's start |
 
 Their files are downloaded when they are installed, from the owner's own repositories at the pins in
