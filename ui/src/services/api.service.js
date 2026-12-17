@@ -194,7 +194,8 @@ class ApiServices {
   checkTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/check`); }
   // the same check, made by the tablet's page as it opens: no toast, buttons untouched; a tablet busy with an action
   // answers that it is busy, and the page keeps what it had
-  readTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/check`, undefined, true); }
+  // quiet: the server reads the tablet at most every 20 seconds and notes only a change in the audit log
+  readTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/check?quiet=true`, undefined, true); }
   tabletActionPlan(device, action) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/actions/${action}`); }
   // `replace`: Reinstall, which replaces a file changed on the tablet
   runTabletAction(device, action, replace) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/${action}${replace ? "?replace=true" : ""}`); }

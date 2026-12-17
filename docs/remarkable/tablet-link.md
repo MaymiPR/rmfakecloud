@@ -50,7 +50,7 @@ colour, the same on every page: green when it is there and right, yellow for an 
 when it is missing or broken, a grey ring when it is not known or the tablet does not answer. Rows show only what
 the tablet has, and a row that is done keeps at most a quiet button to do it again.
 
-The page reads the tablet as it opens and every 30 seconds while it is in view, with no button to press; the small
+The page reads the tablet as it opens and every 15 seconds while it is in view, with no button to press; the small
 button beside **Linked** reads it at once. The server reaches the tablet for these reads at most every 20 seconds,
 leaves one that does not answer alone for longer each time (up to 5 minutes, shown as **Not reachable**), never
 while an action holds it, and logs a read only when the link's state changes. **Link again** shows when the tablet
@@ -79,7 +79,7 @@ Each action first says what it reads and writes, and runs only once that is conf
 | **Fetch fonts** | Reads the tablet's interface (`/usr/bin/xochitl`, about 25 MB) into memory, takes the fonts out of its Qt resources and keeps each one typed text uses in this server's fonts folder, as **Users and server**, **Fonts** does; the program itself is never written or logged. A program whose resources are laid out otherwise is refused. Nothing on the tablet changes |
 | **Fetch templates** | Reads the tablet's page templates (`/usr/share/remarkable/templates/*.template`) and keeps each valid one in this server's templates folder, as **Users and server**, **Page templates** does. Nothing on the tablet changes |
 | **Install triple-tap** | Installs [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) v1.1.1 (GPL-3.0): pressing the power button three times starts xovi again, so the mods come back. Its files are downloaded from the pinned commit, each checked against its sha256 by this server and again by the dispatcher, into `/home/root/xovi-tripletap/`; its own `enable.sh` then copies `/etc/systemd/system/xovi-tripletap.service` and enables it, Vellum's mount-restore makes the system partition read-only again, and xovi's start loads the mods. The tablet's page shows its version once installed |
-| **Turn off** / **Turn on** (OS, **Automatic updates**) | Keeps a copy of `/home/root/.config/remarkable/xochitl.conf` in `/home/root/.homecloud/backup/` (the five newest stay), writes the file with only its `AutoUpdate=` line under `[General]` changed (beside it, then renamed over it; refused when the file has no `[General]`), stops or starts `update-engine.service`, and reads both back; a change the file did not keep puts the copy back. Nothing is disabled or enabled, so `/etc` is not written: the line lasts, and the service runs again after the tablet restarts, as with the tablet's own switch. It runs only on the owner's press, once confirmed |
+| **Turn off** / **Turn on** (OS, **Automatic updates**) | Keeps a copy of `/home/root/.config/remarkable/xochitl.conf` in `/home/root/.homecloud/backup/` (the five newest stay), then stops the interface under the guard, writes the file with only its `AutoUpdate=` line under `[General]` changed (beside it, then renamed over it, after what the interface wrote on its way out; refused before anything stops when the file has no `[General]`), stops or starts `update-engine.service`, reads both back, and starts the interface again through xovi's start. The interface keeps its settings in memory, so it shows the new value only once it starts again; a change the file did not keep puts the copy back. Refused while the interface fails by itself. Nothing is disabled or enabled, so `/etc` is not written: the line lasts, and the service runs again after the tablet restarts, as with the tablet's own switch. It runs only on the owner's press, once confirmed |
 | **Unlink** | Takes the key off the tablet (see below) |
 
 The cloud proxy's installer is a release of [ddvk/rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy)
@@ -151,8 +151,9 @@ While an update waits, a small dot marks the tablet's row in **Devices** and the
 
 The patches are made for one software version (3.29 today). After a software update to another one, the tablet's
 page says so in one line ("Patches are for 3.29; this tablet is on *version*") and its actions wait for a server
-made for that software. The **Templates** and **Fonts** rows say **Fetched** once fetched, remember the software
-they were fetched from, and say **Outdated** when the tablet runs another one.
+made for that software. The **Templates** and **Fonts** rows say **On the server** with how many the server holds,
+whether they were fetched from a tablet or added in the web ui. Fetched from a tablet, they remember the software
+they came from, and say **Outdated** when the tablet runs another one.
 
 A link made by an older version of this server keeps its reads and **Fetch templates**; its **Link software** row
 says **Update**, and **Update** links the tablet again, which updates its dispatcher.

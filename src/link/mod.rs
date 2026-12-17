@@ -34,7 +34,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 19;
+pub const DISPATCHER_VERSION: u32 = 20;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -42,8 +42,9 @@ pub const DISPATCHER_VERSION: u32 = 19;
 /// the masks of a run that was killed before it could, 15 writes the cloud patches' own config.qml, and 16 says what
 /// of each piece is installed and removes the icons rMObsidian's menu entry no longer uses, and 17 says what the
 /// tablet's system is doing (read only) for the tablet's page, and 18 adds the hash table's head and whether the
-/// update service starts at boot, and 19 switches automatic updates on and off.
-pub const CURRENT_DISPATCHER: u32 = 19;
+/// update service starts at boot, 19 switches automatic updates on and off, and 20 does it while the interface is
+/// stopped, so the interface reads the new setting as it starts again.
+pub const CURRENT_DISPATCHER: u32 = 20;
 /// The dispatcher that says what the tablet's system is doing.
 pub const SYSTEM_DISPATCHER: u32 = 17;
 /// The oldest dispatcher a link still works with: Check link and Fetch templates need no more. An action that needs
@@ -326,7 +327,7 @@ impl Action {
             Action::InstallObsidian => 16,
             // 15 writes the cloud patches' own config.qml, which both write with the patches
             Action::InstallPatches | Action::Pair => 15,
-            Action::UpdatesOff | Action::UpdatesOn => 19,
+            Action::UpdatesOff | Action::UpdatesOn => 20,
         }
     }
 
@@ -407,6 +408,7 @@ impl Action {
                     action: self.name(),
                     steps: vec![
                         Step::Write { path: format!("{CONF_BACKUPS}/xochitl.conf.<time>"), what: "a copy of the tablet's settings as they are; the five newest are kept".into() },
+                        Step::Restart { what: "the interface stops while the line changes, as it keeps its settings in memory, and starts again through xovi's start; refused while it fails by itself".into() },
                         Step::Write { path: XOCHITL_CONF.into(), what: format!("one line, AutoUpdate={value} under [General]; written beside it and renamed over it, and read back") },
                         Step::Run {
                             command: format!("systemctl {service} update-engine.service"),
@@ -1368,8 +1370,12 @@ impl Links {
                     Ok(serde_json::json!({ "proxy": true, "mods": mods }))
                 }
                 Action::UpdatesOff | Action::UpdatesOn => {
+                    steady(&mut conn).await?;
                     let word = if action == Action::UpdatesOff { "off" } else { "on" };
                     let out = conn.run(&format!("updates {word}"), b"").await?;
+                    if out.code == Some(3) {
+                        return Err(LinkError::Failing);
+                    }
                     let said = match out.code {
                         Some(0) => out.stdout.trim().strip_prefix("homecloud-link updates").map(str::to_string),
                         _ => None,
@@ -1388,7 +1394,8 @@ impl Links {
                             }
                         }
                     }
-                    Ok(serde_json::json!({ "autoupdate": word, "engine": read.get("engine").unwrap_or(&"unknown"), "backup": read.get("backup").unwrap_or(&"") }))
+                    let mods = read.get("mods").copied().unwrap_or("");
+                    Ok(serde_json::json!({ "autoupdate": word, "engine": read.get("engine").unwrap_or(&"unknown"), "backup": read.get("backup").unwrap_or(&""), "restarted": true, "mods": mods == "yes" || mods == "none" }))
                 }
                 Action::Restart => {
                     // checked here first, and again by the dispatcher just before it restarts

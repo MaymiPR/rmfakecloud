@@ -870,7 +870,8 @@ async fn triple_tap_is_installed_from_its_pinned_files_and_shows_its_version() {
     assert_eq!(state.lock().unwrap().updates_runs, 2);
     for a in [Action::UpdatesOff, Action::UpdatesOn] {
         let plan = a.plan();
-        assert!(plan.check().is_ok() && Action::from_name(a.name()) == Some(a) && a.needs() == 19, "{plan:?}");
+        assert!(plan.check().is_ok() && Action::from_name(a.name()) == Some(a) && a.needs() == 20, "{plan:?}");
+        assert!(plan.steps.iter().any(|s| matches!(s, Step::Restart { .. })), "the plan says the interface restarts: {plan:?}");
         let writes: Vec<_> = plan.steps.iter().filter_map(|s| match s { Step::Write { path, .. } => Some(path.as_str()), _ => None }).collect();
         assert!(writes.len() == 2 && writes[1] == XOCHITL_CONF && writes[0].starts_with(CONF_BACKUPS), "only the settings file and its copy: {writes:?}");
     }
@@ -1002,7 +1003,8 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         "bin/systemctl",
         &format!(
             "{guarded}\ncase \"$1\" in is-failed) [ \"$(cat \"{unit}\")\" = failed ] ;; show) [ \"$(cat \"{unit}\")\" = restarted ] && echo 2 || echo 0 ;; \
-             stop) echo \"systemctl $*$(guarded)\" >> \"{log}\"; [ -f \"{root}/crash\" ] && echo failed > \"{unit}\" ;; \
+             stop) echo \"systemctl $*$(guarded)\" >> \"{log}\"; [ -f \"{root}/crash\" ] && echo failed > \"{unit}\"; \
+             [ \"$2\" = xochitl.service ] && [ -f \"{root}/onstop\" ] && sh \"{root}/onstop\" ;; \
              mask) [ -f \"{root}/nomask\" ] && exit 1; echo \"systemctl $*\" >> \"{log}\"; : > \"{masked}\" ;; unmask) echo \"systemctl $*\" >> \"{log}\"; rm -f \"{masked}\" ;; \
              reset-failed) echo \"systemctl $*\" >> \"{log}\"; : > \"{unit}\" ;; *) echo \"systemctl $*\" >> \"{log}\" ;; esac"
         ),
@@ -1247,12 +1249,27 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!(code, Some(0), "{said}");
     assert!(said.starts_with("homecloud-link updates autoupdate=off engine=") && said.contains(" backup="), "{said}");
     assert_eq!(std::fs::read_to_string(&conf).unwrap(), original.replacen("AutoUpdate=true", "AutoUpdate=false", 1), "only the line under [General] changes");
-    assert_eq!(log, "systemctl stop update-engine.service\nsystemctl is-active update-engine.service\n", "stopped, not disabled: /etc is not written");
+    assert_eq!(
+        log,
+        format!("{reload}{stop}{reset}systemctl stop update-engine.service guarded\nsystemctl is-active update-engine.service\nxovi-start guarded\n{unmask}"),
+        "the line changes while the interface is stopped, under the guard; the service stopped, not disabled: /etc is not written"
+    );
+    assert!(said.ends_with(" mods=yes"), "{said}");
     let kept: Vec<_> = std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().map(|e| e.unwrap().path()).collect();
     assert_eq!((kept.len(), std::fs::read_to_string(&kept[0]).unwrap()), (1, original.to_string()), "the file as it was is kept");
     assert!(!at("home/root/.config/remarkable/xochitl.conf.homecloud").exists());
     let (code, _, log) = run("updates on", "");
-    assert_eq!((code, std::fs::read_to_string(&conf).unwrap(), log.lines().next()), (Some(0), original.to_string(), Some("systemctl start update-engine.service")));
+    assert_eq!((code, std::fs::read_to_string(&conf).unwrap()), (Some(0), original.to_string()));
+    assert!(log.contains("systemctl start update-engine.service\n") && log.contains("xovi-start guarded"), "{log}");
+    // the interface writes its own settings on its way out: the line is set in what it wrote
+    std::fs::write(at("onstop"), format!("printf '[General]\\nAirplaneMode=true\\nAutoUpdate=true\\n' > \"{root}/home/root/.config/remarkable/xochitl.conf\"\n")).unwrap();
+    assert_eq!(run("updates off", "").0, Some(0));
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), "[General]\nAirplaneMode=true\nAutoUpdate=false\n");
+    std::fs::remove_file(at("onstop")).unwrap();
+    std::fs::write(&conf, original).unwrap();
+    // an interface that fails by itself: nothing changes, nothing is stopped
+    let (code, _, log) = run("updates off", "failed");
+    assert_eq!((code, std::fs::read_to_string(&conf).unwrap(), log), (Some(3), original.to_string(), String::new()));
     // no line yet: it is added under [General]
     std::fs::write(&conf, "[General]\nAirplaneMode=false\n[Wifi]\nx=1\n").unwrap();
     assert_eq!(run("updates off", "").0, Some(0));
