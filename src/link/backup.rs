@@ -13,6 +13,9 @@ use std::time::Duration;
 
 /// The dispatcher that has Backup and restore.
 pub const BACKUP_DISPATCHER: u32 = 26;
+/// The dispatcher that receives a put back whole and checks it before it unpacks anything: an older one is not sent
+/// one.
+pub const RESTORE_DISPATCHER: u32 = 31;
 /// A backup or a restore of a full tablet over Wi-Fi.
 const TRANSFER: Duration = Duration::from_secs(60 * 60);
 
@@ -291,15 +294,19 @@ impl Links {
                 .map_err(|e| LinkError::Failed(e.to_string()))?
                 .map_err(|e| LinkError::Failed(format!("this backup cannot be put back: {e}")))?;
             self.set_total(device, size);
+            let (_, sum) = super::file_sum(&stream).await.map_err(|e| LinkError::Failed(e.to_string()))?;
             let mut conn = self.backup_conn(device).await?;
             let out = async {
                 let info = self.info(device).ok_or(LinkError::NotLinked)?;
+                if status(&mut conn).await?.1 < RESTORE_DISPATCHER {
+                    return Err(LinkError::Outdated);
+                }
                 if !tested(&info.version) {
                     return Err(LinkError::Untested(info.version));
                 }
                 steady(&mut conn).await?;
                 let file = tokio::fs::File::open(&stream).await.map_err(|e| LinkError::Failed(e.to_string()))?;
-                conn.run_from(&format!("restore {size}"), file, TRANSFER).await
+                conn.run_from(&format!("restore {size} {sum}"), file, TRANSFER).await
             }
             .await;
             conn.close().await;
@@ -312,7 +319,7 @@ impl Links {
             let said = said.ok_or_else(|| LinkError::Failed(format!("the tablet did not put the backup back: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))))?;
             let read: std::collections::BTreeMap<&str, &str> = said.split_whitespace().filter_map(|kv| kv.split_once('=')).collect();
             if read.get("code") != Some(&"0") {
-                return Err(LinkError::Failed("the tablet did not unpack the whole backup; the interface runs again".into()));
+                return Err(LinkError::Failed("some documents could not be swapped in; the ones they replaced are in .homecloud/replaced on the tablet, and the interface runs again".into()));
             }
             Ok(if matches!(read.get("mods"), Some(&"yes") | Some(&"none")) { "restored".to_string() } else { "restored, mods not loaded".to_string() })
         }

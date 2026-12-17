@@ -28,7 +28,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=30
+dispatcher=31
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -760,27 +760,72 @@ HOOK
         ;;
     restore)
         # a backup put back: the server sends a tar it checked, of the documents only, with the settings it held
-        # as a copy for Settings (.homecloud/backup/xochitl.conf.<time>Z.0). It is unpacked over what is there,
-        # so a document made since stays. The argument is its size in bytes, to check the room first. The
-        # interface is stopped under the guard while it is written.
+        # as a copy for Settings (.homecloud/backup/xochitl.conf.<time>Z.0). Its size and sha256 are the arguments.
+        # It is received whole into a file and checked before anything is unpacked, then unpacked into a folder
+        # beside the documents while the interface runs. Only then is the interface stopped, under the guard, and
+        # each document of the backup swapped in: its current files are moved aside into
+        # .homecloud/replaced/<time>/ first (kept until the next put back), so a document is either the one from
+        # before or the one from the backup, and the one from before can be taken back. A document made since stays.
         case $arg in
             "" | *[!0-9]*) echo "homecloud-link: restore takes the size of what it is sent" >&2; exit 2 ;;
         esac
+        case $want in
+            "" | *[!0-9a-f]*) echo "homecloud-link: restore takes the sha256 of what it is sent" >&2; exit 2 ;;
+        esac
+        [ ${#want} -eq 64 ] || { echo "homecloud-link: restore takes the sha256 of what it is sent" >&2; exit 2; }
+        docs=/home/root/.local/share/remarkable/xochitl
+        docs_rel=.local/share/remarkable/xochitl
+        work=/home/root/.homecloud/restore
+        # what is left of a put back cut off before its swap is removed first; it was never in the documents
+        rm -rf "$work"
+        # the received file and the unpacked copy are both on /home at once
         free=$(df -k /home/root/ | awk 'NR == 2 { print $4 }')
-        need=$((arg / 1024 + 65536))
+        need=$((arg * 2 / 1024 + 65536))
         if [ "${free:-0}" -lt "$need" ]; then
             echo "homecloud-link: the tablet has $((${free:-0} / 1024)) MB free and the backup needs $((need / 1024)) MB, so nothing was changed" >&2
             exit 4
         fi
         steady
-        mkdir -p /home/root/.homecloud/backup /home/root/.local/share/remarkable/xochitl
-        chmod 700 /home/root/.homecloud/backup
+        mkdir -p "$work/staged" /home/root/.homecloud/backup "$docs" && chmod 700 "$work" /home/root/.homecloud/backup || exit 4
+        # the whole stream, at most its size, then its size and sum checked
+        dd bs=65536 count=$((arg / 65536 + 1)) iflag=fullblock of="$work/stream.tar" 2>/dev/null
+        got=$(sha256sum "$work/stream.tar" 2>/dev/null | cut -d' ' -f1)
+        if [ "$(stat -c %s "$work/stream.tar" 2>/dev/null)" != "$arg" ] || [ "$got" != "$want" ]; then
+            rm -rf "$work"
+            echo "homecloud-link: the backup did not arrive whole, so nothing was changed" >&2
+            exit 4
+        fi
+        if ! tar -xf "$work/stream.tar" -C "$work/staged"; then
+            rm -rf "$work"
+            echo "homecloud-link: the backup could not be unpacked, so nothing was changed" >&2
+            exit 4
+        fi
+        rm -f "$work/stream.tar"
+        # the settings' copy goes where Settings finds it; it is not the tablet's settings
+        set +f
+        for f in "$work/staged/.homecloud/backup/"xochitl.conf.*; do
+            [ -f "$f" ] && mv -f "$f" /home/root/.homecloud/backup/
+        done
+        set -f
+        replaced=/home/root/.homecloud/replaced/$(date -u +%Y%m%dT%H%M%SZ)
+        rm -rf /home/root/.homecloud/replaced
+        mkdir -p "$replaced" && chmod 700 /home/root/.homecloud/replaced || exit 4
         guard
         systemctl stop xochitl.service 2>/dev/null
         if systemctl is-failed --quiet xochitl.service 2>/dev/null; then crashed=" crashed"; fi
         reset
-        tar -xf - -C /home/root/
-        code=$?
+        # document by document: a document is its uuid's entries (uuid.metadata, uuid.content, uuid/, ...), which
+        # the sorted list holds one after the other; each one there now is moved aside before its own comes in
+        code=0
+        set +f
+        for e in "$work/staged/$docs_rel"/* "$work/staged/$docs_rel"/.[!.]*; do
+            [ -e "$e" ] || continue
+            n=${e##*/}
+            if [ -e "$docs/$n" ]; then mv -f "$docs/$n" "$replaced/$n" || code=1; fi
+            mv -f "$e" "$docs/$n" || code=1
+        done
+        set -f
+        rm -rf "$work"
         sync
         if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
         started=$(loaded)

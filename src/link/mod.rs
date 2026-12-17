@@ -40,7 +40,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 30;
+pub const DISPATCHER_VERSION: u32 = 31;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -59,8 +59,9 @@ pub const DISPATCHER_VERSION: u32 = 30;
 /// Files tool (anything listed and downloaded; what is under /home/root written, renamed and deleted), and 28 has
 /// the OS tools (the slots read, the other one checked, an image installed into it, and the next boot switched), and
 /// 29 starts the link's own SSH port on the tailnet, and 30 keeps the tablet's keys, passwords and the link's own
-/// files from a download and asks before one of a file that holds a cloud token.
-pub const CURRENT_DISPATCHER: u32 = 30;
+/// files from a download and asks before one of a file that holds a cloud token, and 31 puts a backup back only once
+/// it arrived whole, document by document, keeping the ones it replaces.
+pub const CURRENT_DISPATCHER: u32 = 31;
 /// The dispatcher that runs Vellum.
 pub const VELLUM_DISPATCHER: u32 = 22;
 /// How long a Vellum action that writes may take: a package of some MB over the tablet's Wi-Fi.
@@ -2078,6 +2079,30 @@ fn patch_sum(name: &str) -> String {
 /// The sha256 of this server's Home cloud patch.
 pub(crate) fn homecloud_sum() -> String {
     patch_sum("homecloud-3.29.qmd")
+}
+
+/// A file's size and sha256, read on a blocking thread.
+pub(crate) async fn file_sum(path: &Path) -> std::io::Result<(u64, String)> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let mut file = std::fs::File::open(&path)?;
+        let mut hash = Sha256::new();
+        let mut buf = vec![0u8; 1 << 16];
+        let mut size = 0u64;
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buf[..n]);
+            size += n as u64;
+        }
+        Ok((size, hash.finalize().iter().map(|b| format!("{b:02x}")).collect()))
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
 
 /// The sha256 of this server's pairing patch.

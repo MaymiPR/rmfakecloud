@@ -39,7 +39,7 @@ export default function TabletBackups({ device, name, canRestore, busy }) {
   const start = (promise) => promise.then(setList).catch((e) => toast.error(reason(e)));
   const backUp = () => { setSeen("running"); start(apiService.backupTablet(device)); };
   const putBack = async (b) => {
-    if (!await confirm({ title: "Put back this backup?", text: `Writes the documents from ${when(b.name)} over the same ones on ${name}, and restarts its interface. Documents made since stay. Its settings come back as a copy under Settings.`, action: "Put back and restart", danger: true })) return;
+    if (!await confirm({ title: "Put back this backup?", text: `Puts the documents from ${when(b.name)} back on ${name} and restarts its interface. Documents changed since this backup go back to how they were then; the newer copies are kept on the tablet until the next put back. Documents made since stay. Its settings come back as a copy under Settings.`, action: "Put back and restart", danger: true })) return;
     setSeen("running");
     start(apiService.restoreTabletBackup(device, b.name));
   };

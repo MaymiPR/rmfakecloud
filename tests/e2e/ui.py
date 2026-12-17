@@ -694,7 +694,7 @@ with sync_playwright() as p:
     sheet.get_by_role("button", name="Put back").click()
     confirm_text = page.locator("dialog[open]").last.inner_text()
     page.locator("dialog[open]").last.get_by_role("button", name="Cancel").click()
-    check("Documents made since stay" in confirm_text and not any(m == "POST" and "/restore" in u for m, u in backup_calls), "Put back asks first, saying what stays")
+    check("Documents changed since this backup go back to how they were then" in confirm_text and "Documents made since stay" in confirm_text and not any(m == "POST" and "/restore" in u for m, u in backup_calls), "Put back asks first, naming what goes back and what stays")
     sheet.get_by_role("button", name="Put back").click()
     page.locator("dialog[open]").last.get_by_role("button", name="Put back and restart").click()
     page.wait_for_timeout(500)
