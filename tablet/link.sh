@@ -27,7 +27,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=26
+dispatcher=27
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -461,6 +461,97 @@ case $action in
         done
         set -f
         echo "homecloud-link updates autoupdate=$now engine=${engine:-none} backup=$kept mods=$started$crashed"
+        ;;
+    files-list | files-get | files-put | files-mkdir | files-rename | files-delete)
+        # the Files tool: a path (two for a rename) on the first lines of the input, absolute and without control
+        # characters, "." or ".." parts. Anything may be listed or downloaded; only what is under /home/root/ may be
+        # written, renamed or deleted, checked on the real folder it is in, so a link does not lead out of it.
+        IFS= read -r one || [ -n "$one" ] || { echo "homecloud-link: no path" >&2; exit 2; }
+        two=
+        if [ "$action" = files-rename ]; then IFS= read -r two || [ -n "$two" ] || { echo "homecloud-link: no new name" >&2; exit 2; }; fi
+        plainpath() {
+            case $1 in
+                /*) ;;
+                *) return 1 ;;
+            esac
+            case $1 in
+                */./* | */../* | */. | */.. | *//*) return 1 ;;
+            esac
+            [ -z "$(printf '%s' "$1" | tr -d ' -~')" ] && [ ${#1} -le 1024 ]
+        }
+        # a path that may be written: its folder, followed to where it really is, is /home/root/ or under it, and it
+        # is not the link's own (the server's key in .ssh, the dispatcher in .homecloud) nor one of the tablet's folders
+        writable() {
+            plainpath "$1" || return 1
+            name=${1##*/}
+            [ -n "$name" ] || return 1
+            where=$(realpath "${1%/*}/" 2>/dev/null) || return 1
+            case $where/$name/ in
+                /home/root/.ssh/* | /home/root/.homecloud/* | /home/root/.local/ | /home/root/.config/ | /home/root/.local/share/ | /home/root/.local/share/remarkable/ | /home/root/.local/share/remarkable/xochitl/) return 1 ;;
+                /home/root/?*) ;;
+                *) return 1 ;;
+            esac
+        }
+        for p in "$one" $two; do
+            plainpath "$p" || { echo "homecloud-link: not a path the link takes" >&2; exit 2; }
+        done
+        case $action in
+            files-list)
+                [ -d "$one" ] || { echo "homecloud-link: no such folder" >&2; exit 4; }
+                echo "homecloud-link files"
+                set +f
+                for f in "${one%/}"/* "${one%/}"/.[!.]* "${one%/}"/..?*; do
+                    [ -e "$f" ] || [ -L "$f" ] || continue
+                    n=${f##*/}
+                    [ -z "$(printf '%s' "$n" | tr -d ' -~')" ] || continue
+                    if [ -L "$f" ]; then k=l; elif [ -d "$f" ]; then k=d; elif [ -f "$f" ]; then k=f; else k=o; fi
+                    echo "$k $(stat -c '%s %Y' "$f" 2>/dev/null || echo '0 0') $n"
+                done
+                set -f
+                ;;
+            files-get)
+                [ -f "$one" ] || { echo "homecloud-link: not a file" >&2; exit 4; }
+                cat -- "$one"
+                ;;
+            files-put)
+                writable "$one" || { echo "homecloud-link: only files under /home/root are written" >&2; exit 2; }
+                [ -d "$one" ] && { echo "homecloud-link: a folder has that name" >&2; exit 4; }
+                part="${one%/*}/.homecloud-upload.$$"
+                cat >"$part" || { rm -f "$part"; echo "homecloud-link: the file could not be written" >&2; exit 4; }
+                mv -f "$part" "$one" || { rm -f "$part"; exit 4; }
+                sync
+                echo "homecloud-link files-put $(stat -c %s "$one")"
+                ;;
+            files-mkdir)
+                writable "$one" || { echo "homecloud-link: only folders under /home/root are made" >&2; exit 2; }
+                [ -e "$one" ] && { echo "homecloud-link: that name is taken" >&2; exit 4; }
+                mkdir -- "$one" || exit 4
+                echo "homecloud-link files-mkdir"
+                ;;
+            files-rename)
+                if ! writable "$one" || ! writable "$two"; then
+                    echo "homecloud-link: only what is under /home/root is renamed" >&2
+                    exit 2
+                fi
+                [ -e "$one" ] || [ -L "$one" ] || { echo "homecloud-link: no such file" >&2; exit 4; }
+                [ -e "$two" ] && { echo "homecloud-link: that name is taken" >&2; exit 4; }
+                mv -- "$one" "$two" || exit 4
+                echo "homecloud-link files-rename"
+                ;;
+            files-delete)
+                # a file, a link or an empty folder: a folder with something in it is not deleted here
+                writable "$one" || { echo "homecloud-link: only what is under /home/root is deleted" >&2; exit 2; }
+                if [ -L "$one" ] || [ -f "$one" ]; then
+                    rm -f -- "$one" || exit 4
+                elif [ -d "$one" ]; then
+                    rmdir -- "$one" 2>/dev/null || { echo "homecloud-link: the folder is not empty" >&2; exit 4; }
+                else
+                    echo "homecloud-link: no such file" >&2
+                    exit 4
+                fi
+                echo "homecloud-link files-delete"
+                ;;
+        esac
         ;;
     backup-size)
         # how much a backup holds, and the room left, in KiB, read only

@@ -13,6 +13,7 @@ pub mod proxy;
 pub mod clients;
 pub mod backup;
 pub mod config;
+pub mod files;
 pub mod converter;
 pub mod tripletap;
 pub mod pieces;
@@ -37,7 +38,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 26;
+pub const DISPATCHER_VERSION: u32 = 27;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -52,8 +53,9 @@ pub const DISPATCHER_VERSION: u32 = 26;
 /// installs and removes rm-convert, the converter on the tablet, and 24 tries an install on software it was not
 /// tested on, putting back what it replaced when the interface does not run with it, and 25 has the Config tool
 /// (the tablet's settings read without their secrets, one changed at a time, and put back from a copy), and 26 has
-/// Backup and restore (the documents and settings sent as a tar, and put back over what is there).
-pub const CURRENT_DISPATCHER: u32 = 26;
+/// Backup and restore (the documents and settings sent as a tar, and put back over what is there), and 27 has the
+/// Files tool (anything listed and downloaded; what is under /home/root written, renamed and deleted).
+pub const CURRENT_DISPATCHER: u32 = 27;
 /// The dispatcher that runs Vellum.
 pub const VELLUM_DISPATCHER: u32 = 22;
 /// How long a Vellum action that writes may take: a package of some MB over the tablet's Wi-Fi.
@@ -1002,20 +1004,26 @@ impl Conn {
         Ok(out)
     }
 
-    /// Runs one of the link's commands and writes its standard output into `sink` as it comes, for an answer too
-    /// large to hold (a backup); `progress` counts the bytes written. The standard error and the exit status come
-    /// back as an `Output` with no data.
-    pub async fn run_into(&mut self, command: &str, sink: &mut tokio::fs::File, progress: &std::sync::atomic::AtomicU64, limit: Duration) -> Result<Output, LinkError> {
+    /// Runs one of the link's commands, with `input` on its standard input, and writes its standard output into
+    /// `sink` as it comes, for an answer too large to hold (a backup, a file); `progress` counts the bytes written,
+    /// and more than `most` ends it. The standard error and the exit status come back as an `Output` with no data.
+    pub async fn run_into(&mut self, command: &str, input: &[u8], sink: &mut tokio::fs::File, progress: &std::sync::atomic::AtomicU64, most: u64, limit: Duration) -> Result<Output, LinkError> {
         use tokio::io::AsyncWriteExt;
         let failed = |e: russh::Error| LinkError::Failed(format!("SSH: {e}"));
         let work = async {
             let mut ch = self.handle.channel_open_session().await.map_err(failed)?;
             ch.exec(true, command).await.map_err(failed)?;
+            if !input.is_empty() {
+                ch.data(input).await.map_err(failed)?;
+            }
             ch.eof().await.map_err(failed)?;
             let (mut err, mut code) = (Vec::new(), None);
             while let Some(msg) = ch.wait().await {
                 match msg {
                     ChannelMsg::Data { data } => {
+                        if progress.load(std::sync::atomic::Ordering::Relaxed) + data.len() as u64 > most {
+                            return Err(LinkError::Failed("what the tablet sends is too large".into()));
+                        }
                         sink.write_all(&data).await.map_err(|e| LinkError::Failed(format!("cannot keep what the tablet sends: {e}")))?;
                         progress.fetch_add(data.len() as u64, std::sync::atomic::Ordering::Relaxed);
                     }

@@ -8,6 +8,7 @@ import { useAuthState } from "../common/useAuthContext";
 import { toast, reason } from "../ui/toast";
 import TabletBackups from "../ui/TabletBackups";
 import TabletConfig from "../ui/TabletConfig";
+import TabletFiles from "../ui/TabletFiles";
 import { useLiveReload } from "../ui/live";
 import { ago } from "../ui/time";
 import { NameDialog } from "./documents/dialogs";
@@ -473,6 +474,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
   const [renaming, setRenaming] = useState(false);
   const [linking, setLinking] = useState(false);
   const [configuring, setConfiguring] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
   const busy = useTabletBusy();
   const name = nameOf(device);
   const state = status(device);
@@ -704,11 +706,14 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
                   </StateRow>
                 ))}
               </Folder>
-              <Folder name="Tools" desc="Settings, backups" open={isOpen("Tools")} onToggle={() => toggle("Tools")}>
+              <Folder name="Tools" desc="Settings, backups, files" open={isOpen("Tools")} onToggle={() => toggle("Tools")}>
                 <StateRow name="Settings" desc={link.tested === false ? `Not tested on ${link.version}.` : "The tablet's own settings, one at a time. Secrets stay hidden."}>
                   <button className="btn" disabled={busy || !link.current || link.tested === false} onClick={() => setConfiguring(true)}>Open</button>
                 </StateRow>
                 {link.current && <TabletBackups device={device.id} name={name} busy={busy} canRestore={link.tested !== false} />}
+                <StateRow name="Files" desc="Browse and download anything; change what is under /home/root.">
+                  <button className="btn" disabled={busy || !link.current} onClick={() => setBrowsing(true)}>Open</button>
+                </StateRow>
               </Folder>
             </>
           )}
@@ -733,6 +738,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       </div>
 
       {linking && <LinkDialog device={device} onClose={() => setLinking(false)} onLinked={() => { setLinking(false); onLinks(); }} />}
+      {browsing && <TabletFiles device={device.id} name={name} onClose={() => setBrowsing(false)} />}
       {configuring && <TabletConfig device={device.id} name={name} onClose={() => setConfiguring(false)} onDone={onLinks} />}
       {renaming && (
         <NameDialog title="Rename device" label="Name" action="Save name" allowEmpty initial={device.named ? device.description : ""}
