@@ -34,7 +34,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 21;
+pub const DISPATCHER_VERSION: u32 = 22;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -44,8 +44,15 @@ pub const DISPATCHER_VERSION: u32 = 21;
 /// tablet's system is doing (read only) for the tablet's page, and 18 adds the hash table's head and whether the
 /// update service starts at boot, 19 switches automatic updates on and off, and 20 does it while the interface is
 /// stopped, so the interface reads the new setting as it starts again, and 21 says what each client's config.qml
-/// holds (its address and its token's sha256), so the server can tell whether it still accepts it.
-pub const CURRENT_DISPATCHER: u32 = 21;
+/// holds (its address and its token's sha256), so the server can tell whether it still accepts it, and 22 runs
+/// Vellum for the package manager (its state read from its files, and add, del and upgrade under the guard).
+pub const CURRENT_DISPATCHER: u32 = 22;
+/// The dispatcher that runs Vellum.
+pub const VELLUM_DISPATCHER: u32 = 22;
+/// How long a Vellum action that writes may take: a package of some MB over the tablet's Wi-Fi.
+const VELLUM_WRITE: Duration = Duration::from_secs(600);
+/// How long reading Vellum's state may take.
+const VELLUM_READ: Duration = Duration::from_secs(60);
 /// The dispatcher that reads the clients' config.qml files.
 pub const CONFIGS_DISPATCHER: u32 = 21;
 /// The clients whose config.qml the link writes, by the folder under /home/root/.config each one reads.
@@ -711,6 +718,7 @@ pub struct Conn {
 }
 
 /// What a command printed and how it ended.
+#[derive(Debug)]
 pub struct Output {
     pub code: Option<u32>,
     pub data: Vec<u8>,
@@ -853,6 +861,11 @@ impl Conn {
 
     /// Runs one of the link's fixed commands, with `input` on its standard input.
     pub async fn run(&mut self, command: &str, input: &[u8]) -> Result<Output, LinkError> {
+        self.run_for(command, input, ACTION).await
+    }
+
+    /// `run`, with its own time limit.
+    pub async fn run_for(&mut self, command: &str, input: &[u8], limit: Duration) -> Result<Output, LinkError> {
         let failed = |e: russh::Error| LinkError::Failed(format!("SSH: {e}"));
         let work = async {
             let mut ch = self.handle.channel_open_session().await.map_err(failed)?;
@@ -880,7 +893,7 @@ impl Conn {
             let stdout = String::from_utf8_lossy(&out).into_owned();
             Ok(Output { code, data: out, stdout, stderr: String::from_utf8_lossy(&err).into_owned() })
         };
-        let out = tokio::time::timeout(ACTION, work).await.map_err(|_| LinkError::Failed("the tablet did not answer in time".into()))??;
+        let out = tokio::time::timeout(limit, work).await.map_err(|_| LinkError::Failed("the tablet did not answer in time".into()))??;
         if out.code == Some(0) && out.stdout.starts_with("homecloud-link ") && out.stdout.trim_end().ends_with(" crashed") {
             self.crashed = true;
         }
@@ -1287,6 +1300,73 @@ impl Links {
         }
         self.save(device, &info)?;
         Ok(info)
+    }
+
+    /// One Vellum action on a linked tablet, under the tablet's hold (Busy while another action runs). `action` is
+    /// one of "vellum-state", "vellum-add", "vellum-del", "vellum-upgrade"; `arg` is a package name
+    /// (`^[A-Za-z0-9][A-Za-z0-9._+-]*$`, at most 64 bytes), "all" for vellum-upgrade only, or "" for vellum-state.
+    /// Anything else is Refused before a connection is made. The dispatcher's output comes back as it is; its last
+    /// line says Vellum's exit code (`code=`) and whether the interface runs (`ui=`).
+    // the package manager (src/mods/) calls it; until it lands, only the tests do
+    #[allow(dead_code)]
+    pub async fn vellum(&self, device: &str, action: &str, arg: &str) -> Result<Output, LinkError> {
+        let named = !arg.is_empty()
+            && arg.len() <= 64
+            && arg.as_bytes()[0].is_ascii_alphanumeric()
+            && arg.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b));
+        let writes = match action {
+            "vellum-state" if arg.is_empty() => false,
+            "vellum-add" | "vellum-del" if named && arg != "all" => true,
+            "vellum-upgrade" if named => true,
+            _ => return Err(LinkError::Refused("not a Vellum action of the link".into())),
+        };
+        let _held = self.hold(device)?;
+        let info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
+        let key = self.key(device)?;
+        let addr = resolve(&info.address).await?;
+        let mut conn = Conn::open(addr, Some(&Self::pinned(&info)?)).await?;
+        conn.key(&key).await?;
+        let result = async {
+            let (version, dispatcher, _) = status(&mut conn).await?;
+            if dispatcher < VELLUM_DISPATCHER {
+                return Err(LinkError::Outdated);
+            }
+            if !supported(&version) {
+                return Err(LinkError::Unsupported(version));
+            }
+            if !writes {
+                return conn.run_for("vellum-state", b"", VELLUM_READ).await;
+            }
+            // a recipe's hooks may stop and start the interface: not while it fails by itself
+            steady(&mut conn).await?;
+            let out = conn.run_for(&format!("{action} {arg}"), b"", VELLUM_WRITE).await?;
+            let last = out.stdout.lines().rev().find(|l| l.starts_with("homecloud-link vellum ")).unwrap_or("");
+            let ok = out.code == Some(0) && last.split_whitespace().any(|w| w == "code=0");
+            tracing::info!(target: "audit", "tablet link: {action} {arg} of device {device}: {}", if ok { "ok" } else { "failed" });
+            if out.code == Some(3) {
+                return Err(LinkError::Failing);
+            }
+            Ok(out)
+        }
+        .await;
+        // what the system and the pieces are now, for the tablet's page
+        if writes && result.is_ok() {
+            let system = conn.run("system", b"").await.ok().and_then(|o| system_of(&o.stdout));
+            let installed = pieces(&mut conn).await.ok();
+            if let Some(mut now) = self.info(device) {
+                if let Some(s) = system {
+                    now.system = s;
+                }
+                if let Some(i) = installed {
+                    now.installed = i;
+                }
+                if let Err(e) = self.save(device, &now) {
+                    tracing::warn!("tablet link: device {device}: the state after {action} was not kept: {e}");
+                }
+            }
+        }
+        conn.close().await;
+        result
     }
 
     /// Runs one of the link's actions on a linked tablet: its plan is checked, the tablet's software is one the link

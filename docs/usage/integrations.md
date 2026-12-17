@@ -18,6 +18,7 @@ sit beside the setting's name; longer ones are listed below it.
 |---|---|
 | WebDAV | Any WebDAV server, for example Nextcloud or ownCloud: `https://cloud.example.com/remote.php/dav/files/<user>/` |
 | FTP | An FTP server: `ftp.example.com:21`, `ftpes://ftp.example.com` for TLS on the same port, `ftps://ftp.example.com` for TLS on port 990. Active transfers if the server needs them |
+| NAS (SMB share) | A folder on a NAS or a Windows share, read only: its PDF and EPUB files to import (see below) |
 | Folder on the server | A folder on the server's machine (see below) |
 | Messaging webhook | Sends a page to an address of yours (see below) |
 | Calendar (ICS) | Shows the events of a calendar feed on the reMarkable |
@@ -45,6 +46,20 @@ integrations:
 
 `id` is any text that no other integration of the account uses; `path` is the folder as the server sees it (inside
 the container, so mount it into the container first). The integration cannot reach outside that folder.
+
+## NAS (SMB share)
+
+The server reads the share itself over SMB 2 or 3, so nothing is mounted on its machine. Enter the NAS's address
+(`nas.example.com`, `192.0.2.10`, or with a port, `192.0.2.10:4450`), the share's name, the folder in the share (empty
+for all of it), and a user of the NAS with its password; `DOMAIN\user` signs in to a domain. **Test connection** signs
+in and lists the folder, and says in a line what it found or why it cannot connect.
+
+The reMarkable lists the folder under **Import files**, with its subfolders and only its PDF and EPUB files, and
+imports from it; it never writes to the NAS, and it cannot reach outside the folder. Each step waits a few seconds at
+most, so a NAS that is off makes the reMarkable say so instead of waiting. A NAS that offers only SMB1 is refused: turn
+on SMB2 or SMB3 in its settings. The password is kept in the account's `.userprofile` like the other integrations'
+passwords; the web ui only shows that one is saved, and leaving the box empty when editing keeps it. The dot before the
+NAS's name says how its last test or use went.
 
 ## Dropbox, Google Drive and OneDrive
 

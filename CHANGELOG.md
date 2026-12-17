@@ -18,11 +18,17 @@ is out.
 
 ### New
 
+- **NAS (SMB share)** integration: the reMarkable imports PDF and EPUB files from a folder of a NAS share under
+  Import files, read only. The server speaks SMB 2 and 3 itself, so nothing is mounted; a NAS with only SMB1 is
+  refused. **Test connection** says in a line what it found or why it cannot connect, the dot before its name says how
+  the last test or use went, and the password stays on the server.
 - **Convert on the reMarkable itself:** `rm-convert`, a program that runs on the tablet, makes a notebook of a PDF
   and a PDF of a notebook from the tablet's own files, with no server and no Wi-Fi. Its **Convert** entry takes a
   whole selection in one go, without a wait for a sync between documents. The replaced form is kept on the tablet
   and comes back with the next convert. Notes sent from an Obsidian vault and documents the server converted before
   stay the server's: the menu asks the server which those are ([usage/convert.md](docs/usage/convert.md)).
+- The tablet link can read and run Vellum, the tablet's package manager, for the package manager in the web ui: its
+  state is read from Vellum's files, and add, remove and upgrade run one at a time under the link's guard.
 - **Automatic updates switch** on the tablet's page (OS): **Turn off** sets `AutoUpdate=false` in the tablet's
   settings after keeping a copy, stops the update service and reads both back; **Turn on** undoes it. Only on the
   owner's own confirmed press. The interface restarts under the guard while the line changes (dispatcher 20), as it
