@@ -299,22 +299,25 @@ reMarkable:
 
 - in Obsidian with the rMObsidian plugin, **Archive on the server** in a note's right-click menu or the command
   palette, for a sent note or a note made from a notebook;
-- on the reMarkable with rMObsidian's menu entry, **Archive to server** under **More**, for the held document or every selected one.
-  It asks this server at `/obsidian/api/archive` with the same token as the switch.
+- on the reMarkable, **Archive to server** under **More**, for the held document or every selected one: it is
+  this server's Home cloud patch's ([below](#the-home-cloud-panel-on-the-remarkable)), and asks this server at
+  `/api/v1/archive` with the tablet's token. A menu entry of rMObsidian's from before has its own, which asks at
+  `/obsidian/api/archive` with the switch's token; the Home cloud patch then hides its own.
 
 The note it came from or went to stays in the vault and no longer syncs; it is listed under **Removing**, **No longer
 synced**, where **Sync again** sends a new copy.
 
 ## Status and pause for the reMarkable
 
-Two more addresses answer a patch on the reMarkable, such as a panel in its cloud settings:
+Two more addresses answer a patch on the reMarkable, such as a panel in its cloud settings. Each takes the tablet's
+token of the Home cloud patch, or the switch's token, as `Authorization: Bearer <token>`:
 
 - `GET /api/v1/status` (also `/obsidian/api/status`) answers `{"ok": true, "version": "..."}` to anyone, and nothing
-  about an account. With the switch's token as `Authorization: Bearer <token>` it adds `"paused"`: whether
-  **Pause everything** is on. A token the server refuses gets 401.
-- `POST /obsidian/api/pause` with `{"paused": true}` or `{"paused": false}` and the same token turns **Pause
+  about an account. With a token, for an account with a vault, it adds `"paused"`: whether **Pause everything** is
+  on. A token the server refuses gets 401.
+- `POST /api/v1/pause` (also `/obsidian/api/pause`) with `{"paused": true}` or `{"paused": false}` turns **Pause
   everything** on or off, as the Obsidian settings do, and answers `{"ok": true, "paused": ...}`. The log says it was
-  asked for from the reMarkable.
+  asked for from the reMarkable. An account without a vault gets 404.
 
 ## From the reMarkable into the vault's inbox
 
@@ -353,7 +356,8 @@ A vault the server cannot read, for example after the passphrase changed, is ref
 ## The Home cloud panel on the reMarkable
 
 [`tablet/homecloud-3.29.qmd`](../../tablet/homecloud-3.29.qmd) changes the reMarkable's **Settings**, **Cloud**,
-for software 3.29.1 with [xovi](https://github.com/asivery/xovi) and its qt-resource-rebuilder. The page reads:
+for software 3.29.1 with [xovi](https://github.com/asivery/xovi) and its qt-resource-rebuilder, and adds **Archive to
+server** under **More** for held documents. It needs no Obsidian piece on the tablet. The page reads:
 
 1. **Home cloud**: the reMarkable's own **Cloud connection** panel under this name, its **Check sync** button
    labelled **Sync now**. What the button does and the sync result it shows stay the reMarkable's. Its description
@@ -369,15 +373,16 @@ for software 3.29.1 with [xovi](https://github.com/asivery/xovi) and its qt-reso
    sync 2 min ago`; also `syncing`, `cannot reach Paprika`, that Paprika refused the login or asked for fewer
    requests, or `starting`. It has no switch.
 
-The page reads the address and token of the menu entry's `config.qml`; without that file the panel keeps the
+The page and **Archive to server** read the address and the tablet's token from
+`/home/root/.config/homecloud/config.qml`, which the [tablet link](../remarkable/tablet-link.md) writes with the
+patches; a tablet set up before reads rMObsidian's `config.qml` instead. Without either the panel keeps the
 reMarkable's own description. **Obsidian sync** shows only when the server answers with the account's Obsidian
-state, which only an account with a linked vault has: the menu's token is made on the Obsidian page. **Paprika
-sync** shows only for an account that also has Paprika connected; the server says only which state it is in, never
-anything of the Paprika account.
+state, which only an account with a linked vault has. **Paprika sync** shows only for an account that also has
+Paprika connected; the server says only which state it is in, never anything of the Paprika account.
 
 The page asks the server (`GET /api/v1/status` with the token) when it opens and every 30 seconds while it stays
-open. To install it, copy it next to
-the menu entry's patch and restart xovi:
+open. The link's **Install patches** installs it with its `config.qml`; by hand, copy it into qt-resource-rebuilder's
+folder and restart xovi:
 
 ```sh
 scp homecloud-3.29.qmd root@10.11.99.1:/home/root/xovi/exthome/qt-resource-rebuilder/

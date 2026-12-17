@@ -1977,3 +1977,70 @@ async fn a_copy_left_by_an_earlier_switch_does_not_stop_the_next() {
     assert_eq!(docs(&st), [(pdf_id.clone(), "pdf".to_string())], "{:?}", e.log);
     assert!(!e.log.iter().any(|l| l.contains("already exists") || l.contains("did not go through")), "{:?}", e.log);
 }
+
+/// The cloud patches' own token: the Home cloud page and Archive to server of a tablet still paired with the account,
+/// with no Obsidian sync; nothing else.
+#[tokio::test]
+async fn the_cloud_patches_token_shows_the_cloud_and_archives_without_obsidian() {
+    use serde_json::{json, Value};
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = crate::config::Config::for_tests();
+    cfg.data_dir = dir.path().to_path_buf();
+    let app = crate::api::App::new(Arc::new(cfg)).unwrap();
+    let uid = "cloudonly";
+    let device = "RM03A0000000000";
+    app.st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    app.st.create_empty_root(uid).unwrap();
+    app.db.device_paired(uid, device, "a tablet").unwrap();
+    let token = "c".repeat(40);
+    let info = crate::link::LinkInfo { linked: true, cloud_token: crate::link::proxy::sha256(token.as_bytes()), cloud_uid: uid.into(), ..Default::default() };
+    std::fs::create_dir_all(dir.path().join("tablets").join(device)).unwrap();
+    app.links.save(device, &info).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = crate::api::router(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let http = reqwest::Client::new();
+    let ask = |post: Option<Value>, path: &'static str, token: String| {
+        let (http, base) = (http.clone(), base.clone());
+        async move {
+            let rq = match post {
+                Some(body) => http.post(format!("{base}{path}")).json(&body),
+                None => http.get(format!("{base}{path}")),
+            };
+            let r = rq.bearer_auth(token).send().await.unwrap();
+            let code = r.status().as_u16();
+            (code, r.text().await.unwrap())
+        }
+    };
+
+    // the server and nothing of an integration the account does not have
+    let (code, said) = ask(None, "/api/v1/status", token.clone()).await;
+    let v: Value = serde_json::from_str(&said).unwrap();
+    assert!(code == 200 && v["ok"] == json!(true) && v.get("livesync").is_none() && v.get("paprika").is_none() && v.get("paused").is_none(), "{said}");
+    // no Obsidian sync to pause
+    assert_eq!(ask(Some(json!({"paused": true})), "/api/v1/pause", token.clone()).await.0, 404);
+    // a document goes to the server's archive
+    let ink = std::fs::read(format!("{}/tests/fixtures/rm6/writing_tools.rm", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let doc = app.st.create_from_rmdoc(uid, "", &notebook_zip("eeeeeeee-0000-4000-8000-000000000001", "Sketch", "", &ink), None).unwrap();
+    let (code, said) = ask(Some(json!({"id": format!("{{{}}}", doc.id)})), "/api/v1/archive", token.clone()).await;
+    assert_eq!(code, 200, "{said}");
+    assert_eq!(app.db.archive_list(uid).unwrap().len(), 1);
+    // again: the server no longer has it in the account
+    let (code, said) = ask(Some(json!({"id": doc.id})), "/api/v1/archive", token.clone()).await;
+    assert!(code == 404 && said.contains("not seen"), "{said}");
+    // nothing answers with the token, and a wrong one is refused
+    for (_, said) in [ask(None, "/api/v1/status", "x".repeat(40)).await, ask(Some(json!({"id": "x"})), "/api/v1/archive", "x".repeat(40)).await] {
+        assert!(!said.contains(&token));
+    }
+    assert_eq!(ask(None, "/api/v1/status", "x".repeat(40)).await.0, 401);
+    assert_eq!(ask(Some(json!({"id": doc.id})), "/api/v1/archive", token[..39].to_string()).await.0, 401);
+    // nor does it reach the sync API, or rMObsidian's switch
+    assert_eq!(ask(Some(json!({"id": doc.id, "to": "pdf"})), "/obsidian/api/switch", token.clone()).await.0, 401);
+    assert!(ask(None, "/doc/v2/files", token.clone()).await.0 >= 400);
+    // a tablet removed from the account: its token stops working at once, and is forgotten
+    app.db.remove_device(uid, device).unwrap();
+    assert_eq!(ask(None, "/api/v1/status", token.clone()).await.0, 401);
+    app.links.drop_cloud_token(device);
+    assert!(app.links.info(device).unwrap().cloud_token.is_empty() && app.links.cloud_user(&token).is_none());
+}

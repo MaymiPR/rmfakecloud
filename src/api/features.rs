@@ -134,6 +134,7 @@ async fn remove_device(State(app): State<S>, web: Web, Path(id): Path<String>) -
     }
     match app.db.remove_device(&web.uid, &id) {
         Ok(_) => {
+            app.links.drop_cloud_token(&id);
             app.events.publish(&web.uid, "device.unpaired", json!({ "device": id }));
             status(StatusCode::OK)
         }

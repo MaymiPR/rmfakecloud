@@ -33,13 +33,13 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 14;
+pub const DISPATCHER_VERSION: u32 = 15;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
-/// the integrations' clients, 13 keeps a crash of the interface on its way out from rebooting the tablet, and 14
-/// clears the masks of a run that was killed before it could.
-pub const CURRENT_DISPATCHER: u32 = 14;
+/// the integrations' clients, 13 keeps a crash of the interface on its way out from rebooting the tablet, 14 clears
+/// the masks of a run that was killed before it could, and 15 writes the cloud patches' own config.qml.
+pub const CURRENT_DISPATCHER: u32 = 15;
 /// The oldest dispatcher a link still works with: Check link and Fetch templates need no more. An action that needs
 /// a newer one says so (`Action::needs`).
 const OLDEST_DISPATCHER: u32 = 2;
@@ -194,6 +194,28 @@ pub struct Input {
     /// tablet kept the file, so the client on the tablet and the token kept here never disagree.
     pub config: String,
     pub keep: Option<Keep>,
+    /// The address the tablet reaches this server at, for the cloud patches' config.qml, and the account it is for.
+    pub cloud_url: String,
+    pub uid: String,
+}
+
+/// The cloud patches' own settings on the tablet: this server's address and the tablet's token for the Home cloud page
+/// and Archive to server, which can do nothing else.
+pub const CLOUD_CONFIG: &str = "/home/root/.config/homecloud/config.qml";
+
+fn cloud_config_step() -> Step {
+    Step::Write { path: CLOUD_CONFIG.into(), what: "this server's address and a new token for the Home cloud page and Archive to server; the token before stops working".into() }
+}
+
+/// A new token for the cloud patches, and the config.qml that carries it.
+fn cloud_config(url: &str) -> (Zeroizing<String>, Zeroizing<String>) {
+    let token: Zeroizing<String> = {
+        use rand::Rng;
+        let mut rng = rand::rngs::OsRng;
+        Zeroizing::new((0..40).map(|_| rng.sample(rand::distributions::Alphanumeric) as char).collect())
+    };
+    let qml = Zeroizing::new(format!("import QtQuick 2.5\n\nQtObject {{\n    property string url: \"{}\"\n    property string token: \"{}\"\n}}\n", url.trim_end_matches('/'), token.as_str()));
+    (token, qml)
 }
 
 /// Makes the new token of a config.qml the one that works.
@@ -263,15 +285,16 @@ impl Action {
             // dispatcher 7 writes a file only when it arrived whole; 13 keeps a crash of the interface on its way out
             // from rebooting the tablet, and 14 clears what a killed run left of that, so every action that starts the
             // interface needs it
-            Action::InstallPatches => 7,
             Action::FetchFonts => 8,
-            Action::Restart | Action::Reapply | Action::Pair | Action::InstallTripletap | Action::InstallObsidian | Action::InstallPaprika => 14,
+            Action::Restart | Action::Reapply | Action::InstallTripletap | Action::InstallObsidian | Action::InstallPaprika => 14,
+            // 15 writes the cloud patches' own config.qml, which both write with the patches
+            Action::InstallPatches | Action::Pair => 15,
         }
     }
 
     /// What the action does, with the address the proxy is given.
     pub fn plan_for(self, upstream: &str) -> Plan {
-        let patches = || crate::tablet::PATCHES.iter().map(|(name, _)| Step::Write { path: format!("{XOVI_PATCHES}/{name}"), what: "this server's patch".into() });
+        let patches = || crate::tablet::PATCHES.iter().map(|(name, _)| Step::Write { path: format!("{XOVI_PATCHES}/{name}"), what: "this server's patch".into() }).chain([cloud_config_step()]);
         match self {
             Action::Pair => Plan {
                 action: self.name(),
@@ -310,6 +333,7 @@ impl Action {
                 steps: crate::tablet::PATCHES
                     .iter()
                     .map(|(name, _)| Step::Write { path: format!("{XOVI_PATCHES}/{name}"), what: "this server's patch, loaded at the next restart of the interface".into() })
+                    .chain([cloud_config_step()])
                     .collect(),
             },
             Action::Restart => Plan {
@@ -770,6 +794,11 @@ pub struct LinkInfo {
     pub obsidian: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub paprika: String,
+    /// The sha256 of the cloud patches' token on the tablet, and the account it is for; empty when it has none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cloud_token: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cloud_uid: String,
 }
 
 impl LinkInfo {
@@ -782,6 +811,11 @@ impl LinkInfo {
         let gone = (chrono::Utc::now() - at.with_timezone(&chrono::Utc)).num_seconds().max(0) as u64;
         crate::state::CODE_VALIDITY.as_secs().checked_sub(gone).filter(|&left| left > 0)
     }
+}
+
+/// Whether two strings of the same kind are equal, in a time that depends only on their length.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
 /// Whether a link's id is one made before pairing.
@@ -848,7 +882,7 @@ impl Links {
         serde_json::from_slice(&data).ok()
     }
 
-    fn save(&self, device: &str, info: &LinkInfo) -> Result<(), LinkError> {
+    pub(crate) fn save(&self, device: &str, info: &LinkInfo) -> Result<(), LinkError> {
         let data = serde_json::to_vec_pretty(info).map_err(|e| LinkError::Failed(e.to_string()))?;
         crate::storage::write_atomic(&self.folder(device).join("link.json"), &data).map_err(|e| LinkError::Failed(format!("cannot keep the link: {e}")))
     }
@@ -1065,6 +1099,10 @@ impl Links {
         if matches!(action, Action::Pair | Action::Reapply) && (input.upstream.is_empty() || crate::tablet::redirected(&input.upstream)) {
             return Err(LinkError::Refused("this server has no address the proxy can pass on to: open the web ui at its address on your network".into()));
         }
+        // the cloud patches go with their config.qml: refused before anything is written without what it says
+        if matches!(action, Action::InstallPatches | Action::Pair) && (input.cloud_url.is_empty() || input.uid.is_empty()) {
+            return Err(LinkError::Refused("this server has no address for the tablet's Home cloud page".into()));
+        }
         let key = self.key(device)?;
         let addr = resolve(&info.address).await?;
         let mut conn = Conn::open(addr, Some(&Self::pinned(&info)?)).await?;
@@ -1099,7 +1137,11 @@ impl Links {
                         .map_err(|e| LinkError::Failed(e.to_string()))?
                         .map_err(LinkError::Failed)
                 }
-                Action::InstallPatches => Ok(serde_json::json!({ "written": patch(&mut conn).await? })),
+                Action::InstallPatches => {
+                    let mut written = patch(&mut conn).await?;
+                    written.push(self.cloud_token(&mut conn, device, &mut info, input).await?);
+                    Ok(serde_json::json!({ "written": written }))
+                }
                 Action::Pair if info.pairing_left().is_some() => {
                     // Pair again while its code works: the proxy and the patches are in place and the pairing patch
                     // reads the file each second, so only a new code is written, and nothing restarts
@@ -1118,11 +1160,16 @@ impl Links {
                     // the installer first: without it the tablet cannot reach this server, so nothing else is written
                     let delivered = deliver_installer(&mut conn, &info.board).await?;
                     // without xovi the patches are left out, and the code is typed on the tablet
-                    let written = match patch(&mut conn).await {
+                    let mut written = match patch(&mut conn).await {
                         Ok(w) => w,
                         Err(LinkError::Failed(e)) if e.contains("is not installed") => Vec::new(),
                         Err(e) => return Err(e),
                     };
+                    let typed = written.is_empty();
+                    // the patches' own settings, with them
+                    if !typed {
+                        written.push(self.cloud_token(&mut conn, device, &mut info, input).await?);
+                    }
                     write_code(&mut conn, &input.code).await?;
                     // a tablet that still holds a device token thinks it is paired: it is disconnected on the tablet first
                     let token = has_token(&mut conn).await;
@@ -1130,11 +1177,11 @@ impl Links {
                     // done: the page waits for the tablet while the code works
                     info.pair_code = input.code.clone();
                     info.pair_at = crate::util::now_rfc3339nano();
-                    info.pair_typed = written.is_empty();
+                    info.pair_typed = typed;
                     info.pair_token = token;
                     self.save(device, &info)?;
                     Ok(serde_json::json!({
-                        "written": written, "code": input.code, "typed": written.is_empty(), "installer": delivered,
+                        "written": written, "code": input.code, "typed": typed, "installer": delivered,
                         "upstream": input.upstream, "mods": mods, "token": token,
                     }))
                 }
@@ -1231,6 +1278,45 @@ impl Links {
             }
             v
         })
+    }
+
+    /// The cloud patches' config.qml onto the tablet with a new token, which works from then on; the one before stops
+    /// working. Only its sha256 is kept here, with the account it is for. Answers the path it was written to.
+    async fn cloud_token(&self, conn: &mut Conn, device: &str, info: &mut LinkInfo, input: &Input) -> Result<String, LinkError> {
+        let (token, qml) = cloud_config(&input.cloud_url);
+        client_file(conn, "homecloud/config.qml", qml.as_bytes()).await?;
+        info.cloud_token = proxy::sha256(token.as_bytes());
+        info.cloud_uid = input.uid.clone();
+        self.save(device, info)?;
+        tracing::info!(target: "audit", "tablet link: device {device}: a new token for the Home cloud page; the one before no longer works");
+        Ok(CLOUD_CONFIG.into())
+    }
+
+    /// The tablet and the account a token of the cloud patches is for. Every link's token is compared, each in
+    /// constant time, so how long it takes says nothing of how much of a token was right.
+    pub fn cloud_user(&self, token: &str) -> Option<(String, String)> {
+        if token.len() < 32 {
+            return None;
+        }
+        let hash = proxy::sha256(token.as_bytes());
+        let mut found = None;
+        for (device, info) in self.all() {
+            if !info.cloud_token.is_empty() && same(info.cloud_token.as_bytes(), hash.as_bytes()) && found.is_none() && !unpaired(&device) && !info.cloud_uid.is_empty() {
+                found = Some((device, info.cloud_uid));
+            }
+        }
+        found
+    }
+
+    /// Forgets the cloud patches' token of a tablet: it is unpaired.
+    pub fn drop_cloud_token(&self, device: &str) {
+        if let Some(mut info) = self.info(device).filter(|i| !i.cloud_token.is_empty()) {
+            info.cloud_token.clear();
+            info.cloud_uid.clear();
+            if self.save(device, &info).is_ok() {
+                tracing::info!(target: "audit", "tablet link: device {device} is unpaired: its Home cloud token no longer works");
+            }
+        }
     }
 
     /// Takes the key off the tablet, then forgets the link. When the tablet cannot be reached the link is forgotten

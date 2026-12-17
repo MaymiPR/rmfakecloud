@@ -573,13 +573,29 @@ async fn the_patches_are_installed_and_the_interface_restarts_only_within_the_li
     let plan = Action::InstallPatches.plan();
     assert!(plan.check().is_ok());
     let paths: Vec<String> = plan.steps.iter().map(|s| match s { Step::Write { path, .. } => path.clone(), _ => panic!("{s:?}") }).collect();
-    assert_eq!(paths, [format!("{XOVI_PATCHES}/homecloud-3.29.qmd"), format!("{XOVI_PATCHES}/pairing-3.29.qmd")]);
+    assert_eq!(paths, [format!("{XOVI_PATCHES}/homecloud-3.29.qmd"), format!("{XOVI_PATCHES}/pairing-3.29.qmd"), super::CLOUD_CONFIG.to_string()]);
 
-    let result = links.run(DEVICE, Action::InstallPatches, &Input::default()).await.unwrap();
-    assert_eq!(result["written"].as_array().unwrap().len(), 2);
+    // the cloud patches' config.qml needs this server's address and an account
+    assert!(matches!(links.run(DEVICE, Action::InstallPatches, &Input::default()).await.unwrap_err(), LinkError::Refused(_)));
+    let cloud = Input { cloud_url: "https://cloud.example.com/".into(), uid: "admin".into(), ..Input::default() };
+    let result = links.run(DEVICE, Action::InstallPatches, &cloud).await.unwrap();
+    assert_eq!(result["written"].as_array().unwrap().len(), 3);
+    // the patches' own config.qml: the address and a token, which only its sha256 here knows, for the account
+    let token = {
+        let st = state.lock().unwrap();
+        let (_, qml) = st.clients.iter().find(|(n, _)| n == "homecloud/config.qml").expect("the config.qml is written");
+        let qml = String::from_utf8(qml.clone()).unwrap();
+        assert!(qml.contains("property string url: \"https://cloud.example.com\""), "{qml}");
+        qml.split("token: \"").nth(1).unwrap().split('"').next().unwrap().to_string()
+    };
+    assert!(token.len() >= 32 && !result.to_string().contains(&token) && !std::fs::read_to_string(data.path().join(DEVICE).join("link.json")).unwrap_or_default().contains(&token));
+    assert_eq!(links.cloud_user(&token), Some((DEVICE.to_string(), "admin".to_string())));
+    // installed again: a new token, and the one before no longer works
+    links.run(DEVICE, Action::InstallPatches, &cloud).await.unwrap();
+    assert!(links.cloud_user(&token).is_none());
     {
         let st = state.lock().unwrap();
-        assert_eq!(st.patches.len(), 2);
+        assert_eq!(st.patches.len(), 4);
         for ((name, body), (want, text)) in st.patches.iter().zip(crate::tablet::PATCHES) {
             assert_eq!((name.as_str(), body.as_str()), (*want, *text));
         }
@@ -628,7 +644,7 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
 
     let plan = Action::Pair.plan_for("http://192.0.2.10:3000");
     assert!(plan.check().is_ok(), "{plan:?}");
-    let input = Input { code: "abcdefgh".into(), upstream: "http://192.0.2.10:3000".into(), ..Input::default() };
+    let input = Input { code: "abcdefgh".into(), upstream: "http://192.0.2.10:3000".into(), cloud_url: "https://cloud.example.com".into(), uid: "admin".into(), ..Input::default() };
     // an address the proxy answers for itself is refused before anything is written
     let bad = Input { upstream: "https://local.appspot.com".into(), ..Input::default() };
     assert!(matches!(links.run(&id, Action::Pair, &bad).await, Err(LinkError::Refused(_))));
@@ -650,7 +666,7 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     // the tablet has the pinned installer already: it is not downloaded or written again
     state.lock().unwrap().installer = super::proxy::for_board("reMarkable Chiappa").unwrap().1.to_string();
     let result = links.run(&id, Action::Pair, &input).await.unwrap();
-    assert_eq!(result["written"].as_array().unwrap().len(), 2);
+    assert_eq!(result["written"].as_array().unwrap().len(), 3, "the patches and their config.qml");
     assert_eq!(result["installer"], false);
     assert_eq!(result["token"], true, "Pair says the tablet still holds a device token");
     {
@@ -758,7 +774,7 @@ async fn a_link_with_the_older_dispatcher_keeps_working_and_asks_again_for_the_n
     assert!(linked.linked && linked.dispatcher == 2);
     let templates = data.path().join("templates");
     assert!(links.run(DEVICE, Action::FetchTemplates, &Input { templates, ..Input::default() }).await.is_ok());
-    assert_eq!(links.run(DEVICE, Action::InstallPatches, &Input::default()).await.unwrap_err(), LinkError::Outdated);
+    assert_eq!(links.run(DEVICE, Action::InstallPatches, &Input { cloud_url: "https://cloud.example.com".into(), uid: "admin".into(), ..Input::default() }).await.unwrap_err(), LinkError::Outdated);
     assert!(state.lock().unwrap().patches.is_empty());
     // dispatcher 3 to 9 listed no templates: linking again is asked for
     let (address, _) = tablet_with(host_key(2), "SSH-2.0-dropbear_2025.89", false, 9).await;
@@ -1104,7 +1120,16 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     }
     let (code, _, _) = run_with(&format!("client-file rmpaprika/config.qml {}", super::proxy::sha256(config)), "", b"other");
     assert_eq!(code, Some(4));
-    for name in ["rmobsidian/../../.ssh/authorized_keys", "rmpaprika/other.qml", "../link.sh"] {
+    // the cloud patches' own config.qml, which only this server's key may write and unlink takes away
+    let (code, _, _) = run_with(&format!("client-file homecloud/config.qml {}", super::proxy::sha256(config)), "", config);
+    assert_eq!(code, Some(0));
+    assert_eq!(std::fs::read(at("home/root/.config/homecloud/config.qml")).unwrap(), config);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(at("home/root/.config/homecloud/config.qml")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    for name in ["rmobsidian/../../.ssh/authorized_keys", "rmpaprika/other.qml", "../link.sh", "homecloud/pair-code", "homecloud/other.qml"] {
         assert_eq!(run_with(&format!("client-file {name} {}", super::proxy::sha256(b"x")), "", b"x").0, Some(2), "{name}");
     }
     // the app for AppLoad only where AppLoad is
@@ -1122,6 +1147,10 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert!(!at("masked").exists());
     let (code, said, _) = run("proxy http://192.0.2.10:3000", "");
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link proxy installed none"));
+    // unlinked: the cloud patches' token goes with the key, the integrations' files stay
+    assert!(at("home/root/.config/homecloud/config.qml").exists());
+    assert_eq!(run("unlink", "").1, "homecloud-link unlinked");
+    assert!(!at("home/root/.config/homecloud/config.qml").exists() && at("home/root/.config/rmpaprika/config.qml").exists());
 }
 
 #[tokio::test]

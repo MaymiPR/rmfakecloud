@@ -1,17 +1,26 @@
-; Home cloud: the reMarkable's Settings, Cloud, for a tablet that syncs with rmfakecloud-rs. The reMarkable's own
+; Home cloud: the reMarkable's Settings, Cloud, for a tablet that syncs with rmfakecloud-rs, and "Archive to server"
+; in the More menu of the bar that appears when you hold documents in the list. The reMarkable's own
 ; "Cloud connection" panel is titled "Home cloud", its "Check sync" button "Sync now", and its description is the
 ; server's line ("rmfakecloud: online (1.1.0, 450659f)"); what the button does and the result it shows stay the
 ; reMarkable's. While the reMarkable syncs it reads "rmfakecloud: syncing (...)". Under it, a panel "Obsidian sync"
 ; says how the server's Obsidian sync stands and holds its switch (on while it runs, off while it is paused), and a
-; panel "Paprika sync" how the Paprika sync stands. Each shows only when the account has that sync set up.
+; panel "Paprika sync" how the Paprika sync stands. Each shows only when the server says the account has that sync.
+; "Archive to server" takes the selected documents off the reMarkable, one after the other; they wait on the server's
+; Archive page, where Restore brings them back. One notice at the end counts them.
 ;
 ; For reMarkable software 3.29.1.0 only. Needs xovi with qt-resource-rebuilder.
 ; Install: copy this file to /home/root/xovi/exthome/qt-resource-rebuilder/ and restart xovi.
 ; Remove:  delete the file and restart xovi.
 ;
-; The server's address and token are those of the Obsidian menu entry, read from
-; /home/root/.config/rmobsidian/config.qml (the web ui's Obsidian page makes it). Without that file the panel keeps
-; the reMarkable's own description.
+; The server's address and the tablet's token are read from /home/root/.config/homecloud/config.qml, which the
+; server's tablet link writes with the patches (url: the server's address; token: good for this page and Archive to
+; server only). A tablet set up before reads rMObsidian's /home/root/.config/rmobsidian/config.qml instead. Without
+; either the panel keeps the reMarkable's own description and Archive to server says to check the settings.
+;
+; Pieces other patches may use, defined here once: in ActionHeader.qml, homeCloudWorker (tell, syncNow, allHere,
+; listed, settings, and begin, which runs a step for one document after the other and a finish at the end); in
+; MyFilesMoreFoldout.qml, homeCloudMenu (ids, plain, worker, drawWith). While a patch of rMObsidian's from before
+; this split still has its own "Archive to server" (the id rmArchiveItem), this one stays hidden, so the menu has one.
 ;
 ; Hook points, checked against 3.29.1's Cloud.qml: Item#root > ScrollArea#flickable > Item#itemWrapper > ColumnLayout,
 ; whose children are the Connect information, the panel "Cloud connection" (ArkControls.Panel with the id syncPanel),
@@ -35,8 +44,9 @@ AFFECT /qml/device/view/settings/Cloud.qml
                         Item {
                             id: homeCloud
 
-                            // the menu entry's address and token, copied out of its config.qml
+                            // the server's address, the path its answers are under and the token, copied out of config.qml
                             property string url: ""
+                            property string base: ""
                             property string token: ""
                             property bool loaded: false
                             // false from the moment the page is torn down: nothing is asked or changed after that
@@ -55,24 +65,28 @@ AFFECT /qml/device/view/settings/Cloud.qml
                             visible: false
                             Layout.preferredHeight: 0
 
-                            // reads the settings once; the object made from config.qml is gone again at once
+                            // reads the settings once: the cloud patches' own, else rMObsidian's from before; the
+                            // object made from config.qml is gone again at once
                             function loadSettings() {
                                 if (loaded) return url !== "";
                                 loaded = true;
-                                var component = Qt.createComponent("file:///home/root/.config/rmobsidian/config.qml");
-                                if (component.status !== Component.Ready) {
-                                    console.log("Home cloud: " + component.errorString());
-                                    return false;
+                                var files = [["file:///home/root/.config/homecloud/config.qml", "/api/v1"], ["file:///home/root/.config/rmobsidian/config.qml", "/api"]];
+                                for (var i = 0; i < files.length; i++) {
+                                    var component = Qt.createComponent(files[i][0]);
+                                    if (component.status !== Component.Ready) continue;
+                                    var s = component.createObject(null);
+                                    if (!s) continue;
+                                    var u = s.url ? String(s.url) : "";
+                                    var t = s.token ? String(s.token) : "";
+                                    s.destroy();
+                                    if (!u || !t) continue;
+                                    token = t;
+                                    base = u + files[i][1];
+                                    url = u;
+                                    return true;
                                 }
-                                var s = component.createObject(null);
-                                if (!s) return false;
-                                var u = s.url ? String(s.url) : "";
-                                var t = s.token ? String(s.token) : "";
-                                s.destroy();
-                                if (!u || !t) return false;
-                                token = t;
-                                url = u;
-                                return true;
+                                console.log("Home cloud: no config.qml");
+                                return false;
                             }
 
                             function ask(method, path, body, done) {
@@ -87,7 +101,7 @@ AFFECT /qml/device/view/settings/Cloud.qml
                                     try { answer = JSON.parse(xhr.responseText); } catch (e) {}
                                     done(xhr.status, answer);
                                 };
-                                xhr.open(method, url + path);
+                                xhr.open(method, base + path);
                                 xhr.setRequestHeader("Authorization", "Bearer " + token);
                                 if (body) xhr.setRequestHeader("Content-Type", "application/json");
                                 xhr.send(body ? JSON.stringify(body) : null);
@@ -95,7 +109,7 @@ AFFECT /qml/device/view/settings/Cloud.qml
 
                             function refresh() {
                                 if (!alive || !loadSettings() || busy) return;
-                                ask("GET", "/api/status", null, function (code, answer) {
+                                ask("GET", "/status", null, function (code, answer) {
                                     if (code === 200 && answer && answer.ok) {
                                         server = "online";
                                         version = (answer.version || "") + (answer.revision ? ", " + answer.revision : "");
@@ -113,7 +127,7 @@ AFFECT /qml/device/view/settings/Cloud.qml
                             function setPaused(to) {
                                 if (!alive || !loadSettings() || busy) return;
                                 busy = true;
-                                ask("POST", "/api/pause", { "paused": to }, function (code, answer) {
+                                ask("POST", "/pause", { "paused": to }, function (code, answer) {
                                     busy = false;
                                     if (code === 200 && answer && answer.ok) paused = answer.paused === true;
                                     refresh();
@@ -228,6 +242,380 @@ AFFECT /qml/device/view/settings/Cloud.qml
                     }
                 END TRAVERSE
             END TRAVERSE
+        END TRAVERSE
+    END TRAVERSE
+END AFFECT
+
+; The More menu is made when it opens and is gone when it closes, so what outlasts a tap lives in the bar that holds
+; it: one worker that runs a step for one document after the other. Hook points, checked against 3.29.1's
+; ActionHeader.qml (HeaderContainer#actionHeader, its notificationQueue, selection, explorer and cancel()) and
+; MyFilesMoreFoldout.qml (FoldoutOverlay#root > ColumnLayout of ArkControls.FoldoutItem, the reMarkable's archive
+; entries last). The way a document's icon is set and the open list is walked follows rMObsidian's menu patch, which
+; was written after createDocumentFromPages and duplicateAnnotatedPages by Mitchell Scott
+; (github.com/rmitchellscott/xovi-qmd-extensions, GPL-3.0-only).
+AFFECT /qml/device/view/navigator/ActionHeader.qml
+    TRAVERSE HeaderContainer#actionHeader
+        LOCATE AFTER ALL
+        INSERT {
+            // Runs a lot of documents one at a time: step(id, settle) is called for each, and the next one only once
+            // settle(went, reason) was called for the one before; finish(good, bad, why, total) at the end, with the
+            // first reason of those that did not go. A step that waits for something may tick() each second while
+            // ticking is true. Archive to server is this patch's own lot; other patches may run theirs through it.
+            Timer {
+                id: homeCloudWorker
+
+                property string what: ""
+                property var left: []
+                property int total: 0
+                property int good: 0
+                property int bad: 0
+                property string why: ""
+                property bool busy: false
+                property var step: null
+                property var done: null
+                // a step's own tick, called each second while it is set
+                property var ticker: null
+
+                // the reMarkable's own notice, in the quiet style it uses for "N items were duplicated"; the plain
+                // one where that style cannot be named from here
+                function tell(text) {
+                    try {
+                        actionHeader.notificationQueue.enqueue({ "text": text, "style": Notification.Secondary });
+                    } catch (e) {
+                        try { actionHeader.notificationQueue.enqueue({ "text": text }); } catch (e2) {}
+                    }
+                }
+
+                // the reMarkable's own "Check sync" (Settings, Cloud), so what the server changed arrives without
+                // waiting for the next sync; skipped while a check runs, as that page does
+                function syncNow() {
+                    try {
+                        if (!DocumentSync.syncChecker.running) DocumentSync.syncChecker.startCheck();
+                        return;
+                    } catch (e) {
+                        console.log("Home cloud: no sync check from the bar: " + e);
+                    }
+                    try {
+                        var made = Qt.createQmlObject("import QtQuick; import com.remarkable; import xofm.bindings.qt; QtObject { function check() { if (!DocumentSync.syncChecker.running) DocumentSync.syncChecker.startCheck(); } }", homeCloudWorker);
+                        made.check();
+                        made.destroy();
+                    } catch (e2) {
+                        console.log("Home cloud: no sync check: " + e2);
+                    }
+                }
+
+                // true when every selected document is on the reMarkable (none is in the cloud only)
+                function allHere() {
+                    try {
+                        return actionHeader.selection.selectionLocalityCount(ISelectiveSync.Locality.RemoteOnly) === 0;
+                    } catch (e) {
+                        return true;
+                    }
+                }
+
+                // every entry of the open list, as the list names it; empty when the list's model cannot be walked
+                function listed() {
+                    var out = [];
+                    try {
+                        var made = Qt.createQmlObject("import QtQuick; import QtQml; Instantiator { active: false; delegate: QtObject { property var entryId: model.id } }", homeCloudWorker);
+                        made.model = actionHeader.explorer.entityListModel;
+                        made.active = true;
+                        for (var i = 0; i < made.count; i++) {
+                            var one = made.objectAt(i);
+                            if (one && one.entryId !== undefined && one.entryId !== null) out.push(one.entryId);
+                        }
+                        made.active = false;
+                        made.destroy();
+                    } catch (e) {
+                        console.log("Home cloud: the open list was not read: " + e);
+                    }
+                    return out;
+                }
+
+                // the server's address, the path its answers are under and the tablet's token: the cloud patches'
+                // own config.qml, else rMObsidian's from before; null without either
+                function settings() {
+                    var files = [["file:///home/root/.config/homecloud/config.qml", "/api/v1"], ["file:///home/root/.config/rmobsidian/config.qml", "/api"]];
+                    for (var i = 0; i < files.length; i++) {
+                        var component = Qt.createComponent(files[i][0]);
+                        if (component.status !== Component.Ready) continue;
+                        var s = component.createObject(null);
+                        if (!s) continue;
+                        var found = s.url && s.token ? { "base": String(s.url) + files[i][1], "token": String(s.token) } : null;
+                        s.destroy();
+                        if (found) return found;
+                    }
+                    return null;
+                }
+
+                // false while an earlier lot is still under way; missed counts selected documents that cannot go,
+                // with missedWhy
+                function begin(kind, ids, stepFn, finishFn, missed, missedWhy) {
+                    if (busy) return false;
+                    what = kind;
+                    left = ids.slice();
+                    total = ids.length + (missed ? missed : 0);
+                    good = 0;
+                    bad = missed ? missed : 0;
+                    why = missed ? String(missedWhy) : "";
+                    step = stepFn;
+                    done = finishFn;
+                    busy = true;
+                    console.log("Home cloud: " + kind + " of " + total);
+                    next();
+                    return true;
+                }
+
+                function settle(went, reason) {
+                    ticker = null;
+                    stop();
+                    if (went) {
+                        good++;
+                    } else {
+                        bad++;
+                        if (!why) why = String(reason);
+                    }
+                    next();
+                }
+
+                // nothing more can go: the server is not there, or refuses the token
+                function giveUp(reason) {
+                    bad += left.length;
+                    left = [];
+                    settle(false, reason);
+                }
+
+                function next() {
+                    if (left.length === 0) {
+                        busy = false;
+                        console.log("Home cloud: " + what + " done: " + good + " went, " + bad + " did not: " + why);
+                        var reason = why.length > 90 ? why.substring(0, 87) + "..." : why;
+                        try { if (done) done(good, bad, reason, total); } catch (e) { console.log("Home cloud: " + e); }
+                        return;
+                    }
+                    var rest = left.slice();
+                    var raw = rest.shift();
+                    left = rest;
+                    try {
+                        step(raw, settle);
+                    } catch (e2) {
+                        console.log("Home cloud: a step failed: " + e2);
+                        settle(false, qsTr("cannot start from here"));
+                    }
+                }
+
+                // a step that waits: tick is called each second until it settles
+                function wait(tick) {
+                    ticker = tick;
+                    restart();
+                }
+
+                // POST to the server; a server that is not there, or refuses the token, ends the lot
+                function post(server, path, body, answered) {
+                    var xhr = new XMLHttpRequest();
+                    xhr.onreadystatechange = function () {
+                        if (xhr.readyState !== XMLHttpRequest.DONE) return;
+                        var answer = null;
+                        try { answer = JSON.parse(xhr.responseText); } catch (e) {}
+                        console.log("Home cloud: " + path + " " + xhr.status);
+                        var said = answer && answer.error ? String(answer.error) : "";
+                        if (xhr.status === 0) { giveUp(qsTr("cannot reach the server")); return; }
+                        if (xhr.status === 401) { giveUp(qsTr("the server refused the token")); return; }
+                        answered(xhr.status, answer, said);
+                    };
+                    xhr.open("POST", server.base + path);
+                    xhr.setRequestHeader("Authorization", "Bearer " + server.token);
+                    xhr.setRequestHeader("Content-Type", "application/json");
+                    xhr.send(JSON.stringify(body));
+                }
+
+                // Archive to server, for the documents the menu hands over
+                function archive(ids) {
+                    var server = settings();
+                    if (!server) return qsTr("Link the tablet again");
+                    var started = begin("archive", ids, function (raw, settle) {
+                        post(server, "/archive", { "id": String(raw).replace(/[{}]/g, "") }, function (status, answer, said) {
+                            if (status === 200 && answer && answer.ok) settle(true, "");
+                            else if (said.indexOf("folder") >= 0) settle(false, qsTr("a folder cannot be archived"));
+                            else if (said.indexOf("not seen") >= 0) settle(false, qsTr("let it sync, then try again"));
+                            else if (said.indexOf("old sync") >= 0) settle(false, qsTr("this account has no archive"));
+                            else if (status === 404 || status === 405) settle(false, qsTr("the server cannot archive"));
+                            else settle(false, qsTr("server error ") + status);
+                        });
+                    }, function (good, bad, reason, total) {
+                        syncNow();
+                        if (total === 1) tell(bad ? qsTr("Not archived: ") + reason : qsTr("Archived to the server"));
+                        else if (bad) tell(qsTr("%1 archived, %2 not: ").arg(good).arg(bad) + reason);
+                        else tell(qsTr("%1 archived to the server").arg(good));
+                    }, 0, "");
+                    if (!started) return qsTr("Still busy with the last ones");
+                    if (ids.length > 1) tell(qsTr("Archiving %1 documents").arg(ids.length));
+                    return "";
+                }
+
+                interval: 1000
+                repeat: true
+                onTriggered: {
+                    if (ticker) ticker();
+                    else stop();
+                }
+                Component.onDestruction: {
+                    ticker = null;
+                    left = [];
+                }
+            }
+        }
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qml/device/view/navigator/MyFilesMoreFoldout.qml
+    TRAVERSE FoldoutOverlay#root
+        TRAVERSE ColumnLayout
+            LOCATE AFTER ALL
+            INSERT {
+                // The selected documents, read once for every entry: as the list names them, none when a folder is
+                // among them. They are read when the menu opens and when the selection's size changes. One document
+                // is the selection's first; several are read from the selection's own list, or else from the open
+                // list, and if not all are found none are given, so nothing acts on a part of what is selected.
+                Item {
+                    id: homeCloudMenu
+
+                    visible: false
+                    width: 0
+                    height: 0
+                    Layout.preferredHeight: 0
+
+                    property var chosen: []
+                    property int held: actionHeader.selection.size
+                    onHeldChanged: {
+                        chosen = pick();
+                    }
+                    function ids() {
+                        return chosen;
+                    }
+                    // a document's id without the braces the list may put around it
+                    function plain(id) {
+                        return String(id).replace(/[{}]/g, "");
+                    }
+                    // the worker in the bar, which outlasts this menu; null when it cannot be reached
+                    function worker() {
+                        try {
+                            return homeCloudWorker;
+                        } catch (e) {
+                            return null;
+                        }
+                    }
+                    function pick() {
+                        try {
+                            var sel = actionHeader.selection;
+                            var n = sel.size;
+                            if (n < 1 || sel.hasFolder) return [];
+                            if (n === 1) return [sel.firstSelectedId()];
+                            var out = [];
+                            var all = sel.selectedIds;
+                            try {
+                                for (var i = 0; all && i < all.length; i++) out.push(all[i]);
+                            } catch (e1) {}
+                            if (out.length !== n) {
+                                out = [];
+                                var bar = worker();
+                                var listed = bar ? bar.listed() : [];
+                                for (var j = 0; j < listed.length; j++) {
+                                    if (sel.isSelected(String(listed[j]))) out.push(listed[j]);
+                                }
+                            }
+                            return out.length === n ? out : [];
+                        } catch (e) {
+                            console.log("Home cloud: selection not read: " + e);
+                            return [];
+                        }
+                    }
+                    // sets the picture inside an entry's icon (the menu's icons go through the reMarkable's image
+                    // provider, which knows only its own); true when it was found
+                    function drawWith(entry, picture) {
+                        var found = false;
+                        var walk = function (item, depth) {
+                            if (!item || found || depth > 6) return;
+                            if (String(item).indexOf("QQuickImage") === 0 && String(item.source).indexOf("image:" + "/" + "/arkimageprovider/") === 0) {
+                                item.source = picture;
+                                found = true;
+                                return;
+                            }
+                            var kids = item.children || [];
+                            for (var c = 0; c < kids.length; c++) walk(kids[c], depth + 1);
+                        };
+                        walk(entry, 0);
+                        return found;
+                    }
+                    Component.onCompleted: {
+                        chosen = pick();
+                    }
+                }
+
+                // "Archive to server": the selected documents, into the server's Archive. It comes below the
+                // reMarkable's own archive entries, which are the last of its entries, with an icon of a server and
+                // an arrow; the reMarkable's own "archive to cloud" gets one of a cloud and an arrow.
+                ArkControls.FoldoutItem {
+                    id: homeCloudArchive
+
+                    property string status: ""
+                    property url archiveIcon: ""
+                    property var cloudEntry: null
+                    readonly property string serverPicture: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJibGFjayIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxyZWN0IHg9IjYiIHk9IjI3IiB3aWR0aD0iMzYiIGhlaWdodD0iOCIgcng9IjIiLz48cmVjdCB4PSI2IiB5PSIzNyIgd2lkdGg9IjM2IiBoZWlnaHQ9IjgiIHJ4PSIyIi8+PHBhdGggZD0iTTEyIDMxaC4wMU0xMiA0MWguMDEiLz48cGF0aCBkPSJNMjQgM3YxN00xNyAxM2w3IDcgNy03Ii8+PC9zdmc+"
+                    readonly property string cloudPicture: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJibGFjayIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIGQ9Ik0xNCA0MmgyMWE4IDggMCAwIDAgMS0xNiAxMiAxMiAwIDAgMC0yMy0zIDkuNSA5LjUgMCAwIDAgMSAxOXoiLz48cGF0aCBkPSJNMjQgMjV2MTJNMTkgMzJsNSA1IDUtNSIvPjwvc3ZnPg=="
+
+                    // true while a patch of rMObsidian's from before the split has its own Archive to server
+                    function another() {
+                        try {
+                            return !!rmArchiveItem;
+                        } catch (e) {
+                            return false;
+                        }
+                    }
+
+                    function activate() {
+                        var list = homeCloudMenu.ids();
+                        if (!list.length) { status = qsTr("Select a document"); return; }
+                        var bar = homeCloudMenu.worker();
+                        if (!bar) { status = qsTr("Cannot start from here"); return; }
+                        status = bar.archive(list);
+                        if (status === "") {
+                            try { actionHeader.cancel(); } catch (e) {}      // leave the hold bar
+                        }
+                    }
+
+                    function drawIcons() {
+                        if (another()) return;
+                        try {
+                            var server = homeCloudMenu.drawWith(homeCloudArchive, serverPicture);
+                            var cloud = cloudEntry !== null && homeCloudMenu.drawWith(cloudEntry, cloudPicture);
+                            console.log("Home cloud: archive icons drawn: server " + server + ", cloud " + cloud);
+                        } catch (e) {
+                            console.log("Home cloud: archive icons not drawn: " + e);
+                        }
+                    }
+                    Component.onCompleted: {
+                        try {
+                            var entries = parent.children;
+                            for (var i = 0; i < entries.length; i++) {
+                                var entry = entries[i];
+                                if (entry === homeCloudArchive || entry.label === undefined || !entry.iconSource) continue;
+                                if (/archiv/i.test(String(entry.label))) { archiveIcon = entry.iconSource; cloudEntry = entry; break; }
+                            }
+                        } catch (e) {}
+                        // which Archive to server the menu has, said once each time it opens
+                        console.log("Home cloud: Archive to server " + (another() ? "is rMObsidian's own here" : "is this patch's"));
+                        // once this entry has built its own icon from archiveIcon
+                        Qt.callLater(drawIcons);
+                    }
+
+                    Layout.fillWidth: true
+                    visible: !another() && homeCloudMenu.chosen.length > 0
+                    label: status ? status : qsTr("Archive to server")
+                    iconSource: archiveIcon
+                    onClicked: activate()
+                }
+            }
         END TRAVERSE
     END TRAVERSE
 END AFFECT

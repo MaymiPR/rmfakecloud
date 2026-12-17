@@ -24,7 +24,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=14
+dispatcher=15
 
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
 # reset before each start the link causes, so the link's own starts never reach that limit
@@ -287,12 +287,12 @@ case $action in
         fi
         ;;
     client-file)
-        # one file of the integrations' tablet clients (rMObsidian's menu entry, rMPaprika's app and sidebar entry),
-        # from the input, at most 1 MB, into its one place under /home/root
+        # one file of the integrations' tablet clients (rMObsidian's menu entry, rMPaprika's app and sidebar entry), or
+        # the cloud patches' own config.qml, from the input, at most 1 MB, into its one place under /home/root
         case $arg in
             rmobsidian/rmobsidian-3.29.qmd | rmpaprika/rmpaprika-sidebar-3.29.qmd) to=$xovi/${arg#*/} ;;
             rmobsidian/config.qml | rmobsidian/archive-cloud.svg | rmobsidian/archive-server.svg | \
-                rmpaprika/config.qml) to=/home/root/.config/$arg ;;
+                rmpaprika/config.qml | homecloud/config.qml) to=/home/root/.config/$arg ;;
             rmpaprika/manifest.json | rmpaprika/icon.png | rmpaprika/resources.rcc) to=$appload/$arg ;;
             rmpaprika/rmpaprika.qml) to=/home/root/.local/share/$arg ;;
             *) echo "homecloud-link: not a file of the integrations" >&2; exit 2 ;;
@@ -345,6 +345,8 @@ case $action in
             chmod 600 "$keys.homecloud"
             mv "$keys.homecloud" "$keys"
         fi
+        # the cloud patches' token is this server's: it goes with the key
+        rm -f /home/root/.config/homecloud/config.qml
         grep -q 'command="/home/root/.homecloud/link.sh ' "$keys" 2>/dev/null || rm -f /home/root/.homecloud/link.sh
         echo "homecloud-link unlinked"
         ;;

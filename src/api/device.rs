@@ -181,6 +181,7 @@ async fn delete_device(State(app): State<S>, headers: HeaderMap) -> StatusCode {
         return StatusCode::INTERNAL_SERVER_ERROR;
     }
     let _ = app.db.remove_device(uid, &c.device_id);
+    app.links.drop_cloud_token(&c.device_id);
     app.events.publish(uid, "device.unpaired", json!({ "device": c.device_id }));
     tracing::info!("Logging out: {}, revoked device token for device: {}", c.user_id, c.device_id);
     StatusCode::NO_CONTENT
