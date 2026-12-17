@@ -9,6 +9,10 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **The tablet's page in groups:** Overview, Cloud, Interface, OS and Link. **Interface** says whether the mods run,
+  with xovi's, qt-resource-rebuilder's (and the hash table's), AppLoad's and Vellum's versions; **OS** shows the boot
+  slot, a waiting update and whether automatic updates are on. Both are read by **Check link** (dispatcher 17) and
+  change nothing on the tablet.
 - **Software updates on the tablet:** after the tablet moves to software the patches are not made for, its page
   says so in one line ("Patches are for 3.29; this tablet is on ...") and its actions wait. Templates and fonts
   fetched from another software than the tablet's now say "The tablet's OS changed: fetch again".

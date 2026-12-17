@@ -41,6 +41,8 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
         // rMObsidian's menu entry and rMPaprika's app on the tablet: a version, "another version", or empty
         "obsidian": i.obsidian,
         "paprika": i.paprika,
+        // what the tablet's system is doing, read at the last check
+        "system": i.system,
         // the software the patches are for, and whether the tablet runs it: after a software update they may not fit
         "patchesFor": super::patches_for(),
         "fits": i.version.is_empty() || super::supported(&i.version),

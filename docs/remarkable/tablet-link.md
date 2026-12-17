@@ -43,8 +43,17 @@ writes what linking writes, then choose **Check link**. The command also shows w
 
 ## Actions
 
-A linked tablet's page in **Devices** has its actions. Each one first says what it reads and writes, and runs only
-once that is confirmed; each checks the tablet's software version and that the link on the tablet is this server's.
+A linked tablet's page in **Devices** is in groups: **Overview** (status, model and id, software, whether it is
+linked), **Cloud** (patches, cloud proxy, templates, fonts), **Interface** (the mods and what they run on),
+**OS** (boot slot, a waiting update, automatic updates) and **Link** (the dispatcher, **Check link**, **Unlink**).
+**Interface** and **OS** show what **Check link** read, and only rows for what the tablet has. They only read:
+the dispatcher's `system` action reads `/etc/os-release`, `rootdev --active` and `--next-boot`,
+`/sys/devices/platform/lpgpr/swu_status`, the `AutoUpdate` line of `xochitl.conf`, whether `update-engine` is
+active, whether xovi is loaded into the running interface, which of xovi, qt-resource-rebuilder, AppLoad, the hash
+table and Vellum are there, their versions from Vellum's package list, and the software Vellum was last set up on.
+It runs none of the updater's scripts and changes nothing.
+
+Each action first says what it reads and writes, and runs only once that is confirmed; each checks the tablet's software version and that the link on the tablet is this server's.
 
 | Action | What it does |
 |---|---|
@@ -54,7 +63,7 @@ once that is confirmed; each checks the tablet's software version and that the l
 | **Fetch fonts** | Reads the tablet's interface (`/usr/bin/xochitl`, about 25 MB) into memory, takes the fonts out of its Qt resources and keeps each one typed text uses in this server's fonts folder, as **Users and server**, **Fonts** does; the program itself is never written or logged. A program whose resources are laid out otherwise is refused. Nothing on the tablet changes |
 | **Fetch templates** | Reads the tablet's page templates (`/usr/share/remarkable/templates/*.template`) and keeps each valid one in this server's templates folder, as **Users and server**, **Page templates** does. Nothing on the tablet changes |
 | **Install triple-tap** | Installs [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) v1.1.1 (GPL-3.0): pressing the power button three times starts xovi again, so the mods come back. Its files are downloaded from the pinned commit, each checked against its sha256 by this server and again by the dispatcher, into `/home/root/xovi-tripletap/`; its own `enable.sh` then copies `/etc/systemd/system/xovi-tripletap.service` and enables it, Vellum's mount-restore makes the system partition read-only again, and xovi's start loads the mods. The tablet's page shows its version once installed |
-| **Check link** | Asks the dispatcher whether the link works, the tablet's software version, and what of each piece the tablet has (below) |
+| **Check link** | Asks the dispatcher whether the link works, the tablet's software version, what of each piece the tablet has (below), and what its system is doing (below) |
 | **Unlink** | Takes the key off the tablet (see below) |
 
 The cloud proxy's installer is a release of [ddvk/rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy)
