@@ -18,6 +18,13 @@ is out.
 
 ### New
 
+- **Package manager** under Integrations (admins): Vellum's mods for a linked tablet in three folders, Discover,
+  Installed and Upgrades, each package marked Not installed, Installed, Update available or Changed on the tablet.
+  Install, Upgrade and Remove show what they bring or take with them first: dependencies, the newest version for the
+  tablet's software and model, packages that exclude each other. The server reads Vellum's package list itself and
+  uses it only when its signature checks out against Vellum's key, pinned in the server; a daily check (a switch) and
+  Check now read it again, and nothing about the tablets is sent. It runs through the tablet link's Vellum actions (dispatcher 22: Link again).
+
 - **NAS (SMB share)** integration: the reMarkable imports PDF and EPUB files from a folder of a NAS share under
   Import files, read only. The server speaks SMB 2 and 3 itself, so nothing is mounted; a NAS with only SMB1 is
   refused. **Test connection** says in a line what it found or why it cannot connect, the dot before its name says how

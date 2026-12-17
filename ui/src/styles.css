@@ -2398,6 +2398,23 @@ h1 .ig-dot {
   border: 1.5px solid var(--ink-soft);
 }
 
+/* the package manager: its search box, Upgrade all, and an action's plan */
+.mods-search {
+  width: 100%;
+  max-width: 360px;
+  margin: 0 0 12px;
+}
+.mods-all {
+  margin: 0 0 12px;
+}
+.mods-plan {
+  margin: 0 0 12px;
+  padding-left: 18px;
+}
+.mods-plan li {
+  margin: 4px 0;
+}
+
 /* The NAS dialog's last test: a dot, a word, and the reason. */
 .nas-check {
   display: flex;

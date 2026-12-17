@@ -1069,6 +1069,63 @@ with sync_playwright() as p:
     page.wait_for_selector("text=No integrations yet", timeout=15000)
     check(page.request.get(base + "/paprika/api/state", headers={"Authorization": "Bearer " + token}).status == 401, "disconnecting ends the app's token")
 
+    # the package manager: added from Integrations; with a linked tablet (answered here) its folders list Vellum's
+    # packages, each in one of four states, and an install shows what it brings before it runs
+    page.get_by_role("button", name="Add integration").click()
+    kind("Package manager (tablet mods)")
+    page.locator("dialog").get_by_role("button", name="Add the package manager").click()
+    page.wait_for_url("**/integrations/mods", timeout=15000)
+    page.wait_for_selector("text=No linked tablet", timeout=15000)
+    check(True, "the package manager is added from Integrations and asks for a linked tablet first")
+    mods_over = {"added": True, "autoCheck": True, "checkedAt": "2026-12-17T00:00:00Z", "checkError": "", "packages": 704,
+                 "tablets": [{"device": "RM03B0000000000", "name": "Move", "model": "Chiappa", "readAt": "", "vellum": True, "upgrades": 1}]}
+    def mods_row(name, state, installed=""):
+        return {"name": name, "description": name + " for the tablet", "version": "2.0-r0", "installed": installed, "state": state, "license": "MIT",
+                "url": "", "size": 1, "needs": ["xovi"] if name == "appload" else [], "notWith": [], "fits": True, "why": "", "chosen": True, "kept": False}
+    mods_tab = {"device": "RM03B0000000000", "model": "Paper Pro Move", "os": "3.29.1.0", "osver": "3.29.1.0", "vellum": True, "reenable": "unneeded", "readAt": "",
+                "error": "", "busy": False, "rows": [mods_row("appload", "none"), mods_row("xovi", "installed", "2.0-r0"), mods_row("tailscale", "update", "1.0-r0"), mods_row("tripletap", "changed", "2.0-r0")]}
+    mods_plan = {"steps": [{"verb": "add", "name": "xovi-extensions", "to": "19.0.1-r1", "why": "appload needs it"}, {"verb": "add", "name": "appload", "to": "2.0-r0"}], "problems": [], "notes": []}
+    mods_ran = []
+    def answer_mods(r):
+        u = r.request.url.split("/ui/api/mods")[1]
+        if r.request.method == "POST" and u.startswith("/tablets/"):
+            mods_ran.append(u)
+            body = {"ok": True, "changed": [], "restart": True, "lines": []}
+        elif u.startswith("/tablets/") and "/add/" in u:
+            body = mods_plan
+        elif u.startswith("/tablets/"):
+            body = mods_tab
+        else:
+            body = mods_over
+        r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+    page.route("**/ui/api/mods**", answer_mods)
+    page.goto(base + "/integrations/mods")
+    page.locator(".ob-nav", has_text="Discover").click()
+    page.wait_for_url("**/integrations/mods/discover", timeout=15000)
+    page.wait_for_selector(".ob-row:has-text('tripletap')", timeout=15000)
+    marks = {n: page.locator(".ob-row", has_text=n + " for the tablet").locator(".mark").inner_text() for n in ["appload", "xovi", "tailscale", "tripletap"]}
+    check(marks == {"appload": "Not installed", "xovi": "Installed", "tailscale": "Update available", "tripletap": "Changed on the tablet"}, "Discover marks each package with its state in a word: %s" % marks)
+    shot("mods-discover")
+    page.locator(".ob-row", has_text="appload for the tablet").get_by_role("button", name="Install").click()
+    page.wait_for_selector("dialog .mods-plan", timeout=15000)
+    check("Installs xovi-extensions" in page.locator("dialog").inner_text() and "appload needs it" in page.locator("dialog").inner_text() and mods_ran == [], "an install shows the dependencies it brings, and nothing runs before it is confirmed")
+    page.locator("dialog").get_by_role("button", name="Install").click()
+    page.wait_for_timeout(500)
+    check(mods_ran == ["/tablets/RM03B0000000000/add/appload"], "confirmed, it runs on the tablet: %s" % mods_ran)
+    page.goto(base + "/integrations/mods/upgrades")
+    page.wait_for_selector(".ob-row:has-text('tailscale')", timeout=15000)
+    check(page.locator(".ob-row").count() == 1 and page.locator(".ob-row").get_by_role("button", name="Upgrade").count() == 1, "Upgrades lists only what has an update")
+    page.goto(base + "/integrations/mods/installed")
+    page.wait_for_selector(".ob-row:has-text('xovi')", timeout=15000)
+    check(page.locator(".ob-row").count() == 3 and page.get_by_role("button", name="Remove").count() == 3, "Installed lists what the tablet has, each with Remove")
+    page.unroute("**/ui/api/mods**")
+    page.goto(base + "/integrations/mods")
+    page.get_by_role("button", name="Remove").click()
+    page.locator("dialog").get_by_role("button", name="Remove").click()
+    page.wait_for_url("**/integrations", timeout=15000)
+    page.wait_for_selector("text=No integrations yet", timeout=15000)
+    check(True, "the package manager is removed again")
+
     # the server's own update check, answered here without the network: the sidebar line, the commands, the switch
     upd = {"auto": True, "checkedAt": 1700000000, "running": "1.1.0", "available": None, "commands": ["docker compose pull", "docker compose up -d"]}
     upd_asked = []

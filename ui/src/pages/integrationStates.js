@@ -13,6 +13,13 @@ export function obsidianState(o) {
   return { mood: "", title: "Starting" };
 }
 
+// `o` is the answer of /ui/api/mods.
+export function modsState(o) {
+  if (o.checkError) return { mood: "warn", title: "The last check failed" };
+  if (o.checkedAt) return { mood: "ok", title: "On" };
+  return { mood: "", title: "Starting" };
+}
+
 // `o` is the answer of /ui/api/paprika.
 export function paprikaState(o) {
   const st = o.status || {};
