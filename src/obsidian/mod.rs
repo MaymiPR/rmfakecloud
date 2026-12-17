@@ -7,18 +7,15 @@
 //! the token the reMarkable's menu switch uses) and `state.json` (what was synced).
 
 pub mod account;
+pub use rmconvert::{carry, difflib, mdline, rmtext};
 mod anydoc;
-mod carry;
-pub mod difflib;
 pub mod engine;
 pub mod inknote;
 pub mod livesync;
-pub mod mdline;
 pub mod mdpdf;
 pub mod merge;
 pub mod notebooks;
 pub mod notes;
-pub mod rmtext;
 pub mod state;
 pub mod svg;
 pub mod vault;
@@ -886,6 +883,24 @@ async fn tablet_switch_outcome(State(app): State<S>, headers: HeaderMap, axum::e
     }
 }
 
+/// GET /obsidian/api/converts with "Authorization: Bearer <token>": the ids of the documents this server converts
+/// itself (sent notes, and documents it keeps the other form of). The menu on a reMarkable that has its own converter
+/// asks before a convert, and sends only those here. A server busy with a pass answers 503, and the menu goes by the
+/// list it had last.
+async fn tablet_converts(State(app): State<S>, headers: HeaderMap) -> Response {
+    let (_uid, r) = match menu_user(&app, &headers) {
+        Ok(x) => x,
+        Err(resp) => return resp,
+    };
+    let Ok(g) = tokio::time::timeout(Duration::from_secs(2), r.engine.lock()).await else {
+        return err(StatusCode::SERVICE_UNAVAILABLE, "the Obsidian sync is busy; try again in a moment");
+    };
+    let Some(e) = g.as_ref() else { return err(StatusCode::SERVICE_UNAVAILABLE, "the server is still starting; try again in a moment") };
+    let mut resp = Json(json!({"ok": true, "ids": e.server_converted()})).into_response();
+    resp.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+    resp
+}
+
 #[derive(Deserialize)]
 struct Switch {
     id: String,
@@ -1231,6 +1246,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/obsidian/conflicts/{id}", get(conflict))
         .route("/ui/api/obsidian/kept/{name}", get(kept))
         .route("/obsidian/api/switch", post(tablet_switch))
+        .route("/obsidian/api/converts", get(tablet_converts))
         .route("/obsidian/api/switch/{request}", get(tablet_switch_outcome))
         .route("/obsidian/api/archive", post(tablet_archive))
         .route("/obsidian/api/pause", post(tablet_pause))

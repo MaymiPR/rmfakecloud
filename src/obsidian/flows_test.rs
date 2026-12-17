@@ -1621,6 +1621,10 @@ async fn the_form_a_switch_replaced_coming_back_is_not_left_beside_the_new_one()
     e.run_once().await.unwrap();
     let plain: Vec<String> = st.cached_tree(uid).unwrap().docs.iter().filter(|d| d.meta.document_name == "Plain").map(|d| d.payload_type.clone()).collect();
     assert_eq!(plain, ["notebook"], "{:?}", e.log);
+    // the tablet's own converter leaves this one to the server: both of its forms are named
+    let now = e.state.switched.values().find(|s| s.taken.contains(&id)).map(|s| s.id.clone()).unwrap();
+    let named = e.server_converted();
+    assert!(named.contains(&id) && named.contains(&now) && !named.contains(&String::new()), "{named:?}");
     let key = e.state.switched.iter().find(|(_, s)| s.taken.contains(&id)).map(|(k, _)| k.clone()).unwrap();
     let kept: Vec<String> = std::fs::read_dir(st.user_path(uid).unwrap().join("switched").join(key)).unwrap().flatten().map(|f| f.file_name().to_string_lossy().to_string()).collect();
     assert!(kept.iter().any(|f| f.starts_with("pdf-")) && kept.contains(&"pdf.rmdoc".to_string()), "{kept:?}");
