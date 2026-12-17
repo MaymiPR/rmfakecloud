@@ -31,6 +31,14 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked && cp target/release/rmfakecloud /rmfakecloud
+# rm-convert, the converter that runs on the tablet itself: built for the tablet's processor as one static file,
+# linked by the linker Rust ships, so the image holds what the tablet link installs (docs/usage/convert.md)
+RUN rustup target add aarch64-unknown-linux-musl
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/src/target \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release --locked -p rm-convert --target aarch64-unknown-linux-musl \
+    && cp target/aarch64-unknown-linux-musl/release/rm-convert /rm-convert
 
 # glibc, libgcc and CA certificates, nothing else
 FROM gcr.io/distroless/cc-debian12
@@ -38,4 +46,6 @@ EXPOSE 3000 8883
 ENV DATADIR=/data
 VOLUME /data
 COPY --from=builder /rmfakecloud /rmfakecloud-rs
+# for the tablet, not run here
+COPY --from=builder /rm-convert /tablet/rm-convert
 ENTRYPOINT ["/rmfakecloud-rs"]

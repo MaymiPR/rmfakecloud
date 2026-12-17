@@ -46,7 +46,8 @@ nothing is written to the system partition; after a boot it runs again once xovi
 `state.json` (which document is which form) and `kept/` (the replaced forms). An owner who has their own copies of
 the reMarkable's fonts can put them in `/home/root/rm-convert/fonts`; typed text in a PDF is then set in them.
 
-The hook, the patch and the program's source are in [`tablet/convert`](../../tablet/convert). To remove the add-on, delete the three
+The server's image holds the program, built for the reMarkable's processor, at `/tablet/rm-convert`; CI keeps the
+same file as the artifact `rm-convert-aarch64`. The hook, the patch and the program's source are in [`tablet/convert`](../../tablet/convert). To remove the add-on, delete the three
 files, run `systemctl stop rm-convert` and restart xovi. `kept/` holds the documents that were replaced; delete it
 only when none of them is wanted back.
 
