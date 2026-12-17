@@ -4,12 +4,14 @@ import apiService from "../services/api.service";
 import { confirm } from "./Dialog";
 import { toast } from "./toast";
 import { Group, Row } from "./integration";
+import { useTabletBusy } from "./tabletBusy";
 
 // An integration's client, installed on the linked tablets through the tablet link: one row per tablet, with its
 // version once installed. Only an admin links tablets; others see nothing here.
 export default function TabletInstall({ action, field, name, desc, version, onDone }) {
   const [links, setLinks] = useState(null);
   const [busy, setBusy] = useState(null);
+  const working = useTabletBusy();
   const load = useCallback(() => {
     apiService.listTabletLinks()
       .then((r) => setLinks(r.links.filter((l) => l.linked && !l.unpaired)))
@@ -42,7 +44,7 @@ export default function TabletInstall({ action, field, name, desc, version, onDo
             {!l.current
               ? <Link className="btn" to={`/devices/${l.device}`}>Link again first</Link>
               : has !== version && (
-                <button type="button" className="btn" disabled={!!busy} onClick={() => install(l)}>
+                <button type="button" className="btn" disabled={!!busy || working} onClick={() => install(l)}>
                   {busy === l.device ? "Installing…" : has ? "Update" : "Install"}
                 </button>
               )}

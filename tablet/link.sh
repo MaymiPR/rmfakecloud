@@ -19,8 +19,10 @@ mods=/home/root/xovi/start
 conf=/home/root/.config/remarkable/xochitl.conf
 tripletap=/home/root/xovi-tripletap
 appload=/home/root/xovi/exthome/appload
+# the units the interface's OnFailure= starts, which reboot the tablet
+onfailure="remarkable-fail.service emergency.target"
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=12
+dispatcher=13
 
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
 # reset before each start the link causes, so the link's own starts never reach that limit
@@ -45,12 +47,40 @@ receive() {
         exit 4
     fi
 }
+# the interface sometimes crashes on its way out, and its unit's OnFailure= then starts the units that reboot the
+# tablet; a drop-in cannot empty OnFailure=, so while the link stops and starts the interface those units are masked
+# in memory (/run, which no umount of /etc reaches, and which a reboot empties), and unmasked again on every way out
+# of the dispatcher, so the tablet's protection is back once the interface runs
+guard() {
+    trap unguard EXIT
+    trap 'exit 1' HUP INT TERM
+    [ -n "${guarded:-}" ] && return
+    # shellcheck disable=SC2086
+    if ! systemctl mask --runtime $onfailure >/dev/null 2>&1; then
+        echo "homecloud-link: the tablet's reboot on a crash could not be held off, so nothing restarts" >&2
+        exit 1
+    fi
+    guarded=1
+}
+unguard() {
+    if [ -n "${guarded:-}" ]; then
+        # shellcheck disable=SC2086
+        systemctl unmask --runtime $onfailure >/dev/null 2>&1
+        guarded=
+    fi
+}
+# what a start says after the mods: " crashed" when the interface crashed on its way out and was started again
+crashed=
 # whether the tablet has xovi, whose start loads the mods
 xovi() { [ -x "$mods" ]; }
-# starts the interface: through xovi's start, which loads the mods, or else plainly
+# starts the interface again: stopped first, under the guard; a crash on its way out leaves the unit failed, which
+# reset-failed clears; then started through xovi's start, which loads the mods, or else plainly
 start_ui() {
+    guard
+    systemctl stop xochitl.service 2>/dev/null
+    if systemctl is-failed --quiet xochitl.service 2>/dev/null; then crashed=" crashed"; fi
     reset
-    if xovi; then "$mods" >/dev/null 2>&1; else systemctl restart xochitl; fi
+    if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
 }
 # whether the running interface has loaded xovi: yes, no, or none when the tablet has no xovi
 loaded() {
@@ -171,6 +201,7 @@ case $action in
         # the installer starts the interface once without xovi (it unmounts /etc, which holds xovi's drop-in), and
         # xovi's start once more to load the mods
         steady
+        guard
         reset
         if ! said=$("$proxy" install "$arg" </dev/null 2>&1); then
             printf '%s\n' "$said" | tail -n 5 >&2
@@ -180,7 +211,7 @@ case $action in
         fi
         if [ -x "$restore" ]; then "$restore" >/dev/null 2>&1; fi
         if xovi; then start_ui; fi
-        echo "homecloud-link proxy installed $(loaded)"
+        echo "homecloud-link proxy installed $(loaded)$crashed"
         ;;
     tripletap-file)
         # one file of rmitchellscott's xovi-tripletap v1.1.1 (GPL-3.0), from the input, into /home/root/xovi-tripletap;
@@ -213,6 +244,7 @@ case $action in
             [ -f "$tripletap/$f" ] || { echo "homecloud-link: triple-tap's $f is not on the tablet" >&2; exit 1; }
         done
         steady
+        guard
         [ -f "$tripletap/config" ] || cp "$tripletap/config.default" "$tripletap/config"
         echo "$arg" > "$tripletap/version.txt"
         if ! said=$(bash "$tripletap/enable.sh" </dev/null 2>&1); then
@@ -223,7 +255,7 @@ case $action in
         fi
         if [ -x "$restore" ]; then "$restore" >/dev/null 2>&1; fi
         start_ui
-        echo "homecloud-link tripletap installed $(loaded)"
+        echo "homecloud-link tripletap installed $(loaded)$crashed"
         ;;
     tripletap-version)
         # triple-tap's version when its service is enabled, or none
@@ -275,7 +307,7 @@ case $action in
         # the interface restarts, through xovi's start when xovi is there, so the mods load
         steady
         start_ui
-        echo "homecloud-link restarted $(loaded)"
+        echo "homecloud-link restarted $(loaded)$crashed"
         ;;
     unlink)
         # takes this key off the tablet; the dispatcher goes too when no other server's key uses it

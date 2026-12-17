@@ -33,11 +33,12 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 12;
+pub const DISPATCHER_VERSION: u32 = 13;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
-/// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap.
-pub const CURRENT_DISPATCHER: u32 = 12;
+/// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
+/// the integrations' clients, and 13 keeps a crash of the interface on its way out from rebooting the tablet.
+pub const CURRENT_DISPATCHER: u32 = 13;
 /// The oldest dispatcher a link still works with: Check link and Fetch templates need no more. An action that needs
 /// a newer one says so (`Action::needs`).
 const OLDEST_DISPATCHER: u32 = 2;
@@ -258,12 +259,11 @@ impl Action {
     pub fn needs(self) -> u32 {
         match self {
             Action::FetchTemplates => 2,
-            // dispatcher 7 writes a file only when it arrived whole; 10 resets the interface's start limit first
+            // dispatcher 7 writes a file only when it arrived whole; 13 keeps a crash of the interface on its way out
+            // from rebooting the tablet, so every action that starts the interface needs it
             Action::InstallPatches => 7,
-            Action::Restart | Action::Reapply | Action::Pair => 10,
             Action::FetchFonts => 8,
-            Action::InstallTripletap => 11,
-            Action::InstallObsidian | Action::InstallPaprika => 12,
+            Action::Restart | Action::Reapply | Action::Pair | Action::InstallTripletap | Action::InstallObsidian | Action::InstallPaprika => 13,
         }
     }
 
@@ -372,6 +372,10 @@ pub enum LinkError {
     Outdated,
     /// the interface fails by itself right now: the link starts nothing
     Failing,
+    /// another action runs on this tablet now
+    Busy,
+    /// the SSH session ended in the middle of an action: the tablet restarted (or left the network)
+    Dropped,
     Refused(String),
     Failed(String),
 }
@@ -393,6 +397,8 @@ impl std::fmt::Display for LinkError {
             Self::Locked => write!(f, "the tablet is locked and refuses SSH: unlock it first, then try again"),
             Self::Outdated => write!(f, "the link on the tablet is older than this server: link it again"),
             Self::Failing => write!(f, "The tablet's interface keeps failing on its own. Restart the tablet, then try again"),
+            Self::Busy => write!(f, "another action runs on this tablet now: wait for it to finish"),
+            Self::Dropped => write!(f, "the tablet restarted during this step: it is checked again once it is back"),
             Self::Refused(why) => write!(f, "refused: {why}"),
             Self::Failed(why) => write!(f, "{why}"),
         }
@@ -519,6 +525,8 @@ pub struct Conn {
     pub host_key: PublicKey,
     /// the tablet said it is locked before its greeting
     locked: bool,
+    /// a start of the interface said it crashed on its way out (and was started again)
+    crashed: bool,
 }
 
 /// What a command printed and how it ended.
@@ -627,7 +635,8 @@ impl Conn {
             Greeting::Missing => return Err(LinkError::NotDropbear("no SSH greeting".into())),
         };
         let socket = Replayed { head, at: 0, socket };
-        let config = Arc::new(client::Config { inactivity_timeout: Some(ACTION), ..Default::default() });
+        // a tablet that reboots mid-action closes no connection: keepalives notice it within half a minute
+        let config = Arc::new(client::Config { inactivity_timeout: Some(ACTION), keepalive_interval: Some(Duration::from_secs(10)), keepalive_max: 3, ..Default::default() });
         let seen = Arc::new(Mutex::new(None));
         let pin = Pin { expected: pinned.cloned(), seen: seen.clone() };
         let connected = tokio::time::timeout(CONNECT * 2, client::connect_stream(config, socket, pin)).await;
@@ -638,7 +647,7 @@ impl Conn {
         }
         let handle = connected.map_err(|_| LinkError::Unreachable)?.map_err(|e| LinkError::Failed(format!("SSH: {e}")))?;
         let host_key = host_key.ok_or_else(|| LinkError::Failed("SSH: the tablet sent no host key".into()))?;
-        Ok(Conn { handle, host_key, locked })
+        Ok(Conn { handle, host_key, locked, crashed: false })
     }
 
     pub async fn password(&mut self, password: &Secret) -> Result<(), LinkError> {
@@ -683,10 +692,18 @@ impl Conn {
                     _ => {}
                 }
             }
+            // the channel ended without the dispatcher's exit status: the session dropped (a reboot)
+            if code.is_none() {
+                return Err(LinkError::Dropped);
+            }
             let stdout = String::from_utf8_lossy(&out).into_owned();
             Ok(Output { code, data: out, stdout, stderr: String::from_utf8_lossy(&err).into_owned() })
         };
-        tokio::time::timeout(ACTION, work).await.map_err(|_| LinkError::Failed("the tablet did not answer in time".into()))?
+        let out = tokio::time::timeout(ACTION, work).await.map_err(|_| LinkError::Failed("the tablet did not answer in time".into()))??;
+        if out.code == Some(0) && out.stdout.starts_with("homecloud-link ") && out.stdout.trim_end().ends_with(" crashed") {
+            self.crashed = true;
+        }
+        Ok(out)
     }
 
     pub async fn close(self) {
@@ -774,8 +791,20 @@ pub fn unpaired(id: &str) -> bool {
 /// the server reads (0700).
 pub struct Links {
     dir: PathBuf,
-    /// one action at a time
-    busy: tokio::sync::Mutex<()>,
+    /// the tablets an action runs on now: one action at a time on each, a second one is refused at once
+    busy: std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
+/// A tablet held for one action; let go when it is dropped, whatever way the action ends.
+struct Held<'a> {
+    links: &'a Links,
+    device: String,
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.links.busy.lock().unwrap().remove(&self.device);
+    }
 }
 
 /// A device id as a folder name: letters, digits and dashes only.
@@ -797,7 +826,15 @@ fn restrict(_: &Path, _: u32) {}
 
 impl Links {
     pub fn new(data_dir: &Path) -> Links {
-        Links { dir: data_dir.join("tablets"), busy: tokio::sync::Mutex::new(()) }
+        Links { dir: data_dir.join("tablets"), busy: std::sync::Mutex::new(std::collections::HashSet::new()) }
+    }
+
+    /// Holds the tablet for one action, or refuses at once when another runs on it.
+    fn hold(&self, device: &str) -> Result<Held<'_>, LinkError> {
+        if !self.busy.lock().unwrap().insert(device.to_string()) {
+            return Err(LinkError::Busy);
+        }
+        Ok(Held { links: self, device: device.to_string() })
     }
 
     fn folder(&self, device: &str) -> PathBuf {
@@ -915,7 +952,7 @@ impl Links {
     /// First contact: connects without a pin, keeps the tablet's host key to be pinned and makes this server's key.
     /// Nothing is written on the tablet.
     pub async fn probe(&self, device: &str, address: &str) -> Result<LinkInfo, LinkError> {
-        let _busy = self.busy.lock().await;
+        let _held = self.hold(device)?;
         let addr = resolve(address).await?;
         let conn = Conn::open(addr, None).await?;
         let host_key = conn.host_key.to_openssh().map_err(|e| LinkError::Failed(e.to_string()))?;
@@ -937,8 +974,8 @@ impl Links {
     pub async fn link(&self, device: &str, password: Secret) -> Result<LinkInfo, LinkError> {
         let info = self.info(device).ok_or(LinkError::NotLinked)?;
         let line = self.key_line(device)?;
+        let _held = self.hold(device)?;
         {
-            let _busy = self.busy.lock().await;
             let plan = link_plan();
             plan.check().map_err(LinkError::Refused)?;
             let addr = resolve(&info.address).await?;
@@ -961,12 +998,16 @@ impl Links {
             }
             conn.close().await;
         }
-        self.check(device).await
+        self.check_held(device).await
     }
 
     /// Checks the link with the key alone: the dispatcher answers, and the key runs nothing else.
     pub async fn check(&self, device: &str) -> Result<LinkInfo, LinkError> {
-        let _busy = self.busy.lock().await;
+        let _held = self.hold(device)?;
+        self.check_held(device).await
+    }
+
+    async fn check_held(&self, device: &str) -> Result<LinkInfo, LinkError> {
         let mut info = self.info(device).ok_or(LinkError::NotLinked)?;
         let key = self.key(device)?;
         let addr = resolve(&info.address).await?;
@@ -1012,7 +1053,7 @@ impl Links {
     /// was checked on, and the dispatcher is this server's.
     /// Fetched templates go into `templates`.
     pub async fn run(&self, device: &str, action: Action, input: &Input) -> Result<serde_json::Value, LinkError> {
-        let _busy = self.busy.lock().await;
+        let _held = self.hold(device)?;
         let mut info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
         action.plan_for(&input.upstream).check().map_err(LinkError::Refused)?;
         if matches!(action, Action::Pair | Action::Reapply) && (input.upstream.is_empty() || crate::tablet::redirected(&input.upstream)) {
@@ -1175,14 +1216,21 @@ impl Links {
             }
         }
         .await;
+        // the interface crashed on its way out and was started again: said, not an error
+        let crashed = conn.crashed;
         conn.close().await;
-        result
+        result.map(|mut v| {
+            if crashed {
+                v["crashedOnExit"] = true.into();
+            }
+            v
+        })
     }
 
     /// Takes the key off the tablet, then forgets the link. When the tablet cannot be reached the link is forgotten
     /// all the same, and the answer says the key stays on the tablet.
     pub async fn unlink(&self, device: &str) -> Result<bool, LinkError> {
-        let _busy = self.busy.lock().await;
+        let _held = self.hold(device)?;
         let info = self.info(device).ok_or(LinkError::NotLinked)?;
         let mut removed = false;
         if info.linked {
@@ -1297,7 +1345,8 @@ async fn restart(conn: &mut Conn, done: &str) -> Result<bool, LinkError> {
 
 /// What the dispatcher said of xovi after a start: "yes", "none" (no xovi on the tablet) or "no".
 fn mods_loaded(said: &str) -> Result<bool, LinkError> {
-    match said.trim() {
+    // a word after it says the interface crashed on its way out (Conn notes it)
+    match said.split_whitespace().next().unwrap_or("") {
         "yes" => Ok(true),
         "none" => Ok(false),
         _ => Err(LinkError::Failed("the tablet's mods did not load: restart the interface again from this page".into())),

@@ -22,6 +22,10 @@ struct State {
     patches: Vec<(String, String)>,
     /// the interface fails by itself right now
     failing: bool,
+    /// the tablet reboots in the middle of a restart: its session ends without an exit status
+    reboots: bool,
+    /// the interface crashes on its way out at the next restart (and is started again)
+    crashes: bool,
     /// triple-tap's files the dispatcher kept, and its version once installed
     tripletap_files: Vec<String>,
     tripletap: String,
@@ -84,7 +88,8 @@ impl Tablet {
                         return (3, String::new(), "homecloud-link: the interface is failing by itself\n".into());
                     }
                     st.restarted += 1;
-                    (0, format!("homecloud-link restarted {}\n", if st.mods.is_empty() { "yes" } else { st.mods }), String::new())
+                    let crashed = if std::mem::take(&mut st.crashes) { " crashed" } else { "" };
+                    (0, format!("homecloud-link restarted {}{crashed}\n", if st.mods.is_empty() { "yes" } else { st.mods }), String::new())
                 }
                 "token" => (0, "homecloud-link token yes\n".into(), String::new()),
                 c if c.starts_with("tripletap-file ") => {
@@ -226,6 +231,10 @@ impl server::Handler for Tablet {
 
     async fn channel_eof(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), Self::Error> {
         let Some((command, input)) = self.pending.remove(&channel) else { return Ok(()) };
+        if command == "restart" && std::mem::take(&mut self.state.lock().unwrap().reboots) {
+            session.close(channel)?;
+            return Ok(());
+        }
         let (code, out, err) = self.answer(&command, &input);
         if !out.is_empty() {
             session.data(channel, out)?;
@@ -710,6 +719,36 @@ async fn a_tablet_added_again_takes_the_place_of_its_link_before() {
 }
 
 #[tokio::test]
+async fn one_action_runs_on_a_tablet_at_a_time_and_a_reboot_mid_action_is_said() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    // while an action holds the tablet, a second one is refused at once, and nothing runs on the tablet
+    let held = links.hold(DEVICE).unwrap();
+    let ran = state.lock().unwrap().ran.len();
+    let started = std::time::Instant::now();
+    for result in [links.run(DEVICE, Action::Restart, &Input::default()).await.map(|_| ()), links.check(DEVICE).await.map(|_| ()), links.unlink(DEVICE).await.map(|_| ())] {
+        assert_eq!(result.unwrap_err(), LinkError::Busy);
+    }
+    assert!(started.elapsed() < Duration::from_secs(1) && state.lock().unwrap().restarted == 0 && state.lock().unwrap().ran.len() == ran);
+    // another tablet is not held
+    assert_eq!(links.check("RM03B0000000000").await.unwrap_err(), LinkError::NotLinked);
+    drop(held);
+    assert!(links.run(DEVICE, Action::Restart, &Input::default()).await.is_ok(), "let go when the action ends");
+    // the interface crashed on its way out and was started again: said, not an error
+    state.lock().unwrap().crashes = true;
+    let done = links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap();
+    assert_eq!((done["mods"].as_bool(), done["crashedOnExit"].as_bool()), (Some(true), Some(true)));
+    assert!(links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap().get("crashedOnExit").is_none());
+    // the session ends without an answer: the tablet restarted during the step, and the tablet is let go
+    state.lock().unwrap().reboots = true;
+    assert_eq!(links.run(DEVICE, Action::Restart, &Input::default()).await.unwrap_err(), LinkError::Dropped);
+    assert!(links.check(DEVICE).await.is_ok());
+}
+
+#[tokio::test]
 async fn a_link_with_the_older_dispatcher_keeps_working_and_asks_again_for_the_new_actions() {
     let data = tempfile::tempdir().unwrap();
     let links = Links::new(data.path());
@@ -855,13 +894,20 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         }
     };
     let log = format!("{root}/log");
+    // the units OnFailure= starts are masked in memory while the link stops and starts the interface; each stand-in
+    // that stops or starts it notes whether they are
+    let masked = format!("{root}/masked");
+    let guarded = format!("guarded() {{ [ -f \"{masked}\" ] && echo ' guarded'; }}");
     // the interface's unit: "failed", "restarted" (systemd restarted it after a crash) or running steadily; what
     // changes it is noted
     let unit = format!("{root}/unit");
     script(
         "bin/systemctl",
         &format!(
-            "case \"$1\" in is-failed) [ \"$(cat \"{unit}\")\" = failed ] ;; show) [ \"$(cat \"{unit}\")\" = restarted ] && echo 2 || echo 0 ;; *) echo \"systemctl $*\" >> \"{log}\" ;; esac"
+            "{guarded}\ncase \"$1\" in is-failed) [ \"$(cat \"{unit}\")\" = failed ] ;; show) [ \"$(cat \"{unit}\")\" = restarted ] && echo 2 || echo 0 ;; \
+             stop) echo \"systemctl $*$(guarded)\" >> \"{log}\"; [ -f \"{root}/crash\" ] && echo failed > \"{unit}\" ;; \
+             mask) [ -f \"{root}/nomask\" ] && exit 1; echo \"systemctl $*\" >> \"{log}\"; : > \"{masked}\" ;; unmask) echo \"systemctl $*\" >> \"{log}\"; rm -f \"{masked}\" ;; \
+             reset-failed) echo \"systemctl $*\" >> \"{log}\"; : > \"{unit}\" ;; *) echo \"systemctl $*\" >> \"{log}\" ;; esac"
         ),
     );
     script("bin/pidof", "echo 123");
@@ -869,7 +915,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     script("bin/bash", "exec sh \"$@\"");
     // BusyBox's head on the tablet has no -c
     script("bin/head", "case \"$1\" in -c*) echo \"head: invalid option -- 'c'\" >&2; exit 1 ;; esac\nexec /usr/bin/head \"$@\"");
-    script("home/root/rmfakecloud/install.sh", &format!("echo \"installer $*\" >> \"{log}\""));
+    script("home/root/rmfakecloud/install.sh", &format!("{guarded}\necho \"installer $*$(guarded)\" >> \"{log}\""));
     script("home/root/.vellum/bin/mount-restore", &format!("echo mount-restore >> \"{log}\""));
     // the stand-ins come first on the dispatcher's PATH
     let dispatcher = DISPATCHER
@@ -905,7 +951,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let run = |action: &str, unit: &str| run_with(action, unit, b"");
     let xovi_start = |on: bool| {
         if on {
-            script("home/root/xovi/start", &format!("echo xovi-start >> \"{log}\""));
+            script("home/root/xovi/start", &format!("{guarded}\necho \"xovi-start$(guarded)\" >> \"{log}\""));
         } else {
             let _ = std::fs::remove_file(at("home/root/xovi/start"));
         }
@@ -916,10 +962,27 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     // loaded; as often as asked
     xovi_start(true);
     let reset = "systemctl reset-failed xochitl.service\n";
+    // the units that reboot the tablet on a crash are masked before the stop, and unmasked once the interface runs
+    // with the mods
+    let reload = "systemctl mask --runtime remarkable-fail.service emergency.target\n";
+    let unmask = "systemctl unmask --runtime remarkable-fail.service emergency.target\n";
+    let stop = "systemctl stop xochitl.service guarded\n";
     for _ in 0..5 {
         let (code, said, log) = run("restart", "");
-        assert_eq!((code, said.as_str(), log), (Some(0), "homecloud-link restarted yes", format!("{reset}xovi-start\n")));
+        assert_eq!((code, said.as_str(), log), (Some(0), "homecloud-link restarted yes", format!("{reload}{stop}{reset}xovi-start guarded\n{unmask}")));
+        assert!(!Path::new(&masked).exists());
     }
+    // when the units cannot be masked, nothing is stopped
+    std::fs::write(at("nomask"), "").unwrap();
+    let (code, _, log) = run("restart", "");
+    assert_eq!((code, log.as_str()), (Some(1), ""));
+    std::fs::remove_file(at("nomask")).unwrap();
+    // a crash on the way out leaves the unit failed and reboots nothing: reset-failed, then started as usual, and said
+    std::fs::write(at("crash"), "").unwrap();
+    let (code, said, log) = run("restart", "");
+    assert_eq!((code, said.as_str(), log), (Some(0), "homecloud-link restarted yes crashed", format!("{reload}{stop}{reset}xovi-start guarded\n{unmask}")));
+    std::fs::remove_file(at("crash")).unwrap();
+    assert!(!Path::new(&masked).exists());
     // an interface that fails by itself is left alone, its counter too
     for unit in ["failed", "restarted"] {
         let (code, _, log) = run("restart", unit);
@@ -933,7 +996,13 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     // which comes after the installer and mount-restore
     let (code, said, log) = run("proxy http://192.0.2.10:3000", "");
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link proxy installed yes"));
-    assert_eq!(log, format!("{reset}installer install http://192.0.2.10:3000\nmount-restore\n{reset}xovi-start\n"));
+    assert_eq!(log, format!("{reload}{reset}installer install http://192.0.2.10:3000 guarded\nmount-restore\n{stop}{reset}xovi-start guarded\n{unmask}"));
+    // an installer that fails: the drop-in goes all the same
+    script("home/root/rmfakecloud/install.sh", "exit 1");
+    let (code, _, log) = run("proxy http://192.0.2.10:3000", "");
+    assert_eq!((code, log.ends_with(&format!("xovi-start guarded\n{unmask}"))), (Some(1), true), "{log}");
+    assert!(!Path::new(&masked).exists());
+    script("home/root/rmfakecloud/install.sh", &format!("{guarded}\necho \"installer $*$(guarded)\" >> \"{root}/log\""));
     // the templates, as a tar stream of the folder's .template files
     std::fs::write(at("usr/share/remarkable/templates/Blank.template"), "{}").unwrap();
     std::fs::write(at("usr/share/remarkable/templates/Lined.template"), "{}").unwrap();
@@ -995,7 +1064,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!((code, log.as_str()), (Some(3), ""));
     let (code, said, log) = run("tripletap v1.1.1", "");
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link tripletap installed yes"));
-    assert_eq!(log, format!("enable.sh\nmount-restore\n{reset}xovi-start\n"));
+    assert_eq!(log, format!("{reload}enable.sh\nmount-restore\n{stop}{reset}xovi-start guarded\n{unmask}"));
     assert_eq!(std::fs::read_to_string(at("home/root/xovi-tripletap/config")).unwrap(), "made up");
     assert_eq!(std::fs::read_to_string(at("home/root/xovi-tripletap/version.txt")).unwrap(), "v1.1.1\n");
     // the integrations' clients: each name into its one place under /home/root, only when it arrived whole
@@ -1027,7 +1096,8 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     // without xovi: a plain restart, the limit reset first
     xovi_start(false);
     let (code, said, log) = run("restart", "");
-    assert_eq!((code, said.as_str(), log), (Some(0), "homecloud-link restarted none", format!("{reset}systemctl restart xochitl\n")));
+    assert_eq!((code, said.as_str(), log), (Some(0), "homecloud-link restarted none", format!("{reload}{stop}{reset}systemctl start xochitl.service\n{unmask}")));
+    assert!(!Path::new(&masked).exists());
     let (code, said, _) = run("proxy http://192.0.2.10:3000", "");
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link proxy installed none"));
 }
