@@ -207,8 +207,12 @@ AFFECT /qml/device/view/navigator/ActionHeader.qml
                     try {
                         var sel = actionHeader.selection;
                         if (sel.size !== ids.length) return false;
-                        for (var i = 0; i < ids.length; i++) {
-                            if (!sel.isSelected(String(ids[i]))) return false;
+                        if (ids.length === 1) {
+                            if (plain(sel.firstSelectedId()) !== plain(ids[0])) return false;
+                        } else {
+                            for (var i = 0; i < ids.length; i++) {
+                                if (!sel.isSelected(String(ids[i]))) return false;
+                            }
                         }
                         if (good.length !== ids.length) {
                             // some were not converted: those stay, so the selection becomes the converted ones
