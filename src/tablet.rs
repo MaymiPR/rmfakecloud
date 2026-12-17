@@ -19,6 +19,9 @@ pub(crate) const PATCHES: &[(&str, &str)] = &[("homecloud-3.29.qmd", include_str
 /// The rMPaprika release whose sidebar entry the script offers: `RMPAPRIKA.version` of ui/src/ui/clientFiles.js
 /// (scripts/check_client_pins.sh checks that they agree).
 pub const RMPAPRIKA_VERSION: &str = "1.0.0-rc.1";
+/// Whether that release has a sidebar package (`rmpaprika-<version>-sidebar.zip`): 1.0.0-rc.1 has none, so the entry
+/// is not fetched, and the app needs AppLoad on the tablet. scripts/check_client_pins.sh checks it against the release.
+pub const RMPAPRIKA_SIDEBAR: bool = false;
 /// The files of rMPaprika's sidebar package: their path in the package and the name the script writes them under.
 const SIDEBAR_FILES: [(&str, &str); 2] = [("rmpaprika-sidebar-3.29.qmd", "rmpaprika-sidebar-3.29.qmd"), ("rmpaprika/rmpaprika.qml", "rmpaprika.qml")];
 /// How long after a failed fetch of the package the server tries again.
@@ -39,6 +42,9 @@ static SIDEBAR: Mutex<Sidebar> = Mutex::new(Sidebar { tried: None, parts: None, 
 pub async fn rmpaprika_sidebar(wait: bool) -> Option<Arc<Parts>> {
     {
         let mut s = SIDEBAR.lock().unwrap();
+        if s.parts.is_none() && !RMPAPRIKA_SIDEBAR {
+            return None;
+        }
         if s.parts.is_some() || s.busy || s.tried.is_some_and(|t| t.elapsed() < SIDEBAR_RETRY) {
             return s.parts.clone();
         }
