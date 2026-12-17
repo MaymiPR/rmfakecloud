@@ -170,6 +170,20 @@ they came from, and say **Outdated** when the tablet runs another one.
 A link made by an older version of this server keeps its reads and **Fetch templates**; its **Link software** row
 says **Update**, and **Update** links the tablet again, which updates its dispatcher.
 
+## Vellum
+
+The link runs [Vellum](https://github.com/vellum-dev/vellum), the tablet's package manager, for the package manager
+of the web ui:
+
+- `vellum-state` reads what Vellum has installed from its own files and never runs `vellum`: the packages, its world
+  file, and each file a package owns with the sha1 it has on the tablet now, so a file changed by hand shows.
+- `vellum-add NAME`, `vellum-del NAME` and `vellum-upgrade NAME` (or `all`) run `vellum update` first where it
+  applies, then the one Vellum command. They run under the guard, one at a time (a lock in `/run` holds the run's
+  pid), and not while the interface fails by itself. The interface runs again at the end when a package's hook left
+  it stopped. They write only what the package's own recipe writes.
+
+Vellum's output comes back as it is, and its last line says Vellum's exit code and whether the interface runs.
+
 ## What is kept, and where
 
 | On the tablet | What it is |
