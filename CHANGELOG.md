@@ -18,6 +18,11 @@ is out.
 
 ### New
 
+- **Convert on the reMarkable itself:** `rm-convert`, a program that runs on the tablet, makes a notebook of a PDF
+  and a PDF of a notebook from the tablet's own files, with no server and no Wi-Fi. Its **Convert** entry takes a
+  whole selection in one go, without a wait for a sync between documents. The replaced form is kept on the tablet
+  and comes back with the next convert. Notes sent from an Obsidian vault and documents the server converted before
+  stay the server's: the menu asks the server which those are ([usage/convert.md](docs/usage/convert.md)).
 - **Automatic updates switch** on the tablet's page (OS): **Turn off** sets `AutoUpdate=false` in the tablet's
   settings after keeping a copy, stops the update service and reads both back; **Turn on** undoes it. Only on the
   owner's own confirmed press. The interface restarts under the guard while the line changes (dispatcher 20), as it

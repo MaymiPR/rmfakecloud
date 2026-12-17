@@ -1244,7 +1244,7 @@ pub fn page_with_text(md: &str, author: &uuid::Uuid) -> Result<Vec<u8>> {
 pub fn page_text(raw: &[u8]) -> Result<(String, bool)> {
     let f = RmFile::parse(raw)?;
     let text = f.text()?.map(|t| t.markdown()).unwrap_or_default();
-    let ink = match crate::pages::parse_page(raw) {
+    let ink = match rmapi::lines::parse_with(raw, rmapi::fonts::Fonts::free()) {
         Ok(p) => p.lines.iter().any(|l| !l.points.is_empty() && l.brush != 6 && l.brush != 8) || !p.rects.is_empty(),
         Err(_) => false,
     };
@@ -1305,7 +1305,7 @@ mod tests {
     }
 
     fn fixture(name: &str) -> Vec<u8> {
-        std::fs::read(format!("{}/tests/fixtures/rm6/{name}.rm", env!("CARGO_MANIFEST_DIR"))).unwrap()
+        std::fs::read(format!("{}/../../tests/fixtures/rm6/{name}.rm", env!("CARGO_MANIFEST_DIR"))).unwrap()
     }
 
     #[test]
