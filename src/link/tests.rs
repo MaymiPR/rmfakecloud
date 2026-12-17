@@ -882,7 +882,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         _ => unix(dir.path()),
     };
     let at = |p: &str| dir.path().join(p);
-    for d in ["bin", "home/root/xovi/exthome/qt-resource-rebuilder", "home/root/rmfakecloud", "home/root/.vellum/bin", "proc/123", "usr/share/remarkable/templates"] {
+    for d in ["bin", "run", "home/root/xovi/exthome/qt-resource-rebuilder", "home/root/rmfakecloud", "home/root/.vellum/bin", "proc/123", "usr/share/remarkable/templates"] {
         std::fs::create_dir_all(at(d)).unwrap();
     }
     let script = |name: &str, body: &str| {
@@ -921,6 +921,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let dispatcher = DISPATCHER
         .replacen("\n", &format!("\nPATH=\"{root}/bin:$PATH\"\n"), 1)
         .replace("/home/root/", &format!("{root}/home/root/"))
+        .replace("/run/homecloud-link", &format!("{root}/run/homecloud-link"))
         .replace("\"/proc/", &format!("\"{root}/proc/"))
         .replace("/usr/share/remarkable/templates", &format!("{root}/usr/share/remarkable/templates"));
     std::fs::write(at("link.sh"), dispatcher).unwrap();
@@ -970,8 +971,29 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     for _ in 0..5 {
         let (code, said, log) = run("restart", "");
         assert_eq!((code, said.as_str(), log), (Some(0), "homecloud-link restarted yes", format!("{reload}{stop}{reset}xovi-start guarded\n{unmask}")));
-        assert!(!Path::new(&masked).exists());
+        assert!(!at("masked").exists());
     }
+    assert!(!at("run/homecloud-link.guard").exists(), "the run's own note of its masks goes with them");
+    // a run killed where no trap runs leaves its masks: the next call of any kind clears them before its action, and
+    // the guard action says so once
+    std::fs::write(at("run/homecloud-link.guard"), "999999").unwrap();
+    std::fs::write(at("masked"), "").unwrap();
+    let (code, _, log) = run("steady", "");
+    assert_eq!((code, log.as_str()), (Some(0), unmask));
+    assert!(!at("masked").exists() && !at("run/homecloud-link.guard").exists());
+    assert_eq!(run("guard", "").1, "homecloud-link guard cleared");
+    assert_eq!(run("guard", "").1, "homecloud-link guard none");
+    // the masks of a run still going stay
+    let going = Command::new("sh").args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"]).output().unwrap();
+    let pid = String::from_utf8_lossy(&going.stdout).trim().to_string();
+    std::fs::write(at("run/homecloud-link.guard"), &pid).unwrap();
+    std::fs::write(at("masked"), "").unwrap();
+    let (code, said, log) = run("guard", "");
+    assert_eq!((code, said.as_str(), log.as_str()), (Some(0), "homecloud-link guard held", ""));
+    assert!(at("masked").exists());
+    let _ = Command::new("sh").args(["-c", &format!("kill {pid}")]).output();
+    std::fs::remove_file(at("masked")).unwrap();
+    std::fs::remove_file(at("run/homecloud-link.guard")).unwrap();
     // when the units cannot be masked, nothing is stopped
     std::fs::write(at("nomask"), "").unwrap();
     let (code, _, log) = run("restart", "");
@@ -982,7 +1004,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let (code, said, log) = run("restart", "");
     assert_eq!((code, said.as_str(), log), (Some(0), "homecloud-link restarted yes crashed", format!("{reload}{stop}{reset}xovi-start guarded\n{unmask}")));
     std::fs::remove_file(at("crash")).unwrap();
-    assert!(!Path::new(&masked).exists());
+    assert!(!at("masked").exists());
     // an interface that fails by itself is left alone, its counter too
     for unit in ["failed", "restarted"] {
         let (code, _, log) = run("restart", unit);
@@ -1001,7 +1023,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     script("home/root/rmfakecloud/install.sh", "exit 1");
     let (code, _, log) = run("proxy http://192.0.2.10:3000", "");
     assert_eq!((code, log.ends_with(&format!("xovi-start guarded\n{unmask}"))), (Some(1), true), "{log}");
-    assert!(!Path::new(&masked).exists());
+    assert!(!at("masked").exists());
     script("home/root/rmfakecloud/install.sh", &format!("{guarded}\necho \"installer $*$(guarded)\" >> \"{root}/log\""));
     // the templates, as a tar stream of the folder's .template files
     std::fs::write(at("usr/share/remarkable/templates/Blank.template"), "{}").unwrap();
@@ -1097,7 +1119,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     xovi_start(false);
     let (code, said, log) = run("restart", "");
     assert_eq!((code, said.as_str(), log), (Some(0), "homecloud-link restarted none", format!("{reload}{stop}{reset}systemctl start xochitl.service\n{unmask}")));
-    assert!(!Path::new(&masked).exists());
+    assert!(!at("masked").exists());
     let (code, said, _) = run("proxy http://192.0.2.10:3000", "");
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link proxy installed none"));
 }
