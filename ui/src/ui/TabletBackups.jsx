@@ -67,7 +67,15 @@ export default function TabletBackups({ device, name, canRestore, busy }) {
             {backups.map((b) => (
               <li key={b.name}>
                 <span><strong>{when(b.name)}</strong><small>{mb(b.size)}</small></span>
-                <a className="btn quiet" href={`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/backups/${b.name}`} download>Download</a>
+                <a className="btn quiet" href={`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/backups/${b.name}`} download
+                  onClick={async (e) => {
+                    e.preventDefault();
+                    if (!await confirm({ title: "Download this backup?", text: "It holds the tablet's cloud token. Anyone with this file can sync as this tablet until you pair it again.", action: "Download" })) return;
+                    const a = document.createElement("a");
+                    a.href = `${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/backups/${b.name}?confirmed=token`;
+                    a.download = `tablet-${b.name}`;
+                    a.click();
+                  }}>Download</a>
                 <button type="button" className="btn" disabled={busy || running || !canRestore} onClick={() => putBack(b)}>Put back</button>
                 <button type="button" className="btn quiet" disabled={running} onClick={() => remove(b)}>Delete</button>
               </li>

@@ -402,6 +402,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Fixed
 
+- Settings hide every Wi-Fi network key and any typed Qt value, Files keeps back `*.pem` and the kernel's and
+  firmware's memory, and a backup download asks first, as it holds the cloud token. Dispatcher 34: Link again.
 - A tablet action cut off by a dropped link or a signal starts the interface again when it had stopped it, and only
   one action that writes runs on the tablet at a time, whichever server sends it. Dispatcher 33: Link again.
 - The tablet's page checks each client's `config.qml` against the token the server keeps: **Connected**, or **Token
