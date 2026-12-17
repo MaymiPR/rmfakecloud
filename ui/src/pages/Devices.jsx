@@ -6,6 +6,7 @@ import Icon from "../ui/Icon";
 import { confirm, Dialog } from "../ui/Dialog";
 import { useAuthState } from "../common/useAuthContext";
 import { toast, reason } from "../ui/toast";
+import TabletConfig from "../ui/TabletConfig";
 import { useLiveReload } from "../ui/live";
 import { ago } from "../ui/time";
 import { NameDialog } from "./documents/dialogs";
@@ -470,6 +471,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
   const history = useHistory();
   const [renaming, setRenaming] = useState(false);
   const [linking, setLinking] = useState(false);
+  const [configuring, setConfiguring] = useState(false);
   const busy = useTabletBusy();
   const name = nameOf(device);
   const state = status(device);
@@ -701,6 +703,11 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
                   </StateRow>
                 ))}
               </Folder>
+              <Folder name="Tools" desc="Settings" open={isOpen("Tools")} onToggle={() => toggle("Tools")}>
+                <StateRow name="Settings" desc={link.tested === false ? `Not tested on ${link.version}.` : "The tablet's own settings, one at a time. Secrets stay hidden."}>
+                  <button className="btn" disabled={busy || !link.current || link.tested === false} onClick={() => setConfiguring(true)}>Open</button>
+                </StateRow>
+              </Folder>
             </>
           )}
           <Folder name="Manage" desc={admin && link ? "Rename, unlink, unpair" : "Rename, unpair"} open={isOpen("Manage")} onToggle={() => toggle("Manage")}>
@@ -724,6 +731,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       </div>
 
       {linking && <LinkDialog device={device} onClose={() => setLinking(false)} onLinked={() => { setLinking(false); onLinks(); }} />}
+      {configuring && <TabletConfig device={device.id} name={name} onClose={() => setConfiguring(false)} onDone={onLinks} />}
       {renaming && (
         <NameDialog title="Rename device" label="Name" action="Save name" allowEmpty initial={device.named ? device.description : ""}
           hint={`Leave empty to show "${device.product}".`} onClose={() => setRenaming(false)} onSave={rename} />

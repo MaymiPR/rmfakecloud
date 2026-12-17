@@ -27,7 +27,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=24
+dispatcher=25
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -461,6 +461,108 @@ case $action in
         done
         set -f
         echo "homecloud-link updates autoupdate=$now engine=${engine:-none} backup=$kept mods=$started$crashed"
+        ;;
+    conf-read)
+        # the tablet's settings (xochitl.conf), for the Config tool: "set SECTION KEY=VALUE" for each setting whose
+        # section and name are plain words, "hidden SECTION KEY" for one that holds a secret (a token, a password,
+        # an e-mail address), whose value is never said, and "copy NAME" for each copy kept before a change
+        [ -f "$conf" ] || { echo "homecloud-link: the tablet has no xochitl.conf" >&2; exit 4; }
+        echo "homecloud-link conf"
+        awk '
+            /^\[[A-Za-z0-9_]+\]$/ { s = substr($0, 2, length($0) - 2); next }
+            /^\[/ { s = ""; next }
+            s != "" && /^[A-Za-z0-9_]+=/ {
+                k = $0; sub(/=.*/, "", k); v = substr($0, length(k) + 2)
+                if (tolower(k) ~ /token|password|passphrase|secret|email|key/) { print "hidden " s " " k; next }
+                gsub(/[^ -~]/, "", v)
+                print "set " s " " k "=" substr(v, 1, 300)
+            }' "$conf"
+        set +f
+        for f in /home/root/.homecloud/backup/xochitl.conf.*; do [ -f "$f" ] && echo "copy ${f##*/}"; done
+        set -f
+        ;;
+    conf-set | conf-restore)
+        # one setting of xochitl.conf changed (conf-set SECTION KEY, the new value as the input's one line), or the
+        # whole file put back from a copy (conf-restore NAME). A copy of the file is kept first. The interface keeps
+        # its settings in memory and writes them on its way out, so the change is made while it is stopped, under
+        # the guard, in what it wrote, and it reads it as it starts again. A secret is never set or shown here.
+        [ -f "$conf" ] || { echo "homecloud-link: the tablet has no xochitl.conf" >&2; exit 4; }
+        backups=/home/root/.homecloud/backup
+        if [ "$action" = conf-set ]; then
+            case "$arg$want" in
+                *[!A-Za-z0-9_]* | "$arg" | "$want") echo "homecloud-link: not a setting" >&2; exit 2 ;;
+            esac
+            case $(echo "$want" | tr '[:upper:]' '[:lower:]') in
+                *token* | *password* | *passphrase* | *secret* | *email* | *key*) echo "homecloud-link: that setting holds a secret, which the link does not change" >&2; exit 2 ;;
+            esac
+            value=$(dd bs=512 count=1 2>/dev/null | head -n 1)
+            if [ ${#value} -gt 300 ] || [ -n "$(printf '%s' "$value" | tr -d ' -~')" ]; then
+                echo "homecloud-link: a value is one line of at most 300 plain characters" >&2
+                exit 2
+            fi
+            # the settings other than this one, to check that nothing else changes
+            others() { awk -v sec="$arg" -v key="$want" '/^\[/ { s = substr($0, 2, length($0) - 2) } s == sec && index($0, key "=") == 1 { next } { print }' "$1" | sha256sum; }
+            current() { awk -v sec="$arg" -v key="$want" '/^\[/ { s = substr($0, 2, length($0) - 2) } s == sec && index($0, key "=") == 1 { print substr($0, length(key) + 2); exit }' "$1"; }
+            setone() { VALUE="$value" awk -v sec="$arg" -v key="$want" '/^\[/ { s = substr($0, 2, length($0) - 2) } s == sec && index($0, key "=") == 1 { print key "=" ENVIRON["VALUE"]; next } { print }' "$1"; }
+            awk -v sec="$arg" -v key="$want" '/^\[/ { s = substr($0, 2, length($0) - 2) } s == sec && index($0, key "=") == 1 { f = 1 } END { exit !f }' "$conf" ||
+                { echo "homecloud-link: xochitl.conf has no such setting" >&2; exit 4; }
+        else
+            case $arg in
+                xochitl.conf.[0-9]*T[0-9]*Z.[0-9]*) ;;
+                *) echo "homecloud-link: not a copy of xochitl.conf" >&2; exit 2 ;;
+            esac
+            case $arg in *[!A-Za-z0-9.]*) echo "homecloud-link: not a copy of xochitl.conf" >&2; exit 2 ;; esac
+            if [ -n "$want" ] || [ ! -s "$backups/$arg" ] || ! grep -q '^\[General\]' "$backups/$arg"; then
+                echo "homecloud-link: no such copy of xochitl.conf" >&2
+                exit 4
+            fi
+        fi
+        steady
+        mkdir -p "$backups"
+        chmod 700 "$backups"
+        kept=$backups/xochitl.conf.$(date -u +%Y%m%dT%H%M%SZ).$$
+        cp -p "$conf" "$kept" || { echo "homecloud-link: the copy of xochitl.conf could not be kept, so nothing was changed" >&2; exit 4; }
+        chmod 600 "$kept"
+        new="$conf.homecloud"
+        guard
+        systemctl stop xochitl.service 2>/dev/null
+        if systemctl is-failed --quiet xochitl.service 2>/dev/null; then crashed=" crashed"; fi
+        reset
+        failed=
+        rm -f "$new"
+        if [ "$action" = conf-set ]; then
+            # in what the interface wrote on its way out: that one line, and nothing else
+            setone "$conf" >"$new"
+            if [ "$(others "$conf")" = "$(others "$new")" ] && [ "$(current "$new")" = "$value" ]; then
+                sync
+                mv -f "$new" "$conf"
+            else
+                rm -f "$new"
+                failed="xochitl.conf did not come out as one changed line, so nothing was changed"
+            fi
+        else
+            cp -p "$backups/$arg" "$new" && sync && mv -f "$new" "$conf" || failed="the copy could not be put back"
+        fi
+        sync
+        if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
+        started=$(loaded)
+        # the five newest copies are kept: their names sort by the time they were made
+        set +f
+        n=0
+        for old in "$backups"/xochitl.conf.*; do [ -f "$old" ] && n=$((n + 1)); done
+        for old in "$backups"/xochitl.conf.*; do
+            if [ "$n" -gt 5 ] && [ -f "$old" ]; then rm -f "$old"; n=$((n - 1)); fi
+        done
+        set -f
+        if [ -n "$failed" ]; then
+            echo "homecloud-link: $failed" >&2
+            exit 4
+        fi
+        if [ "$action" = conf-set ]; then
+            echo "homecloud-link conf-set backup=${kept##*/} mods=$started$crashed"
+        else
+            echo "homecloud-link conf-restore backup=${kept##*/} mods=$started$crashed"
+        fi
         ;;
     system)
         # what the tablet's system is doing, read only: nothing here writes, starts or stops anything, and the

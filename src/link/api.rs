@@ -24,6 +24,8 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/link", post(link))
         .route("/ui/api/tablets/{device}/check", post(check))
         .route("/ui/api/tablets/{device}/actions/{action}", get(plan).post(act))
+        .route("/ui/api/tablets/{device}/config", get(conf_read).put(conf_set))
+        .route("/ui/api/tablets/{device}/config/restore", post(conf_restore))
 }
 
 fn audit(admin: &Admin, action: &str, device: &str, result: &str) {
@@ -380,6 +382,51 @@ struct ActQuery {
 /// The actions that change the tablet's own system, each run only on the owner's own confirmed press.
 fn needs_confirming(a: Action) -> bool {
     matches!(a, Action::UpdatesOff | Action::UpdatesOn)
+}
+
+#[derive(Deserialize)]
+struct ConfSet {
+    section: String,
+    key: String,
+    value: String,
+}
+
+#[derive(Deserialize)]
+struct ConfRestore {
+    copy: String,
+}
+
+/// GET: the tablet's settings without their secrets, and the copies kept before each change.
+async fn conf_read(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.conf_read(&device).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// PUT {section, key, value}: one setting changed; the interface restarts to read it.
+async fn conf_set(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(c): Json<ConfSet>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.conf_set(&device, &c.section, &c.key, &c.value).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// POST {copy}: the settings put back from a copy; the interface restarts to read them.
+async fn conf_restore(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(c): Json<ConfRestore>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.conf_restore(&device, &c.copy).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => failed(&e, None),
+    }
 }
 
 async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((device, action)): Path<(String, String)>, Query(q): Query<ActQuery>) -> Response {

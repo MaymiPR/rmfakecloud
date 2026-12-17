@@ -18,6 +18,8 @@ is out.
 
 ### New
 
+- **Settings** on a tablet's page, under **Tools**: the tablet's own settings, changed one at a time, or all put
+  back from one of the copies kept before each change. Tokens, passwords and e-mail addresses stay hidden.
 - **Package manager** under Integrations (admins): Vellum's mods for a linked tablet in three folders, Discover,
   Installed and Upgrades, each package marked Not installed, Installed, Update available or Changed on the tablet.
   Install, Upgrade and Remove show what they bring or take with them first: dependencies, the newest version for the

@@ -1524,6 +1524,53 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         run("updates on", "");
     }
     assert_eq!(std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().count(), 5);
+    // the Config tool: the settings read with their secrets left out, and the copies
+    let settings = "[General]\nAutoUpdate=true\nDeveloperPassword=CHANGE_ME\nUserToken=CHANGE_ME\ndevicetoken=CHANGE_ME\nShareEmailAddresses=a@example.com\nWebInterfaceEnabled=false\nLastOpen=x y\n[Weird Section]\nA=1\n[Wifi]\nwifiEnabledBeforeAirplaneMode=true\n";
+    std::fs::write(&conf, settings).unwrap();
+    let (code, said, log) = run("conf-read", "");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!said.contains("CHANGE_ME") && !said.contains("example.com"), "no secret is said: {said}");
+    let read = super::config::conf_of(&said).unwrap();
+    let general = &read["sections"][0];
+    assert_eq!(general["name"], "General");
+    let keys: Vec<(&str, bool)> = general["settings"].as_array().unwrap().iter().map(|s| (s["key"].as_str().unwrap(), s["hidden"].as_bool().unwrap_or(false))).collect();
+    assert_eq!(keys, [("AutoUpdate", false), ("DeveloperPassword", true), ("UserToken", true), ("devicetoken", true), ("ShareEmailAddresses", true), ("WebInterfaceEnabled", false), ("LastOpen", false)]);
+    assert_eq!(read["sections"].as_array().unwrap().len(), 2, "a section that is not a plain word is left out");
+    assert_eq!(read["copies"].as_array().unwrap().len(), 5);
+    assert!(log.is_empty(), "reading starts and stops nothing: {log}");
+    // one setting set: a copy first, under the guard, in what the interface wrote, nothing else changed
+    let (code, said, log) = run_with("conf-set General WebInterfaceEnabled", "", b"true\n");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.starts_with("homecloud-link conf-set backup=xochitl.conf.") && said.ends_with(" mods=yes"), "{said}");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), settings.replace("WebInterfaceEnabled=false", "WebInterfaceEnabled=true"));
+    assert!(log.contains("systemctl stop xochitl.service guarded") && log.contains("xovi-start guarded") && !at("masked").exists(), "{log}");
+    assert_eq!(std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().count(), 5, "still the five newest");
+    let (_, said, _) = run_with("conf-set General LastOpen", "", b"a value with = and spaces\n");
+    assert!(said.starts_with("homecloud-link conf-set "), "{said}");
+    assert!(std::fs::read_to_string(&conf).unwrap().contains("\nLastOpen=a value with = and spaces\n"));
+    // refused before anything stops: a secret, a setting not there, a value that is not one plain line, names
+    for (cmd, input, code) in [
+        ("conf-set General DeveloperPassword", &b"x\n"[..], 2),
+        ("conf-set General devicetoken", b"x\n", 2),
+        ("conf-set General Missing", b"x\n", 4),
+        ("conf-set General", b"x\n", 2),
+        ("conf-set General Last/Open", b"x\n", 2),
+        ("conf-set General LastOpen", "\u{1b}[2J\n".as_bytes(), 2),
+        ("conf-restore ../etc/passwd", b"", 2),
+        ("conf-restore xochitl.conf.20990101T000000Z.1", b"", 4),
+    ] {
+        let (c, _, log) = run_with(cmd, "", input);
+        assert_eq!((c, log.contains("stop")), (Some(code), false), "{cmd}");
+    }
+    let long = format!("{}\n", "x".repeat(301));
+    assert_eq!(run_with("conf-set General LastOpen", "", long.as_bytes()).0, Some(2));
+    assert_eq!(run_with("conf-set General LastOpen", "failed", b"y\n").0, Some(3), "not while the interface fails by itself");
+    // put back from a copy: the file as it is now is kept first
+    let copy = std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).filter(|n| std::fs::read_to_string(at(&format!("home/root/.homecloud/backup/{n}"))).unwrap().contains("WebInterfaceEnabled=false")).max().unwrap();
+    let (code, said, log) = run(&format!("conf-restore {copy}"), "");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.starts_with("homecloud-link conf-restore backup=") && log.contains("guarded"), "{said}");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), settings);
     // without xovi: a plain restart, the limit reset first
     xovi_start(false);
     let (code, said, log) = run("restart", "");

@@ -204,6 +204,10 @@ class ApiServices {
     return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/${action}${q ? `?${q}` : ""}`);
   }
   // a client's config.qml written again with a new token, the interface restarted, the file checked
+  // the tablet's settings without their secrets; one changed, or all put back from a copy (each restarts the interface)
+  tabletConfig(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/config`); }
+  setTabletConfig(device, section, key, value) { return this.tabletLink("PUT", `/${encodeURIComponent(device)}/config`, { section, key, value }); }
+  restoreTabletConfig(device, copy) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/config/restore`, { copy }); }
   repairTabletConfig(device, client) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/repair-config?client=${encodeURIComponent(client)}`); }
   // an action that changes the tablet's own system, named again as the owner's confirmation of this press
   runConfirmedTabletAction(device, action) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/${action}?confirmed=${action}`); }

@@ -201,6 +201,21 @@ Convert entry into the qt-resource-rebuilder folder. The interface then restarts
 **Remove** deletes the three files, stops the unit and restarts the interface; the forms it kept stay. It needs the
 tablet's USB web interface on, and the row says so when it is off.
 
+## Settings
+
+**Settings** (in **Tools**, dispatcher 25) shows the tablet's own settings, `xochitl.conf`, and changes one at a
+time:
+
+- `conf-read` lists each setting whose section and name are plain words. A setting whose name says it holds a secret
+  (a token, a password, a passphrase, a key or an e-mail address) is listed without its value, and the link never
+  changes it.
+- `conf-set SECTION KEY` sets one setting that is there already to the one line it is given (at most 300 plain
+  characters). `conf-restore NAME` puts the whole file back from a copy.
+- Each keeps a copy of the file first in `/home/root/.homecloud/backup/` (the five newest stay), stops the
+  interface under the guard, makes the change in what the interface wrote on its way out, checks that nothing else
+  changed, and starts it again. They do not run while the interface fails by itself, nor on software they were not
+  tested on.
+
 ## Vellum
 
 The link runs [Vellum](https://github.com/vellum-dev/vellum), the tablet's package manager, for the package manager
