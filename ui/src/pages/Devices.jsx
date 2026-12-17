@@ -90,6 +90,8 @@ function SetupCommands({ code }) {
   const repair = `ssh -t ${at} sh ${script} --repair`;
   return (
     <>
+      <TabletField value={tablet} onChange={setTablet} />
+      <small className="way-note">{TABLET_HELP}</small>
       <div className="way-head">
         <small>{TERMINAL_WHERE}</small>
         <span className="way-buttons">
@@ -98,8 +100,6 @@ function SetupCommands({ code }) {
         </span>
       </div>
       <pre className="way-command" aria-label="Commands to add a tablet">{setup}</pre>
-      <TabletField value={tablet} onChange={setTablet} />
-      <small className="way-note">{TABLET_HELP}</small>
       <div className="way-head">
         <small>After an update undid the cloud proxy:</small>
         <span className="way-buttons"><button type="button" className="btn small" onClick={() => copy(repair)}>Copy</button></span>
@@ -419,6 +419,13 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       .catch((e) => toast.error(`Could not unpair: ${reason(e)}`))
       .finally(onChanged);
   };
+  // the tablet is read as its page opens, so what it shows is today's (a switch changed on the tablet, a slot)
+  const linked = admin && !!link;
+  useEffect(() => {
+    if (!linked) return;
+    apiService.readTablet(device.id).then(onLinks).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linked, device.id]);
   const checkLink = () => apiService.checkTablet(device.id)
     .then((i) => toast.success(`The link works, software ${i.version}`))
     .catch((e) => toast.error(e.message))

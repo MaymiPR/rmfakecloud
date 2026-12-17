@@ -409,6 +409,8 @@ with sync_playwright() as p:
     check(page.locator(".way-row[aria-expanded=true]").count() == 1 and page.locator("output").count() == 0, "one way is open at a time")
     page.wait_for_function("() => /\\s[a-z]{8}\\s*$/.test(document.querySelector('[aria-label=\"Commands to add a tablet\"]')?.innerText || '')", timeout=15000)
     setup = page.get_by_label("Commands to add a tablet").inner_text()
+    order = page.evaluate("() => { const f = document.querySelector('.way.open input'), c = document.querySelector('[aria-label=\"Commands to add a tablet\"]'); return !!f && !!(f.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING); }")
+    check(order, "the tablet's address comes before the commands that use it")
     shown = setup.rstrip().rsplit(" ", 1)[1]
     page.locator(".way.open").get_by_role("button", name="Copy").first.click()
     page.wait_for_timeout(300)
@@ -484,6 +486,9 @@ with sync_playwright() as p:
     held_action = []
     page.route("**/ui/api/tablets", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"links": [mine]})))
     page.route("**/actions/fetch-fonts", lambda r: held_action.append(r) if r.request.method == "POST" else r.continue_())
+    # the tablet's page reads the tablet as it opens, quietly: what changed on the tablet shows without Check link
+    reads = []
+    page.route("**/ui/api/tablets/*/check", lambda r: (reads.append(1), r.fulfill(status=200, content_type="application/json", body=json.dumps(mine))))
     # an update waits: a quiet dot on the tablet's row in the list, and the link's row on its page says it in one line
     mine.update({"current": False, "updates": 2, "pieces": {"dispatcher": {"state": "update", "installed": "15", "pinned": "16"}, "patches": {"state": "changed", "pinned": "66f8b58b"}, "tripletap": {"state": "none", "pinned": "v1.1.1"}}})
     page.goto(base + "/devices")
@@ -491,6 +496,8 @@ with sync_playwright() as p:
     check(page.locator("button.device-row .update-dot").count() == 1 and page.locator(".update-dot").first.get_attribute("aria-label") == "2 updates available", "the tablet's row in Devices has one quiet dot for its updates")
     page.goto(base + "/devices/" + device)
     page.get_by_text("Update available: 15 to 16.").wait_for(timeout=15000)
+    page.wait_for_timeout(500)
+    check(len(reads) == 1 and page.locator("[role=status], .toast").filter(has_text="The link works").count() == 0, "opening the tablet's page reads the tablet once, with no toast: %d" % len(reads))
     linkgroup = page.locator(".page.ob").first
     check(page.locator(".ob-group", has_text="Link").locator(".ob-row", has_text="Dispatcher").get_by_role("button", name="Update").count() == 1, "an older dispatcher is an update under Link, with one Update button")
     check("Changed on the tablet." in linkgroup.inner_text() and "Not installed." in linkgroup.inner_text(), "the patches say they were changed on the tablet, triple-tap that it is not installed")
@@ -536,6 +543,7 @@ with sync_playwright() as p:
     page.wait_for_function("() => [...(%s)()].every((b) => !b.disabled)" % link_buttons, timeout=10000)
     check(True, "the buttons come back once the action ends")
     page.unroute("**/actions/fetch-fonts")
+    page.unroute("**/ui/api/tablets/*/check")
     page.unroute("**/ui/api/tablets")
     page.get_by_role("link", name="Devices").first.click()
     added = []
