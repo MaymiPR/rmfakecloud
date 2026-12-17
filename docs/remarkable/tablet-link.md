@@ -62,7 +62,7 @@ The cloud proxy's installer is a release of [ddvk/rmfakecloud-proxy](https://git
 downloads it from that release when the tablet does not have it, checks it against the sha256 pinned in
 [`src/link/proxy.rs`](../../src/link/proxy.rs), and the dispatcher checks the same sums before it keeps it as
 `/home/root/rmfakecloud/install.sh`. Neither this repository nor the image carries it. A server without internet
-says so, and the installer is put on the tablet by hand, as under **Add a tablet from a computer** in
+says so, and the installer is put on the tablet by hand, as under **Set up from a computer** (**Devices**, **Other ways to connect**) in
 [Setup](setup.md).
 
 Pair and **Re-apply** run `/home/root/rmfakecloud/install.sh install <address>`, with the address the web ui is
@@ -134,7 +134,7 @@ and how it ended, without addresses, keys or passwords.
 
 - **Home Wi-Fi or USB only:** the tablet's address must be on a private network and not a Tailscale address
   (100.64.0.0/10). There Tailscale SSH answers instead of Dropbear and does not read `authorized_keys`, so the link's
-  limits would not hold. Away from home, use the commands under **Add a tablet from a computer**. The web ui itself
+  limits would not hold. Away from home, use the commands under **Set up from a computer**. The web ui itself
   may be opened over Tailscale to link a tablet that is at home.
 - **Host key:** the key seen at first contact is pinned. A tablet that answers with another key is refused: unlink
   and link again, after making sure it is the same tablet.

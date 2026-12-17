@@ -9,6 +9,10 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **Devices, Other ways to connect:** pairing with a code (**Pair with a code**, before **Add a device**) and the
+  setup script (**Set up from a computer**) are one quiet row under **Add a tablet** now, which opens a page with the
+  two as rows that open below themselves, one at a time. Each shows its code or command with **Copy** above it; a
+  code is made when its row opens, not when the page loads.
 - **Home cloud stands alone:** the Home cloud page and **Archive to server** (for one held document or several) are
   this server's patch now, with their own settings in `/home/root/.config/homecloud/config.qml`, which the tablet
   link writes with the patches (dispatcher 15). Its token is the tablet's own and good for the page and Archive only;

@@ -64,7 +64,7 @@ On software 3.29.1 with xovi, rMPaprika also opens from **Paprika** in the reMar
 entry is a patch in xovi's `qt-resource-rebuilder` folder and the app is one file,
 `/home/root/.local/share/rmpaprika/rmpaprika.qml`; both come from the sidebar package of the rMPaprika release this
 server is made for. The server fetches that package from the release once, and the tablet's setup script
-(**Devices**, **Add a tablet from a computer**, as [Setting up a reMarkable](../remarkable/setup.md) says) then offers to write both
+(**Devices**, **Other ways to connect**, **Set up from a computer**, as [Setting up a reMarkable](../remarkable/setup.md) says) then offers to write both
 files in its first step. The guide's third step says so when the server has the package; a release without one
 (1.0.0-rc.1 and older) leaves the step out. `config.qml` is still copied as in step 3, with its `mkdir` line and the
 last two. Restart xovi (`/home/root/xovi/start`) to load the entry. To remove it:

@@ -87,16 +87,17 @@ certificate authority, and no device on that network can reach reMarkable's clou
 
 ## Pairing
 
-1. In the web ui, open **Devices**. It shows a one-time code of eight letters.
+1. In the web ui, open **Devices**, **Other ways to connect**, **Pair with a code**. It shows a one-time code of
+   eight letters, made when the row opens.
 2. On the reMarkable, open **Settings**, then **Account** (on older software: **General**, then **Account**), choose
    to pair or connect, and type the code.
 
 **Check:** **Devices** lists the reMarkable, and the reMarkable's sync status shows no error.
 
-### From a terminal, with "Add a tablet from a computer"
+### From a terminal, with "Set up from a computer"
 
-On a reMarkable with SSH and rmfakecloud-proxy installed, **Devices**, **Add a tablet from a computer** (folded below
-the pairing code) downloads
+On a reMarkable with SSH and rmfakecloud-proxy installed, **Devices**, **Other ways to connect**, **Set up from a
+computer** downloads
 `homecloud-setup.sh` from this server ([`tablet/setup.sh`](../../tablet/setup.sh) with the reMarkable patches
 added) and shows two commands for a computer: they copy it to `/home/root/` on the reMarkable and run it there with
 the pairing code. The script prints each change and makes it only after `y`:
@@ -115,7 +116,7 @@ when that is not one of those names; with the web ui opened at one and `STORAGE_
 (`https://local.appspot.com`), it offers none, and the server's address on your network or Tailscale is typed in,
 for example `http://192.0.2.10:3000`.
 
-It never touches the bootloader, the partitions, the update mechanism or the firmware. **Repair after update** runs
+It never touches the bootloader, the partitions, the update mechanism or the firmware. The repair command below it runs
 step 2 only, `sh /home/root/homecloud-setup.sh --repair`: a software update replaces the hosts file and the
 certificate store, and keeps `/home`.
 
