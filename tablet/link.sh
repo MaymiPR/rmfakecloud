@@ -6,8 +6,9 @@
 #   no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty,command="/home/root/.homecloud/link.sh TAG" KEY TAG
 #
 # TAG names the server's key (rmfakecloud-link-<id>); the action is the command the server sent
-# ($SSH_ORIGINAL_COMMAND). It never touches the bootloader, the partitions, the A/B slots, the update mechanism or
-# the firmware.
+# ($SSH_ORIGINAL_COMMAND). Only its updates and os- actions change the system slots or the updates switch, each on
+# the owner's own confirmed press and through the tablet's own tools (its updater, mmc); nothing else here touches
+# the bootloader, the partitions, the slots, the update mechanism or the firmware.
 
 tag=$1
 keys=/home/root/.ssh/authorized_keys
