@@ -2404,4 +2404,62 @@ h1 .ig-dot {
   gap: 0.5rem;
   align-items: baseline;
   margin: 0;
+
+/* a row of states (StateRow): name, action, then the state in a fixed column, so every state lines up */
+.state-row .ob-row-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.state-act {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.5rem;
+  flex: none;
+}
+
+.state-st {
+  flex: none;
+  width: 9.5rem;
+  display: flex;
+  align-items: center;
+}
+
+/* the tablet's page as folders (Folder): each closed folder is one row with its state */
+.folder-row strong {
+  font-weight: 600;
+}
+
+.folder-rows {
+  padding-left: 1.6rem;
+}
+
+.folder-rows > .ob-row {
+  border-top-style: dashed;
+}
+
+@media (max-width: 40rem) {
+  .state-row,
+  .folder-row {
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .state-row .ob-row-text {
+    flex-basis: 100%;
+  }
+  .folder-row .ob-row-text {
+    flex-basis: auto;
+  }
+  .state-act {
+    flex: 1;
+    justify-content: flex-start;
+  }
+  .state-st {
+    width: 8rem;
+  }
+  .folder-rows {
+    padding-left: 0.6rem;
+  }
 }

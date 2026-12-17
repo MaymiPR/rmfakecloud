@@ -43,9 +43,12 @@ writes what linking writes; the tablet's page then reads the tablet by itself. T
 
 ## Actions
 
-A linked tablet's page in **Devices** is in groups: **Overview** (sync, the link, software), **Cloud** (patches,
-cloud proxy, templates, fonts), **Interface** (the mods and what they run on), **OS** (a waiting update, automatic
-updates, the boot slot) and **Device** (name, model and id, **Unlink**, **Unpair**). Each state is a word with its
+A linked tablet's page in **Devices** is a header line (its name, model and software, and the link's state) and five
+folders: **Cloud** (sync, patches, cloud proxy), **Interface** (the mods and what they run on), **Fonts and
+templates**, **OS** (the software, automatic updates, a waiting update, the boot slot) and **Manage** (name, model
+and id, **Unlink**, **Unpair**). A closed folder is one line with its worst row's state (red over yellow over
+green) in a few words; the browser remembers which folders are open. Every row is its name with at most one line,
+then its action, then its state in one column at the right, so the states line up. Each state is a word with its
 colour, the same on every page: green when it is there and right, yellow for an update or something to do, red
 when it is missing or broken, a grey ring when it is not known or the tablet does not answer. Rows show only what
 the tablet has, and a row that is done keeps at most a quiet button to do it again.
