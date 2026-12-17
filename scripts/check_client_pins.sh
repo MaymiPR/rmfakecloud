@@ -55,6 +55,18 @@ else
     echo "FAIL $entry"
     rc=1
 fi
+# the release has a sidebar package exactly when src/tablet.rs says it has (RMPAPRIKA_SIDEBAR): the server fetches it
+# only then, and a missing one would be a warning at every start
+sidebar=$(sed -n 's/^pub const RMPAPRIKA_SIDEBAR: bool = \(true\|false\);$/\1/p' src/tablet.rs)
+surl="https://github.com/MaymiPR/rMPaprika/releases/download/$version/rmpaprika-$version-sidebar.zip"
+scode=$(curl -sSL -o /dev/null -w '%{http_code}' --retry 3 "$surl" || true)
+case "$sidebar:$scode" in
+    true:200) echo "ok   $surl" ;;
+    false:404) echo "ok   rMPaprika $version has no sidebar package, as src/tablet.rs says" ;;
+    true:*) echo "FAIL $surl answers $scode, src/tablet.rs says the release has it"; rc=1 ;;
+    false:200) echo "FAIL rMPaprika $version has a sidebar package: set RMPAPRIKA_SIDEBAR in src/tablet.rs"; rc=1 ;;
+    *) echo "FAIL $surl answers $scode, and src/tablet.rs says ${sidebar:-nothing}"; rc=1 ;;
+esac
 zip="https://github.com/MaymiPR/rMPaprika/releases/download/$version/rmpaprika-$version-remarkable.zip"
 # the tablet link installs the same zip (src/link/clients.rs), pinned by its sha256
 zsum=$(sed -n 's/^pub const RMPAPRIKA_ZIP_SHA256: &str = "\([0-9a-f]\{64\}\)";$/\1/p' src/link/clients.rs)
