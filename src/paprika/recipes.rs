@@ -268,6 +268,7 @@ impl Library {
                 let cats: Vec<&str> = r.get("categories").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
                 match view {
                     "favorites" => r.get("on_favorites") == Some(&Value::Bool(true)),
+                    "pinned" => r.get("is_pinned") == Some(&Value::Bool(true)),
                     "top" => r["rating"].as_i64().unwrap_or(0) > 0,
                     "uncategorized" => cats.is_empty(),
                     _ if category.is_some() => cats.iter().any(|c| wanted.contains(*c) || wanted.iter().any(|w| names_of.get(w.as_str()) == Some(c))),
@@ -614,6 +615,7 @@ mod tests {
         assert_eq!(names(lib.list("recent", "", "", "")), ["Apple crème", "Pumpkin pie"]);
         assert_eq!(names(lib.list("top", "", "", "")), ["Pumpkin pie"]);
         assert_eq!(names(lib.list("favorites", "", "", "")), ["Pumpkin pie"]);
+        assert!(names(lib.list("pinned", "", "", "")).is_empty(), "none pinned");
         assert_eq!(names(lib.list("uncategorized", "", "", "")), ["Apple crème"]);
         assert_eq!(names(lib.list("category:C1", "", "", "")), ["Pumpkin pie"], "a category holds its subcategories");
         assert_eq!(names(lib.list("all", "", "CREME", "")), ["Apple crème"], "case and accents do not matter");

@@ -958,6 +958,8 @@ async fn a_small_edit_is_saved_to_paprika_with_a_new_hash() {
 
     let v = b.ok("recipe/edit", json!({"uid": "R2", "field": "pinned", "value": true})).await;
     assert_eq!(v["recipe"]["pinned"], true);
+    let (_, pinned) = b.get("recipes?view=pinned").await;
+    assert_eq!(pinned["recipes"].as_array().map(|r| r.iter().map(|x| x["uid"].clone()).collect::<Vec<_>>()), Some(vec![json!("R2")]), "{pinned}");
     let v = b.ok("recipe/edit", json!({"uid": "R2", "field": "categories", "value": ["C1"]})).await;
     assert_eq!(v["recipe"]["categories"], json!(["Desserts"]));
     let v = b.ok("recipe/edit", json!({"uid": "R2", "field": "ingredient", "i": 0, "value": "600 g flour", "scale": "2"})).await;
