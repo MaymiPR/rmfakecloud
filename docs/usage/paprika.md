@@ -145,6 +145,18 @@ so far. The server lists each line, scaled and converted as shown, with its aisl
 has in stock, or that the list has already, starts unticked, as in Paprika. The chosen lines go onto the list filed
 under their aisles and marked with the recipe, and reach Paprika like any other change from the reMarkable.
 
+Small edits on the reMarkable change one thing of a recipe at a time:
+
+- its notes, rating, favourite, pin, categories, or prep, cook or total time;
+- one line of its ingredients or one step, where an empty line removes it.
+
+Pinned recipes form a view of their own, so the reMarkable keeps them at hand while cooking.
+
+The server reads the recipe from Paprika again just before each edit, so a change made on a phone meanwhile is kept.
+It changes the one field, gives the recipe a new hash and saves it back, then tells Paprika's apps. Ingredients or
+directions that hold formatting (HTML) are left to Paprika's own apps. The name, photo and the rest are not edited
+here.
+
 Disconnecting Paprika removes the recipes, photos and timers with the rest. If reading the recipes fails, the lists go on as
 before and the recipes are tried again ten minutes later.
 
