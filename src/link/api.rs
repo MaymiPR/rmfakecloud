@@ -405,6 +405,9 @@ struct FilePath {
     /// "token": a file that holds a cloud token, downloaded after the confirmation that names the risk
     #[serde(default)]
     confirmed: Option<String>,
+    /// "yes": an upload replaces a file of that name, after the owner said so
+    #[serde(default)]
+    replace: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -480,7 +483,7 @@ async fn files_put(State(app): State<S>, admin: Admin, Path(device): Path<String
     }
     .await;
     let done = match kept {
-        Ok(()) => app.links.files_put(&device, &q.path, &upload).await,
+        Ok(()) => app.links.files_put(&device, &q.path, &upload, q.replace.as_deref() == Some("yes")).await,
         Err(e) => Err(LinkError::Failed(format!("the upload did not arrive whole: {e}"))),
     };
     let _ = std::fs::remove_file(&upload);

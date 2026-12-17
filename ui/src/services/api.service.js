@@ -230,8 +230,8 @@ class ApiServices {
     if (what === "delete") return this.tabletLink("DELETE", `/${encodeURIComponent(device)}/files?path=${encodeURIComponent(body.path)}`);
     return this.tabletLink("POST", `/${encodeURIComponent(device)}/files/${what}`, body);
   }
-  uploadTabletFile(device, path, file) {
-    return fetch(`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/files?path=${encodeURIComponent(path)}`, { method: "PUT", body: file })
+  uploadTabletFile(device, path, file, replace = false) {
+    return fetch(`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/files?path=${encodeURIComponent(path)}${replace ? "&replace=yes" : ""}`, { method: "PUT", body: file })
       .then(async (r) => {
         const data = await r.json().catch(() => ({}));
         if (r.status === 401) await handleError(r);

@@ -402,6 +402,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Fixed
 
+- Files asks before an upload replaces a file, checks the tablet has room and that the upload arrived whole, and
+  leaves the settings folder to Settings. A settings change the interface does not run with is put back, and
+  putting back a copy keeps the current tokens and Wi-Fi networks. Dispatcher 36: Link again.
 - An OS image is read on the server before it is sent: its sw-description must give the version its name says
   and fit the tablet's hardware. Dispatcher 35: Link again.
 - Settings hide every Wi-Fi network key and any typed Qt value, Files keeps back `*.pem` and the kernel's and

@@ -13,6 +13,10 @@ pub const FILES_DISPATCHER: u32 = 27;
 /// The dispatcher that keeps the tablet's keys, passwords and the link's own files from a download, and asks for a
 /// confirmation before one of a file that holds a cloud token: an older one sends no file.
 pub const FILES_GUARD_DISPATCHER: u32 = 30;
+
+/// From dispatcher 36 an upload says its size, so the tablet checks its room and that it arrived whole, and replaces
+/// a file of that name only when asked to.
+pub const FILES_PUT_DISPATCHER: u32 = 36;
 /// The largest file uploaded or downloaded through the link.
 pub const LARGEST_FILE: u64 = 512 << 20;
 const TRANSFER: Duration = Duration::from_secs(30 * 60);
@@ -132,19 +136,29 @@ impl Links {
     }
 
     /// A file uploaded: `upload` holds the path's line, then the file.
-    pub async fn files_put(&self, device: &str, path: &str, upload: &Path) -> Result<u64, LinkError> {
+    pub async fn files_put(&self, device: &str, path: &str, upload: &Path, replace: bool) -> Result<u64, LinkError> {
         if !plain_path(path) {
             return Err(LinkError::Refused("not a path the link takes".into()));
         }
-        let (_held, mut conn) = self.files_conn(device, FILES_DISPATCHER).await?;
+        // the upload holds the path's line, then the file
+        let size = tokio::fs::metadata(upload).await.map_err(|e| LinkError::Failed(e.to_string()))?.len().saturating_sub(path.len() as u64 + 1);
+        let (_held, mut conn) = self.files_conn(device, FILES_PUT_DISPATCHER).await?;
         let source = tokio::fs::File::open(upload).await.map_err(|e| LinkError::Failed(e.to_string()));
+        let command = if replace { format!("files-put {size} replace") } else { format!("files-put {size}") };
         let out = match source {
-            Ok(f) => conn.run_from("files-put", f, TRANSFER).await,
+            Ok(f) => conn.run_from(&command, f, TRANSFER).await,
             Err(e) => Err(e),
         };
         conn.close().await;
         let out = out?;
-        tracing::info!(target: "audit", "tablet link: files-put of device {device}: {}", if out.code == Some(0) { "ok" } else { "failed" });
+        tracing::info!(target: "audit", "tablet link: files-put {path} of device {device}: {}", match out.code {
+            Some(0) => "ok",
+            Some(7) => "name taken",
+            _ => "failed",
+        });
+        if out.code == Some(7) {
+            return Err(LinkError::Refused("that name is taken: confirm to replace it".into()));
+        }
         if out.code != Some(0) {
             return Err(Self::files_failed(&out, "the tablet did not keep the file"));
         }
