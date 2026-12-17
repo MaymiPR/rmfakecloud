@@ -22,6 +22,8 @@ struct State {
     patches: Vec<(String, String)>,
     /// the files the link removed
     removed: Vec<String>,
+    /// pieces changed on the tablet by hand: their name in `pieces` and the sum the tablet says
+    hand: Vec<(String, String)>,
     /// the interface fails by itself right now
     failing: bool,
     /// the tablet reboots in the middle of a restart: its session ends without an exit status
@@ -162,7 +164,12 @@ impl Tablet {
                 "pieces" => {
                     let st = self.state.lock().unwrap();
                     let homecloud = st.patches.iter().rev().find(|(n, _)| n == "homecloud-3.29.qmd").map_or("none".to_string(), |(_, b)| super::proxy::sha256(b.as_bytes()));
-                    (0, format!("homecloud-link pieces homecloud={homecloud} pairing=none rmobsidian=none rmpaprika=none sidebar=none installer=none tripletap=none\n"), String::new())
+                    let entry = st.clients.iter().rev().find(|(n, _)| n == "rmobsidian/rmobsidian-3.29.qmd").map_or("none".to_string(), |(_, b)| super::proxy::sha256(b));
+                    let mut said = format!("homecloud-link pieces homecloud={homecloud} pairing=none rmobsidian={entry} rmpaprika=none sidebar=none installer=none tripletap=none");
+                    for (k, v) in &st.hand {
+                        said = said.split(' ').map(|w| if w.starts_with(&format!("{k}=")) { format!("{k}={v}") } else { w.to_string() }).collect::<Vec<_>>().join(" ");
+                    }
+                    (0, said + "\n", String::new())
                 }
                 c if c.starts_with("client-remove ") => {
                     let name = c.split(' ').nth(1).unwrap_or("").to_string();
@@ -864,6 +871,17 @@ async fn the_integrations_clients_are_installed_with_a_new_token_kept_once_the_t
         assert_eq!(st.restarted, 1);
     }
     assert_eq!(*kept.lock().unwrap(), 1, "the token is kept once the tablet has the config.qml");
+    // what is installed is read again after the action, for the pages' rows
+    let entry_sum = super::proxy::sha256(b"made up entry");
+    assert_eq!(links.info(DEVICE).unwrap().installed.get("rmobsidian"), Some(&entry_sum));
+    // a menu entry changed on the tablet by hand is not replaced unasked; Reinstall replaces it
+    state.lock().unwrap().hand = vec![("rmobsidian".into(), "3".repeat(64))];
+    state.lock().unwrap().clients.clear();
+    assert!(matches!(links.run(DEVICE, Action::InstallObsidian, &input).await.unwrap_err(), LinkError::Refused(e) if e.contains("Reinstall")));
+    assert!(state.lock().unwrap().clients.is_empty(), "nothing was written");
+    let reinstall = Input { replace: true, ..input.clone() };
+    links.run(DEVICE, Action::InstallObsidian, &reinstall).await.unwrap();
+    state.lock().unwrap().hand.clear();
     // rMPaprika: the app for AppLoad, the sidebar entry and config.qml
     let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
     assert_eq!((done["appload"].as_bool(), done["sidebar"].as_bool(), done["paprika"].as_str()), (Some(true), Some(true), Some(crate::tablet::RMPAPRIKA_VERSION)));
@@ -872,7 +890,7 @@ async fn the_integrations_clients_are_installed_with_a_new_token_kept_once_the_t
     state.lock().unwrap().no_appload = true;
     let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
     assert_eq!((done["appload"].as_bool(), done["sidebar"].as_bool()), (Some(false), Some(true)));
-    assert_eq!(*kept.lock().unwrap(), 3);
+    assert_eq!(*kept.lock().unwrap(), 4, "once more for the Reinstall");
     // Check link reads what is on the tablet: a menu entry of another commit, and the app
     let check = links.check(DEVICE).await.unwrap();
     assert_eq!((check.obsidian.as_str(), check.paprika.as_str()), ("another version", "another version"));

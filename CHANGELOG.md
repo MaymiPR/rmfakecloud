@@ -9,6 +9,11 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **Install rows show updates:** every piece the tablet link installs (the patches, the cloud proxy, triple-tap,
+  Send to vault, the rMPaprika app and the link itself) says **Not installed**, **Installed**, **Update available:
+  old to new** or **Changed on the tablet**, with the one button it needs. A file changed by hand is replaced only
+  with **Reinstall**, which asks first. A quiet dot on the tablet's row in Devices and on the integration's entry
+  shows an update waiting.
 - **Devices, Other ways to connect:** pairing with a code (**Pair with a code**, before **Add a device**) and the
   setup script (**Set up from a computer**) are one quiet row under **Add a tablet** now, which opens a page with the
   two as rows that open below themselves, one at a time. Each shows its code or command with **Copy** above it; a

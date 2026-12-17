@@ -309,6 +309,16 @@ export default function Integrations() {
   useEffect(() => {
     apiService.paprika().then(setPaprika).catch(() => setPaprika(null));
   }, []);
+  // the tablets' install rows that wait for an update, by integration: a quiet dot on its entry (an admin's only)
+  const [waiting, setWaiting] = useState({});
+  useEffect(() => {
+    apiService.listTabletLinks()
+      .then((r) => {
+        const count = (field) => r.links.filter((l) => l.linked && !l.unpaired && ["update", "changed"].includes(l.pieces?.[field]?.state)).length;
+        setWaiting({ obsidian: count("obsidian"), paprika: count("paprika") });
+      })
+      .catch(() => setWaiting({}));
+  }, []);
   useEffect(() => {
     apiService.oauthProviders().then((r) => setReady(r.providers || {})).catch(() => setReady({}));
   }, []);
@@ -348,11 +358,11 @@ export default function Integrations() {
           <tbody>
             {obsidian?.connected && (
               <IntegrationRow to="/integrations/obsidian" icon="folder" name="Obsidian" kind={`Obsidian vault (${obsidian.vault?.database})`}
-                state={obsidianState(obsidian)} onOpen={() => history.push("/integrations/obsidian")} />
+                state={obsidianState(obsidian)} updates={waiting.obsidian} onOpen={() => history.push("/integrations/obsidian")} />
             )}
             {paprika?.connected && (
               <IntegrationRow className="pk-open" to="/integrations/paprika" icon="plug" name="Paprika" kind={`Paprika pantry and groceries (${paprika.email})`}
-                state={paprikaState(paprika)} onOpen={() => history.push("/integrations/paprika")} />
+                state={paprikaState(paprika)} updates={waiting.paprika} onOpen={() => history.push("/integrations/paprika")} />
             )}
             {list.filter((i) => i.Provider !== "obsidianfiles").map((i) => (
               <tr key={i.ID}>
