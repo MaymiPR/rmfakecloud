@@ -30,6 +30,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/files/download", get(files_get))
         .route("/ui/api/tablets/{device}/files/folder", post(files_mkdir))
         .route("/ui/api/tablets/{device}/files/rename", post(files_rename))
+        .route("/ui/api/tablets/{device}/tailnet/{what}", post(tailnet))
         .route("/ui/api/tablets/{device}/os", get(os_state))
         .route("/ui/api/tablets/{device}/os/check/{slot}", post(os_check))
         .route("/ui/api/tablets/{device}/os/done", post(os_done))
@@ -135,6 +136,8 @@ fn config_states(i: &LinkInfo, storage_url: &str, obsidian: Option<String>, papr
 fn info_of(app: &S, device: &str, i: &LinkInfo) -> Value {
     let mut v = info_json(device, i);
     v["configs"] = configs_json(app, i);
+    // the link's own port on the tailnet is on: the server reaches the tablet there when its address does not answer
+    v["tailnet"] = json!(!i.tailnet.is_empty());
     v
 }
 
@@ -513,6 +516,17 @@ async fn files_rename(State(app): State<S>, admin: Admin, Path(device): Path<Str
     }
     match app.links.files_change(&device, "files-rename", &[&q.from, &q.to]).await {
         Ok(()) => Json(json!({})).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// POST on, off or state: the link's own SSH port on the tablet's tailnet.
+async fn tailnet(State(app): State<S>, admin: Admin, Path((device, what)): Path<(String, String)>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.tailnet(&device, &what).await {
+        Ok(v) => Json(v).into_response(),
         Err(e) => failed(&e, None),
     }
 }

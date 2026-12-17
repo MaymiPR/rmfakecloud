@@ -181,8 +181,7 @@ impl Links {
     async fn backup_conn(&self, device: &str) -> Result<Conn, LinkError> {
         let info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
         let key = self.key(device)?;
-        let addr = super::resolve(&info.address).await?;
-        let mut conn = Conn::open(addr, Some(&Self::pinned(&info)?)).await?;
+        let mut conn = Self::reach(&info).await?;
         conn.key(&key).await?;
         // a backup only reads, on any software; a restore checks the software before it writes
         let (_, dispatcher, _) = status(&mut conn).await?;

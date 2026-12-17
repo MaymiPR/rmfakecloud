@@ -23,6 +23,8 @@ is out.
 - **Backups** on a tablet's page, under **Tools**: its documents and settings kept on this server with one press,
   downloaded, or put back over what the tablet has (documents made since stay; the settings come back as a copy
   under Settings). Dispatcher 26: Link again.
+- **Over Tailscale** on a tablet's page, under **Manage**: the link reaches the tablet away from home, through a
+  key-only SSH port of its own on the tablet's Tailscale address. Dispatcher 29: Link again.
 - **Slots** in a Paper Pro's **OS** folder: the other system slot checked, the slot the next restart boots switched,
   and a reMarkable OS image installed into the other slot by the tablet's own updater. Each asks first and names
   what it does; none restarts the tablet. Dispatcher 28: Link again.

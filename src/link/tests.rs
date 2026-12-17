@@ -110,6 +110,17 @@ impl Tablet {
                         }
                     }
                 }
+                c if c.starts_with("tailnet-ssh ") => {
+                    let on = c == "tailnet-ssh on" || (c == "tailnet-ssh state" && self.state.lock().unwrap().ran.iter().rev().find(|(r, _)| r.starts_with("tailnet-ssh o")).is_some_and(|(r, _)| r == "tailnet-ssh on"));
+                    if c != "tailnet-ssh state" {
+                        self.state.lock().unwrap().ran.push((c.to_string(), String::new()));
+                    }
+                    if on {
+                        (0, "homecloud-link tailnet-ssh hook=yes unit=active address=100.100.1.2:2222\n".into(), String::new())
+                    } else {
+                        (0, "homecloud-link tailnet-ssh hook=no unit=inactive address=100.100.1.2:2222\n".into(), String::new())
+                    }
+                }
                 "os-state" => (0, "homecloud-link os-state os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 other=2 install=none\n".into(), String::new()),
                 "os-check 2" => (0, "homecloud-link os-check slot=2 fsck=ok version=3.28.0.2\n".into(), String::new()),
                 "os-done" => (0, "log Software updated\nhomecloud-link os-done result=done pending=1\n".into(), String::new()),
@@ -2101,7 +2112,7 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     script(
         "bin/systemctl",
         &format!(
-            "case \"$1 $3\" in 'show ActiveState') cat \"{root}/unitstate\" 2>/dev/null || echo inactive ;; 'show SubState') cat \"{root}/unitsub\" 2>/dev/null ;; 'show InvocationID') echo abc ;; \
+            "case \"$1 $3\" in 'is-active '*) [ -f \"{root}/sshup\" ] && echo active && exit 0; echo inactive; exit 3 ;; 'show ActiveState') cat \"{root}/unitstate\" 2>/dev/null || echo inactive ;; 'show SubState') cat \"{root}/unitsub\" 2>/dev/null ;; 'show InvocationID') echo abc ;; \
              *) echo \"systemctl $*\" >> \"{log}\"; [ \"$1\" = stop ] && rm -f \"{root}/unitstate\" \"{root}/unitsub\" ;; esac"
         ),
     );
@@ -2204,6 +2215,26 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     set("etc/os-release", "IMG_VERSION=\"3.20.0.1\"\n");
     assert_eq!(run("os-switch 2").0, Some(4));
     assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4));
+    // the link's own port on the tailnet: only where Tailscale runs, a hook in xovi's start that starts dropbear on
+    // the tailnet address with keys only, and gone again with off
+    std::fs::create_dir_all(at("home/root/xovi/scripts/post-start")).unwrap();
+    script("bin/ip", &format!("[ -f \"{root}/ts\" ] && echo '5: tailscale0    inet 100.100.1.2/32 scope global tailscale0'"));
+    assert_eq!(run("tailnet-ssh on").0, Some(4), "not without Tailscale");
+    set("ts", "");
+    set("sys/devices/platform/lpgpr/secboot", "unlocked");
+    let (code, said, log) = run("tailnet-ssh on");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.starts_with("homecloud-link tailnet-ssh hook=yes unit=") && said.ends_with(" address=100.100.1.2:2222"), "{said}");
+    let hook = get("home/root/xovi/scripts/post-start/homecloud-ssh.sh");
+    assert!(hook.contains("dropbear -F -E -s -G root -p \"$ip:2222\"") && hook.contains("--unit=homecloud-ssh"), "keys only, on the tailnet address: {hook}");
+    assert!(log.contains("systemd-run --unit=homecloud-ssh"), "started now: {log}");
+    set("sys/devices/platform/lpgpr/secboot", "locked");
+    set("sys/devices/platform/lpgpr/facmode", "off");
+    assert!(!run("tailnet-ssh on").2.contains("systemd-run"), "not outside developer mode");
+    let (code, said, _) = run("tailnet-ssh off");
+    assert_eq!((code, said.contains("hook=no")), (Some(0), true));
+    assert!(!at("home/root/xovi/scripts/post-start/homecloud-ssh.sh").exists());
+    assert_eq!(run("tailnet-ssh maybe").0, Some(2));
     // a tablet without the slot tools
     std::fs::remove_file(at("usr/sbin/rootdev")).unwrap();
     assert_eq!(run("os-state").0, Some(6));
@@ -2249,4 +2280,38 @@ async fn the_os_tools_go_through_the_link_and_name_the_image_they_take() {
     assert!(links.backup_list(DEVICE)["job"].is_null(), "an install is not a backup");
     let done = links.os_done(DEVICE).await.unwrap();
     assert_eq!((done["worked"].as_bool(), done["pending"].as_bool(), done["log"][0].as_str()), (Some(true), Some(true), Some("Software updated")));
+}
+
+#[tokio::test]
+async fn the_link_falls_back_to_its_tailnet_port_when_the_address_does_not_answer() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, _state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    // switched on, the tablet's tailnet address is tried for real before it is kept: here it does not answer
+    assert!(links.tailnet(DEVICE, "on").await.is_err());
+    assert_eq!(links.info(DEVICE).unwrap().tailnet, "", "an address not reached is not kept");
+    // read while its hook is there: the address it serves is kept; off forgets it
+    let st = links.tailnet(DEVICE, "state").await.unwrap();
+    assert_eq!((st["on"].as_bool(), st["address"].as_str()), (Some(true), Some("100.100.1.2:2222")));
+    assert_eq!(links.info(DEVICE).unwrap().tailnet, "100.100.1.2:2222");
+    links.tailnet(DEVICE, "off").await.unwrap();
+    assert_eq!(links.info(DEVICE).unwrap().tailnet, "");
+    assert!(matches!(links.tailnet(DEVICE, "maybe").await, Err(LinkError::Refused(_))));
+    // the address no longer answers: the tailnet one does, with the same pinned host key
+    let mut info = links.info(DEVICE).unwrap();
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let gone = closed.local_addr().unwrap().to_string();
+    drop(closed);
+    info.address = gone.clone();
+    links.save(DEVICE, &info).unwrap();
+    assert!(links.check(DEVICE).await.is_err(), "no tailnet address kept: unreachable");
+    info.tailnet = address.clone();
+    links.save(DEVICE, &info).unwrap();
+    assert!(links.check(DEVICE).await.unwrap().linked, "reached at the tailnet address");
+    // a Tailscale address is taken only on the link's own port
+    assert!(matches!(super::resolve("100.100.1.2").await, Err(LinkError::Tailscale)));
+    assert!(matches!(super::resolve("100.100.1.2:22").await, Err(LinkError::Tailscale)));
+    assert!(super::resolve("100.100.1.2:2222").await.is_ok());
 }

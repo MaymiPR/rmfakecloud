@@ -28,7 +28,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=28
+dispatcher=29
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -462,6 +462,45 @@ case $action in
         done
         set -f
         echo "homecloud-link updates autoupdate=$now engine=${engine:-none} backup=$kept mods=$started$crashed"
+        ;;
+    tailnet-ssh)
+        # the link over Tailscale, where Tailscale SSH answers port 22 and reads no keys: a dropbear of the link's own
+        # on the tailnet address alone, port 2222, with keys only (no password logins), so the server's key and its
+        # forced command work there too. xovi's start runs its hook, which starts it as a unit of its own that is gone
+        # at the next boot; nothing is written outside /home/root.
+        hook=/home/root/xovi/scripts/post-start/homecloud-ssh.sh
+        tailnet() { ip -4 -o addr show tailscale0 2>/dev/null | awk '{ print $4 }' | cut -d/ -f1 | tr -dc '0-9.'; }
+        case $arg in
+            on)
+                [ -d "${hook%/*}" ] || { echo "homecloud-link: the tablet has no xovi, whose start runs the hook" >&2; exit 6; }
+                [ -n "$(tailnet)" ] || { echo "homecloud-link: Tailscale is not running on the tablet" >&2; exit 4; }
+                cat >"$hook.homecloud" <<'HOOK'
+#!/bin/sh
+# rmfakecloud's tablet link over Tailscale: dropbear on the tailnet address alone, port 2222, keys only. Written by
+# the tablet link (tailnet-ssh on) and removed by tailnet-ssh off.
+cat /sys/devices/platform/lpgpr/secboot /sys/devices/platform/lpgpr/facmode 2>/dev/null | grep -q -e unlocked -e on || exit 0
+systemctl is-active --quiet homecloud-ssh && exit 0
+systemctl reset-failed homecloud-ssh 2>/dev/null
+exec systemd-run --unit=homecloud-ssh --property=Restart=always --property=RestartSec=15 /bin/sh -c \
+    'ip=$(ip -4 -o addr show tailscale0 2>/dev/null | awk "{ print \$4 }" | cut -d/ -f1); [ -n "$ip" ] || exit 1; exec /usr/sbin/dropbear -F -E -s -G root -p "$ip:2222" -r /etc/dropbear/dropbear_ed25519_host_key'
+HOOK
+                chmod 755 "$hook.homecloud"
+                mv -f "$hook.homecloud" "$hook"
+                sh "$hook" >/dev/null 2>&1
+                sleep 2
+                ;;
+            off)
+                rm -f "$hook"
+                systemctl stop homecloud-ssh 2>/dev/null
+                systemctl reset-failed homecloud-ssh 2>/dev/null
+                ;;
+            state) ;;
+            *) echo "homecloud-link: tailnet-ssh takes on, off or state" >&2; exit 2 ;;
+        esac
+        hooked=no
+        [ -f "$hook" ] && hooked=yes
+        address=$(tailnet)
+        echo "homecloud-link tailnet-ssh hook=$hooked unit=$(systemctl is-active homecloud-ssh 2>/dev/null | tr -dc "[:lower:]") address=${address:+$address:2222}"
         ;;
     os-state | os-check | os-install | os-done | os-switch)
         # the tablet's two system slots, for the OS tools of a Paper Pro on 3.22 or later. os-state and os-check only
