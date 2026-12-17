@@ -198,6 +198,8 @@ class ApiServices {
   tabletActionPlan(device, action) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/actions/${action}`); }
   // `replace`: Reinstall, which replaces a file changed on the tablet
   runTabletAction(device, action, replace) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/${action}${replace ? "?replace=true" : ""}`); }
+  // an action that changes the tablet's own system, named again as the owner's confirmation of this press
+  runConfirmedTabletAction(device, action) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/${action}?confirmed=${action}`); }
   unlinkTablet(device) { return this.tabletLink("DELETE", `/${encodeURIComponent(device)}`); }
   archiveDocument(id) { return this.send("POST", `documents/${id}/archive`); }
   restoreDocument(id) { return this.send("POST", `archive/${id}/restore`); }

@@ -9,6 +9,9 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **Automatic updates switch** on the tablet's page (OS): **Turn off** sets `AutoUpdate=false` in the tablet's
+  settings after keeping a copy, stops the update service and reads both back; **Turn on** undoes it. Only on the
+  owner's own confirmed press (dispatcher 19).
 - **The tablet's page, redesigned:** Overview (sync, link, software), Cloud, Interface, OS and Device. Every state
   is a word with its colour, the same on every page (green good, yellow an update or something to do, red missing,
   grey not known). Done rows step back to a quiet button.
