@@ -254,6 +254,21 @@ class ApiServices {
     return fetch(`${constants.ROOT_URL}/obsidian/token`, { method: "POST", headers: this.header() })
       .then(async (r) => { await handleError(r); return r.json(); });
   }
+  // the package manager for the tablets' mods; its actions are work on the tablet, as the link's are
+  mods() { return this.getJson("mods"); }
+  modsSend(method, path, body) {
+    return fetch(`${constants.ROOT_URL}/mods${path}`, { method, headers: this.header(), body: body === undefined ? undefined : JSON.stringify(body) }).then(async (r) => {
+      await handleError(r);
+      return r.json();
+    });
+  }
+  modsAdd() { return this.modsSend("POST", ""); }
+  modsRemove() { return this.modsSend("DELETE", ""); }
+  modsSettings(patch) { return this.modsSend("PUT", "/settings", patch); }
+  modsCheck() { return this.modsSend("POST", "/check"); }
+  modsTablet(device, read) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}${read ? "?read=true" : ""}`); }
+  modsPlan(device, verb, name) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}/${verb}/${encodeURIComponent(name)}`); }
+  modsRun(device, verb, name) { return tabletWork(this.modsSend("POST", `/tablets/${encodeURIComponent(device)}/${verb}/${encodeURIComponent(name)}`)); }
   paprika() { return this.getJson("paprika"); }
   paprikaConnect(email, password) { return this.send("POST", "paprika/connect", { email, password }); }
   paprikaDisconnect() { return this.send("DELETE", "paprika"); }
