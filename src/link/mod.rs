@@ -34,7 +34,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 20;
+pub const DISPATCHER_VERSION: u32 = 22;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -43,8 +43,96 @@ pub const DISPATCHER_VERSION: u32 = 20;
 /// of each piece is installed and removes the icons rMObsidian's menu entry no longer uses, and 17 says what the
 /// tablet's system is doing (read only) for the tablet's page, and 18 adds the hash table's head and whether the
 /// update service starts at boot, 19 switches automatic updates on and off, and 20 does it while the interface is
-/// stopped, so the interface reads the new setting as it starts again.
-pub const CURRENT_DISPATCHER: u32 = 20;
+/// stopped, so the interface reads the new setting as it starts again, and 21 says what each client's config.qml
+/// holds (its address and its token's sha256), so the server can tell whether it still accepts it, and 22 runs
+/// Vellum for the package manager (its state read from its files, and add, del and upgrade under the guard).
+pub const CURRENT_DISPATCHER: u32 = 22;
+/// The dispatcher that runs Vellum.
+pub const VELLUM_DISPATCHER: u32 = 22;
+/// How long a Vellum action that writes may take: a package of some MB over the tablet's Wi-Fi.
+const VELLUM_WRITE: Duration = Duration::from_secs(600);
+/// How long reading Vellum's state may take.
+const VELLUM_READ: Duration = Duration::from_secs(60);
+/// The dispatcher that reads the clients' config.qml files.
+pub const CONFIGS_DISPATCHER: u32 = 21;
+/// The clients whose config.qml the link writes, by the folder under /home/root/.config each one reads.
+pub const CLIENTS: [&str; 3] = ["homecloud", "rmobsidian", "rmpaprika"];
+/// When a client's token was refused lately, by client: the tablet's page says so when it happens again and again.
+static REFUSED: std::sync::Mutex<std::collections::BTreeMap<&'static str, Vec<std::time::Instant>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+const REFUSED_WINDOW: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// A request of `client` (one of `CLIENTS`) came with a token this server refused.
+pub fn note_refused(client: &str) {
+    let Some(c) = CLIENTS.iter().find(|c| **c == client) else { return };
+    let mut all = REFUSED.lock().unwrap_or_else(|p| p.into_inner());
+    let times = all.entry(c).or_default();
+    times.retain(|t| t.elapsed() < REFUSED_WINDOW);
+    if times.len() < 1000 {
+        times.push(std::time::Instant::now());
+    }
+}
+
+/// How often `client`'s token was refused in the last 10 minutes.
+pub fn refused_lately(client: &str) -> usize {
+    REFUSED.lock().unwrap_or_else(|p| p.into_inner()).get(client).map_or(0, |t| t.iter().filter(|t| t.elapsed() < REFUSED_WINDOW).count())
+}
+
+/// Forgets the refusals of `client`: its config.qml was just written again.
+pub fn forget_refused(client: &str) {
+    REFUSED.lock().unwrap_or_else(|p| p.into_inner()).remove(client);
+}
+
+/// The file a disconnected integration keeps its tablet token's sha256 in, so that connecting again does not refuse
+/// the config.qml the tablet already has. It holds the hash only, never the token.
+pub const KEPT_TOKEN: &str = "tablet-token.sha256";
+
+/// Keeps `sum` (a token's sha256) in `dir` while the integration is disconnected.
+pub fn keep_token_sum(dir: &std::path::Path, sum: &str) {
+    if sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if let Err(e) = crate::storage::write_atomic(&dir.join(KEPT_TOKEN), sum.as_bytes()) {
+            tracing::warn!("the tablet token's hash was not kept: {e}");
+        }
+    }
+}
+
+/// The token sum `keep_token_sum` kept, taken out: the integration is connected again and keeps it itself.
+pub fn take_token_sum(dir: &std::path::Path) -> String {
+    let p = dir.join(KEPT_TOKEN);
+    let sum = std::fs::read_to_string(&p).unwrap_or_default().trim().to_ascii_lowercase();
+    let _ = std::fs::remove_file(&p);
+    if sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit()) { sum } else { String::new() }
+}
+
+/// A client's config.qml as the tablet has it: the address it reaches this server at and its token's sha256.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ClientConfig {
+    pub url: String,
+    pub sum: String,
+}
+
+/// What dispatcher 21's `configs` says: `homecloud=<url>,<sha256>` for each client that has a config.qml.
+pub fn configs_of(stdout: &str) -> Option<std::collections::BTreeMap<String, ClientConfig>> {
+    let said = stdout.trim().strip_prefix("homecloud-link configs")?;
+    let mut out = std::collections::BTreeMap::new();
+    for kv in said.split_whitespace() {
+        let (name, v) = kv.split_once('=')?;
+        if !CLIENTS.contains(&name) || v == "none" {
+            continue;
+        }
+        let (url, sum) = v.rsplit_once(',')?;
+        let sum = sum.to_ascii_lowercase();
+        if sum != "none" && (sum.len() != 64 || !sum.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return None;
+        }
+        out.insert(name.to_string(), ClientConfig { url: if url == "none" { String::new() } else { url.to_string() }, sum: if sum == "none" { String::new() } else { sum } });
+    }
+    Some(out)
+}
+
+async fn read_configs(conn: &mut Conn) -> Option<std::collections::BTreeMap<String, ClientConfig>> {
+    conn.run("configs", b"").await.ok().and_then(|o| configs_of(&o.stdout))
+}
+
 /// The dispatcher that says what the tablet's system is doing.
 pub const SYSTEM_DISPATCHER: u32 = 17;
 /// The oldest dispatcher a link still works with: Check link and Fetch templates need no more. An action that needs
@@ -195,6 +283,9 @@ pub enum Action {
     UpdatesOff,
     /// Automatic updates on again: `AutoUpdate=true`, and the update service started.
     UpdatesOn,
+    /// One client's config.qml written again with this server's address and a new token, the interface restarted
+    /// so the client reads it, and the file checked: the one click that repairs a refused token.
+    RepairConfig,
 }
 
 /// The tablet's own settings, whose AutoUpdate line the updates switch changes.
@@ -218,6 +309,8 @@ pub struct Input {
     pub uid: String,
     /// A file changed on the tablet by hand is replaced: the owner chose Reinstall.
     pub replace: bool,
+    /// The client whose config.qml Repair writes: one of `CLIENTS`.
+    pub client: String,
 }
 
 /// The cloud patches' own settings on the tablet: this server's address and the tablet's token for the Home cloud page
@@ -283,6 +376,7 @@ impl Action {
             "install-paprika" => Some(Action::InstallPaprika),
             "updates-off" => Some(Action::UpdatesOff),
             "updates-on" => Some(Action::UpdatesOn),
+            "repair-config" => Some(Action::RepairConfig),
             _ => None,
         }
     }
@@ -300,6 +394,7 @@ impl Action {
             Action::InstallPaprika => "install-paprika",
             Action::UpdatesOff => "updates-off",
             Action::UpdatesOn => "updates-on",
+            Action::RepairConfig => "repair-config",
         }
     }
 
@@ -328,6 +423,7 @@ impl Action {
             // 15 writes the cloud patches' own config.qml, which both write with the patches
             Action::InstallPatches | Action::Pair => 15,
             Action::UpdatesOff | Action::UpdatesOn => 20,
+            Action::RepairConfig => CONFIGS_DISPATCHER,
         }
     }
 
@@ -378,6 +474,14 @@ impl Action {
             Action::Restart => Plan {
                 action: self.name(),
                 steps: vec![Step::Restart { what: "the tablet's interface restarts; the screen goes blank for a moment".into() }],
+            },
+            Action::RepairConfig => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Write { path: "/home/root/.config/<client>/config.qml".into(), what: "the client's config.qml again: this server's address and a new token; the token before stops working".into() },
+                    Step::Restart { what: "the interface restarts, so the client reads the new token; refused while it fails by itself".into() },
+                    Step::Read { path: "/home/root/.config/<client>/config.qml".into(), what: "the address and the token's sha256, to check this server accepts it".into() },
+                ],
             },
             Action::InstallTripletap => Plan {
                 action: self.name(),
@@ -614,6 +718,7 @@ pub struct Conn {
 }
 
 /// What a command printed and how it ended.
+#[derive(Debug)]
 pub struct Output {
     pub code: Option<u32>,
     pub data: Vec<u8>,
@@ -756,6 +861,11 @@ impl Conn {
 
     /// Runs one of the link's fixed commands, with `input` on its standard input.
     pub async fn run(&mut self, command: &str, input: &[u8]) -> Result<Output, LinkError> {
+        self.run_for(command, input, ACTION).await
+    }
+
+    /// `run`, with its own time limit.
+    pub async fn run_for(&mut self, command: &str, input: &[u8], limit: Duration) -> Result<Output, LinkError> {
         let failed = |e: russh::Error| LinkError::Failed(format!("SSH: {e}"));
         let work = async {
             let mut ch = self.handle.channel_open_session().await.map_err(failed)?;
@@ -783,7 +893,7 @@ impl Conn {
             let stdout = String::from_utf8_lossy(&out).into_owned();
             Ok(Output { code, data: out, stdout, stderr: String::from_utf8_lossy(&err).into_owned() })
         };
-        let out = tokio::time::timeout(ACTION, work).await.map_err(|_| LinkError::Failed("the tablet did not answer in time".into()))??;
+        let out = tokio::time::timeout(limit, work).await.map_err(|_| LinkError::Failed("the tablet did not answer in time".into()))??;
         if out.code == Some(0) && out.stdout.starts_with("homecloud-link ") && out.stdout.trim_end().ends_with(" crashed") {
             self.crashed = true;
         }
@@ -868,6 +978,10 @@ pub struct LinkInfo {
     /// AppLoad's and Vellum's presence and versions. Nothing of it is changed by the link.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub system: std::collections::BTreeMap<String, String>,
+    /// Each client's config.qml on the tablet at the last read (dispatcher 21): its address and its token's sha256;
+    /// a client without one is left out. The tablet's token is never kept here.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub configs: std::collections::BTreeMap<String, ClientConfig>,
     /// What of each piece the link installs the tablet has, as its dispatcher said at the last check or action: the
     /// sha256 of the piece's main file, triple-tap's version, or "none" (`pieces::states` reads it).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1152,6 +1266,8 @@ impl Links {
         };
         // what the system is doing, read only, from a dispatcher that can say
         let system = if dispatcher >= SYSTEM_DISPATCHER { conn.run("system", b"").await.ok().and_then(|o| system_of(&o.stdout)) } else { None };
+        // what each client's config.qml holds, to check its token against this server's
+        let configs = if dispatcher >= CONFIGS_DISPATCHER { read_configs(&mut conn).await } else { None };
         let other = conn.run("echo not-an-action", b"").await?;
         conn.close().await;
         if other.code == Some(0) || other.stdout.contains("not-an-action") {
@@ -1176,11 +1292,81 @@ impl Links {
         if let Some(s) = system {
             info.system = s;
         }
+        if let Some(c) = configs {
+            info.configs = c;
+        }
         if !board.is_empty() {
             info.board = board;
         }
         self.save(device, &info)?;
         Ok(info)
+    }
+
+    /// One Vellum action on a linked tablet, under the tablet's hold (Busy while another action runs). `action` is
+    /// one of "vellum-state", "vellum-add", "vellum-del", "vellum-upgrade"; `arg` is a package name
+    /// (`^[A-Za-z0-9][A-Za-z0-9._+-]*$`, at most 64 bytes), "all" for vellum-upgrade only, or "" for vellum-state.
+    /// Anything else is Refused before a connection is made. The dispatcher's output comes back as it is; its last
+    /// line says Vellum's exit code (`code=`) and whether the interface runs (`ui=`).
+    // the package manager (src/mods/) calls it; until it lands, only the tests do
+    #[allow(dead_code)]
+    pub async fn vellum(&self, device: &str, action: &str, arg: &str) -> Result<Output, LinkError> {
+        let named = !arg.is_empty()
+            && arg.len() <= 64
+            && arg.as_bytes()[0].is_ascii_alphanumeric()
+            && arg.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b));
+        let writes = match action {
+            "vellum-state" if arg.is_empty() => false,
+            "vellum-add" | "vellum-del" if named && arg != "all" => true,
+            "vellum-upgrade" if named => true,
+            _ => return Err(LinkError::Refused("not a Vellum action of the link".into())),
+        };
+        let _held = self.hold(device)?;
+        let info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
+        let key = self.key(device)?;
+        let addr = resolve(&info.address).await?;
+        let mut conn = Conn::open(addr, Some(&Self::pinned(&info)?)).await?;
+        conn.key(&key).await?;
+        let result = async {
+            let (version, dispatcher, _) = status(&mut conn).await?;
+            if dispatcher < VELLUM_DISPATCHER {
+                return Err(LinkError::Outdated);
+            }
+            if !supported(&version) {
+                return Err(LinkError::Unsupported(version));
+            }
+            if !writes {
+                return conn.run_for("vellum-state", b"", VELLUM_READ).await;
+            }
+            // a recipe's hooks may stop and start the interface: not while it fails by itself
+            steady(&mut conn).await?;
+            let out = conn.run_for(&format!("{action} {arg}"), b"", VELLUM_WRITE).await?;
+            let last = out.stdout.lines().rev().find(|l| l.starts_with("homecloud-link vellum ")).unwrap_or("");
+            let ok = out.code == Some(0) && last.split_whitespace().any(|w| w == "code=0");
+            tracing::info!(target: "audit", "tablet link: {action} {arg} of device {device}: {}", if ok { "ok" } else { "failed" });
+            if out.code == Some(3) {
+                return Err(LinkError::Failing);
+            }
+            Ok(out)
+        }
+        .await;
+        // what the system and the pieces are now, for the tablet's page
+        if writes && result.is_ok() {
+            let system = conn.run("system", b"").await.ok().and_then(|o| system_of(&o.stdout));
+            let installed = pieces(&mut conn).await.ok();
+            if let Some(mut now) = self.info(device) {
+                if let Some(s) = system {
+                    now.system = s;
+                }
+                if let Some(i) = installed {
+                    now.installed = i;
+                }
+                if let Err(e) = self.save(device, &now) {
+                    tracing::warn!("tablet link: device {device}: the state after {action} was not kept: {e}");
+                }
+            }
+        }
+        conn.close().await;
+        result
     }
 
     /// Runs one of the link's actions on a linked tablet: its plan is checked, the tablet's software is one the link
@@ -1397,6 +1583,29 @@ impl Links {
                     let mods = read.get("mods").copied().unwrap_or("");
                     Ok(serde_json::json!({ "autoupdate": word, "engine": read.get("engine").unwrap_or(&"unknown"), "backup": read.get("backup").unwrap_or(&""), "restarted": true, "mods": mods == "yes" || mods == "none" }))
                 }
+                Action::RepairConfig => {
+                    let client = input.client.as_str();
+                    if !CLIENTS.contains(&client) {
+                        return Err(LinkError::Refused("not a client of the link".into()));
+                    }
+                    // refused while the interface fails by itself: checked first, so nothing is written for nothing
+                    steady(&mut conn).await?;
+                    if client == "homecloud" {
+                        self.cloud_token(&mut conn, device, &mut info, input).await?;
+                    } else {
+                        client_config(&mut conn, &format!("{client}/config.qml"), input).await?;
+                    }
+                    // the client holds its token in memory: it reads the new one as the interface starts again
+                    let mods = restart(&mut conn, "the new config.qml is written").await?;
+                    let now = read_configs(&mut conn).await.ok_or_else(|| LinkError::Failed("the tablet did not say what its config.qml holds now".into()))?;
+                    let held = now.get(client).cloned().unwrap_or_default();
+                    forget_refused(client);
+                    if let Some(mut latest) = self.info(device) {
+                        latest.configs = now;
+                        self.save(device, &latest)?;
+                    }
+                    Ok(serde_json::json!({ "client": client, "restarted": true, "mods": mods, "sum": held.sum, "url": held.url }))
+                }
                 Action::Restart => {
                     // checked here first, and again by the dispatcher just before it restarts
                     steady(&mut conn).await?;
@@ -1413,6 +1622,15 @@ impl Links {
             }
         }
         .await;
+        // what each client's config.qml holds now, for its row
+        if result.is_ok() && seen >= CONFIGS_DISPATCHER && action != Action::RepairConfig {
+            if let (Some(c), Some(mut now)) = (read_configs(&mut conn).await, self.info(device)) {
+                now.configs = c;
+                if let Err(e) = self.save(device, &now) {
+                    tracing::warn!("tablet link: device {device}: the clients' config.qml state was not kept: {e}");
+                }
+            }
+        }
         // what is installed now, for the pages' rows
         if result.is_ok() && seen >= PIECES_DISPATCHER {
             if let (Ok(had), Some(mut now)) = (pieces(&mut conn).await, self.info(device)) {

@@ -2415,6 +2415,14 @@ h1 .ig-dot {
   margin: 4px 0;
 }
 
+/* The NAS dialog's last test: a dot, a word, and the reason. */
+.nas-check {
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  margin: 0;
+}
+
 /* a row of states (StateRow): name, action, then the state in a fixed column, so every state lines up */
 .state-row .ob-row-text {
   flex: 1;

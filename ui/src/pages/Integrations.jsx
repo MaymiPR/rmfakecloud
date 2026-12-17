@@ -13,6 +13,7 @@ import { modsState, obsidianState, paprikaState } from "./integrationStates";
 const providers = {
   webdav: "WebDAV",
   ftp: "FTP",
+  smb: "NAS (SMB share)",
   dropbox: "Dropbox",
   google: "Google Drive",
   onedrive: "OneDrive",
@@ -27,6 +28,12 @@ const providers = {
 
 // set up once per account, with a page of their own instead of a name and an Edit button
 const own = ["obsidian", "paprika", "mods"];
+
+// A NAS's last check, as a dot and a word: green when it worked, a square when it did not, grey before any.
+function nasState(check) {
+  if (!check) return { mood: "off", title: "Not checked yet", word: "not checked yet" };
+  return check.ok ? { mood: "ok", title: "Works", word: "works" } : { mood: "warn", title: check.message, word: "cannot connect" };
+}
 
 // connected by signing in at the provider, not with fields
 const cloud = ["dropbox", "google", "onedrive"];
@@ -169,6 +176,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, taken, admin 
     path: integration?.Path || "",
     endpoint: integration?.Endpoint || "",
     channel: integration?.Channel || "",
+    share: integration?.Share || "",
     setupuri: "",
     setuppass: "",
     setupaddress: "",
@@ -198,6 +206,20 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, taken, admin 
   };
   const p = form.provider;
   const isCloud = cloud.includes(p);
+  const [check, setCheck] = useState(editing ? integration.Check : null);
+  const [testing, setTesting] = useState(false);
+  // connects with what is typed (the saved password when the box is left empty) and lists the folder
+  const testNas = async () => {
+    setTesting(true);
+    setCheck(null);
+    try {
+      setCheck(await apiService.smbTest({ ...form, id: editing ? integration.ID : "" }));
+    } catch (e) {
+      setCheck({ ok: false, message: reason(e) });
+    } finally {
+      setTesting(false);
+    }
+  };
   const history = useHistory();
   const connectObsidian = async () => {
     if (!form.setupuri.trim()) return setError("Paste the setup URI from LiveSync.");
@@ -256,6 +278,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, taken, admin 
       footer={<>
         <button type="button" className="btn" onClick={onClose}>Cancel</button>
         {isCloud && editing && <button type="button" className="btn" onClick={connect} disabled={busy || !ready[p]}>Connect again</button>}
+        {p === "smb" && <button type="button" className="btn" onClick={testNas} disabled={testing}>{testing ? "Testing..." : "Test connection"}</button>}
         {p === "obsidian"
           ? <button type="submit" className="btn primary" disabled={busy}>{busy ? "Connecting..." : "Connect the vault"}</button>
           : p === "paprika"
@@ -293,6 +316,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, taken, admin 
         <label className="check"><input type="checkbox" name="insecure" checked={form.insecure} onChange={set} />Accept an invalid TLS certificate</label>
       )}
       {p === "localfs" && text("path", "Folder path on the server", { placeholder: "/data/library" })}
+      {p === "smb" && <NasFields text={text} saved={editing && integration.PasswordSet} check={check} testing={testing} />}
       {isCloud && editing && (
         <p className="muted">{integration.Connected ? `Connected. ${providers[p]} files show on the tablet under this name.` : "Not connected: choose Connect again."}</p>
       )}
@@ -304,6 +328,25 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, taken, admin 
       {p === "slack" && text("channel", "Channel ID", { placeholder: "C0123456789" })}
       {p === "webhook" && text("endpoint", "Webhook address", { placeholder: "https://automation.example.com/webhook/123" })}
     </Dialog>
+  );
+}
+
+// The NAS's share and folder, and the account the server signs in with. Its PDF and EPUB files show on the tablet
+// under Import files; nothing is written to the NAS.
+function NasFields({ text, saved, check, testing }) {
+  const state = nasState(check);
+  return (
+    <>
+      {text("address", "NAS address", { placeholder: "nas.example.com or 192.0.2.10", autoComplete: "off" })}
+      {text("share", "Share", { placeholder: "books", autoComplete: "off" })}
+      {text("path", "Folder in the share", { placeholder: "Leave empty for the whole share", autoComplete: "off" })}
+      {text("username", "User name", { autoComplete: "off" })}
+      {text("password", "Password", { type: "password", autoComplete: "new-password", placeholder: saved ? "Saved. Leave empty to keep it." : "" })}
+      <p className="muted">Its PDF and EPUB files show on the reMarkable under Import files. Nothing is written to the NAS.</p>
+      {!testing && check && (
+        <p className="nas-check" role="status"><StatusDot state={state} still /><strong>{check.ok ? "Works" : "Cannot connect"}</strong> {check.message}</p>
+      )}
+    </>
   );
 }
 
@@ -393,8 +436,8 @@ export default function Integrations() {
             )}
             {list.filter((i) => i.Provider !== "obsidianfiles").map((i) => (
               <tr key={i.ID}>
-                <td><span className="name-cell"><StatusDot state={cloud.includes(i.Provider) && !i.Connected ? { mood: "off", title: "Not connected" } : { mood: "ok", title: "On" }} /><Icon name="plug" /><span>{i.Name}</span></span></td>
-                <td className="num">{providers[i.Provider] || i.Provider}</td>
+                <td><span className="name-cell"><StatusDot state={i.Provider === "smb" ? nasState(i.Check) : cloud.includes(i.Provider) && !i.Connected ? { mood: "off", title: "Not connected" } : { mood: "ok", title: "On" }} /><Icon name="plug" /><span>{i.Name}</span></span></td>
+                <td className="num">{providers[i.Provider] || i.Provider}{i.Provider === "smb" && `, ${nasState(i.Check).word}`}</td>
                 <td className="row-actions">
                   <button className="btn small" onClick={() => setDialog({ integration: i })}>Edit</button>
                   <button className="btn small danger" onClick={() => remove(i)}>Remove</button>

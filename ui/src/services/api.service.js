@@ -199,6 +199,8 @@ class ApiServices {
   tabletActionPlan(device, action) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/actions/${action}`); }
   // `replace`: Reinstall, which replaces a file changed on the tablet
   runTabletAction(device, action, replace) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/${action}${replace ? "?replace=true" : ""}`); }
+  // a client's config.qml written again with a new token, the interface restarted, the file checked
+  repairTabletConfig(device, client) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/repair-config?client=${encodeURIComponent(client)}`); }
   // an action that changes the tablet's own system, named again as the owner's confirmation of this press
   runConfirmedTabletAction(device, action) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/${action}?confirmed=${action}`); }
   unlinkTablet(device) { return this.tabletLink("DELETE", `/${encodeURIComponent(device)}`); }
@@ -231,6 +233,11 @@ class ApiServices {
   serverLog() { return this.getJson("admin/logs"); }
   listTemplates() { return this.getJson("templates"); }
   oauthProviders() { return this.getJson("integrations/oauth"); }
+  // connects to a NAS with the dialog's settings and lists the chosen folder: { ok, message, at }
+  smbTest(form) {
+    return fetch(`${constants.ROOT_URL}/smb/test`, { method: "POST", headers: this.header(), body: JSON.stringify(form) })
+      .then(async (r) => { await handleError(r); return r.json(); });
+  }
   obsidian() { return this.getJson("obsidian"); }
   obsidianConnect(uri, passphrase, address) { return this.send("POST", "obsidian/connect", { uri, passphrase, address }); }
   obsidianDisconnect() { return this.send("DELETE", "obsidian"); }

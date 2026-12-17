@@ -138,6 +138,15 @@ Their files are downloaded when they are installed, from the owner's own reposit
 only at its one place under `/home/root/`. The new token works once the tablet has its `config.qml`, and the one
 before stops working then.
 
+Every read also checks each client's `config.qml` (the Home cloud page's, **Send to vault**'s and the **rMPaprika
+app**'s): the tablet says the address in it and the sha256 of its token, never the token, and the server compares them
+with the token it keeps. The row then says **Connected** in green, or **Token refused** (or **Old address**) in red
+with **Repair**. **Repair** writes that `config.qml` again with a new token, restarts the interface so the client
+reads it (a client holds its token in memory until then), and reads the file back. The row also says **Token
+refused** when the client's requests were refused three times in ten minutes. A new token made on the Obsidian or
+Paprika page refuses the tablet's file at once, so its row asks for **Repair**; **Disconnect** keeps the token's
+sha256, so connecting again does not. An installed client keeps a quiet **Reinstall**.
+
 Each piece the link installs (the patches, the cloud proxy, triple-tap, **Send to vault**, the **rMPaprika app** and
 the link's software itself) has one row, which every read and every action bring up to date. The server compares
 the sha256 of the piece's main file on the tablet (triple-tap's version, the dispatcher's number) with its own pin:
@@ -160,6 +169,20 @@ they came from, and say **Outdated** when the tablet runs another one.
 
 A link made by an older version of this server keeps its reads and **Fetch templates**; its **Link software** row
 says **Update**, and **Update** links the tablet again, which updates its dispatcher.
+
+## Vellum
+
+The link runs [Vellum](https://github.com/vellum-dev/vellum), the tablet's package manager, for the package manager
+of the web ui:
+
+- `vellum-state` reads what Vellum has installed from its own files and never runs `vellum`: the packages, its world
+  file, and each file a package owns with the sha1 it has on the tablet now, so a file changed by hand shows.
+- `vellum-add NAME`, `vellum-del NAME` and `vellum-upgrade NAME` (or `all`) run `vellum update` first where it
+  applies, then the one Vellum command. They run under the guard, one at a time (a lock in `/run` holds the run's
+  pid), and not while the interface fails by itself. The interface runs again at the end when a package's hook left
+  it stopped. They write only what the package's own recipe writes.
+
+Vellum's output comes back as it is, and its last line says Vellum's exit code and whether the interface runs.
 
 ## What is kept, and where
 

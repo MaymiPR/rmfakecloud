@@ -23,13 +23,19 @@ is out.
   Install, Upgrade and Remove show what they bring or take with them first: dependencies, the newest version for the
   tablet's software and model, packages that exclude each other. The server reads Vellum's package list itself and
   uses it only when its signature checks out against Vellum's key, pinned in the server; a daily check (a switch) and
-  Check now read it again, and nothing about the tablets is sent. It needs the tablet link's Vellum actions.
+  Check now read it again, and nothing about the tablets is sent. It runs through the tablet link's Vellum actions (dispatcher 22: Link again).
 
+- **NAS (SMB share)** integration: the reMarkable imports PDF and EPUB files from a folder of a NAS share under
+  Import files, read only. The server speaks SMB 2 and 3 itself, so nothing is mounted; a NAS with only SMB1 is
+  refused. **Test connection** says in a line what it found or why it cannot connect, the dot before its name says how
+  the last test or use went, and the password stays on the server.
 - **Convert on the reMarkable itself:** `rm-convert`, a program that runs on the tablet, makes a notebook of a PDF
   and a PDF of a notebook from the tablet's own files, with no server and no Wi-Fi. Its **Convert** entry takes a
   whole selection in one go, without a wait for a sync between documents. The replaced form is kept on the tablet
   and comes back with the next convert. Notes sent from an Obsidian vault and documents the server converted before
   stay the server's: the menu asks the server which those are ([usage/convert.md](docs/usage/convert.md)).
+- The tablet link can read and run Vellum, the tablet's package manager, for the package manager in the web ui: its
+  state is read from Vellum's files, and add, remove and upgrade run one at a time under the link's guard.
 - **Automatic updates switch** on the tablet's page (OS): **Turn off** sets `AutoUpdate=false` in the tablet's
   settings after keeping a copy, stops the update service and reads both back; **Turn on** undoes it. Only on the
   owner's own confirmed press. The interface restarts under the guard while the line changes (dispatcher 20), as it
@@ -359,6 +365,10 @@ is out.
 
 ### Fixed
 
+- The tablet's page checks each client's `config.qml` against the token the server keeps: **Connected**, or **Token
+  refused** with a one-click **Repair** that writes it again, restarts the interface and checks it. Installed clients
+  keep a quiet **Reinstall**, and disconnecting Paprika or Obsidian no longer refuses the tablet's token when it
+  connects again.
 - The tablet's page reads the tablet as it opens, so a change made on the tablet (automatic updates switched off,
   for one) shows without **Check link**.
 - In **Set up from a computer**, the tablet's address comes before the commands that use it.

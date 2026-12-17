@@ -462,6 +462,7 @@ pub fn router(app: S) -> axum::Router {
         .merge(crate::obsidian::routes())
         .merge(crate::paprika::routes())
         .merge(crate::mods::routes())
+        .merge(crate::smb::routes())
         .merge(crate::tablet::routes())
         .merge(crate::link::api::routes())
         .merge(crate::updates::routes())

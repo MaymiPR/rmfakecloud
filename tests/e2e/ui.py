@@ -531,6 +531,18 @@ with sync_playwright() as p:
     page.get_by_text("Version 66f8b58b.").wait_for(timeout=15000)
     check(linkgroup.locator(".ob-row", has_text="Patches").get_by_role("button").count() == 0 and marks("Patches") == ["Installed"] and page.locator(".ob-row", has_text="Patches").locator(".mark.good").count() == 1, "installed at the pinned version: Installed in green, no button")
     check(linkgroup.locator(".ob-row", has_text="Cloud proxy").locator("button.quiet", has_text="Re-apply").count() == 1, "the cloud proxy keeps a quiet Re-apply for after a software update")
+    # each client's config.qml, checked against the token the server keeps: Connected, or Token refused with Repair
+    mine["configs"] = {"homecloud": {"state": "ok"}, "rmpaprika": {"state": "refused"}}
+    page.reload()
+    page.get_by_text("The tablet's token no longer works.").wait_for(timeout=15000)
+    check(marks("Patches") == ["Connected"] and marks("rMPaprika app") == ["Token refused"], "a working token says Connected, a refused one Token refused: %s %s" % (marks("Patches"), marks("rMPaprika app")))
+    repaired = []
+    page.route("**/actions/repair-config*", lambda r: (repaired.append(r.request.url), r.fulfill(status=200, content_type="application/json", body='{"client": "rmpaprika", "restarted": true, "mods": true}')))
+    page.locator(".state-row:not(.folder-row)", has_text="rMPaprika app").get_by_role("button", name="Repair").click()
+    page.get_by_text("rMPaprika app repaired").wait_for(timeout=10000)
+    check(len(repaired) == 1 and repaired[0].endswith("client=rmpaprika"), "Repair is one click and names the client: %s" % repaired)
+    page.unroute("**/actions/repair-config*")
+    mine.pop("configs")
     # a software update since: the patches are for another software, and templates fetched before may have changed
     mine.update({"version": "3.30.0.1", "fits": False, "patchesFor": "3.29", "templatesStale": True, "fontsStale": False})
     page.reload()
@@ -837,6 +849,30 @@ with sync_playwright() as p:
     page.locator("dialog").get_by_role("button", name="Remove").click()
     page.wait_for_selector("text=No integrations yet", timeout=15000)
     check(True, "an integration is removed")
+    # a NAS share: Test connection says plainly why it cannot connect, and the password never comes back
+    page.get_by_role("button", name="Add integration").click()
+    kind("NAS (SMB share)")
+    page.locator("dialog input[name=name]").fill("Books")
+    page.locator("dialog input[name=address]").fill("127.0.0.1:1")
+    page.locator("dialog input[name=share]").fill("books")
+    page.locator("dialog input[name=username]").fill("reader")
+    page.locator("dialog input[name=password]").fill("CHANGE_ME")
+    page.locator("dialog").get_by_role("button", name="Test connection").click()
+    page.wait_for_selector("dialog .nas-check", timeout=30000)
+    check("Cannot connect" in page.inner_text("dialog .nas-check") and "does not answer" in page.inner_text("dialog .nas-check"),
+          "Test connection says that the NAS does not answer: " + page.inner_text("dialog .nas-check"))
+    page.locator("dialog").get_by_role("button", name="Add integration").click()
+    page.wait_for_selector("tr:has-text('Books')", timeout=15000)
+    nas_listed = page.evaluate("async () => await (await fetch('/ui/api/integrations')).text()")
+    check("CHANGE_ME" not in nas_listed and '"PasswordSet":true' in nas_listed, "a NAS's password is kept on the server and only said to be set")
+    check("NAS (SMB share), not checked yet" in row("Books").inner_text(), "the NAS row says in a word how it is doing")
+    row("Books").get_by_role("button", name="Edit").click()
+    check(page.locator("dialog input[name=password]").input_value() == "" and "Saved" in (page.locator("dialog input[name=password]").get_attribute("placeholder") or ""),
+          "the edit dialog says the password is saved without showing it")
+    page.locator("dialog").get_by_role("button", name="Cancel").click()
+    row("Books").get_by_role("button", name="Remove").click()
+    page.locator("dialog").get_by_role("button", name="Remove").click()
+    page.wait_for_selector("text=No integrations yet", timeout=15000)
     page.get_by_role("button", name="Add integration").click()
     page.locator("dialog button[name=provider]").click()
     kinds = " | ".join(page.locator("dialog [role=listbox] [role=option]").all_inner_texts())
@@ -897,7 +933,17 @@ with sync_playwright() as p:
     linked["pieces"] = {"obsidian": {"state": "current", "installed": pinned, "pinned": pinned}}
     page.reload()
     tap.locator(".mark.good", has_text="Installed").wait_for(timeout=15000)
-    check(tap.get_by_role("button").count() == 0 and ("Version %s." % pinned) in tap.inner_text(), "once installed: Installed in green, its version and no button: %s" % pinned)
+    check(tap.locator("button.quiet", has_text="Reinstall").count() == 1 and tap.get_by_role("button").count() == 1 and ("Version %s." % pinned) in tap.inner_text(), "once installed: Installed in green, its version and a quiet Reinstall, always one click away: %s" % pinned)
+    # the tablet's config.qml checked: a refused token is red with Repair in place of Reinstall
+    linked["configs"] = {"rmobsidian": {"state": "refused"}}
+    page.reload()
+    tap.locator(".mark.bad", has_text="Token refused").wait_for(timeout=15000)
+    check(tap.get_by_role("button", name="Repair").count() == 1 and tap.get_by_role("button", name="Reinstall").count() == 0, "a refused token: Token refused in red, and Repair")
+    linked["configs"] = {"rmobsidian": {"state": "ok"}}
+    page.reload()
+    tap.locator(".mark.good", has_text="Connected").wait_for(timeout=15000)
+    check(True, "a token the server accepts: Connected in green")
+    linked.pop("configs")
     linked["pieces"] = {"obsidian": {"state": "update", "installed": "7e2981fb", "pinned": pinned}}
     page.reload()
     tap.locator(".mark.warn", has_text="Update").wait_for(timeout=15000)

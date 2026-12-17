@@ -89,10 +89,12 @@ impl Manager {
         Arc::new(Manager { dir, base: base.to_string(), key: (key.0.to_string(), key.1.to_string()), runner, settings: Mutex::new(settings), index: Mutex::new(HashMap::new()), busy: Mutex::new(HashSet::new()) })
     }
 
-    /// The link's Vellum actions, through the tablet link. Until the link has them (dispatcher 21), every one is
-    /// refused with words that say so.
-    pub fn link_runner(_links: Arc<crate::link::Links>) -> Runner {
-        Arc::new(move |_device, _action, _arg| Box::pin(async move { Err(crate::link::LinkError::Refused("this server's tablet link does not run Vellum yet: update the server".into())) }))
+    /// The link's Vellum actions, through the tablet link (dispatcher 22).
+    pub fn link_runner(links: Arc<crate::link::Links>) -> Runner {
+        Arc::new(move |device, action, arg| {
+            let links = links.clone();
+            Box::pin(async move { links.vellum(&device, action, &arg).await })
+        })
     }
 
     pub fn settings(&self) -> Settings {

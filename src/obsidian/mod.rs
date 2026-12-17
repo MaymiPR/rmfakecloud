@@ -524,7 +524,11 @@ async fn connect(State(app): State<S>, web: Web, body: Bytes) -> Response {
         return err(StatusCode::BAD_GATEWAY, format!("{e:#}"));
     }
     let m = &app.obsidian;
-    let old = m.config(&web.uid).unwrap_or_default();
+    let mut old = m.config(&web.uid).unwrap_or_default();
+    // the token kept while disconnected: the tablet's config.qml goes on working
+    if old.token_sha256.is_empty() {
+        old.token_sha256 = m.dir(&web.uid).map(|d| crate::link::take_token_sum(&d)).unwrap_or_default();
+    }
     if let Err(e) = m.save_config(&web.uid, &Config { link, ..old }) {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
@@ -541,8 +545,11 @@ async fn connect(State(app): State<S>, web: Web, body: Bytes) -> Response {
 async fn disconnect(State(app): State<S>, web: Web) -> Response {
     let m = &app.obsidian;
     m.stop(&web.uid);
+    let sum = m.config(&web.uid).map(|c| c.token_sha256).unwrap_or_default();
     if let Ok(dir) = m.dir(&web.uid) {
         let _ = std::fs::remove_file(dir.join("config.json"));
+        // the tablet's token stays known, so connecting again does not refuse the menu entry's config.qml
+        crate::link::keep_token_sum(&dir, &sum);
     }
     tracing::info!(target: crate::logging::AUDIT, "obsidian ({}) [web]: the vault was disconnected", web.uid);
     // with no vault there is nothing to list: the reMarkable drops it at its next fetch of the list
@@ -798,6 +805,12 @@ pub fn make_token(app: &S, uid: &str) -> Option<(String, String)> {
     Some((token, qml))
 }
 
+/// The sha256 of the token rMObsidian's menu entry must send, for the tablet link's check of its config.qml; None
+/// when Obsidian is not set up or has no token.
+pub fn token_sum(app: &S, uid: &str) -> Option<String> {
+    app.obsidian.config(uid).map(|c| c.token_sha256).filter(|s| !s.is_empty())
+}
+
 /// Makes `token` the menu switch's; the one before no longer works.
 pub fn keep_token(app: &S, uid: &str, token: &str) -> anyhow::Result<()> {
     let m = &app.obsidian;
@@ -910,6 +923,8 @@ fn menu_user(app: &S, headers: &HeaderMap) -> Result<(String, Arc<Runner>), Resp
     let m = &app.obsidian;
     let users: Vec<String> = m.runners.lock().unwrap().keys().cloned().collect();
     let Some(uid) = users.into_iter().find(|u| m.config(u).is_some_and(|c| !c.token_sha256.is_empty() && c.token_sha256 == hash)) else {
+        // the tablet link shows a token refused again and again on the tablet's page
+        crate::link::note_refused("rmobsidian");
         return Err(err(StatusCode::UNAUTHORIZED, "the server refused the token"));
     };
     let Some(r) = m.runner(&uid) else { return Err(err(StatusCode::SERVICE_UNAVAILABLE, "the server is still starting; try again in a moment")) };

@@ -19,12 +19,15 @@ mods=/home/root/xovi/start
 conf=/home/root/.config/remarkable/xochitl.conf
 tripletap=/home/root/xovi-tripletap
 appload=/home/root/xovi/exthome/appload
+# Vellum, the package manager: its program, its apk database and the lock of a Vellum action of the link
+vellum=/home/root/.vellum
+vlock=/run/homecloud-vellum.lock
 # the units the interface's OnFailure= starts, which reboot the tablet
 onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=20
+dispatcher=22
 
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
 # reset before each start the link causes, so the link's own starts never reach that limit
@@ -444,6 +447,110 @@ case $action in
         echo "homecloud-link pieces homecloud=$(sum "$xovi/homecloud-3.29.qmd") pairing=$(sum "$xovi/pairing-3.29.qmd")" \
             "rmobsidian=$(sum "$xovi/rmobsidian-3.29.qmd") rmpaprika=$(sum "$appload/rmpaprika/manifest.json")" \
             "sidebar=$(sum "$xovi/rmpaprika-sidebar-3.29.qmd") installer=$(sum "$proxy") tripletap=${v:-none}"
+        ;;
+    configs)
+        # each client's config.qml as the tablet has it, for the server to check against what it accepts: the address
+        # and the sha256 of the token, never the token itself; "none" for one that is not there. Read only.
+        said="homecloud-link configs"
+        for c in homecloud rmobsidian rmpaprika; do
+            f=/home/root/.config/$c/config.qml
+            if [ -f "$f" ]; then
+                url=$(sed -n 's/^[[:space:]]*property string url:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" | head -n 1 | tr -dc 'A-Za-z0-9.:/_~%-' | cut -c1-200)
+                tok=$(sed -n 's/^[[:space:]]*property string token:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" | head -n 1)
+                sum=none
+                [ -n "$tok" ] && sum=$(printf '%s' "$tok" | sha256sum | cut -d' ' -f1)
+                said="$said $c=${url:-none},$sum"
+            else
+                said="$said $c=none"
+            fi
+        done
+        echo "$said"
+        ;;
+    vellum-state)
+        # what Vellum has installed, read from its files without running it (every vellum call may add or remove its
+        # virtual packages first): one head line, then the packages, the world file, and each file a package owns
+        # with the sha1 it has now, for the server to see a changed one. Writes nothing and starts nothing.
+        if [ ! -x "$vellum/bin/vellum" ]; then
+            echo "homecloud-link vellum-state present=no"
+            exit 0
+        fi
+        os=$(sed -n 's/^IMG_VERSION="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/os-release)
+        osver=$(tr -dc 'A-Za-z0-9.+-' <"$vellum/state/osver" 2>/dev/null)
+        machine=$(tr -d '\000' </sys/devices/soc0/machine 2>/dev/null | tr ' ' '_' | tr -dc 'A-Za-z0-9._-')
+        reenable=unneeded
+        if [ -n "$(ls -A "$vellum/hooks/post-os-upgrade" 2>/dev/null)" ]; then
+            if [ -e /etc/vellum/reenabled ]; then reenable=ok; else reenable=needed; fi
+        fi
+        echo "homecloud-link vellum-state present=yes os=$os osver=$osver arch=$(uname -m) machine=$machine reenable=$reenable"
+        db=$vellum/lib/apk/db/installed
+        awk '/^P:/ { p = substr($0, 3) } /^V:/ { print "installed " p " " substr($0, 3) }' "$db" 2>/dev/null
+        sed -n 's/^\(..*\)$/world \1/p' "$vellum/etc/apk/world" 2>/dev/null
+        # apk keeps each file as its folder (F:), its name (R:) and its checksum (Z:Q1 and the sha1 in base64)
+        awk '/^P:/ { p = substr($0, 3) } /^F:/ { d = substr($0, 3) } /^R:/ { r = substr($0, 3) }
+            /^Z:/ && r != "" { print p " " substr($0, 3) " /" d "/" r; r = "" }' "$db" 2>/dev/null |
+            while read -r name z path; do
+                [ -L "$path" ] && continue
+                sum=missing
+                [ -f "$path" ] && sum=$(sha1sum "$path" | cut -d' ' -f1)
+                echo "file $name $z $sum $path"
+            done
+        ;;
+    vellum-add | vellum-del | vellum-upgrade)
+        # one Vellum action on one package, or upgrade all; Vellum's own output passes through, and the last line
+        # says its exit code. A recipe's hooks may stop and start the interface, so it runs under the guard, and the
+        # interface is started again when it is down at the end.
+        case $arg in
+            "" | -* | *[!A-Za-z0-9._+-]*) echo "homecloud-link: not a package name" >&2; exit 2 ;;
+        esac
+        [ ${#arg} -le 64 ] && [ -z "$want" ] || { echo "homecloud-link: not a package name" >&2; exit 2; }
+        if [ "$arg" = all ] && [ "$action" != vellum-upgrade ]; then
+            echo "homecloud-link: all is for vellum-upgrade only" >&2
+            exit 2
+        fi
+        v=$vellum/bin/vellum
+        [ -x "$v" ] || { echo "homecloud-link: Vellum is not installed" >&2; exit 6; }
+        steady
+        # one Vellum action at a time: the lock holds the run's pid, and a lock whose run is gone is taken over
+        if ! (set -C && echo $$ >"$vlock") 2>/dev/null; then
+            if kill -0 "$(cat "$vlock" 2>/dev/null)" 2>/dev/null; then
+                echo "homecloud-link: another Vellum action runs" >&2
+                exit 5
+            fi
+            rm -f "$vlock"
+            (set -C && echo $$ >"$vlock") 2>/dev/null || { echo "homecloud-link: another Vellum action runs" >&2; exit 5; }
+        fi
+        guard
+        trap 'rm -f "$vlock"; unguard' EXIT
+        reset
+        # Vellum with its own folder first on its PATH, no input, its errors with its output
+        vel() { env PATH="$vellum/bin:/usr/sbin:/usr/bin:/sbin:/bin" "$v" "$@" </dev/null 2>&1; }
+        case $action in
+            vellum-add)
+                vel update || echo "homecloud-link: vellum update failed; adding from the index it has"
+                vel add "$arg"
+                code=$?
+                ;;
+            vellum-del)
+                vel del "$arg"
+                code=$?
+                ;;
+            vellum-upgrade)
+                vel update || echo "homecloud-link: vellum update failed; upgrading from the index it has"
+                if [ "$arg" = all ]; then vel upgrade -y; else vel upgrade -y "$arg"; fi
+                code=$?
+                ;;
+        esac
+        # the interface runs again before the guard is lifted: a hook that stopped it does not leave it down
+        ui=running
+        # starting counts as running: a hook that restarted the interface is not started a second time
+        now=$(systemctl is-active xochitl.service 2>/dev/null)
+        if [ "$now" != active ] && [ "$now" != activating ] && [ "$now" != reloading ]; then
+            reset
+            if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
+            ui=started
+            systemctl is-active --quiet xochitl.service 2>/dev/null || ui=down
+        fi
+        echo "homecloud-link vellum $action $arg code=$code ui=$ui"
         ;;
     clients)
         # the sha256 of each integration's main file on the tablet, or none: rMObsidian's menu entry, rMPaprika's app
