@@ -631,6 +631,19 @@ impl Runner {
                 let from = section_of(&core, body, "from")?;
                 Ok(self.act(&mut core, &[mark(from, model::ACTION_REMOVE)], &[]))
             }
+            // a recipe's chosen lines onto a grocery list: a write to Paprika, like adding a typed item
+            "recipe/groceries" => {
+                let uid = text(body, "uid")?;
+                let factor = body["scale"].as_str().and_then(scale::factor).unwrap_or(1.0);
+                let units = body["units"].as_str().unwrap_or("");
+                let chosen: BTreeSet<usize> = body["items"].as_array().ok_or_else(|| refuse(StatusCode::BAD_REQUEST, "\"items\" is missing"))?.iter().filter_map(|v| v.as_u64()).map(|v| v as usize).collect();
+                let (name, lines) = self.library.lock().unwrap().grocery_lines(uid, factor, units).ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no such recipe"))?;
+                let mut core = self.lists()?;
+                let list = list_of(&core, body, "list")?.to_string();
+                let picked: Vec<(String, String)> = lines.into_iter().filter(|(i, ..)| chosen.contains(i)).map(|(_, line, ing)| (cut(&line, 120), ing)).collect();
+                let summary = core.add_lines(&list, &picked, (&name, uid));
+                Ok(self.done(&mut core, &summary))
+            }
             "add" => {
                 let mut core = self.lists()?;
                 // "list" is a grocery list's key or "pantry"; without it the item goes onto the default list
@@ -702,6 +715,21 @@ async fn tablet_get(State(app): State<S>, Path(path): Path<String>, RawQuery(que
     match path.split_once('/') {
         None if path == "timers" => return reply(StatusCode::OK, r.timers.lock().unwrap().list(cook::now_ms())),
         None if path == "recipes" => return reply(StatusCode::OK, r.library.lock().unwrap().list(param("view"), param("sort"), param("q"), param("cookbook"))),
+        // the "add to groceries" sheet: each line with its aisle, and whether the pantry or the list has it already
+        Some(("recipe", rest)) if rest.ends_with("/groceries") => {
+            let uid = rest.trim_end_matches("/groceries");
+            let factor = scale::factor(param("scale")).unwrap_or(1.0);
+            let Some((_, lines)) = r.library.lock().unwrap().grocery_lines(uid, factor, param("units")) else {
+                return refuse(StatusCode::NOT_FOUND, "no such recipe").into_response();
+            };
+            let core = r.core.lock().unwrap();
+            if !core.ready() {
+                return refuse(StatusCode::SERVICE_UNAVAILABLE, "the server has not read Paprika yet; try again in a moment").into_response();
+            }
+            let lists = core.grocery_lists();
+            let list = Some(param("list")).filter(|l| core.has_list(l)).map(str::to_string).or_else(|| lists.first().map(|l| l["uid"].as_str().unwrap_or("").to_string())).unwrap_or_default();
+            return reply(StatusCode::OK, json!({"ok": true, "list": list, "lists": lists, "items": core.grocery_plan(&list, &lines)}));
+        }
         Some(("recipe", uid)) => {
             let factor = scale::factor(param("scale")).unwrap_or(1.0);
             let units = match param("units") {
