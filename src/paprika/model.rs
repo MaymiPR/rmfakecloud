@@ -261,6 +261,8 @@ struct Work {
     p_out: Map<String, Value>,
     on_list: HashSet<(String, String)>,
     finder: AisleFinder,
+    /// the recipe added items come from (name, uid), when they do
+    recipe: Option<(String, String)>,
 }
 
 impl Work {
@@ -274,9 +276,10 @@ impl Work {
         let aisle = aisle.filter(|(_, uid)| !uid.is_empty()).or_else(|| self.finder.find(ingredient.unwrap_or(name)));
         let uid = new_uid();
         let rec = json!({
-            "uid": uid, "recipe_uid": null, "name": name, "order_flag": 0, "purchased": false,
+            "uid": uid, "name": name, "order_flag": 0, "purchased": false,
             "aisle": aisle.as_ref().map(|a| a.0.as_str()).unwrap_or(""), "aisle_uid": aisle.as_ref().map(|a| a.1.as_str()),
-            "ingredient": ingredient.filter(|i| !i.is_empty()).unwrap_or(name).to_lowercase(), "recipe": null, "instruction": "",
+            "ingredient": ingredient.filter(|i| !i.is_empty()).unwrap_or(name).to_lowercase(), "instruction": "",
+            "recipe": self.recipe.as_ref().map(|r| r.0.as_str()), "recipe_uid": self.recipe.as_ref().map(|r| r.1.as_str()),
             "quantity": quantity, "separate": false, "list_uid": list_uid,
         });
         self.g_out.insert(uid, rec);
@@ -549,7 +552,7 @@ impl Core {
         let lists = self.part("grocery_lists");
         let default = lists.iter().find(|g| truthy(g.get("is_default"))).or(lists.first()).map(|g| s(g, "uid").to_string()).unwrap_or_default();
         let on_list = groceries.values().filter(|g| !truthy(g.get("purchased"))).map(|g| (s(g, "list_uid").to_string(), s(g, "name").trim().to_lowercase())).collect();
-        let mut w = Work { pantry: records("pantry"), groceries, g_out: Map::new(), p_out: Map::new(), on_list, finder: AisleFinder::new(self) };
+        let mut w = Work { pantry: records("pantry"), groceries, g_out: Map::new(), p_out: Map::new(), on_list, finder: AisleFinder::new(self), recipe: None };
         const LABELS: [&str; 9] = ["bought", "unbought", "out of stock", "back in stock", "added", "added to the pantry", "moved to groceries", "moved to the pantry", "removed"];
         let mut done: HashMap<&str, usize> = HashMap::new();
         let mut count = |label: &'static str, n: usize| *done.entry(label).or_default() += n;
@@ -623,6 +626,50 @@ impl Core {
         self.queue("groceries", g_out.into_iter().map(|(_, v)| v));
         self.queue("pantry", p_out.into_iter().map(|(_, v)| v));
         LABELS.iter().filter_map(|l| done.get(l).filter(|n| **n > 0).map(|n| format!("{n} {l}"))).collect::<Vec<_>>().join(", ")
+    }
+
+    /// The grocery lists for a picker: uid, name and whether it is the default; the default first.
+    pub fn grocery_lists(&self) -> Vec<Value> {
+        let lists = self.part("grocery_lists");
+        let default = lists.iter().find(|g| truthy(g.get("is_default"))).or(lists.first()).map(|g| s(g, "uid").to_string()).unwrap_or_default();
+        let mut out: Vec<Value> = lists.iter().filter(|g| !truthy(g.get("deleted"))).map(|g| json!({"uid": s(g, "uid"), "name": s(g, "name"), "default": s(g, "uid") == default})).collect();
+        out.sort_by_key(|g| g["default"] != true);
+        out
+    }
+
+    /// For the "add to groceries" sheet: each line of a recipe (index, the line, the ingredient's name) with its aisle,
+    /// whether the pantry has it in stock and whether `list` has it already. Those two start unticked, as in Paprika.
+    pub fn grocery_plan(&self, list: &str, lines: &[(usize, String, String)]) -> Vec<Value> {
+        let finder = AisleFinder::new(self);
+        let same = |a: &str, b: &str| {
+            let (a, b) = (a.trim().to_lowercase(), b.trim().to_lowercase());
+            !a.is_empty() && (a == b || forms(&a).contains(&b))
+        };
+        let in_pantry = |name: &str| self.part("pantry").iter().any(|p| !truthy(p.get("deleted")) && in_stock(p) && same(s(p, "ingredient"), name));
+        let on_list = |line: &str, name: &str| {
+            self.part("groceries").iter().any(|g| !truthy(g.get("deleted")) && !truthy(g.get("purchased")) && s(g, "list_uid") == list && (same(s(g, "name"), line) || same(s(g, "ingredient"), name)))
+        };
+        lines
+            .iter()
+            .map(|(i, line, name)| {
+                let aisle = finder.find(name).map(|a| a.0).unwrap_or_default();
+                let (pantry, there) = (in_pantry(name), on_list(line, name));
+                json!({"i": i, "line": line, "name": name, "aisle": aisle, "pantry": pantry, "onList": there, "pick": !pantry && !there})
+            })
+            .collect()
+    }
+
+    /// Puts a recipe's chosen lines on a grocery list, each filed under its aisle and marked with the recipe, as the
+    /// Paprika app's "add to groceries" does. Lines already on the list are skipped. Queued for Paprika like a tick.
+    pub fn add_lines(&mut self, list: &str, lines: &[(String, String)], recipe: (&str, &str)) -> String {
+        let groceries: Map<String, Value> = self.part("groceries").iter().filter(|r| !truthy(r.get("deleted"))).map(|r| (s(r, "uid").to_string(), r.clone())).collect();
+        let on_list = groceries.values().filter(|g| !truthy(g.get("purchased"))).map(|g| (s(g, "list_uid").to_string(), s(g, "name").trim().to_lowercase())).collect();
+        let pantry = self.part("pantry").iter().map(|r| (s(r, "uid").to_string(), r.clone())).collect();
+        let mut w = Work { pantry, groceries, g_out: Map::new(), p_out: Map::new(), on_list, finder: AisleFinder::new(self), recipe: Some((recipe.0.to_string(), recipe.1.to_string())) };
+        let added = lines.iter().filter(|(line, name)| w.add(line, list, None, Some(name), "")).count();
+        let Work { g_out, .. } = w;
+        self.queue("groceries", g_out.into_iter().map(|(_, v)| v));
+        if added > 0 { format!("{added} added from a recipe") } else { String::new() }
     }
 
     /// Renames one item, changes its quantity, or deletes it (the app's long press). Queued like a tick. Returns a

@@ -16,6 +16,8 @@ content. The history of the original project before this fork is in its
   on the page at the next live read, from the update service, before the tablet writes its settings file.
 - **Templates and fonts on the server** say **On the server** in green with how many there are, whether they were
   fetched from a tablet or added in the web ui; only **Outdated** or none asks for a fetch.
+- **Paprika, add to groceries:** a recipe's lines go onto a grocery list by aisle, marked with the recipe; those
+  the pantry has in stock or the list has already start unticked.
 - **Paprika, scale and convert:** a recipe can be asked for scaled and in US or metric units; the server scales
   and converts each ingredient line, and the servings, without changing the recipe in Paprika.
 - **Paprika, cooking:** each recipe step comes with its durations and the ingredients it names, and timers started

@@ -882,3 +882,36 @@ async fn timers_are_kept_on_the_server_and_never_reach_paprika() {
     assert_eq!(b.get("timers").await.1["timers"], json!([]));
     assert!(b.fake.lock().unwrap().uploads.is_empty(), "nothing went to Paprika");
 }
+
+#[tokio::test]
+async fn a_recipe_goes_onto_a_grocery_list_without_what_the_pantry_has() {
+    let fake = fake();
+    with_recipes(&fake);
+    // butter is in stock in the fake pantry
+    fake.lock().unwrap().recipes.get_mut("R1").unwrap()["ingredients"] = json!("1 1/4 cup flour\n2 eggs, beaten\n2 tbsp butter, softened");
+    let b = Bench::start_with(fake).await;
+    b.loaded().await;
+    for _ in 0..100 {
+        if b.get("recipe/R1").await.0 == 200 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (code, plan) = b.get("recipe/R1/groceries?list=L2").await;
+    assert_eq!(code, 200, "{plan}");
+    assert_eq!(plan["list"], "L2");
+    assert!(plan["lists"].as_array().unwrap().len() >= 2);
+    let items = plan["items"].as_array().unwrap();
+    assert_eq!(items.iter().map(|i| i["line"].as_str().unwrap()).collect::<Vec<_>>(), ["1 1/4 cup flour", "2 eggs, beaten", "2 tbsp butter, softened"]);
+    assert_eq!(items[0]["name"], "flour");
+    assert_eq!(items[1]["name"], "eggs");
+    assert_eq!((&items[2]["name"], &items[2]["pantry"], &items[2]["pick"], &items[2]["aisle"]), (&json!("butter"), &json!(true), &json!(false), &json!("Dairy")), "in the pantry: unticked");
+    assert_eq!(items[0]["pick"], true);
+    let v = b.ok("recipe/groceries", json!({"uid": "R1", "list": "L2", "items": [items[1]["i"].clone()], "scale": "2"})).await;
+    assert!(v["summary"].as_str().unwrap().contains("1 added from a recipe"), "{v}");
+    let sent = b.uploaded("groceries").await;
+    let egg = sent.iter().find(|g| g["name"] == "4 eggs, beaten").expect("the scaled line goes onto the list");
+    assert_eq!((&egg["list_uid"], &egg["ingredient"], &egg["recipe"], &egg["recipe_uid"]), (&json!("L2"), &json!("eggs"), &json!("Test pie"), &json!("R1")));
+    assert_eq!(b.post("recipe/groceries", json!({"uid": "R1", "list": "nope", "items": [0]})).await.0, 404);
+    assert_eq!(b.post("recipe/groceries", json!({"uid": "nope", "list": "L2", "items": [0]})).await.0, 404);
+}

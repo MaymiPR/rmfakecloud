@@ -140,6 +140,11 @@ start (cups, spoons, ounces and pounds to millilitres, litres, grams and kilogra
 as a cook does: US amounts in halves, thirds, quarters and eighths, metric ones rounded. A line without a readable
 quantity stays as it is. The servings scale with it. Nothing is saved: the recipe in Paprika is unchanged.
 
+Add to groceries on the reMarkable puts a recipe's ingredients on a grocery list, the one write the recipes make
+so far. The server lists each line, scaled and converted as shown, with its aisle. A line whose ingredient the pantry
+has in stock, or that the list has already, starts unticked, as in Paprika. The chosen lines go onto the list filed
+under their aisles and marked with the recipe, and reach Paprika like any other change from the reMarkable.
+
 Disconnecting Paprika removes the recipes, photos and timers with the rest. If reading the recipes fails, the lists go on as
 before and the recipes are tried again ten minutes later.
 
