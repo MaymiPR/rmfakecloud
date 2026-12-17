@@ -18,6 +18,10 @@ pub enum Mode {
     Smb2,
     Smb1Only,
     Silent,
+    /// SMB 2, with the account locked: a right password is answered STATUS_ACCOUNT_LOCKED_OUT
+    Locked,
+    /// something else on the port: an HTTP answer to anything
+    NotSmb,
 }
 
 pub struct FakeSmb {
@@ -61,6 +65,7 @@ impl FakeSmb {
 const STATUS_SUCCESS: u32 = 0;
 const STATUS_MORE_PROCESSING_REQUIRED: u32 = 0xC000_0016;
 const STATUS_LOGON_FAILURE: u32 = 0xC000_006D;
+const STATUS_ACCOUNT_LOCKED_OUT: u32 = 0xC000_0234;
 const STATUS_BAD_NETWORK_NAME: u32 = 0xC000_00CC;
 const STATUS_OBJECT_NAME_NOT_FOUND: u32 = 0xC000_0034;
 const STATUS_NOT_SUPPORTED: u32 = 0xC000_00BB;
@@ -77,7 +82,8 @@ const OID_NTLM: &[u8] = &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x02, 
 struct Open {
     path: PathBuf,
     dir: bool,
-    listed: bool,
+    /// how many entries of the listing were sent; a listing goes out in as many answers as the client's buffer needs
+    sent: usize,
 }
 
 #[derive(Default)]
@@ -107,7 +113,12 @@ async fn serve(mut s: TcpStream, conf: Conf) -> std::io::Result<()> {
                 write_frame(&mut s, &r).await?;
                 continue;
             }
-            Mode::Smb2 => {}
+            Mode::NotSmb => {
+                let r = b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+                s.write_all(r).await?;
+                continue;
+            }
+            Mode::Smb2 | Mode::Locked => {}
         }
         if msg.len() < 64 || &msg[0..4] != b"\xfeSMB" {
             return Ok(());
@@ -372,6 +383,7 @@ fn session_setup(_req: &[u8], body: &[u8], st: &mut Session, conf: &Conf) -> (u3
     }
     if blob.starts_with(b"NTLMSSP\0") && u32le(&blob, 8) == 3 {
         return match ntlm_check(&blob, &st.challenge, conf) {
+            Some(_) if conf.mode == Mode::Locked => (STATUS_ACCOUNT_LOCKED_OUT, vec![]),
             Some(key) => {
                 st.key = Some(key);
                 (STATUS_SUCCESS, reply(0, vec![]))
@@ -434,7 +446,7 @@ fn create(_req: &[u8], body: &[u8], st: &mut Session, conf: &Conf) -> (u32, Vec<
     }
     let id = st.next_id;
     st.next_id += 1;
-    st.opens.insert(id, Open { path, dir: md.is_dir(), listed: false });
+    st.opens.insert(id, Open { path, dir: md.is_dir(), sent: 0 });
     let t = md.modified().map(filetime).unwrap_or(0);
     let mut b = Vec::new();
     b.extend_from_slice(&89u16.to_le_bytes());
@@ -469,11 +481,16 @@ fn read(body: &[u8], st: &mut Session) -> (u32, Vec<u8>) {
     let len = u32le(body, 4) as usize;
     let off = u64le(body, 8) as usize;
     let Some(o) = st.opens.get(&u64le(body, 16)) else { return (STATUS_FILE_CLOSED, vec![]) };
-    let Ok(data) = std::fs::read(&o.path) else { return (STATUS_ACCESS_DENIED, vec![]) };
-    if off >= data.len() {
+    use std::io::{Read, Seek};
+    let Ok(mut f) = std::fs::File::open(&o.path) else { return (STATUS_ACCESS_DENIED, vec![]) };
+    let size = f.metadata().map(|m| m.len() as usize).unwrap_or(0);
+    if off >= size {
         return (STATUS_END_OF_FILE, vec![]);
     }
-    let part = &data[off..(off + len).min(data.len())];
+    let mut part = vec![0u8; len.min(size - off)];
+    if f.seek(std::io::SeekFrom::Start(off as u64)).and_then(|_| f.read_exact(&mut part)).is_err() {
+        return (STATUS_ACCESS_DENIED, vec![]);
+    }
     let mut b = Vec::new();
     b.extend_from_slice(&17u16.to_le_bytes());
     b.push(80);
@@ -481,7 +498,7 @@ fn read(body: &[u8], st: &mut Session) -> (u32, Vec<u8>) {
     b.extend_from_slice(&(part.len() as u32).to_le_bytes());
     b.extend_from_slice(&0u32.to_le_bytes());
     b.extend_from_slice(&0u32.to_le_bytes());
-    b.extend_from_slice(part);
+    b.extend_from_slice(&part);
     (STATUS_SUCCESS, b)
 }
 
@@ -492,13 +509,10 @@ fn query_directory(body: &[u8], st: &mut Session) -> (u32, Vec<u8>) {
     if !o.dir {
         return (STATUS_NOT_A_DIRECTORY, vec![]);
     }
+    let room = u32le(body, 28) as usize;
     if flags & 0x11 != 0 {
-        o.listed = false;
+        o.sent = 0;
     }
-    if o.listed {
-        return (STATUS_NO_MORE_FILES, vec![]);
-    }
-    o.listed = true;
     // FileDirectoryInformation (1), FileFullDirectoryInformation (2), FileIdBothDirectoryInformation (37),
     // FileBothDirectoryInformation (3), FileIdFullDirectoryInformation (38): the fixed part before the name
     let fixed = match class {
@@ -516,14 +530,20 @@ fn query_directory(body: &[u8], st: &mut Session) -> (u32, Vec<u8>) {
         let md = e.metadata().unwrap();
         entries.push((e.file_name().to_string_lossy().into_owned(), md.len(), md.is_dir(), md.modified().map(filetime).unwrap_or(0)));
     }
+    if o.sent >= entries.len() {
+        return (STATUS_NO_MORE_FILES, vec![]);
+    }
     let mut out = Vec::new();
     let mut last = 0usize;
-    for (i, (name, size, dir, t)) in entries.iter().enumerate() {
-        while out.len() % 8 != 0 {
-            out.push(0);
+    for (name, size, dir, t) in entries.iter().skip(o.sent) {
+        let pad = (8 - out.len() % 8) % 8;
+        if !out.is_empty() && out.len() + pad + fixed + name.len() * 2 > room {
+            break;
         }
+        o.sent += 1;
+        out.resize(out.len() + pad, 0);
         let start = out.len();
-        if i > 0 {
+        if start > 0 {
             let next = (start - last) as u32;
             out[last..last + 4].copy_from_slice(&next.to_le_bytes());
         }
