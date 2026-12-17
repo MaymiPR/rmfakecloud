@@ -816,7 +816,8 @@ async fn the_recipes_are_read_once_and_shown_without_markup() {
     let (code, r) = b.get("recipe/R1").await;
     assert_eq!(code, 200);
     assert_eq!((&r["description"], &r["source"], &r["cookbook"], &r["total"]), (&json!("A test."), &json!("example.com"), &json!("My Cookbook"), &json!("1 hr 20 min")));
-    assert_eq!(r["steps"], json!([{"heading": false, "text": "Mix."}, {"heading": false, "text": "Bake for 30 minutes."}]));
+    assert_eq!(r["steps"].as_array().unwrap().iter().map(|x| x["text"].clone()).collect::<Vec<_>>(), [json!("Mix."), json!("Bake for 30 minutes.")]);
+    assert_eq!(r["steps"][1]["pieces"][1], json!({"text": "30 minutes", "seconds": 1800, "upto": 0}), "a duration to start a timer from");
     assert_eq!(r["ingredients"][0], json!({"heading": false, "qty": "1 1/4", "text": "cup flour"}));
     // the photo: greyscale PNG, as a data address the app can show
     let (code, p) = b.get("photo/R1?size=s").await;
@@ -854,4 +855,25 @@ async fn the_recipes_are_read_once_and_shown_without_markup() {
     // kept on disk: the recipes and the photo
     let dir = b.app.st.user_path("cook").unwrap().join("paprika");
     assert!(dir.join("recipes.json").exists() && dir.join("photos/R1-l.png").exists());
+}
+
+#[tokio::test]
+async fn timers_are_kept_on_the_server_and_never_reach_paprika() {
+    let b = Bench::start().await;
+    let v0 = b.get("state").await.1["timers"]["version"].as_u64().unwrap();
+    let made = b.ok("timers/add", json!({"name": "Step 2", "recipe": "R1", "step": 1, "seconds": 90})).await;
+    let id = made["timers"][0]["id"].as_u64().unwrap();
+    assert_eq!((&made["timers"][0]["running"], &made["timers"][0]["left"]), (&json!(false), &json!(90_000)));
+    let started = b.ok("timers/start", json!({"id": id})).await;
+    assert_eq!(started["timers"][0]["running"], true);
+    assert!(started["timers"][0]["left"].as_i64().unwrap() <= 90_000);
+    let (_, listed) = b.get("timers").await;
+    assert_eq!(listed["timers"].as_array().unwrap().len(), 1);
+    assert!(b.get("state").await.1["timers"]["version"].as_u64().unwrap() > v0, "the state tells the app the timers changed");
+    assert_eq!(b.post("timers/start", json!({"id": 999})).await.0, 404);
+    assert_eq!(b.post("timers/add", json!({"seconds": 0})).await.0, 400);
+    assert_eq!(b.post("timers/nonsense", json!({})).await.0, 400);
+    b.ok("timers/remove", json!({"id": id})).await;
+    assert_eq!(b.get("timers").await.1["timers"], json!([]));
+    assert!(b.fake.lock().unwrap().uploads.is_empty(), "nothing went to Paprika");
 }

@@ -13,6 +13,7 @@
 pub mod client;
 pub mod common_items;
 pub mod model;
+pub mod cook;
 pub mod recipes;
 
 use crate::api::{Web, S};
@@ -133,6 +134,8 @@ pub struct Runner {
     written: Mutex<u64>,
     /// the recipes, read only
     library: Mutex<recipes::Library>,
+    /// the timers started on the reMarkable; kept here only
+    timers: Mutex<cook::Timers>,
 }
 
 pub struct Manager {
@@ -486,6 +489,7 @@ impl Manager {
             synced: Mutex::new(None),
             written: Mutex::new(0),
             library: Mutex::new(recipes::Library::load(&dir)),
+            timers: Mutex::new(cook::Timers::load(&dir)),
         });
         if let Some(old) = self.runners.lock().unwrap().insert(uid.to_string(), r.clone()) {
             old.stop.store(true, Ordering::SeqCst);
@@ -691,6 +695,7 @@ async fn tablet_get(State(app): State<S>, Path(path): Path<String>, RawQuery(que
         .collect();
     let param = |k: &str| params.get(k).map(String::as_str).unwrap_or("");
     match path.split_once('/') {
+        None if path == "timers" => return reply(StatusCode::OK, r.timers.lock().unwrap().list(cook::now_ms())),
         None if path == "recipes" => return reply(StatusCode::OK, r.library.lock().unwrap().list(param("view"), param("sort"), param("q"), param("cookbook"))),
         Some(("recipe", uid)) => {
             return match r.library.lock().unwrap().detail(uid) {
@@ -732,6 +737,7 @@ async fn tablet_get(State(app): State<S>, Path(path): Path<String>, RawQuery(que
         let lib = r.library.lock().unwrap();
         // the app reads the library again when its version moved
         snapshot["recipes"] = json!({"version": lib.generation, "reading": lib.reading()});
+        snapshot["timers"] = json!({"version": r.timers.lock().unwrap().version});
     }
     reply(StatusCode::OK, snapshot)
 }
@@ -752,6 +758,15 @@ async fn tablet_post(State(app): State<S>, Path(path): Path<String>, headers: He
         Err(_) => return refuse(StatusCode::BAD_REQUEST, "the body is not valid JSON for this address").into_response(),
     };
     *r.seen.lock().unwrap() = now();
+    // a timer: kept here and never sent to Paprika; the answer is every timer
+    if let Some(what) = path.strip_prefix("timers/") {
+        let mut timers = r.timers.lock().unwrap();
+        let t = cook::now_ms();
+        return match timers.change(what, &body, t) {
+            Ok(()) => reply(StatusCode::OK, timers.list(t)),
+            Err(e) => refuse(if e == "no such timer" { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST }, &e).into_response(),
+        };
+    }
     // crossing off an ingredient or highlighting a step is kept here and never sent to Paprika
     if path == "recipe/mark" {
         let index = |k: &str| body.get(k).and_then(Value::as_u64).map(|i| i as usize);
@@ -862,7 +877,7 @@ async fn disconnect(State(app): State<S>, web: Web) -> Response {
     let m = &app.paprika;
     m.stop(&web.uid);
     if let Ok(dir) = m.dir(&web.uid) {
-        for f in ["config.json", "state.json", "session", "recipes.json"] {
+        for f in ["config.json", "state.json", "session", "recipes.json", "timers.json"] {
             let _ = std::fs::remove_file(dir.join(f));
         }
         let _ = std::fs::remove_dir_all(dir.join("photos"));
