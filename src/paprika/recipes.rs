@@ -320,10 +320,15 @@ impl Library {
                 }
             })
             .collect();
-        let steps: Vec<Value> = paragraphs(&plain(s(r, "directions"))).into_iter().map(|p| match heading(&p) {
-            Some(h) => json!({"heading": true, "text": h}),
-            None => json!({"heading": false, "text": p}),
-        }).collect();
+        // for cooking: each step's durations (timers) and the ingredients it names
+        let named: Vec<(bool, String)> = ingredients.iter().map(|g| (g["heading"] == true, g["text"].as_str().unwrap_or("").to_string())).collect();
+        let steps: Vec<Value> = paragraphs(&plain(s(r, "directions")))
+            .into_iter()
+            .map(|p| match heading(&p) {
+                Some(h) => json!({"heading": true, "text": h, "pieces": [{"text": h}], "uses": []}),
+                None => json!({"heading": false, "pieces": super::cook::pieces(&p), "uses": super::cook::uses(&named, &p), "text": p}),
+            })
+            .collect();
         let source = host(s(r, "source_url")).unwrap_or_else(|| s(r, "source").trim().to_string());
         Some(json!({
             "ok": true, "uid": uid, "name": s(r, "name"), "rating": r["rating"].as_i64().unwrap_or(0).clamp(0, 5),
@@ -576,7 +581,8 @@ mod tests {
         assert_eq!(d["cookbook"], "My Cookbook");
         assert_eq!(d["categories"], json!(["Pies"]));
         assert_eq!(d["ingredients"], json!([{"heading": true, "qty": "", "text": "For the crust"}, {"heading": false, "qty": "1 1/4", "text": "cup flour"}, {"heading": false, "qty": "2", "text": "eggs, beaten"}]));
-        assert_eq!(d["steps"], json!([{"heading": false, "text": "Mix."}, {"heading": false, "text": "Bake 30 minutes."}]));
+        assert_eq!(d["steps"][0], json!({"heading": false, "text": "Mix.", "pieces": [{"text": "Mix."}], "uses": []}));
+        assert_eq!(d["steps"][1]["pieces"], json!([{"text": "Bake "}, {"text": "30 minutes", "seconds": 1800, "upto": 0}, {"text": "."}]));
         assert_eq!(lib.mark("R1", Some(1), None).unwrap(), json!({"crossed": [1], "step": null}));
         assert_eq!(lib.mark("R1", None, Some(0)).unwrap(), json!({"crossed": [1], "step": 0}));
         assert_eq!(lib.mark("R1", None, Some(0)).unwrap(), json!({"crossed": [1], "step": null}), "the same step again: none");
