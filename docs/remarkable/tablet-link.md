@@ -272,13 +272,20 @@ These are built and tested against a stand-in tablet only.
 **Files** (in **Tools**, dispatcher 27) browses the tablet. The path goes on the first line of the input (two for a
 rename), absolute, in plain characters, without `.` or `..` parts:
 
-- `files-list` and `files-get` list any folder and send any file (at most 512 MB) as it is.
+- `files-list` and `files-get` list any folder and send a file (at most 512 MB) as it is. From dispatcher 30 a file
+  is judged by where it really is: keys (`*.key`, `*_key`, `id_*`, `/etc/dropbear`, `/etc/ssh`), the link's own
+  files (`.ssh`, `.homecloud`), passwords (`/etc/shadow`), Wi-Fi settings and Tailscale's state are kept back and
+  never sent; `xochitl.conf` and the clients' `config.qml`, which hold a cloud token, are sent only with
+  `confirmed` on the next line of the input, after a confirmation that names the risk. The listing marks each such
+  file, and the server sends no file through an older dispatcher. Every list and download is in the audit log, with
+  its path.
 - `files-put`, `files-mkdir`, `files-rename` and `files-delete` change only what is under `/home/root`, checked on
   the real folder it is in, so a link does not lead out of it. The link's own files (`.ssh`, `.homecloud`) and the
   folders the documents live in are out of reach. An upload is written beside its name and renamed over it; a
   delete takes a file, a link or an empty folder, and asks first.
 
-The server keeps nothing of a transfer once it is done.
+Only the account the tablet is paired to (or that linked it, before pairing) uses its Files. The server keeps nothing
+of a transfer once it is done.
 
 ## Vellum
 

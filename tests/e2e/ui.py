@@ -708,16 +708,22 @@ with sync_playwright() as p:
     def answer_files(r):
         file_calls.append((r.request.method, r.request.url, r.request.post_data_buffer))
         path = urllib.parse.parse_qs(urllib.parse.urlparse(r.request.url).query).get("path", [""])[0]
-        items = [{"name": "notes", "kind": "folder", "size": 4096, "modified": 0}, {"name": "a.txt", "kind": "file", "size": 2048, "modified": 0}] if path.startswith("/home") else [{"name": "home", "kind": "folder", "size": 4096, "modified": 0}]
+        items = [{"name": "notes", "kind": "folder", "size": 4096, "modified": 0}, {"name": "a.txt", "kind": "file", "size": 2048, "modified": 0}, {"name": "id.key", "kind": "file", "size": 100, "modified": 0, "holds": "kept"}, {"name": "xochitl.conf", "kind": "file", "size": 900, "modified": 0, "holds": "token"}] if path.startswith("/home") else [{"name": "home", "kind": "folder", "size": 4096, "modified": 0}]
         r.fulfill(status=200, content_type="application/json", body=json.dumps({"path": path, "items": items} if r.request.method == "GET" else {"size": 5}))
     page.route("**/ui/api/tablets/*/files**", answer_files)
     toolrow("Files").get_by_role("button", name="Open").click()
     sheet = page.locator("dialog[open]")
     sheet.get_by_text("a.txt").wait_for(timeout=15000)
-    download = sheet.get_by_role("link", name="Download")
+    download = sheet.get_by_role("link", name="Download").first
+    keyrow = sheet.locator("li", has=page.locator("strong", has_text="id.key"))
+    check(keyrow.get_by_role("link", name="Download").count() == 0 and "Kept back" in keyrow.inner_text(), "a key file is kept back: no Download")
+    sheet.locator("li", has=page.locator("strong", has_text="xochitl.conf")).get_by_role("link", name="Download").click()
+    token_text = page.locator("dialog[open]").last.inner_text()
+    page.locator("dialog[open]").last.get_by_role("button", name="Cancel").click()
+    check("cloud token" in token_text, "a file that holds a cloud token asks first, naming the risk")
     check("2 KB" in sheet.inner_text() and download.get_attribute("href").endswith("/files/download?path=%2Fhome%2Froot%2Fa.txt") and sheet.get_by_role("button", name="Upload").is_enabled(),
           "Files opens in /home/root, folders first, with a download for each file and Upload")
-    sheet.get_by_role("button", name="Delete").last.click()
+    sheet.locator("li", has=page.locator("strong", has_text="a.txt")).get_by_role("button", name="Delete").click()
     confirm_text = page.locator("dialog[open]").last.inner_text()
     page.locator("dialog[open]").last.get_by_role("button", name="Delete").click()
     page.get_by_text("a.txt deleted").wait_for(timeout=15000)

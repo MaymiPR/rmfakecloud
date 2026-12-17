@@ -52,6 +52,7 @@ export default function TabletFiles({ device, name, onClose }) {
   const canChange = writable(folder) && !working;
   const crumbs = folder === "/" ? [""] : folder.split("/");
 
+  const downloadUrl = (item) => `${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/files/download?path=${encodeURIComponent(join(folder, item.name))}`;
   return (
     <>
       <Dialog title="Files" onClose={onClose}
@@ -79,9 +80,18 @@ export default function TabletFiles({ device, name, onClose }) {
                 {item.kind === "folder"
                   ? <button type="button" className="file-name" onClick={() => load(join(folder, item.name))}><strong>{item.name}/</strong></button>
                   : <span><strong>{item.name}</strong><small>{item.kind === "file" ? size(item.size) : item.kind}</small></span>}
-                {item.kind === "file" && (
-                  <a className="btn quiet" download={item.name}
-                    href={`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/files/download?path=${encodeURIComponent(join(folder, item.name))}`}>Download</a>
+                {item.kind === "file" && item.holds === "kept" && <small className="file-kept">Kept back</small>}
+                {item.kind === "file" && item.holds !== "kept" && (
+                  <a className="btn quiet" download={item.name} href={downloadUrl(item)}
+                    onClick={async (e) => {
+                      if (item.holds !== "token") return;
+                      e.preventDefault();
+                      if (!await confirm({ title: `Download ${item.name}?`, text: "It holds a cloud token. Anyone with this file can sync as this tablet until you pair it again.", action: "Download" })) return;
+                      const a = document.createElement("a");
+                      a.href = `${downloadUrl(item)}&confirmed=token`;
+                      a.download = item.name;
+                      a.click();
+                    }}>Download</a>
                 )}
                 {writable(folder) && (
                   <>

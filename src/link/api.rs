@@ -402,6 +402,9 @@ fn needs_confirming(a: Action) -> bool {
 #[derive(Deserialize)]
 struct FilePath {
     path: String,
+    /// "token": a file that holds a cloud token, downloaded after the confirmation that names the risk
+    #[serde(default)]
+    confirmed: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -434,7 +437,7 @@ async fn files_get(State(app): State<S>, admin: Admin, Path(device): Path<String
         return r;
     }
     let sink = transfer_file(&app, &device);
-    let got = app.links.files_get(&device, &q.path, &sink).await;
+    let got = app.links.files_get(&device, &q.path, q.confirmed.as_deref() == Some("token"), &sink).await;
     let file = std::fs::File::open(&sink);
     // the server keeps nothing of it: the open file is read to its end, the name is gone at once
     let _ = std::fs::remove_file(&sink);

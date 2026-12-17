@@ -10,6 +10,9 @@ use std::time::Duration;
 
 /// The dispatcher that has the Files tool.
 pub const FILES_DISPATCHER: u32 = 27;
+/// The dispatcher that keeps the tablet's keys, passwords and the link's own files from a download, and asks for a
+/// confirmation before one of a file that holds a cloud token: an older one sends no file.
+pub const FILES_GUARD_DISPATCHER: u32 = 30;
 /// The largest file uploaded or downloaded through the link.
 pub const LARGEST_FILE: u64 = 512 << 20;
 const TRANSFER: Duration = Duration::from_secs(30 * 60);
@@ -31,16 +34,25 @@ pub fn listing_of(stdout: &str) -> Option<Vec<Value>> {
     let mut items: Vec<Value> = lines
         .filter_map(|l| {
             let mut parts = l.splitn(4, ' ');
-            let kind = match parts.next()? {
-                "d" => "folder",
-                "f" => "file",
-                "l" => "link",
-                _ => "other",
+            // "k": a file kept back from a download; "t": one that holds a cloud token, downloaded when confirmed
+            let (kind, held) = match parts.next()? {
+                "d" => ("folder", ""),
+                "f" => ("file", ""),
+                "k" => ("file", "kept"),
+                "t" => ("file", "token"),
+                "l" => ("link", ""),
+                _ => ("other", ""),
             };
             let size: u64 = parts.next()?.parse().ok()?;
             let modified: i64 = parts.next()?.parse().ok()?;
             let name = parts.next()?;
-            (!name.is_empty() && !name.contains('/')).then(|| json!({"name": name, "kind": kind, "size": size, "modified": modified}))
+            (!name.is_empty() && !name.contains('/')).then(|| {
+                let mut item = json!({"name": name, "kind": kind, "size": size, "modified": modified});
+                if !held.is_empty() {
+                    item["holds"] = json!(held);
+                }
+                item
+            })
         })
         .collect();
     items.sort_by_key(|i| (i["kind"] != "folder", i["name"].as_str().unwrap_or("").to_lowercase()));
@@ -49,14 +61,14 @@ pub fn listing_of(stdout: &str) -> Option<Vec<Value>> {
 
 impl Links {
     /// A connection to a linked tablet whose dispatcher has the Files tool, under the tablet's hold.
-    async fn files_conn(&self, device: &str) -> Result<(super::Held<'_>, Conn), LinkError> {
+    async fn files_conn(&self, device: &str, least: u32) -> Result<(super::Held<'_>, Conn), LinkError> {
         let held = self.hold(device)?;
         let info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
         let key = self.key(device)?;
         let mut conn = Self::reach(&info).await?;
         conn.key(&key).await?;
         let (_, dispatcher, _) = status(&mut conn).await?;
-        if dispatcher < FILES_DISPATCHER {
+        if dispatcher < least {
             conn.close().await;
             return Err(LinkError::Outdated);
         }
@@ -77,35 +89,45 @@ impl Links {
         if !plain_path(path) {
             return Err(LinkError::Refused("not a path the link takes".into()));
         }
-        let (_held, mut conn) = self.files_conn(device).await?;
+        let (_held, mut conn) = self.files_conn(device, FILES_DISPATCHER).await?;
         let out = conn.run("files-list", format!("{path}\n").as_bytes()).await;
         conn.close().await;
         let out = out?;
+        tracing::info!(target: "audit", "tablet link: files-list {path} of device {device}: {}", if out.code == Some(0) { "ok" } else { "failed" });
         if out.code != Some(0) {
             return Err(Self::files_failed(&out, "the tablet did not list the folder"));
         }
         listing_of(&out.stdout).ok_or_else(|| LinkError::Failed("the tablet did not say what the folder holds".into()))
     }
 
-    /// One of the tablet's files, written into `sink`.
-    pub async fn files_get(&self, device: &str, path: &str, sink: &Path) -> Result<u64, LinkError> {
+    /// One of the tablet's files, written into `sink`; one that holds a cloud token only when `confirmed`.
+    pub async fn files_get(&self, device: &str, path: &str, confirmed: bool, sink: &Path) -> Result<u64, LinkError> {
         if !plain_path(path) {
             return Err(LinkError::Refused("not a path the link takes".into()));
         }
-        let (_held, mut conn) = self.files_conn(device).await?;
+        let (_held, mut conn) = self.files_conn(device, FILES_GUARD_DISPATCHER).await?;
         let progress = AtomicU64::new(0);
         let out = async {
             let mut file = tokio::fs::File::create(sink).await.map_err(|e| LinkError::Failed(e.to_string()))?;
             super::restrict(sink, 0o600);
-            conn.run_into("files-get", format!("{path}\n").as_bytes(), &mut file, &progress, LARGEST_FILE, TRANSFER).await
+            let input = format!("{path}\n{}\n", if confirmed { "confirmed" } else { "" });
+            conn.run_into("files-get", input.as_bytes(), &mut file, &progress, LARGEST_FILE, TRANSFER).await
         }
         .await;
         conn.close().await;
         let out = out?;
+        tracing::info!(target: "audit", "tablet link: files-get {path} of device {device}{}: {}", if confirmed { " (confirmed)" } else { "" }, match out.code {
+            Some(0) => "ok",
+            Some(2) => "kept back",
+            Some(7) => "not confirmed",
+            _ => "failed",
+        });
+        if out.code == Some(7) {
+            return Err(LinkError::Refused("it holds a cloud token: confirm to download it".into()));
+        }
         if out.code != Some(0) {
             return Err(Self::files_failed(&out, "the tablet did not send the file"));
         }
-        tracing::info!(target: "audit", "tablet link: files-get of device {device}");
         Ok(progress.load(std::sync::atomic::Ordering::Relaxed))
     }
 
@@ -114,7 +136,7 @@ impl Links {
         if !plain_path(path) {
             return Err(LinkError::Refused("not a path the link takes".into()));
         }
-        let (_held, mut conn) = self.files_conn(device).await?;
+        let (_held, mut conn) = self.files_conn(device, FILES_DISPATCHER).await?;
         let source = tokio::fs::File::open(upload).await.map_err(|e| LinkError::Failed(e.to_string()));
         let out = match source {
             Ok(f) => conn.run_from("files-put", f, TRANSFER).await,
@@ -134,7 +156,7 @@ impl Links {
         if !matches!(action, "files-mkdir" | "files-rename" | "files-delete") || paths.iter().any(|p| !plain_path(p)) || paths.len() != if action == "files-rename" { 2 } else { 1 } {
             return Err(LinkError::Refused("not a path the link takes".into()));
         }
-        let (_held, mut conn) = self.files_conn(device).await?;
+        let (_held, mut conn) = self.files_conn(device, FILES_DISPATCHER).await?;
         let input: String = paths.iter().map(|p| format!("{p}\n")).collect();
         let out = conn.run(action, input.as_bytes()).await;
         conn.close().await;
@@ -144,5 +166,15 @@ impl Links {
             return Err(Self::files_failed(&out, "the tablet did not change it"));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_listing_says_which_files_are_kept_back_or_hold_a_token() {
+        let items = super::listing_of("homecloud-link files\nk 10 0 proxy.key\nt 20 0 xochitl.conf\nf 30 0 notes.txt\n").unwrap();
+        let holds: Vec<(&str, &str, Option<&str>)> = items.iter().map(|i| (i["name"].as_str().unwrap(), i["kind"].as_str().unwrap(), i["holds"].as_str())).collect();
+        assert_eq!(holds, [("notes.txt", "file", None), ("proxy.key", "file", Some("kept")), ("xochitl.conf", "file", Some("token"))]);
     }
 }

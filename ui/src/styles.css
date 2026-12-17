@@ -2521,6 +2521,10 @@ h1 .ig-dot {
   margin-bottom: 0.5rem;
 }
 
+.file-list .file-kept {
+  color: var(--ink-soft);
+}
+
 .file-list .file-name {
   flex: 1;
   border: 0;

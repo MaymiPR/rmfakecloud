@@ -29,7 +29,9 @@ is out.
   and a reMarkable OS image installed into the other slot by the tablet's own updater. Each asks first and names
   what it does; none restarts the tablet. Dispatcher 28: Link again.
 - **Files** on a tablet's page, under **Tools**: any folder browsed and any file downloaded; under `/home/root`,
-  files uploaded, folders made, and files or empty folders renamed or deleted. Dispatcher 27: Link again.
+  files uploaded, folders made, and files or empty folders renamed or deleted. Keys, passwords, Wi-Fi settings and
+  the link's own files are kept back; a file that holds a cloud token downloads after a confirmation. Dispatcher
+  30: Link again.
 - **Package manager** under Integrations (admins): Vellum's mods for a linked tablet in three folders, Discover,
   Installed and Upgrades, each package marked Not installed, Installed, Update available or Changed on the tablet.
   Install, Upgrade and Remove show what they bring or take with them first: dependencies, the newest version for the

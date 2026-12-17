@@ -74,7 +74,13 @@ impl Tablet {
         }
         if self.by_key && !self.unforced && command == "files-get" {
             self.state.lock().unwrap().ran.push((command.to_string(), String::from_utf8_lossy(input).into_owned()));
-            return if input == b"/home/root/big\n" { (0, vec![7u8; 600 << 20], String::new()) } else { (0, b"\x00binary\xff".to_vec(), String::new()) };
+            return if input.starts_with(b"/home/root/big\n") {
+                (0, vec![7u8; 600 << 20], String::new())
+            } else if input == b"/home/root/.config/remarkable/xochitl.conf\n\n" {
+                (7, Vec::new(), "homecloud-link: it holds a cloud token: confirm to download it".into())
+            } else {
+                (0, b"\x00binary\xff".to_vec(), String::new())
+            };
         }
         if self.by_key && !self.unforced && command == "backup" {
             let mut t = super::tar::tests::entry("./.local/share/remarkable/xochitl/aaaa-1111.metadata", b'0', b"{}");
@@ -1675,6 +1681,27 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert!(listed.iter().any(|l| l.starts_with("d ") && l.ends_with(" aaaa-1111")) && listed.iter().any(|l| l.starts_with("f ") && l.ends_with(" bbbb-2222.metadata")), "{said}");
     let (code, said, _) = run_with("files-get", "", format!("{home}/.local/share/remarkable/xochitl/aaaa-1111/page.rm\n").as_bytes());
     assert_eq!((code, said.as_str()), (Some(0), "lines"));
+    // keys, the link's own files and passwords never go to the browser, a link to them neither; a file that holds a
+    // cloud token only when confirmed, and the listing says which is which
+    std::fs::create_dir_all(at("home/root/.ssh")).unwrap();
+    std::fs::write(at("home/root/.ssh/authorized_keys"), "CHANGE_ME").unwrap();
+    std::fs::create_dir_all(at("home/root/rmfakecloud")).unwrap();
+    std::fs::write(at("home/root/rmfakecloud/proxy.key"), "CHANGE_ME").unwrap();
+    std::fs::create_dir_all(at("home/root/.homecloud")).unwrap();
+    std::fs::write(at("home/root/.homecloud/link.sh"), "CHANGE_ME").unwrap();
+    for kept in [".ssh/authorized_keys", "rmfakecloud/proxy.key", ".homecloud/link.sh"] {
+        let (code, said, _) = run_with("files-get", "", format!("{home}/{kept}\n").as_bytes());
+        assert_eq!((code, said.as_str()), (Some(2), ""), "{kept}");
+    }
+    std::fs::create_dir_all(at("home/root/.config/remarkable")).unwrap();
+    std::fs::write(at("home/root/.config/remarkable/xochitl.conf"), "[General]\n").unwrap();
+    let conf = format!("{home}/.config/remarkable/xochitl.conf");
+    assert_eq!(run_with("files-get", "", format!("{conf}\n").as_bytes()).0, Some(7));
+    assert_eq!(run_with("files-get", "", format!("{conf}\nyes\n").as_bytes()).0, Some(7));
+    assert_eq!(run_with("files-get", "", format!("{conf}\nconfirmed\n").as_bytes()), (Some(0), "[General]".to_string(), String::new()));
+    let listed = run_with("files-list", "", format!("{home}/rmfakecloud\n").as_bytes()).1;
+    assert!(listed.lines().any(|l| l.starts_with("k ") && l.ends_with(" proxy.key")), "{listed}");
+    assert!(run_with("files-list", "", format!("{home}/.config/remarkable\n").as_bytes()).1.lines().any(|l| l.starts_with("t ") && l.ends_with(" xochitl.conf")));
     let mut put = format!("{home}/notes with space.txt\n").into_bytes();
     put.extend_from_slice(b"two\nlines");
     let (code, said, _) = run_with("files-put", "", &put);
@@ -2049,10 +2076,15 @@ async fn files_go_through_the_link_with_the_path_on_the_input() {
     assert_eq!(names, [("alpha", "folder"), ("Zeta", "folder"), ("b.txt", "file"), ("out", "link")], "folders first, by name; a name with a slash is left out");
     // a file comes as it is, bytes and all; one too large ends the transfer
     let sink = data.path().join("got");
-    assert_eq!(links.files_get(DEVICE, "/home/root/b.txt", &sink).await.unwrap(), 8);
+    assert_eq!(links.files_get(DEVICE, "/home/root/b.txt", false, &sink).await.unwrap(), 8);
     assert_eq!(std::fs::read(&sink).unwrap(), b"\x00binary\xff");
-    assert_eq!(state.lock().unwrap().ran.last().unwrap(), &("files-get".to_string(), "/home/root/b.txt\n".to_string()));
-    assert!(matches!(links.files_get(DEVICE, "/home/root/big", &sink).await, Err(LinkError::Failed(e)) if e.contains("too large")));
+    assert_eq!(state.lock().unwrap().ran.last().unwrap(), &("files-get".to_string(), "/home/root/b.txt\n\n".to_string()));
+    // a file that holds a cloud token: refused until confirmed, and the confirmation goes on the input
+    let conf = "/home/root/.config/remarkable/xochitl.conf";
+    assert!(matches!(links.files_get(DEVICE, conf, false, &sink).await, Err(LinkError::Refused(e)) if e.contains("cloud token")));
+    assert_eq!(links.files_get(DEVICE, conf, true, &sink).await.unwrap(), 8);
+    assert_eq!(state.lock().unwrap().ran.last().unwrap().1, format!("{conf}\nconfirmed\n"));
+    assert!(matches!(links.files_get(DEVICE, "/home/root/big", false, &sink).await, Err(LinkError::Failed(e)) if e.contains("too large")));
     let upload = data.path().join("up");
     std::fs::write(&upload, b"/home/root/new file.txt\nhello").unwrap();
     assert_eq!(links.files_put(DEVICE, "/home/root/new file.txt", &upload).await.unwrap(), 5);
