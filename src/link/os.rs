@@ -17,7 +17,7 @@ use std::time::Duration;
 pub const OS_DISPATCHER: u32 = 28;
 /// The dispatcher that switches the next boot only to a slot of 3.22 or later whose boot partition holds a
 /// bootloader: an older one is not asked to switch.
-pub const OS_SWITCH_DISPATCHER: u32 = 32;
+pub const OS_SWITCH_DISPATCHER: u32 = 38;
 /// The largest image taken.
 pub const LARGEST_IMAGE: u64 = 2 << 30;
 const TRANSFER: Duration = Duration::from_secs(60 * 60);
@@ -101,6 +101,31 @@ pub fn description_fits(description: &str, hw: &str, model: &str) -> bool {
     !model.is_empty() && description.to_ascii_lowercase().contains(&model.to_ascii_lowercase())
 }
 
+/// How a slot is remembered: "booted" or "done" with the version it held and the sha256 of its boot partition's
+/// first MiB when the tablet said both ("done 3.30.0.1 <sum>"), else the word alone, which no switch trusts.
+fn record(how: &str, f: &std::collections::BTreeMap<String, String>) -> String {
+    let version = f.get("version").or_else(|| f.get("os")).filter(|v| *v != "none" && !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'));
+    let sum = f.get("boot").filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    match (version, sum) {
+        (Some(v), Some(s)) => format!("{how} {v} {s}"),
+        _ => how.to_string(),
+    }
+}
+
+/// The version and boot partition sum a slot's record holds, when it is one a switch may trust: "version/sum".
+fn trusted(record: &str) -> Option<String> {
+    let mut w = record.split(' ');
+    let how = w.next()?;
+    let (version, sum) = (w.next()?, w.next()?);
+    matches!(how, "booted" | "done").then(|| format!("{version}/{sum}"))
+}
+
+/// Whether the link knows how to check this model's bootloader: the reMarkable Paper Pro Move (chiappa) only, whose
+/// boot partitions were read; other models are not switched.
+fn switch_supported(board: &str) -> bool {
+    board.rsplit(' ').next().is_some_and(|m| m.eq_ignore_ascii_case("chiappa"))
+}
+
 fn fields(said: &str) -> std::collections::BTreeMap<String, String> {
     said.split_whitespace().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
@@ -162,14 +187,17 @@ impl Links {
         let out = self.os_run(device, "os-state", Duration::from_secs(60), "the tablet did not say its slots").await?;
         let f = fields(out.stdout.trim().strip_prefix("homecloud-link os-state ").unwrap_or(""));
         let slot = |k: &str| f.get(k).and_then(|d| slot_of(d));
-        // the running slot ran: remembered, so the next boot may be switched back to it later
+        // the running slot ran: remembered with its version and boot partition, so the next boot may be switched back
+        // to it later while both are still the same
         if let Some(running) = slot("active") {
-            self.remember_slot(device, running, "booted");
+            self.remember_slot(device, running, &record("booted", &f));
         }
-        let known = self.info(device).map(|i| i.slots).unwrap_or_default();
+        let info = self.info(device);
+        let known = info.as_ref().map(|i| i.slots.clone()).unwrap_or_default();
         Ok(json!({
-            // the slots the next boot may be switched to: one that ran, or whose last install ended well
-            "bootable": known.iter().filter(|(_, how)| *how == "booted" || *how == "done").filter_map(|(s, _)| s.parse::<u32>().ok()).collect::<Vec<_>>(),
+            // the slots the next boot may be switched to: one that ran, or whose last install ended well, as recorded
+            "bootable": known.iter().filter(|(_, how)| trusted(how).is_some()).filter_map(|(s, _)| s.parse::<u32>().ok()).collect::<Vec<_>>(),
+            "switch": if info.is_some_and(|i| switch_supported(&i.board)) { "supported" } else { "unsupported" },
             "os": f.get("os"),
             "running": slot("active"),
             "next": slot("next"),
@@ -200,7 +228,7 @@ impl Links {
         let f = fields(last);
         let log: Vec<&str> = out.stdout.lines().filter_map(|l| l.strip_prefix("log ")).collect();
         if let (Some(slot), Some(result)) = (f.get("slot").and_then(|s| s.parse::<u32>().ok()), f.get("result")) {
-            self.remember_slot(device, slot, if result == "done" { "done" } else { "failed" });
+            self.remember_slot(device, slot, &if result == "done" { record("done", &f) } else { "failed".to_string() });
         }
         tracing::info!(target: "audit", "tablet link: os-done of device {device}: {}", f.get("result").map(String::as_str).unwrap_or("unknown"));
         Ok(json!({"worked": f.get("result").map(String::as_str) == Some("done"), "pending": f.get("pending").map(String::as_str) == Some("1"), "log": log}))
@@ -211,11 +239,15 @@ impl Links {
         if slot != 2 && slot != 3 {
             return Err(LinkError::Refused("a slot is 2 or 3".into()));
         }
-        let how = self.info(device).and_then(|i| i.slots.get(&slot.to_string()).cloned()).unwrap_or_default();
-        if how != "booted" && how != "done" {
-            return Err(LinkError::Refused(format!("slot {slot} was not seen running here, and no install into it ended well, so the next boot is not switched to it")));
+        let info = self.info(device).ok_or(LinkError::NotLinked)?;
+        if !switch_supported(&info.board) {
+            return Err(LinkError::Refused("switching the boot slot is not supported on this model".into()));
         }
-        let result = self.os_run(device, &format!("os-switch {slot}"), CHECK, "the tablet did not switch").await;
+        // the slot as it was seen working: the tablet compares its version and boot partition with this
+        let Some(seen) = info.slots.get(&slot.to_string()).and_then(|how| trusted(how)) else {
+            return Err(LinkError::Refused(format!("slot {slot} was not seen running here, and no install into it ended well, so the next boot is not switched to it")));
+        };
+        let result = self.os_run(device, &format!("os-switch {slot} {seen}"), CHECK, "the tablet did not switch").await;
         tracing::info!(target: "audit", "tablet link: os-switch {slot} of device {device}: {}", if result.is_ok() { "ok" } else { "failed" });
         let f = fields(&result?.stdout);
         Ok(json!({"next": f.get("next").and_then(|d| slot_of(d))}))

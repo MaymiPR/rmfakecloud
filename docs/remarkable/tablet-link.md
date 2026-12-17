@@ -287,11 +287,17 @@ them only on the owner's own confirmed press. None of it restarts the tablet: wh
   is replayed) under `/run` that reads the version it holds. A slot that is mounted, or that `fuser` finds held,
   is neither installed into nor switched to, and without `fuser` neither happens.
 - `os-switch N` sets the slot the next restart boots. It refuses while an install writes or an installed update
-  waits. To the other slot it switches only when all of these hold (dispatcher 32):
+  waits. It switches only on the reMarkable Paper Pro Move (`chiappa` in `/etc/hwrevision`), whose boot partitions
+  were read; on another model the page says it is not supported. To the other slot it switches only when all of
+  these hold (dispatcher 38):
   - the slot passes that check and holds 3.22 or later;
-  - its boot partition holds a bootloader image (an i.MX container header at its start or at 32 KiB);
+  - its boot partition starts with an i.MX 9 container header (version 0, tag 0x87), read with `dd` and BusyBox's
+    `hexdump`;
   - the server saw the slot running, or the last install into it ended well. The server remembers this per tablet
-    (`slots` in `link.json`): "booted", "installing", "done" or "failed".
+    (`slots` in `link.json`): "booted" or "done" with the version the slot held and the sha256 of its boot
+    partition's first MiB, or "installing" or "failed". `os-state`, `os-check` and `os-done` say both values;
+  - the slot still holds that version and that boot partition: `os-switch N VERSION/SHA256` compares them on the
+    tablet before it switches.
 
   It resets the slot's error count, runs `mmc bootpart enable`, and reads the next boot back.
 - `os-install SIZE SHA256` takes a reMarkable image (`remarkable-production-image-<version>-<model>-public.swu`, for
