@@ -36,22 +36,38 @@ a new code and **Remove**.
 3. Type the tablet's root password (under **Settings**, **Help**, **About**, **Copyrights and licenses**) and choose
    **Link**. The server uses it once to write the dispatcher and its key, then checks the link with the key alone.
 
-**Check:** the tablet's page says **Linked** with its software version, and **Check link** says the link works.
+**Check:** the tablet's page says **Linked** in green, with its software version.
 
 Without the password, **Use a command instead** shows one command: run it in an SSH session on the tablet, which
-writes what linking writes, then choose **Check link**. The command also shows when the tablet refuses the password.
+writes what linking writes; the tablet's page then reads the tablet by itself. The command also shows when the tablet refuses the password.
 
 ## Actions
 
-A linked tablet's page in **Devices** is in groups: **Overview** (status, model and id, software, whether it is
-linked), **Cloud** (patches, cloud proxy, templates, fonts), **Interface** (the mods and what they run on),
-**OS** (boot slot, a waiting update, automatic updates) and **Link** (the dispatcher, **Check link**, **Unlink**).
-**Interface** and **OS** show what **Check link** read, and only rows for what the tablet has. They only read:
-the dispatcher's `system` action reads `/etc/os-release`, `rootdev --active` and `--next-boot`,
-`/sys/devices/platform/lpgpr/swu_status`, the `AutoUpdate` line of `xochitl.conf`, whether `update-engine` is
-active, whether xovi is loaded into the running interface, which of xovi, qt-resource-rebuilder, AppLoad, the hash
-table and Vellum are there, their versions from Vellum's package list, and the software Vellum was last set up on.
-It runs none of the updater's scripts and changes nothing.
+A linked tablet's page in **Devices** is in groups: **Overview** (sync, the link, software), **Cloud** (patches,
+cloud proxy, templates, fonts), **Interface** (the mods and what they run on), **OS** (a waiting update, automatic
+updates, the boot slot) and **Device** (name, model and id, **Unlink**, **Unpair**). Each state is a word with its
+colour, the same on every page: green when it is there and right, yellow for an update or something to do, red
+when it is missing or broken, a grey ring when it is not known or the tablet does not answer. Rows show only what
+the tablet has, and a row that is done keeps at most a quiet button to do it again.
+
+The page reads the tablet as it opens and every 30 seconds while it is in view, with no button to press; the small
+button beside **Linked** reads it at once. The server reaches the tablet for these reads at most every 20 seconds,
+leaves one that does not answer alone for longer each time (up to 5 minutes, shown as **Not reachable**), never
+while an action holds it, and logs a read only when the link's state changes. **Link again** shows when the tablet
+no longer takes the server's key. Every action refreshes the page when it ends; the **Devices** list and the
+**On the tablet** rows of the integrations stay current the same way, from what the server last read.
+
+These reads only read: the dispatcher's `system` action reads `/etc/os-release`, `rootdev --active` and
+`--next-boot`, `/sys/devices/platform/lpgpr/swu_status`, the `AutoUpdate` line of `xochitl.conf` (the tablet's own
+switch writes it, and stops or starts `update-engine`), whether `update-engine` is active and enabled, whether xovi
+is loaded into the running interface, which of xovi, qt-resource-rebuilder, AppLoad, the hash table and Vellum are
+there, their versions from Vellum's package list, the software Vellum was last set up on, and the first 128 bytes
+of the hash table. It runs none of the updater's scripts and changes nothing.
+
+The hash table (`/home/root/xovi/exthome/qt-resource-rebuilder/hashtab`) is a run of entries, each an 8-byte key, a
+4-byte length and its bytes; one key holds the software the table was built for. **Hash table** says **Matches**
+when that is the tablet's software, **Rebuild** when it is another (after a software update the patches find
+nothing until it is rebuilt on the tablet), and **Missing** when there is none.
 
 Each action first says what it reads and writes, and runs only once that is confirmed; each checks the tablet's software version and that the link on the tablet is this server's.
 
@@ -63,7 +79,6 @@ Each action first says what it reads and writes, and runs only once that is conf
 | **Fetch fonts** | Reads the tablet's interface (`/usr/bin/xochitl`, about 25 MB) into memory, takes the fonts out of its Qt resources and keeps each one typed text uses in this server's fonts folder, as **Users and server**, **Fonts** does; the program itself is never written or logged. A program whose resources are laid out otherwise is refused. Nothing on the tablet changes |
 | **Fetch templates** | Reads the tablet's page templates (`/usr/share/remarkable/templates/*.template`) and keeps each valid one in this server's templates folder, as **Users and server**, **Page templates** does. Nothing on the tablet changes |
 | **Install triple-tap** | Installs [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) v1.1.1 (GPL-3.0): pressing the power button three times starts xovi again, so the mods come back. Its files are downloaded from the pinned commit, each checked against its sha256 by this server and again by the dispatcher, into `/home/root/xovi-tripletap/`; its own `enable.sh` then copies `/etc/systemd/system/xovi-tripletap.service` and enables it, Vellum's mount-restore makes the system partition read-only again, and xovi's start loads the mods. The tablet's page shows its version once installed |
-| **Check link** | Asks the dispatcher whether the link works, the tablet's software version, what of each piece the tablet has (below), and what its system is doing (below) |
 | **Unlink** | Takes the key off the tablet (see below) |
 
 The cloud proxy's installer is a release of [ddvk/rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy)
@@ -97,7 +112,7 @@ which writes two links to `/dev/null` in `/run/systemd/system/`, and unmasks the
 once the interface runs again with the mods, on every way the dispatcher ends; a reboot empties `/run` all the same.
 The run that masks them notes its process id in `/run/homecloud-link.guard`. A run killed where no trap runs (by
 SIGKILL, or with its session) leaves them masked, so every call of the dispatcher first unmasks masks whose run is
-gone, before its action; **Check link** notes in the log when it did.
+gone, before its action; a read of the tablet notes in the log when it did.
 It stops the interface itself first: when it crashed on its way out, its unit is failed, `reset-failed` clears it,
 it is started as usual, and the action says so rather than failing. When the units cannot be masked, nothing
 restarts.
@@ -120,26 +135,26 @@ only at its one place under `/home/root/`. The new token works once the tablet h
 before stops working then.
 
 Each piece the link installs (the patches, the cloud proxy, triple-tap, **Send to vault**, the **rMPaprika app** and
-the link's dispatcher itself) has one row, which **Check link** and every action bring up to date. The server compares
+the link's software itself) has one row, which every read and every action bring up to date. The server compares
 the sha256 of the piece's main file on the tablet (triple-tap's version, the dispatcher's number) with its own pin:
 
 | Row says | Button | When |
 |---|---|---|
-| Not installed | **Install** | the tablet has none |
-| Installed, *version* | none | the tablet has the pinned one |
-| Update available: *installed* to *pinned* | **Update** | the tablet has a version this server pinned before |
-| Changed on the tablet | **Reinstall** | the file matches no pin this server ever had: it was changed by hand. Reinstall asks first; the server refuses to replace it otherwise |
+| **Not installed** (red) | **Install** | the tablet has none |
+| **Installed** (green), *version* | none | the tablet has the pinned one |
+| **Update** (yellow), *installed* to *pinned* | **Update** | the tablet has a version this server pinned before |
+| **Changed** (yellow) | **Reinstall** | the file matches no pin this server ever had: it was changed by hand. Reinstall asks first; the server refuses to replace it otherwise |
 
 While an update waits, a small dot marks the tablet's row in **Devices** and the integration's entry under
 **Integrations**.
 
 The patches are made for one software version (3.29 today). After a software update to another one, the tablet's
 page says so in one line ("Patches are for 3.29; this tablet is on *version*") and its actions wait for a server
-made for that software. The **Templates** and **Fonts** rows remember the software they were fetched from and say
-"The tablet's OS changed: fetch again" when **Check link** sees another one.
+made for that software. The **Templates** and **Fonts** rows say **Fetched** once fetched, remember the software
+they were fetched from, and say **Outdated** when the tablet runs another one.
 
-A link made by an older version of this server keeps **Check link** and **Fetch templates**; its
-**Tablet link** row says **Update available**, and **Update** links the tablet again, which updates its dispatcher.
+A link made by an older version of this server keeps its reads and **Fetch templates**; its **Link software** row
+says **Update**, and **Update** links the tablet again, which updates its dispatcher.
 
 ## What is kept, and where
 

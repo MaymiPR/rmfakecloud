@@ -25,6 +25,7 @@
   --danger: #b3261e;
   --danger-soft: #fbe9e7;
   --ok: #1f7a4d;
+  --warn: #9a6200;
   --sheet-shadow: 0 1px 2px rgba(21, 24, 28, 0.08), 0 12px 32px rgba(21, 24, 28, 0.12);
   --sans: "IBM Plex Sans", system-ui, sans-serif;
   --serif: "Source Serif 4 Variable", "Source Serif 4", Georgia, serif;
@@ -45,6 +46,7 @@
   --danger: #ff8a80;
   --danger-soft: #3a1c1a;
   --ok: #6fcf97;
+  --warn: #e6b450;
   --sheet-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.5);
   color-scheme: dark;
 }
@@ -63,6 +65,7 @@
     --danger: #ff8a80;
     --danger-soft: #3a1c1a;
     --ok: #6fcf97;
+    --warn: #e6b450;
     --sheet-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.5);
     color-scheme: dark;
   }
@@ -2360,4 +2363,37 @@ h1 .ig-dot {
 
 .server-update .update-dot {
   margin: 0 0.4rem 0 0;
+}
+
+/* a state in a word with its colour (Mark): the word says it, the colour repeats it */
+.mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+
+.mark i {
+  flex: none;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+}
+
+.mark.good i {
+  background: var(--ok);
+}
+
+.mark.warn i {
+  background: var(--warn);
+}
+
+.mark.bad i {
+  background: var(--danger);
+}
+
+.mark.unknown i {
+  border: 1.5px solid var(--ink-soft);
 }

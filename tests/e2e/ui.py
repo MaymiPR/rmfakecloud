@@ -437,7 +437,9 @@ with sync_playwright() as p:
     page.locator("button.device-row", has_text="desktop").click()
     page.wait_for_url("**/devices/*", timeout=15000)
     check(page.get_by_role("link", name="Devices").count() >= 1 and page.locator(".crumbs", has_text="desktop").count() == 1, "a device opens its own page, under Devices")
-    check([t.strip() for t in page.locator(".ob-row .ob-row-text strong").all_inner_texts()[:3]] == ["Status", "Model", "Device id"] and page.locator(".ob-row-pair .ob-row-text").count() == 2 and page.get_by_text("Paired", exact=True).count() == 0, "the device page shows Status, then Model and Device id side by side")
+    firsts = [t.strip() for t in page.locator(".ob-row .ob-row-text strong").all_inner_texts()[:2]]
+    check(firsts == ["Sync", "Tablet link"] and page.locator(".ob-row-pair .ob-row-text").count() == 2 and page.get_by_text("Paired", exact=True).count() == 0, "the device page opens with its sync and link state; Model and Device id sit side by side under Device: %s" % firsts)
+    check(page.locator(".ob-row", has_text="Sync").locator(".mark.good").inner_text().strip() == "Active", "a device that synced just now says Active, in green")
     check(page.get_by_role("button", name="Link").count() == 1 and page.get_by_role("button", name="Fetch templates").count() == 0, "an unlinked tablet offers Link only")
     shot("device")
     # the tablet link, for an admin: the address comes first; an address outside the private networks is refused
@@ -482,7 +484,7 @@ with sync_playwright() as p:
     reapply = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/reapply')).json()", device)
     check(reapply["steps"][0]["kind"] == "run" and all(s.get("path", "/etc/hosts") in system for s in reapply["steps"]), "Re-apply is the cloud proxy alone: %s" % reapply)
     # one action at a time: while one runs, every button of the link waits, not only the one pressed
-    mine = {"device": device, "linked": True, "unpaired": False, "current": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "tripletap": "", "obsidian": "", "paprika": "", "pairing": None, "pairExpired": False}
+    mine = {"device": device, "reach": "ok", "linked": True, "unpaired": False, "current": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "tripletap": "", "obsidian": "", "paprika": "", "pairing": None, "pairExpired": False}
     held_action = []
     page.route("**/ui/api/tablets", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"links": [mine]})))
     page.route("**/actions/fetch-fonts", lambda r: held_action.append(r) if r.request.method == "POST" else r.continue_())
@@ -495,48 +497,64 @@ with sync_playwright() as p:
     page.locator("button.device-row .update-dot").first.wait_for(timeout=15000)
     check(page.locator("button.device-row .update-dot").count() == 1 and page.locator(".update-dot").first.get_attribute("aria-label") == "2 updates available", "the tablet's row in Devices has one quiet dot for its updates")
     page.goto(base + "/devices/" + device)
-    page.get_by_text("Update available: 15 to 16.").wait_for(timeout=15000)
+    page.get_by_text("15 to 16.").wait_for(timeout=15000)
     page.wait_for_timeout(500)
     check(len(reads) == 1 and page.locator("[role=status], .toast").filter(has_text="The link works").count() == 0, "opening the tablet's page reads the tablet once, with no toast: %d" % len(reads))
     linkgroup = page.locator(".page.ob").first
-    check(page.locator(".ob-group", has_text="Link").locator(".ob-row", has_text="Dispatcher").get_by_role("button", name="Update").count() == 1, "an older dispatcher is an update under Link, with one Update button")
-    check("Changed on the tablet." in linkgroup.inner_text() and "Not installed." in linkgroup.inner_text(), "the patches say they were changed on the tablet, triple-tap that it is not installed")
+    check(page.locator(".ob-row", has_text="Link software").get_by_role("button", name="Update").count() == 1, "an older dispatcher is an update of the link's software, with one Update button")
+    marks = lambda row: page.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^%s$" % re.escape(row)))).locator(".mark").all_inner_texts()
+    check(marks("Patches") == ["Changed"] and marks("Triple-tap") == ["Not installed"] and page.locator(".ob-row", has_text="Triple-tap").locator(".mark.bad").count() == 1, "each piece says its state in a word with its colour: %s %s" % (marks("Patches"), marks("Triple-tap")))
     check(linkgroup.get_by_role("button", name="Reinstall").count() == 0 and linkgroup.get_by_role("button", name="Install").count() == 0, "while the link is older, the pieces show their state only")
     mine.update({"current": True, "updates": 0, "pieces": {"dispatcher": {"state": "current", "installed": "16", "pinned": "16"}, "patches": {"state": "current", "installed": "66f8b58b", "pinned": "66f8b58b"}, "tripletap": {"state": "current", "installed": "v1.1.1", "pinned": "v1.1.1"}, "proxy": {"state": "current", "installed": "v0.0.11", "pinned": "v0.0.11"}}})
     page.reload()
-    page.get_by_text("Installed, 66f8b58b.").wait_for(timeout=15000)
-    check(linkgroup.locator(".ob-row", has_text="Patches").get_by_role("button").count() == 0 and linkgroup.locator(".update-dot").count() == 0, "installed at the pinned version: no button and no dot")
-    check(linkgroup.locator(".ob-row", has_text="Cloud proxy").get_by_role("button", name="Re-apply").count() == 1, "the cloud proxy keeps Re-apply for after a software update")
+    page.get_by_text("Version 66f8b58b.").wait_for(timeout=15000)
+    check(linkgroup.locator(".ob-row", has_text="Patches").get_by_role("button").count() == 0 and marks("Patches") == ["Installed"] and page.locator(".ob-row", has_text="Patches").locator(".mark.good").count() == 1, "installed at the pinned version: Installed in green, no button")
+    check(linkgroup.locator(".ob-row", has_text="Cloud proxy").locator("button.quiet", has_text="Re-apply").count() == 1, "the cloud proxy keeps a quiet Re-apply for after a software update")
     # a software update since: the patches are for another software, and templates fetched before may have changed
     mine.update({"version": "3.30.0.1", "fits": False, "patchesFor": "3.29", "templatesStale": True, "fontsStale": False})
     page.reload()
     page.get_by_text("Patches are for 3.29; this tablet is on 3.30.0.1.").wait_for(timeout=15000)
-    check(linkgroup.get_by_role("button", name="Re-apply").count() == 0 and linkgroup.get_by_role("button", name="Fetch templates").is_disabled(), "on another software the link's actions wait, and the page says why in one line")
-    check(linkgroup.get_by_text("The tablet's OS changed: fetch again.").count() == 1, "templates fetched from another software say to fetch them again; fonts never fetched say nothing")
-    mine.update({"version": "3.29.1.0", "fits": True, "templatesStale": False})
+    templates = page.locator(".ob-row", has=page.locator("strong", has_text="Templates"))
+    check(linkgroup.get_by_role("button", name="Re-apply").count() == 0 and templates.get_by_role("button", name="Fetch").is_disabled(), "on another software the link's actions wait, and the page says why in one line")
+    check(marks("Templates") == ["Outdated"] and marks("Fonts") == ["Not fetched"], "templates fetched from another software are Outdated; fonts never fetched are Not fetched")
+    mine.update({"version": "3.29.1.0", "fits": True, "templatesStale": False, "templatesFetched": True})
     # the tablet's page in folder-style groups; the system read by Check link, shown read only
     mine["system"] = {"os": "3.29.1.0", "active": "/dev/mmcblk0p3", "next": "/dev/mmcblk0p3", "pending": "0", "autoupdate": "on", "engine": "active", "mods": "yes", "xovi": "yes", "xoviversion": "0.3.3-r3", "qrr": "yes", "qrrversion": "19.0.1-r1", "appload": "no", "hashtab": "yes", "vellum": "yes", "vellumversion": "0.3.3-r0", "vellumos": "3.29.1.0"}
     page.reload()
-    page.get_by_text("Runs from mmcblk0p3; the next start uses the same.").wait_for(timeout=15000)
+    mine["system"]["hashtabos"] = "3.29.1.0"
+    page.reload()
+    page.get_by_text("The next start uses the same.").wait_for(timeout=15000)
     headings = [h.strip() for h in page.locator(".ob-group h2").all_inner_texts()]
-    check(headings == ["Overview", "Cloud", "Interface", "OS", "Link", "Device"], "the tablet's page is in groups: %s" % headings)
+    check(headings == ["Overview", "Cloud", "Interface", "OS", "Device"], "the tablet's page is in groups: %s" % headings)
+    check(marks("Templates") == ["Fetched"] and templates.locator("button.quiet", has_text="Fetch again").count() == 1, "templates fetched for this software are Fetched in green, with a quiet Fetch again")
+    check(marks("Tablet link") == ["Linked"] and page.get_by_role("button", name="Check link").count() == 0 and page.get_by_role("button", name="Read the tablet now").count() == 1, "the link is a state, Linked, with a small button to read the tablet now")
+    shot("tablet")
     interface = page.locator(".ob-group", has=page.locator("h2", has_text="Interface"))
-    check("Running, 0.3.3." in interface.inner_text() and "19.0.1. Hash table present." in interface.inner_text() and "Vellum" in interface.inner_text(), "Interface says the mods run, with xovi's, qt-resource-rebuilder's and Vellum's versions")
+    check(marks("Mods") == ["Running"] and "xovi 0.3.3" in interface.inner_text() and marks("Hash table") == ["Matches"] and "Built for 3.29.1.0." in interface.inner_text() and "Version 19.0.1." in interface.inner_text(), "Interface says the mods run and the hash table matches the tablet's software")
     check(interface.locator(".ob-row", has_text="AppLoad").count() == 0, "a row for what the tablet does not have is hidden")
     osgroup = page.locator(".ob-group", has=page.locator("h2", has_text="OS"))
-    check("None waiting." in osgroup.inner_text() and "On." in osgroup.inner_text() and osgroup.get_by_role("button").count() == 0, "OS shows the update state and automatic updates, read only, with no button")
-    mine["system"].update({"pending": "1", "next": "/dev/mmcblk0p2", "autoupdate": "off", "engine": "inactive", "mods": "no", "vellumos": "3.28.0.1"})
+    check(marks("Update") == ["None waiting"] and marks("Automatic updates") == ["On"] and osgroup.get_by_role("button").count() == 0, "OS shows the update state and automatic updates, read only, with no button")
+    mine["system"].update({"pending": "1", "next": "/dev/mmcblk0p2", "autoupdate": "off", "engine": "inactive", "mods": "no", "vellumos": "3.28.0.1", "hashtabos": "3.28.0.1"})
+    mine["reach"] = "unreachable"
     page.reload()
-    page.get_by_text("An update is installed; it applies at the next restart.").wait_for(timeout=15000)
-    check("the next start uses mmcblk0p2." in osgroup.inner_text() and "Off." in osgroup.inner_text(), "a pending update and the other slot are said as they are")
-    check("Not running." in interface.inner_text() and "Set up on 3.28.0.1." in interface.inner_text(), "mods not running, and Vellum set up on another software, are said")
+    page.get_by_text("Installs at the next restart.").wait_for(timeout=15000)
+    check(marks("Update") == ["Waiting"] and "The next start uses mmcblk0p2." in osgroup.inner_text() and marks("Automatic updates") == ["Off"], "a waiting update, the other slot and automatic updates off are said as they are")
+    check(marks("Mods") == ["Not running"] and marks("Hash table") == ["Rebuild"] and "Built for 3.28.0.1; the tablet runs 3.29.1.0." in interface.inner_text() and marks("Vellum") == ["Upgrade"], "mods not running, a hash table built for another software and Vellum set up on another are said, in yellow and red")
+    check(marks("Tablet link") == ["Not reachable"] and page.locator(".ob-row", has_text="Tablet link").locator(".mark.unknown").count() == 1, "a tablet that does not answer is Not reachable, in grey")
+    mine["system"].pop("hashtabos")
+    mine["system"]["hashtab"] = "no"
+    mine["reach"] = "relink"
+    page.reload()
+    page.locator(".ob-row", has=page.locator("strong", has_text="Tablet link")).get_by_role("button", name="Link again").wait_for(timeout=15000)
+    check(marks("Hash table") == ["Missing"] and page.locator(".ob-row", has_text="Hash table").locator(".mark.bad").count() == 1, "no hash table is Missing, in red")
+    mine["reach"] = "ok"
     del mine["system"]
     page.reload()
     page.locator(".ob-row", has_text="Software").get_by_text("3.29.1.0").wait_for(timeout=15000)
     check(page.locator(".ob-group h2", has_text="OS").count() == 0, "with nothing read yet, the OS group is not shown")
-    page.get_by_role("button", name="Fetch fonts").click()
+    page.locator(".ob-row", has=page.locator("strong", has_text="Fonts")).get_by_role("button", name="Fetch").click()
     page.locator("dialog").get_by_role("button", name="Fetch").click()
-    link_buttons = "() => [...document.querySelectorAll('.ob-group')].filter((g) => ['Cloud', 'Interface', 'Link'].includes(g.querySelector('h2')?.innerText)).flatMap((g) => [...g.querySelectorAll('button')])"
+    link_buttons = "() => [...document.querySelectorAll('.ob-group')].filter((g) => ['Overview', 'Cloud', 'Interface'].includes(g.querySelector('h2')?.innerText)).flatMap((g) => [...g.querySelectorAll('button')])"
     page.wait_for_function("() => (%s)().length > 0 && [...(%s)()].every((b) => b.disabled)" % (link_buttons, link_buttons), timeout=10000)
     check(len(held_action) == 1, "while an action runs on the tablet, every button of the link waits")
     held_action[0].fulfill(status=200, content_type="application/json", body='{"saved": [], "other": 0}')
@@ -822,16 +840,16 @@ with sync_playwright() as p:
     pinned = page.evaluate("() => document.querySelector('a[href*=\"/MaymiPR/rMObsidian/\"]').href.split('/')[5].slice(0, 8)")
     linked["pieces"] = {"obsidian": {"state": "none", "pinned": pinned}}
     page.reload()
-    tap.get_by_text("Not installed.").wait_for(timeout=15000)
-    check(tap.get_by_role("button", name="Install").count() == 1, "not installed: Install")
+    tap.locator(".mark.bad", has_text="Not installed").wait_for(timeout=15000)
+    check(tap.get_by_role("button", name="Install").count() == 1 and "More menu" in tap.inner_text(), "not installed: Not installed in red, the short why and Install")
     linked["pieces"] = {"obsidian": {"state": "current", "installed": pinned, "pinned": pinned}}
     page.reload()
-    tap.get_by_text("Installed, ").wait_for(timeout=15000)
-    check(tap.get_by_role("button").count() == 0 and ("Installed, %s." % pinned) in tap.inner_text(), "once installed it shows its version and no button: %s" % pinned)
+    tap.locator(".mark.good", has_text="Installed").wait_for(timeout=15000)
+    check(tap.get_by_role("button").count() == 0 and ("Version %s." % pinned) in tap.inner_text(), "once installed: Installed in green, its version and no button: %s" % pinned)
     linked["pieces"] = {"obsidian": {"state": "update", "installed": "7e2981fb", "pinned": pinned}}
     page.reload()
-    tap.get_by_text("Update available").wait_for(timeout=15000)
-    check(("Update available: 7e2981fb to %s." % pinned) in tap.inner_text() and tap.get_by_role("button", name="Update").count() == 1 and tap.locator(".update-dot").count() == 1, "an older version: what is there, what this server has, Update and a dot")
+    tap.locator(".mark.warn", has_text="Update").wait_for(timeout=15000)
+    check(("7e2981fb to %s." % pinned) in tap.inner_text() and tap.get_by_role("button", name="Update").count() == 1, "an older version: Update in yellow, what is there, what this server has, and Update")
     page.goto(base + "/integrations")
     page.locator("tr", has_text="Obsidian").locator(".update-dot").wait_for(timeout=15000)
     check(True, "the Obsidian entry under Integrations has the quiet dot while an update waits")
@@ -844,7 +862,7 @@ with sync_playwright() as p:
         r.fulfill(status=200, content_type="application/json", body=json.dumps({"obsidian": pinned, "mods": True}))
     page.route("**/actions/install-obsidian*", answer_install)
     page.reload()
-    tap.get_by_text("Changed on the tablet.").wait_for(timeout=15000)
+    tap.locator(".mark.warn", has_text="Changed").wait_for(timeout=15000)
     tap.get_by_role("button", name="Reinstall").click()
     page.locator("dialog").get_by_role("button", name="Cancel").click()
     check(asked_install == [], "Reinstall asks before it replaces what was changed on the tablet")

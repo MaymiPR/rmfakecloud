@@ -9,6 +9,15 @@ content. The history of the original project before this fork is in its
 
 ### New
 
+- **The tablet's page, redesigned:** Overview (sync, link, software), Cloud, Interface, OS and Device. Every state
+  is a word with its colour, the same on every page (green good, yellow an update or something to do, red missing,
+  grey not known). Done rows step back to a quiet button.
+- **Live status:** the tablet's page reads the tablet as it opens and every 30 seconds while it is in view;
+  **Check link** became the link's state (**Linked**, **Not reachable**, **Link again**) with a small button to read
+  now. The server reads a tablet at most every 20 seconds, backs off to 5 minutes while it does not answer, and logs
+  a read only when the state changes. The Devices list and the install rows stay current too.
+- **Hash table:** the tablet's page reads the software the hash table was built for and says **Matches**,
+  **Rebuild** or **Missing** (dispatcher 18).
 - **The tablet's page in groups:** Overview, Cloud, Interface, OS and Link. **Interface** says whether the mods run,
   with xovi's, qt-resource-rebuilder's (and the hash table's), AppLoad's and Vellum's versions; **OS** shows the boot
   slot, a waiting update and whether automatic updates are on. Both are read by **Check link** (dispatcher 17) and

@@ -34,15 +34,16 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 17;
+pub const DISPATCHER_VERSION: u32 = 18;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
 /// the integrations' clients, 13 keeps a crash of the interface on its way out from rebooting the tablet, 14 clears
 /// the masks of a run that was killed before it could, 15 writes the cloud patches' own config.qml, and 16 says what
 /// of each piece is installed and removes the icons rMObsidian's menu entry no longer uses, and 17 says what the
-/// tablet's system is doing (read only) for the tablet's page.
-pub const CURRENT_DISPATCHER: u32 = 17;
+/// tablet's system is doing (read only) for the tablet's page, and 18 adds the hash table's head and whether the
+/// update service starts at boot.
+pub const CURRENT_DISPATCHER: u32 = 18;
 /// The dispatcher that says what the tablet's system is doing.
 pub const SYSTEM_DISPATCHER: u32 = 17;
 /// The oldest dispatcher a link still works with: Check link and Fetch templates need no more. An action that needs
@@ -1471,15 +1472,40 @@ pub(crate) async fn pieces(conn: &mut Conn) -> Result<std::collections::BTreeMap
 }
 
 /// What the dispatcher's `system` says, by name; values the tablet could not read are left out.
+/// The hash table's head is read here into `hashtabos`, the software it was built for.
 pub(crate) fn system_of(said: &str) -> Option<std::collections::BTreeMap<String, String>> {
     let said = said.trim().strip_prefix("homecloud-link system")?;
-    Some(
-        said.split_whitespace()
-            .filter_map(|kv| kv.split_once('='))
-            .filter(|(_, v)| !v.is_empty() && *v != "none")
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect(),
-    )
+    let mut sys: std::collections::BTreeMap<String, String> = said
+        .split_whitespace()
+        .filter_map(|kv| kv.split_once('='))
+        .filter(|(_, v)| !v.is_empty() && *v != "none")
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    if let Some(os) = sys.remove("hashtabhead").and_then(|h| hashtab_software(&h)) {
+        sys.insert("hashtabos".into(), os);
+    }
+    Some(sys)
+}
+
+/// The key under which qt-resource-rebuilder's hash table keeps the software it was built for.
+const HASHTAB_VERSION_KEY: [u8; 8] = [0xf4, 0x59, 0x06, 0xd1, 0x81, 0x7f, 0x42, 0x77];
+
+/// The software a hash table was built for, from its head as hex. The table is a run of entries, each an 8-byte key,
+/// a 4-byte big-endian length and that many bytes: first a notice, then the software under its own key.
+pub(crate) fn hashtab_software(hex: &str) -> Option<String> {
+    let bytes: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()).collect::<Option<_>>()?;
+    let mut at = 0;
+    for _ in 0..4 {
+        let key = bytes.get(at..at + 8)?;
+        let len = u32::from_be_bytes(bytes.get(at + 8..at + 12)?.try_into().ok()?) as usize;
+        let value = bytes.get(at + 12..at + 12 + len)?;
+        if key == HASHTAB_VERSION_KEY {
+            let v = std::str::from_utf8(value).ok()?;
+            return (!v.is_empty() && v.len() <= 32 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.')).then(|| v.to_string());
+        }
+        at += 12 + len;
+    }
+    None
 }
 
 /// The dispatcher that says what of each piece is installed.

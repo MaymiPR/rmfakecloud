@@ -24,7 +24,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=17
+dispatcher=18
 
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
 # reset before each start the link causes, so the link's own starts never reach that limit
@@ -331,6 +331,12 @@ case $action in
         auto=on
         if grep -qi '^AutoUpdate=false' "$conf" 2>/dev/null; then auto=off; fi
         engine=$(systemctl is-active update-engine.service 2>/dev/null | clean)
+        enabled=$(systemctl is-enabled update-engine.service 2>/dev/null | clean)
+        # the hash table's head, as hex: the server reads the software it was built for from it
+        head=
+        if [ -f "$xovi/hashtab" ]; then
+            head=$(dd if="$xovi/hashtab" bs=128 count=1 2>/dev/null | hexdump -v -e '1/1 "%02x"' 2>/dev/null | tr -dc '0-9a-f')
+        fi
         running=none
         if p=$(pidof xochitl); then
             running=no
@@ -342,11 +348,11 @@ case $action in
         ver() { [ -f "$db" ] && awk -v n="$1" '/^P:/ { p = substr($0, 3) } /^V:/ && p == n { print substr($0, 3); exit }' "$db" | clean; }
         vellumos=$(clean < /home/root/.vellum/state/osver 2>/dev/null)
         echo "homecloud-link system os=${os:-none} active=${active:-none} next=${next:-none} pending=${pending:-none}" \
-            "autoupdate=$auto engine=${engine:-none} mods=$running xovi=$(has /home/root/xovi/xovi.so)" \
+            "autoupdate=$auto engine=${engine:-none} engineboot=${enabled:-none} mods=$running xovi=$(has /home/root/xovi/xovi.so)" \
             "xoviversion=$(ver xovi) qrr=$(has /home/root/xovi/extensions.d/qt-resource-rebuilder.so)" \
             "qrrversion=$(ver qt-resource-rebuilder) appload=$(has /home/root/xovi/extensions.d/appload.so)" \
             "apploadversion=$(ver appload) hashtab=$(has "$xovi/hashtab") vellum=$(has /home/root/.vellum/bin/vellum)" \
-            "vellumversion=$(ver vellum) vellumos=${vellumos:-}"
+            "vellumversion=$(ver vellum) vellumos=${vellumos:-} hashtabhead=$head"
         ;;
     pieces)
         # what is installed of each piece the link puts on the tablet, as name=value: the sha256 of its main file,
