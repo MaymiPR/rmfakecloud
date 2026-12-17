@@ -204,7 +204,7 @@ export default function Paprika() {
   };
   const pages = {
     app: <>
-      <TabletInstall action="install-paprika" field="paprika" name="rMPaprika app" desc="The pantry and the lists on the tablet, from AppLoad or the sidebar." onDone={load} />
+      <TabletInstall action="install-paprika" field="paprika" name="rMPaprika app" desc={o.sidebarEntry ? "The pantry and the lists on the tablet, from AppLoad or the sidebar." : "The pantry and the lists on the tablet. Needs AppLoad."} onDone={load} />
       <AppGuide o={o} onMade={load} />
     </>,
     advanced: (

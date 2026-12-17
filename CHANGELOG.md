@@ -309,6 +309,9 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- rMPaprika 1.0.0-rc.1 has no sidebar package: the server no longer asks for one at every start and warns of a
+  404, and the install row says the app needs AppLoad. The pin check fails when a release's sidebar package and the
+  server disagree.
 - **A restart through the link rebooted the tablet:** the interface sometimes crashes on its way out, and its
   unit then reboots the tablet. While the link stops and starts it, the dispatcher (version 13) masks the units that
   reboot it in memory and unmasks them once it runs again; a crash on the way out is said, and the interface is
