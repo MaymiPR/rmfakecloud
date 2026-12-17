@@ -12,6 +12,9 @@ content. The history of the original project before this fork is in its
 - **Automatic updates switch** on the tablet's page (OS): **Turn off** sets `AutoUpdate=false` in the tablet's
   settings after keeping a copy, stops the update service and reads both back; **Turn on** undoes it. Only on the
   owner's own confirmed press (dispatcher 19).
+- **Paprika:** the server reads the account's recipes, categories and cookbooks for the rMPaprika app, read only.
+  Only recipes that changed are fetched again. Photos are kept as small greyscale PNGs, and markup such as `<p>` is
+  taken out of the text.
 - **The tablet's page, redesigned:** Overview (sync, link, software), Cloud, Interface, OS and Device. Every state
   is a word with its colour, the same on every page (green good, yellow an update or something to do, red missing,
   grey not known). Done rows step back to a quiet button.

@@ -186,6 +186,48 @@ impl Client {
         self.upload("/v3/sync/pantry/", records).await
     }
 
+    /// Every recipe's uid and hash; a recipe itself is one request of its own.
+    pub async fn recipe_index(&self) -> Result<Vec<Value>, Error> {
+        self.list("/v2/sync/recipes/").await
+    }
+
+    /// One whole recipe. Its `photo_url` is a signed address that works for a few hours.
+    pub async fn recipe(&self, uid: &str) -> Result<Value, Error> {
+        let path = format!("/v2/sync/recipe/{}/", urlencoding::encode(uid));
+        match self.call(reqwest::Method::GET, &path, None).await? {
+            v @ Value::Object(_) => Ok(v),
+            _ => Err(Error::Other(format!("Paprika's answer for {path} is not a recipe"))),
+        }
+    }
+
+    pub async fn categories(&self) -> Result<Vec<Value>, Error> {
+        self.list("/v2/sync/categories/").await
+    }
+
+    /// Paprika 4's cookbooks; none for an account without them.
+    pub async fn cookbooks(&self) -> Result<Vec<Value>, Error> {
+        match self.list("/v3/sync/cookbooks/").await {
+            Err(Error::Other(_)) => Ok(Vec::new()),
+            other => other,
+        }
+    }
+
+    /// A recipe's photo from its signed address: a plain download, without Paprika's session.
+    pub async fn photo(&self, url: &str) -> Result<Vec<u8>, Error> {
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return Err(Error::Other("a photo address that is not http".into()));
+        }
+        let resp = self.http.get(url).timeout(Duration::from_secs(60)).send().await.map_err(|e| Error::Other(format!("the photo did not come: {}", e.without_url())))?;
+        if resp.status().as_u16() != 200 {
+            return Err(Error::Other(format!("the photo answered HTTP {}", resp.status().as_u16())));
+        }
+        let bytes = resp.bytes().await.map_err(|e| Error::Other(format!("the photo was cut short: {}", e.without_url())))?;
+        if bytes.len() > 20 << 20 {
+            return Err(Error::Other("the photo is larger than 20 MB".into()));
+        }
+        Ok(bytes.to_vec())
+    }
+
     /// Asks Paprika's apps to fetch changes now instead of at their next sync.
     pub async fn notify(&self) -> Result<(), Error> {
         self.call(reqwest::Method::POST, "/v2/sync/notify/", None).await.map(|_| ())

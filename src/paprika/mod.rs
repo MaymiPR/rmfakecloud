@@ -4,8 +4,8 @@
 //!
 //! It is set up in the web ui (Integrations, then Paprika) with the account's e-mail address and password. What is
 //! kept per user, in `users/<name>/paprika/`: `config.json` (the Paprika login and the hash of the app's token),
-//! `state.json` (changes not sent yet, the pace Paprika asked for) and `session` (Paprika's session
-//! token).
+//! `state.json` (changes not sent yet, the pace Paprika asked for), `session` (Paprika's session token), and the
+//! recipes read from Paprika: `recipes.json` and `photos/` (see `recipes`).
 //!
 //! Paprika's servers refuse clients that ask too often (HTTP 429), so Paprika is asked as little as possible: at the
 //! set pace only while the app is open, at the idle pace otherwise, and not at all for a while after a 429.
@@ -13,6 +13,7 @@
 pub mod client;
 pub mod common_items;
 pub mod model;
+pub mod recipes;
 
 use crate::api::{Web, S};
 use axum::body::Bytes;
@@ -130,6 +131,8 @@ pub struct Runner {
     synced: Mutex<Option<f64>>,
     /// the number of the last `state.json` written, so an older one never overwrites a newer one
     written: Mutex<u64>,
+    /// the recipes, read only
+    library: Mutex<recipes::Library>,
 }
 
 pub struct Manager {
@@ -175,6 +178,10 @@ impl Runner {
         let mut core = self.core.lock().unwrap();
         if t < core.state.pause_until {
             return false;
+        }
+        // a read of the recipes goes on a few seconds after the last batch
+        if self.library.lock().unwrap().reading() && t - core.state.checked >= 5.0 {
+            return true;
         }
         if !core.ready() || core.state.checked == 0.0 {
             return true;
@@ -238,14 +245,74 @@ impl Runner {
         for part in stale {
             fetched.push((part, self.client.part(part).await?));
         }
-        let mut core = self.core.lock().unwrap();
-        for (part, records) in fetched {
-            core.store(part, records, &status);
+        {
+            let mut core = self.core.lock().unwrap();
+            for (part, records) in fetched {
+                core.store(part, records, &status);
+            }
+            self.publish(&mut core);
         }
-        self.publish(&mut core);
-        drop(core);
         // usually nothing: a check changes the state only when the pace eases off
         self.persist();
+        self.read_recipes(&status).await
+    }
+
+    /// Reads what changed of the recipes: the index when a counter moved, then a batch of the recipes whose hash
+    /// changed. A failure other than a 429 or a refused login leaves the lists alone and the recipes as they were.
+    async fn read_recipes(&self, status: &Value) -> Result<(), Error> {
+        let t = now();
+        let (index_due, skip) = {
+            let lib = self.library.lock().unwrap();
+            (lib.index_due(status, t), lib.recently_failed(t))
+        };
+        if skip {
+            return Ok(());
+        }
+        match self.fetch_recipes(status, index_due).await {
+            Err(Error::Other(m)) => {
+                tracing::warn!("paprika ({}): the recipes were not read: {m}", self.uid);
+                self.library.lock().unwrap().failed = Some((now(), m));
+                Ok(())
+            }
+            other => other,
+        }
+    }
+
+    async fn fetch_recipes(&self, status: &Value, index_due: bool) -> Result<(), Error> {
+        if index_due {
+            let categories = self.client.categories().await?;
+            let cookbooks = self.client.cookbooks().await?;
+            let index = self.client.recipe_index().await?;
+            let mut lib = self.library.lock().unwrap();
+            lib.set_index(status, categories, cookbooks, &index, now());
+            lib.save();
+            let todo = lib.todo(usize::MAX).len();
+            if todo > 0 {
+                tracing::info!("paprika ({}): {todo} of {} recipes to read", self.uid, index.len());
+            }
+        }
+        let todo = self.library.lock().unwrap().todo(recipes::BATCH);
+        for uid in &todo {
+            let recipe = self.client.recipe(uid).await?;
+            let url = self.library.lock().unwrap().photo_due(&recipe);
+            let mut pngs = None;
+            if let Some(url) = url {
+                match self.client.photo(&url).await {
+                    Ok(bytes) => match tokio::task::spawn_blocking(move || recipes::grey_pngs(&bytes)).await {
+                        Ok(Ok(p)) => pngs = Some(p),
+                        Ok(Err(e)) => tracing::warn!("paprika ({}): a recipe's photo could not be read: {e}", self.uid),
+                        Err(e) => tracing::warn!("paprika ({}): a recipe's photo could not be made: {e}", self.uid),
+                    },
+                    Err(e) => tracing::warn!("paprika ({}): a recipe's photo: {e}", self.uid),
+                }
+            }
+            self.library.lock().unwrap().put(recipe, pngs);
+            // Paprika is asked gently, one recipe at a time
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        if !todo.is_empty() {
+            self.library.lock().unwrap().save();
+        }
         Ok(())
     }
 
@@ -418,6 +485,7 @@ impl Manager {
             beat: Mutex::new(None),
             synced: Mutex::new(None),
             written: Mutex::new(0),
+            library: Mutex::new(recipes::Library::load(&dir)),
         });
         if let Some(old) = self.runners.lock().unwrap().insert(uid.to_string(), r.clone()) {
             old.stop.store(true, Ordering::SeqCst);
@@ -610,21 +678,41 @@ async fn tablet_get(State(app): State<S>, Path(path): Path<String>, RawQuery(que
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    if path != "state" {
-        return refuse(StatusCode::NOT_FOUND, "no such address").into_response();
-    }
     *r.seen.lock().unwrap() = now();
-    let mut version = None;
-    let mut wait = 0.0;
-    for pair in query.as_deref().unwrap_or("").split('&') {
-        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        let v = urlencoding::decode(v).map(|c| c.into_owned()).unwrap_or_default();
-        match k {
-            "version" if !v.is_empty() => version = Some(v),
-            "wait" => wait = v.parse::<f64>().ok().filter(|w| w.is_finite()).unwrap_or(0.0).clamp(0.0, 55.0),
-            _ => {}
+    let params: HashMap<String, String> = query
+        .as_deref()
+        .unwrap_or("")
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|pair| {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            (k.to_string(), urlencoding::decode(&v.replace('+', " ")).map(|c| c.into_owned()).unwrap_or_default())
+        })
+        .collect();
+    let param = |k: &str| params.get(k).map(String::as_str).unwrap_or("");
+    match path.split_once('/') {
+        None if path == "recipes" => return reply(StatusCode::OK, r.library.lock().unwrap().list(param("view"), param("sort"), param("q"), param("cookbook"))),
+        Some(("recipe", uid)) => {
+            return match r.library.lock().unwrap().detail(uid) {
+                Some(d) => reply(StatusCode::OK, d),
+                None => refuse(StatusCode::NOT_FOUND, "no such recipe").into_response(),
+            }
         }
+        Some(("photo", uid)) => {
+            let size = if param("size") == "s" { "s" } else { "l" };
+            return match r.library.lock().unwrap().photo(uid, size) {
+                Some(png) => {
+                    use base64::Engine;
+                    reply(StatusCode::OK, json!({"ok": true, "data": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))}))
+                }
+                None => refuse(StatusCode::NOT_FOUND, "no photo").into_response(),
+            };
+        }
+        _ if path != "state" => return refuse(StatusCode::NOT_FOUND, "no such address").into_response(),
+        _ => {}
     }
+    let version = Some(param("version").to_string()).filter(|v| !v.is_empty());
+    let wait = param("wait").parse::<f64>().ok().filter(|w| w.is_finite()).unwrap_or(0.0).clamp(0.0, 55.0);
     if let (Some(version), true) = (version, wait > 0.0) {
         let mut rx = r.changed.subscribe();
         let differs = || r.core.lock().unwrap().version.as_deref() != Some(&version);
@@ -639,7 +727,12 @@ async fn tablet_get(State(app): State<S>, Path(path): Path<String>, RawQuery(que
         *r.seen.lock().unwrap() = now();
     }
     r.wake.notify_one();
-    let snapshot = r.core.lock().unwrap().snapshot();
+    let mut snapshot = r.core.lock().unwrap().snapshot();
+    {
+        let lib = r.library.lock().unwrap();
+        // the app reads the library again when its version moved
+        snapshot["recipes"] = json!({"version": lib.generation, "reading": lib.reading()});
+    }
     reply(StatusCode::OK, snapshot)
 }
 
@@ -659,6 +752,19 @@ async fn tablet_post(State(app): State<S>, Path(path): Path<String>, headers: He
         Err(_) => return refuse(StatusCode::BAD_REQUEST, "the body is not valid JSON for this address").into_response(),
     };
     *r.seen.lock().unwrap() = now();
+    // crossing off an ingredient or highlighting a step is kept here and never sent to Paprika
+    if path == "recipe/mark" {
+        let index = |k: &str| body.get(k).and_then(Value::as_u64).map(|i| i as usize);
+        let mut lib = r.library.lock().unwrap();
+        let marks = lib.mark(body["uid"].as_str().unwrap_or(""), index("ingredient"), index("step"));
+        return match marks {
+            Some(m) => {
+                lib.save();
+                reply(StatusCode::OK, json!({"ok": true, "marks": m}))
+            }
+            None => refuse(StatusCode::NOT_FOUND, "no such recipe").into_response(),
+        };
+    }
     let res = r.post(&path, &body).await;
     // a change is on disk before the app hears that it was taken
     r.persist();
@@ -756,9 +862,10 @@ async fn disconnect(State(app): State<S>, web: Web) -> Response {
     let m = &app.paprika;
     m.stop(&web.uid);
     if let Ok(dir) = m.dir(&web.uid) {
-        for f in ["config.json", "state.json", "session"] {
+        for f in ["config.json", "state.json", "session", "recipes.json"] {
             let _ = std::fs::remove_file(dir.join(f));
         }
+        let _ = std::fs::remove_dir_all(dir.join("photos"));
         let _ = std::fs::remove_dir(dir);
     }
     app.events.publish(&web.uid, "paprika.disconnected", json!({}));

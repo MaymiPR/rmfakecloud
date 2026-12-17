@@ -32,6 +32,14 @@ struct Fake {
     failing: usize,
     /// answer this list with HTTP 200 and this body
     odd: Option<(&'static str, Vec<u8>)>,
+    /// whole recipes, by uid; categories and cookbooks are in `lists`
+    recipes: std::collections::BTreeMap<String, Value>,
+    /// the recipe addresses asked for, apart from `calls`, so the tests of the lists keep counting only theirs
+    recipe_calls: Vec<String>,
+    /// what the photo address serves
+    photo: Vec<u8>,
+    /// where the fake is, for the photo address
+    host: String,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -134,6 +142,48 @@ async fn fake_notify(State(f): State<Shared>, headers: HeaderMap) -> Response {
     Json(json!({"result": true})).into_response()
 }
 
+fn signed_in(headers: &HeaderMap) -> bool {
+    headers.get("authorization").and_then(|h| h.to_str().ok()) == Some("Bearer session-1")
+}
+
+async fn fake_recipe_index(State(f): State<Shared>, headers: HeaderMap) -> Response {
+    let mut f = f.lock().unwrap();
+    f.recipe_calls.push("index".into());
+    if !signed_in(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let index: Vec<Value> = f.recipes.values().map(|r| json!({"uid": r["uid"], "hash": r["hash"]})).collect();
+    gzip(&json!({"result": index})).into_response()
+}
+
+async fn fake_recipe(State(f): State<Shared>, headers: HeaderMap, axum::extract::Path(uid): axum::extract::Path<String>) -> Response {
+    let mut f = f.lock().unwrap();
+    f.recipe_calls.push(uid.clone());
+    if !signed_in(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(mut r) = f.recipes.get(&uid).cloned() else { return StatusCode::NOT_FOUND.into_response() };
+    if r["photo_hash"].is_string() {
+        r["photo_url"] = json!(format!("{}/photos/{uid}.jpg?signature=x", f.host));
+    }
+    gzip(&json!({"result": r})).into_response()
+}
+
+/// The signed photo address: no session needed.
+async fn fake_photo(State(f): State<Shared>, headers: HeaderMap) -> Response {
+    let mut f = f.lock().unwrap();
+    f.recipe_calls.push("photo".into());
+    assert!(headers.get("authorization").is_none(), "a photo is fetched without Paprika's session");
+    f.photo.clone().into_response()
+}
+
+fn jpeg() -> Vec<u8> {
+    let img = image::RgbImage::from_fn(900, 600, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 90]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(img).write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+    out.into_inner()
+}
+
 /// Paprika on a port of this machine. Returns the address.
 async fn serve_fake(f: Shared) -> String {
     macro_rules! list {
@@ -151,9 +201,15 @@ async fn serve_fake(f: Shared) -> String {
         .route("/api/v2/sync/groceryaisles/", list!("groceryaisles"))
         .route("/api/v2/sync/groceryingredients/", list!("groceryingredients"))
         .route("/api/v3/sync/pantry/", list!("pantry"))
-        .with_state(f);
+        .route("/api/v2/sync/categories/", list!("categories"))
+        .route("/api/v3/sync/cookbooks/", list!("cookbooks"))
+        .route("/api/v2/sync/recipes/", get(fake_recipe_index))
+        .route("/api/v2/sync/recipe/{uid}/", get(fake_recipe))
+        .route("/photos/{name}", get(fake_photo))
+        .with_state(f.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let host = format!("http://{}", listener.local_addr().unwrap());
+    f.lock().unwrap().host = host.clone();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     host
 }
@@ -171,7 +227,10 @@ struct Bench {
 
 impl Bench {
     async fn start() -> Bench {
-        let fake = fake();
+        Bench::start_with(fake()).await
+    }
+
+    async fn start_with(fake: Shared) -> Bench {
         let host = serve_fake(fake.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = crate::config::Config::for_tests();
@@ -721,4 +780,78 @@ fn the_home_cloud_page_reads_how_paprika_stands() {
     assert_eq!(h(false, false, true, true, None), json!({"state": "waiting"}));
     assert_eq!(h(false, false, false, true, Some(90.5)), json!({"state": "unreachable", "lastSyncAgo": 90}));
     assert_eq!(h(false, false, false, false, Some(5.0)), json!({"state": "connected", "lastSyncAgo": 5}));
+}
+
+/// Two recipes and a category in the fake, as Paprika 4 gives them.
+fn with_recipes(f: &Shared) {
+    let mut f = f.lock().unwrap();
+    f.lists.insert("categories", vec![json!({"uid": "C1", "name": "Desserts", "order_flag": 0, "parent_uid": null})]);
+    f.recipes.insert("R1".into(), json!({"uid": "R1", "hash": "h1", "name": "Test pie", "rating": 3, "categories": ["C1"], "cookbook_uid": null, "created": "2026-01-01 08:00:00",
+        "ingredients": "1 1/4 cup flour\n2 eggs, beaten", "directions": "<p>Mix.</p>\n\n<p>Bake for 30 minutes.</p>", "description": "<p>A test.</p>",
+        "source_url": "https://www.example.com/pie", "prep_time": "15 min", "cook_time": "1 hr 5 min", "total_time": "1 hr 20 min", "photo": "p1.jpg", "photo_hash": "PH1", "in_trash": false}));
+    f.recipes.insert("R2".into(), json!({"uid": "R2", "hash": "h2", "name": "Bread", "rating": 0, "categories": [], "ingredients": "500 g flour", "directions": "Knead.", "photo": null, "photo_hash": null}));
+    f.photo = jpeg();
+    for k in ["recipes", "categories"] {
+        *f.counters.entry(k).or_default() += 1;
+    }
+}
+
+#[tokio::test]
+async fn the_recipes_are_read_once_and_shown_without_markup() {
+    let fake = fake();
+    with_recipes(&fake);
+    let b = Bench::start_with(fake).await;
+    let mut list = Value::Null;
+    for _ in 0..100 {
+        list = b.get("recipes").await.1;
+        if list["count"] == 2 && list["reading"] == false {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(list["recipes"], json!([{"uid": "R2", "name": "Bread", "rating": 0, "category": "Uncategorized", "photo": false}, {"uid": "R1", "name": "Test pie", "rating": 3, "category": "Desserts", "photo": true}]), "{list}");
+    assert_eq!(list["categories"], json!([{"uid": "C1", "name": "Desserts", "depth": 0}]));
+    assert_eq!(b.get("recipes?view=category%3AC1").await.1["count"], 1);
+    assert_eq!(b.get("recipes?q=EGGS").await.1["recipes"][0]["uid"], "R1");
+    let (code, r) = b.get("recipe/R1").await;
+    assert_eq!(code, 200);
+    assert_eq!((&r["description"], &r["source"], &r["cookbook"], &r["total"]), (&json!("A test."), &json!("example.com"), &json!("My Cookbook"), &json!("1 hr 20 min")));
+    assert_eq!(r["steps"], json!([{"heading": false, "text": "Mix."}, {"heading": false, "text": "Bake for 30 minutes."}]));
+    assert_eq!(r["ingredients"][0], json!({"heading": false, "qty": "1 1/4", "text": "cup flour"}));
+    // the photo: greyscale PNG, as a data address the app can show
+    let (code, p) = b.get("photo/R1?size=s").await;
+    assert_eq!(code, 200);
+    use base64::Engine;
+    let png = base64::engine::general_purpose::STANDARD.decode(p["data"].as_str().unwrap().strip_prefix("data:image/png;base64,").unwrap()).unwrap();
+    let img = image::load_from_memory(&png).unwrap();
+    assert_eq!((img.width(), img.color()), (160, image::ColorType::L8));
+    assert_eq!(b.get("photo/R2").await.0, 404);
+    assert_eq!(b.get("recipe/nope").await.0, 404);
+    // marks stay on the server and nothing is sent to Paprika
+    assert_eq!(b.ok("recipe/mark", json!({"uid": "R1", "ingredient": 1})).await["marks"], json!({"crossed": [1], "step": null}));
+    assert_eq!(b.get("recipe/R1").await.1["marks"], json!({"crossed": [1], "step": null}));
+    assert_eq!(b.post("recipe/mark", json!({"uid": "nope", "step": 0})).await.0, 404);
+    assert!(b.fake.lock().unwrap().uploads.is_empty(), "reading recipes writes nothing to Paprika");
+    // the state tells the app the library's version
+    assert!(b.get("state").await.1["recipes"]["version"].as_u64().is_some());
+    // nothing changed: the next check asks for no recipe; a changed recipe is the only one fetched again
+    let r = b.app.paprika.runner("cook").unwrap();
+    b.fake.lock().unwrap().recipe_calls.clear();
+    r.core.lock().unwrap().state.checked -= 10.0;
+    b.ok("refresh", json!({})).await;
+    assert!(b.fake.lock().unwrap().recipe_calls.is_empty(), "{:?}", b.fake.lock().unwrap().recipe_calls);
+    {
+        let mut f = b.fake.lock().unwrap();
+        let r2 = f.recipes.get_mut("R2").unwrap();
+        r2["hash"] = json!("h2b");
+        r2["name"] = json!("Bread, better");
+        *f.counters.entry("recipes").or_default() += 1;
+    }
+    r.core.lock().unwrap().state.checked -= 10.0;
+    b.ok("refresh", json!({})).await;
+    assert_eq!(b.fake.lock().unwrap().recipe_calls, ["index", "R2"]);
+    assert_eq!(b.get("recipe/R2").await.1["name"], "Bread, better");
+    // kept on disk: the recipes and the photo
+    let dir = b.app.st.user_path("cook").unwrap().join("paprika");
+    assert!(dir.join("recipes.json").exists() && dir.join("photos/R1-l.png").exists());
 }

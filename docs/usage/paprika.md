@@ -116,6 +116,22 @@ asks as little as it can:
 A change made on the reMarkable shows there at once and is kept on the server until Paprika has taken it, also
 through a restart of the server.
 
+### Recipes
+
+The server reads the account's recipes, categories and cookbooks for the app, and never changes them. Paprika lists
+every recipe's hash and gives each recipe by a request of its own, so the server fetches only recipes whose hash
+changed, 40 at a time with a short pause between them. A first read goes on where it stopped after a restart. It
+reads the list again when Paprika's change counters for recipes, categories or cookbooks move, and at least every six
+hours.
+
+Each recipe's photo is kept as two small greyscale PNGs. The recipes are kept in `recipes.json`, and the photos in
+`photos/`, both in the account's `paprika/` folder. A recipe moved to Paprika's trash is not shown.
+
+Crossing off an ingredient or highlighting a step on the reMarkable is kept on the server only.
+
+Disconnecting Paprika removes the recipes and photos with the rest. If reading the recipes fails, the lists go on as
+before and the recipes are tried again ten minutes later.
+
 ## Moving from the rMPaprika Server
 
 The rMPaprika Server was the Python server this integration replaces. The two can run side by side: each is a client
