@@ -198,7 +198,11 @@ class ApiServices {
   readTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/check?quiet=true`, undefined, true); }
   tabletActionPlan(device, action) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/actions/${action}`); }
   // `replace`: Reinstall, which replaces a file changed on the tablet
-  runTabletAction(device, action, replace) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/${action}${replace ? "?replace=true" : ""}`); }
+  // `anyway`: Install anyway, on software the install was not tested on, named again as the owner's confirmation
+  runTabletAction(device, action, replace, anyway) {
+    const q = [replace && "replace=true", anyway && `anyway=${action}`].filter(Boolean).join("&");
+    return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/${action}${q ? `?${q}` : ""}`);
+  }
   // a client's config.qml written again with a new token, the interface restarted, the file checked
   repairTabletConfig(device, client) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/repair-config?client=${encodeURIComponent(client)}`); }
   // an action that changes the tablet's own system, named again as the owner's confirmation of this press

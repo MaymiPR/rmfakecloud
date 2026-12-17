@@ -113,6 +113,25 @@ pub fn states(installed: &BTreeMap<String, String>, dispatcher: u32) -> BTreeMap
     if let Some(sum) = get("rmobsidian") {
         out.insert("obsidian", by_sum(Some(sum), &[clients::RMOBSIDIAN_SHA256], short(clients::RMOBSIDIAN_REF), RMOBSIDIAN_OLDER));
     }
+    // rm-convert: the program's sum against the one in this server's image; any other is an update, since only
+    // this server's image ever installs it
+    if let Some(sum) = get("converter") {
+        match (sum, super::converter::sum()) {
+            ("none", Some(ours)) => {
+                out.insert("converter", Piece::new("none", "", short(&ours)));
+            }
+            (s, Some(ours)) if s == ours => {
+                out.insert("converter", Piece::new("current", short(&ours), short(&ours)));
+            }
+            (s, Some(ours)) => {
+                out.insert("converter", Piece::new("update", short(s), short(&ours)));
+            }
+            ("none", None) => {}
+            (s, None) => {
+                out.insert("converter", Piece::new("current", short(s), short(s)));
+            }
+        }
+    }
     if let Some(sum) = get("rmpaprika") {
         let version = crate::tablet::RMPAPRIKA_VERSION;
         out.insert(
