@@ -28,7 +28,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=36
+dispatcher=37
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -174,6 +174,102 @@ settle() {
         i=$((i + 1))
     done
 }
+# documents swapped in from a folder, one document at a time: a document is its uuid's entries (uuid.metadata,
+# uuid.content, uuid/, uuid.thumbnails/, ...). For each, every entry the tablet has now is moved aside into a folder
+# of .homecloud/replaced/ first, then every entry of the folder moved in; when a move aside fails, the ones moved
+# aside go back and that document is skipped. A journal notes each step before it is taken, so a swap cut off (a
+# battery gone flat) is finished by the next put back before anything is deleted. The interface is stopped.
+docs=/home/root/.local/share/remarkable/xochitl
+journal=/home/root/.homecloud/swap.journal
+swapped=0
+swap() {
+    if [ ! -f "$journal" ]; then
+        printf 'src %s\ndest %s\n' "$1" "$2" >"$journal"
+        sync
+    fi
+    set +f
+    for e in "$1"/* "$1"/.[!.]*; do
+        [ -e "$e" ] || [ -L "$e" ] || continue
+        n=${e##*/}
+        k=${n%%.*}
+        echo "${k:-$n}"
+    done | sort -u >"$journal.keys"
+    set -f
+    swapped=0
+    while IFS= read -r k; do
+        mark=$(awk -v k="$k" 'substr($0, index($0, " ") + 1) == k { m = $1 } END { print m }' "$journal")
+        case $mark in done | skip) continue ;; esac
+        if [ "$mark" != in ]; then
+            if [ -z "$mark" ]; then
+                echo "aside $k" >>"$journal"
+                sync
+            fi
+            ok=1
+            set +f
+            for e in "$docs/$k" "$docs/$k".*; do
+                [ -e "$e" ] || [ -L "$e" ] || continue
+                mv -f "$e" "$2/" || { ok=; break; }
+            done
+            if [ -z "$ok" ]; then
+                for e in "$2/$k" "$2/$k".*; do
+                    [ -e "$e" ] || [ -L "$e" ] || continue
+                    mv -f "$e" "$docs/"
+                done
+                set -f
+                echo "skip $k" >>"$journal"
+                swapped=1
+                continue
+            fi
+            set -f
+            echo "in $k" >>"$journal"
+            sync
+        fi
+        set +f
+        for e in "$1/$k" "$1/$k".*; do
+            [ -e "$e" ] || [ -L "$e" ] || continue
+            n=${e##*/}
+            # never into a folder of that name: it would nest
+            if [ -e "$docs/$n" ] || [ -L "$docs/$n" ]; then swapped=1; continue; fi
+            mv -f "$e" "$docs/$n" || swapped=1
+        done
+        set -f
+        echo "done $k" >>"$journal"
+    done <"$journal.keys"
+    sync
+    rm -f "$journal" "$journal.keys"
+    sync
+}
+# a swap a lost run left: finished as it was meant to go, the interface stopped for it and started again
+finish_swap() {
+    [ -f "$journal" ] || return 0
+    src=$(sed -n 's/^src //p' "$journal" | head -n 1)
+    dest=$(sed -n 's/^dest //p' "$journal" | head -n 1)
+    case $src in /home/root/.homecloud/restore/staged/* | /home/root/.homecloud/replaced/*) ;; *) src= ;; esac
+    case $dest in /home/root/.homecloud/replaced/*) ;; *) dest= ;; esac
+    if [ -z "$src" ] || [ -z "$dest" ] || [ ! -d "$src" ]; then
+        rm -f "$journal" "$journal.keys"
+        return 0
+    fi
+    mkdir -p "$dest"
+    guard
+    stop_ui
+    reset
+    swap "$src" "$dest"
+    case $src in /home/root/.homecloud/restore/*) rm -rf /home/root/.homecloud/restore ;; *) rmdir "$src" 2>/dev/null ;; esac
+    rmdir "$dest" 2>/dev/null
+    sync
+    if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
+    started_ui
+}
+# a folder for what a swap replaces, by the time and this run; replaced folders older than 30 days go
+replaced_folder() {
+    mkdir -p /home/root/.homecloud/replaced && chmod 700 /home/root/.homecloud/replaced || return 1
+    find /home/root/.homecloud/replaced -mindepth 1 -maxdepth 1 -type d -mtime +30 2>/dev/null | while IFS= read -r old; do
+        rm -rf "$old"
+    done
+    replaced=/home/root/.homecloud/replaced/$(date -u +%Y%m%dT%H%M%SZ).$$
+    mkdir "$replaced"
+}
 # whether the tablet has xovi, whose start loads the mods
 xovi() { [ -x "$mods" ]; }
 # starts the interface again: stopped first, under the guard; a crash on its way out leaves the unit failed, which
@@ -216,7 +312,7 @@ want=${3:-}
 case "$action $arg" in
     "status "* | "templates "* | "program "* | "token "* | "installed "* | "tripletap-version "* | "os-state "* | \
         "files-list "* | "files-get "* | "backup-size "* | "conf-read "* | "system "* | "pieces "* | "configs "* | \
-        "vellum-state "* | "clients "* | "guard "* | "steady "* | "tailnet-ssh state") ;;
+        "vellum-state "* | "clients "* | "guard "* | "steady "* | "tailnet-ssh state" | "replaced-list "*) ;;
     *) take_lock ;;
 esac
 
@@ -875,10 +971,11 @@ HOOK
             "" | *[!0-9a-f]*) echo "homecloud-link: restore takes the sha256 of what it is sent" >&2; exit 2 ;;
         esac
         [ ${#want} -eq 64 ] || { echo "homecloud-link: restore takes the sha256 of what it is sent" >&2; exit 2; }
-        docs=/home/root/.local/share/remarkable/xochitl
         docs_rel=.local/share/remarkable/xochitl
         work=/home/root/.homecloud/restore
-        # what is left of a put back cut off before its swap is removed first; it was never in the documents
+        # a swap cut off is finished first; what is left of a put back cut off before its swap is removed: it was
+        # never in the documents
+        finish_swap
         rm -rf "$work"
         # the received file and the unpacked copy are both on /home at once
         free=$(df -k /home/root/ | awk 'NR == 2 { print $4 }')
@@ -909,30 +1006,59 @@ HOOK
             [ -f "$f" ] && mv -f "$f" /home/root/.homecloud/backup/
         done
         set -f
-        replaced=/home/root/.homecloud/replaced/$(date -u +%Y%m%dT%H%M%SZ)
-        rm -rf /home/root/.homecloud/replaced
-        mkdir -p "$replaced" && chmod 700 /home/root/.homecloud/replaced || exit 4
+        replaced_folder || exit 4
         guard
         stop_ui
         if systemctl is-failed --quiet xochitl.service 2>/dev/null; then crashed=" crashed"; fi
         reset
-        # document by document: a document is its uuid's entries (uuid.metadata, uuid.content, uuid/, ...), which
-        # the sorted list holds one after the other; each one there now is moved aside before its own comes in
-        code=0
-        set +f
-        for e in "$work/staged/$docs_rel"/* "$work/staged/$docs_rel"/.[!.]*; do
-            [ -e "$e" ] || continue
-            n=${e##*/}
-            if [ -e "$docs/$n" ]; then mv -f "$docs/$n" "$replaced/$n" || code=1; fi
-            mv -f "$e" "$docs/$n" || code=1
-        done
-        set -f
+        mkdir -p "$work/staged/$docs_rel"
+        swap "$work/staged/$docs_rel" "$replaced"
+        code=$swapped
         rm -rf "$work"
+        # a put back that replaced nothing keeps no folder
+        rmdir "$replaced" 2>/dev/null && replaced=
         sync
         if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
         started_ui
         started=$(loaded)
-        echo "homecloud-link restore code=$code mods=$started$crashed"
+        echo "homecloud-link restore code=$code replaced=${replaced##*/} mods=$started$crashed"
+        ;;
+    replaced-list)
+        # the folders of documents put backs replaced, newest first: name, documents, KB
+        echo "homecloud-link replaced"
+        set +f
+        for d in /home/root/.homecloud/replaced/*; do
+            [ -d "$d" ] || continue
+            n=0
+            for m in "$d"/*.metadata; do [ -f "$m" ] && n=$((n + 1)); done
+            echo "r ${d##*/} $n $(du -sk "$d" 2>/dev/null | cut -f1)"
+        done | sort -r
+        set -f
+        ;;
+    replaced-restore)
+        # the documents a put back replaced, taken back: swapped in the same way, and the ones they replace now
+        # kept in a folder of their own, so this can be taken back too
+        case $arg in *[!0-9TZ.]* | "") echo "homecloud-link: not a folder of replaced documents" >&2; exit 2 ;; esac
+        case $arg in [0-9]*T[0-9]*Z.[0-9]*) ;; *) echo "homecloud-link: not a folder of replaced documents" >&2; exit 2 ;; esac
+        [ -z "$want" ] || { echo "homecloud-link: replaced-restore takes one folder" >&2; exit 2; }
+        finish_swap
+        from=/home/root/.homecloud/replaced/$arg
+        [ -d "$from" ] || { echo "homecloud-link: no such folder of replaced documents" >&2; exit 4; }
+        steady
+        replaced_folder || exit 4
+        guard
+        stop_ui
+        if systemctl is-failed --quiet xochitl.service 2>/dev/null; then crashed=" crashed"; fi
+        reset
+        swap "$from" "$replaced"
+        code=$swapped
+        rmdir "$from" 2>/dev/null
+        rmdir "$replaced" 2>/dev/null && replaced=
+        sync
+        if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
+        started_ui
+        started=$(loaded)
+        echo "homecloud-link replaced-restore code=$code replaced=${replaced##*/} mods=$started$crashed"
         ;;
     conf-read)
         # the tablet's settings (xochitl.conf), for the Config tool: "set SECTION KEY=VALUE" for each setting whose

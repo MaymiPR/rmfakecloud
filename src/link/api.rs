@@ -39,6 +39,8 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/backups", get(backups).post(backup_make))
         .route("/ui/api/tablets/{device}/backups/{name}", get(backup_download).delete(backup_delete))
         .route("/ui/api/tablets/{device}/backups/{name}/restore", post(backup_restore))
+        .route("/ui/api/tablets/{device}/replaced", get(replaced_list))
+        .route("/ui/api/tablets/{device}/replaced/{name}/restore", post(replaced_restore))
 }
 
 fn audit(admin: &Admin, action: &str, device: &str, result: &str) {
@@ -642,6 +644,31 @@ async fn backup_make(State(app): State<S>, admin: Admin, Path(device): Path<Stri
     }
     match app.links.backup_start(&device, None) {
         Ok(()) => (StatusCode::ACCEPTED, Json(app.links.backup_list(&device))).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// GET: the folders of documents put backs replaced, kept on the tablet.
+async fn replaced_list(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.replaced_list(&device).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// POST ?confirmed=restore: the documents a put back replaced, taken back, only as the owner's confirmed press.
+async fn replaced_restore(State(app): State<S>, admin: Admin, Path((device, name)): Path<(String, String)>, Query(q): Query<ActQuery>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    if q.confirmed != "restore" {
+        return failed(&LinkError::Refused("taking documents back writes over the tablet's documents and runs only once confirmed on its page".into()), None);
+    }
+    match app.links.replaced_restore(&device, &name).await {
+        Ok(v) => Json(v).into_response(),
         Err(e) => failed(&e, None),
     }
 }

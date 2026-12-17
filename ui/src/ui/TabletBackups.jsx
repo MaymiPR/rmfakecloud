@@ -37,9 +37,22 @@ export default function TabletBackups({ device, name, canRestore, busy }) {
   useWhileVisible(read, running ? 2000 : 30000);
 
   const start = (promise) => promise.then(setList).catch((e) => toast.error(reason(e)));
+  // what put backs replaced, kept on the tablet for 30 days; read when the list opens
+  const [replaced, setReplaced] = useState(null);
+  const readReplaced = () => apiService.tabletReplaced(device).then((r) => setReplaced(r.replaced || [])).catch(() => setReplaced(null));
+  const [taking, setTaking] = useState(false);
+  const takeBack = async (r) => {
+    const docs = r.documents === 1 ? "1 document" : `${r.documents} documents`;
+    if (!await confirm({ title: "Take these documents back?", text: `Puts back the ${docs} the put back of ${when(r.name)} replaced on ${name}, and restarts its interface. The ones there now are kept here, so this can be taken back too.`, action: "Take back and restart", danger: true })) return;
+    setTaking(true);
+    apiService.takeBackReplaced(device, r.name)
+      .then((done) => toast[done.complete ? "success" : "error"](done.complete ? "Documents taken back" : "Some documents could not be taken back and stay as they were"))
+      .catch((e) => toast.error(reason(e)))
+      .finally(() => { setTaking(false); readReplaced(); });
+  };
   const backUp = () => { setSeen("running"); start(apiService.backupTablet(device)); };
   const putBack = async (b) => {
-    if (!await confirm({ title: "Put back this backup?", text: `Puts the documents from ${when(b.name)} back on ${name} and restarts its interface. Documents changed since this backup go back to how they were then; the newer copies are kept on the tablet until the next put back. Documents made since stay. Its settings come back as a copy under Settings.`, action: "Put back and restart", danger: true })) return;
+    if (!await confirm({ title: "Put back this backup?", text: `Puts the documents from ${when(b.name)} back on ${name} and restarts its interface. Documents changed since this backup go back to how they were then; the newer copies are kept on the tablet for 30 days and can be taken back here. Documents made since stay. Its settings come back as a copy under Settings.`, action: "Put back and restart", danger: true })) return;
     setSeen("running");
     start(apiService.restoreTabletBackup(device, b.name));
   };
@@ -57,7 +70,7 @@ export default function TabletBackups({ device, name, canRestore, busy }) {
     <>
       <StateRow name="Backups" desc={desc}>
         <button className="btn" disabled={busy || running} onClick={backUp}>Back up now</button>
-        {backups.length > 0 && <button className="btn" onClick={() => setOpen(true)}>Open</button>}
+        {backups.length > 0 && <button className="btn" onClick={() => { setOpen(true); readReplaced(); }}>Open</button>}
       </StateRow>
       {open && (
         <Dialog title="Backups" onClose={() => setOpen(false)}
@@ -81,6 +94,19 @@ export default function TabletBackups({ device, name, canRestore, busy }) {
               </li>
             ))}
           </ul>
+          {replaced?.length > 0 && (
+            <>
+              <p className="sheet-text">Replaced by a put back, kept on the tablet for 30 days.</p>
+              <ul className="backup-list">
+                {replaced.map((r) => (
+                  <li key={r.name}>
+                    <span><strong>{when(r.name)}</strong><small>{r.documents === 1 ? "1 document" : `${r.documents} documents`}, {mb(r.size)}</small></span>
+                    <button type="button" className="btn" disabled={busy || running || taking || !canRestore} onClick={() => takeBack(r)}>Take back</button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
         </Dialog>
       )}
     </>

@@ -16,6 +16,29 @@ pub const BACKUP_DISPATCHER: u32 = 26;
 /// The dispatcher that receives a put back whole and checks it before it unpacks anything: an older one is not sent
 /// one.
 pub const RESTORE_DISPATCHER: u32 = 31;
+/// The dispatcher that swaps a put back in document by document with a journal, keeps what each put back replaced
+/// in a folder of its own, and takes those back.
+pub const REPLACED_DISPATCHER: u32 = 37;
+/// Taking back the documents a put back replaced: moves on the tablet, with the interface restarted.
+const TAKE_BACK: Duration = Duration::from_secs(10 * 60);
+
+/// A folder of replaced documents as the tablet names it: the time of its put back and its run, 20261217T165439Z.123
+pub fn replaced_name(name: &str) -> bool {
+    let Some((time, run)) = name.split_once('.') else { return false };
+    time.len() == 16 && time.as_bytes()[8] == b'T' && time.ends_with('Z') && time[..8].bytes().chain(time[9..15].bytes()).all(|b| b.is_ascii_digit()) && !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The tablet's list of replaced folders ("r NAME DOCUMENTS KB" lines), newest first.
+pub fn replaced_of(said: &str) -> Vec<Value> {
+    said.lines()
+        .filter_map(|l| {
+            let mut w = l.strip_prefix("r ")?.split(' ');
+            let (name, documents, kb) = (w.next()?, w.next()?.parse::<u64>().ok()?, w.next()?.parse::<u64>().ok()?);
+            replaced_name(name).then(|| json!({"name": name, "documents": documents, "size": kb * 1024}))
+        })
+        .collect()
+}
+
 /// A backup or a restore of a full tablet over Wi-Fi.
 const TRANSFER: Duration = Duration::from_secs(60 * 60);
 
@@ -283,6 +306,64 @@ impl Links {
         result
     }
 
+    /// The folders of documents put backs replaced, kept on the tablet until they are 30 days old.
+    pub async fn replaced_list(&self, device: &str) -> Result<Value, LinkError> {
+        let _held = self.hold(device)?;
+        let mut conn = self.backup_conn(device).await?;
+        let out = async {
+            if status(&mut conn).await?.1 < REPLACED_DISPATCHER {
+                return Err(LinkError::Outdated);
+            }
+            conn.run("replaced-list", b"").await
+        }
+        .await;
+        conn.close().await;
+        let out = out?;
+        if out.code != Some(0) {
+            return Err(LinkError::Failed(format!("the tablet did not list them: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))));
+        }
+        Ok(json!({"replaced": replaced_of(&out.stdout)}))
+    }
+
+    /// The documents a put back replaced, taken back the same way: swapped in, and the ones there now kept in a
+    /// folder of their own.
+    pub async fn replaced_restore(&self, device: &str, name: &str) -> Result<Value, LinkError> {
+        if !replaced_name(name) {
+            return Err(LinkError::Refused("not a folder of replaced documents".into()));
+        }
+        let _held = self.hold(device)?;
+        let mut conn = self.backup_conn(device).await?;
+        let out = async {
+            let info = self.info(device).ok_or(LinkError::NotLinked)?;
+            if status(&mut conn).await?.1 < REPLACED_DISPATCHER {
+                return Err(LinkError::Outdated);
+            }
+            if !tested(&info.version) {
+                return Err(LinkError::Untested(info.version));
+            }
+            steady(&mut conn).await?;
+            conn.run_for(&format!("replaced-restore {name}"), b"", TAKE_BACK).await
+        }
+        .await;
+        conn.close().await;
+        let out = out?;
+        tracing::info!(target: "audit", "tablet link: replaced-restore {name} of device {device}: {}", if out.code == Some(0) { "ok" } else { "failed" });
+        if out.code == Some(3) {
+            return Err(LinkError::Failing);
+        }
+        let said = out.stdout.trim().strip_prefix("homecloud-link replaced-restore ").filter(|_| out.code == Some(0));
+        let Some(said) = said else {
+            let e = out.stderr.trim().trim_start_matches("homecloud-link: ").to_string();
+            return Err(if out.code == Some(2) { LinkError::Refused(e) } else { LinkError::Failed(format!("the tablet did not take them back: {e}")) });
+        };
+        let read: std::collections::BTreeMap<&str, &str> = said.split_whitespace().filter_map(|kv| kv.split_once('=')).collect();
+        Ok(json!({
+            "complete": read.get("code") == Some(&"0"),
+            "mods": read.get("mods"),
+            "replaced": read.get("replaced").filter(|r| !r.is_empty()),
+        }))
+    }
+
     async fn restore(&self, device: &str, name: &str, bytes: &AtomicU64) -> Result<String, LinkError> {
         let backup = self.backup_path(device, name).ok_or_else(|| LinkError::Refused("no such backup".into()))?;
         let stream = self.backups(device).join(format!("{name}.restore"));
@@ -319,7 +400,7 @@ impl Links {
             let said = said.ok_or_else(|| LinkError::Failed(format!("the tablet did not put the backup back: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))))?;
             let read: std::collections::BTreeMap<&str, &str> = said.split_whitespace().filter_map(|kv| kv.split_once('=')).collect();
             if read.get("code") != Some(&"0") {
-                return Err(LinkError::Failed("some documents could not be swapped in; the ones they replaced are in .homecloud/replaced on the tablet, and the interface runs again".into()));
+                return Err(LinkError::Failed("some documents could not be swapped in and stay as they were; the interface runs again".into()));
             }
             Ok(if matches!(read.get("mods"), Some(&"yes") | Some(&"none")) { "restored".to_string() } else { "restored, mods not loaded".to_string() })
         }

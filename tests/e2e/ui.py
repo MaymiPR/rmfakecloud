@@ -687,6 +687,22 @@ with sync_playwright() as p:
     check(toolrow("Backups").get_by_role("button", name="Back up now").is_disabled(), "a running backup shows how far it is, and Back up now waits")
     backups.update({"backups": [{"name": "20261217T180000Z.tar", "size": 104857600}], "job": dict(backups["job"], done=104857600, ended="20261217T180000Z.tar")})
     page.get_by_text("Backup kept").wait_for(timeout=15000)
+    # what a put back replaced, listed from the tablet and taken back only once confirmed
+    replaced_calls = []
+    def answer_replaced(r):
+        replaced_calls.append((r.request.method, r.request.url))
+        body = {"replaced": [{"name": "20261217T170000Z.42", "documents": 3, "size": 2097152}]} if r.request.method == "GET" else {"complete": True, "mods": "yes", "replaced": "20261217T190000Z.43"}
+        r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+    page.route("**/ui/api/tablets/*/replaced**", answer_replaced)
+    toolrow("Backups").get_by_role("button", name="Open").click()
+    page.locator("dialog[open]").get_by_text("3 documents, 2 MB").wait_for(timeout=15000)
+    page.locator("dialog[open]").get_by_role("button", name="Take back").click()
+    take_text = page.locator("dialog[open]").last.inner_text()
+    page.locator("dialog[open]").last.get_by_role("button", name="Take back and restart").click()
+    page.get_by_text("Documents taken back").wait_for(timeout=15000)
+    check("3 documents" in take_text and "can be taken back too" in take_text and any(m == "POST" and u.endswith("/replaced/20261217T170000Z.42/restore?confirmed=restore") for m, u in replaced_calls),
+          "what a put back replaced is listed, and taken back only once confirmed: %s" % replaced_calls)
+    page.locator("dialog[open]").get_by_role("button", name="Close").click()
     toolrow("Backups").get_by_role("button", name="Open").click()
     sheet = page.locator("dialog[open]")
     link = sheet.get_by_role("link", name="Download")
@@ -707,6 +723,7 @@ with sync_playwright() as p:
     page.get_by_text("Backup put back").wait_for(timeout=15000)
     page.locator("dialog[open]").get_by_role("button", name="Close").click()
     page.unroute("**/ui/api/tablets/*/backups**")
+    page.unroute("**/ui/api/tablets/*/replaced**")
     # Files: any folder listed, any file downloaded; changes only under /home/root, deletes asked first
     file_calls = []
     def answer_files(r):

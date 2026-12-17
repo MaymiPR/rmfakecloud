@@ -152,6 +152,11 @@ impl Tablet {
                     (0, format!("homecloud-link {action}{said}\n"), String::new())
                 }
                 "backup-size" => (0, "homecloud-link backup-size used=4 free=100000\n".into(), String::new()),
+                "replaced-list" => (0, "homecloud-link replaced\nr 20261217T180000Z.42 3 2048\nr ../x 1 1\nr 20261216T180000Z.7 x 1\n".into(), String::new()),
+                c if c.starts_with("replaced-restore ") => {
+                    self.state.lock().unwrap().ran.push((c.to_string(), String::new()));
+                    (0, "homecloud-link replaced-restore code=0 replaced=20261217T190000Z.43 mods=yes\n".into(), String::new())
+                }
                 "conf-read" => (
                     0,
                     "homecloud-link conf\nset General AutoUpdate=true\nhidden General UserToken\nset General WebInterfaceEnabled=false\nset Wifi on=true\ncopy xochitl.conf.20261217T165439Z.92184\ncopy xochitl.conf.20261217T170202Z.1762\ncopy ../x\n".into(),
@@ -1716,6 +1721,8 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     std::fs::remove_file(docs.join("aaaa-1111/page.rm")).unwrap();
     std::fs::write(docs.join("aaaa-1111.metadata"), "changed").unwrap();
     std::fs::write(docs.join("bbbb-2222.metadata"), "new").unwrap();
+    // an entry the document has now and the backup lacks goes aside with the rest of the document
+    std::fs::create_dir_all(docs.join("aaaa-1111.highlights")).unwrap();
     let conf_now = std::fs::read_to_string(&conf).unwrap();
     let stream = std::fs::read(at("restore.tar")).unwrap();
     assert_eq!(stream.len() as u64, size);
@@ -1728,7 +1735,8 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         assert_eq!(std::fs::read_to_string(docs.join("aaaa-1111.metadata")).unwrap(), "changed", "nothing was unpacked");
     }
     let (code, said, log) = run_with(&format!("restore {size} {sum}"), "", &stream);
-    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link restore code=0 mods=yes"));
+    assert!(code == Some(0) && said.starts_with("homecloud-link restore code=0 replaced=") && said.ends_with(" mods=yes"), "{said}");
+    assert!(!docs.join("aaaa-1111.highlights").exists() && !at("home/root/.homecloud/swap.journal").exists());
     assert!(log.contains("systemctl stop xochitl.service guarded") && log.contains("xovi-start guarded") && !at("masked").exists(), "{log}");
     assert_eq!(std::fs::read_to_string(docs.join("aaaa-1111/page.rm")).unwrap(), "lines");
     assert!(std::fs::read_to_string(docs.join("aaaa-1111.metadata")).unwrap().contains("Notes"));
@@ -1737,7 +1745,9 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let replaced: Vec<_> = std::fs::read_dir(at("home/root/.homecloud/replaced")).unwrap().flatten().collect();
     assert_eq!(replaced.len(), 1);
     assert_eq!(std::fs::read_to_string(replaced[0].path().join("aaaa-1111.metadata")).unwrap(), "changed");
-    assert!(replaced[0].path().join("aaaa-1111").is_dir() && !replaced[0].path().join("bbbb-2222.metadata").exists());
+    assert!(replaced[0].path().join("aaaa-1111").is_dir() && replaced[0].path().join("aaaa-1111.highlights").is_dir() && !replaced[0].path().join("bbbb-2222.metadata").exists());
+    let first = replaced[0].file_name().to_string_lossy().to_string();
+    assert!(super::backup::replaced_name(&first), "{first}");
     assert!(!at("home/root/.homecloud/restore").exists());
     assert_eq!(std::fs::read_to_string(&conf).unwrap(), conf_now, "the settings are not put back over the tablet's");
     assert!(at("home/root/.homecloud/backup/xochitl.conf.20261217T000000Z.0").exists(), "they come back as a copy for Settings");
@@ -1746,6 +1756,49 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     }
     assert_eq!(run_with(&format!("restore 999999999999999 {sum}"), "", &stream).0, Some(4), "not without room for it twice");
     assert_eq!(run_with(&format!("restore {size} {sum}"), "failed", &stream).0, Some(3), "not while the interface fails by itself");
+    // a second put back keeps the first one's folder: each has its own, and the list names both
+    std::fs::write(docs.join("aaaa-1111.metadata"), "changed again").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let (code, said, _) = run_with(&format!("restore {size} {sum}"), "", &stream);
+    assert_eq!(code, Some(0), "{said}");
+    let (code, listed, log) = run("replaced-list", "");
+    assert!(code == Some(0) && log.is_empty(), "{listed}");
+    let folders = super::backup::replaced_of(&listed);
+    assert_eq!(folders.len(), 2, "{listed}");
+    assert_eq!(folders[1]["name"], first.as_str(), "newest first");
+    assert_eq!(folders[1]["documents"], 1);
+    // the first one taken back: the documents of then come back, and the ones they replace are kept in turn
+    let (code, said, log) = run(&format!("replaced-restore {first}"), "");
+    assert!(code == Some(0) && said.starts_with("homecloud-link replaced-restore code=0 replaced=") && log.contains("guarded"), "{said}");
+    assert_eq!(std::fs::read_to_string(docs.join("aaaa-1111.metadata")).unwrap(), "changed");
+    assert!(docs.join("aaaa-1111.highlights").is_dir() && !docs.join("aaaa-1111/page.rm").exists() && !at(&format!("home/root/.homecloud/replaced/{first}")).exists());
+    assert_eq!(super::backup::replaced_of(&run("replaced-list", "").1).len(), 2, "the one taken back is gone, the one it made is there");
+    for bad in ["replaced-restore", "replaced-restore ../x", "replaced-restore 20261217T000000Z", "replaced-restore 20261217T000000Z.1 x", "replaced-restore 20261217T000000Z.1"] {
+        let (code, _, log) = run(bad, "");
+        assert!(matches!(code, Some(2) | Some(4)) && !log.contains("stop"), "{bad}: {log}");
+    }
+    // a swap a flat battery cut off is finished by the next put back before anything is deleted: here the first
+    // entry of a document was moved aside, the second not yet, and the backup's entry is still to come in
+    let staged = at("home/root/.homecloud/restore/staged/.local/share/remarkable/xochitl");
+    std::fs::create_dir_all(&staged).unwrap();
+    std::fs::write(staged.join("cccc-3333.metadata"), "from the backup").unwrap();
+    std::fs::write(docs.join("cccc-3333.metadata"), "old").unwrap();
+    let cut = at("home/root/.homecloud/replaced/20261217T000001Z.7");
+    std::fs::create_dir_all(&cut).unwrap();
+    std::fs::write(cut.join("cccc-3333.content"), "old content").unwrap();
+    std::fs::write(
+        at("home/root/.homecloud/swap.journal"),
+        format!("src {root}/home/root/.homecloud/restore/staged/.local/share/remarkable/xochitl\ndest {root}/home/root/.homecloud/replaced/20261217T000001Z.7\naside cccc-3333\n"),
+    )
+    .unwrap();
+    let (code, _, log) = run_with(&format!("restore {size} {}", "0".repeat(64)), "", &stream);
+    assert_eq!(code, Some(4), "the new put back itself does not arrive whole: {log}");
+    assert_eq!(std::fs::read_to_string(docs.join("cccc-3333.metadata")).unwrap(), "from the backup");
+    assert_eq!(std::fs::read_to_string(cut.join("cccc-3333.metadata")).unwrap(), "old");
+    assert!(cut.join("cccc-3333.content").exists() && !at("home/root/.homecloud/swap.journal").exists() && !at("home/root/.homecloud/restore").exists());
+    assert!(log.contains("xovi-start guarded") && !at("masked").exists(), "the interface runs again: {log}");
+    std::fs::create_dir_all(docs.join("aaaa-1111")).unwrap();
+    std::fs::write(docs.join("aaaa-1111/page.rm"), "lines").unwrap();
     // Files: anything listed or read; only what is under /home/root written, and never the link's own
     let home = format!("{root}/home/root");
     let (code, said, _) = run_with("files-list", "", format!("{home}/.local/share/remarkable/xochitl\n").as_bytes());
@@ -2169,6 +2222,18 @@ async fn settings_and_backups_go_through_the_link() {
     let list = wait(links.clone()).await;
     assert!(list["job"]["error"].as_str().unwrap().contains("not tested"), "{list}");
     assert!(matches!(links.backup_start(DEVICE, Some("../link.json".into())), Err(LinkError::Refused(_))));
+    // what put backs replaced: listed with what the tablet says of each, and taken back by name, only a name of its
+    // own form reaching the tablet
+    state.lock().unwrap().version = Some("3.29.1.0".into());
+    links.check(DEVICE).await.unwrap();
+    let replaced = links.replaced_list(DEVICE).await.unwrap();
+    assert_eq!(replaced["replaced"], serde_json::json!([{"name": "20261217T180000Z.42", "documents": 3, "size": 2097152}]));
+    let taken = links.replaced_restore(DEVICE, "20261217T180000Z.42").await.unwrap();
+    assert_eq!((taken["complete"].as_bool(), taken["replaced"].as_str()), (Some(true), Some("20261217T190000Z.43")));
+    assert_eq!(state.lock().unwrap().ran.last().unwrap().0, "replaced-restore 20261217T180000Z.42");
+    for bad in ["../x", "20261217T180000Z", "20261217T180000Z.4 2", "2026121xT180000Z.4"] {
+        assert!(matches!(links.replaced_restore(DEVICE, bad).await, Err(LinkError::Refused(_))), "{bad}");
+    }
     links.backup_delete(DEVICE, &name).unwrap();
     assert!(links.backup_list(DEVICE)["backups"].as_array().unwrap().is_empty());
 }

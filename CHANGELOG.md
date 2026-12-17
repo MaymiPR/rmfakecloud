@@ -402,6 +402,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Fixed
 
+- A put back swaps whole documents, with a journal that finishes a swap cut off by a flat battery, and keeps what
+  each one replaced for 30 days, to **Take back** from the Backups list. Dispatcher 37: Link again.
 - Files asks before an upload replaces a file, checks the tablet has room and that the upload arrived whole, and
   leaves the settings folder to Settings. A settings change the interface does not run with is put back, and
   putting back a copy keeps the current tokens and Wi-Fi networks. Dispatcher 36: Link again.

@@ -242,13 +242,20 @@ time:
   - The tablet checks room for the backup twice over, then receives the whole tar into
     `.homecloud/restore/` and checks its size and sha256. A tar cut short or changed on its way changes nothing.
   - It unpacks the tar into a folder beside the documents while the interface runs.
-  - Then it stops the interface under the guard and swaps in each document of the backup. The document's current
-    files move aside into `.homecloud/replaced/<time>/` first, kept there until the next put back, so a document is
-    whole, either from before or from the backup. A document made since stays.
+  - Then it stops the interface under the guard and swaps in each document of the backup. A document is all the
+    entries of its uuid (`uuid.metadata`, `uuid.content`, `uuid/` and the rest). All of the ones it has now move
+    aside into `.homecloud/replaced/<time>.<run>/` first, then all of the backup's move in. When a move aside fails,
+    what moved goes back and that document stays as it was. A document made since stays.
+  - A journal, `.homecloud/swap.journal`, notes each step before it is taken (dispatcher 37). A swap cut off, by a
+    battery gone flat, is finished by the next put back before anything else.
   - It starts the interface again.
 
   It does not run while the interface fails by itself, nor on software the link was not tested on, nor through an
   older dispatcher.
+
+  Each put back keeps what it replaced in a folder of its own for 30 days. The Backups list shows these folders
+  (`replaced-list`), and **Take back** swaps one in the same way (`replaced-restore NAME`). It keeps the documents
+  it replaces in a new folder, so taking back can be taken back too.
 
 A backup or a restore runs on its own, holding the tablet until it ends, and the row shows how far it is.
 
