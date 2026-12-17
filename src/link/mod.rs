@@ -11,6 +11,7 @@
 pub mod api;
 pub mod proxy;
 pub mod clients;
+pub mod converter;
 pub mod tripletap;
 pub mod pieces;
 pub mod qrc;
@@ -34,7 +35,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 22;
+pub const DISPATCHER_VERSION: u32 = 23;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -45,8 +46,9 @@ pub const DISPATCHER_VERSION: u32 = 22;
 /// update service starts at boot, 19 switches automatic updates on and off, and 20 does it while the interface is
 /// stopped, so the interface reads the new setting as it starts again, and 21 says what each client's config.qml
 /// holds (its address and its token's sha256), so the server can tell whether it still accepts it, and 22 runs
-/// Vellum for the package manager (its state read from its files, and add, del and upgrade under the guard).
-pub const CURRENT_DISPATCHER: u32 = 22;
+/// Vellum for the package manager (its state read from its files, and add, del and upgrade under the guard), and 23
+/// installs and removes rm-convert, the converter on the tablet.
+pub const CURRENT_DISPATCHER: u32 = 23;
 /// The dispatcher that runs Vellum.
 pub const VELLUM_DISPATCHER: u32 = 22;
 /// How long a Vellum action that writes may take: a package of some MB over the tablet's Wi-Fi.
@@ -283,6 +285,11 @@ pub enum Action {
     UpdatesOff,
     /// Automatic updates on again: `AutoUpdate=true`, and the update service started.
     UpdatesOn,
+    /// rm-convert, the converter on the tablet: its program, xovi's start hook that runs it, and the Convert entry,
+    /// then the interface restarted through xovi's start, which starts it.
+    InstallConverter,
+    /// rm-convert taken off the tablet: the three files, its unit stopped, the interface restarted.
+    RemoveConverter,
     /// One client's config.qml written again with this server's address and a new token, the interface restarted
     /// so the client reads it, and the file checked: the one click that repairs a refused token.
     RepairConfig,
@@ -377,6 +384,8 @@ impl Action {
             "updates-off" => Some(Action::UpdatesOff),
             "updates-on" => Some(Action::UpdatesOn),
             "repair-config" => Some(Action::RepairConfig),
+            "install-converter" => Some(Action::InstallConverter),
+            "remove-converter" => Some(Action::RemoveConverter),
             _ => None,
         }
     }
@@ -395,6 +404,8 @@ impl Action {
             Action::UpdatesOff => "updates-off",
             Action::UpdatesOn => "updates-on",
             Action::RepairConfig => "repair-config",
+            Action::InstallConverter => "install-converter",
+            Action::RemoveConverter => "remove-converter",
         }
     }
 
@@ -405,6 +416,7 @@ impl Action {
             Action::Reapply => Some("proxy"),
             Action::InstallObsidian => Some("obsidian"),
             Action::InstallPaprika => Some("paprika"),
+            Action::InstallConverter => Some("converter"),
             _ => None,
         }
     }
@@ -424,6 +436,7 @@ impl Action {
             Action::InstallPatches | Action::Pair => 15,
             Action::UpdatesOff | Action::UpdatesOn => 20,
             Action::RepairConfig => CONFIGS_DISPATCHER,
+            Action::InstallConverter | Action::RemoveConverter => 23,
         }
     }
 
@@ -474,6 +487,25 @@ impl Action {
             Action::Restart => Plan {
                 action: self.name(),
                 steps: vec![Step::Restart { what: "the tablet's interface restarts; the screen goes blank for a moment".into() }],
+            },
+            Action::InstallConverter => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Write { path: converter::TABLET_PROGRAM.into(), what: "rm-convert, the converter, from this server's image".into() },
+                    Step::Write { path: converter::TABLET_HOOK.into(), what: "xovi's start hook, which runs it as a unit that is gone at the next boot".into() },
+                    Step::Write { path: converter::TABLET_PATCH.into(), what: "the Convert entry of a document's More menu".into() },
+                    Step::Restart { what: "the interface restarts through xovi's start, which starts the converter; refused while it fails by itself".into() },
+                ],
+            },
+            Action::RemoveConverter => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Remove { path: converter::TABLET_PATCH.into(), what: "the Convert entry".into() },
+                    Step::Remove { path: converter::TABLET_HOOK.into(), what: "xovi's start hook".into() },
+                    Step::Remove { path: converter::TABLET_PROGRAM.into(), what: "the program; the documents it kept stay".into() },
+                    Step::Run { command: "systemctl stop rm-convert".into(), what: "the converter stops".into() },
+                    Step::Restart { what: "the interface restarts without the Convert entry".into() },
+                ],
             },
             Action::RepairConfig => Plan {
                 action: self.name(),
@@ -1582,6 +1614,24 @@ impl Links {
                     }
                     let mods = read.get("mods").copied().unwrap_or("");
                     Ok(serde_json::json!({ "autoupdate": word, "engine": read.get("engine").unwrap_or(&"unknown"), "backup": read.get("backup").unwrap_or(&""), "restarted": true, "mods": mods == "yes" || mods == "none" }))
+                }
+                Action::InstallConverter => {
+                    steady(&mut conn).await?;
+                    let program = converter::program().ok_or_else(|| LinkError::Refused("this server's image has no rm-convert".into()))?;
+                    client_file(&mut conn, "rm-convert/rm-convert", &program).await?;
+                    client_file(&mut conn, "rm-convert/rm-convert.sh", converter::HOOK.as_bytes()).await?;
+                    client_file(&mut conn, "rm-convert/rm-convert-3.29.qmd", converter::PATCH.as_bytes()).await?;
+                    let mods = restart(&mut conn, "rm-convert is installed").await?;
+                    Ok(serde_json::json!({ "converter": converter::sum().map(|s| s[..8].to_string()), "mods": mods }))
+                }
+                Action::RemoveConverter => {
+                    steady(&mut conn).await?;
+                    let out = conn.run("converter-remove", b"").await?;
+                    if out.code != Some(0) || !out.stdout.starts_with("homecloud-link removed") {
+                        return Err(LinkError::Failed(format!("the tablet did not remove rm-convert: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))));
+                    }
+                    let mods = restart(&mut conn, "rm-convert is removed").await?;
+                    Ok(serde_json::json!({ "removed": true, "mods": mods }))
                 }
                 Action::RepairConfig => {
                     let client = input.client.as_str();

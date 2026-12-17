@@ -543,6 +543,19 @@ with sync_playwright() as p:
     check(len(repaired) == 1 and repaired[0].endswith("client=rmpaprika"), "Repair is one click and names the client: %s" % repaired)
     page.unroute("**/actions/repair-config*")
     mine.pop("configs")
+    # the converter on the tablet: Install while it is not there, a quiet Remove once it is, and what it needs
+    mine["pieces"]["converter"] = {"state": "none", "pinned": "07b208e5"}
+    page.reload()
+    convert = page.locator(".state-row:not(.folder-row)", has=page.locator("strong", has_text="Convert"))
+    convert.wait_for(timeout=15000)
+    check(convert.get_by_role("button", name="Install", exact=True).count() == 1 and convert.get_by_role("button", name="Remove").count() == 0, "Convert not installed: Install, no Remove")
+    mine["pieces"]["converter"] = {"state": "current", "installed": "07b208e5", "pinned": "07b208e5"}
+    mine["system"] = {"os": "3.29.1.0", "webui": "false", "converter": "active"}
+    page.reload()
+    page.get_by_text("Needs the USB web interface on").wait_for(timeout=15000)
+    check(marks("Convert") == ["Installed"] and convert.locator("button.quiet", has_text="Remove").count() == 1, "Convert installed: Installed, a quiet Remove, and the one thing it needs said")
+    del mine["pieces"]["converter"]
+    del mine["system"]
     # a software update since: the patches are for another software, and templates fetched before may have changed
     mine.update({"version": "3.30.0.1", "fits": False, "patchesFor": "3.29", "templatesStale": True, "fontsStale": False})
     page.reload()

@@ -430,6 +430,8 @@ async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((devic
                 Action::Restart => "done: the interface restarted".to_string(),
                 Action::Pair => format!("done: {} patches, a pairing code and the cloud proxy", result["written"].as_array().map_or(0, Vec::len)),
                 Action::Reapply => "done: the cloud proxy".to_string(),
+                Action::InstallConverter => format!("done: rm-convert {}", result["converter"].as_str().unwrap_or("")),
+                Action::RemoveConverter => "done: rm-convert removed".to_string(),
                 Action::InstallTripletap => format!("done: triple-tap {}", super::tripletap::VERSION),
                 Action::InstallObsidian => format!("done: rMObsidian's menu entry {}", result["obsidian"].as_str().unwrap_or("")),
                 Action::InstallPaprika => format!("done: rMPaprika {}", result["paprika"].as_str().unwrap_or("")),

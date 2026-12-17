@@ -27,7 +27,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=22
+dispatcher=23
 
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
 # reset before each start the link causes, so the link's own starts never reach that limit
@@ -297,16 +297,23 @@ case $action in
             rmobsidian/config.qml | rmpaprika/config.qml | homecloud/config.qml) to=/home/root/.config/$arg ;;
             rmpaprika/manifest.json | rmpaprika/icon.png | rmpaprika/resources.rcc) to=$appload/$arg ;;
             rmpaprika/rmpaprika.qml) to=/home/root/.local/share/$arg ;;
+            # rm-convert, the converter: its program (at most 32 MB), xovi's start hook and the Convert entry
+            rm-convert/rm-convert) to=/home/root/rm-convert/rm-convert ;;
+            rm-convert/rm-convert.sh) to=/home/root/xovi/scripts/post-start/rm-convert.sh ;;
+            rm-convert/rm-convert-3.29.qmd) to=$xovi/rm-convert-3.29.qmd ;;
             *) echo "homecloud-link: not a file of the integrations" >&2; exit 2 ;;
         esac
+        most=1048576
+        [ "$arg" = rm-convert/rm-convert ] && most=33554432
         case $to in
             "$xovi"/*) [ -d "$xovi" ] || { echo "homecloud-link: xovi with qt-resource-rebuilder is not installed" >&2; exit 1; } ;;
             "$appload"/*) [ -d "$appload" ] || { echo "homecloud-link: AppLoad is not installed" >&2; exit 1; } ;;
         esac
         mkdir -p "${to%/*}"
-        receive "$to" 1048576 "$want"
+        receive "$to" "$most" "$want"
         case $arg in
             */config.qml) chmod 600 "$to.homecloud" ;;
+            rm-convert/rm-convert | rm-convert/rm-convert.sh) chmod 755 "$to.homecloud" ;;
         esac
         mv "$to.homecloud" "$to"
         echo "homecloud-link written $to"
@@ -319,6 +326,14 @@ case $action in
             *) echo "homecloud-link: not a file the link removes" >&2; exit 2 ;;
         esac
         echo "homecloud-link removed $arg"
+        ;;
+    converter-remove)
+        # rm-convert taken off: the Convert entry, the start hook and the program, then its unit stopped; the
+        # documents it kept in /home/root/rm-convert stay. The interface restarts afterwards, from the server.
+        rm -f "$xovi/rm-convert-3.29.qmd" /home/root/xovi/scripts/post-start/rm-convert.sh /home/root/rm-convert/rm-convert
+        systemctl stop rm-convert 2>/dev/null
+        systemctl reset-failed rm-convert 2>/dev/null
+        echo "homecloud-link removed rm-convert"
         ;;
     updates)
         # automatic updates on or off, on the owner's own press: the AutoUpdate line of xochitl.conf under [General]
@@ -436,7 +451,8 @@ case $action in
             "xoviversion=$(ver xovi) qrr=$(has /home/root/xovi/extensions.d/qt-resource-rebuilder.so)" \
             "qrrversion=$(ver qt-resource-rebuilder) appload=$(has /home/root/xovi/extensions.d/appload.so)" \
             "apploadversion=$(ver appload) hashtab=$(has "$xovi/hashtab") vellum=$(has /home/root/.vellum/bin/vellum)" \
-            "vellumversion=$(ver vellum) vellumos=${vellumos:-} hashtabhead=$head"
+            "vellumversion=$(ver vellum) vellumos=${vellumos:-} hashtabhead=$head" \
+            "converter=$(systemctl is-active rm-convert 2>/dev/null || true) webui=$(sed -n 's/^WebInterfaceEnabled=//p' "$conf" 2>/dev/null | head -n 1)"
         ;;
     pieces)
         # what is installed of each piece the link puts on the tablet, as name=value: the sha256 of its main file,
@@ -446,7 +462,8 @@ case $action in
         systemctl is-enabled --quiet xovi-tripletap.service 2>/dev/null || v=
         echo "homecloud-link pieces homecloud=$(sum "$xovi/homecloud-3.29.qmd") pairing=$(sum "$xovi/pairing-3.29.qmd")" \
             "rmobsidian=$(sum "$xovi/rmobsidian-3.29.qmd") rmpaprika=$(sum "$appload/rmpaprika/manifest.json")" \
-            "sidebar=$(sum "$xovi/rmpaprika-sidebar-3.29.qmd") installer=$(sum "$proxy") tripletap=${v:-none}"
+            "sidebar=$(sum "$xovi/rmpaprika-sidebar-3.29.qmd") installer=$(sum "$proxy") tripletap=${v:-none}" \
+            "converter=$(sum /home/root/rm-convert/rm-convert)"
         ;;
     configs)
         # each client's config.qml as the tablet has it, for the server to check against what it accepts: the address
