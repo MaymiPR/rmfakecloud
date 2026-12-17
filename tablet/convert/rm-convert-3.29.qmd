@@ -5,8 +5,11 @@
 ; interface and keeps the replaced one whole in /home/root/rm-convert/kept; this entry then moves the replaced
 ; documents to the trash, as the trash button does, and only when the selection is still the documents it asked for.
 ;
-; When the program does not answer, the convert goes to the server instead, as before, if rMObsidian's menu patch
-; and its config.qml are there; else a notice says the converter is not running.
+; With rMObsidian's menu patch and its config.qml, the server is asked first which documents it converts itself: the
+; notes sent from the vault, whose convert changes the note, and the documents it keeps the other form of. Those go
+; to the server as before, the others to the program. The program keeps the list, so with no Wi-Fi the last one
+; counts. When the program does not answer, every convert goes to the server; without rMObsidian a notice says the
+; converter is not running.
 ;
 ; Several documents: with the server's Home cloud patch (homecloud-3.29.qmd), which reads the selection. Without
 ; it the entry works on one held document.
@@ -34,6 +37,19 @@ AFFECT /qml/device/view/navigator/ActionHeader.qml
                 height: 0
 
                 property bool busy: false
+                // rMObsidian's settings (its server's address and token), read once; null without them
+                property var obsidian: null
+                property bool looked: false
+
+                // how long the server is given to say which documents it converts itself
+                Timer {
+                    id: rmConvertPatience
+                    interval: 3000
+                    property var then: null
+                    onTriggered: {
+                        if (then) then();
+                    }
+                }
 
                 function tell(text) {
                     try {
@@ -45,12 +61,81 @@ AFFECT /qml/device/view/navigator/ActionHeader.qml
                 function plain(id) {
                     return String(id).replace(/[{}]/g, "");
                 }
+                function server() {
+                    if (looked) return obsidian;
+                    looked = true;
+                    try {
+                        var component = Qt.createComponent("file:///home/root/.config/rmobsidian/config.qml");
+                        if (component.status === Component.Ready) {
+                            var made = component.createObject(rmConvertJobs);
+                            if (made && made.url && made.token) obsidian = made;
+                        }
+                    } catch (e) {}
+                    return obsidian;
+                }
 
                 // Converts the documents: to is the form they become ("pdf" or "notebook"). Answers what the entry
-                // shows, "" when the program was asked.
+                // shows, "" when the convert is under way.
+                //
+                // With rMObsidian set up, its server is asked first which documents it converts itself: the notes
+                // sent from the vault, whose convert changes the note, and the documents it keeps the other form
+                // of. The program is told and keeps the list, so with no Wi-Fi the last list counts. A server from
+                // before this question converts everything itself, as it did.
                 function convert(ids, to) {
                     if (busy) return qsTr("Still busy with the last ones");
                     busy = true;
+                    var s = server();
+                    if (!s) {
+                        ask(ids, to);
+                        return "";
+                    }
+                    var gone = false;
+                    var go = function () {
+                        if (gone) return;
+                        gone = true;
+                        rmConvertPatience.stop();
+                        ask(ids, to);
+                    };
+                    var xhr = new XMLHttpRequest();
+                    rmConvertPatience.then = function () {
+                        console.log("rm-convert: the server did not say in time which documents are its own; the last list counts");
+                        go();
+                        try { xhr.abort(); } catch (e) {}
+                    };
+                    xhr.onreadystatechange = function () {
+                        if (xhr.readyState !== XMLHttpRequest.DONE || gone) return;
+                        if (xhr.status === 404) {
+                            gone = true;
+                            rmConvertPatience.stop();
+                            busy = false;
+                            away(ids, to, "");
+                            return;
+                        }
+                        var list = null;
+                        if (xhr.status === 200) {
+                            try { list = JSON.parse(xhr.responseText).ids; } catch (e) {}
+                        }
+                        if (!list) {
+                            go();
+                            return;
+                        }
+                        var told = new XMLHttpRequest();
+                        told.onreadystatechange = function () {
+                            if (told.readyState === XMLHttpRequest.DONE) go();
+                        };
+                        told.open("POST", "http://127.0.0.1:7391/server-held");
+                        told.setRequestHeader("Content-Type", "application/json");
+                        told.send(JSON.stringify({ "ids": list }));
+                    };
+                    xhr.open("GET", String(s.url) + "/api/converts");
+                    xhr.setRequestHeader("Authorization", "Bearer " + String(s.token));
+                    xhr.send();
+                    rmConvertPatience.restart();
+                    return "";
+                }
+
+                // Asks the program for the documents.
+                function ask(ids, to) {
                     var asked = [];
                     for (var i = 0; i < ids.length; i++) asked.push(plain(ids[i]));
                     var xhr = new XMLHttpRequest();
@@ -59,7 +144,7 @@ AFFECT /qml/device/view/navigator/ActionHeader.qml
                         busy = false;
                         if (xhr.status !== 200) {
                             console.log("rm-convert: the program did not answer (" + xhr.status + ")");
-                            away(ids, to);
+                            away(ids, to, qsTr("The converter is not running; restart the interface from the tablet's page"));
                             return;
                         }
                         var answer = null;
@@ -71,18 +156,18 @@ AFFECT /qml/device/view/navigator/ActionHeader.qml
                             return;
                         }
                         console.log("rm-convert: " + answer.converted + " of " + ids.length + " converted in " + answer.ms + " ms");
-                        finish(ids, answer.results);
+                        finish(ids, to, answer.results);
                     };
                     xhr.open("POST", "http://127.0.0.1:7391/convert");
                     xhr.setRequestHeader("Content-Type", "application/json");
                     xhr.send(JSON.stringify({ "ids": asked, "to": to }));
-                    return "";
                 }
 
-                // After the program's answer: the replaced documents go to the trash, and one notice says what
-                // became of the documents.
-                function finish(ids, results) {
+                // After the program's answer: the replaced documents go to the trash, one notice says what became
+                // of the documents the program had, and the server gets the ones that are its own.
+                function finish(ids, to, results) {
                     var good = [];
+                    var theirs = [];
                     var same = 0;
                     var bad = 0;
                     var reason = "";
@@ -90,21 +175,27 @@ AFFECT /qml/device/view/navigator/ActionHeader.qml
                         var r = results[i];
                         if (r && r.ok && r.changed) good.push(ids[i]);
                         else if (r && r.ok) same++;
+                        else if (r && r.server) theirs.push(ids[i]);
                         else {
                             bad++;
                             if (!reason && r && r.error) reason = String(r.error);
                         }
                     }
+                    var here = ids.length - theirs.length;
                     var gone = good.length > 0 && replaced(ids, good);
                     var kept = good.length > 0 && !gone ? qsTr("; the replaced documents stay in My files") : "";
-                    if (ids.length === 1) {
+                    if (here === 1) {
                         if (bad) tell(qsTr("Not converted: ") + reason);
                         else if (same) tell(qsTr("Nothing to convert"));
                         else tell(qsTr("Converted") + kept);
-                    } else if (bad) {
+                    } else if (here > 1 && bad) {
                         tell(qsTr("%1 converted, %2 not: ").arg(good.length).arg(bad) + reason + kept);
-                    } else {
+                    } else if (here > 1) {
                         tell(qsTr("%1 converted").arg(good.length) + kept);
+                    }
+                    if (theirs.length) {
+                        away(theirs, to, qsTr("Not converted: rMObsidian's menu patch is missing"));
+                        return;
                     }
                     // leave the hold bar
                     try { actionHeader.cancel(); } catch (e) {}
@@ -136,26 +227,23 @@ AFFECT /qml/device/view/navigator/ActionHeader.qml
                     }
                 }
 
-                // The program does not answer: the server converts, as before, when rMObsidian's patch and its
-                // config.qml are there.
-                function away(ids, to) {
+                // The server converts these, with rMObsidian's patch: the documents that are the server's own, and
+                // every document when the program does not answer. missing is said when that cannot be done.
+                function away(ids, to, missing) {
                     try {
-                        var component = Qt.createComponent("file:///home/root/.config/rmobsidian/config.qml");
-                        if (component.status === Component.Ready) {
-                            var settings = component.createObject(rmConvertJobs);
-                            if (settings && settings.url && settings.token) {
-                                var said = rmObsidianJobs.convert(ids, to, settings);
-                                if (said) tell(said);
-                                else {
-                                    try { actionHeader.cancel(); } catch (e2) {}
-                                }
-                                return;
+                        var s = server();
+                        if (s) {
+                            var said = rmObsidianJobs.convert(ids, to, s);
+                            if (said) tell(said);
+                            else {
+                                try { actionHeader.cancel(); } catch (e2) {}
                             }
+                            return;
                         }
                     } catch (e) {
-                        console.log("rm-convert: the server was not asked either: " + e);
+                        console.log("rm-convert: the server was not asked: " + e);
                     }
-                    tell(qsTr("The converter is not running; restart the interface from the tablet's page"));
+                    tell(missing ? missing : qsTr("Not converted: the server does not answer"));
                 }
             }
         }

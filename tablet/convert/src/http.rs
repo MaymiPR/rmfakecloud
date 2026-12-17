@@ -72,6 +72,18 @@ fn answer(mut stream: TcpStream, places: &Places, busy: &Mutex<()>) -> Result<()
             };
             reply(&mut stream, 200, &out)
         }
+        // what the menu last heard from a server: the documents that server converts itself
+        ("POST", "/server-held") => {
+            let told: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let Some(ids) = told.get("ids").and_then(|i| i.as_array()) else {
+                return reply(&mut stream, 400, &serde_json::json!({"error": "no list was sent"}));
+            };
+            let ids: Vec<String> = ids.iter().filter_map(|i| i.as_str().map(str::to_string)).collect();
+            match work::set_server_held(places, &ids) {
+                Ok(()) => reply(&mut stream, 200, &serde_json::json!({"ok": true, "held": ids.len()})),
+                Err(e) => reply(&mut stream, 500, &serde_json::json!({"error": format!("{e:#}")})),
+            }
+        }
         _ => reply(&mut stream, 404, &serde_json::json!({"error": "not found"})),
     }
 }

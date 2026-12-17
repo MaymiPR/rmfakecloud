@@ -41,7 +41,7 @@ pub fn convert_all(places: &Places, ids: &[String], to: &str) -> Value {
         .iter()
         .map(|id| match convert(places, id, to) {
             Ok(done) => {
-                println!("rm-convert: document {id}: {}", done["said"].as_str().unwrap_or(""));
+                println!("rm-convert: document {id}: {}", done["said"].as_str().or(done["error"].as_str()).unwrap_or(""));
                 done
             }
             Err(e) => {
@@ -53,6 +53,19 @@ pub fn convert_all(places: &Places, ids: &[String], to: &str) -> Value {
     let done = results.iter().filter(|r| r["ok"] == true && r["changed"] == true).count();
     println!("rm-convert: {done} of {} converted in {} ms", ids.len(), started.elapsed().as_millis());
     json!({"results": results, "converted": done, "ms": started.elapsed().as_millis() as u64})
+}
+
+/// The documents a server converts itself (notes sent from a vault, documents it keeps the other form of), as the
+/// menu last heard it from the server. This program leaves them alone, so the menu sends them to the server; kept
+/// in a file, so it is known with no Wi-Fi too.
+pub fn set_server_held(places: &Places, ids: &[String]) -> Result<()> {
+    let ids: Vec<&String> = ids.iter().filter(|i| valid_id(i)).collect();
+    write_whole(&places.home.join("server-held.json"), &serde_json::to_vec(&json!({"ids": ids}))?)
+}
+
+fn server_held(places: &Places, id: &str) -> bool {
+    let list: Option<Value> = std::fs::read(places.home.join("server-held.json")).ok().and_then(|d| serde_json::from_slice(&d).ok());
+    list.is_some_and(|l| l["ids"].as_array().is_some_and(|a| a.iter().any(|i| i == id)))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -142,6 +155,9 @@ fn now_millis() -> String {
 fn convert(places: &Places, id: &str, to: &str) -> Result<Value> {
     if !valid_id(id) {
         bail!("\"{id}\" is not a document's id");
+    }
+    if server_held(places, id) {
+        return Ok(json!({"id": id, "ok": false, "server": true, "error": "this document is converted by the server"}));
     }
     let files = read_doc(&places.store, id)?;
     let meta = json_of(&files, &format!("{id}.metadata")).ok_or_else(|| anyhow!("the tablet has no such document"))?;
@@ -325,6 +341,21 @@ mod tests {
         let errors: Vec<&str> = out["results"].as_array().unwrap().iter().map(|r| r["error"].as_str().unwrap()).collect();
         assert!(errors[0].contains("cloud only") && errors[1].contains("folder") && errors[2].contains("not a document's id") && errors[3].contains("no such document"), "{errors:?}");
         assert!(!p.home.join("kept").exists());
+    }
+
+    #[test]
+    fn a_document_the_server_converts_is_left_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = places(dir.path());
+        put_pdf(&p, "eeee-1", "Note");
+        put_pdf(&p, "ffff-1", "Plain");
+        set_server_held(&p, &["eeee-1".into(), "../no".into()]).unwrap();
+        let out = convert_all(&p, &["eeee-1".into(), "ffff-1".into()], "notebook");
+        assert_eq!((out["results"][0]["ok"].as_bool(), out["results"][0]["server"].as_bool()), (Some(false), Some(true)), "{out}");
+        assert_eq!(out["results"][1]["changed"], true, "{out}");
+        assert_eq!(out["converted"], 1);
+        set_server_held(&p, &[]).unwrap();
+        assert_eq!(convert_all(&p, &["eeee-1".into()], "notebook")["results"][0]["changed"], true);
     }
 
     #[test]

@@ -25,6 +25,15 @@ other in one go; reading a selection of several needs the server's Home cloud pa
 The new document appears in the same folder under the same name, and the replaced one goes to the reMarkable's
 trash. The reMarkable's normal sync carries both changes to the cloud afterwards.
 
+## With an Obsidian vault
+
+Some documents are the server's to convert: a note sent from the vault, whose convert changes the note itself, and a
+document the server converted before and keeps the other form of. With rMObsidian's menu patch set up, the
+**Convert** entry asks the server which documents those are (`GET /obsidian/api/converts`), sends them to the
+server as before, and gives the others to the program. The program keeps the list it was told last, so with no
+Wi-Fi the last list counts; a note sent since then is the one case to convert with Wi-Fi on. A server from before
+this question converts every document itself.
+
 ## What it needs
 
 - **USB web interface** switched on (Settings, Storage). The program hands the new document to the reMarkable's
