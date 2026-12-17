@@ -805,6 +805,11 @@ async fn create_integration(State(app): State<S>, web: Web, body: Bytes) -> Resp
     if int.provider == integrations::OBSIDIAN_FILES || integrations::RETIRED.contains(&int.provider.as_str()) {
         return bad_req("the Obsidian page lists the vault under Import files; Send to vault puts pages into it");
     }
+    if int.provider == integrations::SMB {
+        if let Err(e) = crate::smb::validate(&int) {
+            return bad_req(e);
+        }
+    }
     let mut user = match load_user(&app, &web) {
         Ok(u) => u,
         Err(r) => return r,
@@ -852,6 +857,15 @@ async fn update_integration(State(app): State<S>, web: Web, Path(intid): Path<St
         int.refreshtoken = std::mem::take(&mut slot.refreshtoken);
         int.accesstoken = std::mem::take(&mut slot.accesstoken);
         integrations::cloud::forget(&web.uid, &int.id);
+    }
+    if int.provider == integrations::SMB {
+        // the web ui never has the password: an empty one keeps the saved one
+        if int.password.is_empty() && slot.provider == integrations::SMB {
+            int.password = std::mem::take(&mut slot.password);
+        }
+        if let Err(e) = crate::smb::validate(&int) {
+            return bad_req(e);
+        }
     }
     *slot = int.clone();
     match app.st.update_user(&user) {

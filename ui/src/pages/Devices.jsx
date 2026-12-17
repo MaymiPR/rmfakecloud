@@ -11,9 +11,9 @@ import { ago } from "../ui/time";
 import { NameDialog } from "./documents/dialogs";
 import { useTabletBusy } from "../ui/tabletBusy";
 import { copy, useTablet } from "../ui/clientFiles";
-import { Group, Mark, Row, StatusDot, TabletField, TABLET_HELP, TERMINAL_WHERE } from "../ui/integration";
+import { Folder, Group, Mark, Row, StateRow, StatusDot, summarize, TabletField, TABLET_HELP, TERMINAL_WHERE, useFolders } from "../ui/integration";
 import useWhileVisible from "../ui/useWhileVisible";
-import PieceRow, { UpdateDot } from "../ui/PieceRow";
+import PieceRow, { pieceMark, UpdateDot } from "../ui/PieceRow";
 
 // The other ways to connect, tucked away behind one row of the Devices page: pairing with a code, and setting a
 // tablet up from a computer with the setup script. One of the two is open at a time, none at first; opening one makes
@@ -337,7 +337,14 @@ function UnpairedPage({ link, onLinks, onPair }) {
 
 // What the tablet's interface runs, as the last read found it: the mods and what they need, each a word with its
 // colour. A row shows only what the tablet has; before anything is read, only triple-tap is shown.
-function Interface({ link, busy, onTripletap }) {
+// The clients whose config.qml the link writes, by the name the pages give them.
+const CLIENTS = [
+  { client: "homecloud", name: "Home cloud page" },
+  { client: "rmobsidian", name: "Send to vault" },
+  { client: "rmpaprika", name: "rMPaprika app" },
+];
+
+function interfaceRows(link) {
   const sys = link.system || {};
   const v = (name) => (sys[`${name}version`] || "").replace(/-r\d+$/, "");
   const ver = (name) => (v(name) ? `Version ${v(name)}.` : "");
@@ -347,89 +354,90 @@ function Interface({ link, busy, onTripletap }) {
     if (sys.os && sys.hashtabos !== sys.os) return ["warn", "Rebuild", `Built for ${sys.hashtabos}; the tablet runs ${sys.os}.`];
     return ["good", "Matches", `Built for ${sys.hashtabos}.`];
   };
-  const [tone, word, why] = sys.qrr === "yes" ? table() : [];
   const vellumBehind = sys.vellumos && sys.os && sys.vellumos !== sys.os;
-  return (
-    <Group heading="Interface">
-      {sys.xovi === "yes" && (
-        <Row name="Mods" desc={sys.mods === "yes" ? `xovi ${v("xovi")}`.trim() : "Triple-press the power button to start them."}>
-          {sys.mods === "yes" ? <Mark tone="good">Running</Mark> : sys.mods === "no" ? <Mark tone="bad">Not running</Mark> : <Mark>Interface stopped</Mark>}
-        </Row>
-      )}
-      {sys.qrr === "yes" && <Row name="Hash table" desc={why}><Mark tone={tone}>{word}</Mark></Row>}
-      {sys.qrr === "yes" && <Row name="qt-resource-rebuilder" desc={ver("qrr")}><Mark tone="good">Installed</Mark></Row>}
-      {sys.appload === "yes" && <Row name="AppLoad" desc={ver("appload")}><Mark tone="good">Installed</Mark></Row>}
-      {sys.vellum === "yes" && (
-        <Row name="Vellum" desc={vellumBehind ? `Set up on ${sys.vellumos}: run vellum upgrade on the tablet.` : ver("vellum")}>
-          {vellumBehind ? <Mark tone="warn">Upgrade</Mark> : <Mark tone="good">Installed</Mark>}
-        </Row>
-      )}
-      <PieceRow name="Triple-tap" piece={link.pieces?.tripletap} desc="Triple-press the power button to bring the mods back." button="Install triple-tap" busy={busy} onRun={onTripletap} />
-    </Group>
-  );
+  const rows = [];
+  if (sys.xovi === "yes") {
+    rows.push({
+      name: "Mods",
+      desc: sys.mods === "yes" ? `xovi ${v("xovi")}`.trim() : "Triple-press the power button to start them.",
+      ...(sys.mods === "yes" ? { tone: "good", word: "Running" } : sys.mods === "no" ? { tone: "bad", word: "Not running", brief: "Mods not running" } : { tone: "unknown", word: "Interface stopped" }),
+    });
+  }
+  if (sys.qrr === "yes") {
+    const [tone, word, why] = table();
+    rows.push({ name: "Hash table", desc: why, tone, word });
+    rows.push({ name: "qt-resource-rebuilder", desc: ver("qrr"), tone: "good", word: "Installed" });
+  }
+  if (sys.appload === "yes") rows.push({ name: "AppLoad", desc: ver("appload"), tone: "good", word: "Installed" });
+  if (sys.vellum === "yes") {
+    rows.push(vellumBehind
+      ? { name: "Vellum", desc: `Set up on ${sys.vellumos}: run vellum upgrade on the tablet.`, tone: "warn", word: "Upgrade" }
+      : { name: "Vellum", desc: ver("vellum"), tone: "good", word: "Installed" });
+  }
+  return rows;
 }
 
-// The tablet's system, read only: an update waiting, automatic updates, the boot slot. Shown once it is read.
-function OsGroup({ system, busy, onUpdates }) {
-  const sys = system || {};
-  if (!sys.os) return null;
+// The tablet's system, read only but for the switch: the software, automatic updates, an update waiting, the boot
+// slot. Shown once it is read.
+function osRows(link) {
+  const sys = link.system || {};
+  const rows = [{
+    name: "Software",
+    desc: link.fits === false ? misfit(link) : "",
+    tone: link.fits === false ? "warn" : "good",
+    word: link.version || "Not read",
+  }];
+  if (!sys.os) return rows;
   const part = (p) => (p || "").replace(/^\/dev\//, "");
   // the tablet's own switch stops or starts the update service at once, and writes its settings file later: a
   // service that does not run says off before the file does
   const off = sys.autoupdate === "off" || (!!sys.engine && sys.engine !== "active");
-  return (
-    <Group heading="OS">
-      {sys.pending && (
-        <Row name="Update" desc={sys.pending === "1" ? "Installs at the next restart." : ""}>
-          {sys.pending === "1" ? <Mark tone="warn">Waiting</Mark> : <Mark tone="good">None waiting</Mark>}
-        </Row>
-      )}
-      <Row name="Automatic updates" desc={sys.autoupdate === "off" && sys.engine === "active" ? "The update service still runs." : ""}>
-        <Mark tone={sys.autoupdate === "off" && sys.engine === "active" ? "warn" : "good"}>{off ? "Off" : "On"}</Mark>
-        {onUpdates && <button className="btn" disabled={busy} onClick={() => onUpdates(!off)}>{off ? "Turn on" : "Turn off"}</button>}
-      </Row>
-      {sys.active && (
-        <Row name="Boot slot" desc={sys.next && sys.next !== sys.active ? `The next start uses ${part(sys.next)}.` : "The next start uses the same."}>
-          <span className="mark">{part(sys.active)}</span>
-        </Row>
-      )}
-    </Group>
-  );
+  const stillRuns = sys.autoupdate === "off" && sys.engine === "active";
+  rows.push({ name: "Automatic updates", desc: stillRuns ? "The update service still runs." : "", tone: stillRuns ? "warn" : "good", word: off ? "Off" : "On", off });
+  if (sys.pending) {
+    rows.push(sys.pending === "1"
+      ? { name: "Update", desc: "Installs at the next restart.", tone: "warn", word: "Waiting", brief: "Update waiting" }
+      : { name: "Update", desc: "", tone: "good", word: "None waiting" });
+  }
+  if (sys.active) {
+    rows.push({ name: "Boot slot", desc: sys.next && sys.next !== sys.active ? `The next start uses ${part(sys.next)}.` : "The next start uses the same.", tone: "unknown", word: part(sys.active) });
+  }
+  return rows;
 }
 
 // The link as the last read found it, a word with its colour: linked, not reachable (asleep or away), or to be linked
-// again; the button beside it reads the tablet now.
-function LinkState({ link, busy, onRead, onLink }) {
-  const [tone, word, why] = {
-    ok: ["good", "Linked", ""],
-    unreachable: ["unknown", "Not reachable", "Asleep or away; read again once it answers."],
-    relink: ["warn", "Link again", "The tablet no longer takes this server's key."],
-    error: ["bad", "Error", ""],
-  }[link.reach] || ["unknown", "Reading", ""];
+// again.
+const linkMark = (link) => ({
+  ok: ["good", "Linked", ""],
+  unreachable: ["unknown", "Not reachable", "Asleep or away; read again once it answers."],
+  relink: ["warn", "Link again", "The tablet no longer takes this server's key."],
+  error: ["bad", "Error", ""],
+}[link.reach] || ["unknown", "Reading", ""]);
+
+// Templates or fonts: on the server (green, a quiet Fetch again), fetched from an older software (yellow), or none
+// yet (yellow, Fetch). `held`: how many the server has, fetched from a tablet or added in the web ui; any of them is
+// enough, unless the ones fetched from this tablet came from another OS.
+function fetchRow({ name, fetched, held, stale }) {
+  const have = !stale && (fetched || held > 0);
+  const what = name.toLowerCase();
+  return {
+    name,
+    have,
+    desc: stale ? "The tablet's OS changed." : held > 0 ? `${held} ${held === 1 ? what.replace(/s$/, "") : what}.` : have ? "" : `Copies the tablet's ${what} here.`,
+    tone: stale || !have ? "warn" : "good",
+    word: stale ? "Outdated" : have ? "On the server" : "Not fetched",
+  };
+}
+
+function FetchRow({ row, busy, disabled, onFetch }) {
   return (
-    <Row name="Tablet link" desc={why}>
-      <Mark tone={tone}>{word}</Mark>
-      {link.reach === "relink"
-        ? <button className="btn" disabled={busy} onClick={onLink}>Link again</button>
-        : <button className="btn small quiet icon" aria-label="Read the tablet now" title="Read the tablet now" disabled={busy} onClick={onRead}><Icon name="refresh" /></button>}
-    </Row>
+    <StateRow name={row.name} desc={row.desc} tone={row.tone} word={row.word}>
+      <button className={`btn${row.have ? " small quiet" : ""}`} disabled={busy || disabled} onClick={onFetch}>{row.have ? "Fetch again" : "Fetch"}</button>
+    </StateRow>
   );
 }
 
-// Templates or fonts: fetched (green, a quiet Fetch again), fetched from an older software (yellow), or not yet.
-// `held`: how many the server has, fetched from a tablet or added in the web ui; any of them is enough, unless the
-// ones fetched from this tablet came from another OS.
-function FetchRow({ name, fetched, held, stale, busy, disabled, onFetch }) {
-  const have = !stale && (fetched || held > 0);
-  const mark = stale ? <Mark tone="warn">Outdated</Mark> : have ? <Mark tone="good">On the server</Mark> : <Mark>Not fetched</Mark>;
-  const desc = stale ? "The tablet's OS changed." : held > 0 ? `${held} ${held === 1 ? name.toLowerCase().replace(/s$/, "") : name.toLowerCase()}.` : have ? "" : `Copies the tablet's ${name.toLowerCase()} here.`;
-  return (
-    <Row name={name} desc={desc}>
-      {mark}
-      <button className={`btn${have ? " small quiet" : ""}`} disabled={busy || disabled} onClick={onFetch}>{have ? "Fetch again" : "Fetch"}</button>
-    </Row>
-  );
-}
+const asSummary = (rows) => rows.map((r) => [r.tone, r.word, r.name, r.brief]);
 
 // After a software update the patches may not fit: the link's actions wait for a server made for that software.
 const misfit = (link) => `Patches are for ${link.patchesFor}; this tablet is on ${link.version}.`;
@@ -557,6 +565,14 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       .catch((e) => toast.error(e.message))
       .finally(onLinks);
   };
+  // a client's config.qml written again with a new token, the interface restarted, the file checked
+  const repair = (client, what) => {
+    toast.info(`Repairing ${what}, this takes a minute`);
+    apiService.repairTabletConfig(device.id, client)
+      .then(() => toast.success(`${what} repaired`))
+      .catch((e) => toast.error(e.message))
+      .finally(onLinks);
+  };
   const unlink = async () => {
     if (!await confirm({ title: `Unlink ${name}?`, text: "Takes this server's key off the tablet. Syncing goes on.", action: "Unlink", danger: true })) return;
     apiService.unlinkTablet(device.id)
@@ -564,6 +580,35 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       .catch((e) => toast.error(e.message))
       .finally(onLinks);
   };
+
+  // the page as folders, each one line with its state while closed; which ones are open is remembered
+  const [isOpen, toggle] = useFolders("tablet-folders");
+  const fold = (folder, rows, fine) => {
+    const [tone, word] = summarize(rows, fine);
+    return { open: isOpen(folder), onToggle: () => toggle(folder), tone, word };
+  };
+  const sync = state.mood === "ok" ? ["good", "Active"] : ["unknown", "Idle"];
+  // the header: the link's state once linked, else whether it syncs; its button reads the tablet now, or links again
+  let head = sync;
+  let headAction = null;
+  if (admin && link) {
+    head = linkMark(link);
+    headAction = link.reach === "relink"
+      ? <button className="btn" disabled={busy} onClick={() => setLinking(true)}>Link again</button>
+      : <button className="btn small quiet icon" aria-label="Read the tablet now" title="Read the tablet now" disabled={busy} onClick={readNow}><Icon name="refresh" /></button>;
+  }
+  // the integrations' clients whose token the server refuses: shown here too, each with its Repair
+  const refused = link ? CLIENTS.filter((c) => c.client !== "homecloud" && link.configs?.[c.client] && link.configs[c.client].state !== "ok") : [];
+  const patchesBroken = link?.configs?.homecloud && link.configs.homecloud.state !== "ok";
+  const cloud = link ? [[...sync, "Sync"], patchesBroken ? ["bad", "token refused", "Patches"] : [...pieceMark(link.pieces?.patches), "Patches"], [...pieceMark(link.pieces?.proxy), "Cloud proxy"],
+    ...refused.map((c) => ["bad", "token refused", c.name])] : [];
+  const iface = link ? interfaceRows(link) : [];
+  const ifaceFine = iface.some((r) => r.name === "Mods" && r.word === "Running") ? "Running" : "All set";
+  const templates = fetchRow({ name: "Templates", fetched: link?.templatesFetched, held: link?.templatesHeld, stale: link?.templatesStale });
+  const fonts = fetchRow({ name: "Fonts", fetched: link?.fontsFetched, held: link?.fontsHeld, stale: link?.fontsStale });
+  const toFetch = [templates, fonts].filter((r) => r.tone !== "good").length;
+  const os = link ? osRows(link) : [];
+  const updatesRow = os.find((r) => r.name === "Automatic updates");
 
   return (
     <div className="page ob">
@@ -576,58 +621,73 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
         </div>
       </div>
 
-      <Group heading="Overview">
-        <Row name="Sync" desc={state.title}><Mark tone={state.mood === "ok" ? "good" : "unknown"}>{state.mood === "ok" ? "Active" : "Idle"}</Mark></Row>
-        {admin && !link && (
-          <Row name="Tablet link" desc="Lets this server set up and read the tablet.">
-            <Mark>Not linked</Mark>
-            <button className="btn primary" disabled={busy} onClick={() => setLinking(true)}>Link</button>
-          </Row>
-        )}
-        {admin && link && <LinkState link={link} busy={busy} onRead={readNow} onLink={() => setLinking(true)} />}
-        {admin && link && !link.current && (
-          <PieceRow name="Link software" piece={link.pieces?.dispatcher || { state: "update", pinned: "" }} extra="Then everything below installs from here." busy={busy} onRun={() => setLinking(true)} />
-        )}
-        {admin && link && (
-          <Row name="Software" desc={link.fits === false ? misfit(link) : ""}>
-            {link.fits === false ? <Mark tone="warn">{link.version}</Mark> : <span className="mark">{link.version}</span>}
-          </Row>
-        )}
-      </Group>
-
-      {admin && link && (
-        <>
-          <Group heading="Cloud">
-            <PieceRow name="Patches" piece={link.pieces?.patches} desc="The Home cloud page and pairing." button="Install patches" busy={busy}
-              onRun={link.current && link.fits !== false ? installPatches : undefined} />
-            <PieceRow name="Cloud proxy" piece={link.pieces?.proxy} desc="Set it up again after a software update." button="Re-apply" busy={busy}
-              current="Re-apply" onRun={link.current && link.fits !== false ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
-            <FetchRow name="Templates" fetched={link.templatesFetched} held={link.templatesHeld} stale={link.templatesStale} busy={busy} disabled={link.fits === false} onFetch={fetchTemplates} />
-            <FetchRow name="Fonts" fetched={link.fontsFetched} held={link.fontsHeld} stale={link.fontsStale} busy={busy} disabled={link.fits === false} onFetch={fetchFonts} />
-          </Group>
-
-          <Interface link={link} busy={busy} onTripletap={link.current && link.fits !== false ? installTripletap : undefined} />
-          <OsGroup system={link.system} busy={busy} onUpdates={link.current && link.fits !== false ? switchUpdates : undefined} />
-        </>
-      )}
-
-      <Group heading="Device">
-        <Row name="Name" desc={device.named ? `Shown here instead of "${device.product}"` : "Shown as its model"}>
-          <button className="btn" onClick={() => setRenaming(true)}>Rename</button>
-        </Row>
-        <div className="ob-row ob-row-pair">
-          <span className="ob-row-text"><strong>Model</strong><small>{device.product || "reMarkable"}</small></span>
-          <span className="ob-row-text"><strong>Device id</strong><small><code>{device.id}</code></small></span>
+      <div className="ob-group tablet-page">
+        <div className="ob-group-rows">
+          <StateRow name={name} desc={link ? [device.product, link.version].filter(Boolean).join(", ") : state.title} tone={head[0]} word={head[1]}>
+            {headAction}
+          </StateRow>
+          {admin && !link && (
+            <StateRow name="Tablet link" desc="Lets this server set up and read the tablet." tone="unknown" word="Not linked">
+              <button className="btn primary" disabled={busy} onClick={() => setLinking(true)}>Link</button>
+            </StateRow>
+          )}
+          {admin && link && !link.current && (
+            <PieceRow name="Link software" piece={link.pieces?.dispatcher || { state: "update", pinned: "" }} extra="Then everything below installs from here." busy={busy} onRun={() => setLinking(true)} />
+          )}
+          {admin && link && (
+            <>
+              <Folder name="Cloud" {...fold("Cloud", cloud, "All set")}>
+                <StateRow name="Sync" desc={state.title} tone={sync[0]} word={sync[1]} />
+                <PieceRow name="Patches" piece={link.pieces?.patches} desc="The Home cloud page and pairing." button="Install patches" busy={busy}
+                  config={link.configs?.homecloud} onRepair={link.current ? () => repair("homecloud", "the Home cloud page") : undefined}
+                  onRun={link.current && link.fits !== false ? installPatches : undefined} />
+                <PieceRow name="Cloud proxy" piece={link.pieces?.proxy} desc="Set it up again after a software update." button="Re-apply" busy={busy}
+                  current="Re-apply" onRun={link.current && link.fits !== false ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
+                {refused.map((c) => (
+                  <PieceRow key={c.client} name={c.name} piece={{ state: "current" }} config={link.configs[c.client]} busy={busy}
+                    onRepair={link.current ? () => repair(c.client, c.name) : undefined} />
+                ))}
+              </Folder>
+              <Folder name="Interface" {...fold("Interface", [...asSummary(iface), [...pieceMark(link.pieces?.tripletap), "Triple-tap"]], ifaceFine)}>
+                {iface.map((r) => <StateRow key={r.name} name={r.name} desc={r.desc} tone={r.tone} word={r.word} />)}
+                <PieceRow name="Triple-tap" piece={link.pieces?.tripletap} desc="Triple-press the power button to bring the mods back." button="Install triple-tap" busy={busy}
+                  onRun={link.current && link.fits !== false ? installTripletap : undefined} />
+              </Folder>
+              <Folder name="Fonts and templates" open={isOpen("Fonts and templates")} onToggle={() => toggle("Fonts and templates")}
+                tone={toFetch ? "warn" : "good"} word={toFetch ? `${toFetch} to fetch` : "On the server"}>
+                <FetchRow row={templates} busy={busy} disabled={link.fits === false} onFetch={fetchTemplates} />
+                <FetchRow row={fonts} busy={busy} disabled={link.fits === false} onFetch={fetchFonts} />
+              </Folder>
+              <Folder name="OS" {...fold("OS", asSummary(os), updatesRow ? (updatesRow.off ? "Updates off" : "Updates on") : link.version)}>
+                {os.map((r) => (
+                  <StateRow key={r.name} name={r.name} desc={r.desc} tone={r.tone} word={r.word}>
+                    {r === updatesRow && link.current && link.fits !== false && (
+                      <button className="btn" disabled={busy} onClick={() => switchUpdates(!r.off)}>{r.off ? "Turn on" : "Turn off"}</button>
+                    )}
+                  </StateRow>
+                ))}
+              </Folder>
+            </>
+          )}
+          <Folder name="Manage" desc={admin && link ? "Rename, unlink, unpair" : "Rename, unpair"} open={isOpen("Manage")} onToggle={() => toggle("Manage")}>
+            <StateRow name="Name" desc={device.named ? `Shown here instead of "${device.product}"` : "Shown as its model"}>
+              <button className="btn" onClick={() => setRenaming(true)}>Rename</button>
+            </StateRow>
+            <div className="ob-row ob-row-pair">
+              <span className="ob-row-text"><strong>Model</strong><small>{device.product || "reMarkable"}</small></span>
+              <span className="ob-row-text"><strong>Device id</strong><small><code>{device.id}</code></small></span>
+            </div>
+            {admin && link && (
+              <StateRow name="Unlink" desc="Takes this server's key off the tablet. Syncing goes on.">
+                <button className="btn danger" disabled={busy} onClick={unlink}>Unlink</button>
+              </StateRow>
+            )}
+            <StateRow name="Unpair" desc="It stops syncing until it is paired again.">
+              <button className="btn danger" onClick={unpair}>Unpair</button>
+            </StateRow>
+          </Folder>
         </div>
-        {admin && link && (
-          <Row name="Unlink" desc="Takes this server's key off the tablet. Syncing goes on.">
-            <button className="btn danger" disabled={busy} onClick={unlink}>Unlink</button>
-          </Row>
-        )}
-        <Row name="Unpair" desc="It stops syncing until it is paired again.">
-          <button className="btn danger" onClick={unpair}>Unpair</button>
-        </Row>
-      </Group>
+      </div>
 
       {linking && <LinkDialog device={device} onClose={() => setLinking(false)} onLinked={() => { setLinking(false); onLinks(); }} />}
       {renaming && (

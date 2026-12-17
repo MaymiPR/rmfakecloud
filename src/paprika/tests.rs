@@ -648,12 +648,19 @@ async fn the_web_ui_sets_it_up() {
     assert_eq!(b.ui("PUT", "settings", json!({"page": true, "folder": "Kitchen"})).await.0, 200, "what an older page still sends is ignored");
     assert_eq!(b.ui("PUT", "settings", json!({"heartbeat": "ftp://x"})).await.0, 400);
     assert_eq!(b.ui("POST", "check", json!({})).await.0, 200);
-    // disconnecting forgets the login and ends the token
+    // disconnecting forgets the login and ends the token; only the token's hash is kept
     assert_eq!(b.ui("DELETE", "", json!({})).await.0, 200);
     assert_eq!(b.ui("GET", "", json!({})).await.1, json!({"connected": false}));
     assert_eq!(b.get("state").await.0, 401);
-    assert!(!b.app.st.user_path("cook").unwrap().join("paprika").exists());
+    let dir = b.app.st.user_path("cook").unwrap().join("paprika");
+    let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(names, [crate::link::KEPT_TOKEN]);
+    assert!(!std::fs::read_to_string(dir.join(crate::link::KEPT_TOKEN)).unwrap().contains(&b.token));
     assert_eq!(b.ui("POST", "token", json!({})).await.0, 409);
+    // connecting again: the tablet's config.qml works as before, with no new token to copy
+    assert_eq!(b.ui("POST", "connect", json!({"email": "cook@example.com", "password": PASSWORD})).await.0, 200);
+    assert_eq!(b.get("state").await.0, 200);
+    assert!(!dir.join(crate::link::KEPT_TOKEN).exists());
 }
 
 #[tokio::test]

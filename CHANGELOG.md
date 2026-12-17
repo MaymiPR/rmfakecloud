@@ -7,8 +7,35 @@ content. The history of the original project before this fork is in its
 
 ## Unreleased
 
+### Highlights
+
+The web app sets up and looks after a reMarkable: **Add a tablet** links and pairs it, and the tablet's page shows its
+state live and installs or updates the patches, the cloud proxy, triple-tap, Send to vault and the rMPaprika app.
+Obsidian and Paprika run inside the server, with no server of their own: notes and notebooks go both ways with a
+LiveSync vault, any PDF or notebook switches form on the reMarkable, and Paprika's pantry, groceries and recipes are
+in the rMPaprika app. The reMarkable's cloud settings become a Home cloud page, and the server says when a new release
+is out.
+
 ### New
 
+- **Package manager** under Integrations (admins): Vellum's mods for a linked tablet in three folders, Discover,
+  Installed and Upgrades, each package marked Not installed, Installed, Update available or Changed on the tablet.
+  Install, Upgrade and Remove show what they bring or take with them first: dependencies, the newest version for the
+  tablet's software and model, packages that exclude each other. The server reads Vellum's package list itself and
+  uses it only when its signature checks out against Vellum's key, pinned in the server; a daily check (a switch) and
+  Check now read it again, and nothing about the tablets is sent. It runs through the tablet link's Vellum actions (dispatcher 22: Link again).
+
+- **NAS (SMB share)** integration: the reMarkable imports PDF and EPUB files from a folder of a NAS share under
+  Import files, read only. The server speaks SMB 2 and 3 itself, so nothing is mounted; a NAS with only SMB1 is
+  refused. **Test connection** says in a line what it found or why it cannot connect, the dot before its name says how
+  the last test or use went, and the password stays on the server.
+- **Convert on the reMarkable itself:** `rm-convert`, a program that runs on the tablet, makes a notebook of a PDF
+  and a PDF of a notebook from the tablet's own files, with no server and no Wi-Fi. Its **Convert** entry takes a
+  whole selection in one go, without a wait for a sync between documents. The replaced form is kept on the tablet
+  and comes back with the next convert. Notes sent from an Obsidian vault and documents the server converted before
+  stay the server's: the menu asks the server which those are ([usage/convert.md](docs/usage/convert.md)).
+- The tablet link can read and run Vellum, the tablet's package manager, for the package manager in the web ui: its
+  state is read from Vellum's files, and add, remove and upgrade run one at a time under the link's guard.
 - **Automatic updates switch** on the tablet's page (OS): **Turn off** sets `AutoUpdate=false` in the tablet's
   settings after keeping a copy, stops the update service and reads both back; **Turn on** undoes it. Only on the
   owner's own confirmed press. The interface restarts under the guard while the line changes (dispatcher 20), as it
@@ -27,9 +54,11 @@ content. The history of the original project before this fork is in its
 - **Paprika:** the server reads the account's recipes, categories and cookbooks for the rMPaprika app, read only.
   Only recipes that changed are fetched again. Photos are kept as small greyscale PNGs, and markup such as `<p>` is
   taken out of the text.
-- **The tablet's page, redesigned:** Overview (sync, link, software), Cloud, Interface, OS and Device. Every state
-  is a word with its colour, the same on every page (green good, yellow an update or something to do, red missing,
-  grey not known). Done rows step back to a quiet button.
+- **The tablet's page, redesigned:** a header line (name, model and software, the link's state), then the folders
+  Cloud, Interface, Fonts and templates, OS and Manage. A closed folder says its worst row in a few words, and the
+  browser remembers which are open. Every row is name, action, then state in one column, so all states line up.
+  Every state is a word with its colour, the same on every page (green good, yellow an update or something to do,
+  red missing, grey not known). Done rows step back to a quiet button.
 - **Live status:** the tablet's page reads the tablet as it opens and every 15 seconds while it is in view;
   **Check link** became the link's state (**Linked**, **Not reachable**, **Link again**) with a small button to read
   now. The server reads a tablet at most every 20 seconds, backs off to 5 minutes while it does not answer, and logs
@@ -266,7 +295,6 @@ content. The history of the original project before this fork is in its
   one segmented control beside the setting; longer ones (what happens when a note changes in both places, when a
   synced copy is deleted, how things are removed) are radio rows below it; **Add integration** shows every kind at
   once.
-- **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 226
 - **PDF export:** the rmapi library draws v6 pens more like the reMarkable does and places ink on a PDF page at 227
   units an inch. New notebook pages are its blank page, byte for byte the Paper Pro Move's.
 - **Integrations:** how an integration is doing is one dot before its name, in the list and on its page: filled when
@@ -343,6 +371,10 @@ content. The history of the original project before this fork is in its
 
 ### Fixed
 
+- The tablet's page checks each client's `config.qml` against the token the server keeps: **Connected**, or **Token
+  refused** with a one-click **Repair** that writes it again, restarts the interface and checks it. Installed clients
+  keep a quiet **Reinstall**, and disconnecting Paprika or Obsidian no longer refuses the tablet's token when it
+  connects again.
 - The tablet's page reads the tablet as it opens, so a change made on the tablet (automatic updates switched off,
   for one) shows without **Check link**.
 - In **Set up from a computer**, the tablet's address comes before the commands that use it.
