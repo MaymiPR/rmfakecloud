@@ -12,6 +12,10 @@ value() { # object, key
     sed -n "/^export const $1 = {/,/^};/s/^ *$2: \"\\([^\"]*\\)\",\$/\\1/p" "$js"
 }
 ref=$(value RMOBSIDIAN ref)
+# the tablet link fetches rMObsidian's menu entry at the same pin (src/link/clients.rs)
+for pin in "$(value RMOBSIDIAN ref)" "$(value RMOBSIDIAN sha256)"; do
+    grep -q "\"$pin\"" src/link/clients.rs || { echo "FAIL: src/link/clients.rs does not pin $pin as $js does"; exit 1; }
+done
 sum=$(value RMOBSIDIAN sha256)
 file=$(value RMOBSIDIAN file)
 version=$(value RMPAPRIKA version)
@@ -46,7 +50,16 @@ else
     rc=1
 fi
 zip="https://github.com/MaymiPR/rMPaprika/releases/download/$version/rmpaprika-$version-remarkable.zip"
-if curl -fsSL --retry 3 --retry-all-errors -o /dev/null "$zip"; then echo "ok   $zip"; else echo "FAIL $zip"; rc=1; fi
+# the tablet link installs the same zip (src/link/clients.rs), pinned by its sha256
+zsum=$(sed -n 's/^pub const RMPAPRIKA_ZIP_SHA256: &str = "\([0-9a-f]\{64\}\)";$/\1/p' src/link/clients.rs)
+if curl -fsSL --retry 3 --retry-all-errors -o "$tmp/app.zip" "$zip"; then
+    echo "ok   $zip"
+    got=$(sha256sum "$tmp/app.zip" | cut -d' ' -f1)
+    if [ "$got" = "$zsum" ]; then echo "ok   sha256 $zsum"; else echo "FAIL $zip: sha256 $got, src/link/clients.rs says ${zsum:-none}"; rc=1; fi
+else
+    echo "FAIL $zip"
+    rc=1
+fi
 # the cloud proxy's installers the tablet link delivers (src/link/proxy.rs), at their release and sha256
 pversion=$(sed -n 's/^pub const VERSION: &str = "\([^"]*\)";$/\1/p' src/link/proxy.rs)
 assets=$(grep -o '"installer-[a-z0-9]*\.sh",' src/link/proxy.rs | tr -d '",')

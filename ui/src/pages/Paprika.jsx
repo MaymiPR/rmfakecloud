@@ -8,6 +8,7 @@ import { ago } from "../ui/time";
 import { useLiveReload } from "../ui/live";
 import { Choice, Commands, Group, Guide, IntegrationPage, Monitor, NavRow, NotConnected, Row, StatusCard, Step, TabletField, TABLET_HELP } from "../ui/integration";
 import { RMPAPRIKA, copy, download, useTablet } from "../ui/clientFiles";
+import TabletInstall from "../ui/TabletInstall";
 import { paprikaState } from "./integrationStates";
 
 // The Paprika integration, opened from its row in Integrations. The page says how the sync with Paprika is doing and
@@ -202,7 +203,10 @@ export default function Paprika() {
     }).catch((e) => toast.error(reason(e)));
   };
   const pages = {
-    app: <AppGuide o={o} onMade={load} />,
+    app: <>
+      <TabletInstall action="install-paprika" field="paprika" name="rMPaprika app" desc="The pantry and the lists on the tablet, from AppLoad or the sidebar." version={RMPAPRIKA.version} onDone={load} />
+      <AppGuide o={o} onMade={load} />
+    </>,
     advanced: (
       <Group>
         <Pace label="While the app is open" help="How often Paprika is asked for changes. Too often, and the server slows down." value={o.interval} options={OPEN_PACES} onChange={(v) => change({ interval: v }, "Saved")} />

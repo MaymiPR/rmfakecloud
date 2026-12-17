@@ -710,6 +710,23 @@ with sync_playwright() as p:
     page.wait_for_url("**/integrations/obsidian/notes", timeout=15000)
     page.wait_for_selector("text=Text size", timeout=15000)
     check(page.get_by_role("heading", name="Sent notes").count() == 0 and page.get_by_role("searchbox", name="Find a note").count() == 0, "the web ui lists no sent notes: sending happens on the reMarkable and in Obsidian")
+    vault["switch"] = {"token": False, "lastAsked": None}
+    page.goto(base + "/integrations/obsidian/switch")
+    # Send to vault through the tablet link: one row, one line pointing to Devices while no tablet is linked
+    tap = page.locator(".ob-group", has_text="On the tablet")
+    tap.wait_for(timeout=15000)
+    check("Link the tablet in Devices" in tap.inner_text() and tap.get_by_role("button").count() == 0, "with no linked tablet, Send to vault says to link one in Devices")
+    # a linked tablet: one Install button, then its version once installed
+    linked = {"device": "RM03B0000000000", "linked": True, "unpaired": False, "current": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "tripletap": "", "obsidian": "", "paprika": "", "pairing": None, "pairExpired": False}
+    page.route("**/ui/api/tablets", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"links": [linked]})))
+    page.reload()
+    tap.get_by_role("button", name="Install").wait_for(timeout=15000)
+    check(tap.locator(".ob-row").count() == 1 and "More menu" in tap.inner_text(), "a linked tablet gets one row with a short why and one Install button")
+    linked["obsidian"] = page.evaluate("() => document.querySelector('a[href*=\"/MaymiPR/rMObsidian/\"]').href.split('/')[5].slice(0, 8)")
+    page.reload()
+    tap.get_by_text("Installed, ").wait_for(timeout=15000)
+    check(tap.get_by_role("button").count() == 0 and ("Installed, %s." % linked["obsidian"]) in tap.inner_text(), "once installed it shows its version and no button: %s" % linked["obsidian"])
+    page.unroute("**/ui/api/tablets")
     page.unroute("**/ui/api/obsidian/import-files")
     page.unroute("**/ui/api/obsidian/action")
     page.unroute("**/ui/api/obsidian")
@@ -745,6 +762,9 @@ with sync_playwright() as p:
     page.locator(".ob-nav", has_text="The app on the reMarkable").click()
     page.wait_for_url("**/integrations/paprika/app", timeout=15000)
     guide = page.locator("section.ig-guide")
+    tap = page.locator(".ob-group", has_text="On the tablet")
+    tap.wait_for(timeout=15000)
+    check("rMPaprika app" in tap.inner_text() and "Link the tablet in Devices" in tap.inner_text(), "the app's page offers it through the tablet link, and says to link a tablet in Devices first")
     check("Not set up yet" in guide.locator(".ig-group-state").inner_text(), "the guide says the app is not set up")
     check([s.strip() for s in guide.locator(".ig-step > .ig-step-body > strong").all_inner_texts()] == ["Download the app", "Download config.qml", "Copy both to the reMarkable", "Open the app"], "the app is set up in four steps")
     app = guide.get_by_role("link", name="Download rMPaprika")

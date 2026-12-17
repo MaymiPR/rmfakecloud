@@ -10,6 +10,7 @@
 
 pub mod api;
 pub mod proxy;
+pub mod clients;
 pub mod tripletap;
 pub mod qrc;
 mod tar;
@@ -32,11 +33,11 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 11;
+pub const DISPATCHER_VERSION: u32 = 12;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap.
-pub const CURRENT_DISPATCHER: u32 = 11;
+pub const CURRENT_DISPATCHER: u32 = 12;
 /// The oldest dispatcher a link still works with: Check link and Fetch templates need no more. An action that needs
 /// a newer one says so (`Action::needs`).
 const OLDEST_DISPATCHER: u32 = 2;
@@ -174,6 +175,10 @@ pub enum Action {
     Reapply,
     /// xovi-tripletap: pressing the power button three times starts xovi again, so the mods come back.
     InstallTripletap,
+    /// rMObsidian's menu entry with its config.qml (a new token) and icons: Send to vault and Convert in the More menu.
+    InstallObsidian,
+    /// rMPaprika's app for AppLoad, and its sidebar entry when the release has one, with its config.qml (a new token).
+    InstallPaprika,
 }
 
 /// What an action needs from the server: where templates go, a pairing code, the address the proxy passes on to.
@@ -183,6 +188,29 @@ pub struct Input {
     pub fonts: PathBuf,
     pub code: String,
     pub upstream: String,
+    /// The config.qml an integration's client gets, with a new token, and what makes the token work: called once the
+    /// tablet kept the file, so the client on the tablet and the token kept here never disagree.
+    pub config: String,
+    pub keep: Option<Keep>,
+}
+
+/// Makes the new token of a config.qml the one that works.
+#[derive(Clone)]
+pub struct Keep(pub std::sync::Arc<dyn Fn() -> Result<(), String> + Send + Sync>);
+
+impl std::fmt::Debug for Keep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Keep")
+    }
+}
+
+/// The client's config.qml onto the tablet, then its token kept here.
+async fn client_config(conn: &mut Conn, name: &str, input: &Input) -> Result<(), LinkError> {
+    client_file(conn, name, input.config.as_bytes()).await?;
+    match &input.keep {
+        Some(keep) => (keep.0)().map_err(|e| LinkError::Failed(format!("the tablet has the new config.qml, but its token was not kept here ({e}): install again"))),
+        None => Ok(()),
+    }
 }
 
 fn proxy_steps(upstream: &str) -> Vec<Step> {
@@ -206,6 +234,8 @@ impl Action {
             "pair" => Some(Action::Pair),
             "reapply" => Some(Action::Reapply),
             "install-tripletap" => Some(Action::InstallTripletap),
+            "install-obsidian" => Some(Action::InstallObsidian),
+            "install-paprika" => Some(Action::InstallPaprika),
             _ => None,
         }
     }
@@ -219,6 +249,8 @@ impl Action {
             Action::Pair => "pair",
             Action::Reapply => "reapply",
             Action::InstallTripletap => "install-tripletap",
+            Action::InstallObsidian => "install-obsidian",
+            Action::InstallPaprika => "install-paprika",
         }
     }
 
@@ -231,6 +263,7 @@ impl Action {
             Action::Restart | Action::Reapply | Action::Pair => 10,
             Action::FetchFonts => 8,
             Action::InstallTripletap => 11,
+            Action::InstallObsidian | Action::InstallPaprika => 12,
         }
     }
 
@@ -291,6 +324,29 @@ impl Action {
                         Step::Write { path: tripletap::SERVICE.into(), what: "triple-tap's service".into() },
                         Step::Write { path: tripletap::SERVICE_LINK.into(), what: "the service enabled".into() },
                         Step::Restart { what: "xovi's start, so the mods load again; refused while the interface fails by itself".into() },
+                    ])
+                    .collect(),
+            },
+            Action::InstallObsidian => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Write { path: format!("{XOVI_PATCHES}/{}", clients::RMOBSIDIAN_FILE), what: format!("rMObsidian's menu entry from github.com/MaymiPR, at commit {}", &clients::RMOBSIDIAN_REF[..8]) },
+                    Step::Write { path: format!("{}/config.qml", clients::RMOBSIDIAN_DIR), what: "this server's address and a new token; the token before stops working".into() },
+                    Step::Write { path: format!("{}/archive-cloud.svg", clients::RMOBSIDIAN_DIR), what: "an icon of the More menu".into() },
+                    Step::Write { path: format!("{}/archive-server.svg", clients::RMOBSIDIAN_DIR), what: "an icon of the More menu".into() },
+                    Step::Restart { what: "xovi's start, so the menu entry loads; refused while the interface fails by itself".into() },
+                ],
+            },
+            Action::InstallPaprika => Plan {
+                action: self.name(),
+                steps: clients::RMPAPRIKA_APP
+                    .iter()
+                    .map(|(name, _)| Step::Write { path: format!("{}/{name}", clients::APPLOAD_DIR), what: format!("rMPaprika {} from github.com/MaymiPR, for AppLoad, when the tablet has it", crate::tablet::RMPAPRIKA_VERSION) })
+                    .chain([
+                        Step::Write { path: format!("{XOVI_PATCHES}/rmpaprika-sidebar-3.29.qmd"), what: "rMPaprika's sidebar entry, when its release has one".into() },
+                        Step::Write { path: clients::SIDEBAR_QML.into(), what: "the app the sidebar entry opens, when its release has one".into() },
+                        Step::Write { path: format!("{}/config.qml", clients::RMPAPRIKA_DIR), what: "this server's address and a new token; the token before stops working".into() },
+                        Step::Restart { what: "xovi's start, so the app and the entry load; refused while the interface fails by itself".into() },
                     ])
                     .collect(),
             },
@@ -689,6 +745,12 @@ pub struct LinkInfo {
     /// xovi-tripletap's version on the tablet, when its service is enabled; empty when it is not, or not known.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tripletap: String,
+    /// rMObsidian's menu entry and rMPaprika's app on the tablet: the version this server pins, "another version", or
+    /// empty when it is not there or not known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub obsidian: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub paprika: String,
 }
 
 impl LinkInfo {
@@ -911,6 +973,8 @@ impl Links {
         };
         // triple-tap's version, from a dispatcher that can say
         let tripletap = if dispatcher >= Action::InstallTripletap.needs() { tripletap_version(&mut conn).await } else { None };
+        // the integrations' clients, from a dispatcher that can say
+        let clients = if dispatcher >= Action::InstallObsidian.needs() { conn.run("clients", b"").await.ok().and_then(|o| clients::installed(&o.stdout)) } else { None };
         let other = conn.run("echo not-an-action", b"").await?;
         conn.close().await;
         if other.code == Some(0) || other.stdout.contains("not-an-action") {
@@ -924,6 +988,10 @@ impl Links {
         info.dispatcher = dispatcher;
         if let Some(t) = tripletap {
             info.tripletap = t;
+        }
+        if let Some((obsidian, paprika)) = clients {
+            info.obsidian = obsidian;
+            info.paprika = paprika;
         }
         if !board.is_empty() {
             info.board = board;
@@ -1037,6 +1105,46 @@ impl Links {
                     info.tripletap = tripletap::VERSION.to_string();
                     self.save(device, &info)?;
                     Ok(serde_json::json!({ "tripletap": tripletap::VERSION, "mods": mods }))
+                }
+                Action::InstallObsidian => {
+                    steady(&mut conn).await?;
+                    let entry = clients::rmobsidian().await.map_err(LinkError::Failed)?;
+                    let mut files: Vec<(String, Vec<u8>)> = vec![(format!("rmobsidian/{}", clients::RMOBSIDIAN_FILE), entry)];
+                    files.extend(clients::ICONS.iter().map(|(name, svg)| (format!("rmobsidian/{name}"), svg.as_bytes().to_vec())));
+                    for (name, body) in &files {
+                        client_file(&mut conn, name, body).await?;
+                    }
+                    client_config(&mut conn, "rmobsidian/config.qml", input).await?;
+                    let mods = restart(&mut conn, "the menu entry is installed").await?;
+                    info.obsidian = clients::RMOBSIDIAN_REF[..8].to_string();
+                    self.save(device, &info)?;
+                    Ok(serde_json::json!({ "obsidian": info.obsidian, "mods": mods }))
+                }
+                Action::InstallPaprika => {
+                    steady(&mut conn).await?;
+                    let app = clients::rmpaprika_app().await.map_err(LinkError::Failed)?;
+                    let sidebar = crate::tablet::rmpaprika_sidebar(true).await;
+                    // the app for AppLoad, when the tablet has it; else the sidebar entry alone opens it
+                    let mut appload = true;
+                    for (name, body, _) in &app {
+                        match client_file(&mut conn, &format!("rmpaprika/{name}"), body).await {
+                            Err(LinkError::Failed(e)) if e.contains("AppLoad is not installed") && sidebar.is_some() => {
+                                appload = false;
+                                break;
+                            }
+                            other => other?,
+                        }
+                    }
+                    if let Some(parts) = &sidebar {
+                        for (name, text) in parts.iter() {
+                            client_file(&mut conn, &format!("rmpaprika/{name}"), text.as_bytes()).await?;
+                        }
+                    }
+                    client_config(&mut conn, "rmpaprika/config.qml", input).await?;
+                    let mods = restart(&mut conn, "rMPaprika is installed").await?;
+                    info.paprika = crate::tablet::RMPAPRIKA_VERSION.to_string();
+                    self.save(device, &info)?;
+                    Ok(serde_json::json!({ "paprika": info.paprika, "appload": appload, "sidebar": sidebar.is_some(), "mods": mods }))
                 }
                 Action::Reapply => {
                     steady(&mut conn).await?;
@@ -1154,6 +1262,28 @@ async fn has_token(conn: &mut Conn) -> Option<bool> {
         "homecloud-link token yes" => Some(true),
         "homecloud-link token no" => Some(false),
         _ => None,
+    }
+}
+
+/// One file of an integration's client, by its name to the dispatcher, which puts it in its one place.
+async fn client_file(conn: &mut Conn, name: &str, body: &[u8]) -> Result<(), LinkError> {
+    let out = conn.run(&format!("client-file {name} {}", proxy::sha256(body)), body).await?;
+    if out.code != Some(0) || !out.stdout.starts_with("homecloud-link written") {
+        return Err(LinkError::Failed(format!("the tablet did not keep {name}: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))));
+    }
+    Ok(())
+}
+
+/// The interface restarted through xovi's start after an install; whether the mods loaded.
+async fn restart(conn: &mut Conn, done: &str) -> Result<bool, LinkError> {
+    let out = conn.run("restart", b"").await?;
+    match out.code {
+        Some(0) => match out.stdout.trim().strip_prefix("homecloud-link restarted") {
+            Some(said) => mods_loaded(said).map_err(|_| LinkError::Failed(format!("{done}, but the tablet's mods did not load: restart the interface from the device's page"))),
+            None => Err(LinkError::Failed("the tablet did not say it restarted its interface".into())),
+        },
+        Some(3) => Err(LinkError::Failing),
+        _ => Err(LinkError::Failed(format!("the tablet did not restart its interface: {}", out.stderr.trim()))),
     }
 }
 

@@ -781,21 +781,34 @@ async fn put_import_files(State(app): State<S>, web: Web, body: Bytes) -> Respon
 
 /// A new token for the reMarkable's menu switch: shown once, only its hash is kept.
 async fn new_token(State(app): State<S>, web: Web) -> Response {
-    let m = &app.obsidian;
-    let Some(mut cfg) = m.config(&web.uid) else { return err(StatusCode::CONFLICT, "Obsidian is not set up") };
+    let Some((token, qml)) = make_token(&app, &web.uid) else { return err(StatusCode::CONFLICT, "Obsidian is not set up") };
+    if let Err(e) = keep_token(&app, &web.uid, &token) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    Json(json!({"token": token, "url": switch_url(&app), "configQml": qml})).into_response()
+}
+
+/// A new token for the menu switch and the config.qml that holds it; it works once `keep_token` keeps its hash. None
+/// when Obsidian is not set up.
+pub fn make_token(app: &S, uid: &str) -> Option<(String, String)> {
+    app.obsidian.config(uid)?;
     let token: String = {
         use rand::Rng;
         let mut rng = rand::thread_rng();
         (0..40).map(|_| rng.sample(rand::distributions::Alphanumeric) as char).collect()
     };
-    cfg.token_sha256 = sha256(&token);
-    if let Err(e) = m.save_config(&web.uid, &cfg) {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
-    }
-    tracing::info!(target: crate::logging::AUDIT, "obsidian ({}) [web]: a new token for the reMarkable's menu was made; the one before no longer works", web.uid);
-    let url = switch_url(&app);
-    let qml = config_qml(&url, &token, &app.cfg.vault_email);
-    Json(json!({"token": token, "url": url, "configQml": qml})).into_response()
+    let qml = config_qml(&switch_url(app), &token, &app.cfg.vault_email);
+    Some((token, qml))
+}
+
+/// Makes `token` the menu switch's; the one before no longer works.
+pub fn keep_token(app: &S, uid: &str, token: &str) -> anyhow::Result<()> {
+    let m = &app.obsidian;
+    let mut cfg = m.config(uid).ok_or_else(|| anyhow::anyhow!("Obsidian is not set up"))?;
+    cfg.token_sha256 = sha256(token);
+    m.save_config(uid, &cfg)?;
+    tracing::info!(target: crate::logging::AUDIT, "obsidian ({uid}) [web]: a new token for the reMarkable's menu was made; the one before no longer works");
+    Ok(())
 }
 
 /// The `config.qml` of rMObsidian's menu patch on the reMarkable: this server's address, the token, and the vault
