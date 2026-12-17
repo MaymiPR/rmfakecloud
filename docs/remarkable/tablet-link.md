@@ -234,6 +234,8 @@ time:
 
 A backup or a restore runs on its own, holding the tablet until it ends, and the row shows how far it is.
 
+**Put back** has not yet run on a real tablet, only on a stand-in.
+
 ## Over Tailscale
 
 **Over Tailscale** (in **Manage**, dispatcher 29) runs `tailnet-ssh on`. Where Tailscale runs on the tablet, it
@@ -246,6 +248,8 @@ developer mode, and with the tablet's own host key. So the server's key and its 
 The server reaches the tablet there with its key and the pinned host key before it keeps the address, and from then
 on tries it whenever the tablet's own address does not answer. A Tailscale address is taken on port 2222 only.
 `tailnet-ssh off` removes the hook and stops the unit, and the server forgets the address.
+
+Over Tailscale has not yet run on a real tablet, only on a stand-in.
 
 ## Slots
 
@@ -265,7 +269,7 @@ them only on the owner's own confirmed press. None of it restarts the tablet: wh
   which checks reMarkable's signature, as a unit of its own (`homecloud-swupdate`), so a dropped link does not stop
   it, and there is no cancel. `os-done` reads how it went once it ends, and removes the image.
 
-These are built and tested against a stand-in tablet only.
+These are built and tested against a stand-in tablet only, and have not yet run on a real one.
 
 ## Files
 
@@ -323,7 +327,7 @@ and how it ended, without addresses, keys or passwords.
 
 - **Linked at home:** the tablet's address must be on a private network and not a Tailscale address
   (100.64.0.0/10) on port 22. There Tailscale SSH answers instead of Dropbear and does not read `authorized_keys`, so
-  the link's limits would not hold. Once linked, **Over Tailscale** reaches it away from home (see below). The web
+  the link's limits would not hold. Once linked, **Over Tailscale** reaches it away from home (see above). The web
   ui itself may be opened over Tailscale to link a tablet that is at home.
 - **Host key:** the key seen at first contact is pinned. A tablet that answers with another key is refused: unlink
   and link again, after making sure it is the same tablet.
@@ -331,8 +335,9 @@ and how it ended, without addresses, keys or passwords.
   that did not arrive whole leaves the file before in place, and the action stops before any restart.
 - **Writes:** an action writes only under `/home/root/`, the cloud proxy's installer only its files above,
   triple-tap's `enable.sh` only its service and the link that enables it, and a restart only the two runtime masks
-  in `/run/systemd/system/` while it lasts; never
-  under the paths of the bootloader, the partitions, the A/B slots, the update mechanism or the firmware. A plan with
+  in `/run/systemd/system/` while it lasts. Apart from the **Slots** actions above, which change the slot the next
+  restart boots and install into the other slot through the tablet's own tools, nothing is written under the paths of
+  the bootloader, the partitions, the A/B slots, the update mechanism or the firmware. A plan with
   any other write fails before it starts.
 - **Restarts:** nothing restarts the interface on its own; a restart is asked for, and refused while the interface
   fails by itself.

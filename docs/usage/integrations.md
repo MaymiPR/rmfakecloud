@@ -25,7 +25,8 @@ sit beside the setting's name; longer ones are listed below it.
 | Dropbox, Google Drive, OneDrive | Your account there, connected by signing in (see below) |
 | Slack | Posts a page to a channel of your workspace (see below) |
 | Obsidian vault | Keeps the reMarkable and an Obsidian vault in step ([obsidian.md](obsidian.md)) |
-| Paprika | Shows the pantry and grocery lists of a Paprika account in the rMPaprika app on the reMarkable ([paprika.md](paprika.md)) |
+| Paprika | Shows the pantry, grocery lists and recipes of a Paprika account in the rMPaprika app on the reMarkable ([paprika.md](paprika.md)) |
+| Package manager (tablet mods) | Vellum's mods for a linked tablet, for administrators (see below) |
 
 WebDAV is tested against Nextcloud, FTP against vsftpd with and without TLS, on every change. For a server with a
 self-signed certificate (a NAS, often), tick **Accept an invalid TLS certificate**.
@@ -73,6 +74,21 @@ most, so a NAS that is off makes the reMarkable say so instead of waiting. A NAS
 on SMB2 or SMB3 in its settings. The password is kept in the account's `.userprofile` like the other integrations'
 passwords; the web ui only shows that one is saved, and leaving the box empty when editing keeps it. The dot before the
 NAS's name says how its last test or use went.
+
+## Package manager
+
+**Package manager (tablet mods)**, for administrators, installs, upgrades and removes the mods of
+[Vellum](https://github.com/vellum-dev/vellum), the tablet's package manager, on a tablet linked under **Devices**.
+Its page has three folders, **Discover**, **Installed** and **Upgrades**, with **Search** and **Upgrade all**; each
+package says **Not installed**, **Installed**, **Update available** or **Changed on the tablet**. **Install**,
+**Upgrade** and **Remove** first show what they bring or take with them: dependencies, the newest version for the
+tablet's software and model, and packages that exclude each other.
+
+The server reads Vellum's package list itself and uses it only when its signature checks out against Vellum's key,
+which is pinned in the server. **Check for updates daily** reads it once a day and **Check now** at once; nothing
+about the tablets is sent. The changes run on the tablet through the link
+([tablet-link.md](../remarkable/tablet-link.md#vellum)). Removing the package manager leaves the tablets' packages
+as they are.
 
 ## Dropbox, Google Drive and OneDrive
 
