@@ -147,8 +147,9 @@ impl Tablet {
                     if input.starts_with(b"/etc/") {
                         return (2, String::new(), "homecloud-link: only files under /home/root are written".into());
                     }
-                    let said = if c == "files-put" { format!(" {}", input.len() - input.iter().position(|b| *b == b'\n').unwrap() - 1) } else { String::new() };
-                    (0, format!("homecloud-link {c}{said}\n"), String::new())
+                    let action = c.split(' ').next().unwrap_or(c);
+                    let said = if action == "files-put" { format!(" {}", input.len() - input.iter().position(|b| *b == b'\n').unwrap() - 1) } else { String::new() };
+                    (0, format!("homecloud-link {action}{said}\n"), String::new())
                 }
                 "backup-size" => (0, "homecloud-link backup-size used=4 free=100000\n".into(), String::new()),
                 "conf-read" => (
@@ -1675,6 +1676,27 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!(code, Some(0), "{said}");
     assert!(said.starts_with("homecloud-link conf-restore backup=") && log.contains("guarded"), "{said}");
     assert_eq!(std::fs::read_to_string(&conf).unwrap(), settings);
+    // a copy comes back with the credentials of now: an older copy does not undo a pairing or a Wi-Fi network
+    let now = settings.replace("devicetoken=CHANGE_ME", "devicetoken=CHANGE_ME_NOW").replace("UserToken=CHANGE_ME\n", "").replace("[wifinetworks]\nhome=CHANGE_ME\n", "[wifinetworks]\nother=CHANGE_ME_NOW\n");
+    let now = now.replace("[Wifi]\n", "[Wifi]\nPassphrase=CHANGE_ME_NOW\n").replace("WebInterfaceEnabled=false", "WebInterfaceEnabled=true");
+    std::fs::write(&conf, &now).unwrap();
+    let (code, said, _) = run(&format!("conf-restore {copy}"), "");
+    assert_eq!(code, Some(0), "{said}");
+    let restored = std::fs::read_to_string(&conf).unwrap();
+    assert!(restored.contains("WebInterfaceEnabled=false") && restored.contains("devicetoken=CHANGE_ME_NOW\n") && !restored.contains("UserToken="), "{restored}");
+    assert!(restored.contains("[Wifi]\nPassphrase=CHANGE_ME_NOW\n") && restored.contains("[wifinetworks]\nother=CHANGE_ME_NOW\n") && !restored.contains("home=CHANGE_ME\n"), "{restored}");
+    assert!(restored.contains("[General]\n") && restored.contains("LastOpen=x y\n"), "{restored}");
+    // a change the interface does not run with is put back: the file as it was, and the interface started again
+    std::fs::write(&conf, settings).unwrap();
+    let maps = std::fs::read_to_string(at("proc/123/maps")).unwrap();
+    std::fs::write(at("proc/123/maps"), "").unwrap();
+    let (code, _, log) = run_with("conf-set General WebInterfaceEnabled", "", b"true\n");
+    std::fs::write(at("proc/123/maps"), maps).unwrap();
+    assert_eq!(code, Some(4), "{log}");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), settings, "put back");
+    assert_eq!(log.matches("systemctl stop xochitl.service guarded").count(), 2, "{log}");
+    assert!(log.ends_with("xovi-start guarded\nsystemctl unmask --runtime remarkable-fail.service emergency.target\n") && !at("masked").exists(), "{log}");
+    assert!(!at("home/root/.config/remarkable/xochitl.conf.homecloud-before").exists());
     // Backup and restore: the documents and settings as a tar, and put back over what is there
     let docs = at("home/root/.local/share/remarkable/xochitl");
     std::fs::create_dir_all(docs.join("aaaa-1111")).unwrap();
@@ -1761,8 +1783,38 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert!(run_with("files-list", "", format!("{home}/.config/remarkable\n").as_bytes()).1.lines().any(|l| l.starts_with("t ") && l.ends_with(" xochitl.conf")));
     let mut put = format!("{home}/notes with space.txt\n").into_bytes();
     put.extend_from_slice(b"two\nlines");
-    let (code, said, _) = run_with("files-put", "", &put);
+    // a part an upload cut off left behind goes with the next upload there
+    std::fs::write(at("home/root/.homecloud-upload.999999"), "part").unwrap();
+    let (code, said, _) = run_with("files-put 9", "", &put);
     assert_eq!((code, said.as_str(), std::fs::read_to_string(at("home/root/notes with space.txt")).unwrap()), (Some(0), "homecloud-link files-put 9", "two\nlines".to_string()));
+    assert!(!at("home/root/.homecloud-upload.999999").exists());
+    // a name that is taken: replaced only when asked to
+    let mut again = format!("{home}/notes with space.txt\n").into_bytes();
+    again.extend_from_slice(b"new");
+    assert_eq!(run_with("files-put 3", "", &again).0, Some(7));
+    assert_eq!(std::fs::read_to_string(at("home/root/notes with space.txt")).unwrap(), "two\nlines");
+    assert_eq!(run_with("files-put 3 replace", "", &again).0, Some(0));
+    assert_eq!(std::fs::read_to_string(at("home/root/notes with space.txt")).unwrap(), "new");
+    // the size is said and must arrive, with room for it; else nothing is written and no part stays
+    let mut short = format!("{home}/short.txt\n").into_bytes();
+    short.extend_from_slice(b"abc");
+    for (cmd, code) in [("files-put", 2), ("files-put x", 2), ("files-put 3 maybe", 2), ("files-put 5", 4), ("files-put 2", 4), ("files-put 999999999999999", 4)] {
+        assert_eq!(run_with(cmd, "", &short).0, Some(code), "{cmd}");
+        assert!(!at("home/root/short.txt").exists(), "{cmd}");
+    }
+    let parts = std::fs::read_dir(at("home/root")).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".homecloud-upload.")).count();
+    assert_eq!(parts, 0, "no part stays");
+    // the interface's settings folder and file are changed through Settings only
+    for (action, input) in [
+        ("files-rename", format!("{home}/.config/remarkable\n{home}/.config/gone\n")),
+        ("files-delete", format!("{home}/.config/remarkable\n")),
+        ("files-delete", format!("{home}/.config/remarkable/xochitl.conf\n")),
+        ("files-rename", format!("{home}/.config/remarkable/xochitl.conf\n{home}/x.conf\n")),
+        ("files-put 1 replace", format!("{home}/.config/remarkable/xochitl.conf\nx")),
+    ] {
+        assert_eq!(run_with(action, "", input.as_bytes()).0, Some(2), "{action} {input}");
+    }
+    assert!(at("home/root/.config/remarkable/xochitl.conf").exists());
     assert_eq!(run_with("files-mkdir", "", format!("{home}/made\n").as_bytes()).0, Some(0));
     assert!(at("home/root/made").is_dir());
     assert_eq!(run_with("files-rename", "", format!("{home}/notes with space.txt\n{home}/made/notes.txt\n").as_bytes()).0, Some(0));
@@ -1774,9 +1826,9 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     std::fs::create_dir_all(at("home/root/.ssh")).unwrap();
     std::fs::write(at("home/root/.ssh/authorized_keys"), "key").unwrap();
     for (action, input) in [
-        ("files-put", "/etc/passwd\nx".to_string()),
-        ("files-put", format!("{home}/../escape\nx")),
-        ("files-put", format!("{home}/.ssh/authorized_keys\nx")),
+        ("files-put 1", "/etc/passwd\nx".to_string()),
+        ("files-put 1", format!("{home}/../escape\nx")),
+        ("files-put 1 replace", format!("{home}/.ssh/authorized_keys\nx")),
         ("files-delete", format!("{home}/.ssh/authorized_keys\n")),
         ("files-delete", format!("{home}/.ssh\n")),
         ("files-delete", format!("{home}/.homecloud/backup\n")),
@@ -1792,7 +1844,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(dir.path().join("run"), at("home/root/out")).unwrap();
-        assert_eq!(run_with("files-put", "", format!("{home}/out/x\ny").as_bytes()).0, Some(2));
+        assert_eq!(run_with("files-put 1", "", format!("{home}/out/x\ny").as_bytes()).0, Some(2));
         assert!(!at("run/x").exists());
     }
     // without xovi: a plain restart, the limit reset first
@@ -2144,7 +2196,11 @@ async fn files_go_through_the_link_with_the_path_on_the_input() {
     assert!(matches!(links.files_get(DEVICE, "/home/root/big", false, &sink).await, Err(LinkError::Failed(e)) if e.contains("too large")));
     let upload = data.path().join("up");
     std::fs::write(&upload, b"/home/root/new file.txt\nhello").unwrap();
-    assert_eq!(links.files_put(DEVICE, "/home/root/new file.txt", &upload).await.unwrap(), 5);
+    // an upload says its size, and replaces a file of that name only when asked to
+    assert_eq!(links.files_put(DEVICE, "/home/root/new file.txt", &upload, false).await.unwrap(), 5);
+    assert_eq!(state.lock().unwrap().ran.last().unwrap().0, "files-put 5");
+    assert_eq!(links.files_put(DEVICE, "/home/root/new file.txt", &upload, true).await.unwrap(), 5);
+    assert_eq!(state.lock().unwrap().ran.last().unwrap().0, "files-put 5 replace");
     links.files_change(DEVICE, "files-rename", &["/home/root/a", "/home/root/b"]).await.unwrap();
     assert_eq!(state.lock().unwrap().ran.last().unwrap(), &("files-rename".to_string(), "/home/root/a\n/home/root/b\n".to_string()));
     // the tablet's refusal is a refusal here; what is not a plain path never reaches it
@@ -2259,7 +2315,7 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     // the other slot is checked read only, and the mount is gone after
     let (code, said, log) = run("os-check 2");
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link os-check slot=2 fsck=ok version=3.28.0.2"));
-    assert!(log.contains("e2fsck -fn /dev/mmcblk0p2") && log.contains("mount -o ro /dev/mmcblk0p2") && log.contains("umount") && !at("run/homecloud-slot").exists(), "{log}");
+    assert!(log.contains("e2fsck -fn /dev/mmcblk0p2") && log.contains("mount -o ro,noload /dev/mmcblk0p2") && log.contains("umount") && !at("run/homecloud-slot").exists(), "{log}");
     assert_eq!(run("os-check 3").0, Some(2), "not the running slot");
     // an image: only the one the server announced, whole, and then the stock updater as a unit of its own
     let image = b"made up image".to_vec();
@@ -2275,6 +2331,17 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     set("held", "");
     assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4), "not while the other slot is held open");
     std::fs::remove_file(at("held")).unwrap();
+    // nor while it is mounted, nor without fuser to tell whether something holds it
+    set("proc/mounts", "/dev/mmcblk0p2 /mnt ext4 ro 0 0\n");
+    assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4), "not while the other slot is mounted");
+    assert_eq!(run("os-switch 2").0, Some(4));
+    set("proc/mounts", "/dev/mmcblk0p3 / ext4 ro 0 0\n");
+    let host_fuser = Command::new("sh").args(["-c", "command -v fuser"]).output().is_ok_and(|o| o.status.success());
+    if !host_fuser {
+        std::fs::rename(at("bin/fuser"), at("bin/fuser.off")).unwrap();
+        assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4), "not without fuser");
+        std::fs::rename(at("bin/fuser.off"), at("bin/fuser")).unwrap();
+    }
     let (code, said, log) = run_with(&format!("os-install {} {sum}", image.len()), &image);
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link os-install started slot=2"));
     assert!(log.contains("--no-block --remain-after-exit --unit=homecloud-swupdate --service-type=oneshot") && log.contains("home/root/.homecloud/os/image.swu"), "{log}");

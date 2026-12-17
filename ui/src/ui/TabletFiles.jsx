@@ -39,10 +39,12 @@ export default function TabletFiles({ device, name, onClose }) {
       .catch((e) => toast.error(reason(e)))
       .finally(() => setWorking(false));
   };
-  const sendFile = (file) => {
+  const sendFile = async (file) => {
     if (!file) return;
+    const taken = (items || []).some((i) => i.name === file.name);
+    if (taken && !await confirm({ title: `Replace ${file.name}?`, text: `${name} has a file of that name here. It is replaced and cannot be got back.`, action: "Replace", danger: true })) return;
     toast.info(`Uploading ${file.name}`);
-    change(apiService.uploadTabletFile(device, join(folder, file.name), file), `${file.name} is on ${name}`);
+    change(apiService.uploadTabletFile(device, join(folder, file.name), file, taken), `${file.name} is on ${name}`);
   };
   const remove = async (item) => {
     const what = item.kind === "folder" ? "folder" : "file";

@@ -219,7 +219,10 @@ time:
 - Each keeps a copy of the file first in `/home/root/.homecloud/backup/` (the five newest stay), stops the
   interface under the guard, makes the change in what the interface wrote on its way out, checks that nothing else
   changed, and starts it again. They do not run while the interface fails by itself, nor on software they were not
-  tested on.
+  tested on. When the interface does not run steadily with the change (dispatcher 36), the file comes back as it
+  was and the interface starts again.
+- `conf-restore` keeps the credentials of now: tokens, passwords, keys, e-mail addresses and Wi-Fi networks stay as
+  they are, so an older copy does not undo a pairing.
 
 ## Backups
 
@@ -273,8 +276,9 @@ them only on the owner's own confirmed press. None of it restarts the tablet: wh
 
 - `os-state` reads the software, the running slot, the slot the next restart boots, whether an installed update
   waits (`swu_status`), and an install's state.
-- `os-check N` checks the slot that is not running: `e2fsck -fn` and a read-only mount under `/run` that reads the
-  version it holds.
+- `os-check N` checks the slot that is not running: `e2fsck -fn` and a read-only mount (`ro,noload`, so no journal
+  is replayed) under `/run` that reads the version it holds. A slot that is mounted, or that `fuser` finds held,
+  is neither installed into nor switched to, and without `fuser` neither happens.
 - `os-switch N` sets the slot the next restart boots. It refuses while an install writes or an installed update
   waits. To the other slot it switches only when all of these hold (dispatcher 32):
   - the slot passes that check and holds 3.22 or later;
@@ -311,9 +315,13 @@ rename), absolute, in plain characters, without `.` or `..` parts:
   file, and the server sends no file through an older dispatcher. Every list and download is in the audit log, with
   its path.
 - `files-put`, `files-mkdir`, `files-rename` and `files-delete` change only what is under `/home/root`, checked on
-  the real folder it is in, so a link does not lead out of it. The link's own files (`.ssh`, `.homecloud`) and the
-  folders the documents live in are out of reach. An upload is written beside its name and renamed over it; a
-  delete takes a file, a link or an empty folder, and asks first.
+  the real folder it is in, so a link does not lead out of it. The link's own files (`.ssh`, `.homecloud`), the
+  folders the documents live in, and `.config/remarkable` with its `xochitl.conf` (changed through Settings) are out
+  of reach. A delete takes a file, a link or an empty folder, and asks first.
+- `files-put SIZE [replace]` (dispatcher 36) takes the file's size: it needs room for it and 16 MiB to spare, and
+  the file must arrive at exactly that size. It is written beside its name and renamed over it. A file of that name
+  is replaced only with `replace`, after the page asks. A part an upload cut off leaves behind goes with the next
+  upload to that folder.
 
 Only the account the tablet is paired to (or that linked it, before pairing) uses its Files. The server keeps nothing
 of a transfer once it is done.

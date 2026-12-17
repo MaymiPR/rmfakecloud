@@ -28,7 +28,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=35
+dispatcher=36
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -78,6 +78,7 @@ finish() {
         if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service >/dev/null 2>&1; fi
     fi
     unguard
+    [ -n "${upload_part:-}" ] && rm -f "$upload_part"
     [ -n "${locked:-}" ] && rm -f "$lock"
     locked=
 }
@@ -584,12 +585,19 @@ HOOK
             at=/run/homecloud-slot
             mkdir -p "$at"
             version=none
-            if mount -o ro "$dev" "$at" 2>/dev/null; then
+            # ro,noload: an ext4 journal is not replayed, so nothing on the slot is written
+            if mount -o ro,noload "$dev" "$at" 2>/dev/null; then
                 version=$(sed -n 's/^IMG_VERSION=//p' "$at/etc/os-release" 2>/dev/null | tr -d '"' | clean)
                 umount "$at" 2>/dev/null
             fi
             rmdir "$at" 2>/dev/null
             [ -n "$version" ] || version=none
+        }
+        # whether nothing holds slot $1: it is not mounted, and fuser, which must be there, finds no process using it
+        idle() {
+            grep -q "^/dev/mmcblk0p$1 " "/proc/mounts" 2>/dev/null && return 1
+            command -v fuser >/dev/null 2>&1 || return 1
+            ! fuser "/dev/mmcblk0p$1" >/dev/null 2>&1
         }
         # at least 3.22, where the boot partition is set by mmc alone
         recent() { echo "$1" | awk -F. '{ exit !($1 > 3 || ($1 == 3 && $2 >= 22)) }'; }
@@ -622,7 +630,7 @@ HOOK
                 recent "$os" || { echo "homecloud-link: an image is installed here only on 3.22 or later" >&2; exit 4; }
                 [ "$install" = none ] || { echo "homecloud-link: an install ran and is not read yet" >&2; exit 4; }
                 if [ "$pending" = 1 ] || [ "$active" != "$next" ]; then echo "homecloud-link: the tablet already starts another slot at its next restart" >&2; exit 4; fi
-                fuser "/dev/mmcblk0p$other" >/dev/null 2>&1 && { echo "homecloud-link: something holds the other slot open" >&2; exit 4; }
+                idle "$other" || { echo "homecloud-link: the other slot is mounted or held open, or fuser is missing to tell" >&2; exit 4; }
                 # the dispatcher runs with globbing off: it is on for this one read
                 set +f
                 battery=$(cat /sys/class/power_supply/*/capacity 2>/dev/null | head -n 1 | tr -dc 0-9)
@@ -665,7 +673,7 @@ HOOK
                 [ "$install" = running ] && { echo "homecloud-link: an install is writing the other slot" >&2; exit 4; }
                 [ "$pending" = 1 ] && { echo "homecloud-link: an installed update waits for the next restart" >&2; exit 4; }
                 if [ "$arg" = "$other" ]; then
-                    fuser "/dev/mmcblk0p$arg" >/dev/null 2>&1 && { echo "homecloud-link: something holds that slot open" >&2; exit 4; }
+                    idle "$arg" || { echo "homecloud-link: that slot is mounted or held open, or fuser is missing to tell" >&2; exit 4; }
                     slot "$arg"
                     if [ "$fsck" != ok ] || [ "$version" = none ]; then
                         echo "homecloud-link: slot $arg did not pass its check (filesystem $fsck, version $version), so nothing was switched" >&2
@@ -731,6 +739,8 @@ HOOK
             where=$(realpath "${1%/*}/" 2>/dev/null) || return 1
             case $where/$name/ in
                 /home/root/.ssh/* | /home/root/.homecloud/* | /home/root/.local/ | /home/root/.config/ | /home/root/.local/share/ | /home/root/.local/share/remarkable/ | /home/root/.local/share/remarkable/xochitl/) return 1 ;;
+                # the interface's settings folder and file: changed through Settings, which checks and keeps a copy
+                /home/root/.config/remarkable/ | /home/root/.config/remarkable/xochitl.conf/) return 1 ;;
                 /home/root/?*) ;;
                 *) return 1 ;;
             esac
@@ -772,11 +782,34 @@ HOOK
                 cat -- "$one"
                 ;;
             files-put)
+                # files-put SIZE [replace]: the file's size first, and "replace" when the owner said yes to
+                # replacing a file of that name
+                case "$arg" in "" | *[!0-9]*) echo "homecloud-link: files-put takes the file's size" >&2; exit 2 ;; esac
+                case "$want" in "" | replace) ;; *) echo "homecloud-link: files-put takes the file's size" >&2; exit 2 ;; esac
                 writable "$one" || { echo "homecloud-link: only files under /home/root are written" >&2; exit 2; }
                 [ -d "$one" ] && { echo "homecloud-link: a folder has that name" >&2; exit 4; }
+                if { [ -e "$one" ] || [ -L "$one" ]; } && [ "$want" != replace ]; then
+                    echo "homecloud-link: that name is taken: confirm to replace it" >&2
+                    exit 7
+                fi
+                # parts an upload cut off left behind: only one writer runs at a time, so any there is stale
+                set +f
+                for old in "${one%/*}"/.homecloud-upload.*; do [ -f "$old" ] && rm -f "$old"; done
+                set -f
+                # room for it and 16 MiB to spare
+                room=$(df -kP "${one%/*}/" 2>/dev/null | awk 'NR == 2 { print $4 }')
+                if [ -z "$room" ] || [ "$room" -lt $((arg / 1024 + 16384)) ]; then
+                    echo "homecloud-link: there is not room for it on the tablet" >&2
+                    exit 4
+                fi
                 part="${one%/*}/.homecloud-upload.$$"
-                cat >"$part" || { rm -f "$part"; echo "homecloud-link: the file could not be written" >&2; exit 4; }
-                mv -f "$part" "$one" || { rm -f "$part"; exit 4; }
+                upload_part=$part
+                # SIZE bytes and no more: whole blocks are read, so more than it says makes it the wrong size
+                dd bs=65536 count=$((arg / 65536 + 1)) iflag=fullblock of="$part" 2>/dev/null ||
+                    { echo "homecloud-link: the file could not be written" >&2; exit 4; }
+                [ "$(stat -c %s "$part" 2>/dev/null)" = "$arg" ] || { echo "homecloud-link: the file did not arrive whole" >&2; exit 4; }
+                mv -f "$part" "$one" || exit 4
+                upload_part=
                 sync
                 echo "homecloud-link files-put $(stat -c %s "$one")"
                 ;;
@@ -985,7 +1018,12 @@ HOOK
         reset
         failed=
         rm -f "$new"
-        if [ "$action" = conf-set ]; then
+        # the file as the interface wrote it on its way out, to put back when it does not run with the change
+        before=$conf.homecloud-before
+        cp -p "$conf" "$before" || { failed="xochitl.conf could not be kept as it was, so nothing was changed"; before=; }
+        if [ -n "$failed" ]; then
+            :
+        elif [ "$action" = conf-set ]; then
             # in what the interface wrote on its way out: that one line, and nothing else
             setone "$conf" >"$new"
             if [ "$(others "$conf")" = "$(others "$new")" ] && [ "$(current "$new")" = "$value" ]; then
@@ -996,12 +1034,44 @@ HOOK
                 failed="xochitl.conf did not come out as one changed line, so nothing was changed"
             fi
         else
-            cp -p "$backups/$arg" "$new" && sync && mv -f "$new" "$conf" || failed="the copy could not be put back"
+            # the copy's settings with the current credentials: tokens, passwords, keys and Wi-Fi networks stay as
+            # they are now, so an older copy does not undo a pairing
+            awk '
+                function secret(s, k) { return tolower(k) ~ /token|password|passphrase|secret|email|key/ || tolower(s) == "wifinetworks" }
+                FNR == 1 { f++; s = "" }
+                /^\[/ { s = substr($0, 2, length($0) - 2) }
+                { k = ""; if ($0 !~ /^\[/ && index($0, "=") > 1) k = substr($0, 1, index($0, "=") - 1) }
+                f == 1 { if (k != "" && secret(s, k)) { n++; ks[n] = s SUBSEP k; sec[n] = s; cur[s SUBSEP k] = $0 } next }
+                f == 2 { if ($0 ~ /^\[/) seen[s] = 1; if (k != "") have[s SUBSEP k] = 1; next }
+                /^\[/ { print; for (i = 1; i <= n; i++) if (sec[i] == s && !(ks[i] in have)) print cur[ks[i]]; next }
+                k != "" && secret(s, k) { if ((s SUBSEP k) in cur) print cur[s SUBSEP k]; next }
+                { print }
+                END { for (i = 1; i <= n; i++) if (!(sec[i] in seen)) { if (!(sec[i] in hdr)) { print "[" sec[i] "]"; hdr[sec[i]] = 1 } print cur[ks[i]] } }
+            ' "$conf" "$backups/$arg" "$backups/$arg" >"$new"
+            if grep -q '^\[General\]' "$new" 2>/dev/null; then
+                sync
+                mv -f "$new" "$conf" || failed="the copy could not be put back"
+            else
+                rm -f "$new"
+                failed="the copy could not be put back"
+            fi
         fi
         sync
         if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
         started_ui
         started=$(loaded)
+        # the interface runs steadily with the change, or the file as it was comes back and it starts again
+        if [ -z "$failed" ] && ! settle; then
+            stop_ui
+            reset
+            cp -p "$before" "$conf.homecloud" && sync && mv -f "$conf.homecloud" "$conf"
+            sync
+            if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
+            started_ui
+            started=$(loaded)
+            failed="the interface did not run steadily with the change, so xochitl.conf was put back as it was"
+        fi
+        [ -n "$before" ] && rm -f "$before"
         # the five newest copies are kept: their names sort by the time they were made
         set +f
         n=0
