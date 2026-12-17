@@ -72,6 +72,12 @@ impl Tablet {
             let stand_in = std::fs::read(format!("{}/tests/fixtures/fonts/IBMPlexSans-Medium.ttf", env!("CARGO_MANIFEST_DIR"))).unwrap();
             return (0, super::qrc::tests::program(&[("reMarkableSans-Regular.ttf", &stand_in, 4), ("Icons.ttf", b"not a font", 0), ("main.qml", b"x", 0)]), String::new());
         }
+        if self.by_key && !self.unforced && command == "backup" {
+            let mut t = super::tar::tests::entry("./.local/share/remarkable/xochitl/aaaa-1111.metadata", b'0', b"{}");
+            t.extend(super::tar::tests::entry("./.config/remarkable/xochitl.conf", b'0', b"[General]\nUserToken=CHANGE_ME\n"));
+            t.extend(vec![0u8; 1024]);
+            return (0, t, String::new());
+        }
         if self.by_key && !self.unforced && command == "templates" {
             let mut t = super::tar::tests::entry("Lines.template", b'0', TEMPLATE.as_bytes());
             t.extend(super::tar::tests::entry("Broken.template", b'0', b"not a template"));
@@ -99,6 +105,23 @@ impl Tablet {
                             (0, format!("homecloud-link trial {} yes\n", if st.trial_ends.is_empty() { "worked" } else { st.trial_ends }), String::new())
                         }
                     }
+                }
+                "backup-size" => (0, "homecloud-link backup-size used=4 free=100000\n".into(), String::new()),
+                "conf-read" => (
+                    0,
+                    "homecloud-link conf\nset General AutoUpdate=true\nhidden General UserToken\nset General WebInterfaceEnabled=false\nset Wifi on=true\ncopy xochitl.conf.20261217T165439Z.92184\ncopy xochitl.conf.20261217T170202Z.1762\ncopy ../x\n".into(),
+                    String::new(),
+                ),
+                c if c.starts_with("conf-set ") || c.starts_with("conf-restore ") || c.starts_with("restore ") => {
+                    let mut st = self.state.lock().unwrap();
+                    st.ran.push((c.to_string(), String::from_utf8_lossy(input).into_owned()));
+                    if st.failing {
+                        return (3, String::new(), "homecloud-link: the interface fails by itself".into());
+                    }
+                    st.restarted += 1;
+                    let verb = c.split(' ').next().unwrap();
+                    let said = if verb == "restore" { "code=0 mods=yes".to_string() } else { "backup=xochitl.conf.20261217T180000Z.7 mods=yes".to_string() };
+                    (0, format!("homecloud-link {verb} {said}\n"), String::new())
                 }
                 "unlink" => {
                     self.state.lock().unwrap().keys.clear();
@@ -1571,6 +1594,41 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!(code, Some(0), "{said}");
     assert!(said.starts_with("homecloud-link conf-restore backup=") && log.contains("guarded"), "{said}");
     assert_eq!(std::fs::read_to_string(&conf).unwrap(), settings);
+    // Backup and restore: the documents and settings as a tar, and put back over what is there
+    let docs = at("home/root/.local/share/remarkable/xochitl");
+    std::fs::create_dir_all(docs.join("aaaa-1111")).unwrap();
+    std::fs::write(docs.join("aaaa-1111.metadata"), "{\"visibleName\": \"Notes\"}").unwrap();
+    std::fs::write(docs.join("aaaa-1111/page.rm"), "lines").unwrap();
+    let (code, said, log) = run("backup-size", "");
+    assert!(code == Some(0) && said.starts_with("homecloud-link backup-size used=") && said.contains(" free=") && log.is_empty(), "{said}");
+    let sent = Command::new("sh").arg(unix(&at("link.sh"))).arg("rmfakecloud-link-test").env("SSH_ORIGINAL_COMMAND", "backup").output().unwrap();
+    assert_eq!(sent.status.code(), Some(0), "{}", String::from_utf8_lossy(&sent.stderr));
+    let names: Vec<String> = super::tar::files(&sent.stdout).into_iter().map(|(n, _)| n).collect();
+    for want in [".local/share/remarkable/xochitl/aaaa-1111.metadata", ".local/share/remarkable/xochitl/aaaa-1111/page.rm", ".config/remarkable/xochitl.conf"] {
+        assert!(names.iter().any(|n| n.trim_start_matches("./") == want), "{want} in {names:?}");
+    }
+    std::fs::write(at("backup.tar"), &sent.stdout).unwrap();
+    let size = super::backup::restore_stream(&at("backup.tar"), &at("restore.tar"), "20261217T000000Z").unwrap();
+    // a document deleted and one changed since are put back; one made since stays
+    std::fs::remove_file(docs.join("aaaa-1111/page.rm")).unwrap();
+    std::fs::write(docs.join("aaaa-1111.metadata"), "changed").unwrap();
+    std::fs::write(docs.join("bbbb-2222.metadata"), "new").unwrap();
+    let conf_now = std::fs::read_to_string(&conf).unwrap();
+    let stream = std::fs::read(at("restore.tar")).unwrap();
+    assert_eq!(stream.len() as u64, size);
+    let (code, said, log) = run_with(&format!("restore {size}"), "", &stream);
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link restore code=0 mods=yes"));
+    assert!(log.contains("systemctl stop xochitl.service guarded") && log.contains("xovi-start guarded") && !at("masked").exists(), "{log}");
+    assert_eq!(std::fs::read_to_string(docs.join("aaaa-1111/page.rm")).unwrap(), "lines");
+    assert!(std::fs::read_to_string(docs.join("aaaa-1111.metadata")).unwrap().contains("Notes"));
+    assert!(docs.join("bbbb-2222.metadata").exists(), "a document made since stays");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), conf_now, "the settings are not put back over the tablet's");
+    assert!(at("home/root/.homecloud/backup/xochitl.conf.20261217T000000Z.0").exists(), "they come back as a copy for Settings");
+    for bad in ["restore", "restore 12x", "restore -1"] {
+        assert_eq!(run_with(bad, "", &stream).0, Some(2), "{bad}");
+    }
+    assert_eq!(run_with("restore 999999999999999", "", &stream).0, Some(4), "not without the room");
+    assert_eq!(run_with(&format!("restore {size}"), "failed", &stream).0, Some(3), "not while the interface fails by itself");
     // without xovi: a plain restart, the limit reset first
     xovi_start(false);
     let (code, said, log) = run("restart", "");
@@ -1770,4 +1828,129 @@ async fn the_converter_is_installed_from_the_image_and_removed() {
     super::converter::set_program(Some(data.path().join("no-such-program")));
     assert_eq!(states("none"), None);
     super::converter::set_program(None);
+}
+
+/// A tar entry as the tests make them: a header named `name`, of `kind`, with `data`, padded.
+fn tar_entry(name: &str, kind: u8, data: &[u8]) -> Vec<u8> {
+    let mut h = [0u8; 512];
+    h[100..108].copy_from_slice(b"0000644\0");
+    h[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+    h[156] = kind;
+    let mut out = super::backup::renamed_for_tests(&h, name).to_vec();
+    out.extend_from_slice(data);
+    out.resize(out.len() + (512 - data.len() % 512) % 512, 0);
+    out
+}
+
+#[test]
+fn a_restore_sends_only_the_documents_and_the_settings_as_a_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backup, out) = (dir.path().join("b.tar"), dir.path().join("r.tar"));
+    let mut tar = Vec::new();
+    tar.extend(tar_entry("./.local/share/remarkable/xochitl/", b'5', b""));
+    tar.extend(tar_entry("./.local/share/remarkable/xochitl/aaaa-1111.metadata", b'0', b"{}"));
+    // a long path, as a document's page has, goes into the prefix field and back
+    let long = format!("./.local/share/remarkable/xochitl/{}/{}.rm", "a".repeat(36), "b".repeat(80));
+    tar.extend(tar_entry(&long, b'0', b"lines"));
+    tar.extend(tar_entry("./.config/remarkable/xochitl.conf", b'0', b"[General]\nUserToken=CHANGE_ME\n"));
+    // left out: anything outside the documents folder, and a path that climbs out of it
+    tar.extend(tar_entry("./.ssh/authorized_keys", b'0', b"key"));
+    tar.extend(tar_entry("./.local/share/remarkable/xochitl/../../../.ssh/x", b'0', b"key"));
+    tar.extend([0u8; 1024]);
+    std::fs::write(&backup, &tar).unwrap();
+    let size = super::backup::restore_stream(&backup, &out, "20261217T000000Z").unwrap();
+    let sent = std::fs::read(&out).unwrap();
+    assert_eq!(sent.len() as u64, size);
+    let files: Vec<(String, Vec<u8>)> = super::tar::files(&sent);
+    let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, [".local/share/remarkable/xochitl/aaaa-1111.metadata", long.trim_start_matches("./"), ".homecloud/backup/xochitl.conf.20261217T000000Z.0"]);
+    assert_eq!(files[1].1, b"lines");
+    // a link or a long-name entry refuses the whole backup; so does a damaged or cut one, or one without documents
+    for (bad, kind) in [("./.local/share/remarkable/xochitl/l", b'2'), ("././@LongLink", b'L')] {
+        let mut t = tar_entry(bad, kind, b"");
+        t.extend([0u8; 1024]);
+        std::fs::write(&backup, &t).unwrap();
+        assert!(super::backup::restore_stream(&backup, &out, "20261217T000000Z").is_err(), "{bad}");
+    }
+    let mut damaged = tar.clone();
+    damaged[0] ^= 1;
+    std::fs::write(&backup, &damaged).unwrap();
+    assert!(super::backup::restore_stream(&backup, &out, "x").unwrap_err().contains("damaged"));
+    std::fs::write(&backup, &tar[..700]).unwrap();
+    assert!(super::backup::restore_stream(&backup, &out, "x").unwrap_err().contains("cut short"));
+    let mut none = tar_entry("./.ssh/authorized_keys", b'0', b"key");
+    none.extend([0u8; 1024]);
+    std::fs::write(&backup, &none).unwrap();
+    assert!(super::backup::restore_stream(&backup, &out, "x").unwrap_err().contains("no documents"));
+    assert!(super::backup::backup_name("20261217T000000Z.tar") && !super::backup::backup_name("../20261217T000000Z.tar") && !super::backup::backup_name("20261217X000000Z.tar"));
+}
+
+#[tokio::test]
+async fn settings_and_backups_go_through_the_link() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Arc::new(Links::new(data.path()));
+    let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    // Settings: read without the secret's value, copies newest first and only by their own names
+    let conf = links.conf_read(DEVICE).await.unwrap();
+    assert_eq!(conf["sections"][0]["settings"][1], serde_json::json!({"key": "UserToken", "hidden": true}));
+    assert_eq!(conf["sections"][1]["name"], "Wifi");
+    assert_eq!(conf["copies"], serde_json::json!(["xochitl.conf.20261217T170202Z.1762", "xochitl.conf.20261217T165439Z.92184"]));
+    let ran = state.lock().unwrap().ran.len();
+    let done = links.conf_set(DEVICE, "General", "WebInterfaceEnabled", "true").await.unwrap();
+    assert_eq!((done["backup"].as_str(), done["mods"].as_bool()), (Some("xochitl.conf.20261217T180000Z.7"), Some(true)));
+    assert_eq!(state.lock().unwrap().ran[ran..].last().unwrap(), &("conf-set General WebInterfaceEnabled".to_string(), "true\n".to_string()));
+    // refused here before the tablet is asked: a secret, names that are not plain words, a value of more than a line
+    for (section, key, value) in [("General", "UserToken", "x"), ("General", "devicetoken", "x"), ("Gen eral", "A", "x"), ("General", "A;B", "x"), ("General", "A", "x\ny"), ("General", "A", &"x".repeat(301))] {
+        assert!(matches!(links.conf_set(DEVICE, section, key, value).await, Err(LinkError::Refused(_))), "{key}");
+    }
+    assert!(matches!(links.conf_restore(DEVICE, "../xochitl.conf").await, Err(LinkError::Refused(_))));
+    links.conf_restore(DEVICE, "xochitl.conf.20261217T165439Z.92184").await.unwrap();
+    assert_eq!(state.lock().unwrap().ran.last().unwrap().0, "conf-restore xochitl.conf.20261217T165439Z.92184");
+    state.lock().unwrap().failing = true;
+    assert!(matches!(links.conf_set(DEVICE, "General", "A", "x").await, Err(LinkError::Failing)));
+    state.lock().unwrap().failing = false;
+    // a backup runs on its own, holding the tablet, and is kept only whole, readable by the server alone
+    let wait = |links: Arc<Links>| async move {
+        for _ in 0..100 {
+            let list = links.backup_list(DEVICE);
+            if list["job"]["ended"].as_str().is_some_and(|e| !e.is_empty()) {
+                return list;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the job did not end");
+    };
+    links.backup_start(DEVICE, None).unwrap();
+    assert!(matches!(links.backup_start(DEVICE, None), Err(LinkError::Busy)), "one at a time");
+    let list = wait(links.clone()).await;
+    assert_eq!((list["job"]["kind"].as_str(), list["job"]["error"].as_str(), list["job"]["total"].as_u64()), (Some("backup"), Some(""), Some(4096)));
+    let name = list["backups"][0]["name"].as_str().unwrap().to_string();
+    assert!(super::backup::backup_name(&name) && list["job"]["ended"] == name.as_str(), "{list}");
+    let kept = links.backup_path(DEVICE, &name).unwrap();
+    assert_eq!(std::fs::read_dir(kept.parent().unwrap()).unwrap().count(), 1, "nothing but the backup is left");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    // put back: the documents, and the settings as a copy, nothing else
+    links.backup_start(DEVICE, Some(name.clone())).unwrap();
+    let list = wait(links.clone()).await;
+    assert_eq!((list["job"]["kind"].as_str(), list["job"]["ended"].as_str()), (Some("restore"), Some("restored")), "{list}");
+    let (command, input) = state.lock().unwrap().ran.last().unwrap().clone();
+    let sent: Vec<String> = super::tar::files(input.as_bytes()).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(command, format!("restore {}", input.len()));
+    assert_eq!(sent, [".local/share/remarkable/xochitl/aaaa-1111.metadata".to_string(), format!(".homecloud/backup/xochitl.conf.{}.0", name.trim_end_matches(".tar"))]);
+    assert_eq!(std::fs::read_dir(kept.parent().unwrap()).unwrap().count(), 1, "the stream sent is not kept");
+    // a restore on software it was not tested on is refused, and says so in the job
+    state.lock().unwrap().version = Some("3.30.0.1".into());
+    links.check(DEVICE).await.unwrap();
+    links.backup_start(DEVICE, Some(name.clone())).unwrap();
+    let list = wait(links.clone()).await;
+    assert!(list["job"]["error"].as_str().unwrap().contains("not tested"), "{list}");
+    assert!(matches!(links.backup_start(DEVICE, Some("../link.json".into())), Err(LinkError::Refused(_))));
+    links.backup_delete(DEVICE, &name).unwrap();
+    assert!(links.backup_list(DEVICE)["backups"].as_array().unwrap().is_empty());
 }

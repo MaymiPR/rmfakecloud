@@ -509,7 +509,7 @@ with sync_playwright() as p:
     head = lambda: page.locator(".tablet-page .state-row").first.locator(".mark").all_inner_texts()
     folder = lambda name: page.locator(".folder", has=page.locator("button.folder-row strong", has_text=re.compile("^%s$" % re.escape(name)))).locator(".folder-rows")
     summary = lambda: [" ".join(t.split()) for t in page.locator("button.folder-row").all_inner_texts()]
-    check(summary() == ["Cloud Patches: changed", "Interface Triple-tap: not installed", "Fonts and templates 2 to fetch", "OS 3.29.1.0", "Tools Settings", "Manage Rename, unlink, unpair"], "closed, each folder says its worst row in a few words: %s" % summary())
+    check(summary() == ["Cloud Patches: changed", "Interface Triple-tap: not installed", "Fonts and templates 2 to fetch", "OS 3.29.1.0", "Tools Settings, backups", "Manage Rename, unlink, unpair"], "closed, each folder says its worst row in a few words: %s" % summary())
     check(page.locator(".folder-row", has_text="Interface").locator(".mark.bad").count() == 1 and page.locator(".folder-row", has_text="Cloud").locator(".mark.warn").count() == 1, "a folder's dot is its worst row's colour")
     columns = page.evaluate("() => [...new Set([...document.querySelectorAll('.tablet-page .state-st')].filter((e) => e.offsetParent).map((e) => Math.round(e.getBoundingClientRect().left)))]")
     check(len(columns) == 1, "every state on the page starts in one column: %s" % columns)
@@ -636,7 +636,8 @@ with sync_playwright() as p:
     tools = folder("Tools")
     if page.locator("button.folder-row", has_text="Tools").get_attribute("aria-expanded") != "true":
         page.locator("button.folder-row", has_text="Tools").click()
-    tools.get_by_role("button", name="Open").click()
+    toolrow = lambda name: tools.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^%s$" % name)))
+    toolrow("Settings").get_by_role("button", name="Open").click()
     sheet = page.locator("dialog[open]")
     sheet.get_by_label("Setting", exact=True).wait_for(timeout=15000)
     options = sheet.get_by_label("Setting", exact=True).locator("option").all_inner_texts()
@@ -661,6 +662,44 @@ with sync_playwright() as p:
           "Put back asks first and puts back the newest copy unless another is chosen: %s" % posts)
     sheet.get_by_role("button", name="Close").click()
     page.unroute("**/ui/api/tablets/*/config**")
+    # Backups: made on a press and followed as it runs; put back only once confirmed, named again in the request
+    backups = {"backups": [], "job": None}
+    backup_calls = []
+    def answer_backups(r):
+        backup_calls.append((r.request.method, r.request.url))
+        if r.request.method == "POST" and r.request.url.endswith("/backups"):
+            backups["job"] = {"kind": "backup", "done": 52428800, "total": 104857600, "started": "2026-12-17T18:00:00Z", "ended": "", "error": ""}
+        elif r.request.method == "POST":
+            backups["job"] = {"kind": "restore", "done": 0, "total": 104857600, "started": "2026-12-17T18:10:00Z", "ended": "", "error": ""}
+        elif r.request.method == "DELETE":
+            backups["backups"] = []
+        r.fulfill(status=200, content_type="application/json", body=json.dumps(backups))
+    page.route("**/ui/api/tablets/*/backups**", answer_backups)
+    page.reload()
+    tools = folder("Tools")
+    toolrow("Backups").get_by_text("Documents and settings, kept on this server.").wait_for(timeout=15000)
+    check(toolrow("Backups").get_by_role("button", name="Open").count() == 0, "with no backup kept, Backups has only Back up now")
+    toolrow("Backups").get_by_role("button", name="Back up now").click()
+    toolrow("Backups").get_by_text("Backing up… 50 MB of about 100 MB").wait_for(timeout=15000)
+    check(toolrow("Backups").get_by_role("button", name="Back up now").is_disabled(), "a running backup shows how far it is, and Back up now waits")
+    backups.update({"backups": [{"name": "20261217T180000Z.tar", "size": 104857600}], "job": dict(backups["job"], done=104857600, ended="20261217T180000Z.tar")})
+    page.get_by_text("Backup kept").wait_for(timeout=15000)
+    toolrow("Backups").get_by_role("button", name="Open").click()
+    sheet = page.locator("dialog[open]")
+    link = sheet.get_by_role("link", name="Download")
+    check(link.get_attribute("href").endswith("/backups/20261217T180000Z.tar") and "100 MB" in sheet.inner_text(), "a kept backup is listed with its size and a download")
+    sheet.get_by_role("button", name="Put back").click()
+    confirm_text = page.locator("dialog[open]").last.inner_text()
+    page.locator("dialog[open]").last.get_by_role("button", name="Cancel").click()
+    check("Documents made since stay" in confirm_text and not any(m == "POST" and "/restore" in u for m, u in backup_calls), "Put back asks first, saying what stays")
+    sheet.get_by_role("button", name="Put back").click()
+    page.locator("dialog[open]").last.get_by_role("button", name="Put back and restart").click()
+    page.wait_for_timeout(500)
+    check(any(m == "POST" and u.endswith("/backups/20261217T180000Z.tar/restore?confirmed=restore") for m, u in backup_calls), "confirmed, the restore names itself again: %s" % backup_calls)
+    backups["job"] = dict(backups["job"], ended="restored")
+    page.get_by_text("Backup put back").wait_for(timeout=15000)
+    page.locator("dialog[open]").get_by_role("button", name="Close").click()
+    page.unroute("**/ui/api/tablets/*/backups**")
     # switched on the tablet itself: its switch stops the update service at once and writes its settings later; the
     # live read shows Off from the service, with no refresh
     reads.clear()

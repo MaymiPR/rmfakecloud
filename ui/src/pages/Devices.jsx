@@ -6,6 +6,7 @@ import Icon from "../ui/Icon";
 import { confirm, Dialog } from "../ui/Dialog";
 import { useAuthState } from "../common/useAuthContext";
 import { toast, reason } from "../ui/toast";
+import TabletBackups from "../ui/TabletBackups";
 import TabletConfig from "../ui/TabletConfig";
 import { useLiveReload } from "../ui/live";
 import { ago } from "../ui/time";
@@ -703,10 +704,11 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
                   </StateRow>
                 ))}
               </Folder>
-              <Folder name="Tools" desc="Settings" open={isOpen("Tools")} onToggle={() => toggle("Tools")}>
+              <Folder name="Tools" desc="Settings, backups" open={isOpen("Tools")} onToggle={() => toggle("Tools")}>
                 <StateRow name="Settings" desc={link.tested === false ? `Not tested on ${link.version}.` : "The tablet's own settings, one at a time. Secrets stay hidden."}>
                   <button className="btn" disabled={busy || !link.current || link.tested === false} onClick={() => setConfiguring(true)}>Open</button>
                 </StateRow>
+                {link.current && <TabletBackups device={device.id} name={name} busy={busy} canRestore={link.tested !== false} />}
               </Folder>
             </>
           )}

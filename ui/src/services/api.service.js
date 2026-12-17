@@ -208,6 +208,11 @@ class ApiServices {
   tabletConfig(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/config`); }
   setTabletConfig(device, section, key, value) { return this.tabletLink("PUT", `/${encodeURIComponent(device)}/config`, { section, key, value }); }
   restoreTabletConfig(device, copy) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/config/restore`, { copy }); }
+  // backups of the tablet's documents and settings kept here; making one or putting one back runs on its own
+  tabletBackups(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/backups`, undefined, true); }
+  backupTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/backups`); }
+  restoreTabletBackup(device, name) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/backups/${name}/restore?confirmed=restore`); }
+  deleteTabletBackup(device, name) { return this.tabletLink("DELETE", `/${encodeURIComponent(device)}/backups/${name}`); }
   repairTabletConfig(device, client) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/repair-config?client=${encodeURIComponent(client)}`); }
   // an action that changes the tablet's own system, named again as the owner's confirmation of this press
   runConfirmedTabletAction(device, action) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/${action}?confirmed=${action}`); }

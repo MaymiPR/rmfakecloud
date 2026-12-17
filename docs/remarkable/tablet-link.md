@@ -216,6 +216,24 @@ time:
   changed, and starts it again. They do not run while the interface fails by itself, nor on software they were not
   tested on.
 
+## Backups
+
+**Backups** (in **Tools**, dispatcher 26) keeps a tablet's documents and settings on this server:
+
+- **Back up now** runs `backup-size`, then `backup`, which flushes what the interface wrote and sends
+  `.local/share/remarkable/xochitl` and `.config/remarkable/xochitl.conf` as one tar. The interface keeps running.
+  The server writes it as it comes to `tablets/<device>/backups/<time>Z.tar` and keeps it only once it reads back
+  whole. A backup holds the tablet's settings with their secrets, so it is readable by the server alone (0600, in a
+  0700 folder), like the link's key. **Download** gives a copy.
+- **Put back** asks first, then runs `restore SIZE` with a tar the server makes from the backup: only its folders
+  and files under the documents folder, and its settings as a copy for **Settings**
+  (`.homecloud/backup/xochitl.conf.<time>Z.0`), never over the tablet's own. A backup with an entry of any other kind
+  (a link, a long name) is refused whole. The tablet checks the room first, stops the interface under the guard,
+  unpacks it over what is there, so a document made since stays, and starts the interface again. It does not run
+  while the interface fails by itself, nor on software the link was not tested on.
+
+A backup or a restore runs on its own, holding the tablet until it ends, and the row shows how far it is.
+
 ## Vellum
 
 The link runs [Vellum](https://github.com/vellum-dev/vellum), the tablet's package manager, for the package manager
@@ -242,6 +260,7 @@ Vellum's output comes back as it is, and its last line says Vellum's exit code a
 | `tablets/<device>/id_ed25519` | The server's private key for this tablet, readable by the server alone (0600, in a 0700 folder) |
 | `tablets/<device>/id_ed25519.pub` | Its public half |
 | `tablets/<device>/link.json` | The address, the pinned host key, when it was linked and the tablet's software version |
+| `tablets/<device>/backups/` | The tablet's backups, readable by the server alone |
 | `tablets/new-<id>/` | A tablet added and not paired yet, with who added it and the pairing code it waits for; it becomes `tablets/<device>/` when the tablet pairs with that code |
 
 The password is never written or logged. The log has one audit line for each action: who, which device, which action

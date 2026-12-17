@@ -27,7 +27,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=25
+dispatcher=26
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -461,6 +461,50 @@ case $action in
         done
         set -f
         echo "homecloud-link updates autoupdate=$now engine=${engine:-none} backup=$kept mods=$started$crashed"
+        ;;
+    backup-size)
+        # how much a backup holds, and the room left, in KiB, read only
+        used=$(du -sk /home/root/.local/share/remarkable/xochitl 2>/dev/null | awk '{ print $1 }')
+        free=$(df -k /home/root/ | awk 'NR == 2 { print $4 }')
+        echo "homecloud-link backup-size used=${used:-0} free=${free:-0}"
+        ;;
+    backup)
+        # the documents and the settings, as a tar on the standard output and nothing else; the interface keeps
+        # running, and what it wrote is flushed first
+        [ -d /home/root/.local/share/remarkable/xochitl ] || { echo "homecloud-link: the tablet has no documents folder" >&2; exit 4; }
+        sync
+        cd /home/root/ || exit 4
+        set -- .local/share/remarkable/xochitl
+        [ -f "$conf" ] && set -- "$@" .config/remarkable/xochitl.conf
+        tar -cf - "$@"
+        ;;
+    restore)
+        # a backup put back: the server sends a tar it checked, of the documents only, with the settings it held
+        # as a copy for Settings (.homecloud/backup/xochitl.conf.<time>Z.0). It is unpacked over what is there,
+        # so a document made since stays. The argument is its size in bytes, to check the room first. The
+        # interface is stopped under the guard while it is written.
+        case $arg in
+            "" | *[!0-9]*) echo "homecloud-link: restore takes the size of what it is sent" >&2; exit 2 ;;
+        esac
+        free=$(df -k /home/root/ | awk 'NR == 2 { print $4 }')
+        need=$((arg / 1024 + 65536))
+        if [ "${free:-0}" -lt "$need" ]; then
+            echo "homecloud-link: the tablet has $((${free:-0} / 1024)) MB free and the backup needs $((need / 1024)) MB, so nothing was changed" >&2
+            exit 4
+        fi
+        steady
+        mkdir -p /home/root/.homecloud/backup /home/root/.local/share/remarkable/xochitl
+        chmod 700 /home/root/.homecloud/backup
+        guard
+        systemctl stop xochitl.service 2>/dev/null
+        if systemctl is-failed --quiet xochitl.service 2>/dev/null; then crashed=" crashed"; fi
+        reset
+        tar -xf - -C /home/root/
+        code=$?
+        sync
+        if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
+        started=$(loaded)
+        echo "homecloud-link restore code=$code mods=$started$crashed"
         ;;
     conf-read)
         # the tablet's settings (xochitl.conf), for the Config tool: "set SECTION KEY=VALUE" for each setting whose
