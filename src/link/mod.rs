@@ -12,6 +12,7 @@ pub mod api;
 pub mod proxy;
 pub mod clients;
 pub mod tripletap;
+pub mod pieces;
 pub mod qrc;
 mod tar;
 #[cfg(test)]
@@ -200,6 +201,8 @@ pub struct Input {
     /// The address the tablet reaches this server at, for the cloud patches' config.qml, and the account it is for.
     pub cloud_url: String,
     pub uid: String,
+    /// A file changed on the tablet by hand is replaced: the owner chose Reinstall.
+    pub replace: bool,
 }
 
 /// The cloud patches' own settings on the tablet: this server's address and the tablet's token for the Home cloud page
@@ -278,6 +281,17 @@ impl Action {
             Action::InstallTripletap => "install-tripletap",
             Action::InstallObsidian => "install-obsidian",
             Action::InstallPaprika => "install-paprika",
+        }
+    }
+
+    /// The piece the action installs, by its name in `pieces::states`: one changed on the tablet is not replaced unasked.
+    pub fn piece(self) -> Option<&'static str> {
+        match self {
+            Action::InstallPatches => Some("patches"),
+            Action::Reapply => Some("proxy"),
+            Action::InstallObsidian => Some("obsidian"),
+            Action::InstallPaprika => Some("paprika"),
+            _ => None,
         }
     }
 
@@ -799,6 +813,10 @@ pub struct LinkInfo {
     pub obsidian: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub paprika: String,
+    /// What of each piece the link installs the tablet has, as its dispatcher said at the last check or action: the
+    /// sha256 of the piece's main file, triple-tap's version, or "none" (`pieces::states` reads it).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub installed: std::collections::BTreeMap<String, String>,
     /// The sha256 of the cloud patches' token on the tablet, and the account it is for; empty when it has none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cloud_token: String,
@@ -1068,7 +1086,15 @@ impl Links {
             tracing::info!(target: "audit", "tablet link: device {device}: masks a killed run left behind were cleared");
         }
         // the integrations' clients, from a dispatcher that can say
-        let clients = if dispatcher >= Action::InstallObsidian.needs() { conn.run("clients", b"").await.ok().and_then(|o| clients::installed(&o.stdout)) } else { None };
+        let said = if dispatcher >= 14 { conn.run("clients", b"").await.ok().map(|o| o.stdout) } else { None };
+        let clients = said.as_deref().and_then(clients::installed);
+        // what of each piece is installed: dispatcher 16 says it at once, an older one in parts
+        let installed = if dispatcher >= PIECES_DISPATCHER {
+            pieces(&mut conn).await.ok()
+        } else {
+            let installer = conn.run("installed", b"").await.ok().map(|o| o.stdout);
+            Some(pieces::from_older(tripletap.as_deref(), said.as_deref(), installer.as_deref()))
+        };
         let other = conn.run("echo not-an-action", b"").await?;
         conn.close().await;
         if other.code == Some(0) || other.stdout.contains("not-an-action") {
@@ -1086,6 +1112,9 @@ impl Links {
         if let Some((obsidian, paprika)) = clients {
             info.obsidian = obsidian;
             info.paprika = paprika;
+        }
+        if let Some(i) = installed {
+            info.installed = i;
         }
         if !board.is_empty() {
             info.board = board;
@@ -1112,14 +1141,23 @@ impl Links {
         let addr = resolve(&info.address).await?;
         let mut conn = Conn::open(addr, Some(&Self::pinned(&info)?)).await?;
         conn.key(&key).await?;
+        let mut seen = 0;
         let result = async {
             let (version, dispatcher, _) = status(&mut conn).await?;
+            seen = dispatcher;
             // dispatcher 3 to 9 kept the templates' glob from expanding: they list no templates
             if dispatcher < action.needs() || (action == Action::FetchTemplates && (3..10).contains(&dispatcher)) {
                 return Err(LinkError::Outdated);
             }
             if !supported(&version) {
                 return Err(LinkError::Unsupported(version));
+            }
+            // a file changed on the tablet by hand is replaced only when the owner chose Reinstall
+            if let (Some(piece), true) = (action.piece(), dispatcher >= PIECES_DISPATCHER && !input.replace) {
+                let had = pieces(&mut conn).await?;
+                if pieces::states(&had, dispatcher).get(piece).is_some_and(|p| p.state == "changed") {
+                    return Err(LinkError::Refused("it was changed on the tablet: Reinstall replaces it".into()));
+                }
             }
             match action {
                 Action::FetchTemplates => {
@@ -1280,6 +1318,15 @@ impl Links {
             }
         }
         .await;
+        // what is installed now, for the pages' rows
+        if result.is_ok() && seen >= PIECES_DISPATCHER {
+            if let (Ok(had), Some(mut now)) = (pieces(&mut conn).await, self.info(device)) {
+                now.installed = had;
+                if let Err(e) = self.save(device, &now) {
+                    tracing::warn!("tablet link: device {device}: what is installed was not kept: {e}");
+                }
+            }
+        }
         // the interface crashed on its way out and was started again: said, not an error
         let crashed = conn.crashed;
         conn.close().await;
@@ -1392,9 +1439,21 @@ pub(crate) async fn pieces(conn: &mut Conn) -> Result<std::collections::BTreeMap
     Ok(said.split_whitespace().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect())
 }
 
+/// The dispatcher that says what of each piece is installed.
+pub const PIECES_DISPATCHER: u32 = 16;
+
+fn patch_sum(name: &str) -> String {
+    crate::tablet::PATCHES.iter().find(|(n, _)| *n == name).map(|(_, body)| proxy::sha256(body.as_bytes())).unwrap_or_default()
+}
+
 /// The sha256 of this server's Home cloud patch.
 pub(crate) fn homecloud_sum() -> String {
-    crate::tablet::PATCHES.iter().find(|(name, _)| *name == "homecloud-3.29.qmd").map(|(_, body)| proxy::sha256(body.as_bytes())).unwrap_or_default()
+    patch_sum("homecloud-3.29.qmd")
+}
+
+/// The sha256 of this server's pairing patch.
+pub(crate) fn pairing_sum() -> String {
+    patch_sum("pairing-3.29.qmd")
 }
 
 /// The pinned proxy installer onto the tablet, unless it has it already: true when it was written.

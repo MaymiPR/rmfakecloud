@@ -12,6 +12,7 @@ import { NameDialog } from "./documents/dialogs";
 import { useTabletBusy } from "../ui/tabletBusy";
 import { copy, useTablet } from "../ui/clientFiles";
 import { Group, Row, StatusDot, TabletField, TABLET_HELP, TERMINAL_WHERE } from "../ui/integration";
+import PieceRow, { UpdateDot } from "../ui/PieceRow";
 
 // The other ways to connect, tucked away behind one row of the Devices page: pairing with a code, and setting a
 // tablet up from a computer with the setup script. One of the two is open at a time, none at first; opening one makes
@@ -262,12 +263,13 @@ function PairDialog({ link, onClose, onLinks }) {
 }
 
 // The cloud proxy again, after a software update undid it.
-async function reapplyProxy(id) {
-  if (!await confirm({ title: "Re-apply the cloud proxy?", text: SYSTEM, action: "Re-apply and restart" })) return;
+async function reapplyProxy(id, replace, done) {
+  if (!replace && !await confirm({ title: "Re-apply the cloud proxy?", text: SYSTEM, action: "Re-apply and restart" })) return;
   toast.info("Re-applying, this takes a minute");
-  apiService.runTabletAction(id, "reapply")
+  apiService.runTabletAction(id, "reapply", replace)
     .then(() => toast.success("The cloud proxy is set up again"))
-    .catch((e) => toast.error(e.message));
+    .catch((e) => toast.error(e.message))
+    .finally(() => done && done());
 }
 
 // Devices, Add a tablet: a tablet is linked first, then paired through the link, so it needs no setup by hand.
@@ -344,11 +346,11 @@ const status = (d) => {
 const nameOf = (d) => (d.named ? d.description : d.product || d.description || d.id);
 
 // One device on the list: its dot, its name and the way to its page.
-function DeviceRow({ device, onOpen }) {
+function DeviceRow({ device, updates, onOpen }) {
   return (
     <button type="button" className="ob-row ob-nav device-row" onClick={onOpen}>
       <StatusDot state={status(device)} still />
-      <span className="ob-row-text"><strong>{nameOf(device)}</strong></span>
+      <span className="ob-row-text"><strong>{nameOf(device)}{updates > 0 && <UpdateDot count={updates} />}</strong></span>
       <Icon name="right" />
     </button>
   );
@@ -391,7 +393,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
   };
   // xovi-tripletap: triple-pressing the power button starts xovi again
   const installTripletap = async () => {
-    if (!await confirm({ title: "Install triple-tap?", text: "Triple-press the power button to bring the mods back. Adds its service to the system and restarts the interface.", action: "Install and restart" })) return;
+    if (!await confirm({ title: "Install triple-tap?", text: "Adds its service to the system and restarts the interface.", action: "Install and restart" })) return;
     toast.info("Installing triple-tap, this takes a minute");
     apiService.runTabletAction(device.id, "install-tripletap")
       .then((r) => { toast.success(`Triple-tap ${r.tripletap} installed`); onLinks(); })
@@ -416,7 +418,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       .catch((e) => toast.error(e.message));
   };
   // the patches are written first; the interface restarts only when the owner says so
-  const installPatches = async () => {
+  const installPatches = async (replace) => {
     let plan;
     try {
       plan = await apiService.tabletActionPlan(device.id, "install-patches");
@@ -424,13 +426,14 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       return toast.error(e.message);
     }
     const n = plan.steps.filter((s) => s.kind === "write").length;
-    if (!await confirm({ title: "Install patches?", text: `Writes ${n} patches under /home/root. They load when the interface restarts.`, action: "Install" })) return;
+    if (!replace && !await confirm({ title: "Install patches?", text: `Writes ${n} patches under /home/root. They load when the interface restarts.`, action: "Install" })) return;
     try {
-      await apiService.runTabletAction(device.id, "install-patches");
+      await apiService.runTabletAction(device.id, "install-patches", replace);
     } catch (e) {
       return toast.error(e.message);
     }
     toast.success("Patches installed");
+    onLinks();
     if (!await confirm({ title: "Restart the interface now?", text: "Loads the patches. The screen goes blank for a moment.", action: "Restart" })) return;
     apiService.runTabletAction(device.id, "restart")
       .then(() => toast.success("The interface restarts"))
@@ -475,23 +478,15 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
               <Row name="Linked" desc={`Software ${link.version}`}>
                 <button className="btn" disabled={busy} onClick={checkLink}>Check link</button>
               </Row>
-              {link.current ? (
-                <>
-                  <Row name="Patches" desc="The Home cloud page and pairing.">
-                    <button className="btn" disabled={busy} onClick={installPatches}>Install patches</button>
-                  </Row>
-                  <Row name="Cloud proxy" desc="After a software update, set it up again.">
-                    <button className="btn" disabled={busy} onClick={() => reapplyProxy(device.id)}>Re-apply</button>
-                  </Row>
-                  <Row name="Triple-tap" desc={link.tripletap ? `Installed, ${link.tripletap}. Triple-press the power button to bring the mods back.` : "Triple-press the power button to bring the mods back."}>
-                    {!link.tripletap && <button className="btn" disabled={busy} onClick={installTripletap}>Install triple-tap</button>}
-                  </Row>
-                </>
-              ) : (
-                <Row name="Patches and cloud proxy" desc="Link again to install them from here.">
-                  <button className="btn" disabled={busy} onClick={() => setLinking(true)}>Link again</button>
-                </Row>
+              {!link.current && (
+                <PieceRow name="Tablet link" piece={link.pieces?.dispatcher || { state: "update", pinned: "" }} extra="Then everything below installs from here." busy={busy} onRun={() => setLinking(true)} />
               )}
+              <PieceRow name="Patches" piece={link.pieces?.patches} desc="The Home cloud page and pairing." button="Install patches" busy={busy}
+                onRun={link.current ? installPatches : undefined} />
+              <PieceRow name="Cloud proxy" piece={link.pieces?.proxy} desc="After a software update, set it up again." button="Re-apply" busy={busy}
+                current="Re-apply" onRun={link.current ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
+              <PieceRow name="Triple-tap" piece={link.pieces?.tripletap} desc="Triple-press the power button to bring the mods back." button="Install triple-tap" busy={busy}
+                onRun={link.current ? installTripletap : undefined} />
               <Row name="Templates" desc="Copy the tablet's templates to this server.">
                 <button className="btn" disabled={busy} onClick={fetchTemplates}>Fetch templates</button>
               </Row>
@@ -604,7 +599,7 @@ export default function Devices() {
         {devices && devices.length === 0 && waiting.length === 0 && <div className="empty"><strong>Nothing is paired yet</strong>{admin ? "Add a tablet to start." : "Pair a tablet with a code, under Other ways to connect."}</div>}
         {devices && (devices.length > 0 || waiting.length > 0) && (
           <Group>
-            {devices.map((d) => <DeviceRow key={d.id} device={d} onOpen={() => history.push(`/devices/${encodeURIComponent(d.id)}`)} />)}
+            {devices.map((d) => <DeviceRow key={d.id} device={d} updates={links[d.id]?.updates || 0} onOpen={() => history.push(`/devices/${encodeURIComponent(d.id)}`)} />)}
             {waiting.map((l) => (
               <button key={l.device} type="button" className="ob-row ob-nav device-row" onClick={() => history.push(`/devices/${encodeURIComponent(l.device)}`)}>
                 <StatusDot state={{ title: l.pairing ? "Waiting for the tablet" : "Not paired yet" }} still />

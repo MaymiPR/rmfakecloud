@@ -292,12 +292,18 @@ export function Monitor({ label, value, onSave }) {
 }
 
 // An integration with a page of its own, as a row of the Integrations list, its dot before its name.
-export function IntegrationRow({ to, icon, name, kind, state, className = "", onOpen }) {
+// A quiet mark that an update waits: beside a name, on a list row or an integration.
+export function UpdateDot({ count = 1 }) {
+  const label = count === 1 ? "Update available" : `${count} updates available`;
+  return <span className="update-dot" role="img" aria-label={label} title={label} />;
+}
+
+export function IntegrationRow({ to, icon, name, kind, state, updates = 0, className = "", onOpen }) {
   return (
     <tr className={`ob-open ${className}`} onClick={onOpen}>
       <td>
         <Link className="name-cell" to={to} onClick={(e) => e.stopPropagation()}>
-          <StatusDot state={state} /><Icon name={icon} /><span>{name}</span>
+          <StatusDot state={state} /><Icon name={icon} /><span>{name}</span>{updates > 0 && <UpdateDot count={updates} />}
         </Link>
       </td>
       <td className="num">{kind}</td>

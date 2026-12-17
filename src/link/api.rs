@@ -4,7 +4,7 @@
 use super::{fingerprint, link_plan, paste_command, private, unpaired, Action, Input, Keep, LinkError, LinkInfo, Secret, CURRENT_DISPATCHER};
 use crate::api::{Admin, S};
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -28,6 +28,7 @@ fn audit(admin: &Admin, action: &str, device: &str, result: &str) {
 }
 
 fn info_json(device: &str, i: &LinkInfo) -> Value {
+    let pieces = super::pieces::states(&i.installed, i.dispatcher);
     json!({
         "device": device, "address": i.address, "linked": i.linked, "linkedAt": i.linked_at, "version": i.version,
         "fingerprint": fingerprint(&i.host_key), "product": crate::product::name("remarkable", device, &i.board),
@@ -40,6 +41,9 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
         // rMObsidian's menu entry and rMPaprika's app on the tablet: a version, "another version", or empty
         "obsidian": i.obsidian,
         "paprika": i.paprika,
+        // each piece the link installs: not installed, installed, an update available or changed on the tablet
+        "pieces": pieces,
+        "updates": super::pieces::waiting(&pieces),
         // Pair wrote a code that still works: the page waits for the tablet
         "pairing": i.pairing_left().filter(|_| unpaired(device)).map(|left| json!({
             "left": left, "token": i.pair_token, "code": if i.pair_typed { i.pair_code.as_str() } else { "" },
@@ -203,7 +207,14 @@ async fn plan(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((devi
     }
 }
 
-async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((device, action)): Path<(String, String)>) -> Response {
+#[derive(Deserialize, Default)]
+struct ActQuery {
+    /// Reinstall: a file changed on the tablet by hand is replaced.
+    #[serde(default)]
+    replace: bool,
+}
+
+async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((device, action)): Path<(String, String)>, Query(q): Query<ActQuery>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
@@ -217,6 +228,7 @@ async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((devic
         // the cloud patches' config.qml: the address the tablet's menu entries reach this server at, as rMObsidian's
         cloud_url: app.cfg.storage_url.clone(),
         uid: admin.0.uid.clone(),
+        replace: q.replace,
         ..Input::default()
     };
     if a == Action::Pair {

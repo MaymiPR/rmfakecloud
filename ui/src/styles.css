@@ -2330,3 +2330,14 @@ h1 .ig-dot {
 .ob-row-stacked .ig-options {
   flex-basis: 100%;
 }
+
+/* an update waits: a small pen-blue dot after a name, quiet, no words */
+.update-dot {
+  display: inline-block;
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-left: 0.45rem;
+  border-radius: 50%;
+  background: var(--pen);
+  vertical-align: 0.15em;
+}
