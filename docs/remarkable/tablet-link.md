@@ -289,6 +289,12 @@ them only on the owner's own confirmed press. None of it restarts the tablet: wh
   which checks reMarkable's signature, as a unit of its own (`homecloud-swupdate`), so a dropped link does not stop
   it, and there is no cancel. Once installed, the image boots at the next restart, whatever causes it, and that
   cannot be undone from the page. `os-done` reads how it went once it ends, and removes the image.
+- Before it sends an image, the server reads the image's
+  [sw-description](https://sbabic.github.io/swupdate/sw-description.html), the first member of its cpio archive.
+  Its `version` must be the one the file name gives. Its `hardware-compatibility` lists must hold the board's
+  revision, which `os-state` reads from `/etc/hwrevision` (dispatcher 35), as itself or by a `#RE:` pattern. When it
+  has no such list, it must name the tablet's model. An image that fails a check is deleted on the server and never
+  sent.
 
 These are built and tested against a stand-in tablet only, and have not yet run on a real one.
 

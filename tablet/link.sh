@@ -28,7 +28,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=34
+dispatcher=35
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -564,6 +564,9 @@ HOOK
         active=$(/usr/sbin/rootdev --active 2>/dev/null | clean)
         next=$(/usr/sbin/rootdev --next-boot 2>/dev/null | clean)
         pending=$(clean < "$lpgpr/swu_status" 2>/dev/null)
+        # the board and its revision ("board revision" in the file, said as board/revision), which an image's
+        # hardware-compatibility names
+        hw=$(head -n 1 /etc/hwrevision 2>/dev/null | tr ' ' '/' | clean)
         case $active in /dev/mmcblk0p2) other=3 ;; /dev/mmcblk0p3) other=2 ;; *) echo "homecloud-link: the running slot is not one the link knows" >&2; exit 6 ;; esac
         install=none
         case $(systemctl show -p ActiveState --value "$unit" 2>/dev/null) in
@@ -602,7 +605,7 @@ HOOK
         }
         case $action in
             os-state)
-                echo "homecloud-link os-state os=${os:-none} active=$active next=${next:-none} pending=${pending:-none} other=$other install=$install"
+                echo "homecloud-link os-state os=${os:-none} active=$active next=${next:-none} pending=${pending:-none} other=$other install=$install hw=${hw:-none}"
                 ;;
             os-check)
                 [ "$arg" = "$other" ] || { echo "homecloud-link: only the slot that is not running is checked" >&2; exit 2; }
