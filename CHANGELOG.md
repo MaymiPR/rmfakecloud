@@ -12,6 +12,8 @@ content. The history of the original project before this fork is in its
 - **Automatic updates switch** on the tablet's page (OS): **Turn off** sets `AutoUpdate=false` in the tablet's
   settings after keeping a copy, stops the update service and reads both back; **Turn on** undoes it. Only on the
   owner's own confirmed press (dispatcher 19).
+- **Paprika, cooking:** each recipe step comes with its durations and the ingredients it names, and timers started
+  on the reMarkable are kept on the server (never sent to Paprika), so a restart loses none.
 - **Paprika:** the server reads the account's recipes, categories and cookbooks for the rMPaprika app, read only.
   Only recipes that changed are fetched again. Photos are kept as small greyscale PNGs, and markup such as `<p>` is
   taken out of the text.
