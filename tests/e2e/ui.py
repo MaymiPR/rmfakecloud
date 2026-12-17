@@ -859,8 +859,8 @@ with sync_playwright() as p:
     page.locator("dialog input[name=password]").fill("CHANGE_ME")
     page.locator("dialog").get_by_role("button", name="Test connection").click()
     page.wait_for_selector("dialog .nas-check", timeout=30000)
-    check("Cannot connect" in page.inner_text("dialog .nas-check") and "does not answer" in page.inner_text("dialog .nas-check"),
-          "Test connection says that the NAS does not answer: " + page.inner_text("dialog .nas-check"))
+    check("Cannot connect" in page.inner_text("dialog .nas-check") and "refuses the connection" in page.inner_text("dialog .nas-check"),
+          "Test connection says that the NAS refuses the connection: " + page.inner_text("dialog .nas-check"))
     page.locator("dialog").get_by_role("button", name="Add integration").click()
     page.wait_for_selector("tr:has-text('Books')", timeout=15000)
     nas_listed = page.evaluate("async () => await (await fetch('/ui/api/integrations')).text()")

@@ -52,10 +52,23 @@ the container, so mount it into the container first). The integration cannot rea
 The server reads the share itself over SMB 2 or 3, so nothing is mounted on its machine. Enter the NAS's address
 (`nas.example.com`, `192.0.2.10`, or with a port, `192.0.2.10:4450`), the share's name, the folder in the share (empty
 for all of it), and a user of the NAS with its password; `DOMAIN\user` signs in to a domain. **Test connection** signs
-in and lists the folder, and says in a line what it found or why it cannot connect.
+in and lists the folder, and says in a line what it found or why it cannot connect:
+
+| It says | What to do |
+|---|---|
+| The NAS does not answer at ... | Check that the NAS is on, in the same network, and that the address is right. |
+| The NAS at ... refuses the connection | Switch on file sharing (SMB) on the NAS, or add its port to the address. |
+| Something answers at ..., but not as an SMB 2 or 3 file server | The address or the port points at another service. |
+| The NAS offers only SMB1 | Switch on SMB2 or SMB3 on the NAS. |
+| The NAS did not accept the user name or password | Check both; `DOMAIN\user` for a domain account. |
+| The NAS does not let guests in | Enter a user of the NAS and its password. |
+| The NAS account is locked or switched off, or its password has expired | Unlock it or change the password on the NAS. |
+| The NAS has no share named ... | Enter the share's name as the NAS lists it, without slashes. |
+| The folder ... is not on the share | Correct the folder, or leave it empty. |
 
 The reMarkable lists the folder under **Import files**, with its subfolders and only its PDF and EPUB files, and
-imports from it; it never writes to the NAS, and it cannot reach outside the folder. Each step waits a few seconds at
+imports from it; it never writes to the NAS, and it cannot reach outside the folder. A folder of thousands of files
+lists whole, and a file of up to 256 MB imports; a larger one is refused with a line that says so. Each step waits a few seconds at
 most, so a NAS that is off makes the reMarkable say so instead of waiting. A NAS that offers only SMB1 is refused: turn
 on SMB2 or SMB3 in its settings. The password is kept in the account's `.userprofile` like the other integrations'
 passwords; the web ui only shows that one is saved, and leaving the box empty when editing keeps it. The dot before the
