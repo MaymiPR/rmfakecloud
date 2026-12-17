@@ -1,0 +1,223 @@
+C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=
+P:xovi
+V:0.3.3-r3
+A:aarch64
+S:120000
+I:300000
+T:Loads extensions into the tablet's interface
+U:https://example.com/xovi
+L:GPL-3.0
+o:xovi
+m:Example <maintainer@example.com>
+t:1790000000
+
+C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=
+P:xovi
+V:0.3.1-r0
+A:aarch64
+S:110000
+I:290000
+T:Loads extensions into the tablet's interface
+U:https://example.com/xovi
+L:GPL-3.0
+o:xovi
+m:Example <maintainer@example.com>
+t:1780000000
+
+C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=
+P:xovi-extensions
+V:19.0.1-r1
+A:aarch64
+S:50000
+I:90000
+T:Start and stop scripts for xovi
+U:https://example.com/xovi
+L:GPL-3.0
+o:xovi-extensions
+m:Example <maintainer@example.com>
+t:1790000000
+D:xovi>=0.3.2-r1 remarkable-os>=3.20
+
+C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=
+P:qt-resource-rebuilder
+V:19.0.1-r1
+A:aarch64
+S:40000
+I:80000
+T:Rebuilds the interface's resources so patches load
+U:https://example.com/xovi
+L:GPL-3.0
+o:xovi-extensions
+m:Example <maintainer@example.com>
+t:1790000000
+D:xovi-extensions=19.0.1-r1 remarkable-os>=3.20
+
+C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=
+P:framebuffer-spy
+V:19.0.1-r1
+A:aarch64
+S:10000
+I:20000
+T:Shares the screen's memory
+U:https://example.com/xovi
+L:GPL-3.0
+o:xovi-extensions
+m:Example <maintainer@example.com>
+t:1790000000
+D:xovi-extensions=19.0.1-r1 remarkable-os<3.29
+
+C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=
+P:appload
+V:0.5.3-r3
+A:aarch64
+S:4000000
+I:4500000
+T:Windowed and fullscreen apps
+U:https://example.com/appload
+L:GPL-3.0
+o:appload
+m:Example <maintainer@example.com>
+t:1786422600
+D:qt-resource-rebuilder remarkable-os>=3.26 remarkable-os<3.28
+p:launcher
+
+C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=
+P:appload
+V:0.6.0-r2
+A:aarch64
+S:4400000
+I:4800000
+T:Windowed and fullscreen apps
+U:https://example.com/appload
+L:GPL-3.0
+o:appload
+m:Example <maintainer@example.com>
+t:1794954414
+D:qt-resource-rebuilder remarkable-os>=3.28 remarkable-os<3.30
+p:launcher
+
+C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=
+P:mount-utils
+V:1.2.0-r1
+A:aarch64
+S:3000
+I:6000
+T:Opens and closes the system partition for writing
+U:https://example.com/vellum
+L:MIT
+o:mount-utils
+m:Example <maintainer@example.com>
+t:1790000000
+
+C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=
+P:tripletap
+V:1.1.1-r1
+A:aarch64
+S:50000
+I:90000
+T:Start xovi by pressing the power button three times
+U:https://example.com/tripletap
+L:GPL-3.0-only
+o:tripletap
+m:Example <maintainer@example.com>
+t:1790000000
+D:xovi mount-utils /bin/sh
+
+C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=
+P:launcherctl
+V:1.0.0-r0
+A:aarch64
+S:9000
+I:20000
+T:Switches between launchers
+U:https://example.com/oxide
+L:MIT
+o:oxide
+m:Example <maintainer@example.com>
+t:1790000000
+D:launcher !tripletap
+
+C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=
+P:big-screen-mod
+V:1.0.0-r0
+A:aarch64
+S:9000
+I:20000
+T:Only for the larger tablets
+U:https://example.com/big
+L:MIT
+o:big-screen-mod
+m:Example <maintainer@example.com>
+t:1790000000
+D:qt-resource-rebuilder !rmppm
+
+C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=
+P:vnsee-qtfb
+V:1.1.0-r1
+A:aarch64
+S:9000
+I:20000
+T:Screen sharing client
+U:https://example.com/vnsee
+L:GPL-3.0
+o:vnsee-qtfb
+m:Example <maintainer@example.com>
+t:1790000000
+D:appload
+
+C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=
+P:vnsee-qtfb-rmppm
+V:1.1.0-r1
+A:aarch64
+S:9000
+I:20000
+T:Screen sharing client, the Paper Pro Move's part
+U:https://example.com/vnsee
+L:GPL-3.0
+o:vnsee-qtfb
+m:Example <maintainer@example.com>
+t:1790000000
+D:vnsee-qtfb=1.1.0-r1
+i:vnsee-qtfb=1.1.0-r1 rmppm
+
+C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=
+P:tailscale
+V:1.100.0-r0
+A:aarch64
+S:9000000
+I:20000000
+T:A private network between your devices
+U:https://example.com/tailscale
+L:BSD-3-Clause
+o:tailscale
+m:Example <maintainer@example.com>
+t:1780000000
+D:mount-utils
+
+C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=
+P:tailscale
+V:1.104.5-r1
+A:aarch64
+S:9000000
+I:20000000
+T:A private network between your devices
+U:https://example.com/tailscale
+L:BSD-3-Clause
+o:tailscale
+m:Example <maintainer@example.com>
+t:1790000000
+D:mount-utils
+
+C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=
+P:vellum
+V:0.3.3-r0
+A:aarch64
+S:2000000
+I:5000000
+T:The package manager
+U:https://example.com/vellum
+L:MIT
+o:vellum
+m:Example <maintainer@example.com>
+t:1790000000
+

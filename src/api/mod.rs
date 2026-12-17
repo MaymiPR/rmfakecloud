@@ -58,6 +58,8 @@ pub struct App {
     pub paprika: Arc<crate::paprika::Manager>,
     /// The opt-in SSH links to tablets.
     pub links: Arc<crate::link::Links>,
+    /// The package manager for the tablets' mods.
+    pub mods: Arc<crate::mods::Manager>,
 }
 
 pub type S = Arc<App>;
@@ -106,6 +108,7 @@ impl App {
         let obsidian = crate::obsidian::Manager::new(st.clone(), hub.clone(), db.clone());
         let paprika = crate::paprika::Manager::new(st.clone());
         let links = Arc::new(crate::link::Links::new(&cfg.data_dir));
+        let mods = crate::mods::Manager::new(&cfg.data_dir, crate::mods::Manager::link_runner(links.clone()));
         Ok(Arc::new(App {
             cfg,
             st,
@@ -113,6 +116,7 @@ impl App {
             obsidian,
             paprika,
             links,
+            mods,
             codes: CodeConnector::default(),
             passcodes: PasscodeStore::default(),
             rooms,
@@ -457,6 +461,7 @@ pub fn router(app: S) -> axum::Router {
         .merge(oauth::routes())
         .merge(crate::obsidian::routes())
         .merge(crate::paprika::routes())
+        .merge(crate::mods::routes())
         .merge(crate::smb::routes())
         .merge(crate::tablet::routes())
         .merge(crate::link::api::routes())
