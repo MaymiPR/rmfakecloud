@@ -1,0 +1,70 @@
+# Upstream releases: whether a project the tablet link delivers at a pin has released a newer version: the cloud proxy
+# (ddvk/rmfakecloud-proxy, src/link/proxy.rs) and triple-tap (rmitchellscott/xovi-tripletap, src/link/tripletap.rs).
+# Each newer version opens one issue, unless an open one says it already. Tags are read with git's own protocol, not
+# the API. Trigger: every Monday, and by hand. Runner: one ubuntu-24.04 job.
+# Does not: change a pin, build or test anything.
+name: Upstream releases
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: upstream-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  upstream:
+    name: Newer upstream releases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare each pin with the newest release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pin() { sed -n 's/^pub const VERSION: &str = "\([^"]*\)";$/\1/p' "$1"; }
+          newest() {
+            git ls-remote --tags --refs "https://github.com/$1" | sed 's|.*refs/tags/||' \
+              | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1
+          }
+          while read -r repo file; do
+            have=$(pin "$file")
+            latest=$(newest "$repo")
+            if [ -z "$have" ] || [ -z "$latest" ]; then
+              echo "::error::could not read the pin of $repo from $file, or its tags"
+              exit 1
+            fi
+            if [ "$have" = "$latest" ] || [ "$(printf '%s\n%s\n' "$have" "$latest" | sort -V | tail -n 1)" = "$have" ]; then
+              echo "$repo: $have is the newest"
+              continue
+            fi
+            title="Upstream: $repo $latest is out (pinned $have)"
+            if [ -n "$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[].number')" ]; then
+              echo "$repo: $latest, an issue is open"
+              continue
+            fi
+            body="$repo released $latest; the tablet link delivers $have ($file)."
+            body="$body Read its changes, then move the pin and its sha256 sums, and run scripts/check_client_pins.sh."
+            gh issue create --title "$title" --body "$body https://github.com/$repo/releases/tag/$latest"
+            echo "$repo: $latest, issue opened"
+          done <<'EOF'
+          ddvk/rmfakecloud-proxy src/link/proxy.rs
+          rmitchellscott/xovi-tripletap src/link/tripletap.rs
+          EOF

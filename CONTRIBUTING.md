@@ -100,5 +100,8 @@ and paired reMarkables depend on them.
   code until releases are made regularly.
 - The CI workflow builds Go and rmapi from source and installs playwright from PyPI, for the parity and end-to-end
   checks.
+- `upstream.yml` is a workflow beyond the standard set: once a week it compares the pins of the projects the tablet
+  link delivers (the cloud proxy, triple-tap) with their newest release and opens an issue for a newer one, because
+  nothing else notices an upstream fix the tablets should get.
 - There is no `scripts/bump_version.py`, `release_notes.py` or `check_repo.py`; the version lives in `Cargo.toml`
   only.
