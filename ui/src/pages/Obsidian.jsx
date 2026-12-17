@@ -418,7 +418,7 @@ export default function Obsidian() {
     ),
     switch: o.switch
       ? <>
-        <TabletInstall action="install-obsidian" field="obsidian" name="Send to vault" desc="Adds Send to vault and Convert to a document's More menu." onDone={load} />
+        <TabletInstall action="install-obsidian" field="obsidian" client="rmobsidian" name="Send to vault" desc="Adds Send to vault and Convert to a document's More menu." onDone={load} />
         <MenuGuide hasToken={o.switch.token} lastAsked={o.switch.lastAsked} />
       </>
       : <Group><Row name="Not available on this server" /></Group>,

@@ -24,7 +24,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=20
+dispatcher=21
 
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
 # reset before each start the link causes, so the link's own starts never reach that limit
@@ -444,6 +444,24 @@ case $action in
         echo "homecloud-link pieces homecloud=$(sum "$xovi/homecloud-3.29.qmd") pairing=$(sum "$xovi/pairing-3.29.qmd")" \
             "rmobsidian=$(sum "$xovi/rmobsidian-3.29.qmd") rmpaprika=$(sum "$appload/rmpaprika/manifest.json")" \
             "sidebar=$(sum "$xovi/rmpaprika-sidebar-3.29.qmd") installer=$(sum "$proxy") tripletap=${v:-none}"
+        ;;
+    configs)
+        # each client's config.qml as the tablet has it, for the server to check against what it accepts: the address
+        # and the sha256 of the token, never the token itself; "none" for one that is not there. Read only.
+        said="homecloud-link configs"
+        for c in homecloud rmobsidian rmpaprika; do
+            f=/home/root/.config/$c/config.qml
+            if [ -f "$f" ]; then
+                url=$(sed -n 's/^[[:space:]]*property string url:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" | head -n 1 | tr -dc 'A-Za-z0-9.:/_~%-' | cut -c1-200)
+                tok=$(sed -n 's/^[[:space:]]*property string token:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" | head -n 1)
+                sum=none
+                [ -n "$tok" ] && sum=$(printf '%s' "$tok" | sha256sum | cut -d' ' -f1)
+                said="$said $c=${url:-none},$sum"
+            else
+                said="$said $c=none"
+            fi
+        done
+        echo "$said"
         ;;
     clients)
         # the sha256 of each integration's main file on the tablet, or none: rMObsidian's menu entry, rMPaprika's app

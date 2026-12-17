@@ -83,6 +83,47 @@ fn held(dir: &std::path::Path, keep: impl Fn(&str) -> bool) -> usize {
     std::fs::read_dir(dir).map(|r| r.flatten().filter(|e| e.file_name().to_str().is_some_and(&keep)).count()).unwrap_or(0)
 }
 
+/// Each client's config.qml on the tablet, checked against what this server accepts now: "ok" (the token works and
+/// the address is this server's), "refused" (the token is not the one this server keeps, or there is none),
+/// "address" (another address than this server's) or "lately" (the file is right, but the client's requests were
+/// refused again and again in the last 10 minutes: the interface still holds an older token).
+fn configs_json(app: &S, i: &LinkInfo) -> Value {
+    let uid = if i.owner.is_empty() { i.cloud_uid.as_str() } else { i.owner.as_str() };
+    config_states(i, &app.cfg.storage_url, crate::obsidian::token_sum(app, uid), crate::paprika::token_sum(app, uid))
+}
+
+/// `configs_json` from what it needs: this server's address and the token sums the two integrations keep.
+fn config_states(i: &LinkInfo, storage_url: &str, obsidian: Option<String>, paprika: Option<String>) -> Value {
+    let base = storage_url.trim_end_matches('/');
+    let mut out = serde_json::Map::new();
+    for (client, held) in &i.configs {
+        let (want, url) = match client.as_str() {
+            "homecloud" => (Some(i.cloud_token.clone()).filter(|s| !s.is_empty()), base.to_string()),
+            "rmobsidian" => (obsidian.clone(), format!("{base}/obsidian")),
+            "rmpaprika" => (paprika.clone(), format!("{base}/paprika")),
+            _ => continue,
+        };
+        let state = if held.sum.is_empty() || want.as_deref() != Some(held.sum.as_str()) {
+            "refused"
+        } else if held.url.trim_end_matches('/') != url {
+            "address"
+        } else if super::refused_lately(client) >= 3 {
+            "lately"
+        } else {
+            "ok"
+        };
+        out.insert(client.clone(), json!({"state": state}));
+    }
+    Value::Object(out)
+}
+
+/// A link as the pages show it, with its clients' config.qml checked.
+fn info_of(app: &S, device: &str, i: &LinkInfo) -> Value {
+    let mut v = info_json(device, i);
+    v["configs"] = configs_json(app, i);
+    v
+}
+
 fn info_json(device: &str, i: &LinkInfo) -> Value {
     let pieces = super::pieces::states(&i.installed, i.dispatcher);
     json!({
@@ -160,7 +201,7 @@ fn paste(app: &S, device: &str) -> Option<String> {
 }
 
 async fn list(State(app): State<S>, admin: Admin) -> Response {
-    let links: Vec<Value> = app.links.all().iter().filter(|(d, i)| !unpaired(d) || i.owner == admin.0.uid).map(|(d, i)| info_json(d, i)).collect();
+    let links: Vec<Value> = app.links.all().iter().filter(|(d, i)| !unpaired(d) || i.owner == admin.0.uid).map(|(d, i)| info_of(&app, d, i)).collect();
     Json(json!({"links": links})).into_response()
 }
 
@@ -195,7 +236,7 @@ async fn probe(State(app): State<S>, admin: Admin, Path(device): Path<String>, J
     match app.links.probe(&device, &req.address).await {
         Ok(info) => {
             audit(&admin, "first contact", &device, "host key kept to be pinned");
-            let mut body = info_json(&device, &info);
+            let mut body = info_of(&app, &device, &info);
             body["plan"] = json!(link_plan());
             body["pasteCommand"] = json!(paste(&app, &device));
             Json(body).into_response()
@@ -241,7 +282,7 @@ async fn link(State(app): State<S>, admin: Admin, ConnectInfo(addr): ConnectInfo
     match app.links.link(&device, form.password).await {
         Ok(info) => {
             audit(&admin, "link", &device, &format!("linked, software {}", info.version));
-            Json(info_json(&device, &info)).into_response()
+            Json(info_of(&app, &device, &info)).into_response()
         }
         Err(e) => {
             audit(&admin, "link", &device, &e.to_string());
@@ -274,7 +315,7 @@ async fn check(State(app): State<S>, admin: Admin, Path(device): Path<String>, Q
         match recent {
             Some(None) => {
                 if let Some(info) = app.links.info(&device) {
-                    return Json(info_json(&device, &info)).into_response();
+                    return Json(info_of(&app, &device, &info)).into_response();
                 }
             }
             Some(Some((reach, error))) => {
@@ -289,7 +330,7 @@ async fn check(State(app): State<S>, admin: Admin, Path(device): Path<String>, Q
             if remember(&device, Ok(())) || !q.quiet {
                 audit(&admin, "check", &device, &format!("linked, software {}", info.version));
             }
-            Json(info_json(&device, &info)).into_response()
+            Json(info_of(&app, &device, &info)).into_response()
         }
         // another action holds the tablet: the read waits for the next time
         Err(LinkError::Busy) => failed(&LinkError::Busy, None),
@@ -322,6 +363,9 @@ struct ActQuery {
     /// confirmed that action, on the page, for this press.
     #[serde(default)]
     confirmed: String,
+    /// Repair: the client whose config.qml is written again.
+    #[serde(default)]
+    client: String,
 }
 
 /// The actions that change the tablet's own system, each run only on the owner's own confirmed press.
@@ -347,6 +391,7 @@ async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((devic
         cloud_url: app.cfg.storage_url.clone(),
         uid: admin.0.uid.clone(),
         replace: q.replace,
+        client: q.client.clone(),
         ..Input::default()
     };
     if a == Action::Pair {
@@ -357,8 +402,9 @@ async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((devic
         };
     }
     // an integration's client gets a config.qml with a new token, which works once the client is installed
-    if matches!(a, Action::InstallObsidian | Action::InstallPaprika) {
-        let obsidian = a == Action::InstallObsidian;
+    let repairs = |c: &str| a == Action::RepairConfig && q.client == c;
+    if matches!(a, Action::InstallObsidian | Action::InstallPaprika) || repairs("rmobsidian") || repairs("rmpaprika") {
+        let obsidian = a == Action::InstallObsidian || repairs("rmobsidian");
         let uid = admin.0.uid.clone();
         let made = if obsidian { crate::obsidian::make_token(&app, &uid) } else { crate::paprika::make_token(&app, &uid) };
         let Some((token, config)) = made else {
@@ -387,6 +433,7 @@ async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((devic
                 Action::InstallTripletap => format!("done: triple-tap {}", super::tripletap::VERSION),
                 Action::InstallObsidian => format!("done: rMObsidian's menu entry {}", result["obsidian"].as_str().unwrap_or("")),
                 Action::InstallPaprika => format!("done: rMPaprika {}", result["paprika"].as_str().unwrap_or("")),
+                Action::RepairConfig => format!("done: {}'s config.qml written again with a new token, the interface restarted", result["client"].as_str().unwrap_or("")),
                 Action::UpdatesOff | Action::UpdatesOn => format!("done: automatic updates {}, the update service {}", result["autoupdate"].as_str().unwrap_or(""), result["engine"].as_str().unwrap_or("")),
             };
 
@@ -441,6 +488,36 @@ async fn unlink(State(app): State<S>, admin: Admin, Path(device): Path<String>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clients_config_is_checked_against_the_token_this_server_keeps() {
+        let sum = |c: char| c.to_string().repeat(64);
+        let mut i = LinkInfo { cloud_token: sum('a'), ..LinkInfo::default() };
+        let at = |url: &str, s: String| super::super::ClientConfig { url: url.into(), sum: s };
+        i.configs.insert("homecloud".into(), at("https://cloud.example.com", sum('a')));
+        i.configs.insert("rmobsidian".into(), at("https://cloud.example.com/obsidian", sum('b')));
+        i.configs.insert("rmpaprika".into(), at("https://cloud.example.com/paprika", sum('c')));
+        let states = |i: &LinkInfo, p: Option<String>| {
+            let v = config_states(i, "https://cloud.example.com/", Some(sum('b')), p);
+            ["homecloud", "rmobsidian", "rmpaprika"].map(|c| v[c]["state"].as_str().unwrap_or("").to_string())
+        };
+        assert_eq!(states(&i, Some(sum('c'))), ["ok", "ok", "ok"]);
+        // the token was made anew here (a new token, a reconnect) and the tablet still has the one before
+        assert_eq!(states(&i, Some(sum('d')))[2], "refused");
+        assert_eq!(states(&i, None)[2], "refused", "Paprika no longer set up here");
+        // a file with another address
+        i.configs.get_mut("rmobsidian").unwrap().url = "https://old.example.com/obsidian".into();
+        assert_eq!(states(&i, Some(sum('c')))[1], "address");
+        // the right file, yet the client's requests are refused again and again: the interface holds an old token
+        for _ in 0..3 {
+            super::super::note_refused("rmpaprika");
+        }
+        assert_eq!(states(&i, Some(sum('c')))[2], "lately");
+        super::super::forget_refused("rmpaprika");
+        // a file without a token
+        i.configs.get_mut("homecloud").unwrap().sum.clear();
+        assert_eq!(states(&i, Some(sum('c')))[0], "refused");
+    }
 
     #[test]
     fn the_page_is_told_when_the_tablets_software_moved_on() {

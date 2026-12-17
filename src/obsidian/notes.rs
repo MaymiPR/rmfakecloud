@@ -1075,6 +1075,21 @@ impl Engine {
         Some((rel.clone(), if k.notebook() { "notebook" } else { "pdf" }))
     }
 
+    /// The documents on the reMarkable that this server converts itself: the sent notes, whose convert changes the
+    /// note in the vault, and the documents a switch of this server's keeps the other form of. The reMarkable's own
+    /// converter (rm-convert) leaves them to the server; any other document it converts itself.
+    pub fn server_converted(&self) -> Vec<String> {
+        let mut ids = std::collections::BTreeSet::new();
+        for (_, k) in self.notes.iter().filter(|(_, k)| !k.dropped) {
+            ids.extend(k.id.iter().chain(k.replaced.iter()).chain(k.taken.iter()).cloned());
+        }
+        for s in self.state.switched.values() {
+            ids.extend([&s.id, &s.replaced].into_iter().chain(s.taken.iter()).cloned());
+        }
+        ids.remove("");
+        ids.into_iter().collect()
+    }
+
     /// The sent note behind a reMarkable document id.
     /// By the document's id first: two documents of one name in one folder (a PDF the reMarkable brought back beside
     /// the notebook that replaced it) share a path, and the path finds only one of them.
