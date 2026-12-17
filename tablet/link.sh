@@ -28,7 +28,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=32
+dispatcher=33
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -59,12 +59,51 @@ receive() {
 # tablet; a drop-in cannot empty OnFailure=, so while the link stops and starts the interface those units are masked
 # in memory (/run, which no umount of /etc reaches, and which a reboot empties), and unmasked again on every way out
 # of the dispatcher, so the tablet's protection is back once the interface runs
+# this run, as its pid, the boot and its start time, so a pid used again by another process is not taken for it
+boot=$(cat "/proc/sys/kernel/random/boot_id" 2>/dev/null)
+me() { echo "$$ $boot $(sed 's/.*) //' /proc/$$/stat 2>/dev/null | cut -d' ' -f20)"; }
+# whether the run noted in the file $1 still goes: the same pid, in this boot, started at the same time
+alive() {
+    # shellcheck disable=SC2046
+    set -- $(cat "$1" 2>/dev/null)
+    [ -n "${1:-}" ] && [ "${2:-}" = "$boot" ] && [ -n "${3:-}" ] && [ "$(sed 's/.*) //' /proc/"$1"/stat 2>/dev/null | cut -d' ' -f20)" = "$3" ]
+}
+# every way out of a run: an interface this run stopped and did not start again is started (its start counter reset
+# first), then the masks are lifted and the lock let go. A signal, a dropped link (PIPE) included, ends the run
+# through it; it writes nothing to the output, which may be gone.
+finish() {
+    if [ -n "${stopped:-}" ]; then
+        stopped=
+        reset
+        if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service >/dev/null 2>&1; fi
+    fi
+    unguard
+    [ -n "${locked:-}" ] && rm -f "$lock"
+    locked=
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM PIPE
+# the interface stopped by this run, and started again
+stop_ui() { stopped=1; systemctl stop xochitl.service 2>/dev/null; }
+started_ui() { stopped=; }
+# one action that writes or stops the interface at a time on the tablet, whichever server sent it: a second one
+# exits 5; a lock whose run is gone (killed, or before a reboot) is taken over
+lock=/run/homecloud-link.lock
+take_lock() {
+    if ! (set -C && me >"$lock") 2>/dev/null; then
+        if alive "$lock"; then
+            echo "homecloud-link: another action runs on the tablet" >&2
+            exit 5
+        fi
+        rm -f "$lock"
+        (set -C && me >"$lock") 2>/dev/null || { echo "homecloud-link: another action runs on the tablet" >&2; exit 5; }
+    fi
+    locked=1
+}
 guard() {
-    trap unguard EXIT
-    trap 'exit 1' HUP INT TERM
     [ -n "${guarded:-}" ] && return
     # the owner first: a run killed before it masks leaves an owner only, which the next run clears harmlessly
-    echo $$ >"$owner"
+    me >"$owner"
     # shellcheck disable=SC2086
     if ! systemctl mask --runtime $onfailure >/dev/null 2>&1; then
         rm -f "$owner"
@@ -85,7 +124,7 @@ unguard() {
 # so they are unmasked before anything else, and the tablet's protection is back; a run still going keeps them
 left=none
 if [ -f "$owner" ]; then
-    if kill -0 "$(cat "$owner" 2>/dev/null)" 2>/dev/null; then
+    if alive "$owner"; then
         left=held
     else
         # shellcheck disable=SC2086
@@ -117,7 +156,6 @@ putback() {
 }
 # a trial the tablet's restart cut off (a patch can power the tablet off) is put back by the first call after it,
 # before its action: the trial notes the boot it was opened in, and that one is over
-boot=$(cat "/proc/sys/kernel/random/boot_id" 2>/dev/null)
 if [ -f "$trial/open" ] && [ "$(cat "$trial/open")" != "$boot" ]; then
     putback
     rm -rf "$trial"
@@ -141,10 +179,11 @@ xovi() { [ -x "$mods" ]; }
 # reset-failed clears; then started through xovi's start, which loads the mods, or else plainly
 start_ui() {
     guard
-    systemctl stop xochitl.service 2>/dev/null
+    stop_ui
     if systemctl is-failed --quiet xochitl.service 2>/dev/null; then crashed=" crashed"; fi
     reset
     if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
+    started_ui
 }
 # whether the running interface has loaded xovi: yes, no, or none when the tablet has no xovi
 loaded() {
@@ -171,6 +210,14 @@ action=${1:-}
 arg=${2:-}
 want=${3:-}
 [ $# -le 3 ] || { echo "homecloud-link: an action takes two arguments at most" >&2; exit 2; }
+
+# what only reads runs beside anything; every other action takes the tablet's one lock first
+case "$action $arg" in
+    "status "* | "templates "* | "program "* | "token "* | "installed "* | "tripletap-version "* | "os-state "* | \
+        "files-list "* | "files-get "* | "backup-size "* | "conf-read "* | "system "* | "pieces "* | "configs "* | \
+        "vellum-state "* | "clients "* | "guard "* | "steady "* | "tailnet-ssh state") ;;
+    *) take_lock ;;
+esac
 
 case $action in
     status)
@@ -420,7 +467,7 @@ case $action in
             exit 4
         fi
         guard
-        systemctl stop xochitl.service 2>/dev/null
+        stop_ui
         if systemctl is-failed --quiet xochitl.service 2>/dev/null; then crashed=" crashed"; fi
         reset
         # what the interface wrote on its way out is in $conf now: the line is set in that, as above
@@ -448,6 +495,7 @@ case $action in
             failed=1
         fi
         if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
+        started_ui
         started=$(loaded)
         if [ -n "$failed" ]; then
             echo "homecloud-link: xochitl.conf did not keep the change; the copy was put back" >&2
@@ -827,7 +875,7 @@ HOOK
         rm -rf /home/root/.homecloud/replaced
         mkdir -p "$replaced" && chmod 700 /home/root/.homecloud/replaced || exit 4
         guard
-        systemctl stop xochitl.service 2>/dev/null
+        stop_ui
         if systemctl is-failed --quiet xochitl.service 2>/dev/null; then crashed=" crashed"; fi
         reset
         # document by document: a document is its uuid's entries (uuid.metadata, uuid.content, uuid/, ...), which
@@ -844,6 +892,7 @@ HOOK
         rm -rf "$work"
         sync
         if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
+        started_ui
         started=$(loaded)
         echo "homecloud-link restore code=$code mods=$started$crashed"
         ;;
@@ -910,7 +959,7 @@ HOOK
         chmod 600 "$kept"
         new="$conf.homecloud"
         guard
-        systemctl stop xochitl.service 2>/dev/null
+        stop_ui
         if systemctl is-failed --quiet xochitl.service 2>/dev/null; then crashed=" crashed"; fi
         reset
         failed=
@@ -930,6 +979,7 @@ HOOK
         fi
         sync
         if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
+        started_ui
         started=$(loaded)
         # the five newest copies are kept: their names sort by the time they were made
         set +f
@@ -1061,16 +1111,16 @@ HOOK
         [ -x "$v" ] || { echo "homecloud-link: Vellum is not installed" >&2; exit 6; }
         steady
         # one Vellum action at a time: the lock holds the run's pid, and a lock whose run is gone is taken over
-        if ! (set -C && echo $$ >"$vlock") 2>/dev/null; then
-            if kill -0 "$(cat "$vlock" 2>/dev/null)" 2>/dev/null; then
+        if ! (set -C && me >"$vlock") 2>/dev/null; then
+            if alive "$vlock"; then
                 echo "homecloud-link: another Vellum action runs" >&2
                 exit 5
             fi
             rm -f "$vlock"
-            (set -C && echo $$ >"$vlock") 2>/dev/null || { echo "homecloud-link: another Vellum action runs" >&2; exit 5; }
+            (set -C && me >"$vlock") 2>/dev/null || { echo "homecloud-link: another Vellum action runs" >&2; exit 5; }
         fi
         guard
-        trap 'rm -f "$vlock"; unguard' EXIT
+        trap 'rm -f "$vlock"; finish' EXIT
         reset
         # Vellum with its own folder first on its PATH, no input, its errors with its output
         vel() { env PATH="$vellum/bin:/usr/sbin:/usr/bin:/sbin:/bin" "$v" "$@" </dev/null 2>&1; }
