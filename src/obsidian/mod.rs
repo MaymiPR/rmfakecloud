@@ -7,18 +7,15 @@
 //! the token the reMarkable's menu switch uses) and `state.json` (what was synced).
 
 pub mod account;
+pub use rmconvert::{carry, difflib, mdline, rmtext};
 mod anydoc;
-mod carry;
-pub mod difflib;
 pub mod engine;
 pub mod inknote;
 pub mod livesync;
-pub mod mdline;
 pub mod mdpdf;
 pub mod merge;
 pub mod notebooks;
 pub mod notes;
-pub mod rmtext;
 pub mod state;
 pub mod svg;
 pub mod vault;

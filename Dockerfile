@@ -20,6 +20,8 @@ ENV RM_REVISION=$REVISION RM_CHANNEL=$CHANNEL RM_BUILT=$BUILT
 WORKDIR /src
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
+# the convert code the server shares with the tablet's own converter (tablet/convert, a member of the workspace)
+COPY crates ./crates
 # the reMarkable's setup script and patches, which the server serves (src/tablet.rs takes them in when it compiles)
 COPY tablet ./tablet
 # the web ui is embedded into the program at compile time
