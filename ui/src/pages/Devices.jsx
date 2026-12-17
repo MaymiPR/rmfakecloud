@@ -374,7 +374,9 @@ function OsGroup({ system, busy, onUpdates }) {
   const sys = system || {};
   if (!sys.os) return null;
   const part = (p) => (p || "").replace(/^\/dev\//, "");
-  const off = sys.autoupdate === "off";
+  // the tablet's own switch stops or starts the update service at once, and writes its settings file later: a
+  // service that does not run says off before the file does
+  const off = sys.autoupdate === "off" || (!!sys.engine && sys.engine !== "active");
   return (
     <Group heading="OS">
       {sys.pending && (
@@ -382,8 +384,8 @@ function OsGroup({ system, busy, onUpdates }) {
           {sys.pending === "1" ? <Mark tone="warn">Waiting</Mark> : <Mark tone="good">None waiting</Mark>}
         </Row>
       )}
-      <Row name="Automatic updates" desc={off && sys.engine === "active" ? "The update service still runs." : ""}>
-        <Mark tone={off && sys.engine === "active" ? "warn" : "good"}>{off ? "Off" : "On"}</Mark>
+      <Row name="Automatic updates" desc={sys.autoupdate === "off" && sys.engine === "active" ? "The update service still runs." : ""}>
+        <Mark tone={sys.autoupdate === "off" && sys.engine === "active" ? "warn" : "good"}>{off ? "Off" : "On"}</Mark>
         {onUpdates && <button className="btn" disabled={busy} onClick={() => onUpdates(!off)}>{off ? "Turn on" : "Turn off"}</button>}
       </Row>
       {sys.active && (
@@ -415,12 +417,16 @@ function LinkState({ link, busy, onRead, onLink }) {
 }
 
 // Templates or fonts: fetched (green, a quiet Fetch again), fetched from an older software (yellow), or not yet.
-function FetchRow({ name, fetched, stale, busy, disabled, onFetch }) {
-  const mark = stale ? <Mark tone="warn">Outdated</Mark> : fetched ? <Mark tone="good">Fetched</Mark> : <Mark>Not fetched</Mark>;
+// `held`: how many the server has, fetched from a tablet or added in the web ui; any of them is enough, unless the
+// ones fetched from this tablet came from another OS.
+function FetchRow({ name, fetched, held, stale, busy, disabled, onFetch }) {
+  const have = !stale && (fetched || held > 0);
+  const mark = stale ? <Mark tone="warn">Outdated</Mark> : have ? <Mark tone="good">On the server</Mark> : <Mark>Not fetched</Mark>;
+  const desc = stale ? "The tablet's OS changed." : held > 0 ? `${held} ${held === 1 ? name.toLowerCase().replace(/s$/, "") : name.toLowerCase()}.` : have ? "" : `Copies the tablet's ${name.toLowerCase()} here.`;
   return (
-    <Row name={name} desc={stale ? "The tablet's OS changed." : fetched ? "" : `Copies the tablet's ${name.toLowerCase()} here.`}>
+    <Row name={name} desc={desc}>
       {mark}
-      <button className={`btn${fetched && !stale ? " small quiet" : ""}`} disabled={busy || disabled} onClick={onFetch}>{fetched && !stale ? "Fetch again" : "Fetch"}</button>
+      <button className={`btn${have ? " small quiet" : ""}`} disabled={busy || disabled} onClick={onFetch}>{have ? "Fetch again" : "Fetch"}</button>
     </Row>
   );
 }
@@ -470,12 +476,12 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       .catch((e) => toast.error(`Could not unpair: ${reason(e)}`))
       .finally(onChanged);
   };
-  // the tablet is read as its page opens and every half minute while it is in view, so what it shows is today's (a
+  // the tablet is read as its page opens and every 15 seconds while it is in view, so what it shows is today's (a
   // switch changed on the tablet, the mods stopped); the server reads the tablet itself at most every 20 seconds, less
   // often while it does not answer, and never while an action holds it
   const linked = admin && !!link;
   const id = device.id;
-  useWhileVisible(useCallback(() => { apiService.readTablet(id).catch(() => {}).finally(onLinks); }, [id, onLinks]), 30000, linked);
+  useWhileVisible(useCallback(() => { apiService.readTablet(id).catch(() => {}).finally(onLinks); }, [id, onLinks]), 15000, linked);
   const readNow = () => apiService.checkTablet(device.id).catch(() => {}).finally(onLinks);
   // an action shows what it does before it runs
   // the tablet's interface is read for its fonts; nothing on the tablet changes
@@ -541,11 +547,13 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
   // automatic updates: the tablet's own setting and its update service, only on this press and once confirmed
   const switchUpdates = async (off) => {
     const ok = await confirm(off
-      ? { title: "Turn automatic updates off?", text: "Sets AutoUpdate=false in the tablet's settings, after keeping a copy, and stops the update service. The setting lasts; the service runs again after the tablet restarts.", action: "Turn off" }
-      : { title: "Turn automatic updates on?", text: "Sets AutoUpdate=true in the tablet's settings, after keeping a copy, and starts the update service.", action: "Turn on" });
+      ? { title: "Turn automatic updates off?", text: "The interface restarts, so the tablet's own Settings show it. A copy of its settings is kept first.", action: "Turn off and restart" }
+      : { title: "Turn automatic updates on?", text: "The interface restarts, so the tablet's own Settings show it. A copy of its settings is kept first.", action: "Turn on and restart" });
     if (!ok) return;
     apiService.runConfirmedTabletAction(device.id, off ? "updates-off" : "updates-on")
-      .then((r) => toast.success(`Automatic updates are ${r.autoupdate}; the update service is ${r.engine}`))
+      .then((r) => (r.mods === false
+        ? toast.error(`Automatic updates are ${r.autoupdate}, but the mods did not load: restart the interface`)
+        : toast.success(`Automatic updates are ${r.autoupdate}`)))
       .catch((e) => toast.error(e.message))
       .finally(onLinks);
   };
@@ -594,8 +602,8 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
               onRun={link.current && link.fits !== false ? installPatches : undefined} />
             <PieceRow name="Cloud proxy" piece={link.pieces?.proxy} desc="Set it up again after a software update." button="Re-apply" busy={busy}
               current="Re-apply" onRun={link.current && link.fits !== false ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
-            <FetchRow name="Templates" fetched={link.templatesFetched} stale={link.templatesStale} busy={busy} disabled={link.fits === false} onFetch={fetchTemplates} />
-            <FetchRow name="Fonts" fetched={link.fontsFetched} stale={link.fontsStale} busy={busy} disabled={link.fits === false} onFetch={fetchFonts} />
+            <FetchRow name="Templates" fetched={link.templatesFetched} held={link.templatesHeld} stale={link.templatesStale} busy={busy} disabled={link.fits === false} onFetch={fetchTemplates} />
+            <FetchRow name="Fonts" fetched={link.fontsFetched} held={link.fontsHeld} stale={link.fontsStale} busy={busy} disabled={link.fits === false} onFetch={fetchFonts} />
           </Group>
 
           <Interface link={link} busy={busy} onTripletap={link.current && link.fits !== false ? installTripletap : undefined} />

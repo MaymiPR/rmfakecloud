@@ -78,9 +78,17 @@ fn remember(device: &str, outcome: Result<(), &LinkError>) -> bool {
     before != Some(now)
 }
 
+/// How many files in `dir` pass `keep`: what the server holds, however it got there.
+fn held(dir: &std::path::Path, keep: impl Fn(&str) -> bool) -> usize {
+    std::fs::read_dir(dir).map(|r| r.flatten().filter(|e| e.file_name().to_str().is_some_and(&keep)).count()).unwrap_or(0)
+}
+
 fn info_json(device: &str, i: &LinkInfo) -> Value {
     let pieces = super::pieces::states(&i.installed, i.dispatcher);
     json!({
+        // the templates and fonts the server holds, fetched from a tablet or added in the web ui
+        "templatesHeld": held(&crate::pages::templates_dir(), |f| f.ends_with(".template")),
+        "fontsHeld": held(crate::pages::fonts_dir(), crate::pages::font_file_name),
         // how the last read went: "ok", "unreachable", "relink", "error", or null before any read
         "reach": last_reach(device),
         // templates and fonts fetched at least once
