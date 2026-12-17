@@ -306,8 +306,9 @@ impl Library {
         })
     }
 
-    /// One recipe as the app shows it.
-    pub fn detail(&self, uid: &str) -> Option<Value> {
+    /// One recipe as the app shows it, its ingredients scaled by `factor` and shown in `units` ("us", "metric", or
+    /// empty for the recipe's own).
+    pub fn detail(&self, uid: &str, factor: f64, units: &str) -> Option<Value> {
         let r = self.data.recipes.get(uid)?;
         let cats = self.category_names(r);
         let ingredients: Vec<Value> = lines(&plain(s(r, "ingredients")))
@@ -316,6 +317,7 @@ impl Library {
                 Some(h) => json!({"heading": true, "qty": "", "text": h}),
                 None => {
                     let (qty, rest) = quantity(&l);
+                    let (qty, rest) = super::scale::apply(&qty, &rest, factor, units);
                     json!({"heading": false, "qty": qty, "text": rest})
                 }
             })
@@ -335,7 +337,7 @@ impl Library {
             "favorite": r.get("on_favorites") == Some(&Value::Bool(true)),
             "cookbook": self.cookbook_name(r), "categories": if cats.is_empty() { vec!["Uncategorized".to_string()] } else { cats },
             "prep": s(r, "prep_time").trim(), "cook": s(r, "cook_time").trim(), "total": s(r, "total_time").trim(),
-            "servings": plain(s(r, "servings")), "difficulty": plain(s(r, "difficulty")), "source": source,
+            "servings": scaled_servings(&plain(s(r, "servings")), factor), "scale": factor, "units": units, "difficulty": plain(s(r, "difficulty")), "source": source,
             "description": plain(s(r, "description")), "notes": plain(s(r, "notes")), "nutrition": plain(s(r, "nutritional_info")),
             "ingredients": ingredients, "steps": steps,
             "photo": self.data.photos.contains_key(uid),
@@ -364,6 +366,22 @@ impl Library {
             self.data.marks.remove(uid);
         }
         Some(self.marks(uid))
+    }
+}
+
+/// Servings times the scale: the number at the start changes ("4 servings" by 1.5 is "6 servings").
+fn scaled_servings(text: &str, factor: f64) -> String {
+    if factor == 1.0 {
+        return text.to_string();
+    }
+    let digits: String = text.chars().take_while(|c| c.is_ascii_digit()).collect();
+    match digits.parse::<f64>() {
+        Ok(n) => {
+            let v = n * factor;
+            let v = if (v - v.round()).abs() < 0.05 { format!("{}", v.round()) } else { format!("{:.1}", v) };
+            format!("{v}{}", &text[digits.len()..])
+        }
+        Err(_) => text.to_string(),
     }
 }
 
@@ -575,7 +593,7 @@ mod tests {
     #[test]
     fn a_recipe_is_shown_without_markup_and_its_marks_are_kept() {
         let (dir, mut lib) = library();
-        let d = lib.detail("R1").unwrap();
+        let d = lib.detail("R1", 1.0, "").unwrap();
         assert_eq!(d["description"], "A classic.");
         assert_eq!(d["source"], "example.com");
         assert_eq!(d["cookbook"], "My Cookbook");
@@ -600,7 +618,7 @@ mod tests {
         assert!(lib.index_due(&status, 0.0));
         lib.set_index(&status, vec![], vec![], &[json!({"uid": "R1", "hash": "h1-new"}), json!({"uid": "R2", "hash": "h2"}), json!({"uid": "R4", "hash": "h4"})], 0.0);
         assert_eq!(lib.todo(10), ["R1", "R4"]);
-        assert!(lib.detail("R3").is_none(), "gone from the index: dropped");
+        assert!(lib.detail("R3", 1.0, "").is_none(), "gone from the index: dropped");
         assert!(!lib.index_due(&status, 0.0));
         assert!(lib.index_due(&status, 6.0 * 3600.0 + 1.0), "read again after six hours");
         lib.failed = Some((100.0, "no".into()));

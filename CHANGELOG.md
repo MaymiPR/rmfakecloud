@@ -45,6 +45,8 @@ is out.
   on the page at the next live read, from the update service, before the tablet writes its settings file.
 - **Templates and fonts on the server** say **On the server** in green with how many there are, whether they were
   fetched from a tablet or added in the web ui; only **Outdated** or none asks for a fetch.
+- **Paprika, scale and convert:** a recipe can be asked for scaled and in US or metric units; the server scales
+  and converts each ingredient line, and the servings, without changing the recipe in Paprika.
 - **Paprika, cooking:** each recipe step comes with its durations and the ingredients it names, and timers started
   on the reMarkable are kept on the server (never sent to Paprika), so a restart loses none.
 - **Paprika:** the server reads the account's recipes, categories and cookbooks for the rMPaprika app, read only.
