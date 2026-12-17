@@ -86,6 +86,9 @@ before each stop it causes the dispatcher masks those two units in memory with
 [`systemctl mask --runtime`](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html#mask%20UNIT%E2%80%A6),
 which writes two links to `/dev/null` in `/run/systemd/system/`, and unmasks them with `systemctl unmask --runtime`
 once the interface runs again with the mods, on every way the dispatcher ends; a reboot empties `/run` all the same.
+The run that masks them notes its process id in `/run/homecloud-link.guard`. A run killed where no trap runs (by
+SIGKILL, or with its session) leaves them masked, so every call of the dispatcher first unmasks masks whose run is
+gone, before its action; **Check link** notes in the log when it did.
 It stops the interface itself first: when it crashed on its way out, its unit is failed, `reset-failed` clears it,
 it is started as usual, and the action says so rather than failing. When the units cannot be masked, nothing
 restarts.

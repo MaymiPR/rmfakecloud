@@ -290,7 +290,8 @@ content. The history of the original project before this fork is in its
   unit then reboots the tablet. While the link stops and starts it, the dispatcher (version 13) masks the units that
   reboot it in memory and unmasks them once it runs again; a crash on the way out is said, and the interface is
   started as usual. One action runs on a tablet at a time, the link's buttons wait while one runs, and a tablet that
-  restarts in the middle of an action is said so and checked again once it is back. Linking the tablet again adds it.
+  restarts in the middle of an action is said so and checked again once it is back. Masks a killed run left behind
+  are cleared by the next call (dispatcher 14). Linking the tablet again adds it.
 - **Fetch templates:** dispatcher versions 3 to 9 listed no templates, since the dispatcher turned off globbing before
   `*.template`; version 10 lists them again, and Fetch templates asks an older one to link again.
 - **No wait between restarts:** the dispatcher (version 10) resets the interface's start limit before each start it

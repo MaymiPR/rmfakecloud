@@ -21,8 +21,10 @@ tripletap=/home/root/xovi-tripletap
 appload=/home/root/xovi/exthome/appload
 # the units the interface's OnFailure= starts, which reboot the tablet
 onfailure="remarkable-fail.service emergency.target"
+# the run of the dispatcher that holds them masked, by its process id
+owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=13
+dispatcher=14
 
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
 # reset before each start the link causes, so the link's own starts never reach that limit
@@ -55,8 +57,11 @@ guard() {
     trap unguard EXIT
     trap 'exit 1' HUP INT TERM
     [ -n "${guarded:-}" ] && return
+    # the owner first: a run killed before it masks leaves an owner only, which the next run clears harmlessly
+    echo $$ >"$owner"
     # shellcheck disable=SC2086
     if ! systemctl mask --runtime $onfailure >/dev/null 2>&1; then
+        rm -f "$owner"
         echo "homecloud-link: the tablet's reboot on a crash could not be held off, so nothing restarts" >&2
         exit 1
     fi
@@ -66,9 +71,24 @@ unguard() {
     if [ -n "${guarded:-}" ]; then
         # shellcheck disable=SC2086
         systemctl unmask --runtime $onfailure >/dev/null 2>&1
+        rm -f "$owner"
         guarded=
     fi
 }
+# masks a run left behind when it was killed where no trap runs (SIGKILL, its session torn down): that run is gone,
+# so they are unmasked before anything else, and the tablet's protection is back; a run still going keeps them
+left=none
+if [ -f "$owner" ]; then
+    if kill -0 "$(cat "$owner" 2>/dev/null)" 2>/dev/null; then
+        left=held
+    else
+        # shellcheck disable=SC2086
+        systemctl unmask --runtime $onfailure >/dev/null 2>&1
+        rm -f "$owner"
+        # noted for the guard action, which says it once, whichever call cleared them
+        : >"$owner.cleared"
+    fi
+fi
 # what a start says after the mods: " crashed" when the interface crashed on its way out and was started again
 crashed=
 # whether the tablet has xovi, whose start loads the mods
@@ -297,6 +317,15 @@ case $action in
             if [ -f "$f" ]; then said="$said $(sha256sum "$f" | cut -d' ' -f1)"; else said="$said none"; fi
         done
         echo "$said"
+        ;;
+    guard)
+        # whether masks of the units that reboot the tablet were left behind: none, cleared just now, or held by a run
+        # still going
+        if [ -f "$owner.cleared" ]; then
+            rm -f "$owner.cleared"
+            left=cleared
+        fi
+        echo "homecloud-link guard $left"
         ;;
     steady)
         # whether the interface runs without failing by itself, so the link may start it

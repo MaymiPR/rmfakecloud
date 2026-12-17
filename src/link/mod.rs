@@ -33,12 +33,13 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 13;
+pub const DISPATCHER_VERSION: u32 = 14;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
-/// the integrations' clients, and 13 keeps a crash of the interface on its way out from rebooting the tablet.
-pub const CURRENT_DISPATCHER: u32 = 13;
+/// the integrations' clients, 13 keeps a crash of the interface on its way out from rebooting the tablet, and 14
+/// clears the masks of a run that was killed before it could.
+pub const CURRENT_DISPATCHER: u32 = 14;
 /// The oldest dispatcher a link still works with: Check link and Fetch templates need no more. An action that needs
 /// a newer one says so (`Action::needs`).
 const OLDEST_DISPATCHER: u32 = 2;
@@ -260,10 +261,11 @@ impl Action {
         match self {
             Action::FetchTemplates => 2,
             // dispatcher 7 writes a file only when it arrived whole; 13 keeps a crash of the interface on its way out
-            // from rebooting the tablet, so every action that starts the interface needs it
+            // from rebooting the tablet, and 14 clears what a killed run left of that, so every action that starts the
+            // interface needs it
             Action::InstallPatches => 7,
             Action::FetchFonts => 8,
-            Action::Restart | Action::Reapply | Action::Pair | Action::InstallTripletap | Action::InstallObsidian | Action::InstallPaprika => 13,
+            Action::Restart | Action::Reapply | Action::Pair | Action::InstallTripletap | Action::InstallObsidian | Action::InstallPaprika => 14,
         }
     }
 
@@ -1022,6 +1024,10 @@ impl Links {
         };
         // triple-tap's version, from a dispatcher that can say
         let tripletap = if dispatcher >= Action::InstallTripletap.needs() { tripletap_version(&mut conn).await } else { None };
+        // masks a killed run left behind are cleared by any call of dispatcher 14; noted when it happened
+        if dispatcher >= 14 && conn.run("guard", b"").await.is_ok_and(|o| o.stdout.trim() == "homecloud-link guard cleared") {
+            tracing::info!(target: "audit", "tablet link: device {device}: masks a killed run left behind were cleared");
+        }
         // the integrations' clients, from a dispatcher that can say
         let clients = if dispatcher >= Action::InstallObsidian.needs() { conn.run("clients", b"").await.ok().and_then(|o| clients::installed(&o.stdout)) } else { None };
         let other = conn.run("echo not-an-action", b"").await?;
