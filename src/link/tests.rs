@@ -1227,17 +1227,47 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert!(!at("masked").exists() && !at("run/homecloud-link.guard").exists());
     assert_eq!(run("guard", "").1, "homecloud-link guard cleared");
     assert_eq!(run("guard", "").1, "homecloud-link guard none");
-    // the masks of a run still going stay
-    let going = Command::new("sh").args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"]).output().unwrap();
+    // the masks of a run still going stay: the same pid, in this boot, started at the same time
+    std::fs::create_dir_all(at("proc/sys/kernel/random")).unwrap();
+    std::fs::write(at("proc/sys/kernel/random/boot_id"), "boot-1\n").unwrap();
+    let going = Command::new("sh").args(["-c", "sleep 60 >/dev/null 2>&1 & echo $!"]).output().unwrap();
     let pid = String::from_utf8_lossy(&going.stdout).trim().to_string();
-    std::fs::write(at("run/homecloud-link.guard"), &pid).unwrap();
+    let started = Command::new("sh").args(["-c", &format!("sed 's/.*) //' /proc/{pid}/stat | cut -d' ' -f20")]).output().unwrap();
+    let started = String::from_utf8_lossy(&started.stdout).trim().to_string();
+    assert!(!started.is_empty());
+    let run_note = format!("{pid} boot-1 {started}\n");
+    std::fs::write(at("run/homecloud-link.guard"), &run_note).unwrap();
     std::fs::write(at("masked"), "").unwrap();
     let (code, said, log) = run("guard", "");
     assert_eq!((code, said.as_str(), log.as_str()), (Some(0), "homecloud-link guard held", ""));
     assert!(at("masked").exists());
+    // the same pid in another boot, or started at another time (used again), is not that run
+    for other in [format!("{pid} boot-0 {started}\n"), format!("{pid} boot-1 1\n"), format!("{pid}\n")] {
+        std::fs::write(at("run/homecloud-link.guard"), &other).unwrap();
+        std::fs::write(at("masked"), "").unwrap();
+        assert_eq!(run("guard", "").1, "homecloud-link guard cleared", "{other}");
+    }
+    // one action that writes at a time: a second one exits 5 and changes nothing; what only reads still runs; a
+    // lock whose run is gone is taken over and let go
+    std::fs::write(at("run/homecloud-link.lock"), &run_note).unwrap();
+    let (code, _, log) = run("restart", "");
+    assert_eq!((code, log.as_str()), (Some(5), ""));
+    assert_eq!(run("steady", "").0, Some(0));
+    assert_eq!(std::fs::read_to_string(at("run/homecloud-link.lock")).unwrap(), run_note, "the other run's lock stays");
+    std::fs::write(at("run/homecloud-link.lock"), format!("{pid} boot-1 1\n")).unwrap();
+    assert_eq!(run("restart", "").0, Some(0));
+    assert!(!at("run/homecloud-link.lock").exists(), "let go at the end");
     let _ = Command::new("sh").args(["-c", &format!("kill {pid}")]).output();
-    std::fs::remove_file(at("masked")).unwrap();
-    std::fs::remove_file(at("run/homecloud-link.guard")).unwrap();
+    // a run ended by a signal while the interface is stopped (a dropped link is PIPE) starts it again, lifts the
+    // masks and lets the lock go
+    for signal in ["TERM", "PIPE", "HUP"] {
+        std::fs::write(at("onstop"), format!("kill -{signal} $(cut -d' ' -f1 \"{root}/run/homecloud-link.lock\")\n")).unwrap();
+        let (code, _, log) = run("restart", "");
+        std::fs::remove_file(at("onstop")).unwrap();
+        assert_eq!(code, Some(1), "{signal}: {log}");
+        assert!(log.contains(stop) && log.ends_with(&format!("{reset}xovi-start guarded\n{unmask}")), "{signal}: started again before the masks go: {log}");
+        assert!(!at("masked").exists() && !at("run/homecloud-link.lock").exists() && !at("run/homecloud-link.guard").exists());
+    }
     // when the units cannot be masked, nothing is stopped
     std::fs::write(at("nomask"), "").unwrap();
     let (code, _, log) = run("restart", "");
@@ -1523,9 +1553,9 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         let (code, _, log) = run(bad, "");
         assert_eq!((code, log.contains("vellum ")), (Some(2), false), "{bad}");
     }
-    // a live run holds the lock: a shell's own pid, as sh sees it
+    // a live run holds the lock: a shell's own pid, as sh sees it, with the boot and its start time
     let lock = format!("{root}/run/homecloud-vellum.lock");
-    let mut holder = Command::new("sh").arg("-c").arg(format!("echo $$ > \"{lock}\"; exec sleep 30")).spawn().unwrap();
+    let mut holder = Command::new("sh").arg("-c").arg(format!("echo \"$$ $(cat \"{root}/proc/sys/kernel/random/boot_id\") $(sed 's/.*) //' /proc/$$/stat | cut -d' ' -f20)\" > \"{lock}\"; sleep 30; true")).spawn().unwrap();
     while std::fs::read_to_string(at("run/homecloud-vellum.lock")).map_or(true, |s| s.trim().is_empty()) {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -2301,6 +2331,14 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     // a tablet without the slot tools
     std::fs::remove_file(at("usr/sbin/rootdev")).unwrap();
     assert_eq!(run("os-state").0, Some(6));
+}
+
+#[test]
+fn a_tablet_that_runs_another_action_is_busy() {
+    let out = |code, stderr: &str| Output { code: Some(code), data: Vec::new(), stdout: String::new(), stderr: stderr.into() };
+    assert!(matches!(super::busy(out(5, "homecloud-link: another action runs on the tablet")), Err(LinkError::Busy)));
+    assert!(super::busy(out(5, "homecloud-link: another Vellum action runs")).is_ok_and(|o| o.code == Some(5)));
+    assert!(super::busy(out(0, "")).is_ok());
 }
 
 #[tokio::test]

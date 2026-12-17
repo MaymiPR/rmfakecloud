@@ -40,7 +40,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 32;
+pub const DISPATCHER_VERSION: u32 = 33;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -61,8 +61,9 @@ pub const DISPATCHER_VERSION: u32 = 32;
 /// 29 starts the link's own SSH port on the tailnet, and 30 keeps the tablet's keys, passwords and the link's own
 /// files from a download and asks before one of a file that holds a cloud token, and 31 puts a backup back only once
 /// it arrived whole, document by document, keeping the ones it replaces, and 32 boots another slot next only when
-/// it holds 3.22 or later and its boot partition a bootloader.
-pub const CURRENT_DISPATCHER: u32 = 32;
+/// it holds 3.22 or later and its boot partition a bootloader, and 33 lets one action that writes run at a time on
+/// the tablet and starts the interface again when a run that stopped it is cut off.
+pub const CURRENT_DISPATCHER: u32 = 33;
 /// The dispatcher that runs Vellum.
 pub const VELLUM_DISPATCHER: u32 = 22;
 /// How long a Vellum action that writes may take: a package of some MB over the tablet's Wi-Fi.
@@ -1005,7 +1006,7 @@ impl Conn {
             let stdout = String::from_utf8_lossy(&out).into_owned();
             Ok(Output { code, data: out, stdout, stderr: String::from_utf8_lossy(&err).into_owned() })
         };
-        let out = tokio::time::timeout(limit, work).await.map_err(|_| LinkError::Failed("the tablet did not answer in time".into()))??;
+        let out = busy(tokio::time::timeout(limit, work).await.map_err(|_| LinkError::Failed("the tablet did not answer in time".into()))??)?;
         if out.code == Some(0) && out.stdout.starts_with("homecloud-link ") && out.stdout.trim_end().ends_with(" crashed") {
             self.crashed = true;
         }
@@ -1046,7 +1047,7 @@ impl Conn {
             sink.flush().await.map_err(|e| LinkError::Failed(format!("cannot keep what the tablet sends: {e}")))?;
             Ok(Output { code, data: Vec::new(), stdout: String::new(), stderr: String::from_utf8_lossy(&err).into_owned() })
         };
-        tokio::time::timeout(limit, work).await.map_err(|_| LinkError::Failed("the tablet did not answer in time".into()))?
+        busy(tokio::time::timeout(limit, work).await.map_err(|_| LinkError::Failed("the tablet did not answer in time".into()))??)
     }
 
     /// Runs one of the link's commands with a file on its standard input, sent as it is read (a restore).
@@ -1072,7 +1073,7 @@ impl Conn {
             let stdout = String::from_utf8_lossy(&out).into_owned();
             Ok(Output { code, data: out, stdout, stderr: String::from_utf8_lossy(&err).into_owned() })
         };
-        tokio::time::timeout(limit, work).await.map_err(|_| LinkError::Failed("the tablet did not answer in time".into()))?
+        busy(tokio::time::timeout(limit, work).await.map_err(|_| LinkError::Failed("the tablet did not answer in time".into()))??)
     }
 
     pub async fn close(self) {
@@ -2084,6 +2085,15 @@ fn patch_sum(name: &str) -> String {
 /// The sha256 of this server's Home cloud patch.
 pub(crate) fn homecloud_sum() -> String {
     patch_sum("homecloud-3.29.qmd")
+}
+
+/// A run the tablet refused because another action holds its lock (dispatcher 33, exit 5): busy, like the server's
+/// own hold, whichever server sent the other one.
+fn busy(out: Output) -> Result<Output, LinkError> {
+    if out.code == Some(5) && out.stderr.contains("another action runs on the tablet") {
+        return Err(LinkError::Busy);
+    }
+    Ok(out)
 }
 
 /// A file's size and sha256, read on a blocking thread.

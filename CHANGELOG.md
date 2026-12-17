@@ -402,6 +402,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Fixed
 
+- A tablet action cut off by a dropped link or a signal starts the interface again when it had stopped it, and only
+  one action that writes runs on the tablet at a time, whichever server sends it. Dispatcher 33: Link again.
 - The tablet's page checks each client's `config.qml` against the token the server keeps: **Connected**, or **Token
   refused** with a one-click **Repair** that writes it again, restarts the interface and checks it. Installed clients
   keep a quiet **Reinstall**, and disconnecting Paprika or Obsidian no longer refuses the tablet's token when it

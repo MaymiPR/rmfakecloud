@@ -114,15 +114,19 @@ before each stop it causes the dispatcher masks those two units in memory with
 [`systemctl mask --runtime`](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html#mask%20UNIT%E2%80%A6),
 which writes two links to `/dev/null` in `/run/systemd/system/`, and unmasks them with `systemctl unmask --runtime`
 once the interface runs again with the mods, on every way the dispatcher ends; a reboot empties `/run` all the same.
-The run that masks them notes its process id in `/run/homecloud-link.guard`. A run killed where no trap runs (by
-SIGKILL, or with its session) leaves them masked, so every call of the dispatcher first unmasks masks whose run is
-gone, before its action; a read of the tablet notes in the log when it did.
+The run that masks them notes its process id, the boot (`/proc/sys/kernel/random/boot_id`) and its start time in
+`/run/homecloud-link.guard`, so a process id used again is not taken for it. A run ended by a signal (HUP, INT, TERM,
+or PIPE when the link drops) starts the interface again when it stopped it, then lifts the masks. A run killed where
+no trap runs (by SIGKILL) leaves them masked, so every call of the dispatcher first unmasks masks whose run is gone,
+before its action; a read of the tablet notes in the log when it did.
 It stops the interface itself first: when it crashed on its way out, its unit is failed, `reset-failed` clears it,
 it is started as usual, and the action says so rather than failing. When the units cannot be masked, nothing
 restarts.
 
 One action runs on a tablet at a time: another one asked meanwhile is refused at once, and the page's link buttons
-wait while one runs. When the tablet restarts in the middle of an action, the action says so, and the server checks
+wait while one runs. The tablet holds to this too, whichever server asks (dispatcher 33): every action that writes or
+stops the interface first takes `/run/homecloud-link.lock`, noted like the guard, and a second one exits 5 with nothing
+changed; a lock whose run is gone is taken over. Reads run beside it. When the tablet restarts in the middle of an action, the action says so, and the server checks
 the link again every 20 seconds for five minutes until the tablet is back.
 
 The Obsidian and Paprika pages install their clients on a linked tablet the same way, each from a row under **On
