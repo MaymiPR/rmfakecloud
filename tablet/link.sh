@@ -24,7 +24,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=18
+dispatcher=19
 
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
 # reset before each start the link causes, so the link's own starts never reach that limit
@@ -316,6 +316,63 @@ case $action in
             *) echo "homecloud-link: not a file the link removes" >&2; exit 2 ;;
         esac
         echo "homecloud-link removed $arg"
+        ;;
+    updates)
+        # automatic updates on or off, on the owner's own press: the AutoUpdate line of xochitl.conf under [General]
+        # (a copy of the file is kept first, the new one is written beside it and renamed over it, and only that one
+        # line differs), then the update service stopped or started, as the tablet's own switch does. Nothing is
+        # disabled or enabled, so /etc is not written; at the next start the service runs again and the line stays.
+        case $arg in
+            on) want=true ;;
+            off) want=false ;;
+            *) echo "homecloud-link: updates takes on or off" >&2; exit 2 ;;
+        esac
+        # the AutoUpdate lines under [General], as "value" lines
+        general() { awk '/^\[/ { g = ($0 == "[General]") } g && /^AutoUpdate=/ { print substr($0, 12) }' "$1"; }
+        [ -f "$conf" ] || { echo "homecloud-link: the tablet has no xochitl.conf" >&2; exit 4; }
+        grep -q '^\[General\]' "$conf" || { echo "homecloud-link: xochitl.conf has no [General] section, so nothing was changed" >&2; exit 4; }
+        mkdir -p /home/root/.homecloud/backup
+        kept=/home/root/.homecloud/backup/xochitl.conf.$(date -u +%Y%m%dT%H%M%SZ).$$
+        cp -p "$conf" "$kept" || { echo "homecloud-link: the copy of xochitl.conf could not be kept, so nothing was changed" >&2; exit 4; }
+        new="$conf.homecloud"
+        rm -f "$new"
+        cp -p "$conf" "$new" || exit 4
+        awk -v want="$want" '
+            /^\[/ { if (general && !done) { print "AutoUpdate=" want; done = 1 } general = ($0 == "[General]") }
+            general && /^AutoUpdate=/ { if (!done) { print "AutoUpdate=" want; done = 1 } next }
+            { print }
+            END { if (general && !done) print "AutoUpdate=" want }
+        ' "$conf" >"$new"
+        # one line changed or added, and nothing else
+        before=$(grep -v '^AutoUpdate=' "$conf" | sha256sum)
+        after=$(grep -v '^AutoUpdate=' "$new" | sha256sum)
+        if [ "$before" != "$after" ] || [ "$(general "$new")" != "$want" ]; then
+            rm -f "$new"
+            echo "homecloud-link: the new xochitl.conf did not come out as one changed line, so nothing was changed" >&2
+            exit 4
+        fi
+        sync
+        mv -f "$new" "$conf"
+        sync
+        if [ "$want" = false ]; then systemctl stop update-engine.service 2>/dev/null; else systemctl start update-engine.service 2>/dev/null; fi
+        # read back what lasts and what runs now
+        now=on
+        if [ "$(general "$conf")" = false ]; then now=off; fi
+        engine=$(systemctl is-active update-engine.service 2>/dev/null | tr -dc 'a-z-')
+        if [ "$now" != "$arg" ]; then
+            cp -p "$kept" "$conf"
+            echo "homecloud-link: xochitl.conf did not keep the change; the copy was put back" >&2
+            exit 4
+        fi
+        # the five newest copies are kept: their names sort by the time they were made
+        set +f
+        n=0
+        for old in /home/root/.homecloud/backup/xochitl.conf.*; do [ -f "$old" ] && n=$((n + 1)); done
+        for old in /home/root/.homecloud/backup/xochitl.conf.*; do
+            if [ "$n" -gt 5 ] && [ -f "$old" ]; then rm -f "$old"; n=$((n - 1)); fi
+        done
+        set -f
+        echo "homecloud-link updates autoupdate=$now engine=${engine:-none} backup=$kept"
         ;;
     system)
         # what the tablet's system is doing, read only: nothing here writes, starts or stops anything, and the

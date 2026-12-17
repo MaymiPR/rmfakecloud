@@ -370,7 +370,7 @@ function Interface({ link, busy, onTripletap }) {
 }
 
 // The tablet's system, read only: an update waiting, automatic updates, the boot slot. Shown once it is read.
-function OsGroup({ system }) {
+function OsGroup({ system, busy, onUpdates }) {
   const sys = system || {};
   if (!sys.os) return null;
   const part = (p) => (p || "").replace(/^\/dev\//, "");
@@ -384,6 +384,7 @@ function OsGroup({ system }) {
       )}
       <Row name="Automatic updates" desc={off && sys.engine === "active" ? "The update service still runs." : ""}>
         <Mark tone={off && sys.engine === "active" ? "warn" : "good"}>{off ? "Off" : "On"}</Mark>
+        {onUpdates && <button className="btn" disabled={busy} onClick={() => onUpdates(!off)}>{off ? "Turn on" : "Turn off"}</button>}
       </Row>
       {sys.active && (
         <Row name="Boot slot" desc={sys.next && sys.next !== sys.active ? `The next start uses ${part(sys.next)}.` : "The next start uses the same."}>
@@ -537,6 +538,17 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       .then(() => toast.success("The interface restarts"))
       .catch((e) => toast.error(e.message));
   };
+  // automatic updates: the tablet's own setting and its update service, only on this press and once confirmed
+  const switchUpdates = async (off) => {
+    const ok = await confirm(off
+      ? { title: "Turn automatic updates off?", text: "Sets AutoUpdate=false in the tablet's settings, after keeping a copy, and stops the update service. The setting lasts; the service runs again after the tablet restarts.", action: "Turn off" }
+      : { title: "Turn automatic updates on?", text: "Sets AutoUpdate=true in the tablet's settings, after keeping a copy, and starts the update service.", action: "Turn on" });
+    if (!ok) return;
+    apiService.runConfirmedTabletAction(device.id, off ? "updates-off" : "updates-on")
+      .then((r) => toast.success(`Automatic updates are ${r.autoupdate}; the update service is ${r.engine}`))
+      .catch((e) => toast.error(e.message))
+      .finally(onLinks);
+  };
   const unlink = async () => {
     if (!await confirm({ title: `Unlink ${name}?`, text: "Takes this server's key off the tablet. Syncing goes on.", action: "Unlink", danger: true })) return;
     apiService.unlinkTablet(device.id)
@@ -587,7 +599,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
           </Group>
 
           <Interface link={link} busy={busy} onTripletap={link.current && link.fits !== false ? installTripletap : undefined} />
-          <OsGroup system={link.system} />
+          <OsGroup system={link.system} busy={busy} onUpdates={link.current && link.fits !== false ? switchUpdates : undefined} />
         </>
       )}
 

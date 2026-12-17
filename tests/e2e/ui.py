@@ -533,7 +533,22 @@ with sync_playwright() as p:
     check(marks("Mods") == ["Running"] and "xovi 0.3.3" in interface.inner_text() and marks("Hash table") == ["Matches"] and "Built for 3.29.1.0." in interface.inner_text() and "Version 19.0.1." in interface.inner_text(), "Interface says the mods run and the hash table matches the tablet's software")
     check(interface.locator(".ob-row", has_text="AppLoad").count() == 0, "a row for what the tablet does not have is hidden")
     osgroup = page.locator(".ob-group", has=page.locator("h2", has_text="OS"))
-    check(marks("Update") == ["None waiting"] and marks("Automatic updates") == ["On"] and osgroup.get_by_role("button").count() == 0, "OS shows the update state and automatic updates, read only, with no button")
+    check(marks("Update") == ["None waiting"] and marks("Automatic updates") == ["On"] and [b.strip() for b in osgroup.get_by_role("button").all_inner_texts()] == ["Turn off"], "OS shows the update state and automatic updates, whose one button is Turn off")
+    # Turn off: only on this press, once confirmed with what it changes; the request names the action again
+    asked_updates = []
+    def answer_updates(r):
+        asked_updates.append(r.request.url)
+        r.fulfill(status=200, content_type="application/json", body=json.dumps({"autoupdate": "off", "engine": "inactive", "backup": "/home/root/.homecloud/backup/xochitl.conf.x"}))
+    page.route("**/actions/updates-*", answer_updates)
+    osgroup.get_by_role("button", name="Turn off").click()
+    confirm_text = page.locator("dialog[open]").inner_text()
+    page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
+    check(asked_updates == [] and "AutoUpdate=false" in confirm_text and "copy" in confirm_text and "runs again after the tablet restarts" in confirm_text, "Turn off asks first, naming the line it sets, the copy kept and what lasts")
+    osgroup.get_by_role("button", name="Turn off").click()
+    page.locator("dialog[open]").get_by_role("button", name="Turn off").click()
+    page.get_by_text("Automatic updates are off; the update service is inactive").wait_for(timeout=15000)
+    check(len(asked_updates) == 1 and asked_updates[0].endswith("/actions/updates-off?confirmed=updates-off"), "confirmed, it runs once and says what the tablet reads back: %s" % asked_updates)
+    page.unroute("**/actions/updates-*")
     mine["system"].update({"pending": "1", "next": "/dev/mmcblk0p2", "autoupdate": "off", "engine": "inactive", "mods": "no", "vellumos": "3.28.0.1", "hashtabos": "3.28.0.1"})
     mine["reach"] = "unreachable"
     page.reload()

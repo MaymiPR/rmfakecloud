@@ -34,7 +34,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 18;
+pub const DISPATCHER_VERSION: u32 = 19;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -42,8 +42,8 @@ pub const DISPATCHER_VERSION: u32 = 18;
 /// the masks of a run that was killed before it could, 15 writes the cloud patches' own config.qml, and 16 says what
 /// of each piece is installed and removes the icons rMObsidian's menu entry no longer uses, and 17 says what the
 /// tablet's system is doing (read only) for the tablet's page, and 18 adds the hash table's head and whether the
-/// update service starts at boot.
-pub const CURRENT_DISPATCHER: u32 = 18;
+/// update service starts at boot, and 19 switches automatic updates on and off.
+pub const CURRENT_DISPATCHER: u32 = 19;
 /// The dispatcher that says what the tablet's system is doing.
 pub const SYSTEM_DISPATCHER: u32 = 17;
 /// The oldest dispatcher a link still works with: Check link and Fetch templates need no more. An action that needs
@@ -189,7 +189,17 @@ pub enum Action {
     InstallObsidian,
     /// rMPaprika's app for AppLoad, and its sidebar entry when the release has one, with its config.qml (a new token).
     InstallPaprika,
+    /// Automatic updates off: `AutoUpdate=false` under `[General]` of xochitl.conf, a copy of the file kept first,
+    /// and the update service stopped until the next start. Only on the owner's own press.
+    UpdatesOff,
+    /// Automatic updates on again: `AutoUpdate=true`, and the update service started.
+    UpdatesOn,
 }
+
+/// The tablet's own settings, whose AutoUpdate line the updates switch changes.
+pub const XOCHITL_CONF: &str = "/home/root/.config/remarkable/xochitl.conf";
+/// Where the updates switch keeps the five newest copies of xochitl.conf, as they were before it changed them.
+pub const CONF_BACKUPS: &str = "/home/root/.homecloud/backup";
 
 /// What an action needs from the server: where templates go, a pairing code, the address the proxy passes on to.
 #[derive(Debug, Default, Clone)]
@@ -270,6 +280,8 @@ impl Action {
             "install-tripletap" => Some(Action::InstallTripletap),
             "install-obsidian" => Some(Action::InstallObsidian),
             "install-paprika" => Some(Action::InstallPaprika),
+            "updates-off" => Some(Action::UpdatesOff),
+            "updates-on" => Some(Action::UpdatesOn),
             _ => None,
         }
     }
@@ -285,6 +297,8 @@ impl Action {
             Action::InstallTripletap => "install-tripletap",
             Action::InstallObsidian => "install-obsidian",
             Action::InstallPaprika => "install-paprika",
+            Action::UpdatesOff => "updates-off",
+            Action::UpdatesOn => "updates-on",
         }
     }
 
@@ -312,6 +326,7 @@ impl Action {
             Action::InstallObsidian => 16,
             // 15 writes the cloud patches' own config.qml, which both write with the patches
             Action::InstallPatches | Action::Pair => 15,
+            Action::UpdatesOff | Action::UpdatesOn => 19,
         }
     }
 
@@ -386,6 +401,24 @@ impl Action {
                     Step::Restart { what: "xovi's start, so the menu entry loads; refused while the interface fails by itself".into() },
                 ],
             },
+            Action::UpdatesOff | Action::UpdatesOn => {
+                let (value, service) = if self == Action::UpdatesOff { ("false", "stop") } else { ("true", "start") };
+                Plan {
+                    action: self.name(),
+                    steps: vec![
+                        Step::Write { path: format!("{CONF_BACKUPS}/xochitl.conf.<time>"), what: "a copy of the tablet's settings as they are; the five newest are kept".into() },
+                        Step::Write { path: XOCHITL_CONF.into(), what: format!("one line, AutoUpdate={value} under [General]; written beside it and renamed over it, and read back") },
+                        Step::Run {
+                            command: format!("systemctl {service} update-engine.service"),
+                            what: if self == Action::UpdatesOff {
+                                "the update service stops until the tablet starts again; the line lasts".into()
+                            } else {
+                                "the update service starts".into()
+                            },
+                        },
+                    ],
+                }
+            }
             Action::InstallPaprika => Plan {
                 action: self.name(),
                 steps: clients::RMPAPRIKA_APP
@@ -1333,6 +1366,29 @@ impl Links {
                     steady(&mut conn).await?;
                     let mods = proxy(&mut conn, &input.upstream).await?;
                     Ok(serde_json::json!({ "proxy": true, "mods": mods }))
+                }
+                Action::UpdatesOff | Action::UpdatesOn => {
+                    let word = if action == Action::UpdatesOff { "off" } else { "on" };
+                    let out = conn.run(&format!("updates {word}"), b"").await?;
+                    let said = match out.code {
+                        Some(0) => out.stdout.trim().strip_prefix("homecloud-link updates").map(str::to_string),
+                        _ => None,
+                    }
+                    .ok_or_else(|| LinkError::Failed(format!("the tablet did not switch automatic updates {word}: {}", out.stderr.trim())))?;
+                    let read: std::collections::BTreeMap<&str, &str> = said.split_whitespace().filter_map(|kv| kv.split_once('=')).collect();
+                    if read.get("autoupdate") != Some(&word) {
+                        return Err(LinkError::Failed(format!("the tablet reads automatic updates as {} after switching them {word}", read.get("autoupdate").unwrap_or(&"unknown"))));
+                    }
+                    // the page shows what the tablet reads now
+                    if let Ok(o) = conn.run("system", b"").await {
+                        if let (Some(sys), Some(mut now)) = (system_of(&o.stdout), self.info(device)) {
+                            now.system = sys;
+                            if let Err(e) = self.save(device, &now) {
+                                tracing::warn!("tablet link: device {device}: the system state was not kept: {e}");
+                            }
+                        }
+                    }
+                    Ok(serde_json::json!({ "autoupdate": word, "engine": read.get("engine").unwrap_or(&"unknown"), "backup": read.get("backup").unwrap_or(&"") }))
                 }
                 Action::Restart => {
                     // checked here first, and again by the dispatcher just before it restarts

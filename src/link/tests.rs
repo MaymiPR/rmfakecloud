@@ -26,6 +26,9 @@ struct State {
     hand: Vec<(String, String)>,
     /// the interface fails by itself right now
     failing: bool,
+    /// automatic updates switched off, and the switch's runs
+    updates_off: bool,
+    updates_runs: u32,
     /// the tablet reboots in the middle of a restart: its session ends without an exit status
     reboots: bool,
     /// the interface crashes on its way out at the next restart (and is started again)
@@ -161,6 +164,14 @@ impl Tablet {
                     st.restarted += 2;
                     (0, format!("homecloud-link proxy installed {}\n", if st.mods.is_empty() { "yes" } else { st.mods }), String::new())
                 }
+                c if c.starts_with("updates ") => {
+                    let mut st = self.state.lock().unwrap();
+                    st.updates_runs += 1;
+                    st.updates_off = c == "updates off";
+                    let (word, engine) = if st.updates_off { ("off", "inactive") } else { ("on", "active") };
+                    (0, format!("homecloud-link updates autoupdate={word} engine={engine} backup=/home/root/.homecloud/backup/xochitl.conf.20260101T000000Z.1\n"), String::new())
+                }
+                "system" if self.state.lock().unwrap().updates_off => (0, "homecloud-link system os=3.29.1.0 autoupdate=off engine=inactive\n".into(), String::new()),
                 "system" => (0, "homecloud-link system os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 autoupdate=on engine=active mods=yes xovi=yes xoviversion=0.3.3-r3 qrr=yes qrrversion=19.0.1-r1 appload=no apploadversion= hashtab=yes vellum=no vellumversion= vellumos=\n".into(), String::new()),
                 "pieces" => {
                     let st = self.state.lock().unwrap();
@@ -849,6 +860,20 @@ async fn triple_tap_is_installed_from_its_pinned_files_and_shows_its_version() {
     // Check link reads it from the tablet
     state.lock().unwrap().tripletap.clear();
     assert_eq!(links.check(DEVICE).await.unwrap().tripletap, "");
+    // automatic updates: switched off and read back, and the page's system state follows
+    let off = links.run(DEVICE, Action::UpdatesOff, &Input::default()).await.unwrap();
+    assert_eq!((off["autoupdate"].as_str(), off["engine"].as_str()), (Some("off"), Some("inactive")));
+    assert!(off["backup"].as_str().unwrap().starts_with(&format!("{CONF_BACKUPS}/xochitl.conf.")), "{off}");
+    assert_eq!(links.info(DEVICE).unwrap().system.get("autoupdate").map(String::as_str), Some("off"));
+    let on = links.run(DEVICE, Action::UpdatesOn, &Input::default()).await.unwrap();
+    assert_eq!(on["autoupdate"].as_str(), Some("on"));
+    assert_eq!(state.lock().unwrap().updates_runs, 2);
+    for a in [Action::UpdatesOff, Action::UpdatesOn] {
+        let plan = a.plan();
+        assert!(plan.check().is_ok() && Action::from_name(a.name()) == Some(a) && a.needs() == 19, "{plan:?}");
+        let writes: Vec<_> = plan.steps.iter().filter_map(|s| match s { Step::Write { path, .. } => Some(path.as_str()), _ => None }).collect();
+        assert!(writes.len() == 2 && writes[1] == XOCHITL_CONF && writes[0].starts_with(CONF_BACKUPS), "only the settings file and its copy: {writes:?}");
+    }
 }
 
 #[tokio::test]
@@ -1213,6 +1238,41 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         assert_eq!(run(&format!("client-remove {name}"), "").0, Some(2), "{name}");
     }
     assert!(at("home/root/.config/rmpaprika/config.qml").exists());
+    // automatic updates: one line of xochitl.conf, a copy kept first, the service stopped or started, and read back
+    let conf = at("home/root/.config/remarkable/xochitl.conf");
+    std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
+    let original = "[General]\nAirplaneMode=false\nAutoUpdate=true\nDeveloperPassword=CHANGE_ME\n\n[Wifi]\nAutoUpdate=true\nx=1\n";
+    std::fs::write(&conf, original).unwrap();
+    let (code, said, log) = run("updates off", "");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.starts_with("homecloud-link updates autoupdate=off engine=") && said.contains(" backup="), "{said}");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), original.replacen("AutoUpdate=true", "AutoUpdate=false", 1), "only the line under [General] changes");
+    assert_eq!(log, "systemctl stop update-engine.service\nsystemctl is-active update-engine.service\n", "stopped, not disabled: /etc is not written");
+    let kept: Vec<_> = std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!((kept.len(), std::fs::read_to_string(&kept[0]).unwrap()), (1, original.to_string()), "the file as it was is kept");
+    assert!(!at("home/root/.config/remarkable/xochitl.conf.homecloud").exists());
+    let (code, _, log) = run("updates on", "");
+    assert_eq!((code, std::fs::read_to_string(&conf).unwrap(), log.lines().next()), (Some(0), original.to_string(), Some("systemctl start update-engine.service")));
+    // no line yet: it is added under [General]
+    std::fs::write(&conf, "[General]\nAirplaneMode=false\n[Wifi]\nx=1\n").unwrap();
+    assert_eq!(run("updates off", "").0, Some(0));
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), "[General]\nAirplaneMode=false\nAutoUpdate=false\n[Wifi]\nx=1\n");
+    // no [General], no file, or another word: nothing changes and nothing is stopped
+    std::fs::write(&conf, "[Wifi]\nx=1\n").unwrap();
+    let (code, _, log) = run("updates off", "");
+    assert_eq!((code, std::fs::read_to_string(&conf).unwrap(), log), (Some(4), "[Wifi]\nx=1\n".to_string(), String::new()));
+    for bad in ["updates", "updates maybe", "updates off;reboot"] {
+        assert_eq!(run(bad, "").0, Some(2), "{bad}");
+    }
+    std::fs::remove_file(&conf).unwrap();
+    assert_eq!(run("updates off", "").0, Some(4));
+    // the five newest copies are kept
+    std::fs::write(&conf, original).unwrap();
+    for _ in 0..4 {
+        run("updates off", "");
+        run("updates on", "");
+    }
+    assert_eq!(std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().count(), 5);
     // without xovi: a plain restart, the limit reset first
     xovi_start(false);
     let (code, said, log) = run("restart", "");

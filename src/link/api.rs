@@ -310,6 +310,15 @@ struct ActQuery {
     /// Reinstall: a file changed on the tablet by hand is replaced.
     #[serde(default)]
     replace: bool,
+    /// An action that changes the tablet's own system runs only when the request names it again here: the owner
+    /// confirmed that action, on the page, for this press.
+    #[serde(default)]
+    confirmed: String,
+}
+
+/// The actions that change the tablet's own system, each run only on the owner's own confirmed press.
+fn needs_confirming(a: Action) -> bool {
+    matches!(a, Action::UpdatesOff | Action::UpdatesOn)
 }
 
 async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((device, action)): Path<(String, String)>, Query(q): Query<ActQuery>) -> Response {
@@ -319,6 +328,9 @@ async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((devic
     let Some(a) = Action::from_name(&action) else {
         return (StatusCode::NOT_FOUND, Json(json!({"error": "not an action of the link"}))).into_response();
     };
+    if needs_confirming(a) && q.confirmed != a.name() {
+        return failed(&LinkError::Refused("this changes the tablet's own system and runs only once confirmed on its page".into()), None);
+    }
     let mut input = Input {
         templates: crate::pages::templates_dir(),
         fonts: crate::pages::fonts_dir().to_path_buf(),
@@ -367,6 +379,7 @@ async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((devic
                 Action::InstallTripletap => format!("done: triple-tap {}", super::tripletap::VERSION),
                 Action::InstallObsidian => format!("done: rMObsidian's menu entry {}", result["obsidian"].as_str().unwrap_or("")),
                 Action::InstallPaprika => format!("done: rMPaprika {}", result["paprika"].as_str().unwrap_or("")),
+                Action::UpdatesOff | Action::UpdatesOn => format!("done: automatic updates {}, the update service {}", result["autoupdate"].as_str().unwrap_or(""), result["engine"].as_str().unwrap_or("")),
             };
 
             audit(&admin, a.name(), &device, &said);
@@ -432,6 +445,12 @@ mod tests {
         i.version = "3.30.0.1".into();
         assert_eq!(info_json("RM03B0000000000", &i)["fits"].as_bool(), Some(false), "the patches are not for this software");
         assert_eq!((v["templatesFetched"].as_bool(), v["fontsFetched"].as_bool()), (Some(true), Some(false)));
+    }
+
+    #[test]
+    fn only_the_system_switches_ask_to_be_confirmed_again() {
+        assert!(needs_confirming(Action::UpdatesOff) && needs_confirming(Action::UpdatesOn));
+        assert!(!needs_confirming(Action::Restart) && !needs_confirming(Action::FetchTemplates));
     }
 
     #[test]
