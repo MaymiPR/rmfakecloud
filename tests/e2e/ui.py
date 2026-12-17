@@ -852,7 +852,7 @@ with sync_playwright() as p:
     page.locator("dialog").get_by_role("button", name="Add integration").click()
     page.wait_for_selector("tr:has-text('Books')", timeout=15000)
     nas_listed = page.evaluate("async () => await (await fetch('/ui/api/integrations')).text()")
-    check("CHANGE_ME" not in listed and '"PasswordSet":true' in listed, "a NAS's password is kept on the server and only said to be set")
+    check("CHANGE_ME" not in nas_listed and '"PasswordSet":true' in nas_listed, "a NAS's password is kept on the server and only said to be set")
     check("NAS (SMB share), not checked yet" in row("Books").inner_text(), "the NAS row says in a word how it is doing")
     row("Books").get_by_role("button", name="Edit").click()
     check(page.locator("dialog input[name=password]").input_value() == "" and "Saved" in (page.locator("dialog input[name=password]").get_attribute("placeholder") or ""),
