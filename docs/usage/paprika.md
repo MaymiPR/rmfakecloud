@@ -134,6 +134,12 @@ starts a timer at its shorter end) and the ingredients each step names. Timers s
 `timers.json`, at most 20, and never sent to Paprika. A running timer keeps when it ends and a paused one how long is
 left, so a restart of the app, the reMarkable or the server does not lose one.
 
+Scale & Convert on the reMarkable asks the server for a recipe scaled (`2`, `1/2`, `0.5` or `50%`, from 1/20 to
+100 times) and in US or metric units. The server multiplies each ingredient's quantity, converts the unit at its
+start (cups, spoons, ounces and pounds to millilitres, litres, grams and kilograms, or back) and writes the numbers
+as a cook does: US amounts in halves, thirds, quarters and eighths, metric ones rounded. A line without a readable
+quantity stays as it is. The servings scale with it. Nothing is saved: the recipe in Paprika is unchanged.
+
 Disconnecting Paprika removes the recipes, photos and timers with the rest. If reading the recipes fails, the lists go on as
 before and the recipes are tried again ten minutes later.
 
