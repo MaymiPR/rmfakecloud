@@ -164,7 +164,7 @@ function AppGuide({ o, onMade }) {
         <Commands text={commands} />
         <small className="muted">On Linux, use <code>unzip {RMPAPRIKA.file}</code> in place of the first line.</small>
         {o.sidebarEntry && (
-          <small className="muted" data-sidebar-entry>Without AppLoad: the tablet's setup script (Devices, Add a tablet from a computer) offers rMPaprika's sidebar entry, which puts the app on the reMarkable itself. Then only <code>config.qml</code> is copied: the second line and the last two.</small>
+          <small className="muted" data-sidebar-entry>Without AppLoad: the tablet's setup script (Devices, Other ways to connect, Set up from a computer) offers rMPaprika's sidebar entry, which puts the app on the reMarkable itself. Then only <code>config.qml</code> is copied: the second line and the last two.</small>
         )}
       </Step>
       <Step n={4} name="Open the app" done={seen} desc="Open rMPaprika from AppLoad, or Paprika in the sidebar with the sidebar entry (close it first if it was open): the pantry and the lists appear." />

@@ -11,29 +11,100 @@ import { ago } from "../ui/time";
 import { NameDialog } from "./documents/dialogs";
 import { useTabletBusy } from "../ui/tabletBusy";
 import { copy, useTablet } from "../ui/clientFiles";
-import { Commands, Group, Row, StatusDot, TabletField, TABLET_HELP } from "../ui/integration";
+import { Group, Row, StatusDot, TabletField, TABLET_HELP, TERMINAL_WHERE } from "../ui/integration";
 
-// The reMarkable set up from a terminal, folded away: the setup script of this server, copied to the reMarkable's
-// /home, which a software update keeps, so "Repair after update" needs nothing downloaded again.
-function AddTablet({ code }) {
+// The other ways to connect, tucked away behind one row of the Devices page: pairing with a code, and setting a
+// tablet up from a computer with the setup script. One of the two is open at a time, none at first; opening one makes
+// a new code, and a device that pairs with it brings the next one.
+export const OTHER_WAYS = "other-ways";
+
+function OtherWays() {
+  const [open, setOpen] = useState(null);
+  const [code, setCode] = useState("");
+  const newCode = useCallback(() => {
+    setCode("");
+    apiService.getCode().then(setCode).catch((e) => toast.error(`Could not get a pairing code: ${reason(e)}`));
+  }, []);
+  const toggle = (which) => {
+    const next = open === which ? null : which;
+    setOpen(next);
+    if (next) newCode();
+  };
+  // a code works once: when a device has used it, the next one shows
+  useLiveReload(useCallback((event) => {
+    if (open && event && event.kind === "device.paired") newCode();
+  }, [open, newCode]));
+
+  return (
+    <div className="page ob">
+      <div className="page-head">
+        <div>
+          <div className="crumbs" role="heading" aria-level="1">
+            <Link to="/devices">Devices</Link>
+            <span><i>/</i> Other ways to connect</span>
+          </div>
+        </div>
+      </div>
+      <Group>
+        <Way name="Pair with a code" desc="For apps and tools, or a tablet that is already set up" open={open === "code"} onToggle={() => toggle("code")}>
+          <div className="way-head">
+            <small>On the tablet: Settings, Account, Pair, then type the code. It works once.</small>
+            <span className="way-buttons">
+              <button type="button" className="btn small" onClick={newCode}>New code</button>
+              <button type="button" className="btn small" disabled={!code} onClick={() => copy(code)}>Copy</button>
+            </span>
+          </div>
+          <div className="code"><output aria-label="Pairing code" aria-live="polite">{code}</output></div>
+        </Way>
+        <Way name="Set up from a computer" desc="When this server cannot reach the tablet" open={open === "computer"} onToggle={() => toggle("computer")}>
+          <SetupCommands code={code} />
+        </Way>
+      </Group>
+    </div>
+  );
+}
+
+// A row that opens below itself, like a folder.
+function Way({ name, desc, open, onToggle, children }) {
+  return (
+    <div className={`way${open ? " open" : ""}`}>
+      <button type="button" className="ob-row ob-nav way-row" aria-expanded={open} onClick={onToggle}>
+        <span className="ob-row-text"><strong>{name}</strong><small>{desc}</small></span>
+        <Icon name={open ? "down" : "right"} />
+      </button>
+      {open && <div className="way-body">{children}</div>}
+    </div>
+  );
+}
+
+// The reMarkable set up from a terminal: the setup script of this server, copied to the reMarkable's /home, which a
+// software update keeps, so repairing after an update needs nothing downloaded again.
+function SetupCommands({ code }) {
   const [tablet, setTablet, at] = useTablet();
   const script = "/home/root/homecloud-setup.sh";
   const setup = [
     `scp homecloud-setup.sh ${at}:${script}`,
     `ssh -t ${at} sh ${script} ${code || "CODE"}`,
   ].join("\n");
+  const repair = `ssh -t ${at} sh ${script} --repair`;
   return (
-    <details className="fold add-tablet">
-      <summary>Add a tablet from a computer</summary>
-      <p>For a reMarkable with SSH. The script asks before each change: the Home cloud and pairing patches (software 3.29.1 with xovi), the cloud proxy, and the code above. It never touches the reMarkable's updates or system partitions.</p>
-      <p><a className="btn" href="/tablet/setup.sh" download="homecloud-setup.sh"><Icon name="download" />Download homecloud-setup.sh</a></p>
+    <>
+      <div className="way-head">
+        <small>{TERMINAL_WHERE}</small>
+        <span className="way-buttons">
+          <a className="btn small" href="/tablet/setup.sh" download="homecloud-setup.sh"><Icon name="download" />homecloud-setup.sh</a>
+          <button type="button" className="btn small" disabled={!code} onClick={() => copy(setup)}>Copy</button>
+        </span>
+      </div>
+      <pre className="way-command" aria-label="Commands to add a tablet">{setup}</pre>
       <TabletField value={tablet} onChange={setTablet} />
-      <p className="muted">{TABLET_HELP}</p>
-      <Commands label="Commands to add a tablet" text={setup} />
-      <h3>Repair after update</h3>
-      <p>An update undoes the cloud proxy. This sets it up again:</p>
-      <Commands label="Command to repair after an update" text={`ssh -t ${at} sh ${script} --repair`} where="" />
-    </details>
+      <small className="way-note">{TABLET_HELP}</small>
+      <div className="way-head">
+        <small>After an update undid the cloud proxy:</small>
+        <span className="way-buttons"><button type="button" className="btn small" onClick={() => copy(repair)}>Copy</button></span>
+      </div>
+      <pre className="way-command" aria-label="Command to repair after an update">{repair}</pre>
+    </>
   );
 }
 
@@ -456,7 +527,6 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
 export default function Devices() {
   const { deviceId } = useParams();
   const history = useHistory();
-  const [code, setCode] = useState("");
   const [devices, setDevices] = useState(null);
   const [links, setLinks] = useState({});
   const [waiting, setWaiting] = useState([]);
@@ -482,17 +552,12 @@ export default function Devices() {
   }, [admin, deviceId, history]);
   useEffect(loadLinks, [loadLinks]);
 
-  const newCode = useCallback(() => {
-    setCode("");
-    apiService.getCode().then(setCode).catch((e) => toast.error(`Could not get a pairing code: ${reason(e)}`));
-  }, []);
   const load = useCallback((event) => {
     apiService.listDevices().then(setDevices).catch((e) => toast.error(`Could not load the devices: ${reason(e)}`));
-    // a code works once: when a device has used it, show the next one
-    // and a tablet paired through the link has its link now
-    if (event && event.kind === "device.paired") { newCode(); loadLinks(); }
-  }, [newCode, loadLinks]);
-  useEffect(() => { newCode(); load(); }, [newCode, load]);
+    // a tablet paired through the link has its link now
+    if (event && event.kind === "device.paired") loadLinks();
+  }, [loadLinks]);
+  useEffect(() => { load(); }, [load]);
   useLiveReload(load);
   // a tablet that sleeps or wakes changes nothing else: look again every minute
   useEffect(() => {
@@ -511,6 +576,7 @@ export default function Devices() {
   return <>{steps}{view()}</>;
 
   function view() {
+    if (deviceId === OTHER_WAYS) return <OtherWays />;
     if (deviceId) {
       const unpaired = waiting.find((l) => l.device === deviceId);
       if (unpaired) return <UnpairedPage link={unpaired} onLinks={loadLinks} onPair={() => setPairingId(unpaired.device)} />;
@@ -535,7 +601,7 @@ export default function Devices() {
           </div>
         </div>
 
-        {devices && devices.length === 0 && waiting.length === 0 && <div className="empty"><strong>Nothing is paired yet</strong>Pair a tablet with the code below.</div>}
+        {devices && devices.length === 0 && waiting.length === 0 && <div className="empty"><strong>Nothing is paired yet</strong>{admin ? "Add a tablet to start." : "Pair a tablet with a code, under Other ways to connect."}</div>}
         {devices && (devices.length > 0 || waiting.length > 0) && (
           <Group>
             {devices.map((d) => <DeviceRow key={d.id} device={d} onOpen={() => history.push(`/devices/${encodeURIComponent(d.id)}`)} />)}
@@ -552,14 +618,14 @@ export default function Devices() {
           <div className="ob-actions"><button className="btn primary" onClick={() => setAdding(true)}>Add a tablet</button></div>
         )}
 
-        <h2>Add a device</h2>
-        <p>On the tablet: Settings, Account, then pair and type this code. It works once, for a few minutes.</p>
-        <div className="code">
-          <output aria-label="Pairing code" aria-live="polite">{code}</output>
-          <button className="btn" onClick={newCode}><Icon name="refresh" />New code</button>
+        <div className="other-ways">
+          <Group>
+            <button type="button" className="ob-row ob-nav" onClick={() => history.push(`/devices/${OTHER_WAYS}`)}>
+              <span className="ob-row-text"><strong>Other ways to connect</strong></span>
+              <Icon name="right" />
+            </button>
+          </Group>
         </div>
-
-        <AddTablet code={code} />
       </div>
     );
   }

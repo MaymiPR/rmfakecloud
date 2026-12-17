@@ -1611,6 +1611,53 @@ input.ob-switch:checked::after {
   }
 }
 
+/* Other ways to connect: one quiet row under Add a tablet, and rows that open below themselves like folders */
+.other-ways {
+  margin-top: 2rem;
+}
+
+.way-body {
+  padding: 0.25rem 1rem 1rem;
+}
+
+.way-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  margin: 0.5rem 0;
+}
+
+.way-head small,
+.way-note {
+  color: var(--ink-soft);
+}
+
+.way-note {
+  display: block;
+  margin: 0.25rem 0 0.75rem;
+}
+
+.way-buttons {
+  display: flex;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.way .code {
+  margin: 0.25rem 0 0;
+}
+
+pre.way-command {
+  margin: 0 0 0.75rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: var(--radius);
+  background: var(--paper);
+  font: 0.85rem/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 details.fold {
   margin-top: 1.25rem;
   border-top: 1px solid var(--rule);
