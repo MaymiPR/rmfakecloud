@@ -28,7 +28,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=29
+dispatcher=30
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -629,6 +629,22 @@ HOOK
         IFS= read -r one || [ -n "$one" ] || { echo "homecloud-link: no path" >&2; exit 2; }
         two=
         if [ "$action" = files-rename ]; then IFS= read -r two || [ -n "$two" ] || { echo "homecloud-link: no new name" >&2; exit 2; }; fi
+        # a download of a file that holds a cloud token is asked for twice: "confirmed" on the next line
+        asked=
+        if [ "$action" = files-get ]; then IFS= read -r asked || true; fi
+        # what a file holds, by where it really is: "kept" for keys, the link's own files, passwords and Wi-Fi,
+        # which the browser never gets; "token" for settings that hold a cloud token; else "plain"
+        secret() {
+            real=$(realpath "$1" 2>/dev/null) || real=$1
+            case $real in
+                /home/root/.ssh/* | /home/root/.homecloud/* | /etc/dropbear/* | /etc/ssh/* | *.key | *_key | */id_rsa | \
+                    */id_ecdsa | */id_ed25519 | */id_dsa | /etc/shadow | /etc/gshadow | /etc/shadow- | /etc/gshadow- | \
+                    */system-connections/* | */wpa_supplicant*.conf | /var/lib/tailscale/* | */tailscaled.state | \
+                    /proc/*/environ | /proc/*/mem) echo kept ;;
+                /home/root/.config/remarkable/* | /home/root/.config/*/config.qml | */xochitl.conf) echo token ;;
+                *) echo plain ;;
+            esac
+        }
         plainpath() {
             case $1 in
                 /*) ;;
@@ -665,12 +681,25 @@ HOOK
                     n=${f##*/}
                     [ -z "$(printf '%s' "$n" | tr -d ' -~')" ] || continue
                     if [ -L "$f" ]; then k=l; elif [ -d "$f" ]; then k=d; elif [ -f "$f" ]; then k=f; else k=o; fi
+                    # a file the browser does not get is "k", one asked for twice "t"
+                    if [ $k = f ]; then
+                        case $(secret "$f") in kept) k=k ;; token) k=t ;; esac
+                    fi
                     echo "$k $(stat -c '%s %Y' "$f" 2>/dev/null || echo '0 0') $n"
                 done
                 set -f
                 ;;
             files-get)
                 [ -f "$one" ] || { echo "homecloud-link: not a file" >&2; exit 4; }
+                case $(secret "$one") in
+                    kept) echo "homecloud-link: kept back: it holds a key, a password or the link's own files" >&2; exit 2 ;;
+                    token)
+                        if [ "$asked" != confirmed ]; then
+                            echo "homecloud-link: it holds a cloud token: confirm to download it" >&2
+                            exit 7
+                        fi
+                        ;;
+                esac
                 cat -- "$one"
                 ;;
             files-put)

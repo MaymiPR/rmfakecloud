@@ -40,7 +40,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 29;
+pub const DISPATCHER_VERSION: u32 = 30;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -58,8 +58,9 @@ pub const DISPATCHER_VERSION: u32 = 29;
 /// Backup and restore (the documents and settings sent as a tar, and put back over what is there), and 27 has the
 /// Files tool (anything listed and downloaded; what is under /home/root written, renamed and deleted), and 28 has
 /// the OS tools (the slots read, the other one checked, an image installed into it, and the next boot switched), and
-/// 29 starts the link's own SSH port on the tailnet.
-pub const CURRENT_DISPATCHER: u32 = 29;
+/// 29 starts the link's own SSH port on the tailnet, and 30 keeps the tablet's keys, passwords and the link's own
+/// files from a download and asks before one of a file that holds a cloud token.
+pub const CURRENT_DISPATCHER: u32 = 30;
 /// The dispatcher that runs Vellum.
 pub const VELLUM_DISPATCHER: u32 = 22;
 /// How long a Vellum action that writes may take: a package of some MB over the tablet's Wi-Fi.
