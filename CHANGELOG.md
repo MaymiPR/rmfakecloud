@@ -402,6 +402,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Fixed
 
+- An OS image is read on the server before it is sent: its sw-description must give the version its name says
+  and fit the tablet's hardware. Dispatcher 35: Link again.
 - Settings hide every Wi-Fi network key and any typed Qt value, Files keeps back `*.pem` and the kernel's and
   firmware's memory, and a backup download asks first, as it holds the cloud token. Dispatcher 34: Link again.
 - A tablet action cut off by a dropped link or a signal starts the interface again when it had stopped it, and only

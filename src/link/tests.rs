@@ -127,7 +127,7 @@ impl Tablet {
                         (0, "homecloud-link tailnet-ssh hook=no unit=inactive address=100.100.1.2:2222\n".into(), String::new())
                     }
                 }
-                "os-state" => (0, "homecloud-link os-state os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 other=2 install=none\n".into(), String::new()),
+                "os-state" => (0, "homecloud-link os-state os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 other=2 install=none hw=chiappa/1.0\n".into(), String::new()),
                 "os-check 2" => (0, "homecloud-link os-check slot=2 fsck=ok version=3.28.0.2\n".into(), String::new()),
                 "os-done" => (0, "log Software updated\nhomecloud-link os-done result=done slot=2 pending=1\n".into(), String::new()),
                 c if c.starts_with("os-") => {
@@ -2213,6 +2213,7 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
         .replace("/usr/sbin/swupdate-from-image-file", &format!("{root}/usr/sbin/swupdate-from-image-file"))
         .replace("/sys/", &format!("{root}/sys/"))
         .replace(" /etc/os-release", &format!(" {root}/etc/os-release"))
+        .replace("/etc/hwrevision", &format!("{root}/etc/hwrevision"))
         .replace("/run/homecloud", &format!("{root}/run/homecloud"))
         .replace("/dev/mmcblk0boot", &format!("{root}/dev/mmcblk0boot"))
         .replace("\"/proc/", &format!("\"{root}/proc/"));
@@ -2251,7 +2252,10 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     set("sys/class/power_supply/battery/capacity", "80");
     set("fsck", "0");
     set("standby", "3.28.0.2");
-    assert_eq!(run("os-state").1, "homecloud-link os-state os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 other=2 install=none");
+    assert_eq!(run("os-state").1, "homecloud-link os-state os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 other=2 install=none hw=none");
+    // the board and its revision, as one word
+    set("etc/hwrevision", "chiappa 1.0\n");
+    assert!(run("os-state").1.ends_with(" install=none hw=chiappa/1.0"));
     // the other slot is checked read only, and the mount is gone after
     let (code, said, log) = run("os-check 2");
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link os-check slot=2 fsck=ok version=3.28.0.2"));
@@ -2275,7 +2279,7 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link os-install started slot=2"));
     assert!(log.contains("--no-block --remain-after-exit --unit=homecloud-swupdate --service-type=oneshot") && log.contains("home/root/.homecloud/os/image.swu"), "{log}");
     assert_eq!(std::fs::read(at("home/root/.homecloud/os/image.swu")).unwrap(), image);
-    assert!(run("os-state").1.ends_with(" install=running"));
+    assert!(run("os-state").1.contains(" install=running "));
     assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4), "one at a time");
     assert_eq!(run("os-switch 2").0, Some(4), "no switch while it writes");
     assert_eq!(run("os-done").0, Some(4), "not before it ends");
@@ -2284,7 +2288,7 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     let (code, said, _) = run("os-done");
     assert_eq!((code, said.lines().last()), (Some(0), Some("homecloud-link os-done result=done slot=2 pending=1")));
     assert!(said.starts_with("log Software updated") && !at("home/root/.homecloud/os/image.swu").exists());
-    assert!(run("os-state").1.ends_with(" install=none"));
+    assert!(run("os-state").1.contains(" install=none "));
     assert_eq!(run("os-switch 2").0, Some(4), "not while an installed update waits for the restart");
     set("sys/devices/platform/lpgpr/swu_status", "0");
     // the switch: only to a sound slot that holds a version, read back, and nothing restarts
@@ -2346,6 +2350,58 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     assert_eq!(run("os-state").0, Some(6));
 }
 
+/// A swupdate image as reMarkable ships it: a cpio archive (newc) whose first member is the sw-description.
+fn swu(description: &str) -> Vec<u8> {
+    fn member(out: &mut Vec<u8>, name: &str, data: &[u8]) {
+        let fields = [1, 0o100644, 0, 0, 1, 0, data.len(), 0, 0, 0, 0, name.len() + 1, 0];
+        out.extend_from_slice(b"070701");
+        for f in fields {
+            out.extend_from_slice(format!("{f:08X}").as_bytes());
+        }
+        out.extend_from_slice(name.as_bytes());
+        out.push(0);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        out.extend_from_slice(data);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+    }
+    let mut out = Vec::new();
+    member(&mut out, "sw-description", description.as_bytes());
+    member(&mut out, "rootfs.ext4.gz", b"made up root filesystem");
+    member(&mut out, "TRAILER!!!", b"");
+    out
+}
+
+#[test]
+fn an_image_is_judged_by_its_sw_description() {
+    use super::os::{description_fits, description_version, sw_description};
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().join("image.swu");
+    std::fs::write(&at, swu("software = {\n  version = \"3.30.0.1\";\n  hardware-compatibility: [ \"1.0\", \"#RE:^2\\.[0-9]$\" ];\n};\n")).unwrap();
+    let description = sw_description(&at).unwrap();
+    assert_eq!(description_version(&description).as_deref(), Some("3.30.0.1"));
+    for (hw, fits) in [("chiappa/1.0", true), ("chiappa/2.3", true), ("chiappa/3.0", false), ("chiappa/1.01", false), ("none", false), ("", false)] {
+        assert_eq!(description_fits(&description, hw, "chiappa"), fits, "{hw}");
+    }
+    // without a list, the description names the tablet's model
+    assert!(description_fits("software = { version = \"3.30.0.1\"; chiappa = { }; };", "none", "chiappa"));
+    assert!(!description_fits("software = { version = \"3.30.0.1\"; ferrari = { }; };", "none", "chiappa"));
+    // not an image: another first member, a header that is not cpio, one too large
+    std::fs::write(&at, b"made up image").unwrap();
+    assert!(sw_description(&at).is_none());
+    let mut other = swu("x");
+    other[110..124].copy_from_slice(b"sw-descriptioX");
+    std::fs::write(&at, &other).unwrap();
+    assert!(sw_description(&at).is_none());
+    let mut large = swu("x");
+    large[54..62].copy_from_slice(b"00100000");
+    std::fs::write(&at, &large).unwrap();
+    assert!(sw_description(&at).is_none());
+}
+
 #[test]
 fn a_tablet_that_runs_another_action_is_busy() {
     let out = |code, stderr: &str| Output { code: Some(code), data: Vec::new(), stdout: String::new(), stderr: stderr.into() };
@@ -2378,11 +2434,19 @@ async fn the_os_tools_go_through_the_link_and_name_the_image_they_take() {
         assert!(super::os::image_version(bad, &board).is_none(), "{bad}");
     }
     let upload = data.path().join("image");
+    let name = "remarkable-production-image-3.30.0.1-chiappa-public.swu";
     std::fs::write(&upload, b"made up image").unwrap();
     assert!(matches!(links.os_install_start(DEVICE, "image.swu", upload.clone()), Err(LinkError::Refused(_))));
     assert!(!upload.exists(), "a refused upload is not kept");
+    // an image is read before it is sent: it starts with a sw-description that gives the version its name says
     std::fs::write(&upload, b"made up image").unwrap();
-    assert_eq!(links.os_install_start(DEVICE, "remarkable-production-image-3.30.0.1-chiappa-public.swu", upload.clone()).unwrap(), "3.30.0.1");
+    assert!(matches!(links.os_install_start(DEVICE, name, upload.clone()), Err(LinkError::Refused(e)) if e.contains("sw-description")));
+    std::fs::write(&upload, swu("software = { version = \"3.29.1.0\"; hardware-compatibility: [ \"1.0\" ]; };")).unwrap();
+    assert!(matches!(links.os_install_start(DEVICE, name, upload.clone()), Err(LinkError::Refused(e)) if e.contains("not 3.30.0.1")));
+    assert!(!upload.exists());
+    let image = swu("software =\n{\n    version = \"3.30.0.1\";\n    hardware-compatibility: [ \"1.0\", \"#RE:^2\\.[0-9]$\" ];\n};\n");
+    std::fs::write(&upload, &image).unwrap();
+    assert_eq!(links.os_install_start(DEVICE, name, upload.clone()).unwrap(), "3.30.0.1");
     for _ in 0..100 {
         if links.os_state(DEVICE).await.ok().and_then(|s| s["job"]["ended"].as_str().map(str::to_string)).is_some_and(|e| !e.is_empty()) {
             break;
@@ -2390,9 +2454,9 @@ async fn the_os_tools_go_through_the_link_and_name_the_image_they_take() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let st = links.os_state(DEVICE).await.unwrap();
-    assert_eq!((st["job"]["ended"].as_str(), st["job"]["total"].as_u64()), (Some("started"), Some(13)), "{st}");
+    assert_eq!((st["job"]["ended"].as_str(), st["job"]["total"].as_u64()), (Some("started"), Some(image.len() as u64)), "{st}");
     let (command, input) = state.lock().unwrap().ran.iter().rfind(|(c, _)| c.starts_with("os-install")).unwrap().clone();
-    assert_eq!((command, input), (format!("os-install 13 {}", super::proxy::sha256(b"made up image")), "made up image".to_string()));
+    assert_eq!((command, input.into_bytes()), (format!("os-install {} {}", image.len(), super::proxy::sha256(&image)), image.clone()));
     assert!(!upload.exists(), "the server keeps no image once it is sent");
     assert!(links.backup_list(DEVICE)["job"].is_null(), "an install is not a backup");
     assert_eq!(links.info(DEVICE).unwrap().slots.get("2").map(String::as_str), Some("installing"));

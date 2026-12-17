@@ -35,6 +35,72 @@ pub fn image_version(name: &str, board: &str) -> Option<String> {
     (model == tablet && !tablet.is_empty() && recent).then(|| version.to_string())
 }
 
+/// From dispatcher 35 the tablet says its board's revision, and an image is sent only once its sw-description fits it.
+pub const OS_IMAGE_DISPATCHER: u32 = 35;
+
+/// The sw-description an image starts with: the first member of its cpio archive (newc, as swupdate writes it), at
+/// most 256 KiB of text. None when the file does not start with one.
+pub fn sw_description(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut head = [0u8; 110];
+    f.read_exact(&mut head).ok()?;
+    if &head[..6] != b"070701" && &head[..6] != b"070702" {
+        return None;
+    }
+    let field = |i: usize| std::str::from_utf8(&head[6 + i * 8..14 + i * 8]).ok().and_then(|h| u32::from_str_radix(h, 16).ok()).map(|n| n as usize);
+    let (size, name_size) = (field(6)?, field(11)?);
+    if name_size == 0 || name_size > 256 || size > 256 * 1024 {
+        return None;
+    }
+    let mut name = vec![0u8; name_size + (4 - (110 + name_size) % 4) % 4];
+    f.read_exact(&mut name).ok()?;
+    if &name[..name_size] != b"sw-description\0" {
+        return None;
+    }
+    let mut text = vec![0u8; size];
+    f.read_exact(&mut text).ok()?;
+    String::from_utf8(text).ok()
+}
+
+/// The version an image's sw-description gives (its first `version`).
+pub fn description_version(description: &str) -> Option<String> {
+    let re = regex::Regex::new(r#"(?m)^\s*version\s*[=:]\s*"([^"]{1,64})""#).ok()?;
+    re.captures(description).map(|c| c[1].to_string())
+}
+
+/// Whether an image's sw-description fits the tablet: with `hardware-compatibility` lists, the board's revision
+/// (`hw`, "board/revision") is in one of them, as itself or by a `#RE:` pattern, as swupdate checks it; without any,
+/// the description names the tablet's model.
+pub fn description_fits(description: &str, hw: &str, model: &str) -> bool {
+    let Ok(lists) = regex::Regex::new(r"hardware-compatibility\s*[=:]\s*\[") else { return false };
+    // each list's quoted entries, up to its closing bracket outside quotes (a pattern may hold brackets)
+    let mut revisions = Vec::new();
+    for start in lists.find_iter(description) {
+        let (mut quoted, mut entry) = (false, String::new());
+        for c in description[start.end()..].chars() {
+            match (quoted, c) {
+                (false, ']') => break,
+                (false, '"') => quoted = true,
+                (true, '"') => {
+                    quoted = false;
+                    revisions.push(std::mem::take(&mut entry));
+                }
+                (true, c) => entry.push(c),
+                _ => {}
+            }
+        }
+    }
+    if lists.is_match(description) {
+        let Some((_, revision)) = hw.split_once('/') else { return false };
+        return revisions.iter().any(|r| match r.strip_prefix("#RE:") {
+            Some(pattern) => regex::Regex::new(pattern).is_ok_and(|p| p.is_match(revision)),
+            None => r == revision,
+        });
+    }
+    !model.is_empty() && description.to_ascii_lowercase().contains(&model.to_ascii_lowercase())
+}
+
 fn fields(said: &str) -> std::collections::BTreeMap<String, String> {
     said.split_whitespace().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
@@ -55,10 +121,6 @@ impl Links {
     }
 
     /// A connection to a linked tablet whose dispatcher has the OS tools.
-    async fn os_conn(&self, device: &str) -> Result<Conn, LinkError> {
-        self.os_conn_at(device, OS_DISPATCHER).await
-    }
-
     async fn os_conn_at(&self, device: &str, least: u32) -> Result<Conn, LinkError> {
         let info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
         let key = self.key(device)?;
@@ -170,6 +232,13 @@ impl Links {
         let Some(version) = image_version(name, &info.board) else {
             return refuse(LinkError::Refused(format!("{name} is not a reMarkable image for this tablet, of 3.22 or later")));
         };
+        // what the image says of itself, not only its name: its sw-description gives the same version
+        let Some(description) = sw_description(&upload) else {
+            return refuse(LinkError::Refused(format!("{name} does not start with a sw-description, so it is not a reMarkable image")));
+        };
+        if description_version(&description).as_deref() != Some(version.as_str()) {
+            return refuse(LinkError::Refused(format!("{name} says inside it is not {version}, so it is not sent")));
+        }
         if !self.busy.lock().unwrap().insert(device.to_string()) {
             return refuse(LinkError::Busy);
         }
@@ -207,7 +276,25 @@ impl Links {
         if let Some(j) = self.jobs.lock().unwrap().get_mut(device) {
             j.total = size;
         }
-        let mut conn = self.os_conn(device).await?;
+        let mut conn = self.os_conn_at(device, OS_IMAGE_DISPATCHER).await?;
+        // the image fits this board's revision before a byte of it is sent
+        let fits = async {
+            let said = conn.run("os-state", &[]).await?;
+            let f = fields(said.stdout.trim().strip_prefix("homecloud-link os-state ").unwrap_or(""));
+            let hw = f.get("hw").cloned().unwrap_or_default();
+            let model = self.info(device).map(|i| i.board.rsplit(' ').next().unwrap_or("").to_string()).unwrap_or_default();
+            let description = sw_description(upload).unwrap_or_default();
+            if description_fits(&description, &hw, &model) {
+                Ok(())
+            } else {
+                Err(LinkError::Refused("the image is not made for this tablet's hardware, so it was not sent".into()))
+            }
+        }
+        .await;
+        if let Err(e) = fits {
+            conn.close().await;
+            return Err(e);
+        }
         let out = async {
             let file = tokio::fs::File::open(upload).await.map_err(|e| LinkError::Failed(e.to_string()))?;
             conn.run_from(&format!("os-install {size} {sum}"), file, TRANSFER).await
