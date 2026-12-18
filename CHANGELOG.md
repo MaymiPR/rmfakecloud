@@ -670,6 +670,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - **Obsidian:** nested numbered lists in sent notes are numbered 1., a., i., as the reMarkable numbers them.
 - **Obsidian:** notes are sent to the reMarkable when the data folder is on another disk than the container's
   temporary folder (a Docker volume); a file is copied where it can not be moved there (os error 18).
+- Search reads each page on its own thread within a size and time limit, and a page that cannot be read is not
+  read again at every start. Deleted text on a page is laid out within a fixed budget.
 - The fields of signed blob URLs are delimited, and ids are checked.
 - A root must be a stored root index. A missing root comes back from its history instead of an empty one, a
   device's root that takes away every document, or nearly all, waits for the owner, and `root history`,
