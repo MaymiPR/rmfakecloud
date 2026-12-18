@@ -620,10 +620,8 @@ impl Action {
             | Action::RebuildHashtable
             | Action::XoviDebug
             | Action::SleepScreen
-            | Action::SleepScreenReset
-            | Action::VellumReenable
-            | Action::VellumUninstall
-            | Action::VellumUninstallAll => TOOLS_DISPATCHER,
+            | Action::SleepScreenReset => TOOLS_DISPATCHER,
+            Action::VellumReenable | Action::VellumUninstall | Action::VellumUninstallAll => VELLUM_UNIT_DISPATCHER,
         }
     }
 
@@ -2193,7 +2191,22 @@ impl Links {
             // a recipe's hooks may stop and start the interface: not while it fails by itself
             steady(&mut conn).await?;
             let command = if version.is_empty() { format!("{action} {arg}") } else { format!("{action} {arg} {version}") };
-            let out = conn.run_for(&command, b"", VELLUM_WRITE).await?;
+            let out = match conn.run_for(&command, b"", VELLUM_WRITE).await {
+                Ok(out) => out,
+                Err(e) => {
+                    // the tablet's unit goes on without the link: what it says now, read over a new connection
+                    let later = async {
+                        let mut again = Self::reach(&info).await?;
+                        again.key(&key).await?;
+                        again.run_for("vellum-log", b"", VELLUM_READ).await
+                    }
+                    .await;
+                    let line = later.ok().and_then(|o| o.stdout.lines().rev().find_map(|l| l.strip_prefix("homecloud-link vellum-log ").map(str::to_string))).unwrap_or_default();
+                    tracing::info!(target: "audit", "tablet link: {action} {arg} of device {device}: the link ended first ({e}); the tablet says {}", if line.is_empty() { "nothing" } else { &line });
+                    let runs = if line.contains("running=yes") { " It still runs there." } else { "" };
+                    return Err(LinkError::Failed(format!("the link ended before the tablet's Vellum action did ({e}); the tablet finishes it and keeps its log.{runs}")));
+                }
+            };
             let last = out.stdout.lines().rev().find(|l| l.starts_with("homecloud-link vellum ")).unwrap_or("");
             let words: Vec<&str> = last.split_whitespace().collect();
             let said = if out.code != Some(0) || !words.contains(&"code=0") || words.contains(&"back=failed") {
@@ -2640,7 +2653,16 @@ impl Links {
                             let (output, last) = split_last(&out.stdout);
                             let code = last.split_whitespace().find_map(|w| w.strip_prefix("code=")).and_then(|c| c.parse::<i64>().ok()).unwrap_or(-1);
                             let status = output.lines().rev().find_map(|l| l.strip_prefix("homecloud-link reenable ")).unwrap_or("").to_string();
-                            Ok(serde_json::json!({ "code": code, "output": output, "reenable": status }))
+                            let ui = last.split_whitespace().find_map(|w| w.strip_prefix("ui=")).unwrap_or("");
+                            let back = last.split_whitespace().find_map(|w| w.strip_prefix("back=")).unwrap_or("");
+                            // an interface left stopped, or an earlier action that could not be taken back, is not a success
+                            if back == "failed" {
+                                return Err(LinkError::Failed(format!("an earlier Vellum action could not be taken back, so {command} did not run (code {code})")));
+                            }
+                            if ui == "held" || ui == "down" {
+                                return Err(LinkError::Failed(format!("{command} ended with code {code}, and the tablet's interface is not running: start it from this page in a few minutes")));
+                            }
+                            Ok(serde_json::json!({ "code": code, "output": output, "reenable": status, "earlier": back == "earlier" }))
                         }
                         Some(3) => Err(LinkError::Failing),
                         Some(5) => Err(LinkError::Busy),

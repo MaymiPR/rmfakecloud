@@ -532,10 +532,16 @@ of the web ui:
   every package's version are put back, checked against what was kept, and the interface starts without the mods
   (`ui=restored`, or `ui=down` when it does not settle either). A take back that fails says `back=failed`, and every
   next Vellum action tries it again first and runs nothing else while it fails.
-- The unit never resets the interface's start counter. It notes each start it makes, each restart systemd makes
-  while Vellum runs and each start a recipe's hook makes, in `/run/homecloud-link.starts`, with the start the
-  link's other actions make after they reset the counter. An action is refused while 3 starts are noted in the last
-  10 minutes, and the unit makes no start that would be the 5th: the interface then stays stopped (`ui=held`).
+- The unit does not reset the interface's start counter while it runs. It counts the starts of the last 10 minutes
+  as the larger of two counts: those it notes in `/run/homecloud-link.starts` (its own, systemd's restarts while
+  Vellum runs, a recipe's hook's, and the one start the link's other actions make after they reset the counter), and
+  the interface unit's "Started" messages in the journal
+  ([`journalctl MESSAGE_ID=... UNIT=xochitl.service --since=-600s`](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)).
+  An action is refused while that count is 3 or more, and the unit makes no start that would be the 5th: the
+  interface then stays stopped (`ui=held`). When the action is over and the interface runs, the unit resets the
+  counter once, under the guard, so a later crash finds it as the link's other actions leave it.
+- Each Vellum run's own unit is stopped when the action's unit ends, at its limit too, before the guard and the lock
+  are let go, and no other writing action runs while a Vellum run goes.
 
 Vellum's output comes back as it is, and its last line says the action's exit code, the interface after it and
 whether it was taken back.

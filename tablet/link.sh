@@ -49,7 +49,7 @@ vstep=$vellum/state/homecloud-vellum.step
 snap=$vellum/state/homecloud-before
 vtime=600
 vmem=256M
-vtotal=4200
+vtotal=7200
 # the starts of the interface since the link last reset its start counter, one time in seconds a line: the
 # interface's unit allows 4 starts in 10 minutes
 starts=/run/homecloud-link.starts
@@ -73,15 +73,20 @@ size_word() {
 
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
 # reset before each start the link causes, so the link's own starts never reach that limit, and that one start is
-# noted. A Vellum unit never resets it: it notes each start it makes or sees, and makes none that would be the 5th
-# in 10 minutes.
+# noted. A Vellum unit does not reset it while it runs: it counts the starts of the last 10 minutes (its own notes and
+# the journal's), makes none that would be the 5th, and resets the counter once, at its end, when the interface runs.
 reset() {
     [ -n "$worker" ] && return 0
     systemctl reset-failed xochitl.service 2>/dev/null || true
     date +%s >"$starts" 2>/dev/null || true
 }
-# the starts noted in the last 10 minutes
-recent() { awk -v t=$(($(date +%s) - 600)) '$1 > t' "$starts" 2>/dev/null | wc -l; }
+# the starts in the last 10 minutes: the more of those noted here and of those the journal has (systemd's "Started"
+# message for the interface's unit, every start it made, a restart after a crash and the boot's own included)
+recent() {
+    a=$(awk -v t=$(($(date +%s) - 600)) '$1 > t' "$starts" 2>/dev/null | wc -l)
+    b=$(journalctl -q -o cat MESSAGE_ID=39f53479d3a045ac8e11786248231fbf UNIT=xochitl.service --since=-600s 2>/dev/null | wc -l)
+    if [ "$a" -gt "$b" ]; then echo "$a"; else echo "$b"; fi
+}
 noted() { date +%s >>"$starts"; }
 # whether one more start stays within 4 in 10 minutes
 room() { [ "$(recent)" -lt 4 ]; }
@@ -160,6 +165,8 @@ finish() {
             if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service >/dev/null 2>&1; fi
         fi
     fi
+    # a Vellum unit ended at its own limit stops Vellum's run first: nothing writes once the lock is let go
+    [ -n "$worker" ] && systemctl stop "$vunit-run.service" >/dev/null 2>&1 && rm -f "$vstep.running"
     unguard
     [ -n "${upload_part:-}" ] && rm -f "$upload_part"
     # the lock only while it is this run's: a Vellum unit takes it over from the run that started it
@@ -176,6 +183,12 @@ started_ui() { stopped=; }
 # one step, and read back: of two runs that take it over at once, the one whose lock is not there gives way
 lock=/run/homecloud-link.lock
 take_lock() {
+    # a run of Vellum still going holds every other write back too: one is noted while it runs, and a note left by a
+    # unit that was killed is checked with systemd
+    if [ -f "$vstep.running" ] && systemctl is-active --quiet "$vunit-run.service" 2>/dev/null; then
+        echo "homecloud-link: another action runs on the tablet" >&2
+        exit 5
+    fi
     if ! (set -C && me >"$lock") 2>/dev/null; then
         if alive "$lock"; then
             echo "homecloud-link: another action runs on the tablet" >&2
@@ -1751,10 +1764,12 @@ HOOK
         # Vellum in a unit of its own, with its limits, its own folder first on its PATH and no input
         vel() {
             rm -f "$vstep"
+            : >"$vstep.running"
             systemd-run --unit="$vunit-run" --collect --wait --quiet -p StandardInput=null -p "StandardOutput=append:$vlog" \
                 -p "StandardError=append:$vlog" -p "RuntimeMaxSec=$vtime" -p "MemoryMax=$vmem" \
                 --setenv=PATH="$vellum/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
                 /bin/sh -c '"$0" "$@"; echo $? >"'"$vstep"'"' "$v" "$@" >/dev/null 2>&1
+            rm -f "$vstep.running"
             look
             c=$(tr -dc 0-9 <"$vstep" 2>/dev/null)
             [ -n "$c" ] || echo "homecloud-link: vellum $1 was ended at its time or memory limit"
@@ -1804,7 +1819,8 @@ HOOK
                         back=earlier
                     else
                         echo "homecloud-link: the earlier action could not be taken back; nothing else runs" >&2
-                        plain_ui
+                        # an interface that runs is left as it is; one that does not is started without the mods
+                        if systemctl is-active --quiet xochitl.service 2>/dev/null; then ui=running; else plain_ui; fi
                         echo 4 >"$vcode"
                         echo "homecloud-link vellum $action $arg code=4 ui=$ui back=failed"
                         exit 0
@@ -1892,9 +1908,13 @@ HOOK
                 echo ended >"$snap.state"
                 ;;
             vellum-uninstall)
-                rm -f "$snap.state" "$snap.world" "$snap.installed"
+                # what was kept stays until Vellum is gone
+                if [ "$code" = 0 ]; then rm -f "$snap.state" "$snap.world" "$snap.installed"; else echo ended >"$snap.state"; fi
                 ;;
         esac
+        # the one reset of the interface's start counter, once the action is over and the interface runs and has
+        # settled, still under the guard: a later crash of the interface then finds the counter as the link leaves it
+        case $ui in running | started | restored) systemctl reset-failed xochitl.service 2>/dev/null; : >"$starts" ;; esac
         sync
         echo "$code" >"$vcode"
         echo "homecloud-link vellum $action $arg code=$code ui=$ui back=$back"

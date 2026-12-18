@@ -468,6 +468,9 @@ impl Manager {
             if !state.is_empty() {
                 ui = state;
             }
+            if back == "earlier" {
+                lines.push("an earlier Vellum action that did not finish was taken back first".into());
+            }
             let held = if ui == "held" { " The tablet's interface was not started again, as that would be its 5th start in 10 minutes: start it from the tablet's page later." } else { "" };
             if code != 0 || back == "failed" {
                 let verb = if action == tablet::DEL { "remove" } else if action == tablet::ADD { "install" } else { "upgrade" };

@@ -49,6 +49,12 @@ struct State {
     /// the integrations' client files the dispatcher kept, by name with their content, and whether AppLoad is missing
     clients: Vec<(String, Vec<u8>)>,
     vellum: Vec<String>,
+    /// the session of the next Vellum write ends without an exit status, as a dropped link does; then vellum-log runs
+    drops_vellum: bool,
+    /// what vellum-reenable says of the interface after it, and of a take back (running and none when empty)
+    reenable_ui: &'static str,
+    reenable_back: &'static str,
+    vellum_logs: u32,
     no_appload: bool,
     restarted: u32,
     /// the pairing code written, and the address the proxy was installed for
@@ -212,7 +218,11 @@ impl Tablet {
                         "stock" => (0, "homecloud-link stock running\n".into(), String::new()),
                         "hashtab-rebuild" => (0, "[qtrb] hashtab saved\nhomecloud-link hashtab-rebuild code=0 yes\n".into(), String::new()),
                         "xovi-debug" => (0, "xovi: loaded\nhomecloud-link xovi-debug code=124 yes\n".into(), String::new()),
-                        "vellum-reenable" => (0, "reenabled\nhomecloud-link reenable ok\nhomecloud-link vellum vellum-reenable  code=0 ui=running\n".into(), String::new()),
+                        "vellum-reenable" => {
+                            let st = self.state.lock().unwrap();
+                            let (ui, back) = (if st.reenable_ui.is_empty() { "running" } else { st.reenable_ui }, if st.reenable_back.is_empty() { "none" } else { st.reenable_back });
+                            (0, format!("reenabled\nhomecloud-link reenable ok\nhomecloud-link vellum vellum-reenable  code=0 ui={ui} back={back}\n"), String::new())
+                        }
                         _ => (0, format!("removed\nhomecloud-link vellum vellum-uninstall {} code=0 ui=running\n", &command[17..]), String::new()),
                     }
                 }
@@ -465,6 +475,13 @@ impl server::Handler for Tablet {
         if command == "restart" && std::mem::take(&mut self.state.lock().unwrap().reboots) {
             session.close(channel)?;
             return Ok(());
+        }
+        if command.starts_with("vellum-add ") && std::mem::take(&mut self.state.lock().unwrap().drops_vellum) {
+            session.close(channel)?;
+            return Ok(());
+        }
+        if command == "vellum-log" {
+            self.state.lock().unwrap().vellum_logs += 1;
         }
         let (code, out, err) = self.answer(&command, &input);
         if !out.is_empty() {
@@ -1799,7 +1816,8 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     // the whole action in its unit, each Vellum run in one of its own, under the guard the unit holds
     assert!(log.contains("homecloud-vellum-run.service\nsystemd-run --unit=homecloud-vellum\nsystemctl mask"), "{log}");
     assert!(log.contains("systemd-run --unit=homecloud-vellum-run\nvellum update guarded\nsystemd-run --unit=homecloud-vellum-run\nvellum add demo guarded") && log.contains("systemctl unmask"), "Vellum runs in its own unit: {log}");
-    assert!(!log.contains("reset-failed"), "the start counter is never cleared: {log}");
+    let reset_at = log.find("reset-failed xochitl.service").unwrap_or(0);
+    assert!(log.matches("reset-failed").count() == 1 && reset_at > log.find("vellum add demo").unwrap() && reset_at < log.find("systemctl unmask").unwrap(), "the start counter is reset once, after the action and under the guard: {log}");
     // what it said and how it ended are kept for a server whose reading ended first
     let (code, said, _) = run("vellum-log", "");
     assert_eq!(code, Some(0));
@@ -2553,6 +2571,12 @@ async fn vellum_actions_run_through_the_link_with_their_names_checked_first() {
     assert_eq!(other.vellum_planned("RM02B0000000003", "vellum-add", "demo", "1.0.0-r1").await.unwrap_err(), LinkError::Outdated);
     assert_eq!(other.vellum_planned("RM02B0000000003", "vellum-log", "", "").await.unwrap_err(), LinkError::Outdated);
     assert!(before_state.lock().unwrap().vellum.is_empty(), "nothing ran");
+    // a link that ends before the tablet's action does: the server reads the unit's log over a new connection
+    state.lock().unwrap().drops_vellum = true;
+    let logs = state.lock().unwrap().vellum_logs;
+    let e = links.vellum(DEVICE, "vellum-add", "demo").await.unwrap_err().to_string();
+    assert!(e.contains("the link ended before the tablet's Vellum action did") && e.contains("the tablet finishes it"), "{e}");
+    assert_eq!(state.lock().unwrap().vellum_logs, logs + 1, "vellum-log read after");
     // a writing action needs the dispatcher whose unit carries it whole; reading does not
     let (unitless, unitless_state) = tablet_with(host_key(6), "SSH-2.0-dropbear_2025.89", false, VELLUM_UNIT_DISPATCHER - 1).await;
     other.probe("RM02B0000000004", &unitless).await.unwrap();
@@ -3957,8 +3981,19 @@ async fn the_tablet_page_s_own_actions_run_from_dispatcher_59() {
     for a in [Action::StockStart, Action::RebuildHashtable, Action::XoviDebug, Action::SleepScreen, Action::SleepScreenReset, Action::VellumReenable, Action::VellumUninstall, Action::VellumUninstallAll] {
         assert_eq!(Action::from_name(a.name()), Some(a));
         assert!(a.plan().check().is_ok(), "{a:?}: everything it writes is allowed");
-        assert_eq!(a.needs(), super::TOOLS_DISPATCHER);
+        let vellum = matches!(a, Action::VellumReenable | Action::VellumUninstall | Action::VellumUninstallAll);
+        assert_eq!(a.needs(), if vellum { super::VELLUM_UNIT_DISPATCHER } else { super::TOOLS_DISPATCHER }, "{a:?}: Vellum's from the dispatcher whose unit carries them");
     }
+    // an interface left stopped, or an earlier action not taken back, is not a success
+    state.lock().unwrap().reenable_ui = "held";
+    let e = links.run(DEVICE, Action::VellumReenable, &none).await.unwrap_err().to_string();
+    assert!(e.contains("the tablet's interface is not running"), "{e}");
+    state.lock().unwrap().reenable_ui = "";
+    state.lock().unwrap().reenable_back = "failed";
+    let e = links.run(DEVICE, Action::VellumReenable, &none).await.unwrap_err().to_string();
+    assert!(e.contains("could not be taken back"), "{e}");
+    state.lock().unwrap().reenable_back = "earlier";
+    assert_eq!(links.run(DEVICE, Action::VellumReenable, &none).await.unwrap()["earlier"], true);
     // an older dispatcher has none of them
     let (older, _) = tablet_with(host_key(6), "SSH-2.0-dropbear_2025.89", false, super::TOOLS_DISPATCHER - 1).await;
     let other = Links::new(data.path());
@@ -4415,6 +4450,8 @@ impl VellumTablet {
         // xovi's start loads the mods; a package that breaks them leaves the interface down
         t.script("home/root/xovi/start", &format!("{guarded}\necho \"xovi-start$(guarded)\" >> \"{r}/log\"\n[ -f \"{r}/breaks\" ] || rm -f \"{r}/down\""));
         t.script("bin/pidof", "echo 123");
+        // the journal's starts of the interface: one line each, as many as the file journal holds
+        t.script("bin/journalctl", &format!("echo \"journalctl $*\" >> \"{r}/log\"\ncat \"{r}/journal\" 2>/dev/null"));
         // systemd-run: the action's unit runs apart and is waited for; a Vellum run whose add hangs is ended at its limit
         t.script(
             "bin/systemd-run",
@@ -4575,7 +4612,7 @@ fn a_failed_take_back_is_said_and_stops_the_next_action() {
     assert_eq!(t.read("home/root/.vellum/state/homecloud-before.state").trim(), "failed");
     // the next action tries the take back first, and runs nothing while it fails
     let (_, said, log) = t.run("vellum-add other");
-    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add other code=4 ui=restored back=failed");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add other code=4 ui=running back=failed", "an interface that runs is left as it is");
     assert!(!log.contains("vellum update") && !log.contains("vellum add other"), "{log}");
     // once it can, the earlier action is taken back and the new one runs
     std::fs::remove_file(t.at("fixfails")).unwrap();
@@ -4587,6 +4624,12 @@ fn a_failed_take_back_is_said_and_stops_the_next_action() {
     let (_, said, log) = t.run("vellum-del other");
     assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-del other code=1 ui=restored back=taken");
     assert!(log.contains("vellum fix"), "{log}");
+    // an uninstall that fails keeps what was kept
+    std::fs::write(t.at("vcode"), "1").unwrap();
+    let (_, gone, _) = t.run("vellum-uninstall keep");
+    assert!(VellumTablet::said(&gone).contains("code=1"), "{gone}");
+    assert!(t.at("home/root/.vellum/state/homecloud-before.world").exists(), "the kept copy stays");
+    std::fs::write(t.at("vcode"), "0").unwrap();
     let out = Output { code: Some(0), data: Vec::new(), stdout: said, stderr: String::new() };
     assert_eq!(crate::mods::tablet::outcome(&out).unwrap().2, "taken");
 }
@@ -4603,8 +4646,9 @@ fn a_hung_vellum_run_ends_at_its_limit_and_is_taken_back() {
     assert!(said.contains("vellum add was ended at its time or memory limit"), "{said}");
     assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add demo code=1 ui=restored back=taken");
     // the whole action's unit and each Vellum run have their limits
-    assert!(log.contains("systemd-run --unit=homecloud-vellum --collect --wait --quiet -p StandardInput=null") && log.contains("-p RuntimeMaxSec=4200"), "{log}");
+    assert!(log.contains("systemd-run --unit=homecloud-vellum --collect --wait --quiet -p StandardInput=null") && log.contains("-p RuntimeMaxSec=7200"), "{log}");
     assert!(log.contains("--unit=homecloud-vellum-run") && log.contains("-p RuntimeMaxSec=600 -p MemoryMax=256M"), "{log}");
+    assert!(log.contains("systemctl stop homecloud-vellum-run.service"), "Vellum's run is stopped before the unit lets go: {log}");
     // and nothing is left that holds a later action back
     std::fs::remove_file(t.at("hangs")).unwrap();
     let (code, said, _) = t.run("vellum-add demo");
@@ -4617,6 +4661,12 @@ fn a_vellum_action_never_starts_the_interface_a_fifth_time_in_ten_minutes() {
         return;
     }
     let t = VellumTablet::new();
+    // three starts in the journal, none noted: refused, and nothing runs
+    std::fs::write(t.at("journal"), "Started\nStarted\nStarted\n").unwrap();
+    let out = t.command("vellum-add demo").output().unwrap();
+    assert_eq!(out.status.code(), Some(4), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(t.read("log").contains("MESSAGE_ID=39f53479d3a045ac8e11786248231fbf UNIT=xochitl.service --since=-600s") && !t.read("log").contains("systemd-run"));
+    std::fs::remove_file(t.at("journal")).unwrap();
     // three starts noted: an action that may need two more is refused, and runs nothing
     t.noted(3);
     let out = t.command("vellum-add demo").output().unwrap();
