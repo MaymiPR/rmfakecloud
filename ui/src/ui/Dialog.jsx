@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 // A modal sheet on the native <dialog>: focus stays inside, Escape closes it.
-export function Dialog({ title, onClose, onSubmit, children, footer }) {
+export function Dialog({ title, onClose, onSubmit, children, footer, wide }) {
   const ref = useRef(null);
   useEffect(() => {
     const d = ref.current;
@@ -12,7 +12,7 @@ export function Dialog({ title, onClose, onSubmit, children, footer }) {
     if (onSubmit) onSubmit(e);
   };
   return (
-    <dialog ref={ref} className="sheet" onClose={onClose} onCancel={onClose}
+    <dialog ref={ref} className={wide ? "sheet wide" : "sheet"} onClose={onClose} onCancel={onClose}
       onClick={(e) => { if (e.target === ref.current) onClose(); }}>
       <form onSubmit={submit}>
         <h2>{title}</h2>

@@ -240,8 +240,8 @@ const LARGEST_METADATA: usize = 8 << 20;
 
 /// What Vellum's `packages-metadata.json` says of one package, for the list's filters and sorting: its categories
 /// (the union over its versions), and of its newest version the developer it comes from, whether it is maintained, and
-/// when it was released and first released. The file is not signed, so it only sorts and filters the list: what
-/// installs is decided by the verified index alone.
+/// when it was released and first released, who keeps its recipe, and where to give to its developer. The file is not
+/// signed, so it only sorts, filters and describes: what installs is decided by the verified index alone.
 #[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Meta {
     #[serde(default)]
@@ -256,6 +256,12 @@ pub struct Meta {
     pub released: String,
     #[serde(default)]
     pub first_released: String,
+    /// who keeps the package's recipe in Vellum, by name only (the e-mail address Vellum gives is left out)
+    #[serde(default)]
+    pub maintainer: String,
+    /// an https address where the developer takes gifts, or empty
+    #[serde(default)]
+    pub donate: String,
 }
 
 pub fn metadata(data: &[u8]) -> Result<BTreeMap<String, Meta>, String> {
@@ -273,6 +279,14 @@ pub fn metadata(data: &[u8]) -> Result<BTreeMap<String, Meta>, String> {
     let time = |t: &str| {
         if t.len() <= 40 && t.bytes().all(|b| b.is_ascii_digit() || b"TZ:+-.".contains(&b)) {
             t.to_string()
+        } else {
+            String::new()
+        }
+    };
+    // a link the page may show: https, printable, short; it is opened by the owner, never fetched here
+    let link = |u: &str| {
+        if u.len() <= 300 && u.starts_with("https://") && u.bytes().all(|b| b.is_ascii_graphic() && !b"<>\"'`\\".contains(&b)) {
+            u.to_string()
         } else {
             String::new()
         }
@@ -296,7 +310,11 @@ pub fn metadata(data: &[u8]) -> Result<BTreeMap<String, Meta>, String> {
             s @ ("maintained" | "unmaintained" | "deprecated") => s.to_string(),
             _ => String::new(),
         };
-        out.insert(name.clone(), Meta { categories, author: author(text("upstream_author")), status, released: time(text("released")), first_released: time(text("first_released")) });
+        let maintainer = author(text("maintainer").split('<').next().unwrap_or_default());
+        out.insert(
+            name.clone(),
+            Meta { categories, author: author(text("upstream_author")), status, released: time(text("released")), first_released: time(text("first_released")), maintainer, donate: link(text("donateurl")) },
+        );
     }
     Ok(out)
 }

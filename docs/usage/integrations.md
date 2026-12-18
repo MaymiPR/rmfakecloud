@@ -93,6 +93,11 @@ added, updated, name), a developer, and whether to show what does not fit the ta
 categories, developers, release dates and maintenance come from Vellum's package metadata and the downloads from its
 statistics; both are unsigned, so they only sort and filter the list.
 
+A package's name opens its preview: its description, whether it fits the tablet and why not, its developer, licence,
+size, release dates, downloads, what it needs and what it excludes, every version with the software and models it
+needs, and links to its project and to support its developer. What fits comes from Vellum's signed index; the
+preview fetches nothing from outside this server.
+
 A tablet whose interface was started several times in the last 10 minutes holds Vellum back, as Vellum may start it
 again. The page then says when the tablet lets it through. Where the tablet's link waits for that guard,
 **Run it then** keeps the action on the server and runs it at the time the page shows, when the tablet's interface

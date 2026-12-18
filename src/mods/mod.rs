@@ -470,6 +470,34 @@ impl Manager {
             .collect()
     }
 
+    /// Every version of a package in the index, newest first, with what each needs of the tablet (the software and
+    /// the models, from the signed index) and whether it fits this one; None when the index does not have it.
+    pub fn versions(packages: &[Package], s: &TabletState, name: &str) -> Option<Vec<Value>> {
+        let w = Self::world(packages, s);
+        let mut all: Vec<&Package> = packages.iter().filter(|p| p.name == name).collect();
+        if all.is_empty() {
+            return None;
+        }
+        all.sort_by(|a, b| version::compare(&b.version, &a.version));
+        Some(
+            all.into_iter()
+                .map(|p| {
+                    let os: Vec<String> = p.depends.iter().filter(|d| d.name == resolve::OS && !d.not).map(|d| d.words()).filter(|w| !w.is_empty()).collect();
+                    let models = |not: bool| -> Vec<&str> {
+                        let mut m: Vec<&str> = p.depends.iter().filter(|d| d.not == not && resolve::DEVICES.contains(&d.name.as_str())).map(|d| resolve::model_words(&d.name)).collect();
+                        m.dedup();
+                        m
+                    };
+                    let why = w.unfit(p);
+                    json!({
+                        "version": p.version, "os": os.join(" and "), "models": models(false), "notModels": models(true),
+                        "size": p.size, "built": p.built, "fits": why.is_none(), "why": why.unwrap_or_default(),
+                    })
+                })
+                .collect(),
+        )
+    }
+
     /// The number of upgrades a tablet can take, from its last read.
     pub fn upgrades(&self, s: &TabletState) -> usize {
         let Some(p) = self.packages(tablet::apk_arch(&s.arch)) else { return 0 };
@@ -852,6 +880,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/mods/tablets/{device}/queue", put(queue).delete(unqueue))
         .route("/ui/api/mods/stars/{name}", put(star))
         .route("/ui/api/mods/tablets/{device}/check-os/{os}", get(check_os))
+        .route("/ui/api/mods/tablets/{device}/packages/{name}", get(package))
         .route("/ui/api/mods/tablets/{device}/{verb}/{name}", get(plan).post(act))
 }
 
@@ -1040,6 +1069,29 @@ async fn check_os(State(app): State<S>, admin: Admin, Path((device, os)): Path<(
         Err(e) => return refuse(StatusCode::BAD_GATEWAY, e),
     };
     Json(json!({"os": os, "now": s.os, "rows": Manager::check_os(&packages, &s, &os)})).into_response()
+}
+
+/// GET: one package's preview, from what the server has already read: every version in the signed index with what it
+/// needs of the tablet, and what Vellum's metadata adds. The tablet is not asked, and nothing else is fetched.
+async fn package(State(app): State<S>, admin: Admin, Path((device, name)): Path<(String, String)>) -> Response {
+    if let Err(r) = own(&app, &admin, &device) {
+        return r;
+    }
+    if !valid_name(&name) {
+        return refuse(StatusCode::BAD_REQUEST, "not a package name");
+    }
+    let Some(s) = app.mods.tablet(&device) else {
+        return refuse(StatusCode::CONFLICT, "what Vellum has on the tablet is not read yet: open Mods once");
+    };
+    let packages = match app.mods.packages_or_fetch(tablet::apk_arch(&s.arch)).await {
+        Ok(p) => p,
+        Err(e) => return refuse(StatusCode::BAD_GATEWAY, e),
+    };
+    let Some(versions) = Manager::versions(&packages, &s, &name) else {
+        return refuse(StatusCode::NOT_FOUND, format!("Vellum's index has no {name}"));
+    };
+    let m = app.mods.metadata().remove(&name).unwrap_or_default();
+    Json(json!({"name": name, "versions": versions, "maintainer": m.maintainer, "donate": m.donate})).into_response()
 }
 
 /// The link's view of the pieces on a tablet; empty before its first read.

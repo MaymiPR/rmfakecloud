@@ -1981,7 +1981,7 @@ with sync_playwright() as p:
     mods_plan = {"steps": [{"verb": "add", "name": "xovi-extensions", "to": "19.0.1-r1", "why": "appload needs it"}, {"verb": "add", "name": "appload", "to": "2.0-r0"}], "problems": [], "notes": []}
     mods_selection = {**mods_plan, "vellum": ["appload"], "offerTripletap": True,
                       "items": []}
-    mods_ran, mods_offers, link_ran, mods_stars, mods_queued = [], [], [], [], []
+    mods_ran, mods_offers, link_ran, mods_stars, mods_queued, mods_previews = [], [], [], [], [], []
     mods_held = {"ok": False, "changed": [], "lines": [], "ui": "running",
                  "error": "Removed xovi. The tablet's interface was started 2 times in the last 10 minutes, and Vellum may start it again, so the tablet holds it back: try again in 7 minutes.",
                  "held": {"verb": "remove", "names": ["tripletap"], "seconds": 401, "exact": True, "queueable": True}}
@@ -2011,6 +2011,11 @@ with sync_playwright() as p:
             body = {"ok": True, "changed": [], "restart": True, "lines": []}
         elif u.startswith("/tablets/") and "/add/" in u:
             body = mods_plan
+        elif "/packages/" in u:
+            mods_previews.append(u.rsplit("/", 1)[1])
+            body = {"name": "appload", "maintainer": "Example Keeper", "donate": "https://example.com/give", "versions": [
+                {"version": "2.0-r0", "os": "3.28 or later and before 3.30", "models": [], "notModels": [], "size": 1, "built": 1, "fits": True, "why": ""},
+                {"version": "1.0-r0", "os": "before 3.28", "models": ["Paper Pro"], "notModels": [], "size": 1, "built": 1, "fits": False, "why": "needs software before 3.28; the tablet has 3.29.1.0"}]}
         elif u.startswith("/tablets/"):
             body = mods_tab
         else:
@@ -2046,11 +2051,11 @@ with sync_playwright() as p:
     tools.get_by_label("Only what fits this tablet").uncheck()
     tools.get_by_label("Hide unmaintained").uncheck()
     page.wait_for_selector(".ob-row:has-text('old-mod')", timeout=15000)
-    check("Unmaintained." in page.locator(".ob-row", has_text="old-mod").inner_text() and page.locator(".ob-row").last.inner_text().startswith("old-mod"),
+    check("Unmaintained." in page.locator(".ob-row", has_text="old-mod").inner_text() and page.locator(".ob-row .ob-row-text strong").last.inner_text() == "old-mod",
           "unticked, it shows, marked, after what fits")
     tools.get_by_label("Only what fits this tablet").check()
     tools.get_by_label("Order").select_option("name")
-    names = [t.split("\n")[0] for t in page.locator(".ob-row").all_inner_texts()]
+    names = page.locator(".ob-row .ob-row-text strong").all_inner_texts()
     check(names == sorted(names, key=str.lower), "Order by name sorts the list: %s" % names)
     tools.get_by_label("Developer").select_option("dev-b")
     page.wait_for_url("**/integrations/mods/discover?filter=dev:dev-b", timeout=15000)
@@ -2062,6 +2067,23 @@ with sync_playwright() as p:
     page.locator(".mods-filters").get_by_role("button", name="Launchers", exact=True).click()
     check(page.locator(".ob-row").count() == 1 and "appload" in page.locator(".ob-row").inner_text(), "a category filter lists Vellum's packages in it")
     page.locator(".mods-filters").get_by_role("button", name="All", exact=True).click()
+    # the star and the box to choose come before the name; the name opens the package's preview
+    first = page.locator(".ob-row", has_text="appload for the tablet")
+    check(first.evaluate("e => e.firstElementChild.classList.contains('state-lead') && !!e.firstElementChild.querySelector('.mods-star') && !!e.firstElementChild.querySelector('.mods-pick')"),
+          "the star and the box to choose sit to the left of the name")
+    first.get_by_role("button", name="About appload").click()
+    page.wait_for_selector("dialog[open] table[aria-label='Versions'] tbody tr", timeout=15000)
+    sheet = page.locator("dialog[open]")
+    about = sheet.inner_text()
+    check(mods_previews == ["appload"] and "Fits this tablet" in about and "Example Keeper" in about and "MIT" in about and sheet.locator("table[aria-label='Versions'] tbody tr").count() == 2
+          and "3.28 or later and before 3.30" in about and "needs software before 3.28" in about and "Paper Pro" in about,
+          "a package's preview says whether it fits, who keeps it, its licence, and each version with the software and tablets it needs: %s" % about)
+    give = sheet.get_by_role("link", name="Support the developer")
+    check(give.get_attribute("href") == "https://example.com/give" and give.get_attribute("rel") == "noopener noreferrer" and sheet.locator("img").count() == 0,
+          "the preview links to the developer's page in a new tab and shows no picture from outside this server")
+    check(sheet.get_by_role("button", name="Install").count() == 1, "a package that fits and is not on the tablet can be installed from its preview")
+    sheet.get_by_role("button", name="Close").click()
+    page.wait_for_selector("dialog[open]", state="detached", timeout=15000)
     # several chosen install in one plan: Vellum's packages, what the pieces need, then the pieces
     page.get_by_label("Choose appload").check()
     check("1 to install" in page.locator(".mods-apply").inner_text(), "the chosen packages gather in a bar with Install")

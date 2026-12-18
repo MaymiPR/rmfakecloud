@@ -3,7 +3,7 @@ import { Redirect, useHistory, useLocation, useParams } from "react-router-dom";
 import apiService from "../services/api.service";
 import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
-import { ago } from "../ui/time";
+import { ago, size } from "../ui/time";
 import { useTabletBusy } from "../ui/tabletBusy";
 import { Choice, Group, IntegrationPage, NavRow, NotConnected, Row, StateRow, StatusCard, Toggle } from "../ui/integration";
 import { modsState } from "./integrationStates";
@@ -232,14 +232,91 @@ export function SelectionDialog({ names, device, onClose, onDone }) {
   );
 }
 
-// One package or piece: its state, its star, a box to choose it in Discover, or the one button the view needs.
-function PackageRow({ r, view, busy, picked, onPick, onAsk, starred, onStar, going, onGo }) {
+const day = (t) => (t ? new Date(t).toLocaleDateString() : "");
+const count = (n) => (n ? n.toLocaleString() : "");
+// a version's tablets in words: all of them, the ones it is for, or the ones it is not for
+const models = (v) => (v.models.length ? v.models.join(", ") : v.notModels.length ? `Not the ${v.notModels.join(" or ")}` : "All");
+
+// A package's preview, opened from its name: what the list's row has, and from the server every version in Vellum's
+// signed index with the software and models it needs and whether it fits this tablet. Nothing here is fetched from
+// outside this server.
+function PreviewDialog({ r, device, onClose, onInstall, onAsk, busy }) {
+  const [p, setP] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    apiService.modsPackage(device, r.name).then(setP).catch((e) => setError(reason(e)));
+  }, [device, r.name]);
+  const fit = p?.versions.find((v) => v.fits);
+  const facts = [
+    ["Version", r.state === "update" ? `${r.installed}, ${r.version} available` : r.installed || r.version],
+    ["Developer", r.author],
+    ["Kept in Vellum by", p?.maintainer],
+    ["Licence", r.license],
+    ["Categories", (r.categories || []).map(label).join(", ")],
+    ["Size", size(r.size)],
+    ["Released", day(r.released)],
+    ["First released", day(r.firstReleased)],
+    ["Downloads", r.downloads || r.downloadsAll ? `${count(r.downloads) || 0} in 30 days, ${count(r.downloadsAll) || 0} in all` : ""],
+    ["Needs", r.needs.join(", ")],
+    ["Not with", r.notWith.join(", ")],
+  ].filter(([, v]) => v);
+  const remove = !isItem(r) && onTablet(r) && !r.kept;
+  return (
+    <Dialog wide title={shownName(r)} onClose={onClose}
+      footer={<>
+        <button type="button" className="btn" onClick={onClose}>Close</button>
+        {remove && <button type="button" className="btn danger" disabled={busy} onClick={() => { onClose(); onAsk({ verb: "remove", name: r.name }); }}>Remove</button>}
+        {choosable(r) && <button type="button" className="btn primary" disabled={busy} onClick={() => { onClose(); onInstall([r.name]); }}>Install</button>}
+      </>}>
+      <div className="mods-preview">
+        {isOld(r) && <div className="notice">{r.status === "deprecated" ? "Deprecated" : "Unmaintained"}: Vellum says it is no longer kept up.</div>}
+        <p>{r.description}</p>
+        <div className={`notice${r.fits ? "" : " error"}`} role="status">
+          {r.fits ? `Fits this tablet${fit && fit.version !== r.installed ? `: version ${fit.version} installs` : ""}.` : `Not for this tablet: ${r.why}.`}
+        </div>
+        <table className="ruled" aria-label="About"><tbody>
+          {facts.map(([k, v]) => <tr key={k}><th scope="row">{k}</th><td>{v}</td></tr>)}
+        </tbody></table>
+        {error && <div className="notice error" role="alert">{error}</div>}
+        {!p && !error && <p className="muted">Reading...</p>}
+        {p && (
+          <table className="ruled" aria-label="Versions">
+            <thead><tr><th scope="col">Version</th><th scope="col">Software</th><th scope="col">Tablets</th><th scope="col">This tablet</th></tr></thead>
+            <tbody>
+              {p.versions.map((v) => (
+                <tr key={v.version}>
+                  <td>{v.version}</td>
+                  <td>{v.os || "Any"}</td>
+                  <td>{models(v)}</td>
+                  <td>{v.fits ? "Fits" : <span className="muted">{v.why}</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {(r.url || p?.donate) && (
+          <p className="links">
+            {r.url && <a href={r.url} target="_blank" rel="noopener noreferrer">Project page</a>}
+            {p?.donate && <a href={p.donate} target="_blank" rel="noopener noreferrer">Support the developer</a>}
+          </p>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
+// One package or piece: its star and a box to choose it in Discover before its name, which opens its preview; then
+// the one button the view needs, and its state.
+function PackageRow({ r, view, busy, picked, onPick, onAsk, starred, onStar, going, onGo, onOpen }) {
   const [tone, word] = STATES[r.state] || STATES.unknown;
   let verb = null;
   if (view === "upgrades" && r.state === "update" && !isItem(r)) verb = "upgrade";
   if (view === "discover" && !isItem(r) && r.state !== "none" && !r.kept) verb = "remove";
-  return (
-    <StateRow name={shownName(r)} desc={detail(r)} tone={tone} word={word}>
+  const name = onOpen && !isItem(r)
+    ? <button type="button" className="mods-open" aria-label={`About ${shownName(r)}`} onClick={() => onOpen(r)}>{shownName(r)}</button>
+    : shownName(r);
+  const lead = (onStar || view === "discover") && (
+    <>
       {onStar && (
         <button type="button" className={`mods-star${starred ? " on" : ""}`} aria-pressed={starred} aria-label={`${starred ? "Unstar" : "Star"} ${shownName(r)}`} onClick={() => onStar(r.name, !starred)}>
           {starred ? "\u2605" : "\u2606"}
@@ -251,6 +328,10 @@ function PackageRow({ r, view, busy, picked, onPick, onAsk, starred, onStar, goi
       {view === "discover" && onGo && removable(r) && (
         <input type="checkbox" className="mods-pick remove" aria-label={`Choose ${shownName(r)} for removal`} checked={going} disabled={busy} onChange={() => onGo(r.name)} />
       )}
+    </>
+  );
+  return (
+    <StateRow name={name} desc={detail(r)} tone={tone} word={word} lead={lead}>
       {verb && <button type="button" className={`btn small${verb === "remove" ? " danger" : ""}`} disabled={busy} onClick={() => onAsk({ verb, name: r.name })}>{VERBS[verb]}</button>}
     </StateRow>
   );
@@ -315,6 +396,7 @@ function PackageList({ view, tablet, busy, onAsk, onInstall, filter, onFilter })
   const [fitOnly, setFitOnly] = useState(true);
   const [hideOld, setHideOld] = useState(true);
   const [starred, setStarred] = useState(tablet.starred || []);
+  const [open, setOpen] = useState(null);
   useEffect(() => { setPicked([]); setGoing([]); }, [tablet]);
   useEffect(() => setStarred(tablet.starred || []), [tablet]);
   const star = (name, on) => apiService.modsStar(name, on).then((r) => setStarred(r.starred)).catch((e) => toast.error(reason(e)));
@@ -332,7 +414,7 @@ function PackageList({ view, tablet, busy, onAsk, onInstall, filter, onFilter })
   }, [tablet, view, search, filter, starred, sort, fitOnly, hideOld]);
   const pick = (name) => setPicked((p) => (p.includes(name) ? p.filter((n) => n !== name) : [...p, name]));
   const go = (name) => setGoing((p) => (p.includes(name) ? p.filter((n) => n !== name) : [...p, name]));
-  const rowOf = (r) => <PackageRow key={r.name} r={r} view={view} busy={busy} picked={picked.includes(r.name)} onPick={pick} onAsk={onAsk} starred={starred.includes(r.name)} onStar={view === "discover" ? star : null} going={going.includes(r.name)} onGo={go} />;
+  const rowOf = (r) => <PackageRow key={r.name} r={r} view={view} busy={busy} picked={picked.includes(r.name)} onPick={pick} onAsk={onAsk} starred={starred.includes(r.name)} onStar={view === "discover" ? star : null} going={going.includes(r.name)} onGo={go} onOpen={setOpen} />;
   return (
     <>
       {view === "discover" && <Filters rows={vellumRows(tablet)} filter={filter} onFilter={onFilter} starred={starred} />}
@@ -365,6 +447,7 @@ function PackageList({ view, tablet, busy, onAsk, onInstall, filter, onFilter })
           {picked.length > 0 && <button type="button" className="btn primary" disabled={busy} onClick={() => onInstall(picked)}>Install</button>}
         </div>
       )}
+      {open && <PreviewDialog r={open} device={tablet.device} busy={busy} onClose={() => setOpen(null)} onInstall={onInstall} onAsk={onAsk} />}
     </>
   );
 }

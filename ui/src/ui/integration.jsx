@@ -121,10 +121,11 @@ export function Row({ name, desc, children }) {
 }
 
 // A row of states: its name and at most one line, then its action, then its state in a column of its own, so the
-// states of every row line up. A row with nothing to do keeps the action's place empty.
-export function StateRow({ name, desc, tone, word, children }) {
+// states of every row line up. A row with nothing to do keeps the action's place empty. `lead` goes before the name.
+export function StateRow({ name, desc, tone, word, children, lead }) {
   return (
     <div className="ob-row state-row">
+      {lead && <span className="state-lead">{lead}</span>}
       <RowText name={name} desc={desc} />
       <span className="state-act">{children}</span>
       <span className="state-st">{word && <Mark tone={tone}>{word}</Mark>}</span>
