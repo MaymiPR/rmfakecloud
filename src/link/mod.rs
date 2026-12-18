@@ -15,6 +15,7 @@ pub mod backup;
 pub mod config;
 pub mod files;
 pub mod os;
+pub mod download;
 pub mod tailnet;
 pub mod home;
 pub mod converter;
@@ -42,7 +43,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 64;
+pub const DISPATCHER_VERSION: u32 = 65;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -87,9 +88,10 @@ pub const DISPATCHER_VERSION: u32 = 64;
 /// had and takes an action back that installed another version than planned or left the interface unsettled, and
 /// says Vellum's sources and keys, and 62 checks its key's tag first and every action's words in their exact form
 /// before the lock, so a word it does not take starts no recovery, and 63 runs a whole Vellum action in its own unit
-/// (see [`VELLUM_UNIT_DISPATCHER`]), and 64 keeps rmfakecloud-proxy-rs where it is and points it at this server (see
-/// [`RS_PROXY_DISPATCHER`]).
-pub const CURRENT_DISPATCHER: u32 = 64;
+/// (see [`VELLUM_UNIT_DISPATCHER`]), and 64 installs an OS image only when the tablet's updater names the key it
+/// checks the image's signature with (`-k` in `09-swupdate-args`), and 65 keeps rmfakecloud-proxy-rs where it is and
+/// points it at this server (see [`RS_PROXY_DISPATCHER`]).
+pub const CURRENT_DISPATCHER: u32 = 65;
 
 /// From dispatcher 58 the link moves rMPaprika's AppLoad copy aside (`client-remove rmpaprika/appload`).
 pub const SIDEBAR_ONLY_DISPATCHER: u32 = 58;
@@ -109,7 +111,7 @@ pub const VELLUM_TRIAL_DISPATCHER: u32 = 61;
 /// From dispatcher 63 a Vellum action runs whole in its own unit, which holds the guard and the tablet's lock to its
 /// end: a dropped link stops neither the check nor the take back; each run of Vellum has a time and a memory limit;
 /// an earlier action that did not finish is taken back first; a failed take back is said (`back=failed`); and the
-/// interface is never started a 5th time in 10 minutes. The server runs Vellum's writing actions only from it.
+/// interface keeps one of its 4 starts in 10 minutes for a crash restart. The server runs Vellum's writing actions only from it.
 pub const VELLUM_UNIT_DISPATCHER: u32 = 63;
 
 /// From dispatcher 45 the dispatcher replaces itself with a newer one sent over the link's key (`dispatcher-put`).
@@ -1557,6 +1559,8 @@ pub struct Links {
     pub(crate) jobs: Mutex<std::collections::HashMap<String, backup::Job>>,
     /// the tablets an action runs on now: one action at a time on each, a second one is refused at once
     busy: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// the OS image downloads running, by device: their file and how to stop them; one at a time on each
+    pub(crate) downloads: Mutex<std::collections::HashMap<String, (PathBuf, tokio::task::AbortHandle)>>,
     /// The free space tests pretend the data disk has, one reading after another; the last stays.
     #[cfg(test)]
     pub fake_free: std::sync::Mutex<Vec<u64>>,
@@ -1598,6 +1602,7 @@ impl Links {
             anyway: false,
             jobs: Mutex::default(),
             busy: std::sync::Mutex::new(std::collections::HashSet::new()),
+            downloads: Mutex::default(),
             #[cfg(test)]
             fake_free: std::sync::Mutex::new(Vec::new()),
         }
@@ -2972,7 +2977,7 @@ async fn rs_proxy(conn: &mut Conn, upstream: &str, restart_anyway: bool) -> Resu
 pub const UNKNOWN_RUST_PROXY: &str = "the tablet has an rmfakecloud-proxy this server does not know: run `/home/root/rmfakecloud/rmfakecloud-proxy uninstall` on the tablet, then Pair again";
 
 /// The dispatcher that keeps the Rust proxy and points it at this server (`rs-proxy install`).
-pub const RS_PROXY_DISPATCHER: u32 = 64;
+pub const RS_PROXY_DISPATCHER: u32 = 65;
 
 /// Whether the tablet's interface still holds a device token; None from a dispatcher older than 5. The token itself
 /// never leaves the tablet.
