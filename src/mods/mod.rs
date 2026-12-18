@@ -91,10 +91,11 @@ pub struct Checks {
     pub dispatcher: Dispatcher,
 }
 
-/// The first dispatcher whose start guard a queued action may wait for; until it is known, no action is queued and
-/// the page only says when to try again.
+/// The first dispatcher whose start guard a queued action may wait for: 69, whose guard holds the tablet's reboot off
+/// while an action stops the interface on every model. `None` would queue nothing, and the page then only says when to
+/// try again.
 #[cfg(not(test))]
-const QUEUE_DISPATCHER: Option<u32> = None;
+const QUEUE_DISPATCHER: Option<u32> = Some(69);
 #[cfg(test)]
 const QUEUE_DISPATCHER: Option<u32> = Some(50);
 
