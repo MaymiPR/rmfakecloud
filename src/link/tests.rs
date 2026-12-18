@@ -55,6 +55,12 @@ struct State {
     proof: Option<String>,
     /// password logins tried
     passwords: u32,
+    /// the dispatcher refuses a put back at once, before it reads its input, with this message
+    refuse_restore: Option<&'static str>,
+    /// the backup's one document holds this many bytes, more than an SSH window
+    backup_pad: usize,
+    /// the tablet takes a put back's input this many bytes at a time and then stops reading
+    restore_stops_after: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -87,7 +93,11 @@ impl Tablet {
             };
         }
         if self.by_key && !self.unforced && command == "backup" {
+            let pad = self.state.lock().unwrap().backup_pad;
             let mut t = super::tar::tests::entry("./.local/share/remarkable/xochitl/aaaa-1111.metadata", b'0', b"{}");
+            if pad > 0 {
+                t.extend(super::tar::tests::entry("./.local/share/remarkable/xochitl/aaaa-1111.pdf", b'0', &vec![7u8; pad]));
+            }
             t.extend(super::tar::tests::entry("./.config/remarkable/xochitl.conf", b'0', b"[General]\nUserToken=CHANGE_ME\n"));
             t.extend(vec![0u8; 1024]);
             return (0, t, String::new());
@@ -375,14 +385,30 @@ impl server::Handler for Tablet {
     }
 
     async fn exec_request(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
-        self.pending.insert(channel, (String::from_utf8_lossy(data).into_owned(), Vec::new()));
+        let command = String::from_utf8_lossy(data).into_owned();
         session.channel_success(channel)?;
+        // a dispatcher that refuses before it reads its input: it says why, exits and closes, the input unread
+        let refuse = self.state.lock().unwrap().refuse_restore.filter(|_| self.by_key && command.starts_with("restore "));
+        if let Some(why) = refuse {
+            self.state.lock().unwrap().ran.push((command, String::new()));
+            session.extended_data(channel, 1, format!("homecloud-link: {why}\n").into_bytes())?;
+            session.exit_status_request(channel, 4)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+            return Ok(());
+        }
+        self.pending.insert(channel, (command, Vec::new()));
         Ok(())
     }
 
     async fn data(&mut self, channel: ChannelId, data: &[u8], _session: &mut Session) -> Result<(), Self::Error> {
-        if let Some((_, input)) = self.pending.get_mut(&channel) {
+        let stops = self.state.lock().unwrap().restore_stops_after;
+        if let Some((command, input)) = self.pending.get_mut(&channel) {
             input.extend_from_slice(data);
+            // a tablet that stops reading: the session's loop waits, so no window comes back
+            if stops.is_some_and(|n| command.starts_with("restore ") && input.len() >= n) {
+                std::future::pending::<()>().await;
+            }
         }
         Ok(())
     }
@@ -3227,4 +3253,167 @@ fn the_dispatcher_tells_the_rust_tools_from_the_originals_and_never_runs_an_orig
     assert!(!ran.exists(), "the Go installer was run");
     let after = tablet.listing();
     assert_eq!(after.iter().filter(|e| !e.0.starts_with("run/")).collect::<Vec<_>>(), before.iter().filter(|e| !e.0.starts_with("run/")).collect::<Vec<_>>());
+}
+
+/// A job of the Backups row, followed until it ends, as the page follows it.
+async fn job_end(links: &Arc<Links>, within: Duration) -> serde_json::Value {
+    let until = tokio::time::Instant::now() + within;
+    while tokio::time::Instant::now() < until {
+        let list = links.backup_list(DEVICE);
+        if list["job"]["ended"].as_str().is_some_and(|e| !e.is_empty()) {
+            return list;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the job did not end: {}", links.backup_list(DEVICE));
+}
+
+#[tokio::test]
+async fn a_put_back_the_tablet_refuses_ends_at_once_with_its_reason() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Arc::new(Links::new(data.path()));
+    let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    // a backup larger than an SSH window, so the put back cannot be sent in one go
+    state.lock().unwrap().backup_pad = 4 << 20;
+    links.backup_start(DEVICE, None).unwrap();
+    let name = job_end(&links, Duration::from_secs(20)).await["job"]["ended"].as_str().unwrap().to_string();
+    assert!(super::backup::backup_name(&name), "{name}");
+    // the dispatcher refuses before it reads a byte (as it does without room for it): the put back ends with its
+    // reason, the tablet is free again, and nothing of the stream is left on the server
+    state.lock().unwrap().refuse_restore = Some("the tablet has 0 MB free and the backup needs 72 MB, so nothing was changed");
+    links.backup_start(DEVICE, Some(name.clone())).unwrap();
+    let list = job_end(&links, Duration::from_secs(10)).await;
+    assert_eq!(list["job"]["ended"], "failed", "{list}");
+    assert!(list["job"]["error"].as_str().unwrap().contains("0 MB free"), "{list}");
+    links.check(DEVICE).await.expect("the tablet is not held any more");
+    let left: Vec<_> = std::fs::read_dir(data.path().join("tablets").join(DEVICE).join("backups")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, [std::ffi::OsString::from(&name)]);
+}
+
+/// A linked tablet whose backup is larger than an SSH window, with one backup kept of it.
+async fn tablet_with_a_backup(data: &Path) -> (Arc<Links>, Arc<Mutex<State>>, String) {
+    let links = Arc::new(Links::new(data));
+    let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    state.lock().unwrap().backup_pad = 4 << 20;
+    links.backup_start(DEVICE, None).unwrap();
+    let list = job_end(&links, Duration::from_secs(20)).await;
+    assert_eq!((list["job"]["step"].as_u64(), list["job"]["steps"].as_u64(), list["job"]["stepName"].as_str()), (Some(3), Some(3), Some("Checking the backup")), "{list}");
+    let name = list["job"]["ended"].as_str().unwrap().to_string();
+    (links, state, name)
+}
+
+#[tokio::test]
+async fn a_put_back_shows_its_steps_and_the_bytes_sent() {
+    let data = tempfile::tempdir().unwrap();
+    let (links, _state, name) = tablet_with_a_backup(data.path()).await;
+    links.backup_start(DEVICE, Some(name)).unwrap();
+    let first = links.backup_list(DEVICE);
+    assert_eq!((first["job"]["steps"].as_u64(), first["job"]["cancellable"].as_bool()), (Some(4), Some(true)), "{first}");
+    let list = job_end(&links, Duration::from_secs(20)).await;
+    let job = &list["job"];
+    assert_eq!((job["ended"].as_str(), job["step"].as_u64(), job["stepName"].as_str(), job["cancellable"].as_bool()), (Some("restored"), Some(4), Some("Swapping the documents in"), Some(false)), "{list}");
+    assert!(job["total"].as_u64().unwrap() > 4 << 20 && job["done"] == job["total"], "every byte sent is counted: {list}");
+}
+
+#[tokio::test]
+async fn a_put_back_the_tablet_stops_taking_fails_and_lets_the_tablet_go() {
+    let data = tempfile::tempdir().unwrap();
+    let (links, state, name) = tablet_with_a_backup(data.path()).await;
+    state.lock().unwrap().restore_stops_after = Some(1 << 20);
+    let started = std::time::Instant::now();
+    links.backup_start(DEVICE, Some(name)).unwrap();
+    let list = job_end(&links, STALL + Duration::from_secs(10)).await;
+    assert!(list["job"]["error"].as_str().unwrap().contains("stopped taking"), "{list}");
+    assert!(started.elapsed() < STALL + Duration::from_secs(8));
+    assert!(links.hold(DEVICE).is_ok(), "the tablet is free again");
+}
+
+#[tokio::test]
+async fn a_put_back_is_cancelled_while_it_is_sent() {
+    let data = tempfile::tempdir().unwrap();
+    let (links, state, name) = tablet_with_a_backup(data.path()).await;
+    state.lock().unwrap().restore_stops_after = Some(1 << 20);
+    links.backup_start(DEVICE, Some(name.clone())).unwrap();
+    for _ in 0..100 {
+        if links.backup_list(DEVICE)["job"]["step"] == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    links.backup_cancel(DEVICE).unwrap();
+    let list = links.backup_list(DEVICE);
+    assert_eq!((list["job"]["ended"].as_str(), list["job"]["error"].as_str()), (Some("failed"), Some("cancelled")), "{list}");
+    assert!(matches!(links.backup_cancel(DEVICE), Err(LinkError::Refused(_))), "nothing runs now");
+    // the task is gone at once: the tablet is free and the stream it sent is removed
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(links.hold(DEVICE).is_ok(), "the tablet is free again");
+    let left: Vec<_> = std::fs::read_dir(data.path().join("tablets").join(DEVICE).join("backups")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, [std::ffi::OsString::from(&name)]);
+}
+
+#[tokio::test]
+async fn what_a_stopped_server_left_is_cleared_by_the_next_job() {
+    let data = tempfile::tempdir().unwrap();
+    let (links, _state, name) = tablet_with_a_backup(data.path()).await;
+    let dir = data.path().join("tablets").join(DEVICE).join("backups");
+    for left in [format!("{name}.restore"), "20261217T000000Z.tar.part".into(), "20261217T000000Z.tar.check".into()] {
+        std::fs::write(dir.join(left), b"x").unwrap();
+    }
+    links.backup_start(DEVICE, Some(name.clone())).unwrap();
+    job_end(&links, Duration::from_secs(20)).await;
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, [std::ffi::OsString::from(&name)]);
+}
+
+#[tokio::test]
+async fn an_uploaded_backup_is_checked_like_one_the_server_made() {
+    let data = tempfile::tempdir().unwrap();
+    let (links, _state, name) = tablet_with_a_backup(data.path()).await;
+    let dir = data.path().join("tablets").join(DEVICE).join("backups");
+    let upload = |bytes: &[u8]| {
+        let path = data.path().join("tablets").join(DEVICE).join(".transfer-test");
+        std::fs::write(&path, bytes).unwrap();
+        path
+    };
+    let kept = std::fs::read(dir.join(&name)).unwrap();
+    // the same backup again: its time is taken
+    let again = links.backup_import(DEVICE, &format!("tablet-{name}"), &upload(&kept)).await;
+    assert!(matches!(again, Err(LinkError::Refused(ref e)) if e.contains("already here")), "{again:?}");
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    // downloaded and uploaded back: named by the time in its file name, listed, and put back
+    let back = links.backup_import(DEVICE, &format!("C:\\Downloads\\tablet-{name}"), &upload(&kept)).await.unwrap();
+    assert_eq!(back, name);
+    assert_eq!(links.backup_list(DEVICE)["backups"][0]["name"], name.as_str());
+    links.backup_start(DEVICE, Some(name.clone())).unwrap();
+    assert_eq!(job_end(&links, Duration::from_secs(20)).await["job"]["ended"], "restored");
+    // a file of another name is named now
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    let other = links.backup_import(DEVICE, "my backup.tar", &upload(&kept)).await.unwrap();
+    assert!(super::backup::backup_name(&other), "{other}");
+    // refused as the server refuses its own: not a tar, a link inside, no documents, cut short; nothing is kept
+    let link = super::tar::tests::entry("./.local/share/remarkable/xochitl/x.metadata", b'2', b"");
+    let mut no_docs = super::tar::tests::entry("./etc/passwd", b'0', b"x");
+    no_docs.extend(vec![0u8; 1024]);
+    for bad in [b"not a tar at all".to_vec(), [link, vec![0u8; 1024]].concat(), no_docs, kept[..kept.len() / 2].to_vec()] {
+        let said = links.backup_import(DEVICE, "tablet-20261201T000000Z.tar", &upload(&bad)).await;
+        assert!(matches!(said, Err(LinkError::Refused(ref e)) if e.starts_with("this is not a backup")), "{said:?}");
+    }
+    let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(names, [other]);
+    assert!(!data.path().join("tablets").join(DEVICE).join(".transfer-test").exists(), "the upload is not left behind");
+}
+
+#[test]
+fn an_uploaded_backup_is_named_by_the_time_in_its_file_name() {
+    use super::backup::uploaded_name;
+    assert_eq!(uploaded_name("tablet-20261217T180000Z.tar").as_deref(), Some("20261217T180000Z.tar"));
+    assert_eq!(uploaded_name("20261217T180000Z.tar").as_deref(), Some("20261217T180000Z.tar"));
+    assert_eq!(uploaded_name("/x/y/tablet-20261217T180000Z.tar").as_deref(), Some("20261217T180000Z.tar"));
+    for none in ["", "x.tar", "tablet-2026121xT180000Z.tar", "tablet-20261217T180000Z.tar.gz", "tablet-20261217T180000Z (1).tar"] {
+        assert_eq!(uploaded_name(none), None, "{none}");
+    }
 }
