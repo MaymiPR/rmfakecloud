@@ -17,10 +17,13 @@ or no is on with `1` or `true`.
 | `LOGFORMAT` | text | `json` writes one JSON object per line |
 | `RM_LOGFILE` | | Also writes the log to this file |
 | `RM_HTTPS_COOKIE` | off | Sends the sign-in cookie over HTTPS only. Turn it on behind an HTTPS reverse proxy; the server warns at start while it is off |
-| `RM_TRUST_PROXY` | off | Takes the client's address from `X-Forwarded-For` and `X-Real-IP`. Turn it on only behind a reverse proxy |
+| `RM_TRUST_PROXY` | off | Takes the client's address from `X-Forwarded-For` (or `X-Real-IP`) when the connection comes from a trusted proxy: the rightmost address that is not itself a trusted proxy. Turn it on only behind a reverse proxy |
+| `RM_TRUSTED_PROXIES` | this machine and the private networks | The proxies' addresses or networks, separated by commas: `192.0.2.7, 198.51.100.0/24`. A connection from anywhere else is taken at its own address, whatever it sends |
 | `TLS_CERT`, `TLS_KEY` | | A certificate and its key: the server then speaks HTTPS itself. Set both or neither |
 | `HASH_SCHEMA_VERSION` | `3` | The hash tree format of sync 1.5: `3` or `4` |
-| `OPEN_REGISTRATION` | off | Accepts new accounts at `/ui/api/register`, from the server's own machine only. The web ui has no page for it; administrators add accounts under **Users and server** |
+| `RM_SHARING` | administrators | Who may **Share a copy** with another account: administrators only, or every account with `all` |
+| `RM_OUTBOUND_ALLOW` | | Names or addresses, comma separated, that every account's integrations (WebDAV, FTP, a NAS, a webhook, a calendar) may reach inside this server's own network. Without it, only an administrator's integrations reach loopback, private, link-local and tailnet (100.64.0.0/10) addresses |
+| `OPEN_REGISTRATION` | off | Accepts new accounts at `/ui/api/register`, from the server's own machine only (the connection, and behind a proxy the forwarded client too). The web ui has no page for it; administrators add accounts under **Users and server** |
 
 ## Notebooks in the web ui
 
@@ -177,6 +180,13 @@ The server's program also manages accounts. In Docker, run it inside the contain
 | `listusers` | Lists the accounts, administrators marked |
 | `setuser -u NAME -p PASSWORD -a` | Creates the account as an administrator, or sets its password. Without `-p`, a new account gets a random password, printed once, and an existing one keeps its own |
 | `setuser -u NAME -s=false` | Switches the account to the old sync (1.0); `-s` switches it back. New accounts use sync 1.5 |
+| `root history USER` | Lists the account's library roots (sync 1.5), oldest first: generation, time, hash and how many documents, the current one marked, and a root held back (below) with what it would leave |
+| `root rollback USER GENERATION` | Makes that generation's root the account's root again, as a new generation, so every device syncs back to it |
+| `root allow USER` | Takes the held root: the one a device sent that would have removed nearly every document |
+
+A root a device sends is not taken when it removes every document of five or more, or nine in ten of fifty or more:
+it waits in `.root.held`, the log says so, and the device is answered 409. `root allow` takes it when the removal
+was meant; `root rollback` goes back further. See [usage/diff-sync.md](usage/diff-sync.md#getting-lost-documents-back).
 
 `setuser` sets the administrator role every time it runs, as the Go server's did: without `-a` the account is not an
 administrator afterwards.

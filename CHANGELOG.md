@@ -244,6 +244,13 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 - **Screen sharing over MQTT:** the Compose example no longer publishes port 8883 (only software before 3.27 uses
   it, and it needs TLS); a room's participant is told apart by account and client id; connections are capped.
+- **Client addresses behind a proxy:** a forwarded address is taken only from a trusted proxy (`RM_TRUSTED_PROXIES`,
+  by default this machine and the private networks), as the rightmost address that is not a proxy. The example
+  settings leave `RM_TRUST_PROXY` off, and `OPEN_REGISTRATION` is judged by the connection.
+
+- Linking a tablet: the root password is used over USB only; over Wi-Fi the link is made with the command, which
+  holds a one-time code the tablet must give back before its key is trusted. **Manage** shows the tablet's key
+  fingerprint.
 
 - **The signing key:** the server does not start when `JWT_SECRET_KEY` is the example's `CHANGE_ME` or shorter than
   32 bytes, and says how to make one; the Helm chart needs a key too. Without `JWT_SECRET_KEY`, the server makes a key
@@ -421,6 +428,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   folder for switched off, and took the sent notes off the reMarkable and the imported notebooks' notes out of the
   vault. Now nothing is sent, brought in or removed until the file is read, and switching a folder off with more
   than five notes or notebooks waits for **Allow these removals** like any other removal.
+- An OS image older than the running software is installed only after its own confirmation, Boot slot next names
+  an older slot, and the install's confirmation says what to set up again after the restart.
 - A put back that was cut off is finished before the interface starts again, and the Backups row says so with
   **Finish it** until it is. Dispatcher 42: Link again.
 - A change of settings is judged by the interface alone, a stale lock is taken over in one step, a cut-off trial is
@@ -687,6 +696,13 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   time limit.
 - **Share a copy** is for administrators, and for every account when `RM_SHARING` is `all`; the list of accounts to
   share with is shown only to those who may share.
+- **Test connection** for a NAS uses the saved password only with the address, share and user it was saved for.
+- A page the tablet shares to a messaging integration is decoded within size and memory limits.
+- Removing a device drops the tablet link's Home cloud token only for a device of the account, and a pairing that
+  names another account's device leaves that device's tablet link as it is.
+- A root must be a stored root index. A missing root comes back from its history instead of an empty one, and a
+  device's root that takes away every document outside the trash, or nearly all, waits for the owner, who takes it
+  or keeps the library (`/ui/api/root/held`, or the `root` commands, which also list the roots and bring one back).
 
 ## 1.1.0 (2026-12-12)
 
