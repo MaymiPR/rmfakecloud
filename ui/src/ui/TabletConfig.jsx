@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import apiService from "../services/api.service";
 import { Dialog, confirm } from "./Dialog";
+import { Group, NavRow } from "./integration";
 import { tabletWork } from "./tabletBusy";
 import { toast, reason } from "./toast";
 
@@ -14,7 +15,7 @@ const copyTime = (name) => {
 const isSwitch = (v) => v === "true" || v === "false";
 
 // The tablet's settings (xochitl.conf), listed by section with their values and a search: one changed at a time, or
-// all put back from a copy kept before a change. Secrets (tokens, passwords, e-mail addresses) are never shown or
+// all put back from a copy kept before a change: Earlier settings is a folder row that opens to the copies, newest first. Secrets (tokens, passwords, e-mail addresses) are never shown or
 // changed. Each change restarts the interface, so each is asked first.
 export default function TabletConfig({ device, name, onClose, onDone }) {
   const [conf, setConf] = useState(null);
@@ -22,11 +23,12 @@ export default function TabletConfig({ device, name, onClose, onDone }) {
   const [find, setFind] = useState("");
   const [editing, setEditing] = useState(null);
   const [value, setValue] = useState("");
-  const [copy, setCopy] = useState("");
+  // the copies' list is open in place of the settings
+  const [earlier, setEarlier] = useState(false);
   const [working, setWorking] = useState(false);
 
   const load = () => apiService.tabletConfig(device)
-    .then((c) => { setConf(c); setCopy(c.copies[0] || ""); })
+    .then(setConf)
     .catch((e) => setError(reason(e)));
   useEffect(() => { load(); }, [device]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -41,8 +43,7 @@ export default function TabletConfig({ device, name, onClose, onDone }) {
     if (!await confirm({ title: `Set ${key}?`, text: `Restarts ${name}'s interface to read it. A copy of the settings is kept first.`, action: "Set and restart" })) return;
     run(apiService.setTabletConfig(device, section, key, to), `${key} set`);
   };
-  const putBack = async () => {
-    if (!copy) return;
+  const putBack = async (copy) => {
     if (!await confirm({ title: "Put back these settings?", text: `Replaces all of ${name}'s settings with the copy from ${copyTime(copy)} and restarts its interface. The settings as they are now are kept as a copy first.`, action: "Put back and restart", danger: true })) return;
     run(apiService.restoreTabletConfig(device, copy), "Settings put back");
   };
@@ -53,12 +54,23 @@ export default function TabletConfig({ device, name, onClose, onDone }) {
     .map((s) => ({ ...s, settings: s.settings.filter((t) => !f || t.key.toLowerCase().includes(f) || (t.value || "").toLowerCase().includes(f) || s.name.toLowerCase().includes(f)) }))
     .filter((s) => s.settings.length > 0);
 
+  const copies = conf?.copies || [];
   return (
-    <Dialog title="Settings" onClose={onClose}
-      footer={<button type="button" className="btn" onClick={onClose}>Close</button>}>
+    <Dialog title={earlier ? "Earlier settings" : "Settings"} onClose={onClose}
+      footer={<>{earlier && <button type="button" className="btn" onClick={() => setEarlier(false)}>Back</button>}<button type="button" className="btn" onClick={onClose}>Close</button></>}>
       {error && <p className="sheet-text">{error}</p>}
       {!conf && !error && <p className="sheet-text">Reading the tablet's settings…</p>}
-      {conf && (
+      {conf && earlier && (
+        <ul className="backup-list" aria-label="Earlier settings">
+          {copies.map((c) => (
+            <li key={c}>
+              <span><strong>{copyTime(c)}</strong></span>
+              <button type="button" className="btn small" disabled={working} onClick={() => putBack(c)}>Put back</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {conf && !earlier && (
         <>
           <input type="search" className="conf-find" aria-label="Find a setting" placeholder="Find a setting" value={find} onChange={(e) => setFind(e.target.value)} />
           <div className="conf-list">
@@ -105,16 +117,12 @@ export default function TabletConfig({ device, name, onClose, onDone }) {
               </section>
             ))}
           </div>
-          {conf.copies.length > 0 && (
-            <label className="field conf-copies">
-              <span>Earlier settings</span>
-              <span className="ig-inline-form">
-                <select aria-label="Earlier settings" value={copy} onChange={(e) => setCopy(e.target.value)} disabled={working}>
-                  {conf.copies.map((c) => <option key={c} value={c}>{copyTime(c)}</option>)}
-                </select>
-                <button type="button" className="btn" disabled={working} onClick={putBack}>Put back</button>
-              </span>
-            </label>
+          {copies.length > 0 && (
+            <div className="conf-copies">
+              <Group>
+                <NavRow icon="ccw" name="Earlier settings" desc={`${copies.length} kept, the newest from ${copyTime(copies[0])}.`} onOpen={() => setEarlier(true)} />
+              </Group>
+            </div>
           )}
         </>
       )}
