@@ -267,7 +267,7 @@ class ApiServices {
   tabletReplaced(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/replaced`); }
   finishPutBack(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/replaced/finish`); }
   takeBackReplaced(device, name) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/replaced/${name}/restore?confirmed=restore`); }
-  restoreTabletBackup(device, name) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/backups/${name}/restore?confirmed=restore`); }
+  restoreTabletBackup(device, name, otherTablet) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/backups/${name}/restore?confirmed=restore${otherTablet ? "&tablet=other" : ""}`); }
   cancelTabletBackup(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/backups/cancel`, undefined, true); }
   // a backup downloaded before, sent back to be checked and listed; its file name keeps its time
   uploadTabletBackup(device, file) {

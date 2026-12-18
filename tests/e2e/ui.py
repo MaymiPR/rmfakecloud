@@ -1047,6 +1047,24 @@ with sync_playwright() as p:
     page.get_by_text("Backup loaded").wait_for(timeout=15000)
     check(any(m == "POST" and u.endswith("/backups/upload?file=tablet-20261201T000000Z.tar") for m, u in backup_calls) and "2 kept" in toolrow("Backups").inner_text(),
           "Load a backup sends the file with its name and lists it: %s" % backup_calls)
+    # a backup of the tablet before a reset (another host key): listed with a note, put back after a second question
+    backups["backups"][1]["otherTablet"] = True
+    page.reload()
+    toolrow("Backups").get_by_role("button", name="Open").click()
+    sheet = page.locator("dialog[open]")
+    old = sheet.locator("li", has=page.locator('a[href$="/backups/20261201T000000Z.tar"]'))
+    old.get_by_text("made before this tablet was reset or replaced").wait_for(timeout=15000)
+    check(old.get_by_role("link", name="Download").count() == 1, "a backup from before a reset is listed with a note and a download")
+    old.get_by_role("button", name="Put back").click()
+    page.locator("dialog[open]").last.get_by_role("button", name="Put back and restart").click()
+    second = page.locator("dialog[open]").last
+    second.get_by_role("button", name="Put it back").wait_for(timeout=15000)
+    check("reset or replaced" in second.inner_text(), "putting it back asks once more, naming the reset")
+    second.get_by_role("button", name="Put it back").click()
+    page.wait_for_timeout(500)
+    check(any(m == "POST" and u.endswith("/backups/20261201T000000Z.tar/restore?confirmed=restore&tablet=other") for m, u in backup_calls),
+          "confirmed twice, the put back names the other tablet: %s" % backup_calls)
+    sheet.get_by_role("button", name="Close").click()
     page.unroute("**/ui/api/tablets/*/backups**")
     page.unroute("**/ui/api/tablets/*/replaced**")
     # Files: any folder listed, any file downloaded; changes only under /home/root, deletes asked first

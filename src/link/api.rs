@@ -475,6 +475,9 @@ struct ActQuery {
     /// action here, as the owner confirmed it on the page.
     #[serde(default)]
     anyway: String,
+    /// Put back: "other", a backup made before the tablet was reset or replaced, as the owner confirmed it again.
+    #[serde(default)]
+    tablet: String,
 }
 
 /// The actions that change the tablet's own system, each run only on the owner's own confirmed press.
@@ -880,7 +883,7 @@ async fn backup_restore(State(app): State<S>, admin: Admin, Path((device, name))
     if q.confirmed != "restore" {
         return failed(&LinkError::Refused("a restore writes over the tablet's documents and runs only once confirmed on its page".into()), None);
     }
-    match app.links.backup_start(&device, Some(name), &admin.0.uid) {
+    match app.links.backup_start_confirmed(&device, Some(name), &admin.0.uid, q.tablet == "other") {
         Ok(()) => (StatusCode::ACCEPTED, Json(app.links.backup_list(&device, &admin.0.uid))).into_response(),
         Err(e) => failed(&e, None),
     }

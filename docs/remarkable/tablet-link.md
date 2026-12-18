@@ -355,10 +355,14 @@ time:
   `.homecloud/send/xochitl.conf`, so the Wi-Fi passwords stay on the tablet. A backup still holds the cloud token,
   so it is readable by the server alone (0600, in a 0700 folder), like the link's key. **Download** gives a copy once confirmed: the confirmation says it holds the
   tablet's cloud token, and the server sends it only with `?confirmed=token`.
-- A backup is the account's that made or loaded it, from the tablet linked then: the server writes both beside it in
-  `<time>Z.tar.owner` and lists, downloads, puts back and deletes it only for that account, and only while no other
-  host key is pinned for the device. Backups kept before these records become the account's that has the device
-  paired when the server starts; when no single account has, they stay on disk and no page shows them.
+- A backup is the account's that made or loaded it: the server writes the account and the host key of the tablet
+  linked then beside it, in `<time>Z.tar.owner`, and lists, downloads, puts back and deletes it only for that
+  account, whatever tablet is linked under the id. A backup whose host key is not the one pinned now (the tablet was
+  reset or replaced) is listed with a note, downloads as usual, and **Put back** asks a second time, naming that.
+- Backups kept before these records become, when the server starts, the account's that has the device in its
+  device list. When no account or more than one has it, they stay on disk, no page shows them, and the log says so.
+  To claim them, an administrator makes their own account the only one with the device (pair the tablet with it, and
+  remove the device from any other account's **Devices**), then restarts the server.
 - **Load a backup** takes a file up to 64 GB, and like every upload to a tablet it stops when the server's disk
   falls below `RM_DISK_FLOOR_MB` free.
 - **Put back** asks first, saying that documents changed since the backup go back to how they were then. It runs

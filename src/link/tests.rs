@@ -3809,44 +3809,52 @@ async fn a_tablets_backups_stay_through_unlink_and_a_new_link() {
     assert!(links.backup_list(DEVICE, ACCOUNT)["backups"].as_array().unwrap().is_empty());
 }
 
-/// A backup is the account's that made or loaded it, from the tablet linked then: another account, or another tablet
-/// under the same id, neither lists, downloads, puts back nor deletes it. Backups kept before records become the
-/// account's that owns their tablet today, and stay no one's when no single account does.
+/// A backup is the account's that made or loaded it: another account never lists, downloads, puts back or deletes it,
+/// whatever tablet is linked. The owner keeps it through a reset (a new host key): it is listed with a note, and put
+/// back once that is confirmed too. Backups kept before records become the account's that owns their tablet today,
+/// and stay no one's when no single account does.
 #[tokio::test]
-async fn a_backup_is_its_accounts_and_its_tablets() {
+async fn a_backup_is_its_accounts_and_survives_a_reset() {
     let data = tempfile::tempdir().unwrap();
     let (links, _state, name) = tablet_with_a_backup(data.path()).await;
     let pinned = links.info(DEVICE).unwrap().host_key;
     assert_eq!(links.backup_owner(DEVICE, &name), Some(super::backup::BackupOwner { account: ACCOUNT.into(), host_key: pinned.clone() }));
-    let listed = |account: &str| links.backup_list(DEVICE, account)["backups"].as_array().unwrap().len();
+    let listed = |account: &str| links.backup_list(DEVICE, account)["backups"].as_array().unwrap().clone();
     let refused_to = |account: &str| {
-        assert_eq!(listed(account), 0, "{account} lists it");
+        assert!(listed(account).is_empty(), "{account} lists it");
         assert!(links.backup_path(DEVICE, &name, account).is_none(), "{account} downloads it");
-        assert!(matches!(links.backup_start(DEVICE, Some(name.clone()), account), Err(LinkError::Refused(_))), "{account} puts it back");
+        assert!(matches!(links.backup_start_confirmed(DEVICE, Some(name.clone()), account, true), Err(LinkError::Refused(_))), "{account} puts it back");
         assert!(matches!(links.backup_delete(DEVICE, &name, account), Err(LinkError::Refused(_))), "{account} deletes it");
     };
     // another account with a client paired under the same id
     refused_to("other");
     refused_to("");
-    // another tablet linked under the same id: its host key is not the backup's
-    let mut info = links.info(DEVICE).unwrap();
-    info.host_key = host_key(9).public_key().to_openssh().unwrap();
-    links.save(DEVICE, &info).unwrap();
-    refused_to(ACCOUNT);
-    // a downloaded backup loaded on that tablet's page is the loader's, from that tablet
+    assert_eq!(listed(ACCOUNT)[0]["otherTablet"], false);
+    // the tablet reset: a new host key, linked again
+    assert_eq!(links.unlink(DEVICE).await, Ok(true));
+    let (address, _reset) = tablet_with(host_key(9), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    assert_ne!(links.info(DEVICE).unwrap().host_key, pinned);
+    // the owner still has it, with the note, and downloads it; put back asks once more, then runs
+    assert_eq!((listed(ACCOUNT)[0]["name"].as_str(), listed(ACCOUNT)[0]["otherTablet"].as_bool()), (Some(name.as_str()), Some(true)));
+    assert!(links.backup_path(DEVICE, &name, ACCOUNT).is_some());
+    let asked = links.backup_start(DEVICE, Some(name.clone()), ACCOUNT);
+    assert!(matches!(asked, Err(LinkError::Refused(ref e)) if e.contains("reset or replaced")), "{asked:?}");
+    links.backup_start_confirmed(DEVICE, Some(name.clone()), ACCOUNT, true).unwrap();
+    assert_eq!(job_end(&links, Duration::from_secs(20)).await["job"]["ended"], "restored");
+    // another account sees nothing of it on the new tablet either
+    refused_to("other");
+    // a downloaded backup loaded on the new tablet's page is the loader's, from that tablet: no note
     let kept = std::fs::read(data.path().join("tablets").join(DEVICE).join("backups").join(&name)).unwrap();
     let upload = data.path().join("tablets").join(DEVICE).join(".transfer-test");
     std::fs::write(&upload, &kept).unwrap();
     let loaded = links.backup_import(DEVICE, "tablet-20260101T000000Z.tar", &upload, ACCOUNT).await.unwrap();
-    assert_eq!(links.backup_owner(DEVICE, &loaded).unwrap().host_key, info.host_key);
-    assert_eq!(listed(ACCOUNT), 1);
-    // back to the first tablet: its own backup is there again, and the account's only
-    info.host_key = pinned;
-    links.save(DEVICE, &info).unwrap();
-    assert!(links.backup_path(DEVICE, &name, ACCOUNT).is_some());
-    // unlinked: no key to compare, the account still decides
+    assert_eq!(links.backup_owner(DEVICE, &loaded).unwrap().host_key, links.info(DEVICE).unwrap().host_key);
+    assert!(!links.backup_from_other_tablet(DEVICE, &loaded));
+    // unlinked: no key to compare, no note, the account still decides
     assert_eq!(links.unlink(DEVICE).await, Ok(true));
-    assert_eq!(listed(ACCOUNT), 2);
+    assert!(listed(ACCOUNT).iter().all(|b| b["otherTablet"] == false) && listed(ACCOUNT).len() == 2);
     refused_to("other");
     // kept before records: the one account that paired the tablet today takes them; two accounts, or none, leave
     // them no one's

@@ -307,13 +307,16 @@ impl Links {
         Ok(())
     }
 
-    /// The backup `name` is `account`'s, and came from the tablet linked now: its record names the account, and the
-    /// host key it holds is the one pinned now. A tablet that is not linked has no key to compare; a backup with no
-    /// record is no one's.
+    /// The backup `name` is `account`'s: its record names the account. A backup with no record is no one's.
     pub fn backup_owned(&self, device: &str, name: &str, account: &str) -> bool {
-        let Some(record) = self.backup_owner(device, name) else { return false };
+        !account.is_empty() && self.backup_owner(device, name).is_some_and(|r| r.account == account)
+    }
+
+    /// The backup `name` came from another tablet than the one linked now under this id: the one before a reset or
+    /// a replacement, whose host key was another. Only a linked tablet with a known key on both sides is compared.
+    pub fn backup_from_other_tablet(&self, device: &str, name: &str) -> bool {
         let pinned = self.info(device).filter(|i| i.linked).map(|i| i.host_key).unwrap_or_default();
-        !account.is_empty() && record.account == account && (pinned.is_empty() || record.host_key.is_empty() || record.host_key == pinned)
+        self.backup_owner(device, name).is_some_and(|r| !pinned.is_empty() && !r.host_key.is_empty() && r.host_key != pinned)
     }
 
     /// Records the backups kept before records as the account that owns their tablet today: the one account that
@@ -360,7 +363,7 @@ impl Links {
             j
         });
         json!({
-            "backups": list.into_iter().map(|(name, size)| json!({"name": name, "size": size})).collect::<Vec<_>>(),
+            "backups": list.into_iter().map(|(name, size)| json!({"otherTablet": self.backup_from_other_tablet(device, &name), "name": name, "size": size})).collect::<Vec<_>>(),
             "job": job,
         })
     }
@@ -457,9 +460,18 @@ impl Links {
     /// A second one, or any action while it runs, is refused as busy. A backup is `account`'s; a restore puts back
     /// one of `account`'s.
     pub fn backup_start(self: &Arc<Self>, device: &str, restore: Option<String>, account: &str) -> Result<(), LinkError> {
+        self.backup_start_confirmed(device, restore, account, false)
+    }
+
+    /// `backup_start`; a backup from another tablet than the one linked now (`backup_from_other_tablet`) is put back
+    /// only with `other_tablet`, the owner's second confirmation that names it.
+    pub fn backup_start_confirmed(self: &Arc<Self>, device: &str, restore: Option<String>, account: &str, other_tablet: bool) -> Result<(), LinkError> {
         if let Some(name) = &restore {
             if self.backup_path(device, name, account).is_none() {
                 return Err(LinkError::Refused("no such backup".into()));
+            }
+            if !other_tablet && self.backup_from_other_tablet(device, name) {
+                return Err(LinkError::Refused("this backup was made before this tablet was reset or replaced: confirm that to put it back".into()));
             }
         }
         if self.info(device).filter(|i| i.linked).is_none() {
