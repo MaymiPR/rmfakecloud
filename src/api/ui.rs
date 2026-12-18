@@ -67,6 +67,55 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/users/{userid}", get(get_user).delete(delete_user))
 }
 
+/// Failed sign-ins in the last window, by address and by account. An address gets 10 tries in 15 minutes; an account
+/// 50 from all addresses together, which slows guessing from many places without letting one place lock its owner
+/// out. A good sign-in clears the account's count and its address's.
+#[derive(Default)]
+pub struct LoginLimits {
+    failed: std::sync::Mutex<HashMap<String, (u32, std::time::Instant)>>,
+}
+
+const LOGIN_WINDOW: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+const TRIES_PER_ADDRESS: u32 = 10;
+const TRIES_PER_ACCOUNT: u32 = 50;
+
+impl LoginLimits {
+    fn keys(ip: &str, account: &str) -> [(String, u32); 2] {
+        [(format!("ip {ip}"), TRIES_PER_ADDRESS), (format!("account {}", crate::user::sanitize_email(account).to_lowercase()), TRIES_PER_ACCOUNT)]
+    }
+
+    /// How long until a new try is taken, when one of the two is used up.
+    pub fn wait(&self, ip: &str, account: &str) -> Option<std::time::Duration> {
+        let failed = self.failed.lock().unwrap_or_else(|p| p.into_inner());
+        Self::keys(ip, account)
+            .iter()
+            .filter_map(|(k, most)| failed.get(k).filter(|(n, since)| n >= most && since.elapsed() < LOGIN_WINDOW).map(|(_, since)| LOGIN_WINDOW.saturating_sub(since.elapsed())))
+            .max()
+    }
+
+    pub fn failed(&self, ip: &str, account: &str) {
+        let mut failed = self.failed.lock().unwrap_or_else(|p| p.into_inner());
+        // a full table drops what is past its window first; past that, the oldest
+        if failed.len() > 50_000 {
+            failed.retain(|_, (_, since)| since.elapsed() < LOGIN_WINDOW);
+        }
+        for (k, _) in Self::keys(ip, account) {
+            let e = failed.entry(k).or_insert((0, std::time::Instant::now()));
+            if e.1.elapsed() >= LOGIN_WINDOW {
+                *e = (0, std::time::Instant::now());
+            }
+            e.0 += 1;
+        }
+    }
+
+    pub fn succeeded(&self, ip: &str, account: &str) {
+        let mut failed = self.failed.lock().unwrap_or_else(|p| p.into_inner());
+        for (k, _) in Self::keys(ip, account) {
+            failed.remove(&k);
+        }
+    }
+}
+
 fn err_json(code: StatusCode, msg: impl std::fmt::Display) -> Response {
     (code, Json(json!({ "error": msg.to_string() }))).into_response()
 }
@@ -155,6 +204,11 @@ async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
         tracing::warn!("[ui] the first account needs the setup code from the log, login failed ip: {ip}");
         return err_json(StatusCode::FORBIDDEN, "setup code");
     }
+    if let Some(wait) = app.logins.wait(&ip, &form.email) {
+        tracing::warn!("[ui] too many failed sign-ins, login failed ip: {ip}");
+        let secs = wait.as_secs().max(1).to_string();
+        return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, secs)], Json(json!({"error": "too many failed sign-ins: try again later"}))).into_response();
+    }
     if app.create_first_user.compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
         tracing::info!("Creating an admin user");
         let created = User::new(&form.email, &form.password).and_then(|mut u| {
@@ -182,6 +236,9 @@ async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
             } else {
                 tracing::error!("[ui] {e:#} cannot load user, login failed ip: {ip}");
             }
+            let pw = form.password.clone();
+            let _ = tokio::task::spawn_blocking(move || User::check_no_account(&pw)).await;
+            app.logins.failed(&ip, &form.email);
             return status(StatusCode::UNAUTHORIZED);
         }
     };
@@ -190,7 +247,18 @@ async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
     let ok = tokio::task::spawn_blocking(move || u.check_password(&pw)).await.ok().and_then(|r| r.ok()).unwrap_or(false);
     if !ok {
         tracing::warn!("[ui] wrong password for: {}, login failed ip: {ip}", user.id);
+        app.logins.failed(&ip, &form.email);
         return status(StatusCode::UNAUTHORIZED);
+    }
+    app.logins.succeeded(&ip, &form.email);
+    // a password stored with older parameters is stored again with the current ones, now that it is known
+    if user.needs_rehash() {
+        let (st, id, pw) = (app.st.clone(), user.id.clone(), form.password.clone());
+        // read again: what changed in the profile meanwhile is kept
+        let stored = tokio::task::spawn_blocking(move || st.get_user(&id).and_then(|mut u| u.set_password(&pw).and_then(|()| st.update_user(&u)))).await;
+        if !matches!(stored, Ok(Ok(()))) {
+            tracing::warn!("[ui] the password of {} is kept with its older parameters", user.id);
+        }
     }
     let lifetime = chrono::Duration::hours(24);
     let claims = WebUserClaims {
@@ -1200,6 +1268,64 @@ mod tests {
         assert_eq!(r.status(), StatusCode::FORBIDDEN, "a client from elsewhere through the proxy on this machine");
         let r = register(State(app.clone()), ConnectInfo(proxy), HeaderMap::new(), body.clone()).await;
         assert_eq!(r.status(), StatusCode::OK, "this machine");
+    }
+
+    #[test]
+    fn sign_ins_are_limited_by_address_and_by_account() {
+        let l = LoginLimits::default();
+        for _ in 0..TRIES_PER_ADDRESS {
+            assert!(l.wait("192.0.2.1", "owner").is_none());
+            l.failed("192.0.2.1", "owner");
+        }
+        assert!(l.wait("192.0.2.1", "owner").is_some(), "the address is out of tries");
+        assert!(l.wait("192.0.2.1", "someone-else").is_some(), "for every account");
+        assert!(l.wait("198.51.100.2", "owner").is_none(), "another address still signs in to the account");
+        // from many addresses the account itself runs out, its name as typed or as saved
+        for i in 0..TRIES_PER_ACCOUNT {
+            l.failed(&format!("203.0.113.{}", i % 200), "Owner");
+        }
+        assert!(l.wait("198.51.100.3", "owner").is_some());
+        let left = l.wait("198.51.100.3", "owner").unwrap();
+        assert!(left <= LOGIN_WINDOW && left > LOGIN_WINDOW - std::time::Duration::from_secs(60));
+        l.succeeded("198.51.100.3", "owner");
+        assert!(l.wait("198.51.100.3", "owner").is_none(), "a good sign-in clears the account");
+    }
+
+    /// After 10 failures from one address the next try is refused before any password is checked, with Retry-After;
+    /// a password stored with the Go server's parameters is stored again with the current ones at a good sign-in.
+    #[tokio::test]
+    async fn the_login_limits_and_rehashes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        app.create_first_user.store(false, Ordering::SeqCst);
+        let mut user = User::new("owner", "a-test-password").unwrap();
+        user.password = crate::user::go_hash("a-test-password");
+        assert!(user.needs_rehash());
+        app.st.register_user(&user).unwrap();
+        let try_login = |pw: &str, ip: &str| {
+            let app = app.clone();
+            let body = Bytes::from(serde_json::to_vec(&json!({"email": "owner", "password": pw})).unwrap());
+            let addr: SocketAddr = format!("{ip}:5000").parse().unwrap();
+            async move { login(State(app), ConnectInfo(addr), HeaderMap::new(), body).await }
+        };
+        assert_eq!(try_login("a-test-password", "192.0.2.9").await.status(), StatusCode::OK);
+        let stored = app.st.get_user("owner").unwrap();
+        assert!(!stored.needs_rehash() && stored.password.contains("m=19456,t=2,p=1") && stored.check_password("a-test-password").unwrap());
+        for _ in 0..TRIES_PER_ADDRESS {
+            assert_eq!(try_login("wrong", "192.0.2.10").await.status(), StatusCode::UNAUTHORIZED);
+        }
+        let limited = try_login("a-test-password", "192.0.2.10").await;
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(limited.headers().contains_key(header::RETRY_AFTER));
+        assert_eq!(try_login("a-test-password", "192.0.2.11").await.status(), StatusCode::OK, "another address");
+        // a name with no account counts too
+        for _ in 0..TRIES_PER_ADDRESS {
+            let body = Bytes::from_static(br#"{"email": "nobody", "password": "x"}"#);
+            assert_eq!(login(State(app.clone()), ConnectInfo("192.0.2.12:5000".parse().unwrap()), HeaderMap::new(), body).await.status(), StatusCode::UNAUTHORIZED);
+        }
+        assert_eq!(try_login("a-test-password", "192.0.2.12").await.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 
     #[test]

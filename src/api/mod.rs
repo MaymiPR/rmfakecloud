@@ -62,6 +62,8 @@ pub struct App {
     pub links: Arc<crate::link::Links>,
     /// The package manager for the tablets' mods.
     pub mods: Arc<crate::mods::Manager>,
+    /// Failed sign-ins, by address and by account, for the limits on new tries.
+    pub logins: ui::LoginLimits,
 }
 
 pub type S = Arc<App>;
@@ -129,6 +131,7 @@ impl App {
             s3,
             create_first_user: AtomicBool::new(no_users),
             setup_code,
+            logins: ui::LoginLimits::default(),
         }))
     }
 }

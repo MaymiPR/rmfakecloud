@@ -251,6 +251,10 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - Linking a tablet: the root password is used over USB only; over Wi-Fi the link is made with the command, which
   holds a one-time code the tablet must give back before its key is trusted. **Manage** shows the tablet's key
   fingerprint.
+- **Signing in:** an address gets 10 failed tries in 15 minutes and an account 50, then waits (429 with
+  Retry-After; the log line still says `login failed ip:` for fail2ban). A name with no account takes as long as a
+  wrong password. Passwords are stored with Argon2id at 19 MiB and two passes; one stored before is stored again at
+  its next sign-in.
 
 - **The signing key:** the server does not start when `JWT_SECRET_KEY` is the example's `CHANGE_ME` or shorter than
   32 bytes, and says how to make one; the Helm chart needs a key too. Without `JWT_SECRET_KEY`, the server makes a key
