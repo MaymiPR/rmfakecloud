@@ -549,7 +549,7 @@ with sync_playwright() as p:
     mine = {"device": device, "reach": "ok", "linked": True, "unpaired": False, "current": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "tripletap": "", "obsidian": "", "paprika": "", "pairing": None, "pairExpired": False}
     held_action = []
     page.route("**/ui/api/tablets", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"links": [mine]})))
-    page.route("**/actions/fetch-fonts", lambda r: held_action.append(r) if r.request.method == "POST" else r.continue_())
+    page.route("**/actions/reapply", lambda r: held_action.append(r) if r.request.method == "POST" else r.continue_())
     # the tablet's page reads the tablet as it opens, quietly: what changed on the tablet shows without Check link
     reads = []
     # the tablet's slots, read by the OS folder: none here until the OS step says what they are
@@ -567,7 +567,7 @@ with sync_playwright() as p:
     # the page: a header line, then one row per folder, each with the state of its worst row and a page of its own
     marks = lambda row: page.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^%s$" % re.escape(row)))).locator(".mark").all_inner_texts()
     head = lambda: page.locator(".tablet-page .state-row").first.locator(".mark").all_inner_texts()
-    SLUG = {"Cloud": "cloud", "Interface": "interface", "Fonts and templates": "fonts", "OS": "os", "Tools": "tools", "Manage": "manage"}
+    SLUG = {"Cloud": "cloud", "Interface": "interface", "OS": "os", "Tools": "tools", "Manage": "manage"}
     def folder(name):
         page.goto(base + "/devices/" + device + "/" + SLUG[name])
         page.locator(".tablet-section").wait_for(timeout=15000)
@@ -576,7 +576,7 @@ with sync_playwright() as p:
         page.goto(base + "/devices/" + device)
         page.locator("button.ob-nav").first.wait_for(timeout=15000)
     summary = lambda: [" ".join(t.split()) for t in page.locator(".tablet-page button.ob-nav").all_inner_texts()]
-    check(summary() == ["Cloud Sync, patches, repairs Patches: changed", "Interface The reMarkable UI and its mods Triple-tap: not installed", "Fonts and templates Copied from the tablet 2 to fetch", "OS Updates and boot slots 3.29.1.0", "Tools Settings, backups, files", "Manage Rename, unlink, unpair"],
+    check(summary() == ["Cloud Sync, patches, repairs Patches: changed", "Interface The reMarkable UI and its mods Triple-tap: not installed", "OS Updates and boot slots 3.29.1.0", "Tools Settings, backups, files", "Manage Rename, unlink, unpair"],
           "each folder is one row that says its worst row in a few words: %s" % summary())
     check(page.locator("button.ob-nav", has_text="Interface").locator(".mark.bad").count() == 1 and page.locator("button.ob-nav", has_text="Cloud").locator(".mark.warn").count() == 1, "a folder's dot is its worst row's colour")
     columns = page.evaluate("() => [...new Set([...document.querySelectorAll('.tablet-page button.ob-nav .state-st')].map((e) => Math.round(e.getBoundingClientRect().left)))]")
@@ -661,10 +661,6 @@ with sync_playwright() as p:
     check(cloud.get_by_role("button", name="Re-apply").count() == 1, "on software not tested only the interface patches wait for Install anyway; the rest runs")
     patches = page.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^Patches$")))
     check(patches.get_by_role("button").count() == 0, "while Install anyway is off, the patches wait on software they were not tested on, with no button")
-    folder("Fonts and templates")
-    templates = page.locator(".ob-row", has=page.locator("strong", has_text="Templates"))
-    check(marks("Software") == [] and templates.get_by_role("button", name="Fetch").is_enabled(), "templates still fetch on software not tested")
-    check(marks("Templates") == ["Outdated"] and marks("Fonts") == ["Not fetched"], "templates fetched from another software are Outdated; fonts never fetched are Not fetched")
     # Install anyway, once the server offers it
     mine["anyway"] = True
     folder("Cloud")
@@ -685,19 +681,9 @@ with sync_playwright() as p:
     mine["system"] = {"os": "3.29.1.0", "active": "/dev/mmcblk0p3", "next": "/dev/mmcblk0p3", "pending": "0", "autoupdate": "on", "engine": "active", "mods": "yes", "xovi": "yes", "xoviversion": "0.3.3-r3", "qrr": "yes", "qrrversion": "19.0.1-r1", "appload": "no", "hashtab": "yes", "vellum": "yes", "vellumversion": "0.3.3-r0", "vellumos": "3.29.1.0", "hashtabos": "3.29.1.0"}
     front()
     names = [t.split("\n")[0].strip() for t in page.locator(".tablet-page button.ob-nav").all_inner_texts()]
-    check(names == ["Cloud", "Interface", "Fonts and templates", "OS", "Tools", "Manage"], "the tablet's page is a header and six folders: %s" % names)
+    check(names == ["Cloud", "Interface", "OS", "Tools", "Manage"], "the tablet's page is a header and five folders; fonts and templates are under Users and server: %s" % names)
     check(head() == ["Linked"] and page.get_by_role("button", name="Check link").count() == 0 and page.get_by_role("button", name="Read the tablet now").count() == 1, "the link is a state, Linked, with a small button to read the tablet now")
     shot("tablet")
-    folder("Fonts and templates")
-    templates = page.locator(".ob-row", has=page.locator("strong", has_text="Templates"))
-    check(marks("Templates") == ["On the server"] and templates.locator("button.quiet", has_text="Fetch again").count() == 1, "templates fetched for this software are On the server in green, with a quiet Fetch again")
-    # fonts the server already holds, added in the web ui rather than fetched here: green too, no fetch asked
-    mine["fontsHeld"] = 12
-    page.reload()
-    page.get_by_text("12 fonts.").wait_for(timeout=15000)
-    fonts = page.locator(".ob-row", has=page.locator("strong", has_text="Fonts"))
-    check(marks("Fonts") == ["On the server"] and fonts.locator("button.quiet", has_text="Fetch again").count() == 1, "fonts the server holds say On the server with their count, whoever added them")
-    mine.pop("fontsHeld")
     interface = folder("Interface")
     check(marks("reMarkable UI") == ["Running"] and marks("Mods") == ["Running"] and "xovi 0.3.3" in interface.inner_text() and marks("Hash table") == ["Matches"] and "Built for 3.29.1.0." in interface.inner_text() and "qt-resource-rebuilder 19.0.1." in interface.inner_text(), "Interface says the interface and the mods run and the hash table matches the tablet's software")
     check(interface.locator(".ob-row", has_text="AppLoad").count() == 0, "a row for what the tablet does not have is hidden")
@@ -1050,16 +1036,16 @@ with sync_playwright() as p:
     osgroup = folder("OS")
     page.locator(".ob-row", has_text="Software").get_by_text("3.29.1.0").wait_for(timeout=15000)
     check(osgroup.locator(".ob-row").count() == 1 and osgroup.get_by_role("switch").count() == 0, "with nothing read yet, OS shows the software only")
-    folder("Fonts and templates")
-    page.locator(".ob-row", has=page.locator("strong", has_text="Fonts")).get_by_role("button", name="Fetch").click()
-    page.locator("dialog").get_by_role("button", name="Fetch").click()
+    folder("Cloud")
+    page.locator(".ob-row", has_text="Cloud proxy").get_by_role("button", name="Re-apply").click()
+    page.locator("dialog[open]").get_by_role("button", name="Re-apply and restart").click()
     link_buttons = "() => [...document.querySelectorAll('.tablet-section button')]"
     page.wait_for_function("() => (%s)().length > 0 && [...(%s)()].every((b) => b.disabled)" % (link_buttons, link_buttons), timeout=10000)
     check(len(held_action) == 1, "while an action runs on the tablet, every button of the link waits")
-    held_action[0].fulfill(status=200, content_type="application/json", body='{"saved": [], "other": 0}')
+    held_action[0].fulfill(status=200, content_type="application/json", body='{}')
     page.wait_for_function("() => [...(%s)()].every((b) => !b.disabled)" % link_buttons, timeout=10000)
     check(True, "the buttons come back once the action ends")
-    page.unroute("**/actions/fetch-fonts")
+    page.unroute("**/actions/reapply")
     page.unroute("**/ui/api/tablets/*/check*")
     page.unroute("**/ui/api/tablets")
     page.get_by_role("link", name="Devices").first.click()

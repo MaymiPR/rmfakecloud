@@ -442,29 +442,6 @@ const linkMark = (link) => ({
   error: ["bad", "Error", ""],
 }[link.reach] || ["unknown", "Reading", ""]);
 
-// Templates or fonts: on the server (green, a quiet Fetch again), fetched from an older software (yellow), or none
-// yet (yellow, Fetch). `held`: how many the server has, fetched from a tablet or added in the web ui; any of them is
-// enough, unless the ones fetched from this tablet came from another OS.
-function fetchRow({ name, fetched, held, stale }) {
-  const have = !stale && (fetched || held > 0);
-  const what = name.toLowerCase();
-  return {
-    name,
-    have,
-    desc: stale ? "The tablet's OS changed." : held > 0 ? `${held} ${held === 1 ? what.replace(/s$/, "") : what}.` : have ? "" : `Copies the tablet's ${what} here.`,
-    tone: stale || !have ? "warn" : "good",
-    word: stale ? "Outdated" : have ? "On the server" : "Not fetched",
-  };
-}
-
-function FetchRow({ row, busy, disabled, onFetch }) {
-  return (
-    <StateRow name={row.name} desc={row.desc} tone={row.tone} word={row.word}>
-      <button className={`btn${row.have ? " small quiet" : ""}`} disabled={busy || disabled} onClick={onFetch}>{row.have ? "Fetch again" : "Fetch"}</button>
-    </StateRow>
-  );
-}
-
 const asSummary = (rows) => rows.map((r) => [r.tone, r.word, r.name, r.brief]);
 
 // After a software update the patches may not fit: the link's actions wait for a server made for that software.
@@ -496,7 +473,6 @@ function DeviceRow({ device, updates, onOpen }) {
 export const SECTIONS = {
   cloud: { name: "Cloud", icon: "sync", desc: "Sync, patches, repairs" },
   interface: { name: "Interface", icon: "screen", desc: "The reMarkable UI and its mods" },
-  fonts: { name: "Fonts and templates", icon: "doc", desc: "Copied from the tablet" },
   os: { name: "OS", icon: "tablet", desc: "Updates and boot slots" },
   tools: { name: "Tools", icon: "gear", desc: "Settings, backups, files" },
   manage: { name: "Manage", icon: "user", desc: "Rename, unlink, unpair" },
@@ -617,18 +593,6 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
   const syncNow = () => apiService.syncDevice(device.id)
     .then(() => toast.success("The tablet syncs now"))
     .catch((e) => toast.error(reason(e)));
-  // an action shows what it does before it runs
-  // the tablet's interface is read for its fonts; nothing on the tablet changes
-  const fetchFonts = async () => {
-    if (!await confirm({ title: "Fetch fonts?", text: "Copies the tablet's fonts here. Nothing on the tablet changes.", action: "Fetch" })) return;
-    toast.info("Fetching fonts, this takes a minute");
-    apiService.runTabletAction(device.id, "fetch-fonts")
-      .then((r) => (r.saved.length
-        ? toast.success(`Fetched ${r.saved.length} ${r.saved.length === 1 ? "font" : "fonts"}`)
-        : toast.error("The tablet has no fonts typed text uses")))
-      .catch((e) => toast.error(e.message))
-      .finally(onLinks);
-  };
   // xovi-tripletap: triple-pressing the power button starts xovi again
   const installTripletap = async () => {
     if (!await confirm({ title: "Install triple-tap?", text: "Adds its service to the system and restarts the interface.", action: "Install and restart" })) return;
@@ -649,25 +613,6 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
     if (!await confirm({ title: "Remove Convert?", text: "Takes Convert off the tablet and restarts the interface. Documents stay as they are.", action: "Remove and restart", danger: true })) return;
     apiService.runTabletAction(device.id, "remove-converter")
       .then(() => toast.success("Convert removed"))
-      .catch((e) => toast.error(e.message))
-      .finally(onLinks);
-  };
-  const fetchTemplates = async () => {
-    let plan;
-    try {
-      plan = await apiService.tabletActionPlan(device.id, "fetch-templates");
-    } catch (e) {
-      return toast.error(e.message);
-    }
-    const writes = plan.steps.filter((s) => s.kind === "write").map((s) => s.path);
-    const text = writes.length ? `Also changes ${writes.join(", ")} on the tablet.` : "Copies the tablet's templates here. Nothing on the tablet changes.";
-    if (!await confirm({ title: "Fetch templates?", text, action: "Fetch" })) return;
-    toast.info("Fetching templates");
-    apiService.runTabletAction(device.id, "fetch-templates")
-      .then((r) => {
-        toast.success(`Fetched ${r.saved.length} ${r.saved.length === 1 ? "template" : "templates"}`);
-        for (const f of r.refused) toast.error(`${f.file}: ${f.reason}`);
-      })
       .catch((e) => toast.error(e.message))
       .finally(onLinks);
   };
@@ -771,9 +716,6 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
     ...clients.map((c) => [...configMark(c), c.name])] : [];
   const iface = link ? interfaceRows(link) : [];
   const ifaceFine = iface.some((r) => r.name === "Mods" && r.word === "Running") ? "Running" : "All set";
-  const templates = fetchRow({ name: "Templates", fetched: link?.templatesFetched, held: link?.templatesHeld, stale: link?.templatesStale });
-  const fonts = fetchRow({ name: "Fonts", fetched: link?.fontsFetched, held: link?.fontsHeld, stale: link?.fontsStale });
-  const toFetch = [templates, fonts].filter((r) => r.tone !== "good").length;
   const os = link ? osRows(link) : [];
   const shownOff = wantOff ?? updates?.off;
   const ifaceRows = [...asSummary(iface), [...pieceMark(link?.pieces?.tripletap), "Triple-tap"], ...(link?.pieces?.converter ? [[...pieceMark(link.pieces.converter), "Convert"]] : [])];
@@ -781,7 +723,6 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
   const marks = !link ? {} : {
     cloud: summarize(cloud, "All set"),
     interface: summarize(ifaceRows, ifaceFine),
-    fonts: [toFetch ? "warn" : "good", toFetch ? `${toFetch} to fetch` : "On the server"],
     os: summarize(asSummary(os), updates ? (shownOff ? "Updates off" : "Updates on") : link.version),
     tools: ["", ""],
     manage: ["", ""],
@@ -801,7 +742,7 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
       <>
         <Group>
           <StateRow name="Sync" desc={state.title} tone={sync[0]} word={sync[1]}>
-            <button className="btn" onClick={syncNow}>Sync now</button>
+            <button className="btn" disabled={busy} onClick={syncNow}>Sync now</button>
           </StateRow>
         </Group>
         <Group heading="Cloud connection">
@@ -835,12 +776,6 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
         )}
         <PieceRow name="Triple-tap" piece={link.pieces?.tripletap} desc="Triple-press the power button to bring the mods back." button="Install triple-tap" busy={busy}
           onRun={link.current ? installTripletap : undefined} />
-      </Group>
-    ),
-    fonts: (
-      <Group>
-        <FetchRow row={templates} busy={busy} onFetch={fetchTemplates} />
-        <FetchRow row={fonts} busy={busy} onFetch={fetchFonts} />
       </Group>
     ),
     os: (

@@ -24,8 +24,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### New
 
-- **The tablet's page in folder pages**: each folder (Cloud, Interface, Fonts and templates, OS, Tools, Manage) is a
-  row with its state that opens a page of its own, as the integrations' settings do. **Cloud** has **Sync now** and
+- **The tablet's page in folder pages**: each folder (Cloud, Interface, OS, Tools, Manage) is a row with its state
+  that opens a page of its own, as the integrations' settings do. Fonts and templates are fetched under **Users and
+  server** only. **Cloud** has **Sync now** and
   **Reinstall patches**, and each integration's **Repair** under its own heading (Cloud connection, Obsidian,
   Paprika). **Interface** has the reMarkable UI and the mods, each with **Restart**. **Tools** adds **Check OS**:
   which of the tablet's mods work on another software version, before an update.
