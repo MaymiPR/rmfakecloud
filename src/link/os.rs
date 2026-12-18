@@ -348,7 +348,7 @@ impl Links {
             }
         }
         let held = Owned(self.clone(), device.to_string(), upload.clone());
-        let job = Job { kind: "os-install", bytes: Arc::default(), done: 0, total: 0, started: chrono::Utc::now().to_rfc3339(), ended: String::new(), error: String::new() };
+        let job = Job::new("os-install");
         let bytes = job.bytes.clone();
         self.jobs.lock().unwrap().insert(device.to_string(), job);
         let (links, device, version_sent) = (self.clone(), device.to_string(), version.clone());
