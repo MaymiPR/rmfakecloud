@@ -1095,6 +1095,37 @@ async fn a_recipe_goes_onto_a_grocery_list_without_what_the_pantry_has() {
 }
 
 #[tokio::test]
+async fn a_recipe_s_lines_go_onto_a_new_list_named_after_it_made_before_them() {
+    let fake = fake();
+    with_recipes(&fake);
+    fake.lock().unwrap().lists.insert("grocerylists", vec![json!({"uid": "L1", "name": "Groceries", "is_default": true, "order_flag": 5, "reminders_list": "Shopping"})]);
+    let b = Bench::start_with(fake).await;
+    b.loaded().await;
+    for _ in 0..100 {
+        if b.get("recipe/R1").await.0 == 200 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let v = b.ok("recipe/groceries", json!({"uid": "R1", "newList": true, "items": [0]})).await;
+    let made = v["list"].as_str().unwrap().to_string();
+    assert_ne!(made, "L1");
+    let lists = b.uploaded("grocerylists").await;
+    assert_eq!(lists.len(), 1);
+    let list = &lists[0];
+    assert_eq!((&list["uid"], &list["name"], &list["is_default"], &list["order_flag"], &list["reminders_list"]), (&json!(made), &json!("Test pie"), &json!(false), &json!(6), &json!("")), "{list}");
+    let sent = b.uploaded("groceries").await;
+    assert!(sent.iter().any(|g| g["list_uid"] == json!(made) && g["name"] == "1 1/4 cup flour"), "{sent:?}");
+    assert!(v["state"]["sections"].as_array().unwrap().iter().any(|x| x["key"] == json!(made) && x["title"] == "Test pie"), "the new list shows at once");
+
+    // the same recipe again: the list it has is used, no second one is made
+    let again = b.ok("recipe/groceries", json!({"uid": "R1", "newList": true, "items": [1]})).await;
+    assert_eq!(again["list"], json!(made));
+    b.uploaded("groceries").await;
+    assert!(b.fake.lock().unwrap().uploads.iter().all(|(k, _)| *k != "grocerylists"), "no second list");
+}
+
+#[tokio::test]
 async fn a_small_edit_is_saved_to_paprika_with_a_new_hash() {
     let fake = fake();
     with_recipes(&fake);
