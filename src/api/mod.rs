@@ -218,16 +218,6 @@ pub fn bytes_response(data: Vec<u8>, content_type: &str) -> Response {
     ([(header::CONTENT_TYPE, content_type.to_string())], data).into_response()
 }
 
-/// Streams a request body into `path`; the partial file is removed on failure.
-pub async fn body_to_file(body: Body, path: &Path) -> anyhow::Result<u64> {
-    stream_to_file(body.into_data_stream(), path).await
-}
-
-/// The same, and returns the crc32c of what was written as well as its size.
-pub async fn body_to_file_crc(body: Body, path: &Path) -> anyhow::Result<(u64, u32)> {
-    stream_to_file_crc(body.into_data_stream(), path).await
-}
-
 /// Writes a stream of chunks (request body, multipart field) into `path`.
 pub async fn stream_to_file<St, E>(stream: St, path: &Path) -> anyhow::Result<u64>
 where
