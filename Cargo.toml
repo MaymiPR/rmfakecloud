@@ -18,6 +18,8 @@ anyhow = "1"
 argon2 = "0.5"
 axum = { version = "0.8", features = ["ws", "multipart", "macros"] }
 axum-server = { version = "0.7", default-features = false, features = ["tls-rustls-no-provider"] }
+# hyper's header read timeout needs a timer, which axum-server does not set
+hyper-util = { version = "0.1", features = ["tokio"] }
 aes-gcm = "0.10"
 base64 = "0.22"
 bytes = "1"
