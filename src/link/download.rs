@@ -1,10 +1,13 @@
 //! An OS image downloaded by the server on the owner's press, from reMarkable's two public hosts only: the list of
 //! images from its storage bucket, the image itself from its download host. Over https, with their addresses checked
-//! as public and no redirect followed. The image is kept in the tablet's folder only until the install has it, and
-//! goes through the same checks and install as an uploaded one.
+//! as public and no redirect followed. An image is offered only with the checksum the listing gives for it (S3's
+//! ETag), and a download whose bytes do not give that checksum is removed before anything is offered for install.
+//! The image is kept in the tablet's folder only until the install has it, and goes through the same checks and
+//! install as an uploaded one, whose updater checks reMarkable's signature.
 
 use super::os::{image_version, older, LARGEST_IMAGE};
 use super::{LinkError, Links};
+use md5::{Digest, Md5};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,6 +33,90 @@ pub struct Image {
     pub version: String,
     pub key: String,
     pub size: u64,
+    /// The listing's checksum: the MD5 of the image, or of its parts' MD5s with "-N" for one uploaded in N parts.
+    pub etag: String,
+}
+
+/// The sizes each part of an object S3 lists with `parts` parts may have: a whole number of MiB that makes exactly
+/// that many parts, among the sizes upload tools use (8 MiB is the AWS CLI's, 16 MiB what reMarkable's images show)
+/// and the smallest that fits; none when no size fits.
+fn part_sizes(size: u64, parts: u64) -> Vec<u64> {
+    const MIB: u64 = 1 << 20;
+    if parts == 0 || size == 0 {
+        return Vec::new();
+    }
+    let smallest = size.div_ceil(parts).div_ceil(MIB) * MIB;
+    let mut out: Vec<u64> = [8, 16, 32, 64, 128].iter().map(|m| m * MIB).chain([smallest]).filter(|&each| (parts - 1) * each < size && size <= parts * each).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// A listing's ETag as `(md5 hex, parts)`, parts 0 for a plain MD5; none when it is neither.
+fn etag_form(etag: &str) -> Option<(&str, u64)> {
+    let e = etag.trim().trim_matches('"');
+    let (hex, parts) = match e.split_once('-') {
+        Some((h, n)) => (h, n.parse::<u64>().ok().filter(|n| (1..=10_000).contains(n))?),
+        None => (e, 0),
+    };
+    (hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then_some((hex, parts))
+}
+
+/// One way of cutting the bytes into parts, and the MD5s of the parts so far.
+struct Cut {
+    each: u64,
+    part: Md5,
+    in_part: u64,
+    digests: Vec<u8>,
+}
+
+/// The ETag of bytes given in pieces, as S3 makes it for an object of `size` bytes in `parts` parts: one MD5 of the
+/// whole, or the MD5 of the parts' MD5s for each part size that fits.
+struct Etag {
+    whole: Md5,
+    cuts: Vec<Cut>,
+    parts: u64,
+}
+
+impl Etag {
+    fn new(size: u64, parts: u64) -> Option<Self> {
+        let cuts: Vec<Cut> = part_sizes(size, parts).into_iter().map(|each| Cut { each, part: Md5::new(), in_part: 0, digests: Vec::new() }).collect();
+        (parts == 0 || !cuts.is_empty()).then_some(Etag { whole: Md5::new(), cuts, parts })
+    }
+
+    fn update(&mut self, data: &[u8]) {
+        if self.parts == 0 {
+            self.whole.update(data);
+            return;
+        }
+        for cut in &mut self.cuts {
+            let mut rest = data;
+            while !rest.is_empty() {
+                let take = ((cut.each - cut.in_part) as usize).min(rest.len());
+                cut.part.update(&rest[..take]);
+                cut.in_part += take as u64;
+                rest = &rest[take..];
+                if cut.in_part == cut.each {
+                    cut.digests.extend_from_slice(&std::mem::take(&mut cut.part).finalize());
+                    cut.in_part = 0;
+                }
+            }
+        }
+    }
+
+    /// Whether the bytes give `etag`.
+    fn matches(self, etag: &str) -> bool {
+        let hex = |d: &[u8]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        if self.parts == 0 {
+            return hex(&self.whole.finalize()) == etag;
+        }
+        self.cuts.into_iter().any(|mut cut| {
+            if cut.in_part > 0 {
+                cut.digests.extend_from_slice(&cut.part.finalize());
+            }
+            format!("{}-{}", hex(&Md5::digest(&cut.digests)), cut.digests.len() / 16) == etag
+        })
+    }
 }
 
 /// The text of each `<tag>` in an S3 listing, in order.
@@ -55,7 +142,11 @@ pub fn offered(xml: &str, board: &str) -> Vec<Image> {
             let key = tags(c, "Key").first()?.trim().to_string();
             let size: u64 = tags(c, "Size").first()?.trim().parse().ok()?;
             let version = image_version(&key, board)?;
-            (size > 0 && size <= LARGEST_IMAGE && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))).then_some(Image { version, key, size })
+            // only with a checksum the download can be checked against
+            let etag = tags(c, "ETag").first()?.replace("&quot;", "\"").trim().trim_matches('"').to_string();
+            let (_, parts) = etag_form(&etag)?;
+            Etag::new(size, parts)?;
+            (size > 0 && size <= LARGEST_IMAGE && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))).then_some(Image { version, key, size, etag })
         })
         .collect();
     newest_first(&mut out);
@@ -108,15 +199,28 @@ pub async fn list(board: &str) -> Result<Vec<Image>, LinkError> {
     Ok(out)
 }
 
-/// Downloads `image` into `to`, at most its listed size; `bytes` follows it. A file that is not whole is removed.
+/// The checksum of what arrived against the listing's: a file whose bytes do not give it is removed.
+fn checked(image: &Image, sum: Etag, to: &Path) -> Result<(), LinkError> {
+    if !sum.matches(&image.etag) {
+        let _ = std::fs::remove_file(to);
+        return Err(LinkError::Failed("the download's checksum is not the one reMarkable's list gives; nothing was sent to the tablet".into()));
+    }
+    Ok(())
+}
+
+/// Downloads `image` into `to`, at most its listed size, and checks its checksum; `bytes` follows it. A file that is
+/// not whole, or not the listed one, is removed.
 pub async fn fetch(image: &Image, to: &Path, bytes: &AtomicU64) -> Result<(), LinkError> {
     use futures::StreamExt;
     use tokio::io::AsyncWriteExt;
+    let parts = etag_form(&image.etag).map(|(_, n)| n).ok_or_else(|| LinkError::Failed("the image has no checksum to check".into()))?;
+    let mut sum = Etag::new(image.size, parts).ok_or_else(|| LinkError::Failed("the image's checksum cannot be checked".into()))?;
     #[cfg(test)]
     if let Some((_, data)) = FAKE.lock().unwrap().clone() {
         std::fs::write(to, &data).map_err(|e| LinkError::Failed(e.to_string()))?;
         bytes.store(data.len() as u64, Ordering::Relaxed);
-        return Ok(());
+        sum.update(&data);
+        return checked(image, sum, to);
     }
     let http = crate::integrations::net::fixed_client(DOWNLOAD_TIME).map_err(|e| LinkError::Failed(e.to_string()))?;
     let url = format!("https://{IMAGE_HOST}/{}", image.key);
@@ -139,6 +243,7 @@ pub async fn fetch(image: &Image, to: &Path, bytes: &AtomicU64) -> Result<(), Li
                 return Err("the download is larger than the list says".to_string());
             }
             file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+            sum.update(&chunk);
             bytes.store(seen, Ordering::Relaxed);
         }
         file.flush().await.map_err(|e| e.to_string())?;
@@ -152,7 +257,7 @@ pub async fn fetch(image: &Image, to: &Path, bytes: &AtomicU64) -> Result<(), Li
         let _ = std::fs::remove_file(to);
         return Err(LinkError::Failed(format!("{e}; nothing was sent to the tablet")));
     }
-    Ok(())
+    checked(image, sum, to)
 }
 
 /// The words the second confirmation of an older image (or of one whose running version is not known) must be.
@@ -240,20 +345,29 @@ pub fn model_of(board: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    // a made-up listing: the names follow reMarkable's pattern, the versions and sizes are invented
+    // a made-up listing: the names follow reMarkable's pattern, the versions, sizes and checksums are invented; 3.91.0.2
+    // for chiappa is the 12 bytes of "not an image", with their MD5; 3.93.0.1 has no checksum, and no part size fits
+    // 3.94.0.1's
     const LISTING: &str = "<ListBucketResult><IsTruncated>true</IsTruncated>\
-        <Contents><Key>remarkable-production-image-3.90.0.1-chiappa-public.swu</Key><Size>400000000</Size></Contents>\
-        <Contents><Key>remarkable-production-image-3.91.0.2-chiappa-public.swu</Key><Size>410000000</Size></Contents>\
-        <Contents><Key>remarkable-production-image-3.91.0.2-ferrari-public.swu</Key><Size>420000000</Size></Contents>\
-        <Contents><Key>remarkable-production-image-3.10.0.1-chiappa-public.swu</Key><Size>300000000</Size></Contents>\
-        <Contents><Key>remarkable-production-image-3.92.0.1-chiappa-public.swu</Key><Size>99999999999</Size></Contents>\
-        <Contents><Key>other-3.95.0.1-chiappa-public.swu</Key><Size>1</Size></Contents>\
+        <Contents><Key>remarkable-production-image-3.90.0.1-chiappa-public.swu</Key><ETag>&quot;00000000000000000000000000000000-24&quot;</ETag><Size>400000000</Size></Contents>\
+        <Contents><Key>remarkable-production-image-3.91.0.2-chiappa-public.swu</Key><ETag>&quot;MD5&quot;</ETag><Size>12</Size></Contents>\
+        <Contents><Key>remarkable-production-image-3.91.0.2-ferrari-public.swu</Key><ETag>&quot;00000000000000000000000000000000-26&quot;</ETag><Size>420000000</Size></Contents>\
+        <Contents><Key>remarkable-production-image-3.10.0.1-chiappa-public.swu</Key><ETag>&quot;00000000000000000000000000000000&quot;</ETag><Size>300000000</Size></Contents>\
+        <Contents><Key>remarkable-production-image-3.92.0.1-chiappa-public.swu</Key><ETag>&quot;00000000000000000000000000000000&quot;</ETag><Size>99999999999</Size></Contents>\
+        <Contents><Key>remarkable-production-image-3.93.0.1-chiappa-public.swu</Key><Size>400000000</Size></Contents>\
+        <Contents><Key>remarkable-production-image-3.94.0.1-chiappa-public.swu</Key><ETag>&quot;00000000000000000000000000000000-1000&quot;</ETag><Size>400000000</Size></Contents>\
+        <Contents><Key>other-3.95.0.1-chiappa-public.swu</Key><ETag>&quot;00000000000000000000000000000000&quot;</ETag><Size>1</Size></Contents>\
         <NextContinuationToken>CHANGE_ME</NextContinuationToken></ListBucketResult>";
+
+    fn listing() -> String {
+        let md5 = Md5::digest(b"not an image").iter().map(|b| format!("{b:02x}")).collect::<String>();
+        LISTING.replace("MD5", &md5)
+    }
 
     #[test]
     fn the_list_offers_this_model_s_recent_images_only() {
-        let images = offered(LISTING, "reMarkable Chiappa");
-        assert_eq!(images.iter().map(|i| i.version.as_str()).collect::<Vec<_>>(), ["3.91.0.2", "3.90.0.1"], "newest first; no other model, none before 3.22, none too large");
+        let images = offered(&listing(), "reMarkable Chiappa");
+        assert_eq!(images.iter().map(|i| i.version.as_str()).collect::<Vec<_>>(), ["3.91.0.2", "3.90.0.1"], "newest first; no other model, none before 3.22, none too large, none without a checksum it can be checked against");
         assert_eq!(images[0].key, "remarkable-production-image-3.91.0.2-chiappa-public.swu");
         assert_eq!(next_token(LISTING).as_deref(), Some("CHANGE_ME"));
         assert_eq!(next_token("<IsTruncated>false</IsTruncated><NextContinuationToken>x</NextContinuationToken>"), None);
@@ -270,7 +384,7 @@ mod tests {
         let info = super::super::LinkInfo { linked: true, version: "3.91.0.2".into(), board: "reMarkable Chiappa".into(), ..Default::default() };
         std::fs::create_dir_all(links.folder(device)).unwrap();
         links.save(device, &info).unwrap();
-        *FAKE.lock().unwrap() = Some((LISTING.to_string(), b"not an image".to_vec()));
+        *FAKE.lock().unwrap() = Some((listing(), b"not an image".to_vec()));
         let offered = links.os_images(device).await.unwrap();
         assert_eq!(offered["model"], "chiappa");
         assert_eq!(offered["images"][1]["older"], true);
@@ -298,8 +412,45 @@ mod tests {
     }
 
     #[test]
+    fn a_checksum_is_s3_s_etag_of_the_whole_or_of_its_parts() {
+        // two parts of whole MiB: 3 MiB and 2 MiB, the parts' MD5s hashed again
+        let data: Vec<u8> = (0..5u32 << 20).map(|i| (i % 251) as u8).collect();
+        let (a, b) = data.split_at(3 << 20);
+        let mut digests = Md5::digest(a).to_vec();
+        digests.extend_from_slice(&Md5::digest(b));
+        let want = format!("{}-2", Md5::digest(&digests).iter().map(|b| format!("{b:02x}")).collect::<String>());
+        let mut sum = Etag::new(data.len() as u64, 2).unwrap();
+        for piece in data.chunks(65_537) {
+            sum.update(piece);
+        }
+        assert!(sum.matches(&want));
+        let mut other = Etag::new(data.len() as u64, 2).unwrap();
+        other.update(&data[1..]);
+        assert!(!other.matches(&want), "other bytes do not give it");
+        // reMarkable's sizes and part counts fit 16 MiB parts; a count that fits no size is refused
+        assert!(part_sizes(207_329_792, 13).contains(&(16 << 20)));
+        assert!(part_sizes(88_827_392, 6).contains(&(16 << 20)));
+        assert!(part_sizes(400_000_000, 1000).is_empty() && Etag::new(400_000_000, 1000).is_none());
+        assert!(part_sizes(10, 0).is_empty());
+        assert_eq!(etag_form("\"d41d8cd98f00b204e9800998ecf8427e\""), Some(("d41d8cd98f00b204e9800998ecf8427e", 0)));
+        assert_eq!(etag_form("d41d8cd98f00b204e9800998ecf8427e-0"), None);
+        assert_eq!(etag_form("xyz"), None);
+    }
+
+    #[tokio::test]
+    async fn a_download_whose_checksum_differs_is_removed() {
+        let data = tempfile::tempdir().unwrap();
+        let to = data.path().join(".download-x");
+        let image = Image { version: "3.91.0.2".into(), key: "k".into(), size: 12, etag: "00000000000000000000000000000000".into() };
+        *FAKE.lock().unwrap() = Some((String::new(), b"not an image".to_vec()));
+        let e = fetch(&image, &to, &AtomicU64::new(0)).await.unwrap_err().to_string();
+        *FAKE.lock().unwrap() = None;
+        assert!(e.contains("checksum") && !to.exists(), "{e}");
+    }
+
+    #[test]
     fn an_older_image_is_confirmed_by_its_version_model_and_host() {
-        let image = Image { version: "3.90.0.1".into(), key: "k".into(), size: 1 };
+        let image = Image { version: "3.90.0.1".into(), key: "k".into(), size: 1, etag: String::new() };
         assert_eq!(confirmation(&image, "chiappa"), format!("3.90.0.1 chiappa {IMAGE_HOST}"));
     }
 }
