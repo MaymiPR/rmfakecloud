@@ -35,13 +35,11 @@ In the web ui, open **Devices**, choose the tablet, then **Link**. The dialog of
 fourth under **Other ways**:
 
 - **Home network:** the tablet and this server on the same Wi-Fi. Type the tablet's address (under **Settings**,
-  **Help**, **About**) and choose **Connect**. Compare the fingerprint the dialog shows (below), tick **This is my
-  tablet**, then type its root password (under **Copyrights and licenses**) and choose **Link**.
+  **Help**, **About**) and its root password (under **Copyrights and licenses**), and choose **Link**.
 - **Tailscale:** both on your tailnet, with [Tailscale SSH](https://tailscale.com/kb/1193/tailscale-ssh) on the
   tablet. Type the tablet's Tailscale name or address and choose **Link**. No password is used.
-- **USB:** the tablet cabled to this server's machine. The address is `10.11.99.1`; then the fingerprint and the root
-  password, as on the home network.
-- **Run a command on the tablet:** for any other case, below.
+- **USB:** the tablet cabled to this server's machine. The address is `10.11.99.1`; then the root password, as on
+  the home network.
 
 **Check:** the tablet's page says **Linked** in green, with its software version. **Manage** shows the pinned key's
 SHA256 fingerprint, the one `ssh` shows on a computer the first time it connects to the tablet.
@@ -59,47 +57,42 @@ alone. The password is never kept or logged, and only an admin can send it. Befo
    of the networks this server reaches directly, read from its route table (`/proc/net/route` and
    `/proc/net/ipv6_route`). A server in a container (the image under Docker, which marks it with `/.dockerenv`) sees
    only the container's own network, not the home network: without `RM_HOME_NETWORKS` it cannot tell the home
-   network, takes any private address, and the dialog says so above the fingerprint and names the setting. Set it to
-   the home network (as `192.168.1.0/24`) where the image runs.
-3. **Connect** judges the address by the rule above first. Off the home network it connects to nothing, reads and
-   keeps no host key, and the dialog shows the command (below). On it, **Connect** sends nothing secret: it reads the
-   SSH identification and the host key. The password is asked only when the answer starts with `SSH-2.0-dropbear`,
-   as the tablet's SSH server does; only then does the dialog show the host key's SHA256 fingerprint.
-4. The owner confirms that fingerprint: **This is my tablet** must be ticked before the password field opens, and
-   the server takes the password only with the fingerprint that was ticked, for that same key. A device in the
-   tablet's place on the Wi-Fi shows its own fingerprint, so compare it where the Wi-Fi cannot reach. **How to
-   compare**, under the fingerprint, says how: cable the tablet to your own computer with USB, run
+   network and takes any private address. Set it to the home network (as `192.168.1.0/24`) where the image runs to
+   keep the password to that network.
+3. **Link** judges the address by the rule above first. Off the home network it connects to nothing and the form says
+   to link over Tailscale or USB. On it, the server reads the SSH identification and the host key (nothing secret)
+   and pins that key: the password is sent only when the answer starts with `SSH-2.0-dropbear`, as the tablet's SSH
+   server does, and only to that key.
+4. The form then shows the key in one line, **Tablet key** and its SHA256 fingerprint, with **Check it (optional)**
+   folded under it. Checking is the owner's choice: a device in the tablet's place on the Wi-Fi shows its own
+   fingerprint, so compare it where the Wi-Fi cannot reach. Cable the tablet to your own computer with USB, run
    [`ssh-keyscan`](https://man.openbsd.org/ssh-keyscan) `10.11.99.1 > tablet-keys.txt`, then
-   [`ssh-keygen`](https://man.openbsd.org/ssh-keygen) `-lf tablet-keys.txt`; one line must show the same `SHA256:`
-   fingerprint, as Dropbear answers with the same host key on every network. This works whatever runs the server,
-   a container included. Linking over Tailscale needs no comparison.
-5. **Link** sends the password only to the confirmed host key, after asking root's login methods with SSH's `none`
-   method (nothing secret) and finding a password login among them. This turns away a computer, a printer or a phone
-   typed by mistake. It does not tell a reMarkable from a router or another device that runs Dropbear with password
-   logins, or from a program that says it is one: the fingerprint is the check against those.
+   [`ssh-keygen`](https://man.openbsd.org/ssh-keygen) `-lf tablet-keys.txt`; one line must show the same `SHA256:`,
+   as Dropbear answers with the same host key on every network.
+5. The password goes after asking root's login methods with SSH's `none` method (nothing secret) and finding a
+   password login among them. This turns away a computer, a printer or a phone typed by mistake. A wrong password
+   says **Wrong password. Try again.** and the form stays, with the key it read; a second try does not read it again.
 6. An account, a tablet address as typed and the address a name is looked up to get five tries a minute each,
    whatever came of them.
 
 A failed lookup, a closed port, silence, another SSH server and a device that is not Dropbear all get one message,
-and every **Connect**, a tablet found included, answers after the same wait (10 seconds), so the form does not map the
-network by its words or its time. A typed public, Tailscale or loopback address is refused at once, before anything is
+and every first read of the key, a tablet found included, answers after the same wait (10 seconds), so the form does
+not map the network by its words or its time. A typed public, Tailscale or loopback address is refused at once, before anything is
 sent. At **Link** the network rule comes first; then a device that does not offer root a password login, or whose SSH
-fails, gets that same message, and nothing it said is passed on. A wrong password says so, as only a key the owner confirmed gets one,
-and the tries make guessing slow.
+fails, gets that same message, and nothing it said is passed on. The tries make guessing a password slow.
 
-A tablet not linked yet keeps the host key its first **Connect** saw for 10 minutes: a new **Connect** that meets
-another key keeps nothing and says so, with both fingerprints. If the tablet was reset meanwhile, connect again once
-the 10 minutes are over.
+A tablet not linked yet keeps the host key its first read saw for 10 minutes: a new read that meets another key keeps
+nothing and says so, with both fingerprints. If the tablet was reset meanwhile, link again once the 10 minutes are
+over.
 
 **What remains:** at the one first link, a device already on the home network can answer in the tablet's place at its
-address and show its own fingerprint. If the owner ticks **This is my tablet** without comparing it, that device gets
-the root password. Over USB, with the command, over Tailscale, or once the fingerprint is compared over USB, this does
-not apply.
+address. The owner accepts that risk on the home network: that device gets the root password unless the fingerprint
+was checked first. Over USB, over Tailscale, or once the fingerprint is checked over USB, this does not apply.
 
 After the first link the host key is pinned. Every later connection uses the server's key alone and refuses a changed
 host key: the tablet's page says **Host key changed** and offers **Forget this tablet**, which forgets the link here
 after a confirmation, even when the tablet does not answer; link it again only once you know it was reset or
-replaced. Choosing **Connect** again for a linked tablet changes only its address when the same host key
+replaced. Linking again at another address for a linked tablet changes only its address when the same host key
 answers, and refuses another.
 
 ### With Tailscale SSH
@@ -124,20 +117,12 @@ server in a container on Docker's own network has no tailnet address: type the f
 does not resolve on this server says so, apart from a node that does not answer: in a container that does not use the
 tailnet's names, link over the home network instead.
 
-### With the command
-
-**Run a command on the tablet** shows one command (with the password, **Use a command instead** shows it too): run it
-in an SSH session on the tablet, which writes what linking writes and a one-time code. The server's first connection
-must get that code back from the tablet before it pins the key it answered with, or sends anything else; an answer
-without it links nothing, and **Connect** then makes a new command. That first connection is made only when you
-choose **Check link**, never by the page's own reads, and like **Connect** it counts against the tries, answers after
-the same wait and says one thing whatever went wrong. When the password may not be sent from this server, the dialog
-says so in one line and shows the command.
+### Link again
 
 **Link again**, for a tablet linked before, needs no password: the server reaches it with the link's own key and the
 pinned host key and sends its newer dispatcher over that key (from dispatcher 45). A dispatcher older than 45 cannot
-take one, so the dialog shows the command once. A key the tablet no longer takes, or a host key that changed, links
-from the start.
+take one, so the link dialog opens to link it with the password. A key the tablet no longer takes, or a host key
+that changed, links from the start.
 
 ## Actions
 
