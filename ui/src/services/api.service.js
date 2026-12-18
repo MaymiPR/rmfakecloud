@@ -294,6 +294,8 @@ class ApiServices {
   }
   renameDevice(id, name) { return this.send("PATCH", `devices/${encodeURIComponent(id)}`, { name }); }
   removeDevice(id) { return this.send("DELETE", `devices/${encodeURIComponent(id)}`); }
+  // Sync now: the server tells that device to sync; an asleep one is refused with words that say so
+  syncDevice(id) { return this.send("POST", `devices/${encodeURIComponent(id)}/sync`); }
   serverLog() { return this.getJson("admin/logs"); }
   listTemplates() { return this.getJson("templates"); }
   oauthProviders() { return this.getJson("integrations/oauth"); }
@@ -335,6 +337,8 @@ class ApiServices {
   modsRemove() { return this.modsSend("DELETE", ""); }
   modsSettings(patch) { return this.modsSend("PUT", "/settings", patch); }
   modsCheck() { return this.modsSend("POST", "/check"); }
+  // Check OS: which of a tablet's mods work on another software, from its last read
+  modsCheckOs(device, os) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}/check-os/${encodeURIComponent(os)}`); }
   modsTablet(device, read) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}${read ? "?read=true" : ""}`); }
   modsPlan(device, verb, name) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}/${verb}/${encodeURIComponent(name)}`); }
   // what installing several names does (Vellum's packages and Home cloud items), and the triple-tap answer
