@@ -34,7 +34,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=59
+dispatcher=60
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -91,6 +91,16 @@ copy_name() {
     done
     set -f
     echo "$1/xochitl.conf.$t.$(printf %06d $((c + 1)))"
+}
+# the five newest copies of xochitl.conf in folder $1 are kept: their names sort by the time they were made
+prune_copies() {
+    set +f
+    n=0
+    for old in "$1"/xochitl.conf.*; do [ -f "$old" ] && n=$((n + 1)); done
+    for old in "$1"/xochitl.conf.*; do
+        if [ "$n" -gt 5 ] && [ -f "$old" ]; then rm -f "$old"; n=$((n - 1)); fi
+    done
+    set -f
 }
 me() { echo "$$ $boot $(sed 's/.*) //' /proc/$$/stat 2>/dev/null | cut -d' ' -f20)"; }
 # whether the run noted in the file $1 still goes: the same pid, in this boot, started at the same time
@@ -760,14 +770,7 @@ case $action in
             echo "homecloud-link: xochitl.conf did not keep the change; the copy was put back" >&2
             exit 4
         fi
-        # the five newest copies are kept: their names sort by the time they were made
-        set +f
-        n=0
-        for old in /home/root/.homecloud/backup/xochitl.conf.*; do [ -f "$old" ] && n=$((n + 1)); done
-        for old in /home/root/.homecloud/backup/xochitl.conf.*; do
-            if [ "$n" -gt 5 ] && [ -f "$old" ]; then rm -f "$old"; n=$((n - 1)); fi
-        done
-        set -f
+        prune_copies /home/root/.homecloud/backup
         echo "homecloud-link updates autoupdate=$now engine=${engine:-none} backup=$kept mods=$started$crashed"
         ;;
     tailnet-ssh)
@@ -1414,14 +1417,7 @@ HOOK
             failed="the interface did not run steadily with the change, so xochitl.conf was put back as it was"
         fi
         [ -n "$before" ] && rm -f "$before"
-        # the five newest copies are kept: their names sort by the time they were made
-        set +f
-        n=0
-        for old in "$backups"/xochitl.conf.*; do [ -f "$old" ] && n=$((n + 1)); done
-        for old in "$backups"/xochitl.conf.*; do
-            if [ "$n" -gt 5 ] && [ -f "$old" ]; then rm -f "$old"; n=$((n - 1)); fi
-        done
-        set -f
+        prune_copies "$backups"
         if [ -n "$failed" ]; then
             echo "homecloud-link: $failed" >&2
             exit 4
@@ -1716,11 +1712,17 @@ HOOK
         else
             value=
         fi
-        cp -p "$conf" "/home/root/.homecloud/backup/xochitl.conf.$(date -u +%Y%m%dT%H%M%SZ).$$" || exit 4
+        kept=$(copy_name /home/root/.homecloud/backup)
+        if ! cp -p "$conf" "$kept"; then
+            rm -f "$picture.homecloud"
+            echo "homecloud-link: the copy of xochitl.conf could not be kept, so nothing was changed" >&2
+            exit 4
+        fi
+        chmod 600 "$kept"
+        prune_copies /home/root/.homecloud/backup
         guard
         stop_ui
         reset
-        [ -n "$value" ] && { mv -f "$picture.homecloud" "$picture" || exit 4; }
         # the line under [General]: replaced, added at the section's end, or taken away for reset
         awk -v v="$value" '
             /^\[/ { if (general && !done && v != "") { print "SleepScreenPath=" v; done = 1 } general = ($0 == "[General]") }
@@ -1728,15 +1730,27 @@ HOOK
             { print }
             END { if (general && !done && v != "") print "SleepScreenPath=" v }
         ' "$conf" >"$conf.homecloud"
-        # nothing but that one line may differ
-        if [ "$(grep -v '^SleepScreenPath=' "$conf" | sha256sum)" = "$(grep -v '^SleepScreenPath=' "$conf.homecloud" | sha256sum)" ] &&
-            sync && mv -f "$conf.homecloud" "$conf" && sync; then
-            [ -z "$value" ] && rm -f "$picture"
-            changed=yes
-        else
-            rm -f "$conf.homecloud"
-            changed=no
+        # nothing but that one line may differ; the new picture takes the old one's place only with the line, the
+        # old one kept until the settings are written
+        changed=no
+        moved=no
+        rm -f "$picture.before"
+        if [ "$(grep -v '^SleepScreenPath=' "$conf" | sha256sum)" = "$(grep -v '^SleepScreenPath=' "$conf.homecloud" | sha256sum)" ] && sync; then
+            if [ -z "$value" ] || { { [ ! -f "$picture" ] || cp -p "$picture" "$picture.before"; } && mv -f "$picture.homecloud" "$picture" && moved=yes; }; then
+                mv -f "$conf.homecloud" "$conf" && changed=yes
+                sync
+            fi
         fi
+        if [ "$changed" = yes ]; then
+            [ -z "$value" ] && rm -f "$picture"
+        else
+            rm -f "$conf.homecloud" "$picture.homecloud"
+            # the picture as it was: the old one back, or none when there was none
+            if [ "$moved" = yes ]; then
+                if [ -f "$picture.before" ]; then mv -f "$picture.before" "$picture"; else rm -f "$picture"; fi
+            fi
+        fi
+        rm -f "$picture.before"
         start_ui
         [ "$changed" = yes ] || { echo "homecloud-link: xochitl.conf did not come out as one changed line, so it stays as it was" >&2; exit 4; }
         echo "homecloud-link sleep-screen ${value:-reset} $(loaded)$crashed"
