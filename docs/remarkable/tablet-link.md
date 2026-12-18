@@ -350,8 +350,12 @@ time:
 
 - **Back up now** runs `backup-size`, then `backup`, which flushes what the interface wrote and sends
   `.local/share/remarkable/xochitl` and `.config/remarkable/xochitl.conf` as one tar. The interface keeps running.
-  The server writes it as it comes to `tablets/<device>/backups/<time>Z.tar`, at most a quarter more than
-  `backup-size` said plus 64 MiB, and keeps it only once it reads back whole. From dispatcher 40 the tablet sends its settings without their `[wifinetworks]` section, as
+  The server writes it as it comes to `tablets/<device>/backups/<time>Z.tar`, at most a quarter more than the
+  `used` that `backup-size` said plus 64 MiB, never more than the tablet's storage (`used` and `free` together) plus
+  64 MiB, nor 64 GB; a tablet that says neither gets no backup. It starts only with room on the server's disk for
+  what the tablet said and `RM_DISK_FLOOR_MB` left free, and stops once the disk is down to that floor. It is kept
+  only once it reads back whole, a check that writes no second copy. A put back starts only with room for the stream
+  it sends and the floor. From dispatcher 40 the tablet sends its settings without their `[wifinetworks]` section, as
   `.homecloud/send/xochitl.conf`, so the Wi-Fi passwords stay on the tablet. A backup still holds the cloud token,
   so it is readable by the server alone (0600, in a 0700 folder), like the link's key. **Download** gives a copy once confirmed: the confirmation says it holds the
   tablet's cloud token, and the server sends it only with `?confirmed=token`.

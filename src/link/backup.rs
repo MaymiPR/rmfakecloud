@@ -45,17 +45,25 @@ pub fn replaced_of(said: &str) -> Vec<Value> {
 /// A backup or a restore of a full tablet over Wi-Fi.
 const TRANSFER: Duration = Duration::from_secs(60 * 60);
 
-/// The most a backup may bring: a quarter more than the `used` bytes the tablet said, plus 64 MiB, never more than
-/// [`LARGEST_BACKUP`]; when the tablet said nothing, that ceiling.
-pub fn backup_cap(used: u64) -> u64 {
-    if used == 0 {
-        return LARGEST_BACKUP;
+/// The most a backup may bring, from what the tablet said its documents take (`used`) and the room it has left
+/// (`free`), in bytes: a quarter more than `used`, plus 64 MiB of tar's own headers and padding, and never more than
+/// its storage holds (`used` and `free` together, plus those 64 MiB) nor [`LARGEST_BACKUP`]. A tablet that said
+/// neither gets no backup.
+pub fn backup_cap(used: u64, free: u64) -> Option<u64> {
+    let storage = used.saturating_add(free);
+    if storage == 0 {
+        return None;
     }
-    used.saturating_add(used / 4).saturating_add(64 << 20).min(LARGEST_BACKUP)
+    let holds = storage.saturating_add(64 << 20);
+    let said = if used == 0 { holds } else { used.saturating_add(used / 4).saturating_add(64 << 20) };
+    Some(said.min(holds).min(LARGEST_BACKUP))
 }
 
-/// The most any backup may bring, whatever the tablet says: more than a reMarkable's storage holds.
-pub const LARGEST_BACKUP: u64 = 128 << 30;
+/// The most any backup may bring, whatever the tablet says: a reMarkable's largest storage, 64 GB.
+pub const LARGEST_BACKUP: u64 = 64 << 30;
+
+/// How often a backup being received looks at the server's free disk space again.
+const FLOOR_CHECK: Duration = if cfg!(test) { Duration::from_millis(20) } else { Duration::from_secs(1) };
 
 const DOCS: &str = ".local/share/remarkable/xochitl";
 const CONF: &str = ".config/remarkable/xochitl.conf";
@@ -130,8 +138,8 @@ pub struct BackupOwner {
     pub host_key: String,
 }
 
-/// The largest backup the server takes as an upload: more than any reMarkable holds.
-pub const BACKUP_UPLOAD_MAX: u64 = 64 << 30;
+/// The largest backup the server takes as an upload: the most a backup the server makes may be.
+pub const BACKUP_UPLOAD_MAX: u64 = LARGEST_BACKUP;
 
 fn now_name() -> String {
     chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string()
@@ -206,8 +214,18 @@ fn long_name_entry(header: &[u8; 512], name: &str) -> Option<Vec<u8>> {
 /// and passed over. An entry of another kind (a link) refuses the whole backup, as one the server did not make.
 /// Returns the bytes written.
 pub fn restore_stream(backup: &Path, out: &Path, time: &str) -> Result<u64, String> {
+    restore_into(backup, std::fs::File::create(out).map_err(|e| e.to_string())?, time)
+}
+
+/// Reads a backup through as `restore_stream` does and keeps nothing of it: the check that it reads back whole,
+/// with its documents, without a second copy on the disk.
+pub fn reads_back(backup: &Path) -> Result<u64, String> {
+    restore_into(backup, std::io::sink(), "00000000T000000Z")
+}
+
+fn restore_into(backup: &Path, out: impl Write, time: &str) -> Result<u64, String> {
     let mut src = std::io::BufReader::new(std::fs::File::open(backup).map_err(|e| e.to_string())?);
-    let mut dst = std::io::BufWriter::new(std::fs::File::create(out).map_err(|e| e.to_string())?);
+    let mut dst = std::io::BufWriter::new(out);
     let mut written = 0u64;
     let mut header = [0u8; 512];
     let mut entries = 0;
@@ -413,13 +431,11 @@ impl Links {
         let dir = self.backups(device);
         std::fs::create_dir_all(&dir).map_err(|e| LinkError::Failed(format!("cannot keep the backup: {e}")))?;
         restrict(&dir, 0o700);
-        let check = Leftover(upload.with_extension("check"));
-        let (from, to) = (upload.to_path_buf(), check.0.clone());
-        tokio::task::spawn_blocking(move || restore_stream(&from, &to, "00000000T000000Z"))
+        let from = upload.to_path_buf();
+        tokio::task::spawn_blocking(move || reads_back(&from))
             .await
             .map_err(|e| LinkError::Failed(e.to_string()))?
             .map_err(|e| LinkError::Refused(format!("this is not a backup the server can put back: {e}")))?;
-        drop(check);
         let name = uploaded_name(file).unwrap_or_else(|| format!("{}.tar", now_name()));
         let kept = dir.join(&name);
         if kept.exists() {
@@ -544,6 +560,32 @@ impl Links {
         }
     }
 
+    /// Free bytes on the server's data disk.
+    fn server_free(&self) -> u64 {
+        #[cfg(test)]
+        {
+            let mut fake = self.fake_free.lock().unwrap();
+            if fake.len() > 1 {
+                return fake.remove(0);
+            }
+            if let Some(v) = fake.first() {
+                return *v;
+            }
+        }
+        crate::storage::free_bytes(&self.dir)
+    }
+
+    /// Ends once the server's disk is down to `floor` free, with the reason; until then it looks again and again.
+    async fn down_to(&self, floor: u64) -> LinkError {
+        loop {
+            if self.server_free() < floor {
+                tracing::warn!("tablet link: a backup was stopped: {}", crate::storage::NoRoom::DiskFull(floor));
+                return LinkError::Failed(crate::storage::NoRoom::DiskFull(floor).to_string());
+            }
+            tokio::time::sleep(FLOOR_CHECK).await;
+        }
+    }
+
     /// The job's step, from 1, named from its kind's list; from `RESTORE_ON_TABLET` a put back is not cancelled.
     fn set_step(&self, device: &str, step: u32) {
         if let Some(j) = self.jobs.lock().unwrap().get_mut(device) {
@@ -569,22 +611,32 @@ impl Links {
         let mut conn = self.backup_conn(device).await?;
         let result = async {
             let size = conn.run("backup-size", b"").await?;
-            let used: u64 = size.stdout.split_whitespace().find_map(|kv| kv.strip_prefix("used=")).and_then(|v| v.parse().ok()).unwrap_or(0);
-            self.set_total(device, used * 1024);
+            let said = |key: &str| -> u64 { size.stdout.split_whitespace().find_map(|kv| kv.strip_prefix(key)).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0).saturating_mul(1024) };
+            let (used, free) = (said("used="), said("free="));
+            let cap = backup_cap(used, free).ok_or_else(|| LinkError::Failed("the tablet did not say how much its documents take".into()))?;
+            // room for it, before it comes: what the tablet said (or its cap), with the floor left free
+            let floor = crate::storage::disk_floor();
+            let needs = if used == 0 { cap } else { used.min(cap) };
+            if self.server_free() < needs.saturating_add(floor) {
+                return Err(LinkError::Failed(format!("the server's disk has no room for a backup of about {} MB and {} MB left free", needs >> 20, floor >> 20)));
+            }
+            self.set_total(device, used);
             self.set_step(device, 2);
             let mut file = tokio::fs::File::create(&part).await.map_err(|e| LinkError::Failed(format!("cannot keep the backup: {e}")))?;
             restrict(&part, 0o600);
-            let out = conn.run_into("backup", b"", &mut file, bytes, backup_cap(used * 1024), TRANSFER).await?;
+            // and while it comes: stopped once the disk is down to the floor
+            let out = tokio::select! {
+                out = conn.run_into("backup", b"", &mut file, bytes, cap, TRANSFER) => out?,
+                full = self.down_to(floor) => return Err(full),
+            };
             drop(file);
             if out.code != Some(0) {
                 return Err(LinkError::Failed(format!("the tablet did not send its documents: {}", one_line(&out.stderr))));
             }
             // a backup is kept only when it reads back whole, with its documents
             self.set_step(device, 3);
-            let check = Leftover(dir.join(format!("{name}.check")));
-            let (from, to) = (part.clone(), check.0.clone());
-            let read = tokio::task::spawn_blocking(move || restore_stream(&from, &to, "00000000T000000Z")).await.map_err(|e| LinkError::Failed(e.to_string()))?;
-            drop(check);
+            let from = part.clone();
+            let read = tokio::task::spawn_blocking(move || reads_back(&from)).await.map_err(|e| LinkError::Failed(e.to_string()))?;
             read.map_err(|e| LinkError::Failed(format!("the tablet's backup is not whole: {e}")))?;
             self.record_owner(device, &name, account)?;
             if let Err(e) = std::fs::rename(&part, dir.join(&name)) {
@@ -685,6 +737,12 @@ impl Links {
         let time = name.trim_end_matches(".tar").to_string();
         let result = async {
             self.set_step(device, 1);
+            // the stream sent is at most the backup's size: room for it, with the floor left free
+            let floor = crate::storage::disk_floor();
+            let needs = std::fs::metadata(&backup).map(|m| m.len()).unwrap_or(0);
+            if self.server_free() < needs.saturating_add(floor) {
+                return Err(LinkError::Failed(format!("the server's disk has no room to send a backup of {} MB with {} MB left free", needs >> 20, floor >> 20)));
+            }
             let (from, to) = (backup.clone(), stream.clone());
             let size = tokio::task::spawn_blocking(move || restore_stream(&from, &to, &time))
                 .await

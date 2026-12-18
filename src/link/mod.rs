@@ -1520,6 +1520,9 @@ pub struct Links {
     pub(crate) jobs: Mutex<std::collections::HashMap<String, backup::Job>>,
     /// the tablets an action runs on now: one action at a time on each, a second one is refused at once
     busy: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The free space tests pretend the data disk has, one reading after another; the last stays.
+    #[cfg(test)]
+    pub fake_free: std::sync::Mutex<Vec<u64>>,
 }
 
 /// A tablet held for one action; let go when it is dropped, whatever way the action ends.
@@ -1553,7 +1556,14 @@ fn restrict(_: &Path, _: u32) {}
 
 impl Links {
     pub fn new(data_dir: &Path) -> Links {
-        Links { dir: data_dir.join("tablets"), anyway: false, jobs: Mutex::default(), busy: std::sync::Mutex::new(std::collections::HashSet::new()) }
+        Links {
+            dir: data_dir.join("tablets"),
+            anyway: false,
+            jobs: Mutex::default(),
+            busy: std::sync::Mutex::new(std::collections::HashSet::new()),
+            #[cfg(test)]
+            fake_free: std::sync::Mutex::new(Vec::new()),
+        }
     }
 
     /// Holds the tablet for one action, or refuses at once when another runs on it.

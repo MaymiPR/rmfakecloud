@@ -135,7 +135,7 @@ pub fn max_upload() -> u64 {
 }
 
 /// Free bytes on the disk of `dir`; as much as can be when it can not be read.
-fn free_bytes(dir: &Path) -> u64 {
+pub(crate) fn free_bytes(dir: &Path) -> u64 {
     unlimited_unless_read(fs4::available_space(dir))
 }
 

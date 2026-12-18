@@ -4008,10 +4008,54 @@ async fn the_password_goes_only_to_the_key_the_owner_confirmed() {
 }
 
 #[test]
-fn a_backup_brings_at_most_a_quarter_more_than_the_tablet_said() {
+fn a_backup_brings_at_most_a_quarter_more_than_the_tablet_said_and_what_it_holds() {
     use super::backup::{backup_cap, LARGEST_BACKUP};
-    assert_eq!(backup_cap(4 << 30), (5 << 30) + (64 << 20));
-    assert_eq!(backup_cap(1024), 1024 + 256 + (64 << 20));
-    assert_eq!(backup_cap(0), LARGEST_BACKUP, "nothing said: the ceiling");
-    assert_eq!(backup_cap(u64::MAX / 2), LARGEST_BACKUP, "never past the ceiling");
+    let gib = 1u64 << 30;
+    assert_eq!(backup_cap(4 * gib, 20 * gib), Some(5 * gib + (64 << 20)));
+    assert_eq!(backup_cap(1024, 8 * gib), Some(1024 + 256 + (64 << 20)));
+    // a size said wrong is held to the tablet's storage: what it uses and has free together
+    assert_eq!(backup_cap(7 * gib, gib), Some(8 * gib + (64 << 20)), "no more than the tablet holds");
+    assert_eq!(backup_cap(0, 8 * gib), Some(8 * gib + (64 << 20)), "no size said: its storage");
+    assert_eq!(backup_cap(0, 0), None, "neither said: no backup");
+    assert_eq!(backup_cap(u64::MAX / 2, u64::MAX / 2), Some(LARGEST_BACKUP), "never past the ceiling");
+    assert_eq!(LARGEST_BACKUP, 64 * gib);
+}
+
+/// A backup keeps the server's floor of free disk space: refused before it starts when the disk has no room for what
+/// the tablet said with the floor left free, and stopped once the disk is down to the floor while it comes. Nothing
+/// of it is left, and the check that it reads back whole writes no second copy.
+#[tokio::test]
+async fn a_backup_keeps_the_servers_floor_of_free_disk_space() {
+    let data = tempfile::tempdir().unwrap();
+    let (links, _state, name) = tablet_with_a_backup(data.path()).await;
+    let dir = data.path().join("tablets").join(DEVICE).join("backups");
+    let floor = crate::storage::disk_floor();
+    let only_the_first = |dir: &Path| {
+        let mut left: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        left
+    };
+    let kept = only_the_first(&dir);
+    assert_eq!(kept, [name.clone(), format!("{name}.owner")], "no .check copy beside it");
+    // no room before: the tablet said 4 KiB
+    *links.fake_free.lock().unwrap() = vec![floor + 1024];
+    links.backup_start(DEVICE, None, ACCOUNT).unwrap();
+    let list = job_end(&links, Duration::from_secs(20)).await;
+    assert!(list["job"]["error"].as_str().unwrap().contains("no room for a backup"), "{list}");
+    // room before, then the disk fills while it comes
+    *links.fake_free.lock().unwrap() = vec![floor + (1 << 30), floor - 1];
+    links.backup_start(DEVICE, None, ACCOUNT).unwrap();
+    let list = job_end(&links, Duration::from_secs(20)).await;
+    assert_eq!(list["job"]["error"], "the server's disk has less than 1024 MB free", "{list}");
+    assert_eq!(only_the_first(&dir), kept, "nothing of either is left");
+    links.check(DEVICE).await.expect("the tablet is let go");
+    // a put back keeps the floor too: its stream is not written without room for it
+    *links.fake_free.lock().unwrap() = vec![floor];
+    links.backup_start(DEVICE, Some(name.clone()), ACCOUNT).unwrap();
+    let list = job_end(&links, Duration::from_secs(20)).await;
+    assert!(list["job"]["error"].as_str().unwrap().contains("no room to send"), "{list}");
+    // with room, a backup is kept again
+    links.fake_free.lock().unwrap().clear();
+    links.backup_start(DEVICE, None, ACCOUNT).unwrap();
+    assert!(super::backup::backup_name(job_end(&links, Duration::from_secs(20)).await["job"]["ended"].as_str().unwrap()));
 }
