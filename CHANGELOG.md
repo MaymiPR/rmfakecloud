@@ -13,7 +13,7 @@ The web app sets up and looks after a reMarkable: **Add a tablet** links and pai
 folders, shows its state live, installs or updates the patches, the cloud proxy, triple-tap, Send to vault, the
 rMPaprika app and the on-tablet converter, and repairs a client whose token is refused. **Tools** brings the tablet's
 settings, backups on the server and its files; a Paper Pro's OS folder handles its system slots; **Over Tailscale**
-reaches it at its Tailscale address; and a package manager installs Vellum's mods. Obsidian and Paprika run inside the server,
+reaches it away from home; and a package manager installs Vellum's mods. Obsidian and Paprika run inside the server,
 with no server of their own: notes and notebooks go both ways with a LiveSync vault, any PDF or notebook switches form
 on the reMarkable, and Paprika's pantry, groceries and recipes (with cook mode, timers, scaling, add to groceries and
 small edits) are in the rMPaprika app. A NAS share is a new source for Import files. The reMarkable's cloud settings
@@ -24,22 +24,6 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### New
 
-- **More of the tablet's own tools** (dispatcher 52): **Stop** starts the interface without the mods until its next
-  restart, **Rebuild** builds the hash table again (the tablet asks for its passcode), and **Choose** sets a PNG as
-  the sleep screen (**Reset** brings the tablet's own back). Under **Tools**, **Re-enable** sets up the system
-  partition mods again after an OS update, **Debug** shows 30 seconds of xovi's debug output, and **Uninstall**
-  takes Vellum off, its mods kept or removed as chosen. Turning on **Over Tailscale** says when Tailscale SSH is off
-  on the tablet.
-- **The tablet's page in folder pages**: each folder (Cloud, Interface, OS, Tools, Manage) is a row with its state
-  that opens a page of its own, as the integrations' settings do. Fonts and templates are fetched under **Users and
-  server** only. **Cloud** has **Sync now** and
-  **Reinstall patches**, and each integration's **Repair** under its own heading (Cloud connection, Obsidian,
-  Paprika). **Interface** has the reMarkable UI and the mods, each with **Restart**. **Tools** adds **Check OS**:
-  which of the tablet's mods work on another software version, before an update.
-- **Settings** lists every setting by section with its value and a search; on or off is a switch, and a value
-  changes in place. **Files** shows icons, dates and a path bar.
-- **Automatic updates** is a switch that moves as soon as it is confirmed, and moves back with the reason when the
-  tablet does not take it.
 - **Load a backup** on the Backups row: a backup downloaded before is uploaded, checked by the rules of a backup the
   server makes, and listed to put back. It keeps the time in its file name.
 - **A library held back** shows on the documents page: when a device sends a library with far fewer documents, the
@@ -51,7 +35,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   changes, then swaps documents in one by one and keeps the copies it replaces on the tablet. Documents made since
   stay, and the settings come back as a copy under Settings. Dispatcher 31: Link again. Putting a backup back has
   not yet run on a real tablet.
-- **Over Tailscale** on a tablet's page, under **Manage**: the link reaches the tablet at its Tailscale address, through a
+- **Over Tailscale** on a tablet's page, under **Manage**: the link reaches the tablet away from home, through a
   key-only SSH port of its own on the tablet's Tailscale address. Dispatcher 29: Link again. Not yet run on a real
   tablet.
 - **Slots** in a Paper Pro's **OS** folder: the other system slot checked, the slot the next restart boots switched,
