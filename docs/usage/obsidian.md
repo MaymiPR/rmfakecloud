@@ -147,9 +147,9 @@ rule, in the same way. The server's log names each note it dropped one for.
 A page file the server cannot read as strokes (one that holds only typed text, or one in a format newer than the
 server) goes onto the new PDF as it is, like any other.
 
-When a note is deleted, renamed or no longer sent, the drawing of its document leaves the vault with it. What its
+When a note is deleted or no longer sent, the drawing of its document leaves the vault with it. What its
 section showed of earlier documents (**Earlier PDF**, **Earlier notebook**) stays in `reMarkable/Ink/`. The documents
-kept with a note that is no longer sent go to **Archive**; those of a note deleted in the vault are deleted with it.
+kept with a note that is no longer sent, or that is deleted in the vault, go to **Archive**.
 
 ### Handwriting from the PDF, in the notebook
 
@@ -203,7 +203,7 @@ Obsidian meanwhile is typed into it, as any edit made in Obsidian is. A PDF writ
 same way, and **Back to PDF** puts what was written on it onto the new PDF, page for page; the reMarkable never holds
 a second copy of a note. The handwriting of either form stays in the note's
 **Handwriting** section. A form kept this way is not listed on the **Archive** page. It goes there when its note is no
-longer sent. When the note is deleted in the vault, every form of it is deleted for good.
+longer sent, or is deleted in the vault.
 
 The plugin's **Edit as notebook** on a note that is not on the reMarkable yet (one written a moment ago, in a
 folder that is sent) waits for the note to be sent and is carried out in that same pass. A switch that has waited
@@ -425,9 +425,11 @@ sync. The tablet patch keeps working with a token made here.
 ## Removing
 
 A copy on the reMarkable goes to the reMarkable's own trash; in the vault, to `reMarkable/Trash`, emptied after 30 days.
-**Delete for good**, once agreed to, deletes instead. A note deleted in the vault is deleted for good on the reMarkable
-and on this server, every form of it and everything written on it, with nothing in the trash or in **Archive**. When a
-folder is switched off, a document of it with handwriting on it is not removed: it moves to `Obsidian/Archive`.
+**Delete for good**, once agreed to, deletes instead. A document with handwriting on it, and a note's notebook, is
+never removed that way: when its note is deleted in the vault or its folder is switched off, it moves to
+`Obsidian/Archive`. A note renamed or moved in the vault keeps its document on the reMarkable, which takes the new
+name or folder with everything written on it; the server knows the note again by its text, so a note renamed and
+changed at once counts as one note deleted and a new one.
 Switching a folder off removes its copies at once; anything that disappears is planned and carried out at the end of a
 pass.
 

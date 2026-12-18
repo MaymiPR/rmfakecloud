@@ -705,27 +705,35 @@ impl Engine {
                 self.remove_vault_path(&rel).await
             }
             Removal::Copy { rel, path } => {
-                // a note deleted in the vault is deleted for good: its document in every form the reMarkable still
-                // has, and every form kept on this server; nothing goes to Archive
+                // a note deleted in the vault: its document leaves the reMarkable as any removed document does. A
+                // notebook, or a document written on, goes to Archive; another goes to the trash, or is deleted
+                // when that was chosen. What this server keeps of the note goes to Archive with the next sweep
                 let known = self.notes.remove(&rel);
                 self.notes.text.remove(&rel);
                 let mut ids: Vec<String> = self.listing.docs.get(&path).map(|n| n.id.clone()).into_iter().collect();
                 if let Some(k) = &known {
-                    self.notes.forget_kept(&k.key);
                     ids.extend(k.id.iter().chain(k.replaced.iter()).chain(k.taken.iter()).cloned());
                 }
                 ids.sort();
                 ids.dedup();
-                ids.retain(|id| self.listing.by_id.contains_key(id));
+                let notebook = known.as_ref().is_some_and(|k| k.notebook());
+                let mut said = Vec::new();
                 for id in &ids {
-                    self.acc.unmake_gone(&mut self.listing, id)?;
+                    let Some(at) = self.listing.docs.iter().find(|(_, n)| &n.id == id).map(|(p, _)| p.clone()) else { continue };
+                    let what = if notebook && known.as_ref().is_some_and(|k| k.id.as_ref() == Some(id)) {
+                        let top = at.split('/').next().unwrap_or("");
+                        let folder = parent_of(&at);
+                        let below = if top == SEND_ROOT && folder.starts_with(top) { folder[top.len()..].trim_matches('/').to_string() } else { folder.to_string() };
+                        let moved = self.remarkable_move(&at, &join(ARCHIVE, &below))?;
+                        format!("its notebook is kept in {}", parent_of(&moved))
+                    } else {
+                        self.remove_remarkable_doc(&at, true)?
+                    };
+                    if !said.contains(&what) {
+                        said.push(what);
+                    }
                 }
-                let gone = ids.len();
-                Ok(match gone {
-                    0 => "nothing on the reMarkable".into(),
-                    1 => "deleted from the reMarkable".into(),
-                    n => format!("deleted from the reMarkable, in all {n} forms"),
-                })
+                Ok(if said.is_empty() { "nothing on the reMarkable".into() } else { said.join("; ") })
             }
             Removal::NotebookNotes { id, dir } => {
                 self.notes.notebooks.remove(&id);
