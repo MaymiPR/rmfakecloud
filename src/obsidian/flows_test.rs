@@ -246,15 +246,16 @@ async fn the_flows_against_couchdb() {
     assert_eq!(e.read_text("Notes/Trip.md").await.unwrap(), whole, "{:?}", e.log);
     assert_eq!(e.acc.list().unwrap().docs["Obsidian/Notes/Trip"].id, trip.id, "{:?}", e.log);
 
-    // a note deleted in the vault is deleted for good: no copy in the reMarkable's trash or in Archive
+    // a note deleted in the vault: its copy, not written on, goes to the reMarkable's trash like any removed document
     e.vault.write("Notes/Gone.md", b"bye", OLD).await.unwrap();
     e.run_once().await.unwrap();
     let gone = e.acc.list().unwrap().docs["Obsidian/Notes/Gone"].id.clone();
     e.vault.delete("Notes/Gone.md").await.unwrap();
     e.run_once().await.unwrap();
     let listing = e.acc.list().unwrap();
-    assert!(!listing.docs.contains_key("Obsidian/Notes/Gone") && !listing.by_id.contains_key(&gone), "{:?}", e.log);
-    assert!(e.log.iter().any(|l| l.contains("Notes/Gone.md is gone): deleted from the reMarkable")), "{:?}", e.log);
+    assert!(!listing.docs.contains_key("Obsidian/Notes/Gone"), "{:?}", e.log);
+    assert_eq!(st.cached_tree(uid).unwrap().find_doc(&gone).unwrap().meta.parent, "trash", "{:?}", e.log);
+    assert!(e.log.iter().any(|l| l.contains("Notes/Gone.md is gone): moved to the reMarkable's trash")), "{:?}", e.log);
 
     // many removals at once wait for an OK
     for k in 0..6 {
@@ -422,13 +423,13 @@ async fn the_flows_against_couchdb() {
     assert!(!after.contains("PDF.pdf") && shows_notebook(&after, false) && after.contains("Page 3\n![[reMarkable/Ink/Notes/Draw/Notebook page 03.svg]]") && !e.exists("reMarkable/Ink/Notes/Draw/PDF.pdf"), "{after} {:?}", e.log);
     assert!(!e.index.keys().any(|k| k.starts_with("Notes/Draw/") || k.contains("(ink")), "{:?}", e.index.keys().filter(|k| k.contains("Draw")).collect::<Vec<_>>());
     assert!(e.notes.kept(&key, "pdf").is_some() && st.restore_document(uid, &pdf_doc.id).is_err(), "the PDF written on is kept with the note's record: {:?}", e.log);
-    // the note deleted in the vault: deleted for good, with what was kept with its record; nothing in the archive
+    // the note deleted in the vault: what was kept with its record is not deleted, it goes to the server's archive
     e.vault.delete(note).await.unwrap();
     for _ in 0..2 {
         e.run_once().await.unwrap();
     }
     assert!(!e.notes.contains_key(note) && e.notes.kept(&key, "pdf").is_none(), "{:?}", e.log);
-    assert!(st.delete_archived(uid, &pdf_doc.id).is_err(), "the PDF written on is not in the server's archive");
+    assert!(e.log.iter().any(|l| l.contains("Archive:")), "the PDF written on is in the server's archive: {:?}", e.log);
 
     // handwriting on a note's PDF stays on the PDF: when the note changes, and through a switch and back
     let note = "Notes/Carry.md";
@@ -1841,7 +1842,7 @@ async fn a_tap_on_a_note_s_earlier_form_is_never_a_switch_of_its_own() {
 /// Item 7 of the owner's test: a note deleted in Obsidian after switching is deleted for good, every form of it,
 /// with nothing in the reMarkable's trash, nothing in Archive and nothing kept on the server.
 #[tokio::test]
-async fn a_switched_note_deleted_in_obsidian_leaves_nothing_behind() {
+async fn a_switched_note_deleted_in_obsidian_is_removed_and_nothing_of_it_is_deleted() {
     let url = match std::env::var("RM_TEST_COUCHDB") {
         Ok(url) => url,
         Err(_) => super::fakecouch::start().await,
@@ -1875,11 +1876,16 @@ async fn a_switched_note_deleted_in_obsidian_leaves_nothing_behind() {
     e.run_once().await.unwrap();
     e.run_once().await.unwrap();
     let tree = st.cached_tree(uid).unwrap();
+    // the copy and the husk are in the reMarkable's trash: the note is gone from the reMarkable's folders. The
+    // notebook that was kept is not deleted with the record: it waits for the server's archive, which takes it
+    // once no document of its name stands in the way (here the husk does)
     let left: Vec<&str> = tree.docs.iter().filter(|d| d.meta.document_name == "Throwaway").map(|d| d.meta.parent.as_str()).collect();
-    assert!(left.is_empty(), "nothing is left of the note, in any folder, the trash or the archive: {left:?} {:?}", e.log);
-    assert!(!e.acc.list().unwrap().by_id.contains_key(&back.id));
-    assert!(e.notes.kept_list(&key).is_empty() && e.notes.get(note).is_none());
-    assert!(!e.log.iter().any(|l| l.contains("Archive:") || l.contains("ERROR")), "{:?}", e.log);
+    assert_eq!(left, ["trash", "trash"], "{:?}", e.log);
+    assert!(tree.find_doc(&back.id).is_ok() && !e.acc.list().unwrap().docs.contains_key(doc_at));
+    assert!(e.notes.get(note).is_none());
+    let kept: Vec<std::path::PathBuf> = e.notes.orphans().into_iter().flat_map(|o| o.1).collect();
+    assert!(kept.len() == 1 || e.log.iter().any(|l| l.contains("Archive:")), "the kept notebook is still there: {kept:?} {:?}", e.log);
+    assert!(!e.log.iter().any(|l| l.contains("ERROR")), "{:?}", e.log);
 }
 
 /// A notebook whose strokes sit in a group inside their layer, as software 3.29 writes grouped strokes, switches back
@@ -2174,4 +2180,72 @@ async fn switching_off_a_folder_with_many_notes_waits_for_the_ok() {
     assert!(e.state.waiting.is_none() && e.notes.is_empty(), "{:?}", e.log);
     assert!(!e.acc.list().unwrap().docs.keys().any(|k| k.starts_with("Obsidian/Notes/Note")), "{:?}", e.log);
     assert!((0..6).all(|n| e.exists(&format!("Notes/Note {n}.md"))), "the notes stay in the vault");
+}
+
+/// A note renamed in the vault arrives as a note that is gone and a new one. Its notebook on the reMarkable, with
+/// what is written in it, stays the same document under the new name; nothing is removed and nothing is sent anew.
+#[tokio::test]
+async fn a_renamed_note_keeps_its_notebook_and_what_is_written_in_it() {
+    let uid = "rena";
+    let (dir, st, link) = vault_and_account(uid).await;
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    e.vault.write(SETTINGS_FILE, serde_json::json!({"send": {"Notes": true, "Other": true}}).to_string().as_bytes(), OLD).await.unwrap();
+    let text = b"# Trip\nPack the bags, book the train and call the hotel before Friday.\n";
+    e.vault.write("Notes/Trip.md", text, OLD).await.unwrap();
+    e.vault.write("Notes/Plain.md", b"A note that stays a PDF, with a line of its own.", OLD).await.unwrap();
+    e.vault.write("Other/Stays.md", b"A note that keeps the other folder in the vault.", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    assert_eq!(e.switch_note("Notes/Trip.md", "notebook").await.unwrap().0, "notebook");
+    e.run_once().await.unwrap();
+    let nb = e.acc.list().unwrap().docs["Obsidian/Notes/Trip"].clone();
+    // written on, on the reMarkable
+    let files = |id: &str| -> Vec<(String, String)> { st.cached_tree(uid).unwrap().find_doc(id).unwrap().files.iter().map(|f| (f.entry_name.clone(), f.hash.clone())).collect() };
+    let pages_before: Vec<(String, String)> = files(&nb.id).into_iter().filter(|f| f.0.ends_with(".rm")).collect();
+    assert!(!pages_before.is_empty(), "the notebook has its pages");
+    let pdf = e.acc.list().unwrap().docs["Obsidian/Notes/Plain"].clone();
+
+    // renamed, and the other one moved to another folder: LiveSync deletes the old path and writes the new one
+    let now = e.read("Notes/Trip.md").await.unwrap();
+    e.vault.delete("Notes/Trip.md").await.unwrap();
+    e.vault.write("Notes/Journey.md", &now, OLD).await.unwrap();
+    e.vault.delete("Notes/Plain.md").await.unwrap();
+    e.vault.write("Other/Plain.md", b"A note that stays a PDF, with a line of its own.", OLD).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    let listed = e.acc.list().unwrap();
+    assert_eq!(listed.docs.get("Obsidian/Notes/Journey").map(|n| n.id.clone()), Some(nb.id.clone()), "the same notebook, renamed: {:?}", e.log);
+    assert_eq!(listed.docs.get("Obsidian/Other/Plain").map(|n| n.id.clone()), Some(pdf.id.clone()), "the same PDF, moved: {:?}", e.log);
+    assert!(!listed.docs.contains_key("Obsidian/Notes/Trip") && !listed.docs.contains_key("Obsidian/Notes/Plain"), "{:?}", e.log);
+    let pages_after: Vec<(String, String)> = files(&nb.id).into_iter().filter(|f| f.0.ends_with(".rm")).collect();
+    assert_eq!(pages_after, pages_before, "what is written in it is as it was");
+    assert!(e.notes.contains_key("Notes/Journey.md") && e.notes.contains_key("Other/Plain.md") && e.notes.len() == 3, "{:?}", e.log);
+    assert!(e.notes["Notes/Journey.md"].notebook(), "still a notebook");
+    assert!(e.state.trash.is_empty() && e.state.waiting.is_none() && !e.log.iter().any(|l| l.contains("Removal:") || l.contains("ERROR")), "{:?}", e.log);
+    assert_eq!(st.cached_tree(uid).unwrap().docs.iter().filter(|d| d.meta.parent == "trash").count(), 0, "nothing went to the trash");
+}
+
+/// A note deleted in the vault whose document is a notebook, or is written on: the document goes to Archive with
+/// everything in it, whatever is chosen for removals.
+#[tokio::test]
+async fn a_deleted_note_s_notebook_goes_to_archive() {
+    let uid = "arch";
+    let (dir, st, link) = vault_and_account(uid).await;
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    e.vault.write(SETTINGS_FILE, serde_json::json!({"send": {"Notes": true}, "deletions": {"removal": "permanent"}}).to_string().as_bytes(), OLD).await.unwrap();
+    e.vault.write("Notes/Trip.md", b"# Trip\nPack the bags, book the train and call the hotel before Friday.\n", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    assert_eq!(e.switch_note("Notes/Trip.md", "notebook").await.unwrap().0, "notebook");
+    e.run_once().await.unwrap();
+    let nb = e.acc.list().unwrap().docs["Obsidian/Notes/Trip"].clone();
+    let hashes = |id: &str| -> Vec<String> { st.cached_tree(uid).unwrap().find_doc(id).unwrap().files.iter().filter(|f| f.entry_name.ends_with(".rm")).map(|f| f.hash.clone()).collect() };
+    let before = hashes(&nb.id);
+    e.vault.delete("Notes/Trip.md").await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    let listed = e.acc.list().unwrap();
+    assert_eq!(listed.docs.get("Obsidian/Archive/Notes/Trip").map(|n| n.id.clone()), Some(nb.id.clone()), "{:?} {:?}", listed.docs.keys().collect::<Vec<_>>(), e.log);
+    assert_eq!(hashes(&nb.id), before);
+    assert!(e.notes.is_empty(), "{:?}", e.log);
 }

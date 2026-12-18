@@ -249,6 +249,50 @@ impl Engine {
         Ok(())
     }
 
+    /// A note renamed or moved in the vault arrives as a note that is gone and a new one (LiveSync carries it so).
+    /// When a new note holds what exactly one note that is gone held, the record moves to it, and so does the
+    /// document on the reMarkable with everything written on it, instead of a removal and a fresh copy.
+    async fn follow_renames(&mut self, wanted: &BTreeMap<String, String>) {
+        let gone: Vec<String> = self.notes.iter().filter(|(r, k)| !k.dropped && !self.exists(r)).map(|(r, _)| r.clone()).collect();
+        if gone.is_empty() {
+            return;
+        }
+        let fresh: Vec<String> = wanted.keys().filter(|r| !self.notes.contains_key(*r)).cloned().collect();
+        let mut taken: Vec<String> = Vec::new();
+        for new in fresh {
+            let Ok(h) = self.note_hash(&new).await else { continue };
+            let same: Vec<&String> = gone.iter().filter(|g| !taken.contains(g) && self.notes.get(*g).is_some_and(|k| k.hash == h)).collect();
+            // two notes that are gone held the same: which one this is cannot be told
+            let [old] = same[..] else { continue };
+            let old = old.clone();
+            let Some(mut k) = self.notes.remove(&old) else { continue };
+            taken.push(old.clone());
+            let at = k.id.as_ref().and_then(|id| self.listing.docs.iter().find(|(_, n)| &n.id == id).map(|(p, _)| p.clone())).or_else(|| Some(k.path.clone()).filter(|p| self.listing.docs.contains_key(p)));
+            let to = join(&join(SEND_ROOT, &wanted[&new]), stem_of(&new));
+            let mut said = "its document on the reMarkable stays where it is".to_string();
+            if let Some(at) = at {
+                // only a document still where it was sent follows the note; one moved on the reMarkable stays
+                if at == k.path && at != to && !self.listing.docs.contains_key(&to) {
+                    match self.acc.move_doc(&mut self.listing, &at, &to) {
+                        Ok(()) => {
+                            k.path = to.clone();
+                            said = format!("its document on the reMarkable is now {to}, with what is written on it");
+                        }
+                        Err(e) => said = format!("its document on the reMarkable could not be renamed ({e})"),
+                    }
+                } else {
+                    k.path = at;
+                }
+            }
+            if let Some(text) = self.notes.text.remove(&old) {
+                self.notes.text.insert(new.clone(), text);
+            }
+            self.notes.insert(new.clone(), k);
+            self.say(format!("Send: {new}: renamed from {old}; {said}"));
+            self.save_state();
+        }
+    }
+
     /// Flow 2: sends, updates and archives the notes of the chosen vault folders.
     pub async fn send_notes(&mut self) -> Result<()> {
         let folders = self.vault_folders();
@@ -275,6 +319,7 @@ impl Engine {
                 wanted.insert(p, folder.clone());
             }
         }
+        self.follow_renames(&wanted).await;
         let docs_by_id: HashMap<String, String> = self.listing.docs.iter().map(|(p, n)| (n.id.clone(), p.clone())).collect();
         for (rel, folder) in wanted.clone() {
             let res: Result<()> = async {
@@ -346,7 +391,7 @@ impl Engine {
             let path = known.path.clone();
             let res: Result<()> = async {
                 if !self.exists(&rel) {
-                    // deleted in the vault: deleted for good, on the reMarkable and on this server
+                    // deleted in the vault: its document leaves the reMarkable as any removed document does
                     let label = format!("{} on the reMarkable (the note {rel} is gone)", if path.is_empty() { &rel } else { &path });
                     self.plan_removal(format!("copy:{rel}"), label, Removal::Copy { rel: rel.clone(), path: path.clone() });
                 } else {
