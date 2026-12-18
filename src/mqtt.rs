@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 const MAX_PACKET: usize = 1 << 20;
 const OUT_QUEUE: usize = 256;
 /// Connections at once, signed in or not: what a Pi carries without trouble (a tablet and a browser per account).
-const MAX_CONNECTIONS: usize = 256;
+pub(crate) const MAX_CONNECTIONS: usize = 256;
 /// Signed-in connections of one account at once.
 const MAX_PER_ACCOUNT: usize = 16;
 
@@ -256,19 +256,32 @@ pub fn loopback_warning(tls: bool, address: std::net::IpAddr) -> Option<String> 
 }
 
 impl Broker {
-    /// Listens for raw MQTT on `address`:`port`, with TLS when a config is given.
-    pub async fn listen(self: Arc<Self>, address: std::net::IpAddr, port: &str, tls: Option<Arc<rustls::ServerConfig>>) -> Result<()> {
+    /// Listens for raw MQTT on `address`:`port`, with TLS when a config is given, and says where. A connection takes
+    /// its slot (`limits`: all of them, per address, loopback's own) as it comes, before its TLS handshake, which has
+    /// `limits.header_read` to end.
+    pub async fn listen(self: Arc<Self>, address: std::net::IpAddr, port: &str, tls: Option<Arc<rustls::ServerConfig>>, limits: &crate::listen::Limits, is_proxy: crate::listen::IsProxy) -> Result<std::net::SocketAddr> {
         let port: u16 = port.parse().with_context(|| format!("invalid MQTT_PORT {port:?}"))?;
         let listener = tokio::net::TcpListener::bind((address, port)).await?;
-        tracing::info!("MQTT TCP listener ({}) on {address}:{port}", listener_kind(tls.is_some(), address));
+        let bound = listener.local_addr()?;
+        tracing::info!("MQTT TCP listener ({}) on {bound}", listener_kind(tls.is_some(), address));
         let acceptor = tls.map(tokio_rustls::TlsAcceptor::from);
+        let slots = crate::listen::Slots::new("MQTT", limits, is_proxy);
+        let handshake = limits.header_read;
         tokio::spawn(async move {
             loop {
                 let Ok((sock, peer)) = listener.accept().await else { continue };
+                let slot = match slots.admit(peer.ip()) {
+                    Ok(s) => s,
+                    Err(why) => {
+                        slots.log_refusal(peer.ip(), why);
+                        continue;
+                    }
+                };
                 let (broker, acceptor) = (self.clone(), acceptor.clone());
                 tokio::spawn(async move {
+                    let _slot = slot;
                     let transport = match acceptor {
-                        Some(a) => match tokio::time::timeout(Duration::from_secs(15), a.accept(sock)).await {
+                        Some(a) => match tokio::time::timeout(handshake, a.accept(sock)).await {
                             Ok(Ok(s)) => Transport::Stream(Box::new(s)),
                             _ => return,
                         },
@@ -280,7 +293,7 @@ impl Broker {
                 });
             }
         });
-        Ok(())
+        Ok(bound)
     }
 
     async fn read_connect(&self, t: &mut Transport, buf: &mut BytesMut) -> Result<Connect> {
