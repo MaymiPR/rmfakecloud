@@ -339,7 +339,7 @@ jobs:
       - name: Lint and render
         run: |
           # helm, kind and kubectl come with the runner image
-          helm lint --strict helm --set rmfakecloud.jwt_secret_key=ci-only
+          helm lint --strict helm --set rmfakecloud.jwt_secret_key=ci-only-key-of-at-least-thirty-two-bytes
           # Each render is captured before grep -q reads it, so grep can't end helm early under pipefail (SC2337).
           out=$(helm template t helm --set persistence.enabled=false)
           grep -q "emptyDir: {}" <<< "$out"
@@ -353,7 +353,7 @@ jobs:
 
       - name: Install the chart
         run: |
-          helm install rmfakecloud helm --set rmfakecloud.jwt_secret_key=ci-only-key --set rmfakecloud.rm_https_cookie=true \
+          helm install rmfakecloud helm --set rmfakecloud.jwt_secret_key=ci-only-key-of-at-least-thirty-two-bytes --set rmfakecloud.rm_https_cookie=true \
             --wait --timeout 5m
           helm test rmfakecloud --logs
           kubectl exec deploy/rmfakecloud -- /rmfakecloud-rs setuser -u tester -p CHANGE_ME_ci_only -a

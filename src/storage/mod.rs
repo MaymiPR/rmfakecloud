@@ -522,7 +522,7 @@ pub(crate) mod testutil {
 
     pub fn storage() -> (tempfile::TempDir, Storage) {
         let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("JWT_SECRET_KEY", "secret");
+        std::env::set_var("JWT_SECRET_KEY", "a test key of at least thirty-two bytes");
         let mut cfg = Config::from_env().unwrap();
         cfg.data_dir = dir.path().to_path_buf();
         cfg.storage_url = "http://localhost".into();
