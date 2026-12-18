@@ -40,7 +40,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 49;
+pub const DISPATCHER_VERSION: u32 = 51;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -75,8 +75,10 @@ pub const DISPATCHER_VERSION: u32 = 49;
 /// unlinks only when the other keys were written whole, and 45 takes a newer dispatcher over the link's own key, so
 /// Link again needs no password, and 46 refuses a word of the command that is not plain or an extra word before
 /// anything runs, and 49 says the Rust proxy and triple-tap by their own files and status lines, and never runs the
-/// Go proxy's installer or the shell triple-tap over them.
-pub const CURRENT_DISPATCHER: u32 = 49;
+/// Go proxy's installer or the shell triple-tap over them, and 51 reads the room left in df's POSIX form from the
+/// right (BusyBox wraps a long device name, which made every put back refuse with 0 MB free) and takes a size of at
+/// most 12 digits, so its arithmetic cannot overflow.
+pub const CURRENT_DISPATCHER: u32 = 51;
 
 /// From dispatcher 45 the dispatcher replaces itself with a newer one sent over the link's key (`dispatcher-put`).
 pub const DISPATCHER_PUT: u32 = 45;
@@ -233,6 +235,8 @@ const SSH_SERVER: &str = "SSH-2.0-dropbear";
 const CONNECT: Duration = Duration::from_secs(5);
 /// The longest an action may take: the proxy's installer makes certificates and restarts the interface.
 const ACTION: Duration = Duration::from_secs(180);
+/// The longest a transfer may go without a byte moving: the tablet stopped reading or sending.
+pub(crate) const STALL: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(120) };
 
 /// Where an action may write on the tablet: under these folders, or these exact files. Outside /home/root only the
 /// cloud proxy's installer writes, run by Pair and Re-apply, and only these: the hosts file, the proxy's service, its
@@ -997,7 +1001,8 @@ impl Conn {
 
     pub async fn key(&mut self, key: &PrivateKey) -> Result<(), LinkError> {
         let with_alg = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key.clone()), None);
-        match self.handle.authenticate_publickey("root", with_alg).await {
+        let said = tokio::time::timeout(CONNECT * 2, self.handle.authenticate_publickey("root", with_alg)).await.map_err(|_| LinkError::Unreachable)?;
+        match said {
             Ok(r) if r.success() => Ok(()),
             Ok(_) if self.locked => Err(LinkError::Locked),
             Ok(_) => Err(LinkError::KeyRefused),
@@ -1060,7 +1065,20 @@ impl Conn {
             }
             ch.eof().await.map_err(failed)?;
             let (mut err, mut code) = (Vec::new(), None);
-            while let Some(msg) = ch.wait().await {
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            let mut moved = tokio::time::Instant::now();
+            loop {
+                let msg = tokio::select! {
+                    msg = ch.wait() => msg,
+                    _ = tick.tick() => {
+                        if moved.elapsed() >= STALL {
+                            return Err(LinkError::Failed(format!("the tablet stopped sending for {} seconds", STALL.as_secs())));
+                        }
+                        continue;
+                    }
+                };
+                let Some(msg) = msg else { break };
+                moved = tokio::time::Instant::now();
                 match msg {
                     ChannelMsg::Data { data } => {
                         if progress.load(std::sync::atomic::Ordering::Relaxed) + data.len() as u64 > most {
@@ -1083,25 +1101,79 @@ impl Conn {
         busy(tokio::time::timeout(limit, work).await.map_err(|_| LinkError::Failed("the tablet did not answer in time".into()))??)
     }
 
-    /// Runs one of the link's commands with a file on its standard input, sent as it is read (a restore).
+    /// Runs one of the link's commands with a file on its standard input, sent as it is read.
     pub async fn run_from(&mut self, command: &str, source: tokio::fs::File, limit: Duration) -> Result<Output, LinkError> {
+        self.run_sending(command, source, &std::sync::atomic::AtomicU64::new(0), || {}, limit, limit).await
+    }
+
+    /// Runs one of the link's commands with a file on its standard input, sent as it is read, while its answer is
+    /// read: a command that ends before it has read everything (a refusal) ends this with what it said, instead of
+    /// leaving the send waiting for room the tablet never gives. `progress` counts the bytes sent and `sent` is
+    /// called once all are; the send fails when no byte moves for `STALL`, the answer after it when none comes in
+    /// `after`, and the whole in `limit`.
+    pub async fn run_sending(&mut self, command: &str, mut source: tokio::fs::File, progress: &std::sync::atomic::AtomicU64, sent: impl FnOnce(), after: Duration, limit: Duration) -> Result<Output, LinkError> {
+        use std::sync::atomic::Ordering::Relaxed;
+        use tokio::io::AsyncReadExt;
+        use tokio::time::Instant;
         let failed = |e: russh::Error| LinkError::Failed(format!("SSH: {e}"));
         let work = async {
-            let mut ch = self.handle.channel_open_session().await.map_err(failed)?;
+            let ch = self.handle.channel_open_session().await.map_err(failed)?;
             ch.exec(true, command).await.map_err(failed)?;
-            ch.data(source).await.map_err(failed)?;
-            ch.eof().await.map_err(failed)?;
+            let (mut read, write) = ch.split();
+            let mut sent = Some(sent);
+            let send = async {
+                let mut buf = vec![0u8; 1 << 16];
+                loop {
+                    let n = source.read(&mut buf).await.map_err(|e| LinkError::Failed(format!("cannot read what is sent: {e}")))?;
+                    if n == 0 {
+                        break;
+                    }
+                    write.data_bytes(bytes::Bytes::copy_from_slice(&buf[..n])).await.map_err(failed)?;
+                    progress.fetch_add(n as u64, Relaxed);
+                }
+                if let Some(f) = sent.take() {
+                    f();
+                }
+                write.eof().await.map_err(failed)
+            };
+            tokio::pin!(send);
             let (mut out, mut err, mut code) = (Vec::new(), Vec::new(), None);
-            while let Some(msg) = ch.wait().await {
-                match msg {
-                    ChannelMsg::Data { data } if out.len() < 1 << 16 => out.extend_from_slice(&data),
-                    ChannelMsg::ExtendedData { data, ext: 1 } if err.len() < 1 << 16 => err.extend_from_slice(&data),
-                    ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
-                    _ => {}
+            let mut sending = true;
+            // a send that failed: the answer is still read for a moment, since the tablet's reason says more
+            let mut send_error = None;
+            let (mut seen, mut moved) = (progress.load(Relaxed), Instant::now());
+            let mut answer_by = None;
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tokio::select! {
+                    done = &mut send, if sending => {
+                        sending = false;
+                        answer_by = Some(Instant::now() + if done.is_ok() { after } else { Duration::from_secs(2) });
+                        send_error = done.err();
+                    }
+                    msg = read.wait() => match msg {
+                        Some(ChannelMsg::Data { data }) if out.len() < 1 << 16 => out.extend_from_slice(&data),
+                        Some(ChannelMsg::ExtendedData { data, ext: 1 }) if err.len() < 1 << 16 => err.extend_from_slice(&data),
+                        Some(ChannelMsg::ExitStatus { exit_status }) => code = Some(exit_status),
+                        Some(_) => {}
+                        None => break,
+                    },
+                    _ = tick.tick() => {
+                        if sending {
+                            let now = progress.load(Relaxed);
+                            if now != seen {
+                                (seen, moved) = (now, Instant::now());
+                            } else if moved.elapsed() >= STALL {
+                                return Err(LinkError::Failed(format!("the tablet stopped taking what is sent for {} seconds", STALL.as_secs())));
+                            }
+                        } else if answer_by.is_some_and(|t| Instant::now() >= t) {
+                            return Err(send_error.take().unwrap_or_else(|| LinkError::Failed("the tablet did not answer in time".into())));
+                        }
+                    }
                 }
             }
             if code.is_none() {
-                return Err(LinkError::Dropped);
+                return Err(send_error.unwrap_or(LinkError::Dropped));
             }
             let stdout = String::from_utf8_lossy(&out).into_owned();
             Ok(Output { code, data: out, stdout, stderr: String::from_utf8_lossy(&err).into_owned() })
@@ -1110,7 +1182,7 @@ impl Conn {
     }
 
     pub async fn close(self) {
-        let _ = self.handle.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+        let _ = tokio::time::timeout(CONNECT, self.handle.disconnect(russh::Disconnect::ByApplication, "", "en")).await;
     }
 }
 
