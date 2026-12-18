@@ -40,7 +40,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 46;
+pub const DISPATCHER_VERSION: u32 = 49;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -74,8 +74,9 @@ pub const DISPATCHER_VERSION: u32 = 46;
 /// and 43 gives back the paste command's one-time secret, which proves the tablet before its key is trusted, and 44
 /// unlinks only when the other keys were written whole, and 45 takes a newer dispatcher over the link's own key, so
 /// Link again needs no password, and 46 refuses a word of the command that is not plain or an extra word before
-/// anything runs.
-pub const CURRENT_DISPATCHER: u32 = 46;
+/// anything runs, and 49 says the Rust proxy and triple-tap by their own files and status lines, and never runs the
+/// Go proxy's installer or the shell triple-tap over them.
+pub const CURRENT_DISPATCHER: u32 = 49;
 
 /// From dispatcher 45 the dispatcher replaces itself with a newer one sent over the link's key (`dispatcher-put`).
 pub const DISPATCHER_PUT: u32 = 45;
@@ -509,6 +510,15 @@ impl Action {
             Action::InstallObsidian => Some("obsidian"),
             Action::InstallPaprika => Some("paprika"),
             Action::InstallConverter => Some("converter"),
+            _ => None,
+        }
+    }
+
+    /// The piece whose Go or shell original this action installs: refused where a Rust tool does that piece's work.
+    pub fn over_rust(self) -> Option<&'static str> {
+        match self {
+            Action::Pair | Action::Reapply => Some("proxy"),
+            Action::InstallTripletap => Some("tripletap"),
             _ => None,
         }
     }
@@ -1708,6 +1718,13 @@ impl Links {
                 let had = pieces(&mut conn).await?;
                 if pieces::states(&had, dispatcher).get(piece).is_some_and(|p| p.state == "changed") {
                     return Err(LinkError::Refused("it was changed on the tablet: Reinstall replaces it".into()));
+                }
+            }
+            // the Go proxy's installer and the shell triple-tap never go over the Rust tool that took their place
+            if let (Some(piece), true) = (action.over_rust(), dispatcher >= PIECES_DISPATCHER) {
+                let had = pieces(&mut conn).await?;
+                if let Some(tool) = pieces::rust_tool(&had, piece) {
+                    return Err(LinkError::Refused(format!("the tablet runs {tool}, which this server does not replace with the original")));
                 }
             }
             match action {

@@ -100,15 +100,17 @@ fn b64() -> base64::engine::GeneralPurpose {
 impl Vault {
     /// Opens the vault's database. With encryption on, reads the vault's salt (made by LiveSync, or here when the
     /// database is new) and derives the key once.
-    pub async fn open(settings: Settings) -> Result<Vault> {
+    ///
+    /// `reach` is what the account may reach: only an administrator's vault may be in the server's own network. The
+    /// address is checked before anything is sent, and again for every name resolved and every redirect.
+    pub async fn open(settings: Settings, reach: crate::integrations::net::Reach) -> Result<Vault> {
+        crate::integrations::net::check_url(&settings.couchdb_uri, reach)?;
         let db = format!(
             "{}/{}",
             settings.couchdb_uri.trim_end_matches('/'),
             urlencoding::encode(&settings.couchdb_dbname)
         );
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(60))
-            .build()?;
+        let http = crate::integrations::net::client(false, reach, std::time::Duration::from_secs(60))?;
         let mut v = Vault {
             http,
             db,
@@ -667,6 +669,26 @@ fn split_text(text: &str, max: usize) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// A vault in the server's own network opens for an administrator and is refused for any other account, before
+    /// a request is sent and whatever the address is written as.
+    #[tokio::test]
+    async fn only_an_administrator_s_vault_may_be_in_the_server_s_network() {
+        use crate::integrations::net::Reach;
+        let url = super::super::fakecouch::start().await;
+        let db = format!("reach-{}", uuid::Uuid::new_v4().simple());
+        reqwest::Client::new().put(format!("{url}/{db}")).basic_auth("admin", Some("admin")).send().await.unwrap();
+        reqwest::Client::new().put(format!("{url}/{db}/obsydian_livesync_version")).basic_auth("admin", Some("admin")).json(&json!({"version": 12, "type": "versioninfo"})).send().await.unwrap();
+        let s = Settings { couchdb_uri: url.clone(), couchdb_user: "admin".into(), couchdb_password: "admin".into(), couchdb_dbname: db, ..Default::default() };
+        let mut admin = crate::user::User::new("owner", "pw").unwrap();
+        admin.is_admin = true;
+        let guest = crate::user::User::new("guest", "pw").unwrap();
+        assert!(Vault::open(s.clone(), Reach::of(&admin)).await.is_ok(), "an administrator's vault on the server's network opens");
+        let by_address = Vault::open(s.clone(), Reach::of(&guest)).await;
+        assert!(by_address.is_err(), "another account's is refused");
+        let by_name = Vault::open(Settings { couchdb_uri: url.replace("127.0.0.1", "localhost"), ..s }, Reach::of(&guest)).await;
+        assert!(by_name.is_err(), "by name too");
+    }
+
     /// A file whose document cannot be read is not taken for a file that is gone: the listing and the change feed
     /// stop with its name. The feed brings the changed files without their documents in it.
     #[tokio::test]
@@ -677,7 +699,7 @@ mod tests {
         // as LiveSync marks a database it sets up
         reqwest::Client::new().put(format!("{url}/{db}/obsydian_livesync_version")).basic_auth("admin", Some("admin")).json(&json!({"version": 12, "type": "versioninfo"})).send().await.unwrap();
         let s = Settings { couchdb_uri: url, couchdb_user: "admin".into(), couchdb_password: "admin".into(), couchdb_dbname: db, encrypt: true, passphrase: "vault-pass".into(), use_path_obfuscation: true, e2ee_algorithm: "v2".into(), ..Default::default() };
-        let v = Vault::open(s).await.unwrap();
+        let v = Vault::open(s, crate::integrations::net::Reach::ANY).await.unwrap();
         v.write("Notes/Good.md", b"good", 1_700_000_000_000).await.unwrap();
         let (files, since) = v.list().await.unwrap();
         assert_eq!(files.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["Notes/Good.md"]);
@@ -763,7 +785,7 @@ mod tests {
             e2ee_algorithm: "v2".into(),
             ..Default::default()
         };
-        let v = Vault::open(s).await.unwrap();
+        let v = Vault::open(s, crate::integrations::net::Reach::ANY).await.unwrap();
         v.write(
             "From rmfakecloud/Note.md",
             "# From the server ✔\n".as_bytes(),

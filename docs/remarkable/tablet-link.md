@@ -92,8 +92,8 @@ Each action first says what it reads and writes, and runs only once that is conf
 | **Pair** | For a tablet added with **Add a tablet**: the patches and their `config.qml`, a pairing code into `/home/root/.config/homecloud/pair-code`, the cloud proxy's installer, then the installer run (below) |
 | **Re-apply** | Runs the cloud proxy's installer again, after a software update replaced the hosts file and the trust store |
 | **Install patches** | Writes this server's two interface patches (the Home cloud page with **Archive to server**, and pairing) into `/home/root/xovi/exthome/qt-resource-rebuilder/` and their own settings into `/home/root/.config/homecloud/config.qml` (0600): this server's address and a new token for the tablet, then asks whether to restart the interface, which loads them. The token is good for the Home cloud page and **Archive to server** only; the server keeps only its sha256, the one before stops working, it stops working when the tablet is removed from the account, and **Unlink** deletes the file |
-| **Fetch fonts** | Reads the tablet's interface (`/usr/bin/xochitl`, about 25 MB) into memory, takes the fonts out of its Qt resources and keeps each one typed text uses in this server's fonts folder, as **Users and server**, **Fonts** does; the program itself is never written or logged. A program whose resources are laid out otherwise is refused. Nothing on the tablet changes |
-| **Fetch templates** | Reads the tablet's page templates (`/usr/share/remarkable/templates/*.template`) and keeps each valid one in this server's templates folder, as **Users and server**, **Page templates** does. Nothing on the tablet changes |
+| **Fetch fonts** | Reads the tablet's interface (`/usr/bin/xochitl`, about 25 MB) into memory, takes the fonts out of its Qt resources and keeps each one typed text uses in this server's fonts folder, as **Users and server**, **Fonts and templates** does; the program itself is never written or logged. A program whose resources are laid out otherwise is refused. Nothing on the tablet changes |
+| **Fetch templates** | Reads the tablet's page templates (`/usr/share/remarkable/templates/*.template`) and keeps each valid one in this server's templates folder, as **Users and server**, **Fonts and templates** does. Nothing on the tablet changes |
 | **Install triple-tap** | Installs [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) v1.1.1 (GPL-3.0): pressing the power button three times starts xovi again, so the mods come back. Its files are downloaded from the pinned commit, each checked against its sha256 by this server and again by the dispatcher, into `/home/root/xovi-tripletap/`; its own `enable.sh` then copies `/etc/systemd/system/xovi-tripletap.service` and enables it, Vellum's mount-restore makes the system partition read-only again, and xovi's start loads the mods. The tablet's page shows its version once installed |
 | **Turn off** / **Turn on** (OS, **Automatic updates**) | Keeps a copy of `/home/root/.config/remarkable/xochitl.conf` in `/home/root/.homecloud/backup/` (the five newest stay), then stops the interface under the guard, writes the file with only its `AutoUpdate=` line under `[General]` changed (beside it, then renamed over it, after what the interface wrote on its way out; refused before anything stops when the file has no `[General]`), stops or starts `update-engine.service`, reads both back, and starts the interface again through xovi's start. The interface keeps its settings in memory, so it shows the new value only once it starts again; a change the file did not keep puts the copy back. Refused while the interface fails by itself. Nothing is disabled or enabled, so `/etc` is not written: the line lasts, and the service runs again after the tablet restarts, as with the tablet's own switch. It runs only on the owner's press, once confirmed |
 | **Unlink** | Takes the key off the tablet (see below) |
@@ -175,6 +175,16 @@ the sha256 of the piece's main file on the tablet (triple-tap's version, the dis
 | **Installed** (green), *version* | none | the tablet has the pinned one |
 | **Update** (yellow), *installed* to *pinned* | **Update** | the tablet has a version this server pinned before |
 | **Changed** (yellow) | **Reinstall** | the file matches no pin this server ever had: it was changed by hand. Reinstall asks first; the server refuses to replace it otherwise |
+
+The owner's Rust tools take the place of the Go proxy and the shell triple-tap where they are installed:
+[rmfakecloud-proxy-rs](https://github.com/MaymiPR/rmfakecloud-proxy-rs) and
+[xovi-tripletap-rs](https://github.com/MaymiPR/xovi-tripletap-rs). The dispatcher knows each by its own files (the
+proxy's `/home/root/rmfakecloud/proxy.yml` beside its program, which the Go installer never writes; triple-tap's
+program `/home/root/xovi-tripletap/xovi-tripletap`, which the shell version does not have) and reads its version from
+its `status` line. Its row says **Installed** at that version with no button, and **Re-apply**, **Pair** and
+**Install triple-tap** are refused there, by the server and again by the dispatcher, so the Go installer and the shell
+triple-tap never replace them. When its status line says `repair=needed` after a software update, the row says to run
+the tool's own `repair` on the tablet.
 
 While an update waits, a small dot marks the tablet's row in **Devices** and the integration's entry under
 **Integrations**.

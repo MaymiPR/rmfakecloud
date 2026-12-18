@@ -345,8 +345,16 @@ impl Manager {
                         let due = r.beat.lock().unwrap().is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
                         if !url.is_empty() && due {
                             *r.beat.lock().unwrap() = Some(std::time::Instant::now());
+                            let reach = reach(&self.st, &r.uid);
                             tokio::spawn(async move {
-                                if let Err(e) = reqwest::Client::new().get(&url).timeout(Duration::from_secs(10)).send().await {
+                                // the address is the account's to set: it is held to what the account may reach.
+                                // It is left out of the log: it can hold a key of the service it reports to
+                                let sent = async {
+                                    crate::integrations::net::check_url(&url, reach)?;
+                                    crate::integrations::net::client(false, reach, Duration::from_secs(10))?.get(&url).send().await.map_err(|e| anyhow::anyhow!("{}", e.without_url()))?;
+                                    anyhow::Ok(())
+                                };
+                                if let Err(e) = sent.await {
                                     tracing::warn!("obsidian: the heartbeat address did not answer: {e}");
                                 }
                             });
@@ -520,7 +528,7 @@ async fn connect(State(app): State<S>, web: Web, body: Bytes) -> Response {
         link.couchdb_uri = address.to_string();
     }
     // the vault must open before anything is saved
-    if let Err(e) = vault::Vault::open(link.clone()).await {
+    if let Err(e) = vault::Vault::open(link.clone(), reach(&app.st, &web.uid)).await {
         return err(StatusCode::BAD_GATEWAY, format!("{e:#}"));
     }
     let m = &app.obsidian;
@@ -727,6 +735,18 @@ async fn action(State(app): State<S>, web: Web, body: Bytes) -> Response {
     }
 }
 
+/// What the account `uid` may reach with an address it typed (the vault's database, the heartbeat): the server's own
+/// network only as an administrator. The tests' accounts run their vault on this machine.
+pub(crate) fn reach(st: &crate::storage::Storage, uid: &str) -> crate::integrations::net::Reach {
+    #[cfg(test)]
+    {
+        let _ = (st, uid);
+        crate::integrations::net::Reach::ANY
+    }
+    #[cfg(not(test))]
+    st.get_user(uid).map(|u| crate::integrations::net::Reach::of(&u)).unwrap_or(crate::integrations::net::Reach::PUBLIC)
+}
+
 #[derive(Deserialize)]
 struct Heartbeat {
     url: String,
@@ -741,6 +761,11 @@ async fn put_heartbeat(State(app): State<S>, web: Web, body: Bytes) -> Response 
     let url = h.url.trim().to_string();
     if !url.is_empty() && !(url.starts_with("http://") || url.starts_with("https://")) {
         return err(StatusCode::BAD_REQUEST, "the address starts with http:// or https://");
+    }
+    if !url.is_empty() {
+        if let Err(e) = crate::integrations::net::check_url(&url, reach(&app.st, &web.uid)) {
+            return err(StatusCode::BAD_REQUEST, e);
+        }
     }
     let m = &app.obsidian;
     let Some(mut cfg) = m.config(&web.uid) else { return err(StatusCode::CONFLICT, "Obsidian is not set up") };
