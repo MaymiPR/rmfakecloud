@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C3 notes · rmfakecloud</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="ui.css">
+<style>
+  .doc { max-width: var(--w-read); margin: 0 auto; padding: var(--s-8) var(--s-4) var(--s-10); }
+  .doc h1 { font-size: var(--fs-2xl); margin: 0 0 var(--s-2); }
+  .doc h2 { margin-top: var(--s-8); }
+  .doc li { margin: 6px 0; }
+  .doc .group { padding: var(--s-4) var(--s-5); }
+  .nw { display: flex; gap: var(--s-3); padding: var(--s-4) 0; border-top: 1px solid var(--c-line); }
+  .nw:first-child { border-top: 0; padding-top: 0; }
+  .nw .main { flex: 1; min-width: 0; }
+  .nw h3 { margin: 0 0 4px; font-size: var(--fs-md); }
+  .nw p { margin: 0 0 6px; color: var(--c-muted); }
+</style>
+</head>
+<body>
+<main class="doc">
+  <a class="back" href="README.md">About these pages</a>
+  <h1>C round three</h1>
+  <p class="lead">Direction C, completed: every page and state the site has, a pass on the craft, six new ideas you can refuse one by one, and a spec to build it from.</p>
+  <p><a class="btn primary" href="app.html#overview">Open it</a> <a class="btn" href="spec.html">The spec</a> <a class="btn" href="checklist.html">The checklist</a> <a class="btn" href="glance.html">Glance</a> <a class="btn quiet" href="signin.html">Sign in</a></p>
+  <p class="faint">The Prototype button at the bottom right switches the state (busy, needs you, away, empty, loading, error), the tablet, who is signed in, and light or dark.</p>
+
+  <h2>What is new since round two</h2>
+  <div class="group"><ul style="margin:0;padding-left:18px">
+    <li><b>Complete.</b> Every line of the inventory is here and ticked in the <a href="checklist.html">checklist</a>, each with the state that shows it. Documents, Archive, Trash, Activity, every connection, users, server, drawing pages, devices and apps are now full pages.</li>
+    <li><b>Every state on every page.</b> Busy, needs you, away, empty, loading and error, plus two tablets and a person who is not an admin. A page a person may not see says so in one line.</li>
+    <li><b>One set of tokens.</b> Colours, type, spacing, corners and motion live in <code>tokens.css</code>; nothing in the pages uses a raw value. Dark and light come from the same names.</li>
+    <li><b>One icon set.</b> 52 line icons drawn on the same 24 grid with the same stroke, in <code>core.js</code>.</li>
+    <li><b>The action pattern everywhere</b>, including connections and settings: ask with what the tablet will do, run later when it can not now, progress in place, a result that stays.</li>
+    <li><b>Six new ideas</b>, below, each marked New.</li>
+    <li><b>The spec</b>: tokens, components with their states and when to use each, the words we use, where every old page went, and a build order.</li>
+  </ul></div>
+
+  <h2>New ideas: keep or refuse each</h2>
+  <div class="group">
+    <div class="nw"><span class="tag new">New</span><div class="main"><h3>What happened</h3><p>A timeline on the tablet's Overview: each event with its plain cause ("Restarted its app, because Bookmarks was updated"). It answers "why did my tablet do that?" without a log.</p><a href="app.html#overview">See it</a></div></div>
+    <div class="nw"><span class="tag new">New</span><div class="main"><h3>Safe to do now?</h3><p>The line under the tablet's name says if now is a good time for changes. An action that can not run now (away, restarted too often, battery low) is not refused: it offers to run when it can, and the queue shows on the page with Cancel.</p><a href="app.html?st=need#tools">See it</a></div></div>
+    <div class="nw"><span class="tag new">New</span><div class="main"><h3>Update everything</h3><p>One plan for mods, extras and software: backup first, then each step, with the mods that stop working named before you start.</p><a href="app.html#overview">See it</a> (the last row on Overview)</div></div>
+    <div class="nw"><span class="tag new">New</span><div class="main"><h3>Health check</h3><p>One press reads the tablet and says in plain words what is wrong, with the one fix next to it.</p><a href="app.html?st=need#tools">See it</a></div></div>
+    <div class="nw"><span class="tag new">New</span><div class="main"><h3>Find anything</h3><p>Ctrl K or / opens one box for tablets, mods, documents, settings and actions.</p><a href="app.html#overview">Try it</a></div></div>
+    <div class="nw"><span class="tag new">New</span><div class="main"><h3>Glance</h3><p>A one-screen phone page to keep on the home screen: is all well, the one fix if not, Sync now and Back up now.</p><a href="glance.html">See it</a></div></div>
+  </div>
+
+  <h2>Decisions</h2>
+  <div class="group"><ul style="margin:0;padding-left:18px">
+    <li>Four places in the top bar: Tablet, Documents, Connections, Settings. On a phone they are the bottom bar.</li>
+    <li>The tablet has five tabs: Overview, Mods, Backups, Software, Tools. Mods is a tab of the tablet, because what fits depends on its software.</li>
+    <li>Overview: Needs you first as a list with a count (the same count is on Tablet in the top bar), then four tiles, then Update everything, then What happened.</li>
+    <li>Re-apply is now Reconnect. Packages are Mods. OS is Software. Optional pieces are Extras. The other slot is Your way back.</li>
+    <li>Fonts and Page templates are folders inside Mods; the copies the server draws with are Drawing pages under Settings.</li>
+    <li>Tables turn into cards on a phone, each value with its label. No page scrolls sideways at 390 px.</li>
+    <li>Dangerous actions are red only in the dialog's last button, never on the page. Delete is always a quiet button until then.</li>
+  </ul></div>
+
+  <h2>What was taken from the best</h2>
+  <div class="group"><ul style="margin:0;padding-left:18px">
+    <li><b>Phone and tablet settings</b> (iOS, Android): grouped rows with the value on the right, a chevron when it opens more, and a second line only when it helps.</li>
+    <li><b>Router and mesh apps</b> (Eero, UniFi): one big state on top ("All is well"), the one fix when it is not, then details.</li>
+    <li><b>Home Assistant</b>: repairs listed in one place with their fix; updates as a list with what changes.</li>
+    <li><b>Package stores</b> (Flathub, Homebrew, VS Code extensions): a preview with README, pictures and changelog; permissions and what it needs shown before install.</li>
+    <li><b>GitHub and Linear</b>: Ctrl K to find anything; quiet buttons until something is chosen; a selection bar for several items.</li>
+    <li><b>Time Machine and Synology</b>: backups as a list of dates with Put back on each; the next one said in words.</li>
+    <li><b>Material and Apple guidelines</b>: 4 px spacing, a type scale of six steps, 44 px touch targets, 4.5:1 contrast for all text.</li>
+  </ul></div>
+
+  <h2>Checked</h2>
+  <div class="group"><p style="margin:0">390, 768 and 1280 px; light and dark; every page in every state renders; no page scrolls sideways; every link inside goes somewhere; text contrast at least 4.5:1; focus is visible and dialogs give it back; no dashes in the text; only placeholder names and addresses (Paper Pro Move, 192.168.1.20, 192.0.2.10, you@example.com).</p></div>
+</main>
+<script>if (new URLSearchParams(location.search).has("light") || sessionStorage.getItem("c3theme") === "light") document.documentElement.dataset.theme = "light";</script>
+</body>
+</html>

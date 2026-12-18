@@ -1,0 +1,223 @@
+// The component set of docs/design/spec.html (Components): one of each, with its states. Pages build from these
+// instead of their own markup, so every page looks and behaves alike. The rules for when to use each are in the spec.
+import { Link } from "react-router-dom";
+import Icon from "../Icon";
+import Select from "../Select";
+import "./kit.css";
+
+export { Select };
+
+const cx = (...c) => c.filter(Boolean).join(" ");
+
+// A button. `variant`: primary (the one main action in view), quiet, danger (outlined on a page; `solid` only as the
+// last button of the dialog that confirms it). `small` inside rows. A button with only an icon needs `label`.
+export function Button({ variant, solid, small, icon, label, children, className, type = "button", ...rest }) {
+  return (
+    <button type={type} className={cx("btn", variant, solid && variant === "danger" && "primary", small && "small", !children && "icon", className)}
+      aria-label={!children ? label : undefined} title={!children ? label : undefined} {...rest}>
+      {icon && <Icon name={icon} />}{children}
+    </button>
+  );
+}
+
+// A link that looks like a button, for an action that only goes to another page.
+export function LinkButton({ to, variant, small, icon, children }) {
+  return <Link to={to} className={cx("btn", variant, small && "small")}>{icon && <Icon name={icon} />}{children}</Link>;
+}
+
+export const Group = ({ children, className }) => <div className={cx("k-group", className)}>{children}</div>;
+export const Label = ({ children }) => <div className="k-label">{children}</div>;
+
+// The head of a page: its title, one line on what it is for, and at most one main action.
+export function PageHead({ title, lead, children }) {
+  return (
+    <div className="k-pagehead">
+      <div><h1>{title}</h1>{lead && <p className="k-lead muted">{lead}</p>}</div>
+      {children}
+    </div>
+  );
+}
+
+// A row: icon, title, one second line, then a value (`meta`) or actions (children) on the right. With `to` it is a
+// folder row: the whole row opens a page and ends in a chevron. With `onClick` and no `to` the whole row is a button.
+export function Row({ icon, title, sub, who, meta, children, to, onClick, keep, className, ...rest }) {
+  const inner = (
+    <>
+      {icon && <span className="ri"><Icon name={icon} /></span>}
+      <div className="main">
+        {who && <div className="who">{who}</div>}
+        <div className="t">{title}</div>
+        {sub && <div className="s">{sub}</div>}
+      </div>
+      {meta && <div className="m">{meta}</div>}
+      {children && <div className="x">{children}</div>}
+      {(to || onClick) && <span className="k-chev"><Icon name="chev" /></span>}
+    </>
+  );
+  const cls = cx("k-row", keep && "keep", className);
+  if (to) return <Link to={to} className={cls} {...rest}>{inner}</Link>;
+  if (onClick) return <button type="button" className={cls} onClick={onClick} {...rest}>{inner}</button>;
+  return <div className={cls} {...rest}>{inner}</div>;
+}
+
+// A folder row: a row that opens a page of its own.
+export const FolderRow = (props) => <Row {...props} />;
+
+// A row that opens in place, for what most people never need. Never fold what needs the person.
+export function Fold({ icon, title, sub, meta, open, children }) {
+  return (
+    <details className="k-fold" open={open}>
+      <summary className="k-row">
+        {icon && <span className="ri"><Icon name={icon} /></span>}
+        <div className="main"><div className="t">{title}</div>{sub && <div className="s">{sub}</div>}</div>
+        {meta && <div className="m">{meta}</div>}
+        <span className="k-chev"><Icon name="chev" /></span>
+      </summary>
+      <div className={cx("k-inside", !icon && "flush")}>{children}</div>
+    </details>
+  );
+}
+
+// A tile: only on a tablet's Overview, one thing that can be well or not. `mood` colours its dot; `state` (need, bad,
+// away) its frame. The child is its one action, or its progress or result.
+export function Tile({ name, icon, mood, state, value, sub, children }) {
+  return (
+    <section className={cx("k-tile", state)} aria-label={name}>
+      <div className="k">{icon && <Icon name={icon} />}{name}{mood !== undefined && <StatusDot mood={mood} />}</div>
+      <div className="v">{value}</div>
+      {sub && <div className="s">{sub}</div>}
+      <div className="act">{children}</div>
+    </section>
+  );
+}
+export const Tiles = ({ children }) => <div className="k-tiles">{children}</div>;
+
+// Chips: filters that can be on together (`multi`, value is an array) or one of a few views.
+export function Chips({ options, value, onChange, multi, label }) {
+  const on = (v) => (multi ? (value || []).includes(v) : value === v);
+  const press = (v) => onChange(multi ? (on(v) ? value.filter((x) => x !== v) : [...(value || []), v]) : v);
+  return (
+    <div className="k-chips" role="group" aria-label={label}>
+      {options.map((o) => (
+        <button key={o.value} type="button" className={cx("k-chip", on(o.value) && "on")} aria-pressed={on(o.value)} onClick={() => press(o.value)}>
+          {o.label}{o.count !== undefined && <span className="n"> {o.count}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// A switch takes effect at once. If a change needs a confirm or a restart, it is a button instead.
+export function Switch({ checked, onChange, label, disabled }) {
+  return (
+    <label className="k-switch">
+      <input type="checkbox" role="switch" checked={!!checked} disabled={disabled} aria-label={label} onChange={(e) => onChange(e.target.checked)} />
+      <span />
+    </label>
+  );
+}
+
+export function Check({ checked, onChange, label }) {
+  return <input type="checkbox" className="k-check" checked={!!checked} aria-label={label} onChange={(e) => onChange(e.target.checked)} />;
+}
+
+export function Star({ on, onChange, label }) {
+  return (
+    <button type="button" className={cx("k-star", on && "on")} aria-pressed={!!on} aria-label={label} onClick={() => onChange(!on)}>
+      {on ? "★" : "☆"}
+    </button>
+  );
+}
+
+// A dot and a word, for a thing's state. Colour never comes without the word. `mood`: ok, busy, warn, bad or none.
+export const StatusDot = ({ mood }) => <span className={cx("k-dot", mood)} aria-hidden="true" />;
+export const Status = ({ mood, children }) => <span className="k-status"><StatusDot mood={mood} />{children}</span>;
+
+// A word in a box, for a kind or a count. `kind`: accent, warn, bad or new.
+export const Tag = ({ kind, children }) => <span className={cx("k-tag", kind)}>{children}</span>;
+
+// Progress where the action started: the step in words, a bar (indeterminate without `pct`), and the steps below
+// when there are several.
+export function Progress({ step, pct, steps, at = 0, detail, time }) {
+  const known = typeof pct === "number";
+  return (
+    <div className="k-progress" role="status" aria-live="polite">
+      <div className="top"><span>{step}</span>{known && <span className="pct">{Math.round(pct)}%</span>}</div>
+      <div className={cx("k-bar", !known && "indet")}><i style={known ? { width: `${pct}%` } : undefined} /></div>
+      {(detail || time) && <div className="detail"><span>{detail}</span><span>{time}</span></div>}
+      {steps && steps.length > 1 && (
+        <ul className="k-steps">{steps.map((s, k) => <li key={s} className={k < at ? "done" : k === at ? "now" : ""}>{s}</li>)}</ul>
+      )}
+    </div>
+  );
+}
+
+// The line that stays after an action: what happened, and the next step if there is one (children).
+export function Result({ failed, title, sub, children }) {
+  return (
+    <div className={cx("k-result", failed && "failed")} role={failed ? "alert" : "status"}>
+      <span className="tick"><Icon name={failed ? "x" : "check"} /></span>
+      <div className="main"><b>{title}</b>{sub && <div className="muted">{sub}</div>}</div>
+      {children}
+    </div>
+  );
+}
+
+// A state of the whole page, at most one, at the top, with its one action. `kind`: warn, bad or info.
+export function Notice({ kind, icon, children, action }) {
+  return (
+    <div className={cx("k-notice", kind)} role={kind === "bad" ? "alert" : undefined}>
+      <Icon name={icon || (kind === "info" ? "info" : "alert")} />
+      <div className="main">{children}</div>
+      {action}
+    </div>
+  );
+}
+
+// "What the tablet will do": the grey line of a dialog. `warn` when it says why it can not run now.
+export function What({ icon = "tablet", warn, children }) {
+  return <div className={cx("k-what", warn && "warn")}><Icon name={icon} /><span>{children}</span></div>;
+}
+
+// The whole content of a page that has none: what is missing, why it would be there, the one action that fills it.
+export function Empty({ icon, title, children, action }) {
+  return (
+    <div className="k-empty">
+      <div className="big"><Icon name={icon || "folder"} /></div>
+      <h3>{title}</h3>
+      {children && <p>{children}</p>}
+      {action}
+    </div>
+  );
+}
+
+// Grey bars in the shape of the rows that are coming.
+export function Loading({ rows = 3, label = "Loading" }) {
+  return (
+    <div className="k-group" role="status" aria-label={label}>
+      {Array.from({ length: rows }, (_, i) => (
+        <div className="k-row" key={i}><div className="main"><span className="k-sk w60" /><span className="k-sk w40" style={{ marginTop: 8 }} /></div></div>
+      ))}
+    </div>
+  );
+}
+
+// What could not be read, that the data is safe, and Try again.
+export function ErrorBox({ what, why, onRetry }) {
+  return (
+    <div className="k-group">
+      <Empty icon="alert" title={`Could not read ${what}`} action={onRetry && <Button onClick={onRetry}>Try again</Button>}>
+        {why || "The server did not answer in time. Your data is safe."}
+      </Empty>
+    </div>
+  );
+}
+
+// A tablet that is asleep or out of reach: when it was last seen, and that changes wait for it.
+export function Away({ name, seen }) {
+  return (
+    <Notice kind="info" icon="moon">
+      <b>{name} is away.</b> {seen ? `Last seen ${seen}. ` : ""}Changes made here reach it when it is back.
+    </Notice>
+  );
+}
