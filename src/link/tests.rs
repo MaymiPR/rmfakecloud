@@ -65,6 +65,8 @@ struct State {
     proxyrs: &'static str,
     proxyrs_unknown: bool,
     proxyrs_restarts: bool,
+    /// its install fails midway, and the dispatcher puts its settings before back
+    proxyrs_fails: bool,
     /// the sha256 of the proxy's installer on the tablet, and whether one was written
     installer: String,
     installer_written: bool,
@@ -315,6 +317,9 @@ impl Tablet {
                     }
                     if st.proxyrs_unknown {
                         return (5, String::new(), "homecloud-link: the tablet's rmfakecloud-proxy is not a build this server knows\n".into());
+                    }
+                    if st.proxyrs_fails {
+                        return (4, String::new(), "writing /etc/hosts failed\nhomecloud-link: the cloud proxy's settings before were put back\n".into());
                     }
                     if st.failing {
                         return (3, String::new(), "homecloud-link: the interface is failing by itself\n".into());
@@ -4898,6 +4903,11 @@ async fn pair_keeps_a_pinned_rust_proxy_and_points_it_at_this_server() {
     assert_eq!(err, LinkError::Refused(super::UNKNOWN_RUST_PROXY.into()));
     assert!(state.lock().unwrap().proxy.is_empty() && !state.lock().unwrap().installer_written);
     state.lock().unwrap().proxyrs_unknown = false;
+    // an install that fails midway, taken back on the tablet: one sentence, and nothing taken as pointed
+    state.lock().unwrap().proxyrs_fails = true;
+    let err = links.run(&id, Action::Pair, &input).await.unwrap_err();
+    assert_eq!(err.to_string(), "The cloud proxy could not point at this server, so its settings before were put back: try again.");
+    state.lock().unwrap().proxyrs_fails = false;
 
     // the pinned build: kept, pointed at this server; its install changed nothing it restarts for, so Pair restarts
     // once for the patches
@@ -4913,4 +4923,46 @@ async fn pair_keeps_a_pinned_rust_proxy_and_points_it_at_this_server() {
     let result = links.run(&id, Action::Reapply, &input).await.unwrap();
     assert_eq!(result["proxy"], true);
     assert_eq!(state.lock().unwrap().restarted, 2);
+}
+
+
+/// The Rust proxy's install fails midway: the dispatcher takes its settings back by the tool's own install with the
+/// address it passed on to before, says so, and keeps the interface running; an install that works is said as it is.
+#[test]
+fn a_rust_proxy_install_that_fails_midway_is_taken_back() {
+    let tablet = FakeTablet::new();
+    let root = tablet.root.clone();
+    let at = |p: &str| tablet.dir.path().join(p);
+    let exec = |p: &str, body: &str| {
+        std::fs::write(at(p), body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(at(p), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    };
+    // an interface that runs and has not restarted by itself
+    exec("bin/systemctl", &format!("#!/bin/sh\necho \"systemctl $*\" >> \"{root}/tools.log\"\ncase \"$1\" in is-failed) exit 1 ;; show) echo 0 ;; esac\nexit 0\n"));
+    // the stand-in counts as the pinned build: sha256sum, first on the path, says the pinned sum for it
+    exec("bin/sha256sum", &format!("#!/bin/sh\ncase $1 in *rmfakecloud-proxy) echo \"{} $1\" ;; *) exec /usr/bin/env -i PATH=/usr/bin:/bin sha256sum \"$@\" ;; esac\n", super::rstools::PROXY.builds[0].1));
+    // the proxy: its settings change first, then an install to the new address fails; to any other it works
+    let yml = format!("{root}/home/root/rmfakecloud/proxy.yml");
+    exec(
+        "home/root/rmfakecloud/rmfakecloud-proxy",
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> \"{root}/calls\"\n[ \"$1\" = install ] || exit 1\nprintf 'upstream: \"%s\"\\n' \"$2\" > \"{yml}\"\n[ \"$2\" = https://new.example.com ] && {{ echo 'writing /etc/hosts failed'; exit 1; }}\necho \"rmfakecloud-proxy installed upstream=$2 restart=no\"\n"
+        ),
+    );
+    std::fs::write(at("home/root/rmfakecloud/proxy.yml"), "addr: \":443\"\nupstream: \"https://cloud.example.com\"\n").unwrap();
+    let (code, said, _) = tablet.run("rmfakecloud-link-test", "rs-proxy install https://new.example.com");
+    let calls = std::fs::read_to_string(at("calls")).unwrap_or_default();
+    assert_eq!(code, Some(4), "{said} {calls}");
+    assert_eq!(calls, "install https://new.example.com\ninstall https://cloud.example.com\n", "taken back by its own install");
+    assert!(std::fs::read_to_string(at("home/root/rmfakecloud/proxy.yml")).unwrap().contains("https://cloud.example.com"));
+    // an install that works is not taken back
+    std::fs::remove_file(at("calls")).unwrap();
+    let (code, said, _) = tablet.run("rmfakecloud-link-test", "rs-proxy install https://other.example.com");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.starts_with("homecloud-link rs-proxy rmfakecloud-proxy installed upstream=https://other.example.com restart=no"), "{said}");
+    assert_eq!(std::fs::read_to_string(at("calls")).unwrap(), "install https://other.example.com\n");
 }

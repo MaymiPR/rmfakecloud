@@ -269,7 +269,9 @@ program `/home/root/xovi-tripletap/xovi-tripletap`, which the shell version does
 its `status` line. Its row says **Installed** at that version with no button, and the Go installer and the shell
 triple-tap never replace them. **Pair** and **Re-apply** keep the Rust proxy and only point it at this server, by its
 own `install` with this server's address: it writes `/etc/hosts`, its service and its certificate, and restarts the
-interface within the start limit. Only a build this server pins (rmfakecloud-proxy-rs 1.0.0) is run that way; another
+interface within the start limit. When that install fails midway, the dispatcher puts the address it passed on to
+before back by the same install, which writes the lasting copy on the system partition as well, and the page says so.
+Only a build this server pins (rmfakecloud-proxy-rs 1.0.0) is run that way; another
 build is refused untouched, and the page says to run its `uninstall` on the tablet and Pair again. **Install
 triple-tap** is refused where xovi-tripletap-rs is, by the server and again by the dispatcher. When its status line says `repair=needed` after a software update, the row (for
 triple-tap, **Optional pieces**) says to run the tool's own `repair` on the tablet.

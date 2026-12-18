@@ -58,7 +58,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=66
+dispatcher=67
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -801,22 +801,35 @@ case $action in
         # stopped. Only a build this link pins is run; any other is left untouched.
         rs_proxy || { echo "homecloud-link: rmfakecloud-proxy-rs is not on the tablet" >&2; exit 1; }
         pinned_rs "$proxy_rs" rmfakecloud-proxy || { echo "homecloud-link: the tablet's rmfakecloud-proxy is not a build this server knows" >&2; exit 5; }
+        # the address it passes on to now, kept: an install that fails midway is taken back by the tool's own install
+        # with it, which writes the lasting copy on the system partition as well as the running one
+        before=$(sed -n 's/^upstream: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' "$proxy_yml" | head -n 1)
+        ( upstream "$before" ) >/dev/null 2>&1 || before=
         # a plain http address is the server's own choice, which the Go proxy took as it is
-        case $want in http://*) set -- install "$want" --allow-http ;; *) set -- install "$want" ;; esac
+        rs_install() { case $1 in http://*) "$proxy_rs" install "$1" --allow-http ;; *) "$proxy_rs" install "$1" ;; esac; }
         steady
         guard
         reset
-        if ! said=$("$proxy_rs" "$@" </dev/null 2>&1); then
+        if said=$(rs_install "$want" </dev/null 2>&1); then ok=1; else ok=; fi
+        line=$(printf '%s\n' "$said" | tail -n 1)
+        case "$line " in
+            "rmfakecloud-proxy "*" restart="*) ;;
+            *) [ -z "$ok" ] || said="rmfakecloud-proxy-rs did not say how it went"; ok= ;;
+        esac
+        if [ -z "$ok" ]; then
             printf '%s\n' "$said" | tail -n 5 >&2
+            if [ -n "$before" ] && [ "$before" != "$want" ]; then
+                reset
+                if rs_install "$before" </dev/null >/dev/null 2>&1; then
+                    echo "homecloud-link: the cloud proxy's settings before were put back" >&2
+                else
+                    echo "homecloud-link: the cloud proxy's settings before could not be put back" >&2
+                fi
+            fi
             systemctl is-active --quiet xochitl.service 2>/dev/null || start_ui
             exit 4
         fi
         systemctl is-active --quiet xochitl.service 2>/dev/null || start_ui
-        line=$(printf '%s\n' "$said" | tail -n 1)
-        case "$line " in
-            "rmfakecloud-proxy "*" restart="*) ;;
-            *) echo "homecloud-link: rmfakecloud-proxy-rs did not say how it went" >&2; exit 4 ;;
-        esac
         echo "homecloud-link rs-proxy $line mods=$(loaded)$crashed"
         ;;
     tripletap-file)

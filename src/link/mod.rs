@@ -43,7 +43,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 66;
+pub const DISPATCHER_VERSION: u32 = 67;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -93,8 +93,9 @@ pub const DISPATCHER_VERSION: u32 = 66;
 /// points it at this server (see [`RS_PROXY_DISPATCHER`]), and 66 removes several packages
 /// in one Vellum action (`vellum-del` with up to 16 names joined by commas), and says when the start guard clears: a
 /// refusal by it, and `vellum-state`, say `homecloud-link starts count=N clear-in=SECONDS`, the seconds until a
-/// Vellum action is let through again (0 when it is now).
-pub const CURRENT_DISPATCHER: u32 = 66;
+/// Vellum action is let through again (0 when it is now), and 67 takes back the Rust proxy's settings when its
+/// install fails midway, by its own install with the address it passed on to before.
+pub const CURRENT_DISPATCHER: u32 = 67;
 
 /// From dispatcher 58 the link moves rMPaprika's AppLoad copy aside (`client-remove rmpaprika/appload`).
 pub const SIDEBAR_ONLY_DISPATCHER: u32 = 58;
@@ -2972,7 +2973,14 @@ async fn rs_proxy(conn: &mut Conn, upstream: &str, restart_anyway: bool) -> Resu
         Some(5) => return Err(LinkError::Refused(UNKNOWN_RUST_PROXY.into())),
         _ => None,
     }
-    .ok_or_else(|| LinkError::Failed(format!("{} did not point at this server: {}", rstools::PROXY.repository, said_err(&out))))?;
+    .ok_or_else(|| {
+        let err = said_err(&out);
+        LinkError::Failed(if err.contains("settings before were put back") {
+            "The cloud proxy could not point at this server, so its settings before were put back: try again.".into()
+        } else {
+            format!("{} did not point at this server: {err}", rstools::PROXY.repository)
+        })
+    })?;
     let Some((_, restarted)) = rstools::result_line(rstools::PROXY.name, said.split(" mods=").next().unwrap_or("")) else {
         return Err(LinkError::Failed(format!("{} did not say how it went", rstools::PROXY.repository)));
     };
