@@ -422,6 +422,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   folder for switched off, and took the sent notes off the reMarkable and the imported notebooks' notes out of the
   vault. Now nothing is sent, brought in or removed until the file is read, and switching a folder off with more
   than five notes or notebooks waits for **Allow these removals** like any other removal.
+- An OS image older than the running software is installed only after its own confirmation, Boot slot next names
+  an older slot, and the install's confirmation says what to set up again after the restart.
 - A put back that was cut off is finished before the interface starts again, and the Backups row says so with
   **Finish it** until it is. Dispatcher 42: Link again.
 - A change of settings is judged by the interface alone, a stale lock is taken over in one step, a cut-off trial is
@@ -689,6 +691,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - **Share a copy** is for administrators, and for every account when `RM_SHARING` is `all`; the list of accounts to
   share with is shown only to those who may share.
 - **Test connection** for a NAS uses the saved password only with the address, share and user it was saved for.
+- A page the tablet shares to a messaging integration is decoded within size and memory limits.
 - `quick-xml` 0.42 and `suppaftp` 13; a path, name or login sent to an FTP server may not hold a control character.
 
 ## 1.1.0 (2026-12-12)
