@@ -41,7 +41,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 51;
+pub const DISPATCHER_VERSION: u32 = 58;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -78,8 +78,14 @@ pub const DISPATCHER_VERSION: u32 = 51;
 /// anything runs, and 49 says the Rust proxy and triple-tap by their own files and status lines, and never runs the
 /// Go proxy's installer or the shell triple-tap over them, and 51 reads the room left in df's POSIX form from the
 /// right (BusyBox wraps a long device name, which made every put back refuse with 0 MB free) and takes a size of at
-/// most 12 digits, so its arithmetic cannot overflow.
-pub const CURRENT_DISPATCHER: u32 = 51;
+/// most 12 digits, so its arithmetic cannot overflow, and 58 moves rMPaprika's AppLoad copy aside into the backup
+/// folder where its sidebar entry opens it.
+pub const CURRENT_DISPATCHER: u32 = 58;
+
+/// From dispatcher 58 the link moves rMPaprika's AppLoad copy aside (`client-remove rmpaprika/appload`).
+pub const SIDEBAR_ONLY_DISPATCHER: u32 = 58;
+/// The first software on which rMPaprika's own sidebar entry opens it, so the AppLoad copy is left out.
+pub const SIDEBAR_FROM: &str = "3.29.1";
 
 /// From dispatcher 45 the dispatcher replaces itself with a newer one sent over the link's key (`dispatcher-put`).
 pub const DISPATCHER_PUT: u32 = 45;
@@ -445,6 +451,15 @@ async fn client_config(conn: &mut Conn, name: &str, input: &Input) -> Result<(),
     }
 }
 
+/// rMPaprika's AppLoad copy moved aside into the tablet's backup folder, where the sidebar entry opens the app.
+async fn appload_aside(conn: &mut Conn) -> Result<(), LinkError> {
+    let out = conn.run("client-remove rmpaprika/appload", b"").await?;
+    if out.code != Some(0) {
+        return Err(LinkError::Failed(format!("the tablet did not move the AppLoad copy aside: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))));
+    }
+    Ok(())
+}
+
 fn proxy_steps(upstream: &str) -> Vec<Step> {
     vec![
         Step::Run { command: format!("{PROXY_INSTALLER} install {upstream}"), what: "the cloud proxy's own installer; on a Paper Pro it makes the system partition writable for the files below, and Vellum's mount-restore makes it read-only again".into() },
@@ -668,9 +683,10 @@ impl Action {
                 action: self.name(),
                 steps: clients::RMPAPRIKA_APP
                     .iter()
-                    .map(|(name, _)| Step::Write { path: format!("{}/{name}", clients::APPLOAD_DIR), what: format!("rMPaprika {} from github.com/MaymiPR, for AppLoad, when the tablet has it", crate::tablet::RMPAPRIKA_VERSION) })
+                    .map(|(name, _)| Step::Write { path: format!("{}/{name}", clients::APPLOAD_DIR), what: format!("rMPaprika {} from github.com/MaymiPR, for AppLoad, when the tablet has it and runs software before {SIDEBAR_FROM}", crate::tablet::RMPAPRIKA_VERSION) })
                     .chain([
                         Step::Write { path: format!("{XOVI_PATCHES}/rmpaprika-sidebar-3.29.qmd"), what: "rMPaprika's sidebar entry, when its release has one".into() },
+                        Step::Remove { path: clients::APPLOAD_DIR.into(), what: format!("the AppLoad copy, from {SIDEBAR_FROM} on where the sidebar entry opens the app: moved aside into /home/root/.homecloud/backup") },
                         Step::Write { path: clients::SIDEBAR_QML.into(), what: "the app the sidebar entry opens, when its release has one".into() },
                         Step::Write { path: format!("{}/config.qml", clients::RMPAPRIKA_DIR), what: "this server's address and a new token; the token before stops working".into() },
                         Step::Restart { what: "xovi's start, so the app and the entry load; refused while the interface fails by itself".into() },
@@ -2110,9 +2126,13 @@ impl Links {
                     if trying.is_some() {
                         trial_begin(&mut conn).await?;
                     }
+                    // the sidebar entry alone opens the app from 3.29.1 on: there the AppLoad copy is not written, and
+                    // one there already is moved aside, so the tablet never shows two
+                    let known = !version.is_empty() && version.split('.').all(|p| p.parse::<u32>().is_ok());
+                    let sidebar_only = sidebar.is_some() && known && !os::older(&version, SIDEBAR_FROM);
                     // the app for AppLoad, when the tablet has it; else the sidebar entry alone opens it
-                    let mut appload = true;
-                    for (name, body, _) in &app {
+                    let mut appload = !sidebar_only;
+                    for (name, body, _) in app.iter().filter(|_| !sidebar_only) {
                         match client_file(&mut conn, &format!("rmpaprika/{name}"), body).await {
                             Err(LinkError::Failed(e)) if e.contains("AppLoad is not installed") && sidebar.is_some() => {
                                 appload = false;
@@ -2127,6 +2147,12 @@ impl Links {
                         }
                     }
                     client_config(&mut conn, "rmpaprika/config.qml", input).await?;
+                    // without a trial the copy goes before the restart, so AppLoad never lists it again; a trial keeps
+                    // it until the interface is known to run with the sidebar entry
+                    let set_aside = sidebar_only && seen >= SIDEBAR_ONLY_DISPATCHER;
+                    if set_aside && trying.is_none() {
+                        appload_aside(&mut conn).await?;
+                    }
                     let mods = match trying {
                         Some(_) => match trial_end(&mut conn, "restart").await? {
                             Trial::Worked(mods) => {
@@ -2141,6 +2167,9 @@ impl Links {
                         },
                         None => restart(&mut conn, "rMPaprika is installed").await?,
                     };
+                    if set_aside && trying.is_some() {
+                        appload_aside(&mut conn).await?;
+                    }
                     info.paprika = crate::tablet::RMPAPRIKA_VERSION.to_string();
                     self.save(device, &info)?;
                     Ok(serde_json::json!({ "paprika": info.paprika, "appload": appload, "sidebar": sidebar.is_some(), "mods": mods }))

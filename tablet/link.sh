@@ -34,7 +34,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=51
+dispatcher=58
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -634,6 +634,15 @@ case $action in
         # entry, which the Home cloud patch draws itself now
         case $arg in
             rmobsidian/archive-cloud.svg | rmobsidian/archive-server.svg) rm -f "/home/root/.config/$arg" ;;
+            # rMPaprika's AppLoad copy, where its own sidebar entry opens the app (3.29.1 and later): moved aside
+            # into the backup folder, the one copy before it replaced, so it can be put back by hand
+            rmpaprika/appload)
+                if [ -d "$appload/rmpaprika" ]; then
+                    mkdir -p /home/root/.homecloud/backup
+                    rm -rf /home/root/.homecloud/backup/appload-rmpaprika
+                    mv "$appload/rmpaprika" /home/root/.homecloud/backup/appload-rmpaprika
+                fi
+                ;;
             *) echo "homecloud-link: not a file the link removes" >&2; exit 2 ;;
         esac
         echo "homecloud-link removed $arg"
