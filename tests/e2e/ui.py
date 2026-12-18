@@ -2130,7 +2130,11 @@ with sync_playwright() as p:
     # page templates: a .template file is added, listed and removed; a file that is not one is refused
     # templates and fonts serve every tablet, so they have one tab here: fetched from a linked tablet, or added by hand
     page.get_by_role("tab", name="Fonts and templates").click()
-    page.wait_for_selector("text=No templates added yet", timeout=15000)
+    # the templates and the fonts are two folders, closed until one is opened to its whole list
+    page.wait_for_selector("button.ob-nav:has-text('0 templates')", timeout=15000)
+    folders = [t.split("\n")[0] for t in page.locator(".ob-group", has_text="On this server").locator("button.ob-nav").all_inner_texts()]
+    check(folders == ["Page templates", "Fonts"] and "The free fonts" in page.locator("button.ob-nav", has_text="Fonts").inner_text() and page.locator("table").count() == 0,
+          "the tab has two folders, closed, with their counts: %s" % folders)
     check(page.get_by_role("tab", name="Page templates").count() == 0 and page.get_by_role("tab", name="Fonts", exact=True).count() == 0, "templates and fonts share one tab")
     from_tablet = page.locator(".ob-group", has_text="From a tablet")
     from_tablet.wait_for(timeout=15000)
@@ -2145,18 +2149,16 @@ with sync_playwright() as p:
     broken = os.path.join(tmp, "Broken.template")
     with open(broken, "w") as f:
         f.write("not a template")
+    page.locator("button.ob-nav", has_text="Page templates").click()
+    page.wait_for_selector("text=No templates added yet", timeout=15000)
     page.locator("input[type=file][accept='.template']").set_input_files([good, broken])
-    # templates and fonts show as folders that open, view only: a template's folder is the first word of its name
-    # after the tablet's orientation mark, a font's the face it sets
-    page.wait_for_selector("button.ob-nav:has-text('E2E')", timeout=15000)
-    check("1 template" in page.locator("button.ob-nav", has_text="E2E").inner_text() and page.locator("tr", has_text="E2E Lines").count() == 0, "an added template is listed in its folder, closed")
-    page.locator("button.ob-nav", has_text="E2E").click()
     page.wait_for_selector("tr:has-text('E2E Lines')", timeout=15000)
-    check(page.locator(".folder-head").get_by_role("button", name="Page templates").count() == 1, "an opened folder lists its templates, with the way back")
-    page.locator(".folder-head").get_by_role("button", name="Page templates").click()
-    page.wait_for_selector("tr:has-text('E2E Lines')", state="detached", timeout=15000)
-    page.locator("button.ob-nav", has_text="E2E").click()
-    check(True, "an added template is listed")
+    # back: the folder row counts it
+    page.locator(".folder-head").get_by_role("button", name="Fonts and templates").click()
+    page.wait_for_selector("button.ob-nav:has-text('1 template')", timeout=15000)
+    page.locator("button.ob-nav", has_text="Page templates").click()
+    page.wait_for_selector("tr:has-text('E2E Lines')", timeout=15000)
+    check(True, "an added template is listed, and its folder counts it")
     page.wait_for_selector("text=Broken.template", timeout=15000)
     check(page.locator("tr", has_text="Broken").count() == 0, "a file that is not a template is refused and named")
     listed = page.evaluate("async () => (await (await fetch('/ui/api/templates')).json()).templates.map(t => t.name)")
@@ -2179,7 +2181,6 @@ with sync_playwright() as p:
         return hint;
     }""", open(good).read())
     check(dropped, "dragging over the templates tab shows where to drop")
-    page.locator("button.ob-nav", has_text="E2E").click()
     page.wait_for_selector("tr:has-text('E2E Grid')", timeout=15000)
     page.wait_for_selector("tr:has-text('E2E Dots')", timeout=15000)
     listed = page.evaluate("async () => (await (await fetch('/ui/api/templates')).json()).templates.map(t => t.name)")
@@ -2188,9 +2189,24 @@ with sync_playwright() as p:
         row(n).get_by_role("button", name="Remove " + n).click()
         page.locator("dialog").get_by_role("button", name="Remove").click()
         page.wait_for_function("(n) => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes(n))", arg=n, timeout=15000)
-    # the fonts, below the templates: none of the owner's own on a new server; a font of reMarkable Sans is added
+    # a long list, sorted by name, gets a filter box
+    page.evaluate("""async (text) => {
+        const dt = new DataTransfer();
+        for (let i = 13; i >= 1; i--) dt.items.add(new File([text], 'E2E ' + String(i).padStart(2, '0') + '.template'));
+        document.querySelector('.template-drop').dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dt}));
+    }""", open(good).read())
+    page.wait_for_selector("tr:has-text('E2E 13')", timeout=15000)
+    names = [t.split("\t")[0].strip() for t in page.locator("tbody tr").all_inner_texts()]
+    check(names == ["E2E %02d" % i for i in range(1, 14)], "the whole list is sorted by name: %s" % names)
+    page.get_by_label("Filter the templates").fill("07")
+    check(page.locator("tbody tr").count() == 1 and "1 of 13" in page.locator("thead").inner_text(), "a long list has a filter box")
+    page.evaluate("async () => { for (let i = 1; i <= 13; i++) await fetch('/ui/api/templates/' + encodeURIComponent('E2E ' + String(i).padStart(2, '0')), {method: 'DELETE'}); }")
+    page.locator(".folder-head").get_by_role("button", name="Fonts and templates").click()
+    page.wait_for_selector("button.ob-nav:has-text('0 templates')", timeout=15000)
+    # the fonts, in their own folder: none of the owner's own on a new server; a font of reMarkable Sans is added
     # and says which face it sets, another font is refused, and a font is removed. A free font renamed as the owner's
     # copy stands in for one: no reMarkable font is used.
+    page.locator("button.ob-nav", has_text="Fonts").click()
     page.wait_for_selector("text=No fonts of your own", timeout=15000)
     folder = page.evaluate("async () => (await (await fetch('/ui/api/fonts')).json()).folder")
     check(folder.endswith("fonts") and folder in page.inner_text("main"), "the fonts tab names the folder: %s" % folder)
@@ -2201,8 +2217,6 @@ with sync_playwright() as p:
     shutil.copy(plex, own)
     shutil.copy(plex, other)
     page.locator("input[type=file][accept='.ttf,.otf,.ttc']").set_input_files([own, other])
-    page.wait_for_selector("button.ob-nav:has-text('Sans')", timeout=15000)
-    page.locator("button.ob-nav", has_text="Sans").click()
     page.wait_for_selector("tr:has-text('reMarkableSans-Regular.ttf')", timeout=15000)
     check("Sans" in row("reMarkableSans-Regular.ttf").inner_text(), "an added font says which face it sets")
     page.wait_for_selector("text=Other-Regular.ttf: not a font of reMarkable", timeout=15000)
