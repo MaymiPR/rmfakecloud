@@ -15,6 +15,9 @@ import urllib.parse
 from playwright.sync_api import sync_playwright
 
 base = sys.argv[1].rstrip("/")
+# the web ui's own header, for requests the test sends beside the page (the server takes a change signed in by the
+# cookie only with it or with JSON)
+OWN_PAGE = {"X-RM-Request": "test"}
 shots = sys.argv[2] if len(sys.argv) > 2 else None
 problems = []
 
@@ -122,7 +125,7 @@ with sync_playwright() as p:
     page.evaluate("async (id) => { await fetch('/ui/api/documents/' + id + '/parent', {method: 'PATCH', headers: {'content-type': 'application/json'}, body: JSON.stringify({parent: 'root'})}); }", top)
     moved = page.evaluate("async () => await (await fetch('/ui/api/documents')).json()")
     check(any(e["name"] == "Top shelf" for e in moved["Entries"]), "moving to \"root\" keeps a folder at the top level")
-    page.request.delete(base + "/ui/api/documents/" + top)
+    page.request.delete(base + "/ui/api/documents/" + top, headers=OWN_PAGE)
     page.reload()
     page.wait_for_selector("tr:has-text('paper')", timeout=15000)
 
@@ -177,7 +180,7 @@ with sync_playwright() as p:
         z.writestr(nb + ".content", '{"fileType": "notebook", "formatVersion": 2, "cPages": {"pages": [{"id": "p1"}]}}')
         with open(os.path.join(os.path.dirname(__file__), "..", "fixtures", "rm6", "Bold_Heading_Bullet_Normal.rm"), "rb") as f:
             z.writestr(nb + "/p1.rm", f.read())
-    page.request.post(base + "/ui/api/documents/upload", multipart={"parent": "root", "file": {"name": "Typed in the browser.rmdoc", "mimeType": "application/zip", "buffer": buf.getvalue()}})
+    page.request.post(base + "/ui/api/documents/upload", headers=OWN_PAGE, multipart={"parent": "root", "file": {"name": "Typed in the browser.rmdoc", "mimeType": "application/zip", "buffer": buf.getvalue()}})
     # the text is indexed in the background: wait until the index has it
     for _ in range(60):
         hits = page.request.get(base + "/ui/api/search?q=alphabet")
