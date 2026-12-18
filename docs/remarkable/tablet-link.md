@@ -318,6 +318,11 @@ them only on the owner's own confirmed press. None of it restarts the tablet: wh
   1.0"). The board's own section of the description (`chiappa = { ... }`) must hold a `hardware-compatibility`
   list with that revision, as itself or by a `#RE:` pattern; a list in another board's section does not count. An
   image that fails a check is deleted on the server and never sent.
+- An image older than the software the tablet runs, by the link's last read and again by `os-state` as it is sent,
+  is refused unless the page sends `downgrade=yes`, which it does only after a second confirmation that names both
+  versions: an older interface may not open what a newer one wrote. **Boot slot next** names it too when the other
+  slot holds an older version. The install's confirmation says that after the restart the tablet is linked again
+  and the cloud proxy, the mods and triple-tap are re-applied, as they live in the system partition it replaces.
 - `os-install` takes the image's size and no more (dispatcher 39), and a run cut off before the updater has the
   image removes it.
 
