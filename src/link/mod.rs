@@ -225,6 +225,34 @@ async fn read_configs(conn: &mut Conn) -> Option<std::collections::BTreeMap<Stri
     conn.run("configs", b"").await.ok().and_then(|o| configs_of(&o.stdout))
 }
 
+/// A read found the tablet on `version`: when it ran another one before, what an update undoes waits to be set up again,
+/// from the first software it changed from; back on that one, nothing waits.
+fn software_changed(info: &mut LinkInfo, version: &str) {
+    if version.is_empty() || info.version.is_empty() || info.version == version {
+        return;
+    }
+    if info.software_from.is_empty() {
+        info.software_from = info.version.clone();
+    }
+    info.redone.clear();
+    if info.software_from == version {
+        info.software_from.clear();
+    }
+}
+
+/// What still waits to be set up again after the software changed: the cloud patches and the cloud proxy the tablet
+/// has, not redone since; a proxy a Rust tool runs is repaired by that tool, not here.
+pub fn redo_left(info: &LinkInfo) -> Vec<&'static str> {
+    if info.software_from.is_empty() {
+        return Vec::new();
+    }
+    let states = pieces::states(&info.installed, info.dispatcher);
+    ["patches", "proxy"]
+        .into_iter()
+        .filter(|p| states.get(p).is_some_and(|s| s.state != "none" && s.tool.is_empty()) && !info.redone.contains(*p))
+        .collect()
+}
+
 /// The dispatcher that tries an install on software it was not tested on.
 pub const TRIAL_DISPATCHER: u32 = 24;
 /// An install tried on software it was not tested on.
@@ -1574,6 +1602,14 @@ pub struct LinkInfo {
     pub cloud_token: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cloud_uid: String,
+    /// The software the tablet ran before a read found another one, while what an update undoes (the cloud patches and
+    /// the cloud proxy, those it has) is not all set up again since; empty otherwise. The page offers the owner one press
+    /// for it, never run by itself.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub software_from: String,
+    /// Of those, what was set up again since the software changed: "patches", "proxy".
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub redone: std::collections::BTreeSet<String>,
 }
 
 impl LinkInfo {
@@ -2183,6 +2219,7 @@ impl Links {
             info.linked = true;
             info.linked_at = crate::util::now_rfc3339nano();
         }
+        software_changed(&mut info, &version);
         info.version = version;
         info.dispatcher = dispatcher;
         if let Some(t) = tripletap {
@@ -2786,6 +2823,25 @@ impl Links {
                 now.installed = had;
                 if let Err(e) = self.save(device, &now) {
                     tracing::warn!("tablet link: device {device}: what is installed was not kept: {e}");
+                }
+            }
+        }
+        // set up again after the software changed: once all of it is, the page stops offering it
+        let redid: &[&str] = match action {
+            Action::Pair => &["patches", "proxy"],
+            Action::InstallPatches => &["patches"],
+            Action::Reapply => &["proxy"],
+            _ => &[],
+        };
+        if result.is_ok() && !redid.is_empty() {
+            if let Some(mut now) = self.info(device).filter(|i| !i.software_from.is_empty()) {
+                now.redone.extend(redid.iter().map(|p| p.to_string()));
+                if redo_left(&now).is_empty() {
+                    now.software_from.clear();
+                    now.redone.clear();
+                }
+                if let Err(e) = self.save(device, &now) {
+                    tracing::warn!("tablet link: device {device}: what was set up again was not kept: {e}");
                 }
             }
         }

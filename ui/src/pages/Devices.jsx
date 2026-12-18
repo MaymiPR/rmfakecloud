@@ -772,6 +772,28 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
       .then(() => toast.success("The interface restarts"))
       .catch((e) => toast.error(e.message));
   };
+  // after the software changed: what it undid, set up again on the owner's press only, never by itself. The patches go
+  // first, then the cloud proxy, whose installer restarts the interface and so loads them; without it the interface
+  // restarts on its own step
+  const changed = link?.softwareChanged;
+  const redoAfterUpdate = async () => {
+    const left = changed.left;
+    const steps = [
+      left.includes("patches") && "reinstalls the patches (the Home cloud page and pairing)",
+      left.includes("proxy") && "re-applies the cloud proxy: /etc/hosts, its service and certificates",
+      "restarts the interface",
+    ].filter(Boolean);
+    if (!await confirm({ title: `Re-apply after the update to ${changed.to}?`, text: `The tablet ${steps.join(", then ")}. The screen goes blank for a moment.`, action: "Re-apply" })) return;
+    toast.info("Re-applying, this takes a minute");
+    try {
+      if (left.includes("patches")) await tabletWork(apiService.runTabletAction(device.id, "install-patches", true));
+      await tabletWork(left.includes("proxy") ? apiService.runTabletAction(device.id, "reapply", true) : apiService.runTabletAction(device.id, "restart"));
+      toast.success("The cloud connection and patches are set up again");
+    } catch (e) {
+      toast.error(e.message);
+    }
+    onLinks();
+  };
   // Keep awake: the switch is the owner's, as the server keeps it; while it is on, its line says when the tablet is not
   // awake now, as the server's last poke says, never assumed. After a press it waits a few seconds for the first poke
   const [awake, setAwake] = useState(null);
@@ -934,6 +956,13 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
             <button className="btn" disabled={busy} onClick={syncNow}>Sync now</button>
           </StateRow>
         </Group>
+        {changed && (
+          <Group>
+            <StateRow name={`Software changed to ${changed.to}`} desc={`From ${changed.from}. Re-apply the cloud connection and patches: an update undoes them.`} tone="warn" word="Re-apply">
+              <button className="btn" disabled={busy || !link.current} onClick={redoAfterUpdate}>Re-apply</button>
+            </StateRow>
+          </Group>
+        )}
         <Group heading="Cloud connection">
           <PieceRow name="Patches" piece={link.pieces?.patches} desc="The Home cloud page and pairing." button="Install patches" current="Reinstall patches" busy={busy}
             untested={link.tested === false && link.anyway ? link.version : undefined} tried={link.tries?.patches}

@@ -1003,8 +1003,16 @@ async fn the_patches_are_installed_and_the_interface_restarts_only_within_the_li
     };
     assert!(token.len() >= 32 && !result.to_string().contains(&token) && !std::fs::read_to_string(data.path().join(DEVICE).join("link.json")).unwrap_or_default().contains(&token));
     assert_eq!(links.cloud_user(&token), Some((DEVICE.to_string(), "admin".to_string())));
+    // after the software changed, the patches installed again no longer wait; a failed run changes nothing
+    let mut info = links.info(DEVICE).unwrap();
+    (info.software_from, info.version) = ("3.20.0.1".into(), "3.29.1.0".into());
+    links.save(DEVICE, &info).unwrap();
+    assert!(links.run(DEVICE, Action::InstallPatches, &Input::default()).await.is_err());
+    assert!(links.info(DEVICE).unwrap().redone.is_empty());
     // installed again: a new token, and the one before no longer works
     links.run(DEVICE, Action::InstallPatches, &cloud).await.unwrap();
+    let after = links.info(DEVICE).unwrap();
+    assert!(!redo_left(&after).contains(&"patches") && (after.software_from.is_empty() || after.redone.contains("patches")), "{after:?}");
     assert!(links.cloud_user(&token).is_none());
     {
         let st = state.lock().unwrap();
@@ -5323,4 +5331,36 @@ async fn keep_awake_holds_one_connection_says_the_tablet_s_real_state_and_stops_
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert_eq!(state.lock().unwrap().pokes, pokes);
     assert!(!again.keep_awake_on(DEVICE));
+}
+
+#[test]
+fn a_changed_software_waits_for_the_owner_until_the_patches_and_proxy_are_set_up_again() {
+    let installed = |proxy: (&str, &str)| -> std::collections::BTreeMap<String, String> {
+        [("homecloud", homecloud_sum()), ("pairing", pairing_sum()), (proxy.0, proxy.1.to_string())].into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+    };
+    let mut i = LinkInfo { linked: true, version: "3.22.0.64".into(), dispatcher: CURRENT_DISPATCHER, installed: installed(("installer", proxy::INSTALLERS[0].1)), ..LinkInfo::default() };
+    // the first read and a read on the same software change nothing
+    software_changed(&mut i, "3.22.0.64");
+    assert!(redo_left(&i).is_empty());
+    // another software: both wait, from the first one it changed from
+    software_changed(&mut i, "3.23.0.1");
+    i.version = "3.23.0.1".into();
+    assert_eq!((i.software_from.as_str(), redo_left(&i)), ("3.22.0.64", vec!["patches", "proxy"]));
+    i.redone.insert("patches".into());
+    assert_eq!(redo_left(&i), vec!["proxy"]);
+    // a second change starts over, still from the first software
+    software_changed(&mut i, "3.24.0.1");
+    i.version = "3.24.0.1".into();
+    assert_eq!((i.software_from.as_str(), redo_left(&i)), ("3.22.0.64", vec!["patches", "proxy"]));
+    // back on the software it came from: nothing waits
+    software_changed(&mut i, "3.22.0.64");
+    assert!(redo_left(&i).is_empty() && i.software_from.is_empty());
+    // a proxy a Rust tool runs is repaired by that tool: only the patches wait
+    i.version = "3.22.0.64".into();
+    i.installed = installed(("proxyrs", "1.0.0"));
+    software_changed(&mut i, "3.23.0.1");
+    assert_eq!(redo_left(&i), vec!["patches"]);
+    // nothing installed: nothing to set up again
+    i.installed.clear();
+    assert!(redo_left(&i).is_empty());
 }

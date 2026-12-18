@@ -158,6 +158,16 @@ fn info_of(app: &S, device: &str, i: &LinkInfo) -> Value {
     v
 }
 
+/// The software changed since the cloud patches and proxy were set up: from, to, and what waits; null when nothing does.
+fn software_changed_json(i: &LinkInfo) -> Value {
+    let left = super::redo_left(i);
+    if left.is_empty() {
+        Value::Null
+    } else {
+        json!({"from": i.software_from, "to": i.version, "left": left})
+    }
+}
+
 fn info_json(device: &str, i: &LinkInfo) -> Value {
     let pieces = super::pieces::states(&i.installed, i.dispatcher);
     json!({
@@ -170,6 +180,8 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
         "templatesFetched": !i.templates_software.is_empty(),
         "fontsFetched": !i.fonts_software.is_empty(),
         "device": device, "address": i.address, "linked": i.linked, "linkedAt": i.linked_at, "version": i.version,
+        // the software changed since the cloud patches and proxy were set up: what waits for the owner's press
+        "softwareChanged": software_changed_json(i),
         // a key only once it is the tablet's: linked, or proven; a candidate's is shown at Connect only, where the
         // password may go
         "fingerprint": if i.linked || i.proven { fingerprint(&i.host_key) } else { String::new() },
