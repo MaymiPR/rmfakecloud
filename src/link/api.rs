@@ -22,6 +22,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}", delete(unlink))
         .route("/ui/api/tablets/{device}/probe", post(probe))
         .route("/ui/api/tablets/{device}/link", post(link))
+        .route("/ui/api/tablets/{device}/relink", post(relink))
         .route("/ui/api/tablets/{device}/check", post(check))
         .route("/ui/api/tablets/{device}/actions/{action}", get(plan).post(act))
         .route("/ui/api/tablets/{device}/config", get(conf_read).put(conf_set))
@@ -157,8 +158,8 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
         "fontsFetched": !i.fonts_software.is_empty(),
         "device": device, "address": i.address, "linked": i.linked, "linkedAt": i.linked_at, "version": i.version,
         "fingerprint": fingerprint(&i.host_key),
-        // the root password is offered over USB only
-        "usb": super::over_usb(&i.address),
+        // the root password is offered over USB only, from a server cabled to the tablet
+        "usb": super::over_usb(&i.address) && super::usb_network(),
         "product": crate::product::name("remarkable", device, &i.board),
         // made before pairing: it waits for Pair
         "unpaired": unpaired(device),
@@ -223,9 +224,11 @@ fn own_device(app: &S, admin: &Admin, device: &str) -> Result<(), Response> {
     }
 }
 
-/// The command to paste, when the key cannot be put on the tablet with the password.
+/// The command to paste, when the key cannot be put on the tablet with the password: with the one-time code a new
+/// link proves itself with, or, for a tablet linked before whose host key is pinned, without one.
 fn paste(app: &S, device: &str) -> Option<String> {
-    let proof = app.links.info(device).map(|i| i.proof).filter(|p| !p.is_empty())?;
+    let info = app.links.info(device)?;
+    let proof = if info.linked && !info.host_key.is_empty() { info.proof } else { Some(info.proof).filter(|p| !p.is_empty())? };
     app.links.key_line(device).ok().map(|line| paste_command(&app.links.tag_id(device), &line, &proof))
 }
 
@@ -274,6 +277,24 @@ async fn probe(State(app): State<S>, admin: Admin, Path(device): Path<String>, J
         Err(e) => {
             audit(&admin, "first contact", &device, &e.to_string());
             failed(&e, None)
+        }
+    }
+}
+
+/// Link again for a linked tablet: the link's own key, no password. An older dispatcher that cannot take a new one
+/// gets the command to paste once.
+async fn relink(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.relink(&device).await {
+        Ok(info) => {
+            audit(&admin, "link again", &device, &format!("with the link's key, software {}", info.version));
+            Json(info_of(&app, &device, &info)).into_response()
+        }
+        Err(e) => {
+            audit(&admin, "link again", &device, &e.to_string());
+            failed(&e, if matches!(e, LinkError::Outdated) { paste(&app, &device) } else { None })
         }
     }
 }

@@ -115,11 +115,12 @@ function SetupCommands({ code }) {
 }
 
 // The tablet link: this server's own SSH key on the tablet, limited to the link's actions. The address first; then,
-// over USB, the root password, used once, or anywhere the command to paste on the tablet, which proves to the server
-// that the tablet that answered is the one it ran on. Over Wi-Fi the password is never asked.
-function LinkDialog({ device, title, steps, onClose, onLinked }) {
-  const [address, setAddress] = useState("");
-  const [probed, setProbed] = useState(null);
+// the root password, used once, only from a server cabled to the tablet over USB, or anywhere the command to paste on
+// the tablet, which proves to the server that the tablet that answered is the one it ran on. `again` opens it at the
+// command for a linked tablet whose link software cannot be updated over its key.
+function LinkDialog({ device, title, steps, again, onClose, onLinked }) {
+  const [address, setAddress] = useState(again?.address || "");
+  const [probed, setProbed] = useState(again ? { usb: false, pasteCommand: again.pasteCommand } : null);
   const [password, setPassword] = useState("");
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -183,8 +184,10 @@ function LinkDialog({ device, title, steps, onClose, onLinked }) {
             <button type="button" className="btn quiet small" onClick={() => { if (probed.usb) setPaste(null); else setProbed(null); setError(null); }}><Icon name="left" />Back</button>
             <button type="button" className="btn small" disabled={!command} onClick={() => copy(command)}>Copy</button>
           </div>
-          {!probed.usb && <p>Over Wi-Fi the root password is not used. Plug in the USB cable and connect to 10.11.99.1, or run this command on the tablet.</p>}
-          <p>Run it on the tablet over SSH (<code>ssh root@{address.trim()}</code>), then check the link. It holds a one-time code the tablet gives back, so the link is made only with the tablet it ran on.</p>
+          {again
+            ? <p>The link software on the tablet is too old to be updated over its key. Run this once; later updates need nothing.</p>
+            : !probed.usb && <p>This server is not cabled to the tablet, so the root password is not used. Run this command on the tablet.</p>}
+          <p>Run it on the tablet over SSH (<code>ssh root@{address.trim()}</code>), then check the link.{again ? "" : " It holds a one-time code the tablet gives back, so the link is made only with the tablet it ran on."}</p>
           {command && <pre className="paste-command" aria-label="Command that links the tablet">{command}</pre>}
         </>
       )}
@@ -483,6 +486,18 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
   const busy = useTabletBusy();
   const name = nameOf(device);
   const state = status(device);
+  // Link again for a linked tablet: its own key, no password; the command once when its link software is too old
+  const [again, setAgain] = useState(null);
+  const relink = () => {
+    if (!link?.linked) return setLinking(true);
+    toast.info("Linking again with this server's key");
+    return apiService.relinkTablet(device.id)
+      .then((info) => { toast.success(`Linked, software ${info.version}`); onLinks(); })
+      .catch((e) => {
+        if (e.pasteCommand) setAgain({ address: link.address, pasteCommand: e.pasteCommand });
+        else { toast.error(e.message); setLinking(true); }
+      });
+  };
 
   const rename = (n) => apiService.renameDevice(device.id, n)
     .then(() => toast.success(n ? `Renamed to "${n}"` : `Name removed, it shows as "${device.product}" again`))
@@ -639,7 +654,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
   if (admin && link) {
     head = linkMark(link);
     headAction = link.reach === "relink"
-      ? <button className="btn" disabled={busy} onClick={() => setLinking(true)}>Link again</button>
+      ? <button className="btn" disabled={busy} onClick={relink}>Link again</button>
       : <button className="btn small quiet icon" aria-label="Read the tablet now" title="Read the tablet now" disabled={busy} onClick={readNow}><Icon name="refresh" /></button>;
   }
   // the integrations' clients whose token the server refuses: shown here too, each with its Repair
@@ -677,7 +692,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
             </StateRow>
           )}
           {admin && link && !link.current && (
-            <PieceRow name="Link software" piece={link.pieces?.dispatcher || { state: "update", pinned: "" }} extra="Then everything below installs from here." busy={busy} onRun={() => setLinking(true)} />
+            <PieceRow name="Link software" piece={link.pieces?.dispatcher || { state: "update", pinned: "" }} extra="Then everything below installs from here." busy={busy} onRun={relink} />
           )}
           {admin && link && (
             <>
@@ -762,6 +777,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       </div>
 
       {linking && <LinkDialog device={device} onClose={() => setLinking(false)} onLinked={() => { setLinking(false); onLinks(); }} />}
+      {again && <LinkDialog device={device} again={again} onClose={() => setAgain(null)} onLinked={() => { setAgain(null); onLinks(); }} />}
       {browsing && <TabletFiles device={device.id} name={name} onClose={() => setBrowsing(false)} />}
       {configuring && <TabletConfig device={device.id} name={name} onClose={() => setConfiguring(false)} onDone={onLinks} />}
       {renaming && (
