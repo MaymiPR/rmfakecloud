@@ -179,6 +179,13 @@ The server's program also manages accounts. In Docker, run it inside the contain
 | `listusers` | Lists the accounts, administrators marked |
 | `setuser -u NAME -p PASSWORD -a` | Creates the account as an administrator, or sets its password. Without `-p`, a new account gets a random password, printed once, and an existing one keeps its own |
 | `setuser -u NAME -s=false` | Switches the account to the old sync (1.0); `-s` switches it back. New accounts use sync 1.5 |
+| `root history USER` | Lists the account's library roots (sync 1.5), oldest first: generation, time, hash and how many documents, the current one marked, and a root held back (below) with what it would leave |
+| `root rollback USER GENERATION` | Makes that generation's root the account's root again, as a new generation, so every device syncs back to it |
+| `root allow USER` | Takes the held root: the one a device sent that would have removed nearly every document |
+
+A root a device sends is not taken when it removes every document of five or more, or nine in ten of fifty or more:
+it waits in `.root.held`, the log says so, and the device is answered 409. `root allow` takes it when the removal
+was meant; `root rollback` goes back further. See [usage/diff-sync.md](usage/diff-sync.md#getting-lost-documents-back).
 
 `setuser` sets the administrator role every time it runs, as the Go server's did: without `-a` the account is not an
 administrator afterwards.
