@@ -35,12 +35,21 @@ the most, so this is what each way trusts:
 - **Tailscale** trusts the tailnet: the address belongs to the node Tailscale says it does, and Tailscale SSH lets
   this server in by the tailnet's own rules. No password is sent. The link's own port is reached on that same address
   and its host key pinned. Whoever runs the tailnet can change who answers.
-- **Home network** trusts the home network for the one first link. The server checks the address and looks at the
-  device before it sends the password, and those checks stop a mistake (a router, a computer, an address on another
-  network). They do not stop a device already on the home network that is made to answer like a reMarkable (Dropbear,
-  a password login) in the tablet's place, or that takes over the tablet's address during that one link: it would
-  receive the root password, and the server would pin its key. After the first link a changed host key is refused.
-  The fingerprint under **Manage** is the check afterwards: it must match the one `ssh` shows on a computer cabled to
-  the tablet. Where that risk matters, use USB or the command, and change the root password if in doubt.
+- **Home network** trusts the home network and the owner's eye for the one first link. The server checks the address
+  (private, and on `RM_HOME_NETWORKS` or a network it reaches directly) and looks at the device (a Dropbear
+  greeting, a password login offered to root). Those checks turn away an address on another network and a computer,
+  printer or phone typed by mistake. They do not stop a router or another device that runs Dropbear with password
+  logins, nor a device made to answer like a reMarkable, so the owner must confirm the host key's fingerprint
+  (**This is my tablet**) before the password field opens, and the server sends the password only to that key. The
+  fingerprint is only a check when it is compared where the home network cannot reach: over USB, where the same
+  tablet shows the same one. A device in the tablet's place that the owner confirms without comparing receives the
+  root password, and its key is pinned. A server in a container without `RM_HOME_NETWORKS` cannot tell the home
+  network and takes any private address; the page says so. After the first link a changed host key is refused.
+  Where that risk matters, use USB or the command, and change the root password if in doubt.
 
-First links are limited to 5 a minute for each account and each address, and only port 22 is tried.
+First links are limited to 5 a minute for each account, each address as typed and each address a name is looked up
+to, and only port 22 is tried. A Connect that finds no tablet gives one answer after one fixed wait, whatever the
+reason, and shows a fingerprint only for an address the password may go to. A tablet not linked yet keeps the key
+its first Connect saw for 10 minutes. Over Tailscale, the node must show a reMarkable's model, xochitl and root's
+home before anything is written, and a `100.64.0.0/10` address is taken only from a server on a tailnet itself or by
+its MagicDNS name.
