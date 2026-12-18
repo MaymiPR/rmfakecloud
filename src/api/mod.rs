@@ -219,31 +219,39 @@ pub fn bytes_response(data: Vec<u8>, content_type: &str) -> Response {
     ([(header::CONTENT_TYPE, content_type.to_string())], data).into_response()
 }
 
-/// Writes a stream of chunks (request body, multipart field) into `path`.
-pub async fn stream_to_file<St, E>(stream: St, path: &Path) -> anyhow::Result<u64>
-where
-    St: futures::Stream<Item = Result<axum::body::Bytes, E>>,
-    E: std::fmt::Display,
-{
-    stream_to_file_crc(stream, path).await.map(|(n, _)| n)
+/// The answer to an upload the size cap or the disk floor refuses: 413 over the cap, 507 below the floor.
+pub fn no_room_status(e: &crate::storage::NoRoom) -> StatusCode {
+    match e {
+        crate::storage::NoRoom::DiskFull(_) => StatusCode::INSUFFICIENT_STORAGE,
+        crate::storage::NoRoom::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+    }
 }
 
-async fn stream_to_file_crc<St, E>(stream: St, path: &Path) -> anyhow::Result<(u64, u32)>
+/// Streams a chunked upload into `path`, counted by `upload` (which may span several files of one request), so that
+/// it stops at the size cap and at the disk floor, answered by `refused`; returns this file's size and crc32c. The
+/// partial file is removed when it fails.
+pub async fn receive_counted<St, E>(
+    upload: &mut crate::storage::Upload<'_>,
+    stream: St,
+    path: &Path,
+    refused: impl Fn(crate::storage::NoRoom) -> Response,
+) -> Result<(u64, u32), Response>
 where
     St: futures::Stream<Item = Result<axum::body::Bytes, E>>,
     E: std::fmt::Display,
 {
-    let res: anyhow::Result<(u64, u32)> = async {
-        let mut f = tokio::fs::File::create(path).await?;
+    let res: Result<(u64, u32), Response> = async {
+        let mut f = tokio::fs::File::create(path).await.map_err(err500)?;
         futures::pin_mut!(stream);
         let (mut n, mut crc) = (0u64, 0u32);
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| anyhow::anyhow!("{e}"))?;
+            let chunk = chunk.map_err(bad_req)?;
+            upload.take(chunk.len() as u64).map_err(&refused)?;
             n += chunk.len() as u64;
             crc = crc32c::crc32c_append(crc, &chunk);
-            f.write_all(&chunk).await?;
+            f.write_all(&chunk).await.map_err(err500)?;
         }
-        f.flush().await?;
+        f.flush().await.map_err(err500)?;
         Ok((n, crc))
     }
     .await;
