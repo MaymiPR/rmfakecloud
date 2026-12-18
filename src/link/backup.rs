@@ -2,8 +2,8 @@
 //! over what the tablet has. A backup holds the tablet's settings with their secrets (the Wi-Fi, the developer
 //! password, the cloud's tokens), so it is kept like the link's key: readable by the server alone.
 
-use super::{restrict, status, steady, tested, Conn, LinkError, Links};
-use serde::Serialize;
+use super::{restrict, status, steady, tested, valid_device, Conn, LinkError, Links};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -119,6 +119,19 @@ pub fn uploaded_name(file: &str) -> Option<String> {
     let base = base.get(base.len().checked_sub(20)?..)?;
     backup_name(base).then(|| base.to_string())
 }
+
+/// Whose a kept backup is, in `<name>.owner` beside it: the account that made or loaded it and the host key of the
+/// tablet it came from (empty for a backup kept before records, when its tablet was not linked).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupOwner {
+    pub account: String,
+    #[serde(default)]
+    pub host_key: String,
+}
+
+/// The largest backup the server takes as an upload: more than any reMarkable holds.
+pub const BACKUP_UPLOAD_MAX: u64 = 64 << 30;
 
 fn now_name() -> String {
     chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string()
@@ -275,10 +288,70 @@ impl Links {
         self.folder(device).join("backups")
     }
 
-    /// The backups kept for a tablet, newest first, and what runs on it now.
-    pub fn backup_list(&self, device: &str) -> Value {
+    fn owner_file(&self, device: &str, name: &str) -> PathBuf {
+        self.backups(device).join(format!("{name}.owner"))
+    }
+
+    /// Whose the backup `name` is, as recorded beside it.
+    pub fn backup_owner(&self, device: &str, name: &str) -> Option<BackupOwner> {
+        serde_json::from_slice(&std::fs::read(self.owner_file(device, name)).ok()?).ok()
+    }
+
+    /// Records the backup `name` as `account`'s, from the tablet linked now (its pinned host key).
+    fn record_owner(&self, device: &str, name: &str, account: &str) -> Result<(), LinkError> {
+        let host_key = self.info(device).filter(|i| i.linked).map(|i| i.host_key).unwrap_or_default();
+        let record = BackupOwner { account: account.to_string(), host_key };
+        let path = self.owner_file(device, name);
+        std::fs::write(&path, serde_json::to_vec(&record).unwrap_or_default()).map_err(|e| LinkError::Failed(format!("cannot keep the backup: {e}")))?;
+        restrict(&path, 0o600);
+        Ok(())
+    }
+
+    /// The backup `name` is `account`'s, and came from the tablet linked now: its record names the account, and the
+    /// host key it holds is the one pinned now. A tablet that is not linked has no key to compare; a backup with no
+    /// record is no one's.
+    pub fn backup_owned(&self, device: &str, name: &str, account: &str) -> bool {
+        let Some(record) = self.backup_owner(device, name) else { return false };
+        let pinned = self.info(device).filter(|i| i.linked).map(|i| i.host_key).unwrap_or_default();
+        !account.is_empty() && record.account == account && (pinned.is_empty() || record.host_key.is_empty() || record.host_key == pinned)
+    }
+
+    /// Records the backups kept before records as the account that owns their tablet today: the one account that
+    /// paired it, or for a link not paired yet the account that made it. Backups whose tablet has no single owner
+    /// stay without a record, which no account can reach.
+    pub fn adopt_backups(&self, owners: impl Fn(&str) -> Vec<String>) {
+        let devices: Vec<String> = std::fs::read_dir(&self.dir).map(|d| d.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default();
+        for device in devices.into_iter().filter(|d| valid_device(d)) {
+            let names: Vec<String> = std::fs::read_dir(self.backups(&device))
+                .map(|d| d.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| backup_name(n)).collect())
+                .unwrap_or_default();
+            let unrecorded: Vec<String> = names.into_iter().filter(|n| !self.owner_file(&device, n).exists()).collect();
+            if unrecorded.is_empty() {
+                continue;
+            }
+            let accounts = if device.starts_with("new-") { self.info(&device).map(|i| vec![i.owner]).unwrap_or_default() } else { owners(&device) };
+            match accounts.as_slice() {
+                [account] if !account.is_empty() => {
+                    for n in &unrecorded {
+                        match self.record_owner(&device, n, account) {
+                            Ok(()) => tracing::info!(target: "audit", "tablet link: backup {n} of device {device} recorded as {account}'s"),
+                            Err(e) => tracing::error!("tablet link: backup {n} of device {device}: {e}"),
+                        }
+                    }
+                }
+                _ => tracing::warn!("tablet link: {} backups of device {device} have no single owner today and stay unreachable", unrecorded.len()),
+            }
+        }
+    }
+
+    /// The backups of `account` kept for a tablet, newest first, and what runs on it now.
+    pub fn backup_list(&self, device: &str, account: &str) -> Value {
         let mut list: Vec<(String, u64)> = std::fs::read_dir(self.backups(device))
-            .map(|d| d.filter_map(Result::ok).filter_map(|e| Some((e.file_name().into_string().ok().filter(|n| backup_name(n))?, e.metadata().ok()?.len()))).collect())
+            .map(|d| {
+                d.filter_map(Result::ok)
+                    .filter_map(|e| Some((e.file_name().into_string().ok().filter(|n| backup_name(n) && self.backup_owned(device, n, account))?, e.metadata().ok()?.len())))
+                    .collect()
+            })
             .unwrap_or_default();
         list.sort();
         list.reverse();
@@ -292,12 +365,16 @@ impl Links {
         })
     }
 
-    /// One backup deleted.
-    pub fn backup_delete(&self, device: &str, name: &str) -> Result<(), LinkError> {
+    /// One of `account`'s backups deleted, with its record.
+    pub fn backup_delete(&self, device: &str, name: &str, account: &str) -> Result<(), LinkError> {
         if !backup_name(name) {
             return Err(LinkError::Refused("not a backup".into()));
         }
+        if !self.backup_owned(device, name, account) {
+            return Err(LinkError::Refused("no such backup".into()));
+        }
         std::fs::remove_file(self.backups(device).join(name)).map_err(|_| LinkError::Refused("no such backup".into()))?;
+        let _ = std::fs::remove_file(self.owner_file(device, name));
         tracing::info!(target: "audit", "tablet link: backup {name} of device {device} deleted");
         Ok(())
     }
@@ -323,8 +400,9 @@ impl Links {
 
     /// A backup downloaded before, uploaded from `upload` (a file of the server's) and checked by the rules a
     /// backup the server makes is kept by: it reads back whole as a tar the server makes, with its documents.
-    /// It is named after the time in its file name, or now. Returns its name.
-    pub async fn backup_import(&self, device: &str, file: &str, upload: &Path) -> Result<String, LinkError> {
+    /// It is named after the time in its file name, or now, and is `account`'s, from the tablet linked now. Returns its
+    /// name.
+    pub async fn backup_import(&self, device: &str, file: &str, upload: &Path, account: &str) -> Result<String, LinkError> {
         let _gone = Leftover(upload.to_path_buf());
         if self.info(device).filter(|i| i.linked).is_none() {
             return Err(LinkError::NotLinked);
@@ -345,15 +423,19 @@ impl Links {
             return Err(LinkError::Refused(format!("a backup from that time is already here ({name})")));
         }
         restrict(upload, 0o600);
-        std::fs::rename(upload, &kept).map_err(|e| LinkError::Failed(format!("cannot keep the backup: {e}")))?;
+        self.record_owner(device, &name, account)?;
+        if let Err(e) = std::fs::rename(upload, &kept) {
+            let _ = std::fs::remove_file(self.owner_file(device, &name));
+            return Err(LinkError::Failed(format!("cannot keep the backup: {e}")));
+        }
         tracing::info!(target: "audit", "tablet link: backup {name} of device {device} uploaded");
         Ok(name)
     }
 
-    /// The path of a kept backup, for a download.
-    pub fn backup_path(&self, device: &str, name: &str) -> Option<PathBuf> {
+    /// The path of one of `account`'s kept backups, for a download.
+    pub fn backup_path(&self, device: &str, name: &str, account: &str) -> Option<PathBuf> {
         let path = self.backups(device).join(name);
-        (backup_name(name) && path.is_file()).then_some(path)
+        (backup_name(name) && path.is_file() && self.backup_owned(device, name, account)).then_some(path)
     }
 
     /// A connection to a linked tablet whose dispatcher has Backup and restore.
@@ -372,10 +454,11 @@ impl Links {
     }
 
     /// Starts a backup or a restore on its own, holding the tablet until it ends; its state is in `backup_list`.
-    /// A second one, or any action while it runs, is refused as busy.
-    pub fn backup_start(self: &Arc<Self>, device: &str, restore: Option<String>) -> Result<(), LinkError> {
+    /// A second one, or any action while it runs, is refused as busy. A backup is `account`'s; a restore puts back
+    /// one of `account`'s.
+    pub fn backup_start(self: &Arc<Self>, device: &str, restore: Option<String>, account: &str) -> Result<(), LinkError> {
         if let Some(name) = &restore {
-            if self.backup_path(device, name).is_none() {
+            if self.backup_path(device, name, account).is_none() {
                 return Err(LinkError::Refused("no such backup".into()));
             }
         }
@@ -410,15 +493,15 @@ impl Links {
         // the job is in the list before its task can set a step
         let mut jobs = self.jobs.lock().unwrap();
         jobs.insert(device.to_string(), job);
-        let (links, device) = (self.clone(), device.to_string());
+        let (links, device, account) = (self.clone(), device.to_string(), account.to_string());
         let key = device.clone();
         let task = tokio::spawn(async move {
             let _held = held;
             // a last limit over every step's own
             let ended = tokio::time::timeout(TRANSFER + TAKE_BACK, async {
                 match &restore {
-                    Some(name) => links.restore(&device, name, &bytes).await,
-                    None => links.backup(&device, &bytes).await,
+                    Some(name) => links.restore(&device, name, &account, &bytes).await,
+                    None => links.backup(&device, &account, &bytes).await,
                 }
             })
             .await
@@ -463,7 +546,7 @@ impl Links {
 
     /// What the tablet sends may be at most a quarter more than it said its documents take, and 64 MiB of tar's own
     /// headers and padding ([`backup_cap`]); a stream past that is stopped, and nothing of it is kept.
-    async fn backup(&self, device: &str, bytes: &AtomicU64) -> Result<String, LinkError> {
+    async fn backup(&self, device: &str, account: &str, bytes: &AtomicU64) -> Result<String, LinkError> {
         let dir = self.backups(device);
         std::fs::create_dir_all(&dir).map_err(|e| LinkError::Failed(format!("cannot keep the backup: {e}")))?;
         restrict(&dir, 0o700);
@@ -491,7 +574,11 @@ impl Links {
             let read = tokio::task::spawn_blocking(move || restore_stream(&from, &to, "00000000T000000Z")).await.map_err(|e| LinkError::Failed(e.to_string()))?;
             drop(check);
             read.map_err(|e| LinkError::Failed(format!("the tablet's backup is not whole: {e}")))?;
-            std::fs::rename(&part, dir.join(&name)).map_err(|e| LinkError::Failed(format!("cannot keep the backup: {e}")))?;
+            self.record_owner(device, &name, account)?;
+            if let Err(e) = std::fs::rename(&part, dir.join(&name)) {
+                let _ = std::fs::remove_file(self.owner_file(device, &name));
+                return Err(LinkError::Failed(format!("cannot keep the backup: {e}")));
+            }
             Ok(name.clone())
         }
         .await;
@@ -579,8 +666,8 @@ impl Links {
         }))
     }
 
-    async fn restore(&self, device: &str, name: &str, bytes: &AtomicU64) -> Result<String, LinkError> {
-        let backup = self.backup_path(device, name).ok_or_else(|| LinkError::Refused("no such backup".into()))?;
+    async fn restore(&self, device: &str, name: &str, account: &str, bytes: &AtomicU64) -> Result<String, LinkError> {
+        let backup = self.backup_path(device, name, account).ok_or_else(|| LinkError::Refused("no such backup".into()))?;
         let stream = self.backups(device).join(format!("{name}.restore"));
         let _stream = Leftover(stream.clone());
         let time = name.trim_end_matches(".tar").to_string();

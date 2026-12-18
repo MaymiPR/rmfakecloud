@@ -293,16 +293,21 @@ impl Storage {
 
     /// Starts counting an upload: refused at once when the disk is already below its floor.
     pub fn upload(&self) -> std::result::Result<Upload<'_>, NoRoom> {
-        let floor = disk_floor();
-        if self.free_space() < floor {
-            tracing::warn!("an upload was refused: {}", NoRoom::DiskFull(floor));
-            return Err(NoRoom::DiskFull(floor));
-        }
         #[allow(unused_mut)]
         let mut cap = max_upload();
         #[cfg(test)]
         if let Some(c) = *self.fake_cap.lock().unwrap() {
             cap = c;
+        }
+        self.upload_up_to(cap)
+    }
+
+    /// Starts counting an upload with a cap of its own instead of the largest upload.
+    pub fn upload_up_to(&self, cap: u64) -> std::result::Result<Upload<'_>, NoRoom> {
+        let floor = disk_floor();
+        if self.free_space() < floor {
+            tracing::warn!("an upload was refused: {}", NoRoom::DiskFull(floor));
+            return Err(NoRoom::DiskFull(floor));
         }
         Ok(Upload { st: self, cap, floor, received: 0, next_check: ROOM_CHECK_EVERY })
     }

@@ -112,6 +112,8 @@ impl App {
         let paprika = crate::paprika::Manager::new(st.clone());
         crate::link::home::set_listed(cfg.home_networks.clone());
         let links = Arc::new(crate::link::Links::new(&cfg.data_dir));
+        // backups kept before each had a record of its owner become the account's that owns the tablet today
+        links.adopt_backups(|device| db.device_owners(device).unwrap_or_default());
         let mods = crate::mods::Manager::new(&cfg.data_dir, crate::mods::Manager::link_runner(links.clone()));
         Ok(Arc::new(App {
             cfg,

@@ -355,6 +355,12 @@ time:
   `.homecloud/send/xochitl.conf`, so the Wi-Fi passwords stay on the tablet. A backup still holds the cloud token,
   so it is readable by the server alone (0600, in a 0700 folder), like the link's key. **Download** gives a copy once confirmed: the confirmation says it holds the
   tablet's cloud token, and the server sends it only with `?confirmed=token`.
+- A backup is the account's that made or loaded it, from the tablet linked then: the server writes both beside it in
+  `<time>Z.tar.owner` and lists, downloads, puts back and deletes it only for that account, and only while no other
+  host key is pinned for the device. Backups kept before these records become the account's that has the device
+  paired when the server starts; when no single account has, they stay on disk and no page shows them.
+- **Load a backup** takes a file up to 64 GB, and like every upload to a tablet it stops when the server's disk
+  falls below `RM_DISK_FLOOR_MB` free.
 - **Put back** asks first, saying that documents changed since the backup go back to how they were then. It runs
   `restore SIZE SHA256` (dispatcher 31) with a tar the server makes from the backup: only its folders and files
   under the documents folder, and its settings as a copy for **Settings**
@@ -501,6 +507,7 @@ Vellum's output comes back as it is, and its last line says Vellum's exit code a
 | `tablets/<device>/id_ed25519.pub` | Its public half |
 | `tablets/<device>/link.json` | The address, the pinned host key, when it was linked and the tablet's software version |
 | `tablets/<device>/backups/` | The tablet's backups, readable by the server alone |
+| `tablets/<device>/backups/<time>Z.tar.owner` | Whose the backup is: the account that made or loaded it and the host key of the tablet it came from |
 | `tablets/new-<id>/` | A tablet added and not paired yet, with who added it and the pairing code it waits for; it becomes `tablets/<device>/` when the tablet pairs with that code |
 
 The password is never written or logged. The log has one audit line for each action: who, which device, which action
