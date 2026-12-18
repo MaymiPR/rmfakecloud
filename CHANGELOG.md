@@ -242,6 +242,21 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Improved
 
+- **Client addresses behind a proxy:** a forwarded address is taken only from a trusted proxy (`RM_TRUSTED_PROXIES`,
+  by default this machine and the private networks), as the rightmost address that is not a proxy. The example
+  settings leave `RM_TRUST_PROXY` off, and `OPEN_REGISTRATION` is judged by the connection.
+
+- Linking a tablet: the root password is used over USB only; over Wi-Fi the link is made with the command, which
+  holds a one-time code the tablet must give back before its key is trusted. **Manage** shows the tablet's key
+  fingerprint.
+
+- **The signing key:** the server does not start when `JWT_SECRET_KEY` is the example's `CHANGE_ME` or shorter than
+  32 bytes, and says how to make one; the Helm chart needs a key too. Without `JWT_SECRET_KEY`, the server makes a key
+  once and keeps it in `jwt.key` in the data folder, and never writes it to the log. A server that ran without the
+  key signs everybody out once more after this update, then keeps its logins across restarts.
+- **The first account** is created with a one-time setup code that the server writes to its log at the start, and
+  the Compose example publishes port 3000 on the machine itself only, for a reverse proxy beside it.
+
 - **Device page:** Status first, then Model and Device id side by side; the Paired row is gone.
 - **Page templates:** one line points to **Fetch templates** on a linked tablet's page instead of a command; the
   command stays in [INSTALL.md](docs/INSTALL.md#page-templates).
@@ -411,6 +426,10 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   folder for switched off, and took the sent notes off the reMarkable and the imported notebooks' notes out of the
   vault. Now nothing is sent, brought in or removed until the file is read, and switching a folder off with more
   than five notes or notebooks waits for **Allow these removals** like any other removal.
+- An OS image older than the running software is installed only after its own confirmation, Boot slot next names
+  an older slot, and the install's confirmation says what to set up again after the restart.
+- A put back that was cut off is finished before the interface starts again, and the Backups row says so with
+  **Finish it** until it is. Dispatcher 42: Link again.
 - A change of settings is judged by the interface alone, a stale lock is taken over in one step, a cut-off trial is
   put back only under the lock, and Files keeps a process's open files back. Dispatcher 41: Link again.
 - Wi-Fi passwords stay on the tablet: a backup leaves its Wi-Fi networks out, and Files keeps `xochitl.conf` back.
@@ -665,7 +684,24 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - **Obsidian:** nested numbered lists in sent notes are numbered 1., a., i., as the reMarkable numbers them.
 - **Obsidian:** notes are sent to the reMarkable when the data folder is on another disk than the container's
   temporary folder (a Docker volume); a file is copied where it can not be moved there (os error 18).
+- Search reads each page on its own thread within a size and time limit, and a page that cannot be read is not
+  read again at every start. Deleted text on a page is laid out within a fixed budget.
+- An imported `.rmdoc` is checked before anything is stored: one document with a plain id, its files only, and
+  limits on its entries and unpacked size; its files are unpacked to the store one at a time.
 - The fields of signed blob URLs are delimited, and ids are checked.
+- Integrations with an address (WebDAV, FTP, a NAS, a webhook, a calendar) reach this server's own network only for
+  an administrator's account or a host `RM_OUTBOUND_ALLOW` names; each redirect is checked and a request has a total
+  time limit.
+- **Share a copy** is for administrators, and for every account when `RM_SHARING` is `all`; the list of accounts to
+  share with is shown only to those who may share.
+- **Test connection** for a NAS uses the saved password only with the address, share and user it was saved for.
+- A page the tablet shares to a messaging integration is decoded within size and memory limits.
+- Removing a device drops the tablet link's Home cloud token only for a device of the account, and a pairing that
+  names another account's device leaves that device's tablet link as it is.
+- A root must be a stored root index. A missing root comes back from its history instead of an empty one, and a
+  device's root that takes away every document outside the trash, or nearly all, waits for the owner, who takes it
+  or keeps the library (`/ui/api/root/held`, or the `root` commands, which also list the roots and bring one back).
+- `quick-xml` 0.42 and `suppaftp` 13; a path, name or login sent to an FTP server may not hold a control character.
 
 ## 1.1.0 (2026-12-12)
 

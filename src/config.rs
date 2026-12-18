@@ -37,7 +37,8 @@ pub struct Config {
     pub data_dir: PathBuf,
     pub registration_open: bool,
     pub jwt_secret_key: Vec<u8>,
-    pub jwt_random: Option<Vec<u8>>,
+    /// Where the signing key is kept when `JWT_SECRET_KEY` is not set.
+    pub jwt_key_file: Option<PathBuf>,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
     pub smtp: Option<SmtpConfig>,
@@ -46,7 +47,12 @@ pub struct Config {
     pub hwr_lang_override: String,
     pub hwr_host: String,
     pub https_cookie: bool,
+    /// The first account needs the setup code from the log: always, except in the tests of other areas, which sign
+    /// in to an empty server.
+    pub first_account_needs_code: bool,
     pub trust_proxy: bool,
+    /// The addresses (and networks) a forwarded client address is taken from when `trust_proxy` is on.
+    pub trusted_proxies: Vec<(std::net::IpAddr, u8)>,
     pub mqtt_port: String,
     pub ice_servers: Vec<Value>,
     pub hash_schema_version: String,
@@ -65,6 +71,97 @@ fn env(name: &str) -> String {
 /// Same truthiness as Go's strconv.ParseBool, errors count as false.
 fn env_bool(name: &str) -> bool {
     matches!(env(name).as_str(), "1" | "t" | "T" | "TRUE" | "true" | "True")
+}
+
+/// Where a reverse proxy runs when `RM_TRUSTED_PROXIES` does not say: this machine and the private networks (a proxy in
+/// another container reaches the server from one of those).
+const LOCAL_NETWORKS: &str = "127.0.0.0/8, ::1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7, fe80::/10";
+
+/// `RM_TRUSTED_PROXIES`: addresses and networks (`192.0.2.7`, `198.51.100.0/24`, `2001:db8::/32`), separated by
+/// commas or spaces; empty means the local networks.
+fn proxies(list: &str) -> Result<Vec<(std::net::IpAddr, u8)>> {
+    let list = if list.trim().is_empty() { LOCAL_NETWORKS } else { list };
+    list.split([',', ' ']).map(str::trim).filter(|s| !s.is_empty()).map(|item| {
+        let (ip, bits) = item.split_once('/').unwrap_or((item, ""));
+        let ip: std::net::IpAddr = ip.parse().with_context(|| format!("RM_TRUSTED_PROXIES: {item:?} is not an address"))?;
+        let max = if ip.is_ipv4() { 32 } else { 128 };
+        let bits = if bits.is_empty() { max } else { bits.parse::<u8>().ok().filter(|b| *b <= max).with_context(|| format!("RM_TRUSTED_PROXIES: {item:?} has no valid prefix length"))? };
+        Ok((ip, bits))
+    }).collect()
+}
+
+fn in_network(ip: std::net::IpAddr, (net, bits): (std::net::IpAddr, u8)) -> bool {
+    let mask = |len: u32, bits: u8| if bits == 0 { 0u128 } else { u128::MAX << (len - u32::from(bits)) };
+    match (ip, net) {
+        (std::net::IpAddr::V4(a), std::net::IpAddr::V4(n)) => (u128::from(u32::from(a)) ^ u128::from(u32::from(n))) & mask(32, bits) & 0xffff_ffff == 0,
+        (std::net::IpAddr::V6(a), std::net::IpAddr::V6(n)) => (u128::from(a) ^ u128::from(n)) & mask(128, bits) == 0,
+        _ => false,
+    }
+}
+
+impl Config {
+    /// Whether a forwarded client address is taken from `peer`: only with `RM_TRUST_PROXY` on, and only from a proxy
+    /// in `RM_TRUSTED_PROXIES`.
+    pub fn is_trusted_proxy(&self, peer: std::net::IpAddr) -> bool {
+        let peer = peer.to_canonical();
+        self.trust_proxy && self.trusted_proxies.iter().any(|n| in_network(peer, *n))
+    }
+}
+
+/// The fewest bytes a `JWT_SECRET_KEY` may have.
+pub const MIN_SECRET_LEN: usize = 32;
+/// The file in the data folder that keeps the signing key the server made when `JWT_SECRET_KEY` is not set.
+pub const KEY_FILE: &str = "jwt.key";
+const MAKE_ONE: &str = "make one with: openssl rand -base64 48";
+
+/// A `JWT_SECRET_KEY` the server signs with: not the placeholder of the example files, and at least
+/// [`MIN_SECRET_LEN`] bytes.
+pub fn check_secret(secret: &str) -> Result<()> {
+    if secret.to_ascii_uppercase().contains("CHANGE_ME") {
+        bail!("JWT_SECRET_KEY is still the placeholder CHANGE_ME: {MAKE_ONE}");
+    }
+    if secret.len() < MIN_SECRET_LEN {
+        bail!("JWT_SECRET_KEY has {} bytes and needs at least {MIN_SECRET_LEN}: {MAKE_ONE}", secret.len());
+    }
+    Ok(())
+}
+
+/// The key the server signs with when `JWT_SECRET_KEY` is not set: the one kept in `DATADIR/jwt.key`, or a new random
+/// one written there once (mode 0600), so a restart keeps every login and paired device.
+pub fn stored_secret(data_dir: &std::path::Path) -> Result<(String, PathBuf)> {
+    let path = data_dir.join(KEY_FILE);
+    let read = |path: &std::path::Path| -> Result<String> {
+        let kept = std::fs::read_to_string(path).with_context(|| format!("cannot read the signing key in {}", path.display()))?;
+        let kept = kept.trim().to_string();
+        if kept.len() < MIN_SECRET_LEN {
+            bail!("the signing key in {} is shorter than {MIN_SECRET_LEN} bytes: remove the file to have a new one made, or set JWT_SECRET_KEY ({MAKE_ONE})", path.display());
+        }
+        Ok(kept)
+    };
+    if path.exists() {
+        return Ok((read(&path)?, path));
+    }
+    std::fs::create_dir_all(data_dir).with_context(|| format!("cannot create the data folder {}", data_dir.display()))?;
+    let made = hex::encode((0..32).map(|_| rand::random::<u8>()).collect::<Vec<u8>>());
+    // written whole beside it, then linked into place, which fails when another start was first: then its key is used
+    let part = data_dir.join(format!(".{KEY_FILE}.{}", std::process::id()));
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let mut f = o.open(&part)?;
+        f.write_all(format!("{made}\n").as_bytes())?;
+        f.sync_all()
+    };
+    let linked = write().and_then(|()| std::fs::hard_link(&part, &path));
+    let _ = std::fs::remove_file(&part);
+    match linked {
+        Ok(()) => Ok((made, path)),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok((read(&path)?, path)),
+        Err(e) => Err(e).with_context(|| format!("cannot keep the signing key in {}", path.display())),
+    }
 }
 
 pub fn derive_key(secret: &[u8]) -> Vec<u8> {
@@ -110,13 +207,15 @@ impl Config {
             _ => DEFAULT_PORT.to_string(),
         };
 
-        let mut secret = env("JWT_SECRET_KEY").into_bytes();
-        let mut jwt_random = None;
-        if secret.is_empty() {
-            secret = (0..32).map(|_| rand::random::<u8>()).collect();
-            jwt_random = Some(secret.clone());
-        }
-        let jwt_secret_key = derive_key(&secret);
+        let secret = env("JWT_SECRET_KEY");
+        let (secret, jwt_key_file) = if secret.is_empty() {
+            let (kept, path) = stored_secret(&data_dir)?;
+            (kept, Some(path))
+        } else {
+            check_secret(&secret)?;
+            (secret, None)
+        };
+        let jwt_secret_key = derive_key(secret.as_bytes());
 
         let cert = env("TLS_CERT");
         let key = env("TLS_KEY");
@@ -204,7 +303,7 @@ impl Config {
             data_dir,
             registration_open: env_bool("OPEN_REGISTRATION"),
             jwt_secret_key,
-            jwt_random,
+            jwt_key_file,
             tls_cert,
             tls_key,
             smtp,
@@ -213,7 +312,9 @@ impl Config {
             hwr_lang_override: env("RMAPI_HWR_LANG_OVERRIDE"),
             hwr_host: env("RMAPI_HWR_HOST"),
             https_cookie: env_bool("RM_HTTPS_COOKIE"),
+            first_account_needs_code: true,
             trust_proxy: env_bool("RM_TRUST_PROXY"),
+            trusted_proxies: proxies(&env("RM_TRUSTED_PROXIES"))?,
             mqtt_port,
             listen_address,
             ice_servers,
@@ -223,10 +324,8 @@ impl Config {
     }
 
     pub fn verify(&self) {
-        if let Some(k) = &self.jwt_random {
-            tracing::warn!("The authentication will fail the next time you start the server!");
-            tracing::warn!("JWT_SECRET_KEY was not set! The following was autogenerated");
-            tracing::warn!("JWT_SECRET_KEY={}", hex::encode_upper(k));
+        if let Some(path) = &self.jwt_key_file {
+            tracing::info!("JWT_SECRET_KEY is not set: signing with the key kept in {}", path.display());
         }
         if !self.https_cookie {
             tracing::warn!("RM_HTTPS_COOKIE is not set, use only when not using https!");
@@ -292,7 +391,8 @@ pub fn env_vars_help() -> String {
 Environment Variables:
 
 General:
-	JWT_SECRET_KEY	Secret for signing JWT tokens
+	JWT_SECRET_KEY	Secret for signing JWT tokens, at least 32 bytes (openssl rand -base64 48);
+			unset, one is made once and kept in DATADIR/jwt.key
 	STORAGE_URL	Url the tablet can resolve (default: {DEFAULT_HOST})
 			needs to be set to the hostname or proxy if behind a proxy
 			especially if you want other tools to work (eg rmapi)
@@ -305,7 +405,8 @@ General:
 	TLS_KEY		Path to the server certificate key.
 	RM_LOGFILE	Write logs to file
 	RM_HTTPS_COOKIE Send auth cookie only via https
-	RM_TRUST_PROXY	Trust the proxy for X-Forwarded-For/X-Real-IP (set only if behind a proxy)
+	RM_TRUST_PROXY	Take the client's address from X-Forwarded-For/X-Real-IP set by a trusted proxy
+	RM_TRUSTED_PROXIES	The proxies' addresses or networks, comma separated (default: this machine and the private networks)
 	HASH_SCHEMA_VERSION	Hash tree schema version: "3" or "4" (default: 3)
 	OPEN_REGISTRATION	Allow registration (from localhost only)
 
@@ -358,7 +459,7 @@ impl Config {
             data_dir: std::env::temp_dir(),
             registration_open: false,
             jwt_secret_key: vec![7; 32],
-            jwt_random: None,
+            jwt_key_file: None,
             tls_cert: None,
             tls_key: None,
             smtp: None,
@@ -367,7 +468,9 @@ impl Config {
             hwr_lang_override: String::new(),
             hwr_host: String::new(),
             https_cookie: false,
+            first_account_needs_code: false,
             trust_proxy: false,
+            trusted_proxies: Vec::new(),
             mqtt_port: String::new(),
             listen_address: std::net::Ipv4Addr::LOCALHOST.into(),
             ice_servers: Vec::new(),
@@ -380,6 +483,80 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_listed_proxies_are_trusted() {
+        let mut cfg = Config::for_tests();
+        cfg.trusted_proxies = proxies("").unwrap();
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        assert!(!cfg.is_trusted_proxy(ip("127.0.0.1")), "nothing is trusted while RM_TRUST_PROXY is off");
+        cfg.trust_proxy = true;
+        for local in ["127.0.0.1", "::1", "::ffff:127.0.0.1", "172.18.0.2", "192.168.1.20", "10.1.2.3", "fd00::1"] {
+            assert!(cfg.is_trusted_proxy(ip(local)), "{local}");
+        }
+        for public in ["203.0.113.9", "198.51.100.1", "2001:db8::1", "172.32.0.1"] {
+            assert!(!cfg.is_trusted_proxy(ip(public)), "{public}");
+        }
+        cfg.trusted_proxies = proxies("192.0.2.7, 198.51.100.0/24 2001:db8::/32").unwrap();
+        assert!(cfg.is_trusted_proxy(ip("192.0.2.7")) && !cfg.is_trusted_proxy(ip("192.0.2.8")));
+        assert!(cfg.is_trusted_proxy(ip("198.51.100.200")) && cfg.is_trusted_proxy(ip("2001:db8:1::5")));
+        assert!(!cfg.is_trusted_proxy(ip("127.0.0.1")), "a list replaces the local networks");
+        assert!(proxies("192.0.2.0/33").is_err() && proxies("proxy.example.com").is_err());
+    }
+
+    #[test]
+    fn the_placeholder_is_refused() {
+        let e = check_secret("CHANGE_ME").unwrap_err().to_string();
+        assert!(e.contains("openssl rand -base64 48"), "{e}");
+        assert!(check_secret(&format!("change_me{}", "x".repeat(40))).is_err());
+    }
+
+    #[test]
+    fn a_short_secret_is_refused() {
+        let e = check_secret(&"x".repeat(MIN_SECRET_LEN - 1)).unwrap_err().to_string();
+        assert!(e.contains("needs at least 32") && e.contains("openssl rand -base64 48"), "{e}");
+        assert!(check_secret("").is_err());
+    }
+
+    #[test]
+    fn a_real_secret_signs_as_before() {
+        let secret = "q7Vh0y2Jd9Kc4mZb8Rt1Wn6Lp3Xs5Fa0Gu2Ie7Oj9Ny4Bk1Mv";
+        assert!(check_secret(secret).is_ok());
+        assert!(check_secret(&"x".repeat(MIN_SECRET_LEN)).is_ok());
+    }
+
+    #[test]
+    fn a_stored_key_that_is_too_short_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(KEY_FILE), "short\n").unwrap();
+        let e = stored_secret(dir.path()).unwrap_err().to_string();
+        assert!(e.contains("shorter than 32"), "{e}");
+    }
+
+    #[test]
+    fn the_example_settings_are_refused() {
+        let example = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/deploy/env.example")).unwrap();
+        let value = example.lines().find_map(|l| l.strip_prefix("JWT_SECRET_KEY=")).expect("the example sets JWT_SECRET_KEY");
+        assert!(check_secret(value).is_err());
+    }
+
+    #[test]
+    fn a_made_key_is_kept_and_used_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let (made, path) = stored_secret(&data).unwrap();
+        assert_eq!(made.len(), 64);
+        assert_eq!(path, data.join(KEY_FILE));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{made}\n"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert_eq!(stored_secret(&data).unwrap().0, made);
+        // nothing but the key is left behind
+        assert_eq!(std::fs::read_dir(&data).unwrap().count(), 1);
+    }
 
     #[test]
     fn listen_address_defaults_to_every_interface() {

@@ -64,11 +64,15 @@ pub enum Failure {
     NoAddress,
     NoShare,
     UnknownName(String),
+    /// the NAS is in this server's own network and the account is not an administrator
+    Internal(String),
     NoAnswer(String),
     Refused(String),
     NotSmb(String),
     Smb1Only,
     Login,
+    /// the form leaves the password empty but names another NAS, share or user than the saved one
+    PasswordNeeded,
     GuestRefused,
     AccountLocked,
     PasswordExpired,
@@ -87,11 +91,13 @@ impl std::fmt::Display for Failure {
             Failure::NoAddress => write!(f, "Enter the NAS's address."),
             Failure::NoShare => write!(f, "Enter the share's name."),
             Failure::UnknownName(h) => write!(f, "The name {h} is not known on this network. Enter the NAS's IP address instead."),
+            Failure::Internal(h) => write!(f, "{h} is in this server's own network: only an administrator's NAS may be there."),
             Failure::NoAnswer(at) => write!(f, "The NAS does not answer at {at}. Check that it is on and that file sharing (SMB) is switched on."),
             Failure::Smb1Only => write!(f, "The NAS offers only SMB1, which is not safe and is not used. Switch on SMB2 or SMB3 on the NAS."),
             Failure::Refused(at) => write!(f, "The NAS at {at} refuses the connection. Switch on file sharing (SMB) on the NAS, or add its port to the address."),
             Failure::NotSmb(at) => write!(f, "Something answers at {at}, but not as an SMB 2 or 3 file server. Check the address and the port."),
             Failure::Login => write!(f, "The NAS did not accept the user name or password."),
+            Failure::PasswordNeeded => write!(f, "Enter the password again: the saved one is used only with the NAS address, share and user it was saved for."),
             Failure::GuestRefused => write!(f, "The NAS does not let guests in. Enter a user of the NAS and its password."),
             Failure::AccountLocked => write!(f, "The NAS account is locked or switched off. Unlock it on the NAS."),
             Failure::PasswordExpired => write!(f, "The NAS account's password has expired. Change it on the NAS."),
@@ -118,6 +124,8 @@ pub struct Source {
     user: String,
     password: String,
     limits: Limits,
+    /// whether the NAS may be in this server's own network (an administrator's integration)
+    reach: crate::integrations::net::Reach,
     conn: Arc<tokio::sync::Mutex<Option<(SmbClient, Tree)>>>,
 }
 
@@ -250,7 +258,13 @@ impl Source {
         if path_parts(&share)?.len() != 1 {
             return Err(Failure::NoShare);
         }
-        Ok(Source { host, port, share, folder: path_parts(folder)?, user: user.trim().to_string(), password: password.to_string(), limits: Limits::default(), conn: Default::default() })
+        Ok(Source { host, port, share, folder: path_parts(folder)?, user: user.trim().to_string(), password: password.to_string(), limits: Limits::default(), reach: crate::integrations::net::Reach::PUBLIC, conn: Default::default() })
+    }
+
+    /// Lets the source reach a NAS in this server's own network (an administrator's integration).
+    pub fn with_reach(mut self, reach: crate::integrations::net::Reach) -> Self {
+        self.reach = reach;
+        self
     }
 
     #[cfg(test)]
@@ -275,11 +289,11 @@ impl Source {
     }
 
     async fn resolve(&self) -> Result<SocketAddr, Failure> {
-        let found = tokio::time::timeout(self.limits.message, tokio::net::lookup_host((self.host.as_str(), self.port))).await;
+        let found = tokio::time::timeout(self.limits.message, crate::integrations::net::resolve(&self.host, self.port, self.reach)).await;
         let addrs: Vec<SocketAddr> = match found {
-            Ok(Ok(a)) => a.collect(),
-            Ok(Err(_)) => return Err(Failure::UnknownName(self.host.clone())),
-            Err(_) => return Err(Failure::UnknownName(self.host.clone())),
+            Ok(Ok(a)) => a,
+            Ok(Err(e)) if e.downcast_ref::<crate::integrations::net::Internal>().is_some() => return Err(Failure::Internal(self.host.clone())),
+            Ok(Err(_)) | Err(_) => return Err(Failure::UnknownName(self.host.clone())),
         };
         addrs.iter().find(|a| a.is_ipv4()).or(addrs.first()).copied().ok_or_else(|| Failure::UnknownName(self.host.clone()))
     }
@@ -503,23 +517,35 @@ struct TestForm {
     password: String,
 }
 
+/// The saved password of `saved`, for a test with the form's address, share and user: only when they are the saved
+/// ones, so the password is never sent to another NAS.
+pub fn saved_password(address: &str, share: &str, user: &str, saved: &IntegrationConfig) -> Result<String, Failure> {
+    let same_host = matches!((host_port(address), host_port(&saved.address)), (Ok(a), Ok(b)) if a.0.eq_ignore_ascii_case(&b.0) && a.1 == b.1);
+    let clean = |s: &str| s.trim().trim_matches(['\\', '/']).to_lowercase();
+    if same_host && clean(share) == clean(&saved.share) && user.trim() == saved.username.trim() {
+        Ok(saved.password.clone())
+    } else {
+        Err(Failure::PasswordNeeded)
+    }
+}
+
 /// POST /ui/api/smb/test: connects to the NAS with the settings in the form and lists the chosen folder.
 async fn test_connection(State(app): State<S>, web: Web, body: Bytes) -> Response {
     let f: TestForm = match parse_json(&body) {
         Ok(f) => f,
         Err(r) => return r,
     };
-    let mut password = f.password.clone();
+    let mut password = Ok(f.password.clone());
     let id = crate::util::sanitize(&f.id);
-    if password.is_empty() && !id.is_empty() {
+    if f.password.is_empty() && !id.is_empty() {
         if let Ok(u) = app.st.get_user(&web.uid) {
             if let Some(i) = u.integrations.iter().find(|i| i.id == id && i.provider == PROVIDER) {
-                password = i.password.clone();
+                password = saved_password(&f.address, &f.share, &f.username, i);
             }
         }
     }
-    let checked = match Source::new(&f.address, &f.share, &f.path, &f.username, &password) {
-        Ok(s) => s.check().await,
+    let checked = match password.and_then(|pw| Source::new(&f.address, &f.share, &f.path, &f.username, &pw)) {
+        Ok(s) => s.with_reach(crate::integrations::net::Reach { internal: web.admin }).check().await,
         Err(e) => Checked::failed(&e),
     };
     if !id.is_empty() {

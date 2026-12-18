@@ -51,6 +51,8 @@ struct State {
     /// the sha256 of the proxy's installer on the tablet, and whether one was written
     installer: String,
     installer_written: bool,
+    /// the secret a pasted command left on the tablet, which `proof` gives back once as its sha256
+    proof: Option<String>,
 }
 
 #[derive(Clone)]
@@ -101,6 +103,10 @@ impl Tablet {
     fn answer_text(&mut self, command: &str, input: &[u8]) -> (u32, String, String) {
         if self.by_key && !self.unforced {
             return match command {
+                "proof" => match self.state.lock().unwrap().proof.take() {
+                    Some(p) => (0, format!("homecloud-link proof {}\n", super::proxy::sha256(format!("{p}\n").as_bytes())), String::new()),
+                    None => (0, "homecloud-link proof none\n".into(), String::new()),
+                },
                 "status" => {
                     let version = self.state.lock().unwrap().version.clone().unwrap_or_else(|| "3.29.1.0".into());
                     (0, format!("homecloud-link ok {version} {} reMarkable Chiappa\n", self.dispatcher), String::new())
@@ -152,7 +158,8 @@ impl Tablet {
                     (0, format!("homecloud-link {action}{said}\n"), String::new())
                 }
                 "backup-size" => (0, "homecloud-link backup-size used=4 free=100000\n".into(), String::new()),
-                "replaced-list" => (0, "homecloud-link replaced\nr 20261217T180000Z.42 3 2048\nr ../x 1 1\nr 20261216T180000Z.7 x 1\n".into(), String::new()),
+                "replaced-list" => (0, "homecloud-link replaced\nswap pending\nr 20261217T180000Z.42 3 2048\nr ../x 1 1\nr 20261216T180000Z.7 x 1\n".into(), String::new()),
+                "swap-finish" => (0, "homecloud-link swap-finish done\n".into(), String::new()),
                 c if c.starts_with("replaced-restore ") => {
                     self.state.lock().unwrap().ran.push((c.to_string(), String::new()));
                     (0, "homecloud-link replaced-restore code=0 replaced=20261217T190000Z.43 mods=yes\n".into(), String::new())
@@ -529,8 +536,47 @@ async fn the_password_is_never_logged() {
     assert!(logged.contains("after the refusal"), "the log is captured");
     assert!(!logged.contains(typed) && !e.to_string().contains(typed), "{logged}");
     assert!(!format!("{e:?}").contains(typed));
-    let paste = paste_command(DEVICE, &links.key_line(DEVICE).unwrap());
+    let proof = links.info(DEVICE).unwrap().proof;
+    let paste = paste_command(DEVICE, &links.key_line(DEVICE).unwrap(), &proof);
     assert!(paste.contains("HOMECLOUD_LINK") && !paste.contains(typed));
+    assert!(proof.len() == 64 && paste.contains(&format!("echo '{proof}' > /home/root/.homecloud/link-proof")), "{paste}");
+}
+
+#[tokio::test]
+async fn a_tablet_proves_itself_before_its_key_is_trusted() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    // the root password is used over USB only: at a Wi-Fi address it is refused before anything is sent
+    links.probe(DEVICE, &address).await.unwrap();
+    let mut info = links.info(DEVICE).unwrap();
+    info.address = "192.0.2.10".into();
+    links.save(DEVICE, &info).unwrap();
+    assert!(matches!(links.link(DEVICE, Secret::new(PASSWORD)).await, Err(LinkError::Refused(e)) if e.contains("USB")));
+    assert!(state.lock().unwrap().ran.is_empty(), "nothing reached the tablet");
+    assert!(super::over_usb("10.11.99.1") && super::over_usb(" 10.11.99.1:22 ") && !super::over_usb("192.168.1.2") && !super::over_usb("10.11.99.10"));
+    // the paste command's way: an answer without the command's secret (another machine at the address) links
+    // nothing and forgets the key that answered
+    links.probe(DEVICE, &address).await.unwrap();
+    let key = links.key(DEVICE).unwrap().public_key().clone();
+    state.lock().unwrap().keys.push(key);
+    state.lock().unwrap().proof = Some("0".repeat(64));
+    assert!(matches!(links.check(DEVICE).await, Err(LinkError::Refused(e)) if e.contains("secret")));
+    let after = links.info(DEVICE).unwrap();
+    assert!(!after.linked && after.host_key.is_empty() && after.proof.is_empty(), "nothing pinned");
+    assert!(links.check(DEVICE).await.is_err(), "and nothing to reach without connecting again");
+    // no secret at all is no proof either
+    links.probe(DEVICE, &address).await.unwrap();
+    state.lock().unwrap().proof = None;
+    assert!(matches!(links.check(DEVICE).await, Err(LinkError::Refused(_))));
+    // the tablet the command ran on gives back its secret: then, and only then, the key is trusted
+    links.probe(DEVICE, &address).await.unwrap();
+    let proof = links.info(DEVICE).unwrap().proof;
+    state.lock().unwrap().proof = Some(proof);
+    let linked = links.check(DEVICE).await.unwrap();
+    assert!(linked.linked && linked.proven && linked.proof.is_empty() && !linked.host_key.is_empty());
+    // once linked, no proof is asked again
+    assert!(links.check(DEVICE).await.unwrap().linked);
 }
 
 struct Writer(Arc<Mutex<Vec<u8>>>);
@@ -1798,24 +1844,59 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     }
     // a swap a flat battery cut off is finished by the next put back before anything is deleted: here the first
     // entry of a document was moved aside, the second not yet, and the backup's entry is still to come in
-    let staged = at("home/root/.homecloud/restore/staged/.local/share/remarkable/xochitl");
-    std::fs::create_dir_all(&staged).unwrap();
-    std::fs::write(staged.join("cccc-3333.metadata"), "from the backup").unwrap();
-    std::fs::write(docs.join("cccc-3333.metadata"), "old").unwrap();
     let cut = at("home/root/.homecloud/replaced/20261217T000001Z.7");
-    std::fs::create_dir_all(&cut).unwrap();
-    std::fs::write(cut.join("cccc-3333.content"), "old content").unwrap();
-    std::fs::write(
-        at("home/root/.homecloud/swap.journal"),
-        format!("src {root}/home/root/.homecloud/restore/staged/.local/share/remarkable/xochitl\ndest {root}/home/root/.homecloud/replaced/20261217T000001Z.7\naside cccc-3333\n"),
-    )
-    .unwrap();
+    let cut_swap = || {
+        let staged = at("home/root/.homecloud/restore/staged/.local/share/remarkable/xochitl");
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(staged.join("cccc-3333.metadata"), "from the backup").unwrap();
+        std::fs::write(docs.join("cccc-3333.metadata"), "old").unwrap();
+        let _ = std::fs::remove_dir_all(&cut);
+        std::fs::create_dir_all(&cut).unwrap();
+        std::fs::write(cut.join("cccc-3333.content"), "old content").unwrap();
+        std::fs::write(
+            at("home/root/.homecloud/swap.journal"),
+            format!("src {root}/home/root/.homecloud/restore/staged/.local/share/remarkable/xochitl\ndest {root}/home/root/.homecloud/replaced/20261217T000001Z.7\naside cccc-3333\n"),
+        )
+        .unwrap();
+    };
+    let swap_finished = |log: &str| {
+        assert_eq!(std::fs::read_to_string(docs.join("cccc-3333.metadata")).unwrap(), "from the backup");
+        assert_eq!(std::fs::read_to_string(cut.join("cccc-3333.metadata")).unwrap(), "old");
+        assert!(cut.join("cccc-3333.content").exists() && !at("home/root/.homecloud/swap.journal").exists() && !at("home/root/.homecloud/restore").exists());
+        assert!(log.contains("xovi-start guarded") && !at("masked").exists(), "the interface runs again: {log}");
+    };
+    cut_swap();
     let (code, _, log) = run_with(&format!("restore {size} {}", "0".repeat(64)), "", &stream);
     assert_eq!(code, Some(4), "the new put back itself does not arrive whole: {log}");
-    assert_eq!(std::fs::read_to_string(docs.join("cccc-3333.metadata")).unwrap(), "from the backup");
-    assert_eq!(std::fs::read_to_string(cut.join("cccc-3333.metadata")).unwrap(), "old");
-    assert!(cut.join("cccc-3333.content").exists() && !at("home/root/.homecloud/swap.journal").exists() && !at("home/root/.homecloud/restore").exists());
-    assert!(log.contains("xovi-start guarded") && !at("masked").exists(), "the interface runs again: {log}");
+    swap_finished(&log);
+    // the list says one is pending, and any action that writes finishes it first, before it runs
+    cut_swap();
+    let (code, listed, log) = run("replaced-list", "");
+    assert!(code == Some(0) && listed.lines().any(|l| l == "swap pending") && !log.contains("stop"), "{listed}");
+    let (code, said, log) = run("swap-finish", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link swap-finish done"), "{log}");
+    swap_finished(&log);
+    assert!(!run("replaced-list", "").1.contains("swap pending"));
+    cut_swap();
+    let (_, _, log) = run("trial maybe", "");
+    swap_finished(&log);
+    // a run cut off while it had the interface stopped finishes the swap it left before the interface starts
+    std::fs::write(
+        at("onstop"),
+        format!(
+            "[ -f \"{root}/cut-once\" ] || {{ : > \"{root}/cut-once\"; mkdir -p \"{root}/home/root/.homecloud/restore/staged/.local/share/remarkable/xochitl\" \"{root}/home/root/.homecloud/replaced/20261217T000001Z.7\"; \
+             echo 'from the backup' > \"{root}/home/root/.homecloud/restore/staged/.local/share/remarkable/xochitl/cccc-3333.metadata\"; \
+             printf 'src {root}/home/root/.homecloud/restore/staged/.local/share/remarkable/xochitl\\ndest {root}/home/root/.homecloud/replaced/20261217T000001Z.7\\n' > \"{root}/home/root/.homecloud/swap.journal\"; \
+             kill -TERM $(cut -d' ' -f1 \"{root}/run/homecloud-link.lock\"); }}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(docs.join("cccc-3333.metadata"), "old").unwrap();
+    let (_, _, log) = run("restart", "");
+    let _ = std::fs::remove_file(at("onstop"));
+    let _ = std::fs::remove_file(at("cut-once"));
+    assert_eq!(std::fs::read_to_string(docs.join("cccc-3333.metadata")).unwrap().trim(), "from the backup", "{log}");
+    assert!(!at("home/root/.homecloud/swap.journal").exists() && log.contains("xovi-start") && !at("masked").exists(), "{log}");
     std::fs::create_dir_all(docs.join("aaaa-1111")).unwrap();
     std::fs::write(docs.join("aaaa-1111/page.rm"), "lines").unwrap();
     // Files: anything listed or read; only what is under /home/root written, and never the link's own
@@ -2254,6 +2335,8 @@ async fn settings_and_backups_go_through_the_link() {
     links.check(DEVICE).await.unwrap();
     let replaced = links.replaced_list(DEVICE).await.unwrap();
     assert_eq!(replaced["replaced"], serde_json::json!([{"name": "20261217T180000Z.42", "documents": 3, "size": 2097152}]));
+    assert_eq!(replaced["pending"], true);
+    links.swap_finish(DEVICE).await.unwrap();
     let taken = links.replaced_restore(DEVICE, "20261217T180000Z.42").await.unwrap();
     assert_eq!((taken["complete"].as_bool(), taken["replaced"].as_str()), (Some(true), Some("20261217T190000Z.43")));
     assert_eq!(state.lock().unwrap().ran.last().unwrap().0, "replaced-restore 20261217T180000Z.42");
@@ -2644,17 +2727,26 @@ async fn the_os_tools_go_through_the_link_and_name_the_image_they_take() {
     let upload = data.path().join("image");
     let name = "remarkable-production-image-3.30.0.1-chiappa-public.swu";
     std::fs::write(&upload, b"made up image").unwrap();
-    assert!(matches!(links.os_install_start(DEVICE, "image.swu", upload.clone()), Err(LinkError::Refused(_))));
+    assert!(matches!(links.os_install_start(DEVICE, "image.swu", upload.clone(), false), Err(LinkError::Refused(_))));
     assert!(!upload.exists(), "a refused upload is not kept");
     // an image is read before it is sent: it starts with a sw-description that gives the version its name says
     std::fs::write(&upload, b"made up image").unwrap();
-    assert!(matches!(links.os_install_start(DEVICE, name, upload.clone()), Err(LinkError::Refused(e)) if e.contains("sw-description")));
+    assert!(matches!(links.os_install_start(DEVICE, name, upload.clone(), false), Err(LinkError::Refused(e)) if e.contains("sw-description")));
     std::fs::write(&upload, swu("software = { version = \"3.29.1.0\"; hardware-compatibility: [ \"1.0\" ]; };")).unwrap();
-    assert!(matches!(links.os_install_start(DEVICE, name, upload.clone()), Err(LinkError::Refused(e)) if e.contains("not 3.30.0.1")));
+    assert!(matches!(links.os_install_start(DEVICE, name, upload.clone(), false), Err(LinkError::Refused(e)) if e.contains("not 3.30.0.1")));
     assert!(!upload.exists());
     let image = swu("software =\n{\n    version = \"3.30.0.1\";\n    chiappa = {\n        hardware-compatibility: [ \"1.0\", \"#RE:^2\\.[0-9]$\" ];\n    };\n};\n");
     std::fs::write(&upload, &image).unwrap();
-    assert_eq!(links.os_install_start(DEVICE, name, upload.clone()).unwrap(), "3.30.0.1");
+    // an image older than the running 3.29.1.0 only with the downgrade confirmed on its own
+    let old_name = "remarkable-production-image-3.29.0.9-chiappa-public.swu";
+    std::fs::write(&upload, swu("software =\n{\n    version = \"3.29.0.9\";\n    chiappa = {\n        hardware-compatibility: [ \"1.0\" ];\n    };\n};\n")).unwrap();
+    assert!(matches!(links.os_install_start(DEVICE, old_name, upload.clone(), false), Err(LinkError::Refused(e)) if e.contains("older than 3.29.1.0")));
+    assert!(!upload.exists());
+    for (a, b, is) in [("3.29.0.9", "3.29.1.0", true), ("3.29.1.0", "3.29.1.0", false), ("3.30.0.1", "3.29.1.0", false), ("3.9.0.0", "3.10.0.0", true), ("x", "3.29.1.0", false), ("3.29.0.9", "", false)] {
+        assert_eq!(super::os::older(a, b), is, "{a} {b}");
+    }
+    std::fs::write(&upload, &image).unwrap();
+    assert_eq!(links.os_install_start(DEVICE, name, upload.clone(), false).unwrap(), "3.30.0.1");
     for _ in 0..100 {
         if links.os_state(DEVICE).await.ok().and_then(|s| s["job"]["ended"].as_str().map(str::to_string)).is_some_and(|e| !e.is_empty()) {
             break;

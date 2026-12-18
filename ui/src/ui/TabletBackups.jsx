@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import apiService from "../services/api.service";
 import constants from "../common/constants";
 import { Dialog, confirm } from "./Dialog";
@@ -39,7 +39,20 @@ export default function TabletBackups({ device, name, canRestore, busy }) {
   const start = (promise) => promise.then(setList).catch((e) => toast.error(reason(e)));
   // what put backs replaced, kept on the tablet for 30 days; read when the list opens
   const [replaced, setReplaced] = useState(null);
-  const readReplaced = () => apiService.tabletReplaced(device).then((r) => setReplaced(r.replaced || [])).catch(() => setReplaced(null));
+  // a put back that was cut off (a battery gone flat, a dropped link), which the tablet finishes at its next action
+  const [pending, setPending] = useState(false);
+  const readReplaced = () => apiService.tabletReplaced(device).then((r) => { setReplaced(r.replaced || []); setPending(!!r.pending); }).catch(() => setReplaced(null));
+  // read once the row has a backup (a put back needs one), and again when one ends
+  const kept = (list?.backups?.length || 0) > 0;
+  useEffect(() => { if (kept) readReplaced(); }, [device, running, kept]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [finishing, setFinishing] = useState(false);
+  const finishPutBack = () => {
+    setFinishing(true);
+    apiService.finishPutBack(device)
+      .then(() => toast.success("Put back finished"))
+      .catch((e) => toast.error(reason(e)))
+      .finally(() => { setFinishing(false); readReplaced(); });
+  };
   const [taking, setTaking] = useState(false);
   const takeBack = async (r) => {
     const docs = r.documents === 1 ? "1 document" : `${r.documents} documents`;
@@ -65,10 +78,12 @@ export default function TabletBackups({ device, name, canRestore, busy }) {
   const progress = running && (list.job.total ? `${mb(list.job.done)} of about ${mb(list.job.total)}` : mb(list.job.done));
   const desc = running
     ? `${list.job.kind === "backup" ? "Backing up" : "Putting back"}… ${progress}`
+    : pending ? "A put back was cut off before it finished."
     : backups.length ? `${backups.length} kept, the newest from ${when(backups[0].name)}.` : "Documents and settings, kept on this server.";
   return (
     <>
       <StateRow name="Backups" desc={desc}>
+        {pending && !running && <button className="btn" disabled={busy || finishing} onClick={finishPutBack}>Finish it</button>}
         <button className="btn" disabled={busy || running} onClick={backUp}>Back up now</button>
         {backups.length > 0 && <button className="btn" onClick={() => { setOpen(true); readReplaced(); }}>Open</button>}
       </StateRow>

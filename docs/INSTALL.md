@@ -33,8 +33,8 @@ openssl rand -base64 48
 
 Open `.env` and set:
 
-- `JWT_SECRET_KEY` to the key `openssl rand` printed. Keep it: a new key signs everybody out and every reMarkable has
-  to be paired again.
+- `JWT_SECRET_KEY` to the key `openssl rand` printed. The server does not start while it says `CHANGE_ME` or has
+  fewer than 32 characters. Keep it: a new key signs everybody out and every reMarkable has to be paired again.
 - `STORAGE_URL` to your HTTPS address, without a port, for example `https://rmfakecloud.example.com`.
 
 **Check:** `grep -c CHANGE_ME .env` prints `0`.
@@ -70,8 +70,16 @@ Caddy passes the live connections the server uses (WebSocket and server-sent eve
 
 ## Step 4 `[computer]` The first account
 
-A server with no account opens on **Create your account**: the user name you want, your email address (the sender of
-what the tablet emails; optional) and the password, twice.
+A server with no account opens on **Create your account**: the setup code, the user name you want, your email address
+(the sender of what the tablet emails; optional) and the password, twice. The setup code is in the server's log from
+its start, so only someone who can read the log makes the first account:
+
+```sh
+docker compose logs rmfakecloud | grep "setup code"
+```
+
+[`docker compose logs`](https://docs.docker.com/reference/cli/docker/compose/logs/) prints the service's log. The
+code works once: after the first account, the page signs in.
 That account administers the server. Every other account is added under **Users and server**.
 
 **Check:** the sidebar shows **Users and server**.

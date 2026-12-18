@@ -144,7 +144,8 @@ check(call("GET", "/ui/api/sharetargets", admin)[1] == ["friend"], "share target
 check(call("POST", "/ui/api/documents/%s/share" % doc, admin, {"userid": "friend"})[0] == 200, "share")
 check(call("POST", "/ui/api/documents/%s/share" % doc, admin, {"userid": "test"})[0] == 400, "sharing with yourself is refused")
 check(call("POST", "/ui/api/documents/%s/share" % doc, admin, {"userid": "nobody"})[0] == 400, "sharing with an unknown user is refused")
-check(call("POST", "/ui/api/documents/%s/share" % doc, friend, {"userid": "test"})[0] == 400, "a user can not share a document they do not own")
+check(call("POST", "/ui/api/documents/%s/share" % doc, friend, {"userid": "test"})[0] == 403, "an account that is not an administrator does not share")
+check(call("GET", "/ui/api/sharetargets", friend)[1] == [], "an account that is not an administrator sees no account names")
 theirs = call("GET", "/ui/api/documents", friend)[1]
 got = [i for i, n in names(theirs).items() if n == "Annual Report"]
 check(len(got) == 1 and got[0] != doc, "the other user has their own copy at the top level")

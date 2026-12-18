@@ -59,6 +59,7 @@ with sync_playwright() as p:
     page.locator("#username").fill("Admin Test")
     check(page.locator("text=Your account name will be").is_visible() and page.locator(".field-hint strong").inner_text() == "AdminTest", "the page shows the account name as it is saved")
     check(page.locator("#address[type=email]").count() == 1, "the page asks for an email address too")
+    check(page.locator("#setup-code").count() == 1 and "setup code" in page.locator(".login").inner_text(), "the page asks for the setup code from the log")
     page.locator("#password").fill("one")
     page.locator("#password-again").fill("two")
     check(page.locator("text=The passwords are not the same.").is_visible() and page.locator("button[type=submit]").is_disabled(), "different passwords can't create the account")
@@ -463,6 +464,25 @@ with sync_playwright() as p:
     check(dialog.get_by_text("Use a command instead").count() == 0 and dialog.get_by_label("Command that links the tablet").count() == 0, "the paste command is not shown before it is needed")
     check(dialog.locator("button.primary").count() == 1, "the link dialog has one primary action")
     dialog.get_by_role("button", name="Cancel").click()
+    # the root password over USB only: a tablet that answered on Wi-Fi is linked with the command, which proves it
+    def answered(usb):
+        body = {"device": "x", "address": "10.11.99.1" if usb else "192.0.2.10", "usb": usb, "linked": False, "fingerprint": "SHA256:CHANGE_ME", "pasteCommand": "echo CHANGE_ME", "plan": []}
+        page.route("**/probe", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(body)))
+        page.get_by_role("button", name="Link").click()
+        dialog.get_by_label("Tablet address").fill(body["address"])
+        dialog.get_by_role("button", name="Connect").click()
+        dialog.get_by_role("button", name="Back").or_(dialog.locator("input[type=password]")).first.wait_for(timeout=5000)
+    answered(False)
+    check(dialog.locator("input[type=password]").count() == 0 and "Over Wi-Fi the root password is not used" in dialog.inner_text()
+          and dialog.get_by_label("Command that links the tablet").inner_text().strip() == "echo CHANGE_ME", "over Wi-Fi the link asks for no password and offers the command")
+    dialog.get_by_role("button", name="Back").click()
+    check(dialog.get_by_label("Tablet address").count() == 1, "Back from the command goes to the address over Wi-Fi")
+    dialog.get_by_role("button", name="Cancel").click()
+    page.unroute("**/probe")
+    answered(True)
+    check(dialog.locator("input[type=password]").count() == 1 and "SHA256:CHANGE_ME" in dialog.inner_text(), "over USB the password is asked, with the tablet's key shown")
+    dialog.get_by_role("button", name="Cancel").click()
+    page.unroute("**/probe")
     links = page.evaluate("async () => (await (await fetch('/ui/api/tablets')).json()).links")
     check(links == [], "no tablet is linked: %s" % links)
     device = page.evaluate("async () => (await (await fetch('/ui/api/devices')).json())[0].id")
@@ -678,6 +698,20 @@ with sync_playwright() as p:
             backups["backups"] = []
         r.fulfill(status=200, content_type="application/json", body=json.dumps(backups))
     page.route("**/ui/api/tablets/*/backups**", answer_backups)
+    # what a put back replaced, listed from the tablet and taken back only once confirmed
+    replaced_calls = []
+    swap_pending = [True]
+    def answer_replaced(r):
+        replaced_calls.append((r.request.method, r.request.url))
+        if r.request.url.endswith("/replaced/finish"):
+            swap_pending[0] = False
+            body = {"finished": True}
+        elif r.request.method == "GET":
+            body = {"replaced": [{"name": "20261217T170000Z.42", "documents": 3, "size": 2097152}], "pending": swap_pending[0]}
+        else:
+            body = {"complete": True, "mods": "yes", "replaced": "20261217T190000Z.43"}
+        r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+    page.route("**/ui/api/tablets/*/replaced**", answer_replaced)
     page.reload()
     tools = folder("Tools")
     toolrow("Backups").get_by_text("Documents and settings, kept on this server.").wait_for(timeout=15000)
@@ -687,13 +721,13 @@ with sync_playwright() as p:
     check(toolrow("Backups").get_by_role("button", name="Back up now").is_disabled(), "a running backup shows how far it is, and Back up now waits")
     backups.update({"backups": [{"name": "20261217T180000Z.tar", "size": 104857600}], "job": dict(backups["job"], done=104857600, ended="20261217T180000Z.tar")})
     page.get_by_text("Backup kept").wait_for(timeout=15000)
-    # what a put back replaced, listed from the tablet and taken back only once confirmed
-    replaced_calls = []
-    def answer_replaced(r):
-        replaced_calls.append((r.request.method, r.request.url))
-        body = {"replaced": [{"name": "20261217T170000Z.42", "documents": 3, "size": 2097152}]} if r.request.method == "GET" else {"complete": True, "mods": "yes", "replaced": "20261217T190000Z.43"}
-        r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
-    page.route("**/ui/api/tablets/*/replaced**", answer_replaced)
+    # a put back cut off (a battery gone flat) is said on the row, with a button that finishes it
+    page.reload()
+    toolrow("Backups").get_by_text("A put back was cut off before it finished.").wait_for(timeout=15000)
+    toolrow("Backups").get_by_role("button", name="Finish it").click()
+    page.get_by_text("Put back finished").wait_for(timeout=15000)
+    toolrow("Backups").get_by_role("button", name="Finish it").wait_for(state="detached", timeout=15000)
+    check(any(m == "POST" and u.endswith("/replaced/finish") for m, u in replaced_calls), "a put back that was cut off is said, and finished on a press: %s" % replaced_calls)
     toolrow("Backups").get_by_role("button", name="Open").click()
     page.locator("dialog[open]").get_by_text("3 documents, 2 MB").wait_for(timeout=15000)
     page.locator("dialog[open]").get_by_role("button", name="Take back").click()
@@ -721,6 +755,8 @@ with sync_playwright() as p:
     check(any(m == "POST" and u.endswith("/backups/20261217T180000Z.tar/restore?confirmed=restore") for m, u in backup_calls), "confirmed, the restore names itself again: %s" % backup_calls)
     backups["job"] = dict(backups["job"], ended="restored")
     page.get_by_text("Backup put back").wait_for(timeout=15000)
+    # the row reads the list again once a put back ends, before the stand-ins go
+    page.wait_for_timeout(1000)
     page.locator("dialog[open]").get_by_role("button", name="Close").click()
     page.unroute("**/ui/api/tablets/*/backups**")
     page.unroute("**/ui/api/tablets/*/replaced**")
@@ -820,11 +856,18 @@ with sync_playwright() as p:
     slotrow("Install OS image").get_by_role("button", name="Choose image").wait_for(timeout=15000)
     osgroup.get_by_label("OS image").set_input_files({"name": "update.swu", "mimeType": "application/octet-stream", "buffer": b"x"})
     page.get_by_text("is not a reMarkable image").wait_for(timeout=15000)
+    # an image older than the running one is asked for a second time, on its own, and sent only then
+    osgroup.get_by_label("OS image").set_input_files({"name": "remarkable-production-image-3.29.0.9-chiappa-public.swu", "mimeType": "application/octet-stream", "buffer": b"image"})
+    page.locator("dialog[open]").get_by_role("button", name="Install into slot 2").click()
+    older_text = page.locator("dialog[open]").last.inner_text()
+    page.locator("dialog[open]").last.get_by_role("button", name="Cancel").click()
+    check("Install an older version?" in older_text and "older than 3.29.1.0" in older_text and not any(m == "PUT" for m, u in os_calls),
+          "an older image is asked for again on its own, and not sent when declined: %s" % older_text)
     osgroup.get_by_label("OS image").set_input_files({"name": "remarkable-production-image-3.30.0.1-chiappa-public.swu", "mimeType": "application/octet-stream", "buffer": b"image"})
     confirm_text = page.locator("dialog[open]").inner_text()
     page.locator("dialog[open]").get_by_role("button", name="Install into slot 2").click()
     slotrow("Install OS image").get_by_text("Installing into slot 2.").wait_for(timeout=15000)
-    check("Install 3.30.0.1 into slot 2?" in confirm_text and "cannot be stopped" in confirm_text and "cannot be undone here" in confirm_text and any(m == "PUT" and "/os/image?name=remarkable-production-image-3.30.0.1-chiappa-public.swu&confirmed=os-install" in u for m, u in os_calls),
+    check("Install 3.30.0.1 into slot 2?" in confirm_text and "cannot be stopped" in confirm_text and "cannot be undone here" in confirm_text and "link the tablet again" in confirm_text and "downgrade" not in "".join(u for m, u in os_calls) and any(m == "PUT" and "/os/image?name=remarkable-production-image-3.30.0.1-chiappa-public.swu&confirmed=os-install" in u for m, u in os_calls),
           "an image is installed only once confirmed, with its version and that it cannot be stopped: %s" % os_calls)
     slots["install"] = "done"
     page.get_by_text("Installed. Slot 2 boots at the next restart.").wait_for(timeout=15000)
@@ -841,6 +884,15 @@ with sync_playwright() as p:
         page.locator("button.folder-row", has_text="Manage").click()
     manage = folder("Manage")
     managerow = lambda name: manage.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^%s$" % name)))
+    check(managerow("Tablet's key").count() == 0, "no key row before a key is pinned")
+    mine["fingerprint"] = "SHA256:CHANGE_ME"
+    page.reload()
+    page.locator("button.folder-row", has_text="Manage").wait_for(timeout=15000)
+    if page.locator("button.folder-row", has_text="Manage").get_attribute("aria-expanded") != "true":
+        page.locator("button.folder-row", has_text="Manage").click()
+    manage = folder("Manage")
+    managerow("Tablet's key").wait_for(timeout=15000)
+    check(manage.get_by_label("The tablet's key").inner_text().strip() == "SHA256:CHANGE_ME", "Manage shows the pinned key's fingerprint to compare")
     managerow("Over Tailscale").get_by_role("button", name="Turn on").click()
     confirm_text = page.locator("dialog[open]").inner_text()
     page.locator("dialog[open]").get_by_role("button", name="Turn on").click()

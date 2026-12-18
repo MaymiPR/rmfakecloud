@@ -32,14 +32,19 @@ a new code and **Remove**.
 
 1. In the web ui, open **Devices**, choose the tablet, then **Link**.
 2. Type the tablet's address: `10.11.99.1` over USB, or its address on home Wi-Fi, and choose **Connect**. The server
-   keeps the tablet's host key.
-3. Type the tablet's root password (under **Settings**, **Help**, **About**, **Copyrights and licenses**) and choose
-   **Link**. The server uses it once to write the dispatcher and its key, then checks the link with the key alone.
+   keeps the host key that answered, but trusts it only once the tablet proves itself in the next step.
+3. Over USB, type the tablet's root password (under **Settings**, **Help**, **About**, **Copyrights and licenses**)
+   and choose **Link**. The server uses it once to write the dispatcher and its key, then checks the link with the key
+   alone. Over USB the tablet is the one at the end of the cable, so the key that answered is pinned.
 
-**Check:** the tablet's page says **Linked** in green, with its software version.
+**Check:** the tablet's page says **Linked** in green, with its software version. **Manage** shows the pinned key's
+SHA256 fingerprint, the one `ssh` shows on a computer the first time it connects to the tablet.
 
-Without the password, **Use a command instead** shows one command: run it in an SSH session on the tablet, which
-writes what linking writes; the tablet's page then reads the tablet by itself. The command also shows when the tablet refuses the password.
+Over Wi-Fi the root password is never asked: someone else on the network could answer in the tablet's place. The
+dialog shows one command instead (over USB, **Use a command instead** shows it too): run it in an SSH session on the
+tablet, which writes what linking writes and a one-time code. The server's first connection must get that code back
+from the tablet before it pins the key or sends anything else; an answer without it links nothing, and **Connect**
+then makes a new command. The command also shows when the tablet refuses the password.
 
 ## Actions
 
@@ -249,8 +254,10 @@ time:
     entries of its uuid (`uuid.metadata`, `uuid.content`, `uuid/` and the rest). All of the ones it has now move
     aside into `.homecloud/replaced/<time>.<run>/` first, then all of the backup's move in. When a move aside fails,
     what moved goes back and that document stays as it was. A document made since stays.
-  - A journal, `.homecloud/swap.journal`, notes each step before it is taken (dispatcher 37). A swap cut off, by a
-    battery gone flat, is finished by the next put back before anything else.
+  - A journal, `.homecloud/swap.journal`, notes each step before it is taken (dispatcher 37). From dispatcher 42 a
+    swap cut off is finished before the interface starts again: a run that is killed finishes it on its way out,
+    and after a battery gone flat the first action that takes the lock finishes it before it runs. `replaced-list`
+    says `swap pending` meanwhile, and the Backups row says so with **Finish it**, which runs `swap-finish`.
   - It starts the interface again.
 
   It does not run while the interface fails by itself, nor on software the link was not tested on, nor through an
@@ -316,6 +323,11 @@ them only on the owner's own confirmed press. None of it restarts the tablet: wh
   1.0"). The board's own section of the description (`chiappa = { ... }`) must hold a `hardware-compatibility`
   list with that revision, as itself or by a `#RE:` pattern; a list in another board's section does not count. An
   image that fails a check is deleted on the server and never sent.
+- An image older than the software the tablet runs, by the link's last read and again by `os-state` as it is sent,
+  is refused unless the page sends `downgrade=yes`, which it does only after a second confirmation that names both
+  versions: an older interface may not open what a newer one wrote. **Boot slot next** names it too when the other
+  slot holds an older version. The install's confirmation says that after the restart the tablet is linked again
+  and the cloud proxy, the mods and triple-tap are re-applied, as they live in the system partition it replaces.
 - `os-install` takes the image's size and no more (dispatcher 39), and a run cut off before the updater has the
   image removes it.
 

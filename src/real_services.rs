@@ -74,10 +74,10 @@ async fn real_webdav_nextcloud() {
     let folder_url = format!("{}/{}", url.trim_end_matches('/'), urlencoding::encode(&folder));
     let made = http.request(reqwest::Method::from_bytes(b"MKCOL").unwrap(), &folder_url).basic_auth(&user, Some(&pass)).send().await.unwrap();
     assert!(made.status().is_success(), "MKCOL: {}", made.status());
-    round_trip(&StorageProvider::WebDav(WebDav::new(&cfg).unwrap()), &folder).await;
+    round_trip(&StorageProvider::WebDav(WebDav::new(&cfg, crate::integrations::net::Reach::ANY).unwrap()), &folder).await;
     // a wrong password is an error, not an empty folder
     let wrong = IntegrationConfig { password: "wrong".into(), ..cfg };
-    assert!(StorageProvider::WebDav(WebDav::new(&wrong).unwrap()).list(ROOT_FOLDER, 1).await.is_err());
+    assert!(StorageProvider::WebDav(WebDav::new(&wrong, crate::integrations::net::Reach::ANY).unwrap()).list(ROOT_FOLDER, 1).await.is_err());
     http.delete(&folder_url).basic_auth(&user, Some(&pass)).send().await.unwrap();
 }
 
@@ -97,7 +97,7 @@ async fn real_ftp_plain() {
     let f = folder.clone();
     tokio::task::spawn_blocking(move || ftp_mkdir(&a, &u, &p, &f)).await.unwrap();
     let cfg = IntegrationConfig { provider: "ftp".into(), address: format!("ftp://{addr}"), username: user, password: pass, ..Default::default() };
-    round_trip(&StorageProvider::Ftp(cfg), &folder).await;
+    round_trip(&StorageProvider::Ftp(cfg, crate::integrations::net::Reach::ANY), &folder).await;
 }
 
 #[tokio::test]
@@ -106,13 +106,13 @@ async fn real_ftp_over_tls() {
     let (Some(addr), Some(user), Some(pass)) = (need("RM_IT_FTPES_ADDR"), need("RM_IT_FTP_USER"), need("RM_IT_FTP_PASS")) else { return };
     let cfg = IntegrationConfig { provider: "ftp".into(), address: format!("ftpes://{addr}"), username: user, password: pass, insecure: true, ..Default::default() };
     // folders are made through the integration's own session: the server takes encrypted logins only
-    let p = StorageProvider::Ftp(cfg.clone());
+    let p = StorageProvider::Ftp(cfg.clone(), crate::integrations::net::Reach::ANY);
     let top = unique("tls");
     let id = p.upload(ROOT_FOLDER, &top, "pdf", pdf()).await.expect("upload over TLS");
     assert_eq!(bytes_of(p.download(&id).await.unwrap()).await, pdf());
     assert!(p.list(ROOT_FOLDER, 1).await.unwrap().files.iter().any(|f| f.name == top));
     // the server's certificate is self-signed: without "accept an invalid certificate" it is refused
-    let strict = StorageProvider::Ftp(IntegrationConfig { insecure: false, ..cfg });
+    let strict = StorageProvider::Ftp(IntegrationConfig { insecure: false, ..cfg }, crate::integrations::net::Reach::ANY);
     assert!(strict.list(ROOT_FOLDER, 1).await.is_err());
 }
 

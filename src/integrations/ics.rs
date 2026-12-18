@@ -58,13 +58,14 @@ fn cache() -> &'static FeedCache {
     C.get_or_init(Default::default)
 }
 
-async fn fetch(url: &str, insecure: bool) -> Result<Vec<u8>> {
+async fn fetch(url: &str, insecure: bool, reach: super::net::Reach) -> Result<Vec<u8>> {
     if let Some((data, at)) = cache().lock().unwrap().get(url) {
         if at.elapsed() < CACHE_TTL {
             return Ok(data.clone());
         }
     }
-    let client = reqwest::Client::builder().danger_accept_invalid_certs(insecure).timeout(std::time::Duration::from_secs(30)).build()?;
+    super::net::check_url(url, reach)?;
+    let client = super::net::client(insecure, reach, std::time::Duration::from_secs(30))?;
     let resp = client.get(url).send().await?;
     if resp.status() != reqwest::StatusCode::OK {
         bail!("fetching ICS: status {}", resp.status().as_u16());
@@ -77,8 +78,8 @@ async fn fetch(url: &str, insecure: bool) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-pub async fn list_events(url: &str, insecure: bool, start: DateTime<Utc>, end: DateTime<Utc>) -> Result<CalendarEventsResponse> {
-    let data = fetch(url, insecure).await?;
+pub async fn list_events(url: &str, insecure: bool, reach: super::net::Reach, start: DateTime<Utc>, end: DateTime<Utc>) -> Result<CalendarEventsResponse> {
+    let data = fetch(url, insecure, reach).await?;
     let events = events_in_window(&String::from_utf8_lossy(&data), start, end);
     Ok(CalendarEventsResponse { retrieved_at_utc: crate::util::now_rfc3339nano(), events })
 }

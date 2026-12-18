@@ -54,6 +54,8 @@ pub struct App {
     pub s3: Option<Arc<crate::s3::S3>>,
     /// With no users at all, the first login creates the admin.
     pub create_first_user: AtomicBool,
+    /// The one-time code the first account is created with, printed in the log at the start.
+    pub setup_code: String,
     pub obsidian: Arc<crate::obsidian::Manager>,
     pub paprika: Arc<crate::paprika::Manager>,
     /// The opt-in SSH links to tablets.
@@ -68,9 +70,10 @@ impl App {
     pub fn new(cfg: Arc<Config>) -> anyhow::Result<S> {
         let st = Arc::new(Storage::new(cfg.clone())?);
         crate::integrations::drop_retired(&st);
-        let no_users = st.get_users().map(|u| u.is_empty()).unwrap_or(true);
+        let no_users = no_accounts(&cfg.data_dir.join(crate::storage::USER_DIR));
+        let setup_code = new_setup_code();
         if no_users {
-            tracing::warn!("No users found, the first login will create a user");
+            tracing::warn!("No account yet: create the first one, the administrator, on the sign-in page with the setup code {setup_code}");
         }
         let db = Arc::new(crate::db::Db::open(&cfg.data_dir.join("rmfakecloud.db"))?);
         let events = crate::events::Events::new(db.clone(), std::env::var("RM_NATS_URL").ok());
@@ -125,8 +128,36 @@ impl App {
             events,
             s3,
             create_first_user: AtomicBool::new(no_users),
+            setup_code,
         }))
     }
+}
+
+/// Whether the server has no account at all: no folder in `users/`, whether its profile parses or not. A folder that
+/// cannot be read counts as accounts, so the first-account window never opens by mistake.
+pub(crate) fn no_accounts(users: &std::path::Path) -> bool {
+    match std::fs::read_dir(users) {
+        Ok(entries) => !entries.flatten().any(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(true)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => {
+            tracing::error!("cannot read {}: {e}; the first account can not be created from the sign-in page", users.display());
+            false
+        }
+    }
+}
+
+/// A one-time code of 12 letters and digits without look-alikes, in three groups: ABCD-EFGH-JKLM.
+fn new_setup_code() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let c: Vec<char> = (0..12).map(|_| ALPHABET[rand::random::<usize>() % ALPHABET.len()] as char).collect();
+    format!("{}-{}-{}", c[..4].iter().collect::<String>(), c[4..8].iter().collect::<String>(), c[8..].iter().collect::<String>())
+}
+
+/// Whether a setup code as typed is the server's: case, spaces and dashes do not count; compared in constant time.
+pub(crate) fn setup_code_matches(typed: &str, code: &str) -> bool {
+    let norm = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect::<Vec<char>>();
+    let (a, b) = (norm(typed), norm(code));
+    a.len() == b.len() && !b.is_empty() && a.iter().zip(&b).fold(0u32, |d, (x, y)| d | (*x as u32 ^ *y as u32)) == 0
 }
 
 /// MQTT clients authenticate with either a device user token or the web ui token.
@@ -430,11 +461,19 @@ async fn health(State(app): State<S>) -> String {
     format!("Working, {} clients", app.hub.client_count())
 }
 
+/// A request's path as the log shows it: a sync 1.0 storage path carries its token, which is left out.
+fn logged_path(path: &str) -> String {
+    match path.strip_prefix("/storage/") {
+        Some(rest) if !rest.is_empty() => "/storage/<redacted>".to_string(),
+        _ => path.to_string(),
+    }
+}
+
 /// One log line per request: failures always, everything with LOGLEVEL=debug.
-/// Only the path is logged; query strings carry signatures.
+/// Only the path is logged; query strings carry signatures, and a storage path its token.
 async fn access_log(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let method = req.method().clone();
-    let path = req.uri().path().to_string();
+    let path = logged_path(req.uri().path());
     let agent = req.headers().get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("-").chars().take(60).collect::<String>();
     let started = std::time::Instant::now();
     let resp = next.run(req).await;
@@ -479,6 +518,14 @@ pub fn router(app: S) -> axum::Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_storage_token_is_not_logged() {
+        assert_eq!(logged_path("/storage/eyJhbGciOi.secret.part"), "/storage/<redacted>");
+        assert_eq!(logged_path("/storage/"), "/storage/");
+        assert_eq!(logged_path("/sync/v3/root"), "/sync/v3/root");
+        assert_eq!(logged_path("/ui/api/screenshare/room"), "/ui/api/screenshare/room");
+    }
 
     #[test]
     fn an_old_tablet_token_is_renewed_for_search() {
