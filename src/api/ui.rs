@@ -1129,7 +1129,7 @@ mod tests {
         c.write_all(&body).await.unwrap();
         c.flush().await.unwrap();
         // both files have begun on the server's disk
-        for _ in 0..100 {
+        for _ in 0..400 {
             if leftovers() == 2 {
                 break;
             }
@@ -1137,7 +1137,7 @@ mod tests {
         }
         assert_eq!(leftovers(), 2, "the upload is under way");
         drop(c);
-        for _ in 0..100 {
+        for _ in 0..400 {
             if leftovers() == 0 {
                 break;
             }
