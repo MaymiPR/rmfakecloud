@@ -51,6 +51,8 @@ struct State {
     /// the sha256 of the proxy's installer on the tablet, and whether one was written
     installer: String,
     installer_written: bool,
+    /// the secret a pasted command left on the tablet, which `proof` gives back once as its sha256
+    proof: Option<String>,
 }
 
 #[derive(Clone)]
@@ -101,6 +103,10 @@ impl Tablet {
     fn answer_text(&mut self, command: &str, input: &[u8]) -> (u32, String, String) {
         if self.by_key && !self.unforced {
             return match command {
+                "proof" => match self.state.lock().unwrap().proof.take() {
+                    Some(p) => (0, format!("homecloud-link proof {}\n", super::proxy::sha256(format!("{p}\n").as_bytes())), String::new()),
+                    None => (0, "homecloud-link proof none\n".into(), String::new()),
+                },
                 "status" => {
                     let version = self.state.lock().unwrap().version.clone().unwrap_or_else(|| "3.29.1.0".into());
                     (0, format!("homecloud-link ok {version} {} reMarkable Chiappa\n", self.dispatcher), String::new())
@@ -530,8 +536,47 @@ async fn the_password_is_never_logged() {
     assert!(logged.contains("after the refusal"), "the log is captured");
     assert!(!logged.contains(typed) && !e.to_string().contains(typed), "{logged}");
     assert!(!format!("{e:?}").contains(typed));
-    let paste = paste_command(DEVICE, &links.key_line(DEVICE).unwrap());
+    let proof = links.info(DEVICE).unwrap().proof;
+    let paste = paste_command(DEVICE, &links.key_line(DEVICE).unwrap(), &proof);
     assert!(paste.contains("HOMECLOUD_LINK") && !paste.contains(typed));
+    assert!(proof.len() == 64 && paste.contains(&format!("echo '{proof}' > /home/root/.homecloud/link-proof")), "{paste}");
+}
+
+#[tokio::test]
+async fn a_tablet_proves_itself_before_its_key_is_trusted() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    // the root password is used over USB only: at a Wi-Fi address it is refused before anything is sent
+    links.probe(DEVICE, &address).await.unwrap();
+    let mut info = links.info(DEVICE).unwrap();
+    info.address = "192.0.2.10".into();
+    links.save(DEVICE, &info).unwrap();
+    assert!(matches!(links.link(DEVICE, Secret::new(PASSWORD)).await, Err(LinkError::Refused(e)) if e.contains("USB")));
+    assert!(state.lock().unwrap().ran.is_empty(), "nothing reached the tablet");
+    assert!(super::over_usb("10.11.99.1") && super::over_usb(" 10.11.99.1:22 ") && !super::over_usb("192.168.1.2") && !super::over_usb("10.11.99.10"));
+    // the paste command's way: an answer without the command's secret (another machine at the address) links
+    // nothing and forgets the key that answered
+    links.probe(DEVICE, &address).await.unwrap();
+    let key = links.key(DEVICE).unwrap().public_key().clone();
+    state.lock().unwrap().keys.push(key);
+    state.lock().unwrap().proof = Some("0".repeat(64));
+    assert!(matches!(links.check(DEVICE).await, Err(LinkError::Refused(e)) if e.contains("secret")));
+    let after = links.info(DEVICE).unwrap();
+    assert!(!after.linked && after.host_key.is_empty() && after.proof.is_empty(), "nothing pinned");
+    assert!(links.check(DEVICE).await.is_err(), "and nothing to reach without connecting again");
+    // no secret at all is no proof either
+    links.probe(DEVICE, &address).await.unwrap();
+    state.lock().unwrap().proof = None;
+    assert!(matches!(links.check(DEVICE).await, Err(LinkError::Refused(_))));
+    // the tablet the command ran on gives back its secret: then, and only then, the key is trusted
+    links.probe(DEVICE, &address).await.unwrap();
+    let proof = links.info(DEVICE).unwrap().proof;
+    state.lock().unwrap().proof = Some(proof);
+    let linked = links.check(DEVICE).await.unwrap();
+    assert!(linked.linked && linked.proven && linked.proof.is_empty() && !linked.host_key.is_empty());
+    // once linked, no proof is asked again
+    assert!(links.check(DEVICE).await.unwrap().linked);
 }
 
 struct Writer(Arc<Mutex<Vec<u8>>>);
