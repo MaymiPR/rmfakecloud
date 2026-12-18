@@ -204,6 +204,38 @@ with sync_playwright() as p:
     page.wait_for_selector("text=The trash is empty", timeout=15000)
     page.goto(base + "/documents")
     page.wait_for_selector("tbody tr", timeout=15000)
+    # a library a device sent that the server holds back: one notice with the numbers and the two answers. Keep asks
+    # nothing; Take names the numbers again before anything changes. The server's answers are stood in for here.
+    check(page.locator(".held-library").count() == 0, "no notice while no library is held")
+    held = {"held": {"before": 40, "after": 2, "since": "2026-01-01T00:00:00Z"}}
+    held_asked = []
+    def answer_held(r):
+        held_asked.append((r.request.method, r.request.url.split("/ui/api/")[1]))
+        if r.request.method == "POST":
+            held["held"] = None
+            return r.fulfill(status=200, content_type="application/json", body="{}")
+        r.fulfill(status=200, content_type="application/json", body=json.dumps(held))
+    page.route("**/ui/api/root/held**", answer_held)
+    page.reload()
+    notice = page.locator(".held-library")
+    notice.wait_for(timeout=15000)
+    check("A device sent a library with 2 of 40 documents. Take it, or keep the library?" in notice.inner_text(), "the notice says how many documents the sent library has: %s" % notice.inner_text())
+    notice.get_by_role("button", name="Take").click()
+    asks = page.locator("dialog").inner_text()
+    check("from 40 documents to 2" in asks and ("POST", "root/held/allow") not in held_asked, "Take names the numbers and changes nothing before the answer: %s" % asks)
+    page.locator("dialog").get_by_role("button", name="Cancel").click()
+    notice.get_by_role("button", name="Keep").click()
+    page.wait_for_function("() => !document.querySelector('.held-library')", timeout=15000)
+    check(("POST", "root/held/keep") in held_asked and ("POST", "root/held/allow") not in held_asked, "Keep keeps the library and the notice goes: %s" % held_asked)
+    held["held"] = {"before": 40, "after": 2, "since": "2026-01-01T00:00:00Z"}
+    page.reload()
+    notice.wait_for(timeout=15000)
+    notice.get_by_role("button", name="Take").click()
+    page.locator("dialog").get_by_role("button", name="Take it").click()
+    page.wait_for_function("() => !document.querySelector('.held-library')", timeout=15000)
+    check(("POST", "root/held/allow") in held_asked, "Take, once confirmed, takes the sent library: %s" % held_asked)
+    page.unroute("**/ui/api/root/held**")
+    page.wait_for_selector("tbody tr", timeout=15000)
     page.get_by_label("Search all documents").fill("")
 
     # the reader
@@ -1398,14 +1430,23 @@ with sync_playwright() as p:
                  "tablets": [{"device": "RM03B0000000000", "name": "Move", "model": "Chiappa", "readAt": "", "vellum": True, "upgrades": 1}]}
     def mods_row(name, state, installed=""):
         return {"name": name, "description": name + " for the tablet", "version": "2.0-r0", "installed": installed, "state": state, "license": "MIT",
-                "url": "", "size": 1, "needs": ["xovi"] if name == "appload" else [], "notWith": [], "fits": True, "why": "", "chosen": True, "kept": False}
+                "url": "", "size": 1, "needs": ["xovi"] if name == "appload" else [], "notWith": [], "fits": True, "why": "", "chosen": True, "kept": False,
+                "categories": ["launchers"] if name == "appload" else ["utilities"]}
+    convert_row = {**mods_row("homecloud-converter", "none"), "source": "homecloud", "title": "Convert", "description": "Turns a PDF into a notebook", "license": "", "version": "", "categories": [], "needs": ["xovi", "qt-resource-rebuilder"]}
     mods_tab = {"device": "RM03B0000000000", "model": "Paper Pro Move", "os": "3.29.1.0", "osver": "3.29.1.0", "vellum": True, "reenable": "unneeded", "readAt": "",
-                "error": "", "busy": False, "rows": [mods_row("appload", "none"), mods_row("xovi", "installed", "2.0-r0"), mods_row("tailscale", "update", "1.0-r0"), mods_row("tripletap", "changed", "2.0-r0")]}
+                "error": "", "busy": False, "rows": [mods_row("appload", "none"), mods_row("xovi", "installed", "2.0-r0"), mods_row("tailscale", "update", "1.0-r0"), mods_row("tripletap", "changed", "2.0-r0"), convert_row]}
     mods_plan = {"steps": [{"verb": "add", "name": "xovi-extensions", "to": "19.0.1-r1", "why": "appload needs it"}, {"verb": "add", "name": "appload", "to": "2.0-r0"}], "problems": [], "notes": []}
-    mods_ran = []
+    mods_selection = {**mods_plan, "vellum": ["appload"], "offerTripletap": True,
+                      "items": [{"name": "homecloud-converter", "title": "Convert", "install": "install-converter"}]}
+    mods_ran, mods_offers, link_ran = [], [], []
     def answer_mods(r):
         u = r.request.url.split("/ui/api/mods")[1]
-        if r.request.method == "POST" and u.startswith("/tablets/"):
+        if u.endswith("/selection"):
+            body = mods_selection
+        elif u.endswith("/offer"):
+            mods_offers.append(json.loads(r.request.post_data)["tripletap"])
+            body = {"answered": True}
+        elif r.request.method == "POST" and u.startswith("/tablets/"):
             mods_ran.append(u)
             body = {"ok": True, "changed": [], "restart": True, "lines": []}
         elif u.startswith("/tablets/") and "/add/" in u:
@@ -1416,6 +1457,7 @@ with sync_playwright() as p:
             body = mods_over
         r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
     page.route("**/ui/api/mods**", answer_mods)
+    page.route("**/actions/install-*", lambda r: (link_ran.append(r.request.url.rsplit("/", 1)[1]), r.fulfill(status=200, content_type="application/json", body="{}")))
     page.goto(base + "/integrations/mods")
     page.locator(".ob-nav", has_text="Discover").click()
     page.wait_for_url("**/integrations/mods/discover", timeout=15000)
@@ -1423,18 +1465,34 @@ with sync_playwright() as p:
     marks = {n: page.locator(".ob-row", has_text=n + " for the tablet").locator(".mark").inner_text() for n in ["appload", "xovi", "tailscale", "tripletap"]}
     check(marks == {"appload": "Not installed", "xovi": "Installed", "tailscale": "Update available", "tripletap": "Changed on the tablet"}, "Discover marks each package with its state in a word: %s" % marks)
     shot("mods-discover")
-    page.locator(".ob-row", has_text="appload for the tablet").get_by_role("button", name="Install").click()
+    # the filters: Home cloud shows this server's own pieces, a category Vellum's packages in it
+    page.locator(".mods-filters").get_by_role("button", name="Home cloud", exact=True).click()
+    page.wait_for_url("**/integrations/mods/discover?filter=homecloud", timeout=15000)
+    check(page.locator(".ob-row").count() == 1 and "Convert" in page.locator(".ob-row").inner_text(), "the Home cloud filter lists this server's own pieces")
+    page.locator(".mods-filters").get_by_role("button", name="Launchers", exact=True).click()
+    check(page.locator(".ob-row").count() == 1 and "appload" in page.locator(".ob-row").inner_text(), "a category filter lists Vellum's packages in it")
+    page.locator(".mods-filters").get_by_role("button", name="All", exact=True).click()
+    # several chosen install in one plan: Vellum's packages, what the pieces need, then the pieces
+    page.get_by_label("Choose appload").check()
+    page.get_by_label("Choose Convert").check()
+    check("2 chosen" in page.locator(".mods-apply").inner_text(), "the chosen packages gather in a bar with Install")
+    page.locator(".mods-apply").get_by_role("button", name="Install").click()
     page.wait_for_selector("dialog .mods-plan", timeout=15000)
-    check("Installs xovi-extensions" in page.locator("dialog").inner_text() and "appload needs it" in page.locator("dialog").inner_text() and mods_ran == [], "an install shows the dependencies it brings, and nothing runs before it is confirmed")
+    dialog = page.locator("dialog").inner_text()
+    check("Installs xovi-extensions" in dialog and "appload needs it" in dialog and "Installs Convert" in dialog and page.get_by_label("Also install triple-tap").is_checked() and mods_ran == [] and link_ran == [],
+          "an install shows the dependencies it brings and offers triple-tap, ticked, and nothing runs before it is confirmed")
     page.locator("dialog").get_by_role("button", name="Install").click()
-    page.wait_for_timeout(500)
-    check(mods_ran == ["/tablets/RM03B0000000000/add/appload?confirmed=add"], "confirmed, it runs on the tablet, with the verb it was confirmed for: %s" % mods_ran)
+    page.wait_for_selector("dialog", state="detached", timeout=15000)
+    check(mods_ran == ["/tablets/RM03B0000000000/add/appload?confirmed=add"] and link_ran == ["install-converter", "install-tripletap"] and mods_offers == [True],
+          "confirmed, Vellum's package installs first, then the pieces and triple-tap: %s %s %s" % (mods_ran, link_ran, mods_offers))
+    page.unroute("**/actions/install-*")
     page.goto(base + "/integrations/mods/upgrades")
     page.wait_for_selector(".ob-row:has-text('tailscale')", timeout=15000)
     check(page.locator(".ob-row").count() == 1 and page.locator(".ob-row").get_by_role("button", name="Upgrade").count() == 1, "Upgrades lists only what has an update")
     page.goto(base + "/integrations/mods/installed")
+    page.wait_for_url("**/integrations/mods/discover?filter=installed", timeout=15000)
     page.wait_for_selector(".ob-row:has-text('xovi')", timeout=15000)
-    check(page.locator(".ob-row").count() == 3 and page.get_by_role("button", name="Remove").count() == 3, "Installed lists what the tablet has, each with Remove")
+    check(page.locator(".ob-row").count() == 3 and page.get_by_role("button", name="Remove").count() == 3, "Installed is a filter of Discover: what the tablet has, each with Remove")
     page.unroute("**/ui/api/mods**")
     page.goto(base + "/integrations/mods")
     page.get_by_role("button", name="Remove").click()
