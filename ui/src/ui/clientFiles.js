@@ -26,10 +26,12 @@ RMOBSIDIAN.url = `https://raw.githubusercontent.com/MaymiPR/rMObsidian/${RMOBSID
 // The rMPaprika app: the release of MaymiPR/rMPaprika whose app speaks this server's /paprika/api.
 export const RMPAPRIKA = {
   version: "1.0.0-rc.1",
+  // the release's tag: the bare version for 1.0.0-rc.1, with a leading v after it; the files are named by the version
+  tag: "1.0.0-rc.1",
 };
 RMPAPRIKA.file = `rmpaprika-${RMPAPRIKA.version}-remarkable.zip`;
-RMPAPRIKA.page = `https://github.com/MaymiPR/rMPaprika/releases/tag/${RMPAPRIKA.version}`;
-RMPAPRIKA.url = `https://github.com/MaymiPR/rMPaprika/releases/download/${RMPAPRIKA.version}/${RMPAPRIKA.file}`;
+RMPAPRIKA.page = `https://github.com/MaymiPR/rMPaprika/releases/tag/${RMPAPRIKA.tag}`;
+RMPAPRIKA.url = `https://github.com/MaymiPR/rMPaprika/releases/download/${RMPAPRIKA.tag}/${RMPAPRIKA.file}`;
 
 export const copy = (text) => navigator.clipboard.writeText(text)
   .then(() => toast.success("Copied"))

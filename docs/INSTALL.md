@@ -41,7 +41,8 @@ Open `.env` and set:
 - `STORAGE_URL` to your HTTPS address, without a port, for example `https://rmfakecloud.example.com`.
 
 Open `compose.yml` and set the image's version in place of `CHANGE_ME`: the newest on the
-[releases page](https://github.com/MaymiPR/rmfakecloud-rs/releases), for example `1.2.0`. Keep the port on this
+[releases page](https://github.com/MaymiPR/rmfakecloud-rs/releases), written as its tag, for example `v1.2.0`
+(the releases up to `1.1.0` have no `v`). Keep the port on this
 machine (`127.0.0.1`) or your private network, with the HTTPS proxy of Step 3 in front of it.
 
 An installation made before the image ran as its own user has a `data` folder that belongs to root: the server then
