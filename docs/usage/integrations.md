@@ -93,10 +93,19 @@ added, updated, name), a developer, and whether to show what does not fit the ta
 categories, developers, release dates and maintenance come from Vellum's package metadata and the downloads from its
 statistics; both are unsigned, so they only sort and filter the list.
 
-A package's name opens its preview: its description, whether it fits the tablet and why not, its developer, licence,
-size, release dates, downloads, what it needs and what it excludes, every version with the software and models it
-needs, and links to its project and to support its developer. What fits comes from Vellum's signed index; the
-preview fetches nothing from outside this server.
+A package's name opens its preview. **Readme** and **Changelog** show the files Vellum's metadata links for it.
+**About** shows:
+
+- its developer, licence, size, release dates and downloads;
+- what it needs and what it excludes;
+- every version, with the software and models it needs;
+- links to its project and to support its developer.
+
+What fits comes from Vellum's signed index. The server reads a README, a changelog and the README's pictures from
+`raw.githubusercontent.com` only, when a preview opens them; the browser asks this server alone. A picture must be
+PNG, JPEG, GIF or WebP, at most 4 MB; a text at most 512 KB. Copies are kept in `mods/previews` in the data folder, at
+most 64 MB, the oldest dropped first. The README's own HTML is left out, except its pictures. A README kept on
+another host is shown as a link.
 
 A tablet whose interface was started several times in the last 10 minutes holds Vellum back, as Vellum may start it
 again. The page then says when the tablet lets it through. Where the tablet's link waits for that guard,

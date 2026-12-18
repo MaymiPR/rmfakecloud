@@ -262,6 +262,11 @@ pub struct Meta {
     /// an https address where the developer takes gifts, or empty
     #[serde(default)]
     pub donate: String,
+    /// https addresses of the README and the changelog, or empty
+    #[serde(default)]
+    pub readme: String,
+    #[serde(default)]
+    pub changelog: String,
 }
 
 pub fn metadata(data: &[u8]) -> Result<BTreeMap<String, Meta>, String> {
@@ -313,7 +318,11 @@ pub fn metadata(data: &[u8]) -> Result<BTreeMap<String, Meta>, String> {
         let maintainer = author(text("maintainer").split('<').next().unwrap_or_default());
         out.insert(
             name.clone(),
-            Meta { categories, author: author(text("upstream_author")), status, released: time(text("released")), first_released: time(text("first_released")), maintainer, donate: link(text("donateurl")) },
+            Meta { categories, author: author(text("upstream_author")), status, released: time(text("released")), first_released: time(text("first_released")), maintainer,
+                donate: link(text("donateurl")),
+                readme: link(text("readmeurl")),
+                changelog: link(text("changelogurl")),
+            },
         );
     }
     Ok(out)

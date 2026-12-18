@@ -7,6 +7,7 @@ Expects the admin account test / testpass (first login on an empty data director
 and a document named "paper" uploaded beforehand (see run.sh). Needs `pip install playwright`
 and a Chrome/Chromium on the machine.
 """
+import base64
 import hashlib
 import json
 import os
@@ -2023,9 +2024,14 @@ with sync_playwright() as p:
             body = {"ok": True, "changed": [], "restart": True, "lines": []}
         elif u.startswith("/tablets/") and "/add/" in u:
             body = mods_plan
+        elif "/packages/appload/readme" in u:
+            mods_previews.append("readme")
+            body = {"html": "<h3>appload</h3><p>Opens apps.</p><img src=\"/ui/api/mods/tablets/RM03B0000000000/packages/appload/readme/pictures/0\" alt=\"the menu\" loading=\"lazy\">",
+                    "link": "https://raw.githubusercontent.com/example/appload/0123abcd/README.md"}
         elif "/packages/" in u:
             mods_previews.append(u.rsplit("/", 1)[1])
-            body = {"name": "appload", "maintainer": "Example Keeper", "donate": "https://example.com/give", "versions": [
+            body = {"name": "appload", "maintainer": "Example Keeper", "donate": "https://example.com/give",
+                    "readme": {"shown": True, "link": "https://raw.githubusercontent.com/example/appload/0123abcd/README.md"}, "changelog": {"shown": False, "link": "https://example.com/CHANGES"}, "versions": [
                 {"version": "2.0-r0", "os": "3.28 or later and before 3.30", "models": [], "notModels": [], "size": 1, "built": 1, "fits": True, "why": ""},
                 {"version": "1.0-r0", "os": "before 3.28", "models": ["Paper Pro"], "notModels": [], "size": 1, "built": 1, "fits": False, "why": "needs software before 3.28; the tablet has 3.29.1.0"}]}
         elif u.startswith("/tablets/"):
@@ -2083,19 +2089,36 @@ with sync_playwright() as p:
     first = page.locator(".ob-row", has_text="appload for the tablet")
     check(first.evaluate("e => e.firstElementChild.classList.contains('state-lead') && !!e.firstElementChild.querySelector('.mods-star') && !!e.firstElementChild.querySelector('.mods-pick')"),
           "the star and the box to choose sit to the left of the name")
+    elsewhere = []
+    def note_elsewhere(q):
+        if not q.url.startswith(base):
+            elsewhere.append(q.url)
+    page.on("request", note_elsewhere)
+    page.route("**/packages/appload/readme/pictures/*", lambda r: r.fulfill(status=200, content_type="image/png", body=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")))
     first.get_by_role("button", name="About appload").click()
-    page.wait_for_selector("dialog[open] table[aria-label='Versions'] tbody tr", timeout=15000)
+    page.wait_for_selector("dialog[open] .mods-readme img", timeout=15000)
     sheet = page.locator("dialog[open]")
+    readme = sheet.locator(".mods-readme")
+    check(mods_previews == ["appload", "readme"] and "Opens apps." in readme.inner_text() and readme.locator("img").get_attribute("src").startswith("/ui/api/mods/")
+          and sheet.get_by_role("tab", name="Readme").get_attribute("aria-selected") == "true",
+          "the preview opens on the README, read by the server, its picture shown through this server: %s" % mods_previews)
+    sheet.get_by_role("tab", name="Changelog").click()
+    check(sheet.get_by_role("link", name="example.com").get_attribute("href") == "https://example.com/CHANGES" and mods_previews == ["appload", "readme"],
+          "a changelog kept elsewhere is only a link, and nothing is fetched for it")
+    sheet.get_by_role("tab", name="About").click()
+    page.wait_for_selector("dialog[open] table[aria-label='Versions'] tbody tr", timeout=15000)
     about = sheet.inner_text()
-    check(mods_previews == ["appload"] and "Fits this tablet" in about and "Example Keeper" in about and "MIT" in about and sheet.locator("table[aria-label='Versions'] tbody tr").count() == 2
+    check("Fits this tablet" in about and "Example Keeper" in about and "MIT" in about and sheet.locator("table[aria-label='Versions'] tbody tr").count() == 2
           and "3.28 or later and before 3.30" in about and "needs software before 3.28" in about and "Paper Pro" in about,
           "a package's preview says whether it fits, who keeps it, its licence, and each version with the software and tablets it needs: %s" % about)
     give = sheet.get_by_role("link", name="Support the developer")
-    check(give.get_attribute("href") == "https://example.com/give" and give.get_attribute("rel") == "noopener noreferrer" and sheet.locator("img").count() == 0,
-          "the preview links to the developer's page in a new tab and shows no picture from outside this server")
+    check(give.get_attribute("href") == "https://example.com/give" and give.get_attribute("rel") == "noopener noreferrer" and elsewhere == [],
+          "the preview links to the developer's page in a new tab, and the browser asked no other host: %s" % elsewhere)
     check(sheet.get_by_role("button", name="Install").count() == 1, "a package that fits and is not on the tablet can be installed from its preview")
     sheet.get_by_role("button", name="Close").click()
     page.wait_for_selector("dialog[open]", state="detached", timeout=15000)
+    page.unroute("**/packages/appload/readme/pictures/*")
+    page.remove_listener("request", note_elsewhere)
     # several chosen install in one plan: Vellum's packages, what the pieces need, then the pieces
     page.get_by_label("Choose appload").check()
     check("1 to install" in page.locator(".mods-apply").inner_text(), "the chosen packages gather in a bar with Install")
