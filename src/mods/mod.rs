@@ -19,6 +19,7 @@ pub mod version;
 mod tests;
 
 use crate::api::{Admin, S};
+use crate::link::LinkError;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -68,7 +69,41 @@ pub struct Manager {
     index: Mutex<HashMap<String, Cached>>,
     /// tablets an action runs on now
     busy: Mutex<HashSet<String>>,
+    /// per tablet, the one action waiting for its start guard, and how the last such one ended
+    queued: Mutex<HashMap<String, Queued>>,
+    queue_results: Mutex<HashMap<String, Value>>,
 }
+
+/// An action the owner asked to run once the tablet's start guard lets it through ("Run it then"). It lives in this
+/// server's memory: a restart drops it, and the page says so.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Queued {
+    #[serde(skip)]
+    id: u64,
+    pub verb: String,
+    pub names: Vec<String>,
+    /// when it runs, RFC 3339
+    pub at: String,
+    #[serde(skip)]
+    by: String,
+    #[serde(skip)]
+    tries: u32,
+}
+
+/// The most names one action takes, and the most times a queued action waits again for the start guard.
+pub const MOST_NAMES: usize = 16;
+const QUEUE_TRIES: u32 = 3;
+/// Whether a joined removal was refused before anything ran because the link or the tablet takes one name at a time.
+fn one_at_a_time(e: &LinkError) -> bool {
+    matches!(e, LinkError::Outdated) || matches!(e, LinkError::Refused(m) if m == "not a Vellum action of the link")
+}
+
+/// Added to the guard's wait, so the action comes after the window it waited for has passed on the tablet's clock too.
+#[cfg(not(test))]
+const QUEUE_SLACK: u64 = 20;
+#[cfg(test)]
+const QUEUE_SLACK: u64 = 0;
 
 /// Holds a tablet for one action; let go when dropped.
 struct Held<'a>(&'a Manager, String);
@@ -87,10 +122,12 @@ impl Manager {
     pub fn with_index(data_dir: &std::path::Path, runner: Runner, base: &str, key: (&str, &str)) -> Arc<Manager> {
         let dir = data_dir.join("mods");
         let settings = std::fs::read(dir.join("settings.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
-        Arc::new(Manager { dir, base: base.to_string(), key: (key.0.to_string(), key.1.to_string()), runner, settings: Mutex::new(settings), index: Mutex::new(HashMap::new()), busy: Mutex::new(HashSet::new()) })
+        Arc::new(Manager { dir, base: base.to_string(), key: (key.0.to_string(), key.1.to_string()), runner, settings: Mutex::new(settings), index: Mutex::new(HashMap::new()), busy: Mutex::new(HashSet::new()), queued: Mutex::new(HashMap::new()), queue_results: Mutex::new(HashMap::new()) })
     }
 
-    /// The link's Vellum actions, through the tablet link (dispatcher 22).
+    /// The link's Vellum actions, through the tablet link (dispatcher 22). Several removals as one action need
+    /// dispatcher [`crate::link::VELLUM_MANY_DISPATCHER`]: below it the link answers [`LinkError::Outdated`] and
+    /// nothing runs.
     pub fn link_runner(links: Arc<crate::link::Links>) -> Runner {
         Arc::new(move |device, action, arg| {
             let links = links.clone();
@@ -185,7 +222,7 @@ impl Manager {
         arches.dedup();
         let mut count = 0;
         let mut error = String::new();
-        self.fetch_categories().await;
+        self.fetch_metadata().await;
         for arch in &arches {
             match self.fetch(arch).await {
                 Ok(n) => count += n,
@@ -203,9 +240,14 @@ impl Manager {
         }
     }
 
-    /// Each package's categories, as last read from Vellum; empty before the first read.
-    pub fn categories(&self) -> BTreeMap<String, Vec<String>> {
-        std::fs::read(self.dir.join("categories.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+    /// What Vellum's metadata says of each package, as last read; before the first read with this server, the
+    /// categories an older one kept, else nothing.
+    pub fn metadata(&self) -> BTreeMap<String, index::Meta> {
+        if let Some(m) = std::fs::read(self.dir.join("metadata.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()) {
+            return m;
+        }
+        let old: BTreeMap<String, Vec<String>> = std::fs::read(self.dir.join("categories.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+        old.into_iter().map(|(name, categories)| (name, index::Meta { categories, ..Default::default() })).collect()
     }
 
     /// The downloads and frameworks, as last read from Vellum; empty before the first read.
@@ -223,11 +265,14 @@ impl Manager {
         }
     }
 
-    /// Reads the categories and the stats again and keeps them; a failure keeps the ones read before.
-    async fn fetch_categories(&self) {
-        match index::fetch_categories(&self.base).await {
-            Ok(c) => self.keep("categories.json", &c),
-            Err(e) => tracing::info!("package manager: {e}; the list keeps the categories it had"),
+    /// Reads the metadata and the stats again and keeps them; a failure keeps the ones read before.
+    async fn fetch_metadata(&self) {
+        match index::fetch_metadata(&self.base).await {
+            Ok(m) => {
+                self.keep("metadata.json", &m);
+                let _ = std::fs::remove_file(self.dir.join("categories.json"));
+            }
+            Err(e) => tracing::info!("package manager: {e}; the list keeps the metadata it had"),
         }
         match index::fetch_stats(&self.base).await {
             Ok(s) => self.keep("stats.json", &s),
@@ -408,22 +453,66 @@ impl Manager {
         w.installed.keys().filter(|n| w.upgrade_of(n).is_some()).count()
     }
 
-    fn plan_for(packages: &[Package], s: &TabletState, verb: &str, name: &str) -> Result<Plan, String> {
+    fn plan_for(packages: &[Package], s: &TabletState, verb: &str, names: &[String]) -> Result<Plan, String> {
         let w = Self::world(packages, s);
+        let name = names.first().map(String::as_str).unwrap_or_default();
         match verb {
             "add" => Ok(w.install(name)),
-            "remove" => Ok(w.remove(name)),
+            // several at once: each one's plan, in the order asked, a package that two of them remove once
+            "remove" => {
+                let mut plan = Plan::default();
+                let add = |list: &mut Vec<String>, more: Vec<String>| {
+                    for m in more {
+                        if !list.contains(&m) {
+                            list.push(m);
+                        }
+                    }
+                };
+                for n in names {
+                    let one = w.remove(n);
+                    for step in one.steps {
+                        if !plan.steps.iter().any(|s| s.verb == step.verb && s.name == step.name) {
+                            plan.steps.push(step);
+                        }
+                    }
+                    // a problem of one stops them all
+                    add(&mut plan.problems, one.problems);
+                    add(&mut plan.notes, one.notes);
+                }
+                // a package one of them takes away as a leftover dependency, and another removes as asked, is a removal
+                let removed: Vec<String> = plan.steps.iter().map(|s| format!("Vellum also removes {}, ", s.name)).collect();
+                plan.notes.retain(|n| !removed.iter().any(|r| n.starts_with(r.as_str())));
+                Ok(plan)
+            }
             "upgrade" if name == "all" => Ok(w.upgrade(None)),
             "upgrade" => Ok(w.upgrade(Some(name))),
             _ => Err("not an action of the package manager".into()),
         }
     }
 
-    /// What an action would do on a tablet, from a fresh read of it.
-    pub async fn plan(&self, device: &str, verb: &str, name: &str) -> Result<(Plan, TabletState), String> {
-        if !(valid_name(name) || (verb == "upgrade" && name == "all")) {
+    /// The names one action takes: a package name, `all` for an upgrade, or for a removal up to [`MOST_NAMES`]
+    /// separated by commas.
+    pub fn names(verb: &str, names: &str) -> Result<Vec<String>, String> {
+        let list: Vec<String> = names.split(',').map(str::to_string).collect();
+        if verb == "upgrade" && names == "all" {
+            return Ok(list);
+        }
+        if list.len() > 1 && verb != "remove" {
+            return Err("only a removal takes several packages at once".into());
+        }
+        if list.len() > MOST_NAMES {
+            return Err(format!("at most {MOST_NAMES} packages at once"));
+        }
+        if !list.iter().all(|n| valid_name(n)) {
             return Err("not a package name".into());
         }
+        let mut seen = HashSet::new();
+        Ok(list.into_iter().filter(|n| seen.insert(n.clone())).collect())
+    }
+
+    /// What an action would do on a tablet, from a fresh read of it.
+    pub async fn plan(&self, device: &str, verb: &str, name: &str) -> Result<(Plan, TabletState), String> {
+        let names = Self::names(verb, name)?;
         let s = self.read(device).await?;
         if !s.present {
             return Err("Vellum is not installed on the tablet".into());
@@ -432,7 +521,7 @@ impl Manager {
         let arch = tablet::apk_arch(&s.arch);
         let fresh = self.fetch(arch).await;
         let p = self.packages_or_fetch(arch).await?;
-        let mut plan = Self::plan_for(&p, &s, verb, name)?;
+        let mut plan = Self::plan_for(&p, &s, verb, &names)?;
         if let Err(e) = fresh {
             plan.notes.push(format!("Vellum's index could not be read again ({e}): planned from the copy read before"));
         }
@@ -449,20 +538,42 @@ impl Manager {
     /// tablet is read again and the result said from what it has.
     pub async fn act(&self, device: &str, verb: &str, name: &str) -> Result<Value, String> {
         let _held = self.hold(device).ok_or("another package action runs on this tablet: wait for it")?;
+        let asked = Self::names(verb, name)?;
         let (plan, before) = self.plan(device, verb, name).await?;
         if let Some(p) = plan.problems.first() {
             return Err(p.clone());
         }
-        let calls: Vec<(&'static str, String)> = match verb {
+        // several removals are one action of a dispatcher that takes them so (one snapshot, one take-back), else one
+        // action each, dependants first
+        let each: Vec<(&'static str, String)> = plan.steps.iter().filter(|s| s.verb == "remove").map(|s| (tablet::DEL, s.name.clone())).collect();
+        let mut calls: Vec<(&'static str, String)> = match verb {
             "add" => vec![(tablet::ADD, name.to_string())],
             "upgrade" => vec![(tablet::UPGRADE, name.to_string())],
-            _ => plan.steps.iter().filter(|s| s.verb == "remove").map(|s| (tablet::DEL, s.name.clone())).collect(),
+            _ if (2..=MOST_NAMES).contains(&each.len()) => vec![(tablet::DEL, each.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(","))],
+            _ => each.clone(),
         };
         let mut lines = Vec::new();
         let mut failure = None;
         let mut ui = String::new();
-        for (action, arg) in calls {
-            let out = (self.runner)(device.to_string(), action, arg.clone()).await.map_err(|e| e.to_string())?;
+        let mut waits = None;
+        let mut at = 0;
+        while let Some((action, arg)) = calls.get(at).cloned() {
+            at += 1;
+            let out = match (self.runner)(device.to_string(), action, arg.clone()).await {
+                Ok(out) => out,
+                // a link or dispatcher that takes one name at a time: nothing ran, so one action each
+                Err(e) if arg.contains(',') && one_at_a_time(&e) => {
+                    calls = each.clone();
+                    at = 0;
+                    continue;
+                }
+                Err(e) => return Err(e.to_string()),
+            };
+            let arg = arg.replace(',', ", ");
+            if let Some(w) = tablet::held_back(&out) {
+                waits = Some(w);
+                break;
+            }
             let (code, state, back, said) = tablet::outcome(&out)?;
             lines.extend(said);
             if !state.is_empty() {
@@ -484,6 +595,29 @@ impl Manager {
         }
         let after = self.read(device).await.unwrap_or(before.clone());
         let changed: Vec<Value> = changes(&before, &after);
+        if let Some(w) = waits {
+            // what is still to do: of a removal the names still there, else the action as asked
+            let rest: Vec<String> = if verb == "remove" {
+                asked.iter().filter(|n| after.installed.contains_key(*n)).cloned().collect()
+            } else {
+                asked.clone()
+            };
+            let done: Vec<&String> = asked.iter().filter(|n| !rest.contains(n)).collect();
+            let first = if done.is_empty() {
+                String::new()
+            } else {
+                format!("Removed {}. ", done.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))
+            };
+            let error = format!(
+                "{first}The tablet's interface was started {} times in the last 10 minutes, and Vellum may start it again, so the tablet holds it back: try again {}.",
+                w.count,
+                w.when()
+            );
+            return Ok(json!({
+                "ok": false, "error": error, "changed": changed, "ui": ui, "lines": [],
+                "held": {"verb": verb, "names": rest, "seconds": w.seconds(), "exact": w.clear_in.is_some()},
+            }));
+        }
         if let Some(f) = failure {
             return Ok(json!({ "ok": false, "error": f, "lines": tablet::failure_lines(&lines), "changed": changed, "ui": ui }));
         }
@@ -502,6 +636,82 @@ impl Manager {
             "ui": ui,
             "lines": if missing.is_empty() { Vec::new() } else { tablet::failure_lines(&lines) },
         }))
+    }
+
+    /// The action waiting for a tablet's start guard, if one is.
+    pub fn queued(&self, device: &str) -> Option<Queued> {
+        self.queued.lock().unwrap_or_else(|p| p.into_inner()).get(device).cloned()
+    }
+
+    /// How the last queued action of a tablet ended, once: taken when read.
+    pub fn take_queue_result(&self, device: &str) -> Option<Value> {
+        self.queue_results.lock().unwrap_or_else(|p| p.into_inner()).remove(device)
+    }
+
+    /// Runs an action once `seconds` have passed (and a little more): the one queued action of the tablet, replacing
+    /// one queued before. When the guard holds it back again, it waits again, at most [`QUEUE_TRIES`] times.
+    pub fn queue(self: &Arc<Self>, device: &str, verb: &str, names: Vec<String>, seconds: u64, by: &str) -> Result<Queued, String> {
+        self.queue_try(device, verb, names, seconds, by, 0)
+    }
+
+    fn queue_try(self: &Arc<Self>, device: &str, verb: &str, names: Vec<String>, seconds: u64, by: &str, tries: u32) -> Result<Queued, String> {
+        if names.is_empty() {
+            return Err("nothing to run".into());
+        }
+        Self::names(verb, &names.join(","))?;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let wait = seconds.clamp(1, tablet::GUARD_WINDOW) + QUEUE_SLACK;
+        let q = Queued {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            verb: verb.to_string(),
+            names,
+            at: (chrono::Utc::now() + chrono::Duration::seconds(wait as i64)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            by: by.to_string(),
+            tries,
+        };
+        self.queued.lock().unwrap_or_else(|p| p.into_inner()).insert(device.to_string(), q.clone());
+        let (me, device, id) = (self.clone(), device.to_string(), q.id);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            // one cancelled or replaced since is not run
+            let q = {
+                let mut queued = me.queued.lock().unwrap_or_else(|p| p.into_inner());
+                match queued.get(&device) {
+                    Some(q) if q.id == id => queued.remove(&device),
+                    _ => None,
+                }
+            };
+            let Some(q) = q else { return };
+            let what = format!("{} {} (queued)", q.verb, q.names.join(","));
+            let result = match me.act(&device, &q.verb, &q.names.join(",")).await {
+                Ok(r) => r,
+                Err(e) => json!({"ok": false, "error": e}),
+            };
+            if let (Some(h), true) = (result.get("held"), q.tries + 1 < QUEUE_TRIES) {
+                let rest: Vec<String> = h["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect();
+                let seconds = h["seconds"].as_u64().unwrap_or(tablet::GUARD_WINDOW);
+                if !rest.is_empty() && me.queue_try(&device, &q.verb, rest, seconds, &q.by, q.tries + 1).is_ok() {
+                    tracing::info!(target: "audit", "package manager: {what} on device {device} by {}: held back again, waits", q.by);
+                    return;
+                }
+            }
+            let said = if result["ok"].as_bool() == Some(true) {
+                "done"
+            } else {
+                result["error"].as_str().unwrap_or("failed")
+            };
+            tracing::info!(target: "audit", "package manager: {what} on device {device} by {}: {said}", q.by);
+            let mut result = result;
+            result["verb"] = json!(q.verb);
+            result["names"] = json!(q.names);
+            me.queue_results.lock().unwrap_or_else(|p| p.into_inner()).insert(device, result);
+        });
+        Ok(q)
+    }
+
+    /// Drops the action waiting for a tablet's start guard; whether there was one.
+    pub fn unqueue(&self, device: &str) -> bool {
+        self.queued.lock().unwrap_or_else(|p| p.into_inner()).remove(device).is_some()
     }
 
     /// Reads the index again once a day while the integration is added and the check is on.
@@ -551,6 +761,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/mods/tablets/{device}", get(tablet_view))
         .route("/ui/api/mods/tablets/{device}/selection", post(selection))
         .route("/ui/api/mods/tablets/{device}/offer", put(offer))
+        .route("/ui/api/mods/tablets/{device}/queue", put(queue).delete(unqueue))
         .route("/ui/api/mods/stars/{name}", put(star))
         .route("/ui/api/mods/tablets/{device}/check-os/{os}", get(check_os))
         .route("/ui/api/mods/tablets/{device}/{verb}/{name}", get(plan).post(act))
@@ -690,7 +901,7 @@ async fn tablet_view(State(app): State<S>, admin: Admin, Path(device): Path<Stri
     };
     let device_name = resolve::device(&s.machine).map_or("this tablet", |(d, _)| resolve::model_words(d));
     let mut rows = Manager::rows(&packages, &s);
-    let categories = app.mods.categories();
+    let meta = app.mods.metadata();
     let stats = app.mods.stats();
     // a package's first release: the earliest build of any of its versions in the index
     let mut added: HashMap<&str, u64> = HashMap::new();
@@ -699,8 +910,14 @@ async fn tablet_view(State(app): State<S>, admin: Admin, Path(device): Path<Stri
     }
     for r in &mut rows {
         let name = r["name"].as_str().unwrap_or_default().to_string();
-        r["categories"] = json!(categories.get(&name).cloned().unwrap_or_default());
+        let m = meta.get(&name).cloned().unwrap_or_default();
+        r["categories"] = json!(m.categories);
+        r["author"] = json!(m.author);
+        r["status"] = json!(m.status);
+        r["released"] = json!(m.released);
+        r["firstReleased"] = json!(m.first_released);
         r["downloads"] = json!(stats.downloads.get(&name).copied().unwrap_or(0));
+        r["downloadsAll"] = json!(stats.all.get(&name).copied().unwrap_or(0));
         r["added"] = json!(added.get(name.as_str()).copied().unwrap_or(0));
         r["framework"] = json!(stats.frameworks.binary_search(&name).is_ok());
     }
@@ -710,6 +927,9 @@ async fn tablet_view(State(app): State<S>, admin: Admin, Path(device): Path<Stri
         "readAt": s.read_at, "error": error, "busy": app.mods.busy.lock().unwrap_or_else(|p| p.into_inner()).contains(&device),
         "rows": rows,
         "offerAnswered": app.mods.offer_answered(&device),
+        "startsClearAt": s.starts_clear_at,
+        "queued": app.mods.queued(&device),
+        "queueResult": app.mods.take_queue_result(&device),
         "starred": app.mods.stars(&admin.0.uid),
     }))
     .into_response()
@@ -801,6 +1021,43 @@ async fn plan(State(app): State<S>, admin: Admin, Path((device, verb, name)): Pa
 struct Confirmed {
     #[serde(default)]
     confirmed: String,
+}
+
+#[derive(Deserialize)]
+struct QueueRequest {
+    verb: String,
+    names: Vec<String>,
+    seconds: u64,
+}
+
+/// PUT {verb, names, seconds} ?confirmed=<verb>: "Run it then": the action the start guard held back runs once it
+/// lets it through. It is confirmed as the action itself is.
+async fn queue(State(app): State<S>, admin: Admin, Path(device): Path<String>, axum::extract::Query(q): axum::extract::Query<Confirmed>, Json(req): Json<QueueRequest>) -> Response {
+    if let Err(r) = own(&app, &admin, &device) {
+        return r;
+    }
+    if q.confirmed != req.verb {
+        return refuse(StatusCode::BAD_REQUEST, format!("{} changes the tablet and runs only once confirmed on its page", req.verb));
+    }
+    match app.mods.queue(&device, &req.verb, req.names, req.seconds, &admin.0.uid) {
+        Ok(queued) => {
+            audit(&admin, &format!("{} {} queued for {}", queued.verb, queued.names.join(","), queued.at), &device, "waits");
+            Json(json!(queued)).into_response()
+        }
+        Err(e) => refuse(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+/// DELETE: the queued action of a tablet is dropped.
+async fn unqueue(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own(&app, &admin, &device) {
+        return r;
+    }
+    let had = app.mods.unqueue(&device);
+    if had {
+        audit(&admin, "the queued action", &device, "cancelled");
+    }
+    Json(json!({"cancelled": had})).into_response()
 }
 
 /// POST ?confirmed=<verb>: a package action runs only as the press the owner confirmed on its page.

@@ -373,6 +373,8 @@ class ApiServices {
   modsSelection(device, names) { return this.modsSend("POST", `/tablets/${encodeURIComponent(device)}/selection`, { names }); }
   modsStar(name, starred) { return this.modsSend("PUT", `/stars/${encodeURIComponent(name)}`, { starred }); }
   modsOffer(device, tripletap) { return this.modsSend("PUT", `/tablets/${encodeURIComponent(device)}/offer`, { tripletap }); }
+  modsQueue(device, verb, names, seconds) { return this.modsSend("PUT", `/tablets/${encodeURIComponent(device)}/queue?confirmed=${encodeURIComponent(verb)}`, { verb, names, seconds }); }
+  modsUnqueue(device) { return this.modsSend("DELETE", `/tablets/${encodeURIComponent(device)}/queue`); }
   modsRun(device, verb, name) { return tabletWork(this.modsSend("POST", `/tablets/${encodeURIComponent(device)}/${verb}/${encodeURIComponent(name)}?confirmed=${encodeURIComponent(verb)}`)); }
   paprika() { return this.getJson("paprika"); }
   paprikaConnect(email, password) { return this.send("POST", "paprika/connect", { email, password }); }

@@ -238,34 +238,77 @@ pub(crate) async fn read_capped(url: &str, cap: usize) -> anyhow::Result<Vec<u8>
 /// The largest metadata file read: Vellum's is about 1 MB.
 const LARGEST_METADATA: usize = 8 << 20;
 
-/// Each package's categories from Vellum's `packages-metadata.json` (the union over its versions), for the list's
-/// filters. The file is not signed, so it only sorts the list: what installs is decided by the verified index alone.
-pub fn categories(data: &[u8]) -> Result<BTreeMap<String, Vec<String>>, String> {
+/// What Vellum's `packages-metadata.json` says of one package, for the list's filters and sorting: its categories
+/// (the union over its versions), and of its newest version the developer it comes from, whether it is maintained, and
+/// when it was released and first released. The file is not signed, so it only sorts and filters the list: what
+/// installs is decided by the verified index alone.
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Meta {
+    #[serde(default)]
+    pub categories: Vec<String>,
+    #[serde(default)]
+    pub author: String,
+    /// "maintained", "unmaintained", "deprecated", or empty when Vellum says nothing it knows
+    #[serde(default)]
+    pub status: String,
+    /// an RFC 3339 time, or empty
+    #[serde(default)]
+    pub released: String,
+    #[serde(default)]
+    pub first_released: String,
+}
+
+pub fn metadata(data: &[u8]) -> Result<BTreeMap<String, Meta>, String> {
     let v: serde_json::Value = serde_json::from_slice(data).map_err(|e| format!("Vellum's package metadata is not JSON: {e}"))?;
     let slug = |c: &str| c.len() <= 32 && !c.is_empty() && c.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    // a developer's name as a word of the page: printable, short, no markup
+    let author = |a: &str| {
+        let a = a.trim();
+        if a.chars().count() <= 64 && a.chars().all(|c| !c.is_control() && !"<>\"".contains(c)) {
+            a.to_string()
+        } else {
+            String::new()
+        }
+    };
+    let time = |t: &str| {
+        if t.len() <= 40 && t.bytes().all(|b| b.is_ascii_digit() || b"TZ:+-.".contains(&b)) {
+            t.to_string()
+        } else {
+            String::new()
+        }
+    };
     let mut out = BTreeMap::new();
     for (name, versions) in v["packages"].as_object().ok_or("Vellum's package metadata has no packages")? {
         if !super::valid_name(name) {
             continue;
         }
-        let mut cats: Vec<String> = versions.as_object().into_iter().flat_map(|o| o.values()).filter_map(|i| i["categories"].as_array()).flatten().filter_map(|c| c.as_str()).filter(|c| slug(c)).map(str::to_string).collect();
-        cats.sort();
-        cats.dedup();
-        if !cats.is_empty() {
-            out.insert(name.clone(), cats);
-        }
+        let Some(versions) = versions.as_object() else {
+            continue;
+        };
+        let mut categories: Vec<String> = versions.values().filter_map(|i| i["categories"].as_array()).flatten().filter_map(|c| c.as_str()).filter(|c| slug(c)).map(str::to_string).collect();
+        categories.sort();
+        categories.dedup();
+        let Some((_, newest)) = versions.iter().max_by(|a, b| super::version::compare(a.0, b.0)) else {
+            continue;
+        };
+        let text = |k: &str| newest[k].as_str().unwrap_or_default();
+        let status = match text("status") {
+            s @ ("maintained" | "unmaintained" | "deprecated") => s.to_string(),
+            _ => String::new(),
+        };
+        out.insert(name.clone(), Meta { categories, author: author(text("upstream_author")), status, released: time(text("released")), first_released: time(text("first_released")) });
     }
     Ok(out)
 }
 
-/// Vellum's package metadata, read as it arrives with a cap, and its categories.
-pub async fn fetch_categories(base: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
+/// Vellum's package metadata, read as it arrives with a cap.
+pub async fn fetch_metadata(base: &str) -> Result<BTreeMap<String, Meta>, String> {
     let url = format!("{}/packages-metadata.json", base.trim_end_matches('/'));
     let data = read_capped(&url, LARGEST_METADATA).await.map_err(|e| {
         tracing::warn!("package manager: Vellum's package metadata: {e:#}");
         "Vellum's package metadata could not be read".to_string()
     })?;
-    categories(&data)
+    metadata(&data)
 }
 
 /// Each package's downloads in the last 30 days, and the packages Vellum marks as frameworks or its own bootstrap
@@ -273,6 +316,9 @@ pub async fn fetch_categories(base: &str) -> Result<BTreeMap<String, Vec<String>
 #[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Stats {
     pub downloads: BTreeMap<String, u64>,
+    /// all the downloads it ever had
+    #[serde(default)]
+    pub all: BTreeMap<String, u64>,
     pub frameworks: Vec<String>,
 }
 
@@ -283,6 +329,9 @@ pub fn stats(data: &[u8]) -> Result<Stats, String> {
         let Some(name) = p["name"].as_str().filter(|n| super::valid_name(n)) else { continue };
         if let Some(n) = p["total_downloads"]["30d"].as_u64() {
             out.downloads.insert(name.to_string(), n);
+        }
+        if let Some(n) = p["total_downloads"]["all"].as_u64() {
+            out.all.insert(name.to_string(), n);
         }
         if p["is_framework"].as_bool() == Some(true) || p["is_bootstrap"].as_bool() == Some(true) {
             out.frameworks.push(name.to_string());
