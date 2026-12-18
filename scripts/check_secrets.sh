@@ -40,7 +40,7 @@ rule "a GitHub token" '(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})
 rule "an AWS key id" '(AKIA|ASIA)[0-9A-Z]{16}' 'AKIAIOSFODNN7EXAMPLE'
 rule "a tailnet name" '[A-Za-z0-9-]+\.ts\.net' '(^|[^A-Za-z0-9-])example\.ts\.net' # an invented tailnet, as example.com
 rule "a tailnet address" '(^|[^0-9.])100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)' \
-    '100\.(64\.0\.[01]|100\.1\.2|101\.102\.103|127\.255\.254)([^0-9]|$)' # the range's ends and invented ones
+    '100\.(64\.0\.[01]|100\.1\.2|100\.100\.100|101\.102\.103|127\.255\.254)([^0-9]|$)' # the range's ends, Tailscale's own resolver and invented ones
 rule "a home network address" '(^|[^0-9.])192\.168\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)' \
     '192\.168\.(0\.0/16|1\.0/24|1\.(1|2|10|20|100)([^0-9]|$))' # the range itself, the usual home network and invented ones
 # the tablet's only account is root, and a runner's is runner: neither names a person

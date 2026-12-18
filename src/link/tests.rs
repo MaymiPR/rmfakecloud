@@ -231,6 +231,10 @@ impl Tablet {
                         _ => (0, format!("removed\nhomecloud-link vellum vellum-uninstall {} code=0 ui=running\n", &command[17..]), String::new()),
                     }
                 }
+                "unpair" => {
+                    self.state.lock().unwrap().ran.push((command.to_string(), String::new()));
+                    (0, "homecloud-link unpaired yes\n".into(), String::new())
+                }
                 c if c.starts_with("sleep-screen ") => {
                     let word = &c[13..];
                     self.state.lock().unwrap().ran.push((c.to_string(), super::proxy::sha256(input)));
@@ -728,7 +732,7 @@ async fn a_tablet_proves_itself_before_its_key_is_trusted() {
     let key = links.key(DEVICE).unwrap().public_key().clone();
     state.lock().unwrap().keys.push(key);
     state.lock().unwrap().proof = Some("0".repeat(64));
-    assert!(matches!(links.check(DEVICE).await, Err(LinkError::Refused(e)) if e.contains("secret")));
+    assert!(matches!(links.check(DEVICE).await, Err(LinkError::Refused(e)) if e.contains("did not prove itself")));
     let after = links.info(DEVICE).unwrap();
     assert!(!after.linked && after.host_key.is_empty() && after.proof.is_empty(), "nothing pinned");
     assert!(links.check(DEVICE).await.is_err(), "and nothing to reach without connecting again");
@@ -2004,6 +2008,29 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     }
     std::fs::write(&conf, "[Wifi]\nx=1\n").unwrap();
     assert_eq!(run_with(&format!("sleep-screen {}", super::proxy::sha256(&png)), "", &png).0, Some(4), "not without [General]");
+    // unpaired here: the tablet's tokens taken out of xochitl.conf while the interface is stopped, a copy kept first
+    let paired = "[General]\nAirplaneMode=false\ndevicetoken=CHANGE_ME\nusertoken=CHANGE_ME\n[Wifi]\nx=1\n";
+    std::fs::write(&conf, paired).unwrap();
+    let (code, said, log) = run("unpair", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link unpaired yes"), "{log}");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), "[General]\nAirplaneMode=false\n[Wifi]\nx=1\n");
+    assert!(log.contains("systemctl stop xochitl.service guarded") && log.ends_with(unmask), "{log}");
+    let copies = std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect::<Vec<_>>();
+    assert!(copies.iter().any(|c| c == paired), "the copy kept first");
+    // a tablet that holds no token is left as it is, its interface not restarted
+    let (code, said, log) = run("unpair", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link unpaired already"));
+    assert!(!log.contains("systemctl"), "{log}");
+    // settings that can not be written stay as they were, with nothing of the attempt behind
+    std::fs::write(&conf, paired).unwrap();
+    script("bin/sync", "exit 1");
+    assert_eq!(run("unpair", "").0, Some(4));
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), paired);
+    assert!(!at("home/root/.config/remarkable/xochitl.conf.homecloud").exists());
+    std::fs::remove_file(at("bin/sync")).unwrap();
+    assert_eq!(run("unpair", "failed").0, Some(3), "not while the interface fails by itself");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), paired);
+    assert_eq!(run("unpair now", "").0, Some(2), "no word");
     let _ = std::fs::remove_dir_all(at("home/root/.homecloud/backup"));
     std::fs::remove_file(&conf).unwrap();
     // automatic updates: one line of xochitl.conf, a copy kept first, the service stopped or started, and read back
@@ -3371,7 +3398,7 @@ const ACTION_WORDS: &[(&str, u8, u8, &str)] = &[
     ("vellum-del", 1, 1, "demo"), ("vellum-upgrade", 1, 2, "demo"), ("vellum-log", 0, 0, ""), ("clients", 0, 0, ""), ("guard", 0, 0, ""),
     ("steady", 0, 0, ""), ("trial", 1, 1, "begin"), ("restart", 0, 0, ""), ("unlink", 0, 0, ""),
     ("stock", 0, 0, ""), ("hashtab-rebuild", 0, 0, ""), ("xovi-debug", 0, 0, ""), ("vellum-reenable", 0, 0, ""),
-    ("vellum-uninstall", 1, 1, "keep"), ("sleep-screen", 1, 1, "reset"),
+    ("vellum-uninstall", 1, 1, "keep"), ("sleep-screen", 1, 1, "reset"), ("unpair", 0, 0, ""),
 ];
 
 /// Words no action takes: each must be refused before anything runs or changes.
@@ -3772,7 +3799,7 @@ async fn a_tablet_links_over_tailscale_with_no_password() {
     // a name that does not resolve here is said as such, apart from nothing answering
     let e = links.link_tailscale(DEVICE, "nothing.invalid").await.unwrap_err();
     assert_eq!(e, LinkError::Refused(super::not_resolved("nothing.invalid")));
-    assert!(e.to_string().contains("does not resolve on this server") && e.to_string() != LinkError::NoTablet.to_string());
+    assert!(e.to_string().contains("does not resolve here") && e.to_string() != LinkError::NoTablet.to_string());
 }
 
 #[test]
@@ -4045,9 +4072,12 @@ async fn the_tablet_page_s_own_actions_run_from_dispatcher_59() {
     assert!(matches!(links.run(DEVICE, Action::SleepScreen, &picture(&large)).await.unwrap_err(), LinkError::Refused(_)));
     assert_eq!(links.run(DEVICE, Action::SleepScreen, &picture(&png)).await.unwrap()["set"], true);
     assert_eq!(links.run(DEVICE, Action::SleepScreenReset, &none).await.unwrap()["set"], false);
+    assert_eq!(links.run(DEVICE, Action::Unpair, &none).await.unwrap()["restarted"], true);
+    assert!(Action::Unpair.plan().check().is_ok() && Action::from_name("unpair").is_none(), "only with Unpair, never on its own");
+    assert_eq!(Action::Unpair.needs(), super::UNPAIR_DISPATCHER);
     let ran: Vec<String> = state.lock().unwrap().ran.iter().map(|(c, _)| c.clone()).filter(|c| !matches!(c.as_str(), "steady" | "status" | "configs")).collect();
     let sum = super::proxy::sha256(&png);
-    assert!(ran.ends_with(&["stock", "hashtab-rebuild", "xovi-debug", "vellum-reenable", "vellum-uninstall keep", "vellum-uninstall all", &format!("sleep-screen {sum}"), "sleep-screen reset"].map(String::from)), "{ran:?}");
+    assert!(ran.ends_with(&["stock", "hashtab-rebuild", "xovi-debug", "vellum-reenable", "vellum-uninstall keep", "vellum-uninstall all", &format!("sleep-screen {sum}"), "sleep-screen reset", "unpair"].map(String::from)), "{ran:?}");
     for a in [Action::StockStart, Action::RebuildHashtable, Action::XoviDebug, Action::SleepScreen, Action::SleepScreenReset, Action::VellumReenable, Action::VellumUninstall, Action::VellumUninstallAll] {
         assert_eq!(Action::from_name(a.name()), Some(a));
         assert!(a.plan().check().is_ok(), "{a:?}: everything it writes is allowed");
@@ -4273,7 +4303,7 @@ fn the_tries_count_by_the_address_a_name_was_looked_up_to() {
         super::address_tries_left("192.168.1.20".parse().unwrap()).unwrap();
     }
     // the same address in its IPv6 form, as a name could resolve to it
-    assert!(super::address_tries_left("::ffff:192.168.1.20".parse().unwrap()).is_err_and(|e| e.to_string().contains("too many")));
+    assert!(super::address_tries_left("::ffff:192.168.1.20".parse().unwrap()).is_err_and(|e| e.to_string().contains("Too many")));
     assert!(super::address_tries_left("192.168.1.20".parse().unwrap()).is_err());
 }
 
@@ -4318,6 +4348,8 @@ fn a_carrier_address_is_not_taken_for_a_tailnet_node() {
     assert!(!super::tailnet_node("remarkable", node, Some(ip("172.17.0.2")), true));
     assert!(super::tailnet_node("remarkable.example.ts.net", node, Some(ip("172.17.0.2")), false));
     assert!(super::tailnet_node("REMARKABLE.example.ts.net.", node, None, false));
+    assert!(super::magic_name("remarkable.example.ts.net.") && !super::magic_name(".ts.net") && !super::magic_name("remarkable"));
+    assert!(super::tailscale_v6(ip("fd7a:115c:a1e0::1234")) && !super::tailscale_v6(ip("fd7a:115c:a1e1::1")) && !super::tailscale_v6(node));
     // never an address outside 100.64.0.0/10
     assert!(!super::tailnet_node("remarkable.example.ts.net", ip("192.0.2.10"), None, true));
     let table = "fd7a115ca1e0000000000000000000a1 05 80 00 80   tailscale0\n00000000000000000000000000000001 01 80 10 80       lo\n";
@@ -4913,4 +4945,82 @@ async fn pair_keeps_a_pinned_rust_proxy_and_points_it_at_this_server() {
     let result = links.run(&id, Action::Reapply, &input).await.unwrap();
     assert_eq!(result["proxy"], true);
     assert_eq!(state.lock().unwrap().restarted, 2);
+}
+
+
+/// A stand-in for the tailnet's resolver: it answers one PTR query with `name`, with "no such name" for None, or not at
+/// all when `silent`; it says the name it was asked.
+async fn resolver(name: Option<&'static str>, silent: bool) -> (std::net::SocketAddr, tokio::task::JoinHandle<String>) {
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let at = socket.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let mut buf = [0u8; 512];
+        let (n, from) = socket.recv_from(&mut buf).await.unwrap();
+        let q = &buf[..n];
+        let mut at = 12;
+        let mut asked = Vec::new();
+        while q[at] != 0 {
+            let l = q[at] as usize;
+            asked.push(String::from_utf8_lossy(&q[at + 1..at + 1 + l]).into_owned());
+            at += 1 + l;
+        }
+        let question = &q[12..at + 5];
+        if !silent {
+            let mut r = vec![q[0], q[1], 0x81, if name.is_some() { 0x80 } else { 0x83 }, 0, 1, 0, u8::from(name.is_some()), 0, 0, 0, 0];
+            r.extend_from_slice(question);
+            if let Some(name) = name {
+                let mut data = Vec::new();
+                for label in name.split('.') {
+                    data.push(label.len() as u8);
+                    data.extend_from_slice(label.as_bytes());
+                }
+                data.push(0);
+                r.extend_from_slice(&[0xc0, 12, 0, 12, 0, 1, 0, 0, 0, 60, 0, data.len() as u8]);
+                r.extend_from_slice(&data);
+            }
+            socket.send_to(&r, from).await.unwrap();
+        }
+        asked.join(".")
+    });
+    (at, task)
+}
+
+/// A typed 100.x address is a tailnet node's when the tailnet's resolver names it with a MagicDNS name; another name, no
+/// name, or no answer is not enough, and the page then asks for the name.
+#[tokio::test]
+async fn a_tailscale_address_is_taken_when_the_tailnet_resolver_names_it() {
+    let node: IpAddr = "100.101.102.103".parse().unwrap();
+    let (at, asked) = resolver(Some("remarkable.example.ts.net"), false).await;
+    assert_eq!(super::tailnet::reverse_name(node, at).await.as_deref(), Some("remarkable.example.ts.net"));
+    assert_eq!(asked.await.unwrap(), "103.102.101.100.in-addr.arpa");
+    let (at, _) = resolver(Some("remarkable.example.ts.net"), false).await;
+    assert!(super::address_taken("100.101.102.103", node, at).await);
+    for (name, silent) in [(Some("host.example.com"), false), (None, false), (None, true)] {
+        let (at, _) = resolver(name, silent).await;
+        assert!(!super::address_taken("100.101.102.103", node, at).await, "{name:?} {silent}");
+    }
+    // never an address outside 100.64.0.0/10, whatever the resolver says
+    let (at, _) = resolver(Some("remarkable.example.ts.net"), false).await;
+    assert!(!super::address_taken("192.0.2.10", "192.0.2.10".parse().unwrap(), at).await);
+    assert_eq!(super::TYPE_THE_NAME, "Type the tablet's Tailscale name instead.");
+    // an answer to another query, or a name with a bad label, is no answer
+    assert_eq!(super::tailnet::ptr_answer(&[0, 1, 0x81, 0x80, 0, 0, 0, 0, 0, 0, 0, 0], 2), None);
+}
+
+/// Every refusal of the link flow is one sentence, and none names the command it no longer offers.
+#[test]
+fn link_refusals_are_one_sentence_without_the_command() {
+    let all = [
+        LinkError::BadAddress("x y".into()), LinkError::NotPrivate, LinkError::Tailscale, LinkError::Unreachable,
+        LinkError::NotDropbear("OpenSSH".into()), LinkError::NoTablet, LinkError::PasswordRefused, LinkError::NotHome("this address is not on your home network".into()),
+        LinkError::CandidateChanged { first: String::new(), now: String::new() }, LinkError::Refused(super::NOT_PROVEN.into()),
+        LinkError::Refused(super::PASSWORD_NOT_HERE.into()), LinkError::Refused(super::not_resolved("remarkable")), LinkError::Refused(super::TAILSCALE_NOT_ALLOWED.into()),
+        LinkError::Refused(super::TYPE_THE_NAME.into()), LinkError::Refused(super::NOT_TAILSCALE.into()),
+    ];
+    for e in all {
+        let said = e.to_string();
+        assert!(!said.to_lowercase().contains("command") && !said.starts_with("refused"), "{said}");
+        // one sentence, or the two short ones of a wrong password
+        assert!(said.starts_with(char::is_uppercase) && said.ends_with('.') && (said.matches(". ").count() == 0 || said == "Wrong password. Try again."), "one sentence: {said}");
+    }
 }

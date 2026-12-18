@@ -128,7 +128,7 @@ const WAYS = [
   ["tailscale", "Tailscale", "Both on your tailnet. No password."],
   ["usb", "USB", "Cabled to this server. Root password, once."],
 ];
-const NOT_HERE = "This address is not on your home network, so the password is not sent. Link over Tailscale, or cable the tablet to this server's machine.";
+const NOT_HERE = "This address is not on your home network: link over Tailscale or USB.";
 function LinkDialog({ device, title, steps, onClose, onLinked }) {
   const [way, setWay] = useState(null);
   const [address, setAddress] = useState("");
@@ -613,7 +613,7 @@ function UninstallVellum({ onClose, onUninstall }) {
 }
 
 // A device's own page: what it is, and its folders, each opening a page of its own; for an admin, the tablet link.
-function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
+function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpaired }) {
   const history = useHistory();
   const [renaming, setRenaming] = useState(false);
   const [linking, setLinking] = useState(false);
@@ -655,12 +655,26 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
       .catch((e) => toast.error(reason(e)))
       .finally(onLinks);
   };
+  // Unpair: its tokens stop working at once; a tablet linked here is told through the link, any other shows it at
+  // its next sync. The row goes from the list; a failure stays on the row.
+  const [unpairing, setUnpairing] = useState(false);
+  const [unpairFailed, setUnpairFailed] = useState("");
+  const tells = admin && !!link?.linked;
+  const unpairDesc = tells ? "It stops syncing until it is paired again. The tablet is told now; its link and backups stay."
+    : "It stops syncing until it is paired again. On the tablet it will show as disconnected at its next sync.";
   const unpair = async () => {
-    if (!await confirm({ title: `Unpair ${name}?`, text: "It stops syncing until it is paired again.", action: "Unpair", danger: true })) return;
+    const text = tells ? `${unpairDesc} Its interface restarts.` : unpairDesc;
+    if (!await confirm({ title: `Unpair ${name}?`, text, action: "Unpair", danger: true })) return;
+    setUnpairing(true);
+    setUnpairFailed("");
     apiService.removeDevice(device.id)
-      .then(() => { toast.success(`Unpaired ${name}`); history.push("/devices"); })
-      .catch((e) => toast.error(`Could not unpair: ${reason(e)}`))
-      .finally(onChanged);
+      .then((r) => {
+        if (r?.tablet === "not-told") toast.info(`Unpaired ${name}. The tablet was not reached (${r.reason}), so it shows as disconnected at its next sync.`);
+        else toast.success(`Unpaired ${name}`);
+        onUnpaired(device.id);
+        history.push("/devices");
+      })
+      .catch((e) => { setUnpairFailed(`Could not unpair: ${reason(e)}`); setUnpairing(false); });
   };
   // the tablet is read as its page opens and every 15 seconds while it is in view, so what it shows is today's (a
   // switch changed on the tablet, the mods stopped); the server reads the tablet itself at most every 20 seconds, less
@@ -978,8 +992,8 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
           <button className="btn danger" disabled={busy} onClick={unlink}>Unlink</button>
         </StateRow>
       )}
-      <StateRow name="Unpair" desc="It stops syncing until it is paired again.">
-        <button className="btn danger" onClick={unpair}>Unpair</button>
+      <StateRow name="Unpair" desc={unpairFailed ? <span className="field-error" role="alert">{unpairFailed}</span> : unpairDesc}>
+        <button className="btn danger" disabled={unpairing || (tells && busy)} onClick={unpair}>{unpairing ? "Unpairing" : "Unpair"}</button>
       </StateRow>
     </Group>
   );
@@ -1072,6 +1086,8 @@ export default function Devices() {
   }, [loadLinks]);
   useEffect(() => { load(); }, [load]);
   useLiveReload(load);
+  // an unpaired device leaves the list at once
+  const dropDevice = (id) => { setDevices((d) => d && d.filter((x) => x.id !== id)); load(); };
   // a tablet that sleeps or wakes changes nothing else: look again every half minute while the page is in view, the
   // links too (their state and updates, as the server last read them; this asks no tablet)
   useWhileVisible(useCallback(() => {
@@ -1103,7 +1119,7 @@ export default function Devices() {
           </div>
         );
       }
-      return <DevicePage device={device} admin={admin} link={links[device.id]} section={section} onLinks={loadLinks} onChanged={load} />;
+      return <DevicePage device={device} admin={admin} link={links[device.id]} section={section} onLinks={loadLinks} onChanged={load} onUnpaired={dropDevice} />;
     }
 
     return (

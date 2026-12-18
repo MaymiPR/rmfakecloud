@@ -42,7 +42,8 @@ Fixes; the parity check lists each one as a known difference:
 - A rename from the web ui keeps the document's fields the server does not know (tags and others) and writes the
   right file size into the index.
 - Documents uploaded in the web ui report their type (`pdf`, `epub`), not their file name.
-- Unpairing revokes the device's token; device tokens carry the time they were issued (upstream #517, issue #502).
+- Unpairing revokes the device's token and the user tokens made from it; device tokens carry the time they were issued
+  (upstream #517, issue #502). A sync records when a device was active and never adds one: only pairing does.
 - A new account gets a real empty root on its first sync 1.5 request (upstream #512).
 - The browser extension's preflight requests are answered without a token (issue #384).
 
