@@ -555,7 +555,7 @@ with sync_playwright() as p:
     page.route("**/ui/api/tablets/*/backups", lambda r: r.fulfill(status=200, content_type="application/json",
                body=json.dumps({"backups": [{"name": "20261217T180000Z.tar", "size": 104857600}], "job": None})))
     page.reload()
-    kept_row = page.locator(".state-row", has_text="Link the tablet to put one back.")
+    kept_row = page.locator(".ob-row", has_text="Link the tablet to put one back.")
     kept_row.wait_for(timeout=15000)
     check(kept_row.get_by_role("button", name="Back up now").count() == 0 and kept_row.get_by_role("button", name="Load a backup").count() == 0,
           "an unlinked tablet's backups are listed, with nothing that needs the link")
@@ -1074,6 +1074,14 @@ with sync_playwright() as p:
     toolrow("Backups").get_by_role("button", name="Finish it").click()
     page.get_by_text("Put back finished").wait_for(timeout=15000)
     toolrow("Backups").get_by_role("button", name="Finish it").wait_for(state="detached", timeout=15000)
+    # idle, the row has the same shape: the summary on one full-width line, the buttons on the row below
+    kept_summary = toolrow("Backups").get_by_text(re.compile("^1 kept, the newest from "))
+    kept_summary.wait_for(timeout=15000)
+    kept_lines = kept_summary.evaluate("e => { const r = document.createRange(); r.selectNodeContents(e); return new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size; }")
+    kept_box = kept_summary.bounding_box()
+    kept_open = toolrow("Backups").get_by_role("button", name="Open").bounding_box()
+    check(kept_lines == 1 and kept_open["y"] > kept_box["y"] + kept_box["height"],
+          "an idle Backups row says its summary on one line, its buttons under it: %d lines, %s %s" % (kept_lines, kept_box, kept_open))
     check(any(m == "POST" and u.endswith("/replaced/finish") for m, u in replaced_calls), "a put back that was cut off is said, and finished on a press: %s" % replaced_calls)
     toolrow("Backups").get_by_role("button", name="Open").click()
     page.locator("dialog[open]").get_by_text("3 documents, 2 MB").wait_for(timeout=15000)
