@@ -459,12 +459,12 @@ async fn check(State(app): State<S>, admin: Admin, Path(device): Path<String>, Q
 }
 
 /// What an action reads and writes, shown before it runs.
-async fn plan(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((device, action)): Path<(String, String)>) -> Response {
+async fn plan(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, admin: Admin, headers: HeaderMap, Path((device, action)): Path<(String, String)>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
     match Action::from_name(&action) {
-        Some(a) => Json(json!(a.plan_for(&crate::tablet::upstream(&app, &headers)))).into_response(),
+        Some(a) => Json(json!(a.plan_for(&crate::tablet::upstream(&app, &headers, addr.ip())))).into_response(),
         None => (StatusCode::NOT_FOUND, Json(json!({"error": "not an action of the link"}))).into_response(),
     }
 }
@@ -980,7 +980,7 @@ async fn conf_restore(State(app): State<S>, admin: Admin, Path(device): Path<Str
     }
 }
 
-async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((device, action)): Path<(String, String)>, Query(q): Query<ActQuery>) -> Response {
+async fn act(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, admin: Admin, headers: HeaderMap, Path((device, action)): Path<(String, String)>, Query(q): Query<ActQuery>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
@@ -993,7 +993,7 @@ async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((devic
     let mut input = Input {
         templates: crate::pages::templates_dir(),
         fonts: crate::pages::fonts_dir().to_path_buf(),
-        upstream: crate::tablet::upstream(&app, &headers),
+        upstream: crate::tablet::upstream(&app, &headers, addr.ip()),
         // the cloud patches' config.qml: the address the tablet's menu entries reach this server at, as rMObsidian's
         cloud_url: app.cfg.storage_url.clone(),
         uid: admin.0.uid.clone(),
