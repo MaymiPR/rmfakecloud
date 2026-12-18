@@ -275,23 +275,10 @@ async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
             tracing::warn!("[ui] the password of {} is kept with its older parameters", user.id);
         }
     }
-    let lifetime = chrono::Duration::hours(24);
-    let claims = WebUserClaims {
-        user_id: user.id.clone(),
-        browser_id: uuid::Uuid::new_v4().to_string(),
-        email: user.email.clone(),
-        scopes: if user.sync15 { "sync15".into() } else { String::new() },
-        roles: vec![if user.is_admin { auth::ADMIN_ROLE.to_string() } else { "User".to_string() }],
-        iss: "rmFake WEB".into(),
-        aud: Audience::Many(vec![auth::WEB_USAGE.into()]),
-        exp: (Utc::now() + lifetime).timestamp(),
-    };
-    let token = match auth::sign(&claims, &app.cfg.jwt_secret_key) {
-        Ok(t) => t,
+    let (claims, token, cookie) = match session(&app, &user, uuid::Uuid::new_v4().to_string()) {
+        Ok(s) => s,
         Err(e) => return err500(e),
     };
-    let secure = if app.cfg.https_cookie { "; Secure" } else { "" };
-    let cookie = format!("{COOKIE_NAME}={token}; Path=/; Max-Age={}; HttpOnly{secure}; SameSite=Strict", lifetime.num_seconds());
     // the web ui asks for JSON and gets the claims only: the token stays in the HttpOnly cookie, out of the page's
     // reach; other clients get the token, as from the Go server
     let wants_json = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("application/json"));
@@ -299,6 +286,26 @@ async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
         return ([(header::SET_COOKIE, cookie)], Json(claims)).into_response();
     }
     ([(header::SET_COOKIE, cookie)], token).into_response()
+}
+
+/// A web ui session for the account, for 24 hours: its claims, its token and the cookie that carries it.
+fn session(app: &S, user: &User, browser_id: String) -> anyhow::Result<(WebUserClaims, String, String)> {
+    let lifetime = chrono::Duration::hours(24);
+    let claims = WebUserClaims {
+        user_id: user.id.clone(),
+        browser_id,
+        email: user.email.clone(),
+        scopes: if user.sync15 { "sync15".into() } else { String::new() },
+        roles: vec![if user.is_admin { auth::ADMIN_ROLE.to_string() } else { "User".to_string() }],
+        iss: "rmFake WEB".into(),
+        aud: Audience::Many(vec![auth::WEB_USAGE.into()]),
+        exp: (Utc::now() + lifetime).timestamp(),
+        iat: user.session_iat(),
+    };
+    let token = auth::sign(&claims, &app.cfg.jwt_secret_key)?;
+    let secure = if app.cfg.https_cookie { "; Secure" } else { "" };
+    let cookie = format!("{COOKIE_NAME}={token}; Path=/; Max-Age={}; HttpOnly{secure}; SameSite=Strict", lifetime.num_seconds());
+    Ok((claims, token, cookie))
 }
 
 async fn logout(State(app): State<S>) -> Response {
@@ -328,12 +335,23 @@ async fn change_password(State(app): State<S>, web: Web, body: Bytes) -> Respons
     if !user.check_password(&req.current_password).unwrap_or(false) {
         return bad_req("Invalid email or password");
     }
-    if !req.new_password.is_empty() && user.set_password(&req.new_password).is_err() {
-        return status(StatusCode::INTERNAL_SERVER_ERROR);
+    let changed = !req.new_password.is_empty();
+    if changed {
+        if user.set_password(&req.new_password).is_err() {
+            return status(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        // every other session ends; this browser gets a new one
+        user.end_sessions();
     }
     user.updated_at = Utc::now().fixed_offset();
-    match app.st.update_user(&user) {
-        Ok(()) => Json(user.to_ui_json()).into_response(),
+    if let Err(e) = app.st.update_user(&user) {
+        return err500(e);
+    }
+    if !changed {
+        return Json(user.to_ui_json()).into_response();
+    }
+    match session(&app, &user, web.browser_id) {
+        Ok((_, _, cookie)) => ([(header::SET_COOKIE, cookie)], Json(user.to_ui_json())).into_response(),
         Err(e) => err500(e),
     }
 }
@@ -833,8 +851,12 @@ async fn update_user(State(app): State<S>, a: Admin, body: Bytes) -> Response {
         userid = new_id.to_string();
     }
     let Ok(mut user) = app.st.get_user(&userid) else { return status(StatusCode::INTERNAL_SERVER_ERROR) };
-    if !req.newpassword.is_empty() && user.set_password(&req.newpassword).is_err() {
-        return status(StatusCode::INTERNAL_SERVER_ERROR);
+    if !req.newpassword.is_empty() {
+        if user.set_password(&req.newpassword).is_err() {
+            return status(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        // a password set by an administrator signs the account out everywhere
+        user.end_sessions();
     }
     if !req.email.is_empty() {
         user.email = req.email;
@@ -843,6 +865,10 @@ async fn update_user(State(app): State<S>, a: Admin, body: Bytes) -> Response {
         // an admin can not demote themselves, so there is always one left
         if !admin && user.id == a.0.uid {
             return bad_req("you can not remove your own admin role");
+        }
+        if user.is_admin && !admin {
+            // the administrator's sessions end with the role
+            user.end_sessions();
         }
         user.is_admin = admin;
     }
@@ -1343,6 +1369,87 @@ mod tests {
             assert_eq!(login(State(app.clone()), ConnectInfo("192.0.2.12:5000".parse().unwrap()), HeaderMap::new(), body).await.status(), StatusCode::UNAUTHORIZED);
         }
         assert_eq!(try_login("a-test-password", "192.0.2.12").await.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    /// Sessions and device tokens follow the account as it is now: a demoted administrator, a password change, a
+    /// removed account and a removed device each end what was issued before, and a removed name is not given again.
+    #[tokio::test]
+    async fn sessions_follow_the_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let key = cfg.jwt_secret_key.clone();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        app.create_first_user.store(false, Ordering::SeqCst);
+        for (name, admin) in [("owner", true), ("helper", true), ("reader", false)] {
+            let mut u = User::new(name, "a-test-password").unwrap();
+            u.is_admin = admin;
+            app.st.register_user(&u).unwrap();
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = super::super::router(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        let login = |name: &str, pw: &str| {
+            let (http, base, body) = (http.clone(), base.clone(), json!({"email": name, "password": pw}));
+            async move { http.post(format!("{base}/ui/api/login")).json(&body).send().await.unwrap().text().await.unwrap() }
+        };
+        let get = |path: &str, token: &str| {
+            let (http, url, token) = (http.clone(), format!("{base}{path}"), token.to_string());
+            async move { http.get(url).bearer_auth(token).send().await.unwrap().status().as_u16() }
+        };
+        let owner = login("owner", "a-test-password").await;
+        let helper = login("helper", "a-test-password").await;
+        assert_eq!(get("/ui/api/users", &helper).await, 200);
+
+        // a demoted administrator's session ends at once; signed in again, it is a user's
+        let r = http.put(format!("{base}/ui/api/users")).bearer_auth(&owner).json(&json!({"userid": "helper", "isAdmin": false})).send().await.unwrap();
+        assert_eq!(r.status(), 202);
+        assert_eq!(get("/ui/api/users", &helper).await, 401);
+        let helper = login("helper", "a-test-password").await;
+        assert_eq!((get("/ui/api/documents", &helper).await, get("/ui/api/users", &helper).await), (200, 403));
+
+        // a password change ends the account's other sessions and keeps the browser that made it signed in
+        let other = login("owner", "a-test-password").await;
+        let r = http.post(format!("{base}/ui/api/profile")).bearer_auth(&owner)
+            .json(&json!({"userid": "owner", "currentPassword": "a-test-password", "newPassword": "another-test-password"})).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        let cookie = r.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().to_string();
+        let renewed = cookie.split(';').next().unwrap().split_once('=').unwrap().1.to_string();
+        assert_eq!((get("/ui/api/documents", &other).await, get("/ui/api/documents", &owner).await), (401, 401));
+        assert_eq!(get("/ui/api/users", &renewed).await, 200);
+        assert_eq!(get("/ui/api/documents", &login("owner", "another-test-password").await).await, 200);
+
+        // a removed account's session ends, and its name is not given to a new account
+        let reader = login("reader", "a-test-password").await;
+        assert_eq!(get("/ui/api/documents", &reader).await, 200);
+        assert_eq!(http.delete(format!("{base}/ui/api/users/reader")).bearer_auth(&renewed).send().await.unwrap().status(), 202);
+        assert_eq!(get("/ui/api/documents", &reader).await, 401);
+        let again = http.post(format!("{base}/ui/api/users")).bearer_auth(&renewed).json(&json!({"userid": "reader", "newpassword": "a-test-password", "email": "reader@example.com"})).send().await.unwrap();
+        assert_eq!(again.status(), 400);
+        assert!(again.text().await.unwrap().contains("removed"));
+        assert!(app.st.get_user("reader").is_err());
+
+        // a device's user token is refused once the device is removed
+        let now = Utc::now().timestamp() - 5;
+        let claims = crate::auth::UserClaims {
+            profile: crate::auth::Auth0Profile { user_id: "auth0|owner".into(), ..Default::default() },
+            device_id: "dev-1".into(),
+            device_desc: "remarkable".into(),
+            scopes: "intgr sync:default".into(),
+            version: crate::auth::TOKEN_VERSION,
+            exp: now + 3600,
+            iat: now,
+            ..Default::default()
+        };
+        let device = crate::auth::sign(&claims, &key).unwrap();
+        // an account with no library yet has no root (404): the token itself is taken
+        assert_eq!(get("/sync/v3/root", &device).await, 404);
+        let mut u = app.st.get_user("owner").unwrap();
+        u.revoke_device("dev-1");
+        app.st.update_user(&u).unwrap();
+        assert_eq!(get("/sync/v3/root", &device).await, 401);
     }
 
     /// No integration answer carries a password or token, and saving one left empty keeps the stored one.

@@ -54,6 +54,10 @@ pub struct User {
     /// Device id -> when it was unpaired. Device tokens issued up to then are rejected (upstream PR #517).
     #[serde(rename = "revokeddevices", default, deserialize_with = "crate::util::null_default", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub revoked_devices: std::collections::BTreeMap<String, DateTime<FixedOffset>>,
+    /// Web ui sessions issued up to then are refused: set when the password changes or the account stops being an
+    /// administrator.
+    #[serde(rename = "sessionsvalidafter", default, skip_serializing_if = "Option::is_none")]
+    pub sessions_valid_after: Option<DateTime<FixedOffset>>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -209,7 +213,24 @@ impl User {
             additional_scopes: vec![],
             integrations: vec![],
             revoked_devices: Default::default(),
+            sessions_valid_after: None,
         })
+    }
+
+    /// Ends every web ui session issued until now.
+    pub fn end_sessions(&mut self) {
+        self.sessions_valid_after = Some(Utc::now().fixed_offset());
+    }
+
+    /// Whether a web ui session issued at `issued_at` (seconds) is still good.
+    pub fn session_valid(&self, issued_at: i64) -> bool {
+        self.sessions_valid_after.is_none_or(|t| issued_at > t.timestamp())
+    }
+
+    /// The issue time for a new web ui session: now, and after the last cut-off even within its second.
+    pub fn session_iat(&self) -> i64 {
+        let now = Utc::now().timestamp();
+        self.sessions_valid_after.map_or(now, |t| now.max(t.timestamp() + 1))
     }
 
     pub fn set_password(&mut self, raw: &str) -> Result<()> {
@@ -331,6 +352,19 @@ mod tests {
         assert!(!u.is_device_token_revoked("dev", u.device_token_iat("dev")), "pairing again works at once");
         let back = User::deserialize(&u.serialize().unwrap()).unwrap();
         assert!(back.is_device_token_revoked("dev", paired));
+    }
+
+    #[test]
+    fn a_cut_off_ends_the_sessions_issued_before_it() {
+        let mut u = User::new("owner", "pw").unwrap();
+        assert!(u.session_valid(0) && !u.serialize().unwrap().contains("sessionsvalidafter"), "none until there is a cut-off");
+        let before = u.session_iat();
+        u.end_sessions();
+        assert!(!u.session_valid(before) && !u.session_valid(0), "earlier sessions, and those with no issue time, end");
+        let after = u.session_iat();
+        assert!(u.session_valid(after), "a session issued after the cut-off holds, even within the same second");
+        let read = User::deserialize(&u.serialize().unwrap()).unwrap();
+        assert_eq!(read.sessions_valid_after, u.sessions_valid_after);
     }
 
     #[test]

@@ -298,6 +298,12 @@ impl FromRequestParts<S> for Device {
         let sync15 = claims.scopes.split_whitespace().any(|s| s == auth::SYNC_NEW || s == auth::SYNC_NEW_LIMITED);
         // the account may have been renamed since the token was signed
         let uid = app.st.current_uid(&sanitize_uid(claims.profile.user_id.trim_start_matches("auth0|")));
+        // the account still exists, and the device was not removed after this token was issued
+        let Ok(user) = app.st.get_user(&uid) else { return Err(unauthorized()) };
+        if user.is_device_token_revoked(&claims.device_id, claims.iat) {
+            tracing::info!("a token of the removed device {} is refused", claims.device_id);
+            return Err(unauthorized());
+        }
         seen(app, &uid, &claims.device_id, &claims.device_desc);
         Ok(Device { uid, device_id: claims.device_id, device_desc: claims.device_desc, sync15 })
     }
@@ -358,12 +364,14 @@ impl FromRequestParts<S> for Web {
         if !claims.aud.contains(auth::WEB_USAGE) {
             return Err(unauthorized());
         }
-        Ok(Web {
-            uid: app.st.current_uid(&sanitize_uid(&claims.user_id)),
-            browser_id: claims.browser_id,
-            admin: claims.roles.iter().any(|r| r == auth::ADMIN_ROLE),
-            sync15: claims.scopes.split_whitespace().any(|s| s == "sync15"),
-        })
+        // the account as it is now: removed, signed out by a password change or no longer an administrator is
+        // seen at the next request, not when the token ends
+        let uid = app.st.current_uid(&sanitize_uid(&claims.user_id));
+        let Ok(user) = app.st.get_user(&uid) else { return Err(unauthorized()) };
+        if !user.session_valid(claims.iat) {
+            return Err(unauthorized());
+        }
+        Ok(Web { uid, browser_id: claims.browser_id, admin: user.is_admin, sync15: user.sync15 })
     }
 }
 

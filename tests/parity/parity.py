@@ -232,7 +232,8 @@ def scenario(base, log):
     st, h, data = s.req("login", "POST", "/ui/api/login", body={"email": "test", "password": "testpass"})
     web = data.decode()
     claims = jwt_payload(web)
-    s.note("web claims", {k: norm(json.dumps(v)) for k, v in sorted(claims.items()) if k != "exp"})
+    s.note("web claims", {k: norm(json.dumps(v)) for k, v in sorted(claims.items()) if k not in ("exp", "iat")})
+    s.note("web token has iat", "iat" in claims)
     s.note("web token lifetime h", round((claims["exp"] - time.time()) / 3600))
     cookie = h.get("set-cookie", "")
     s.note("cookie attrs", sorted(a.strip().split("=")[0].lower() for a in cookie.split(";")[1:]))
@@ -580,6 +581,7 @@ KNOWN = {
     "tree after edits": "Go reports the file name as the document type of ui uploads",
     "tree after extension": "Go reports the file name as the document type of ui uploads",
     "account after edits": "Go leaves a stale .metadata size in the index after a rename",
+    "web token has iat": "the web ui's token carries an issue time, so a password change or a demotion ends the sessions issued before it",
     "device token has iat": "device tokens carry an issue time, needed to revoke them (upstream PR #517)",
     "user token after unpair": "unpairing revokes the device token (upstream PR #517, issue #502)",
     "root v4 new account": "a new account gets a real empty root (upstream PR #512)",
