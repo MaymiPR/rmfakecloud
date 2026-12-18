@@ -1263,6 +1263,8 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     std::fs::write(at("run/homecloud-link.lock"), format!("{pid} boot-1 1\n")).unwrap();
     assert_eq!(run("restart", "").0, Some(0));
     assert!(!at("run/homecloud-link.lock").exists(), "let go at the end");
+    let strays: Vec<_> = std::fs::read_dir(at("run")).unwrap().filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("homecloud-link.lock.")).collect();
+    assert!(strays.is_empty(), "the fresh lock was renamed onto the stale one: {strays:?}");
     let _ = Command::new("sh").args(["-c", &format!("kill {pid}")]).output();
     // a run ended by a signal while the interface is stopped (a dropped link is PIPE) starts it again, lifts the
     // masks and lets the lock go
@@ -1374,7 +1376,9 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert!(at("home/root/.homecloud/trial/open").exists());
     std::fs::write(at("proc/sys/kernel/random/boot_id"), "boot-2\n").unwrap();
     assert!(run("status", "").1.starts_with("homecloud-link ok"));
-    assert_eq!(std::fs::read(&at_home).unwrap(), new, "put back by the first call after the restart");
+    assert_eq!(std::fs::read(&at_home).unwrap(), broken, "a read, which takes no lock, puts nothing back");
+    assert_eq!(run("trial maybe", "").0, Some(2));
+    assert_eq!(std::fs::read(&at_home).unwrap(), new, "put back by the first action after the restart that holds the lock");
     assert!(!at("home/root/.homecloud/trial").exists());
     // a trial left open in the same boot is put back when the next one begins
     run("trial begin", "");
@@ -1691,12 +1695,21 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert!(restored.contains("WebInterfaceEnabled=false") && restored.contains("devicetoken=CHANGE_ME_NOW\n") && !restored.contains("UserToken="), "{restored}");
     assert!(restored.contains("[Wifi]\nPassphrase=CHANGE_ME_NOW\n") && restored.contains("[wifinetworks]\nother=CHANGE_ME_NOW\n") && !restored.contains("home=CHANGE_ME\n"), "{restored}");
     assert!(restored.contains("[General]\n") && restored.contains("LastOpen=x y\n"), "{restored}");
-    // a change the interface does not run with is put back: the file as it was, and the interface started again
+    // the mods are left out of it: a change the interface runs with stays, loaded or not
     std::fs::write(&conf, settings).unwrap();
     let maps = std::fs::read_to_string(at("proc/123/maps")).unwrap();
     std::fs::write(at("proc/123/maps"), "").unwrap();
-    let (code, _, log) = run_with("conf-set General WebInterfaceEnabled", "", b"true\n");
+    let (code, said, _) = run_with("conf-set General WebInterfaceEnabled", "", b"true\n");
     std::fs::write(at("proc/123/maps"), maps).unwrap();
+    assert!(code == Some(0) && said.ends_with(" mods=no"), "{said}");
+    assert!(std::fs::read_to_string(&conf).unwrap().contains("WebInterfaceEnabled=true"));
+    // a change the interface does not run with is put back: the file as it was, and the interface started again
+    std::fs::write(&conf, settings).unwrap();
+    // the interface stops running once started with it: the stand-in marks it down when it is stopped
+    std::fs::write(at("onstop"), format!(": > \"{root}/down\"\n")).unwrap();
+    let (code, _, log) = run_with("conf-set General WebInterfaceEnabled", "", b"true\n");
+    let _ = std::fs::remove_file(at("onstop"));
+    let _ = std::fs::remove_file(at("down"));
     assert_eq!(code, Some(4), "{log}");
     assert_eq!(std::fs::read_to_string(&conf).unwrap(), settings, "put back");
     assert_eq!(log.matches("systemctl stop xochitl.service guarded").count(), 2, "{log}");
@@ -1826,8 +1839,8 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         let (code, said, _) = run_with("files-get", "", format!("{home}/{kept}\n").as_bytes());
         assert_eq!((code, said.as_str()), (Some(2), ""), "{kept}");
     }
-    // the kernel's memory, a process's page map and the firmware's tables neither
-    for kept in ["/proc/kcore", "/proc/1/pagemap", "/sys/firmware/efi/efivars/x", "/etc/ssl/private/server.pem"] {
+    // the kernel's memory, a process's page map, open files and mapped files, and the firmware's tables neither
+    for kept in ["/proc/kcore", "/proc/1/pagemap", "/sys/firmware/efi/efivars/x", "/etc/ssl/private/server.pem", "/proc/self/fd/0", "/proc/1/fd/3", "/proc/1/fdinfo/3", "/proc/1/task/1/fd/3", "/proc/1/map_files/400000-401000"] {
         let (code, said, _) = run_with("files-get", "", format!("{kept}\n").as_bytes());
         assert_eq!((code, said.as_str()), (Some(2), ""), "{kept}");
     }

@@ -126,7 +126,8 @@ restarts.
 One action runs on a tablet at a time: another one asked meanwhile is refused at once, and the page's link buttons
 wait while one runs. The tablet holds to this too, whichever server asks (dispatcher 33): every action that writes or
 stops the interface first takes `/run/homecloud-link.lock`, noted like the guard, and a second one exits 5 with nothing
-changed; a lock whose run is gone is taken over. Reads run beside it. When the tablet restarts in the middle of an action, the action says so, and the server checks
+changed. A lock whose run is gone is taken over by renaming a fresh lock onto it and reading it back (dispatcher
+41), so of two runs that take it over at once only one goes on. Reads run beside it. When the tablet restarts in the middle of an action, the action says so, and the server checks
 the link again every 20 seconds for five minutes until the tablet is back.
 
 The Obsidian and Paprika pages install their clients on a linked tablet the same way, each from a row under **On
@@ -182,8 +183,8 @@ noted. `trial restart` then starts the interface through xovi's start under the 
 the mods and is not restarted for 15 seconds. When it does not, the kept files go back, the new ones are removed,
 the interface starts again under the guard, and the row says **Did not work on *version*: put back**. Either way the
 trial folder is removed and the guard lifts its masks. A patch can also make the interface power the tablet off,
-which ends the trial with it: the trial notes the boot it was opened in, and the first call of the dispatcher in a
-later boot puts its files back before its action. A trial left open in the same boot is put back when the next one
+which ends the trial with it: the trial notes the boot it was opened in, and the first action in a later boot that
+takes the lock puts its files back before it runs (dispatcher 41; a read does not). A trial left open in the same boot is put back when the next one
 begins. **Pair anyway** checks the interface the proxy's installer
 started with `trial verify` in the same way. The server remembers the result per piece with the software it was
 tried on, and the row says **Worked on this tablet on *version*** or **Did not work on *version*: put back**. The
@@ -220,7 +221,8 @@ time:
   interface under the guard, makes the change in what the interface wrote on its way out, checks that nothing else
   changed, and starts it again. They do not run while the interface fails by itself, nor on software they were not
   tested on. When the interface does not run steadily with the change (dispatcher 36), the file comes back as it
-  was and the interface starts again.
+  was and the interface starts again. Steadily means active and not restarted for 15 seconds; from dispatcher 41
+  the mods are left out of it, so a mod that does not load does not undo a setting.
 - `conf-restore` keeps the credentials of now: tokens, passwords, keys, e-mail addresses and Wi-Fi networks stay as
   they are, so an older copy does not undo a pairing.
 
@@ -327,7 +329,9 @@ rename), absolute, in plain characters, without `.` or `..` parts:
 - `files-list` and `files-get` list any folder and send a file (at most 512 MB) as it is. From dispatcher 30 a file
   is judged by where it really is: keys (`*.key`, `*_key`, `id_*`, `/etc/dropbear`, `/etc/ssh`), the link's own
   files (`.ssh`, `.homecloud`), passwords (`/etc/shadow`), Wi-Fi settings and Tailscale's state are kept back and
-  never sent, and from dispatcher 34 also `*.pem`, `/proc/kcore`, a process's `pagemap` and `/sys/firmware`.
+  never sent, and from dispatcher 34 also `*.pem`, `/proc/kcore`, a process's `pagemap` and `/sys/firmware`. From
+  dispatcher 41 a process's open and mapped files (`/proc/*/fd/*`, `fdinfo` and `map_files`, its threads' too) are
+  kept back by the path asked for, as what they lead to may be gone and leave nothing to judge.
   From dispatcher 40 `xochitl.conf` is kept back too, as it holds the Wi-Fi passwords; Settings shows and changes
   it. The clients' `config.qml`, which hold a cloud token, are sent only with `confirmed` on the next line of the
   input, after a confirmation that names the risk. The listing marks each such
