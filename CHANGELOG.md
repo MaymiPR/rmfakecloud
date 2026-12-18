@@ -270,6 +270,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - **Fonts and templates** is one tab under **Users and server**: they serve every tablet and account, so they are
   fetched there from a linked tablet (chosen when several are linked) or added by hand, in place of the two tabs
   **Page templates** and **Fonts**.
+- **Integrations:** every row opens with a click, as Obsidian's and Paprika's do, and shows its settings with
+  **Remove** inside, in place of the **Edit** and **Remove** buttons on the row.
 - **Client addresses behind a proxy:** a forwarded address is taken only from a trusted proxy (`RM_TRUSTED_PROXIES`,
   by default this machine only), as the rightmost address that is not a proxy. The example
   settings leave `RM_TRUST_PROXY` off, and `OPEN_REGISTRATION` is judged by the connection.
