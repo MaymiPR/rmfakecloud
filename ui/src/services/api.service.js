@@ -304,6 +304,11 @@ class ApiServices {
     return fetch(`${constants.ROOT_URL}/smb/test`, { method: "POST", headers: this.header(), body: JSON.stringify(form) })
       .then(async (r) => { await handleError(r); return r.json(); });
   }
+  // checks a saved NAS with its saved settings: { ok, message, at }
+  smbCheck(id) {
+    return fetch(`${constants.ROOT_URL}/smb/check`, { method: "POST", headers: this.header(), body: JSON.stringify({ id }) })
+      .then(async (r) => { await handleError(r); return r.json(); });
+  }
   obsidian() { return this.getJson("obsidian"); }
   obsidianConnect(uri, passphrase, address) { return this.send("POST", "obsidian/connect", { uri, passphrase, address }); }
   obsidianDisconnect() { return this.send("DELETE", "obsidian"); }

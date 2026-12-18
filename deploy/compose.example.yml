@@ -20,8 +20,8 @@ services:
       # the web ui, the sync api and the notifications, on this machine only: put an HTTPS reverse proxy on the same
       # machine in front of it. A proxy elsewhere needs the address it reaches this one at in place of 127.0.0.1.
       - "127.0.0.1:3000:3000"
-      # MQTT for screen sharing on reMarkable software before 3.27; remove it if you do not use that
-      - "8883:8883"
+      # Screen sharing on reMarkable software before 3.27 needs MQTT on 8883, with TLS_CERT and TLS_KEY set
+      # (docs/CONFIGURATION.md, Screen sharing); software 3.27 and later does not use it
     volumes:
       # everything the server keeps: accounts, documents, history
       - ./data:/data

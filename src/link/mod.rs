@@ -1450,6 +1450,32 @@ impl Links {
         std::fs::metadata(self.folder(device).join("link.json")).ok()?.modified().ok()?.elapsed().ok()
     }
 
+    /// The link's own files of a tablet removed: its key, its record, its transfers. The tablet's backups stay, as
+    /// the files someone needs most once a tablet is wiped, replaced or linked again; only Delete removes one.
+    pub(crate) fn clear_link(&self, device: &str) -> std::io::Result<()> {
+        let folder = self.folder(device);
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        for e in entries {
+            let e = e?;
+            if e.file_name() == "backups" {
+                continue;
+            }
+            if e.file_type()?.is_dir() {
+                std::fs::remove_dir_all(e.path())?;
+            } else {
+                std::fs::remove_file(e.path())?;
+            }
+        }
+        // a folder with no backups goes too
+        let _ = std::fs::remove_dir(folder.join("backups"));
+        let _ = std::fs::remove_dir(&folder);
+        Ok(())
+    }
+
     /// Forgets a link here, without reaching the tablet.
     pub fn forget(&self, device: &str) {
         let _ = std::fs::remove_dir_all(self.folder(device));
@@ -1468,9 +1494,9 @@ impl Links {
         }
         let Some((id, mut info)) = self.all().into_iter().find(|(id, i)| unpaired(id) && i.pair_code == code) else { return false };
         // a tablet linked before, added again: the new link replaces the old one, whose key on the tablet stays
-        // without its private half here and so works for no one
+        // without its private half here and so works for no one; the tablet's backups stay
         if self.folder(device).exists() {
-            if std::fs::remove_dir_all(self.folder(device)).is_err() {
+            if self.clear_link(device).is_err() {
                 return false;
             }
             tracing::info!(target: "audit", "the tablet link of {device} is replaced by {id}");
@@ -1480,7 +1506,19 @@ impl Links {
         info.pair_token = None;
         info.pair_typed = false;
         info.owner.clear();
-        if std::fs::rename(self.folder(&id), self.folder(device)).is_err() || self.save(device, &info).is_err() {
+        if !self.folder(device).exists() {
+            if std::fs::rename(self.folder(&id), self.folder(device)).is_err() {
+                return false;
+            }
+        } else {
+            // the folder kept for the tablet's backups takes the new link's files
+            let moved = std::fs::read_dir(self.folder(&id)).and_then(|d| d.into_iter().try_for_each(|e| e.and_then(|e| std::fs::rename(e.path(), self.folder(device).join(e.file_name())))));
+            if moved.is_err() {
+                return false;
+            }
+            let _ = std::fs::remove_dir(self.folder(&id));
+        }
+        if self.save(device, &info).is_err() {
             return false;
         }
         tracing::info!(target: "audit", "the tablet link {id} is the link of the paired device now");
@@ -2321,7 +2359,7 @@ impl Links {
         } else {
             removed = true;
         }
-        std::fs::remove_dir_all(self.folder(device)).map_err(|e| LinkError::Failed(format!("cannot forget the link: {e}")))?;
+        self.clear_link(device).map_err(|e| LinkError::Failed(format!("cannot forget the link: {e}")))?;
         Ok(removed)
     }
 }
