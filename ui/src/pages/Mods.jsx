@@ -253,6 +253,9 @@ function PackageText({ device, name, kind, text }) {
   return <div className="mods-readme" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
+// an address the page links to: http or https only
+const web = (u) => /^https?:\/\//i.test(u || "");
+
 const PREVIEW_TABS = { readme: "Readme", changelog: "Changelog", about: "About" };
 
 // A package's preview, opened from its name: its README and changelog as this server read them, what the list's row
@@ -320,9 +323,9 @@ function PreviewDialog({ r, device, onClose, onInstall, onAsk, busy }) {
             </tbody>
           </table>
         )}
-        {tab === "about" && (r.url || p?.donate) && (
+        {tab === "about" && (web(r.url) || p?.donate) && (
           <p className="links">
-            {r.url && <a href={r.url} target="_blank" rel="noopener noreferrer">Project page</a>}
+            {web(r.url) && <a href={r.url} target="_blank" rel="noopener noreferrer">Project page</a>}
             {p?.donate && <a href={p.donate} target="_blank" rel="noopener noreferrer">Support the developer</a>}
           </p>
         )}

@@ -119,14 +119,14 @@ fn esc(s: &str) -> String {
     out
 }
 
-/// The pictures of a piece of the README's own HTML, as (address, words): its `<img>` tags only.
-fn html_pictures(html: &str) -> Vec<(String, String)> {
-    static IMG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?is)<img\b[^>]*>").expect("a fixed pattern"));
-    let attr = |tag: &str, name: &str| -> String {
-        let re = regex::Regex::new(&format!(r#"(?is)\s{name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)).expect("a fixed pattern");
-        re.captures(tag).and_then(|c| c.get(1).or(c.get(2)).or(c.get(3))).map(|m| m.as_str().to_string()).unwrap_or_default()
-    };
-    IMG.find_iter(html).map(|m| (attr(m.as_str(), "src"), attr(m.as_str(), "alt"))).filter(|(s, _)| !s.is_empty()).collect()
+/// The pictures of a piece of the README's own HTML, as (address, words): its `<img>` tags only, at most `most`.
+fn html_pictures(html: &str, most: usize) -> Vec<(String, String)> {
+    use std::sync::LazyLock;
+    static IMG: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?is)<img\b[^>]*>").expect("a fixed pattern"));
+    static SRC: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r#"(?is)\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#).expect("a fixed pattern"));
+    static ALT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r#"(?is)\salt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#).expect("a fixed pattern"));
+    let attr = |re: &regex::Regex, tag: &str| -> String { re.captures(tag).and_then(|c| c.get(1).or(c.get(2)).or(c.get(3))).map(|m| m.as_str().to_string()).unwrap_or_default() };
+    IMG.find_iter(html).map(|m| (attr(&SRC, m.as_str()), attr(&ALT, m.as_str()))).filter(|(s, _)| !s.is_empty()).take(most).collect()
 }
 
 /// The README as HTML, and the pictures it shows in order: picture `n` is shown from `picture(n)`, an address of this
@@ -212,13 +212,15 @@ pub fn render(md: &str, base: &Url, picture: &dyn Fn(usize) -> String) -> (Strin
             Event::Text(t) => out.push_str(&esc(&t)),
             Event::Code(t) => out.push_str(&format!("<code>{}</code>", esc(&t))),
             Event::InlineMath(t) | Event::DisplayMath(t) => out.push_str(&esc(&t)),
-            Event::Html(h) | Event::InlineHtml(h) => {
-                for (src, words) in html_pictures(&h) {
+            // once the pictures are all held, the README's own HTML is not read further
+            Event::Html(h) | Event::InlineHtml(h) if pictures.len() < MOST_PICTURES => {
+                for (src, words) in html_pictures(&h, MOST_PICTURES - pictures.len()) {
                     if let Some(url) = picture_url(base, &src) {
                         show(url, &words, &mut out, &mut pictures);
                     }
                 }
             }
+            Event::Html(_) | Event::InlineHtml(_) => {}
             Event::SoftBreak => out.push('\n'),
             Event::HardBreak => out.push_str("<br>"),
             Event::Rule => out.push_str("<hr>"),
@@ -282,9 +284,13 @@ impl Previews {
         std::fs::read(&p).ok().map(|b| (b, fresh))
     }
 
-    /// Keeps `body` for `url`, then drops the oldest copies until all fit in the bound ([`STORE_BOUND`]).
+    /// Keeps `body` for `url` (written aside, then renamed, so a reader never meets half a copy), then drops the
+    /// oldest copies until all fit in the bound ([`STORE_BOUND`]).
     fn keep(&self, url: &Url, body: &[u8]) {
-        if std::fs::create_dir_all(&self.dir).is_err() || std::fs::write(self.path(url), body).is_err() {
+        let path = self.path(url);
+        let aside = path.with_extension(format!("part{}", std::process::id()));
+        if std::fs::create_dir_all(&self.dir).is_err() || std::fs::write(&aside, body).is_err() || std::fs::rename(&aside, &path).is_err() {
+            let _ = std::fs::remove_file(&aside);
             return;
         }
         let Ok(entries) = std::fs::read_dir(&self.dir) else { return };
@@ -418,9 +424,14 @@ mod tests {
         assert!(html.contains("<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td><code>&lt;x&gt;</code></td></tr></tbody></table>"), "{html}");
         let shown: Vec<String> = pictures.iter().map(|u| u.to_string()).collect();
         assert_eq!(shown, ["https://raw.githubusercontent.com/example/mod/0123abcd/shot.png", "https://raw.githubusercontent.com/example/mod/0123abcd/docs/b.png"]);
-        // at most MOST_PICTURES
+        // at most MOST_PICTURES, in Markdown and in the README's own HTML
         let many: String = (0..MOST_PICTURES + 5).map(|i| format!("![p](p{i}.png)\n")).collect();
         assert_eq!(render(&many, &base(), &|n| n.to_string()).1.len(), MOST_PICTURES);
+        let tags: String = (0..20_000).map(|i| format!("<img src=\"q{i}.png\">")).collect();
+        let started = std::time::Instant::now();
+        let (html, shown) = render(&format!("<p>{tags}</p>\n\n{tags}\n"), &base(), &|n| n.to_string());
+        assert_eq!((shown.len(), html.matches("<img").count()), (MOST_PICTURES, MOST_PICTURES));
+        assert!(started.elapsed() < Duration::from_secs(2), "many tags render quickly: {:?}", started.elapsed());
     }
 
     #[test]

@@ -1131,8 +1131,13 @@ async fn package_text(State(app): State<S>, admin: Admin, Path((device, name, ki
     };
     match app.mods.previews.text(&url).await {
         Ok(md) => {
-            let (html, _) = readme::render(&md, &url, &|n| picture_path(&device, &name, &kind, n));
-            Json(json!({"html": html, "link": url.as_str()})).into_response()
+            // rendered off the async threads: a README may be up to its cap
+            let link = url.to_string();
+            let path = move |n| picture_path(&device, &name, &kind, n);
+            match tokio::task::spawn_blocking(move || readme::render(&md, &url, &path).0).await {
+                Ok(html) => Json(json!({"html": html, "link": link})).into_response(),
+                Err(_) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "the text could not be shown"),
+            }
         }
         Err(e) => refuse(StatusCode::BAD_GATEWAY, e),
     }
@@ -1149,7 +1154,10 @@ async fn package_picture(State(app): State<S>, admin: Admin, Path((device, name,
         Ok(md) => md,
         Err(e) => return refuse(StatusCode::BAD_GATEWAY, e),
     };
-    let (_, pictures) = readme::render(&md, &url, &|_| String::new());
+    let pictures = match tokio::task::spawn_blocking(move || readme::render(&md, &url, &|_| String::new()).1).await {
+        Ok(p) => p,
+        Err(_) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "the picture could not be found"),
+    };
     let Some(picture) = pictures.get(n) else {
         return refuse(StatusCode::NOT_FOUND, "no such picture");
     };
