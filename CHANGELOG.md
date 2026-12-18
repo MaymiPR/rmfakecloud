@@ -417,6 +417,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Fixed
 
+- The tablet link refuses a word of a command that is not plain, an extra word and an unknown action before it does
+  anything (dispatcher 46).
 - **Unlink** and linking leave the tablet's `authorized_keys` as it was when the other keys cannot be written whole,
   for example on a full `/home`, instead of replacing it with a shorter file.
 

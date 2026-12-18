@@ -2881,3 +2881,229 @@ async fn the_link_falls_back_to_its_tailnet_port_when_the_address_does_not_answe
     assert!(matches!(super::resolve("100.100.1.2:22").await, Err(LinkError::Tailscale)));
     assert!(super::resolve("100.100.1.2:2222").await.is_ok());
 }
+
+/// What each action of the dispatcher takes: no word, one, or one or two, and for one that takes words, a valid first
+/// word (so a hostile second word is tried behind it).
+const ACTION_WORDS: &[(&str, u8, u8, &str)] = &[
+    ("status", 0, 0, ""), ("proof", 0, 0, ""), ("templates", 0, 0, ""), ("program", 0, 0, ""),
+    ("dispatcher-put", 1, 1, "837fef38dacebf196b0ff012b59c10440f3ff23a2270d7c70b4f01aa6a608535"),
+    ("patch", 1, 2, "homecloud-3.29.qmd"), ("code", 1, 1, "abcdefgh"),
+    ("installer", 1, 1, "837fef38dacebf196b0ff012b59c10440f3ff23a2270d7c70b4f01aa6a608535"), ("token", 0, 0, ""),
+    ("installed", 0, 0, ""), ("proxy", 1, 1, "http://192.0.2.10:3000"), ("tripletap-file", 2, 2, "main.sh"),
+    ("tripletap", 1, 1, "v1.1.1"), ("tripletap-version", 0, 0, ""), ("client-file", 1, 2, "rmpaprika/config.qml"),
+    ("client-remove", 1, 1, "rmobsidian/archive-cloud.svg"), ("converter-remove", 0, 0, ""), ("updates", 1, 1, "on"),
+    ("tailnet-ssh", 1, 1, "state"), ("os-state", 0, 0, ""), ("os-check", 1, 1, "2"), ("os-install", 1, 2, "1024"),
+    ("os-done", 0, 0, ""), ("os-switch", 1, 2, "2"), ("files-list", 0, 0, ""), ("files-get", 0, 0, ""),
+    ("files-put", 1, 2, "1"), ("files-mkdir", 0, 0, ""), ("files-rename", 0, 0, ""), ("files-delete", 0, 0, ""),
+    ("backup-size", 0, 0, ""), ("backup", 0, 0, ""), ("restore", 2, 2, "1024"), ("replaced-list", 0, 0, ""),
+    ("swap-finish", 0, 0, ""), ("replaced-restore", 1, 1, "20261201T000000Z.1"), ("conf-read", 0, 0, ""),
+    ("conf-set", 2, 2, "General"), ("conf-restore", 1, 1, "xochitl.conf.20261201T000000Z.1"), ("system", 0, 0, ""),
+    ("pieces", 0, 0, ""), ("configs", 0, 0, ""), ("vellum-state", 0, 0, ""), ("vellum-add", 1, 1, "demo"),
+    ("vellum-del", 1, 1, "demo"), ("vellum-upgrade", 1, 1, "demo"), ("clients", 0, 0, ""), ("guard", 0, 0, ""),
+    ("steady", 0, 0, ""), ("trial", 1, 1, "begin"), ("restart", 0, 0, ""), ("unlink", 0, 0, ""),
+];
+
+/// Words no action takes: each must be refused before anything runs or changes.
+fn hostile_words() -> Vec<String> {
+    let mut words: Vec<String> = [
+        "$(touch${IFS}canary)", "`touch${IFS}canary`", "a[$(touch${IFS}canary)]", "x;touch${IFS}canary", "x&&touch${IFS}canary",
+        "x|touch${IFS}canary", ">canary", "-x", "--help", "-rf", "../../etc/passwd", "..", "/etc/passwd", "*", "?", "[a-z]*", "~root",
+        "$HOME", "${tag}", "a%0ab",
+    ]
+    .iter()
+    .map(|w| w.to_string())
+    .collect();
+    words.push("a".repeat(5000));
+    words
+}
+
+/// The labels of the dispatcher's top-level `case $action in` that does the actions: the last one.
+fn dispatcher_actions() -> Vec<String> {
+    let body = DISPATCHER.rsplit("\ncase $action in\n").next().expect("the action case");
+    let body = &body[..body.find("\nesac\n").expect("its end")];
+    body.lines()
+        .filter(|l| l.starts_with("    ") && !l.starts_with("     ") && l.trim_end().ends_with(')'))
+        .flat_map(|l| l.trim().trim_end_matches(')').split('|').map(|a| a.trim().to_string()).collect::<Vec<_>>())
+        .filter(|a| a != "*")
+        .collect()
+}
+
+/// The dispatcher's own table of how many words each action takes (the `case $action in` that sets `least` and
+/// `most`): each action with its least and most.
+fn dispatcher_word_counts() -> Vec<(String, u8, u8)> {
+    let body = DISPATCHER.split("\ncase $action in\n").find(|b| b.contains("least=")).expect("the word counts");
+    let body = &body[..body.find("\nesac\n").expect("its end")].replace("\\\n", " ");
+    let mut out = Vec::new();
+    for line in body.lines() {
+        let Some((labels, set)) = line.split_once(')') else { continue };
+        let num = |k: &str| set.split_whitespace().find_map(|w| w.strip_prefix(k)).and_then(|v| v.trim_end_matches(';').parse::<u8>().ok());
+        let (Some(least), Some(most)) = (num("least="), num("most=")) else { continue };
+        out.extend(labels.split('|').map(|a| (a.trim().to_string(), least, most)));
+    }
+    out
+}
+
+#[test]
+fn every_action_of_the_dispatcher_has_a_row_in_the_table() {
+    let mut actions = dispatcher_actions();
+    actions.sort();
+    let mut rows: Vec<String> = ACTION_WORDS.iter().map(|r| r.0.to_string()).collect();
+    rows.sort();
+    let missing: Vec<&String> = actions.iter().filter(|a| !rows.contains(a)).collect();
+    let extra: Vec<&String> = rows.iter().filter(|r| !actions.contains(r)).collect();
+    assert!(missing.is_empty(), "actions of the dispatcher without a row in ACTION_WORDS: {missing:?}");
+    assert!(extra.is_empty(), "rows of ACTION_WORDS that are no action of the dispatcher: {extra:?}");
+    // the dispatcher refuses any other count of words before the lock: its own table says the same as this one
+    let mut counts = dispatcher_word_counts();
+    counts.sort();
+    let mut table: Vec<(String, u8, u8)> = ACTION_WORDS.iter().map(|r| (r.0.to_string(), r.1, r.2)).collect();
+    table.sort();
+    assert_eq!(counts, table, "the dispatcher's word counts and ACTION_WORDS differ");
+}
+
+/// A fake root for the dispatcher, its tools that change things standing in and noting each run.
+struct FakeTablet {
+    dir: tempfile::TempDir,
+    root: String,
+}
+
+impl FakeTablet {
+    const TOOLS: &'static [&'static str] = &[
+        "systemctl", "mount", "umount", "mmc", "e2fsck", "fsck", "dd", "fuser", "tar", "reboot", "tailscale", "ip", "vel", "rootdev", "pidof",
+        "curl", "wget", "kill", "pkill", "killall", "dropbear", "swupdate", "busybox", "bash", "evtest",
+    ];
+
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let unix = dir.path().to_string_lossy().replace('\\', "/");
+        let root = match unix.split_once(":/") {
+            Some((drive, rest)) if drive.len() == 1 => format!("/{}/{rest}", drive.to_lowercase()),
+            _ => unix,
+        };
+        let at = |p: &str| dir.path().join(p);
+        for d in ["bin", "run", "home/root/xovi/exthome/qt-resource-rebuilder", "home/root/rmfakecloud", "home/root/.config/rmobsidian", "home/root/.homecloud/backup", "usr/share/remarkable/templates", "work"] {
+            std::fs::create_dir_all(at(d)).unwrap();
+        }
+        std::fs::write(at("home/root/.config/rmobsidian/archive-cloud.svg"), "icon").unwrap();
+        std::fs::write(at("home/root/.ssh.keys"), "ssh-ed25519 CHANGE_ME owner\n").unwrap();
+        for tool in Self::TOOLS {
+            std::fs::write(at(&format!("bin/{tool}")), format!("#!/bin/sh\necho \"{tool} $*\" >> \"{root}/tools.log\"\n")).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(at(&format!("bin/{tool}")), std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let dispatcher = DISPATCHER
+            .replacen("\n", &format!("\nPATH=\"{root}/bin:$PATH\"\n"), 1)
+            .replace("/home/root/", &format!("{root}/home/root/"))
+            .replace("/run/homecloud-", &format!("{root}/run/homecloud-"))
+            .replace("\"/proc/", &format!("\"{root}/proc/"))
+            .replace("/usr/share/remarkable/templates", &format!("{root}/usr/share/remarkable/templates"));
+        std::fs::write(at("link.sh"), dispatcher).unwrap();
+        FakeTablet { dir, root }
+    }
+
+    /// Every file under the root but the stand-ins, the script, the lock and the tools' log: its path, size and sha256.
+    fn listing(&self) -> Vec<(String, u64, String)> {
+        fn walk(base: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String, u64, String)>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                let name = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+                if ["bin", "link.sh", "tools.log", "run/homecloud-link.lock"].contains(&name.as_str()) {
+                    continue;
+                }
+                if p.is_dir() {
+                    out.push((format!("{name}/"), 0, String::new()));
+                    walk(base, &p, out);
+                } else {
+                    let data = std::fs::read(&p).unwrap_or_default();
+                    out.push((name, data.len() as u64, super::proxy::sha256(&data)));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(self.dir.path(), self.dir.path(), &mut out);
+        out.sort();
+        out
+    }
+
+    /// Runs the dispatcher with `command` as the SSH command and `tag` as its argument: its exit status, its output
+    /// and what the stand-in tools noted.
+    fn run(&self, tag: &str, command: &str) -> (Option<i32>, String, String) {
+        let _ = std::fs::remove_file(self.dir.path().join("tools.log"));
+        let out = std::process::Command::new("sh")
+            .arg(format!("{}/link.sh", self.root))
+            .arg(tag)
+            .env("SSH_ORIGINAL_COMMAND", command)
+            .current_dir(self.dir.path().join("work"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let tools = std::fs::read_to_string(self.dir.path().join("tools.log")).unwrap_or_default();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_string(), tools)
+    }
+}
+
+#[test]
+fn the_dispatcher_refuses_every_hostile_word_before_anything_runs() {
+    if std::process::Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
+        eprintln!("no sh here: skipped");
+        return;
+    }
+    let words = hostile_words();
+    // each thread its own fake tablet
+    let failures: Vec<String> = std::thread::scope(|s| {
+        let threads: Vec<_> = ACTION_WORDS
+            .chunks(ACTION_WORDS.len().div_ceil(8))
+            .map(|rows| {
+                let words = &words;
+                s.spawn(move || {
+                    let mut tablet = FakeTablet::new();
+                    let before = tablet.listing();
+                    let mut failures = Vec::new();
+                    let mut expect_refused = |command: String, tag: &str| {
+                        let (code, said, tools) = tablet.run(tag, &command);
+                        let canary = tablet.dir.path().join("work/canary").exists();
+                        let now = tablet.listing();
+                        let changed = now != before;
+                        let diff: Vec<&String> = now.iter().filter(|e| !before.contains(e)).chain(before.iter().filter(|e| !now.contains(e))).map(|e| &e.0).collect();
+                        if code == Some(0) || code.is_none() || !tools.is_empty() || canary || changed {
+                            failures.push(format!("{command:?} (tag {tag}): exit {code:?}, output {said:?}, tools {tools:?}, canary {canary}, changed {diff:?}"));
+                            // the next command on a fresh tablet
+                            tablet = FakeTablet::new();
+                        }
+                    };
+                    for &(action, least, most, valid) in rows {
+                        if most > 0 {
+                            for word in words {
+                                // in the first place, and in the second behind a valid first word (an extra word where
+                                // one is taken)
+                                expect_refused(format!("{action} {word}"), "rmfakecloud-link-test");
+                                expect_refused(format!("{action} {valid} {word}"), "rmfakecloud-link-test");
+                            }
+                            // a second line in the command
+                            expect_refused(format!("{action} {valid}\ntouch canary"), "rmfakecloud-link-test");
+                            if least == 2 {
+                                // an empty second word after a valid first one
+                                expect_refused(format!("{action} {valid}"), "rmfakecloud-link-test");
+                            }
+                        } else {
+                            // a word where none is taken
+                            for word in ["x", "$(touch${IFS}canary)", "-rf"] {
+                                expect_refused(format!("{action} {word}"), "rmfakecloud-link-test");
+                            }
+                        }
+                        // four words, and a key tag that is not the link's
+                        expect_refused(format!("{action} a b c"), "rmfakecloud-link-test");
+                        let command = if valid.is_empty() { action.to_string() } else { format!("{action} {valid}") };
+                        expect_refused(command, "not-the-link");
+                    }
+                    failures
+                })
+            })
+            .collect();
+        threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    assert!(failures.is_empty(), "{} hostile commands were not refused cleanly:\n{}", failures.len(), failures.join("\n"));
+}
