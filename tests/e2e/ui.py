@@ -223,7 +223,10 @@ with sync_playwright() as p:
         page.wait_for_selector("tbody tr:has-text('Typed in the browser')", timeout=15000)
     except Exception:
         pass
-    check("Typed in the browser" in page.inner_text("main"), "the trash page lists the old document: %r" % page.inner_text("main")[:600])
+    where = page.evaluate("""async () => { const t = await (await fetch('/ui/api/documents')).json();
+        const walk = (l, at) => (l || []).flatMap(e => [[at, e.id, e.name, e.parent], ...walk(e.children, at + '/' + e.name)]);
+        return [...walk(t.Entries, ''), ...walk(t.Trash, 'trash')].filter(r => r[2] === 'Typed in the browser'); }""")
+    check("Typed in the browser" in page.inner_text("main"), "the trash page lists the old document: %r %r %r" % (page.url, where, page.inner_text("main")[:300]))
     row_action("Typed in the browser", "Delete forever")
     page.locator("dialog").get_by_role("button", name="Delete forever").click()
     page.wait_for_selector("text=The trash is empty", timeout=15000)
