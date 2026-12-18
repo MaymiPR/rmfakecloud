@@ -2048,3 +2048,130 @@ async fn the_cloud_patches_token_shows_the_cloud_and_archives_without_obsidian()
     app.links.drop_cloud_token(device);
     assert!(app.links.info(device).unwrap().cloud_token.is_empty() && app.links.cloud_user(&token).is_none());
 }
+
+/// A vault of its own and an account, for a test that starts the engine more than once.
+async fn vault_and_account(uid: &str) -> (tempfile::TempDir, Arc<crate::storage::Storage>, Link) {
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, encrypt: true, passphrase: "flow-pass".into(), use_path_obfuscation: true, e2ee_algorithm: "v2".into(), ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    (dir, st, link)
+}
+
+/// A start that cannot read the settings file does not know what is chosen. It waits: nothing is sent, imported or
+/// removed on either side, whether the file is missing or holds something that is not settings, and the sync goes
+/// on as before once the file is read.
+#[tokio::test]
+async fn a_start_without_the_settings_file_moves_nothing() {
+    for unreadable in [false, true] {
+        let uid = if unreadable { "ursula" } else { "absent" };
+        let (dir, st, link) = vault_and_account(uid).await;
+        let work = st.create_blob_folder(uid, "Work", "").unwrap();
+        let tablet = uuid::Uuid::parse_str("aaaaaaaa-0000-0000-0000-000000000000").unwrap();
+        let page = rmtext::page_with_text("# Plan\nHello", &tablet).unwrap();
+        st.create_from_rmdoc(uid, &work.id, &notebook_zip("22222222-0000-0000-0000-000000000002", "Week", &work.id, &page), None).unwrap();
+        let state = dir.path().join("obsidian-state.json");
+        let settings = serde_json::json!({"import": {"Work": true}, "send": {"Notes": true}});
+        let cover = "reMarkable/Work/Week/Week.md";
+        {
+            let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link.clone(), state.clone()).await.unwrap();
+            e.vault.write(SETTINGS_FILE, settings.to_string().as_bytes(), OLD).await.unwrap();
+            for n in 0..3 {
+                e.vault.write(&format!("Notes/Note {n}.md"), format!("Note {n} has a line of its own to send.").as_bytes(), OLD).await.unwrap();
+            }
+            e.run_once().await.unwrap();
+            assert!(e.exists(cover) && e.notes.len() == 3 && !e.status_value()["waitingForSettings"].as_bool().unwrap(), "{:?}", e.log);
+            // the settings file is lost, or holds something else, while the server is down
+            if unreadable {
+                e.vault.write(SETTINGS_FILE, b"not settings", OLD + 1).await.unwrap();
+            } else {
+                e.vault.delete(SETTINGS_FILE).await.unwrap();
+            }
+        }
+        let docs_before: Vec<String> = st.cached_tree(uid).unwrap().docs.iter().map(|d| format!("{} {}", d.entry.entry_name, d.entry.hash)).collect();
+
+        let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link.clone(), state.clone()).await.unwrap();
+        // the start goes by what the file last held, not by "nothing chosen"
+        assert_eq!(e.settings.send.get("Notes"), Some(&true), "{:?}", e.settings.send);
+        for _ in 0..2 {
+            e.run_once().await.unwrap();
+        }
+        let docs_after: Vec<String> = st.cached_tree(uid).unwrap().docs.iter().map(|d| format!("{} {}", d.entry.entry_name, d.entry.hash)).collect();
+        assert_eq!(docs_after, docs_before, "nothing left the reMarkable: {:?}", e.log);
+        let listed = e.acc.list().unwrap();
+        for n in 0..3 {
+            assert!(listed.docs.contains_key(&format!("Obsidian/Notes/Note {n}")) && e.notes.contains_key(&format!("Notes/Note {n}.md")), "{:?}", e.log);
+        }
+        assert!(e.exists(cover) && e.notes.notebooks.values().any(|k| k.on), "the notebook's notes stay: {:?}", e.log);
+        assert!(e.state.trash.is_empty() && e.state.waiting.is_none(), "{:?}", e.state.trash);
+        assert_eq!(e.status_value()["waitingForSettings"], true);
+        assert_eq!(e.log.iter().filter(|l| l.contains("waiting for the settings file")).count(), 1, "said once: {:?}", e.log);
+        // a note written meanwhile waits too
+        e.vault.write("Notes/Late.md", b"Written while the settings file was away.", OLD).await.unwrap();
+        e.run_once().await.unwrap();
+        assert!(!e.acc.list().unwrap().docs.contains_key("Obsidian/Notes/Late"), "{:?}", e.log);
+
+        // the file is back: the sync goes on, and nothing was lost
+        e.vault.write(SETTINGS_FILE, settings.to_string().as_bytes(), OLD + 2).await.unwrap();
+        e.run_once().await.unwrap();
+        assert_eq!(e.status_value()["waitingForSettings"], false);
+        let listed = e.acc.list().unwrap();
+        assert!(listed.docs.contains_key("Obsidian/Notes/Late") && listed.docs.contains_key("Obsidian/Notes/Note 0") && e.exists(cover), "{:?}", e.log);
+        assert!(e.state.trash.is_empty() && e.notes.len() == 4, "{:?}", e.log);
+    }
+}
+
+/// Switching a folder off takes its notes' copies off the reMarkable, and a notebook folder's notes out of the vault.
+/// More than a few at once wait for the OK like any other removal: a settings file read wrong looks the same.
+#[tokio::test]
+async fn switching_off_a_folder_with_many_notes_waits_for_the_ok() {
+    let uid = "many";
+    let (dir, st, link) = vault_and_account(uid).await;
+    let mut e = Engine::open(st.clone(), crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    e.vault.write(SETTINGS_FILE, serde_json::json!({"send": {"Notes": true, "Few": true}}).to_string().as_bytes(), OLD).await.unwrap();
+    for n in 0..6 {
+        e.vault.write(&format!("Notes/Note {n}.md"), format!("Note {n} has a line of its own to send.").as_bytes(), OLD).await.unwrap();
+    }
+    e.vault.write("Few/One.md", b"The only note of its folder, long enough to send.", OLD).await.unwrap();
+    e.run_once().await.unwrap();
+    assert_eq!(e.notes.len(), 7, "{:?}", e.log);
+
+    // one note's folder switched off: carried out at once
+    e.vault.write(SETTINGS_FILE, serde_json::json!({"send": {"Notes": true}}).to_string().as_bytes(), OLD + 1).await.unwrap();
+    e.run_once().await.unwrap();
+    assert!(!e.notes.contains_key("Few/One.md") && e.state.waiting.is_none() && e.exists("Few/One.md"), "{:?}", e.log);
+    assert!(!e.acc.list().unwrap().docs.contains_key("Obsidian/Few/One"), "{:?}", e.log);
+
+    // six at once: held
+    e.vault.write(SETTINGS_FILE, serde_json::json!({"send": {}}).to_string().as_bytes(), OLD + 2).await.unwrap();
+    for _ in 0..2 {
+        e.run_once().await.unwrap();
+    }
+    let waiting = e.state.waiting.clone().expect("six removals wait");
+    assert_eq!(waiting.count, 6);
+    let listed = e.acc.list().unwrap();
+    assert!((0..6).all(|n| listed.docs.contains_key(&format!("Obsidian/Notes/Note {n}"))) && e.notes.len() == 6 && e.state.trash.is_empty(), "{:?}", e.log);
+
+    // the folder switched on again: nothing waits, nothing moved
+    e.vault.write(SETTINGS_FILE, serde_json::json!({"send": {"Notes": true}}).to_string().as_bytes(), OLD + 3).await.unwrap();
+    e.run_once().await.unwrap();
+    assert!(e.state.waiting.is_none() && e.notes.len() == 6, "{:?}", e.log);
+
+    // switched off and allowed: carried out
+    e.vault.write(SETTINGS_FILE, serde_json::json!({"send": {}}).to_string().as_bytes(), OLD + 4).await.unwrap();
+    e.run_once().await.unwrap();
+    let wid = e.state.waiting.clone().unwrap().id;
+    e.state.approved.push(wid);
+    e.run_once().await.unwrap();
+    assert!(e.state.waiting.is_none() && e.notes.is_empty(), "{:?}", e.log);
+    assert!(!e.acc.list().unwrap().docs.keys().any(|k| k.starts_with("Obsidian/Notes/Note")), "{:?}", e.log);
+    assert!((0..6).all(|n| e.exists(&format!("Notes/Note {n}.md"))), "the notes stay in the vault");
+}
