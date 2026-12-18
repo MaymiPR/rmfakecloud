@@ -15,6 +15,7 @@ pub mod backup;
 pub mod config;
 pub mod files;
 pub mod os;
+pub mod download;
 pub mod tailnet;
 pub mod home;
 pub mod converter;

@@ -267,7 +267,7 @@ impl Links {
             "other": f.get("other").and_then(|o| o.parse::<u32>().ok()),
             "pending": f.get("pending").map(String::as_str) == Some("1"),
             "install": f.get("install"),
-            "job": self.jobs.lock().unwrap().get(device).filter(|j| j.kind == "os-install").cloned().map(|mut j| {
+            "job": self.jobs.lock().unwrap().get(device).filter(|j| matches!(j.kind, "os-install" | "os-download")).cloned().map(|mut j| {
                 j.done = j.bytes.load(Ordering::Relaxed);
                 j
             }),

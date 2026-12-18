@@ -237,6 +237,9 @@ class ApiServices {
   tabletSlotsDone(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/done`, undefined, true); }
   checkTabletSlot(device, slot) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/check/${slot}`); }
   switchTabletSlot(device, slot) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/switch/${slot}?confirmed=os-switch`); }
+  // reMarkable's images for the tablet's model, and one downloaded by the server and installed (confirmed)
+  tabletImages(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/os/images`); }
+  downloadTabletImage(device, version, confirm) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/download`, { version, confirm, confirmed: "os-install" }); }
   installTabletImage(device, file, downgrade) {
     return fetch(`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/os/image?name=${encodeURIComponent(file.name)}&confirmed=os-install${downgrade ? "&downgrade=yes" : ""}`, { method: "PUT", body: file })
       .then(async (r) => {

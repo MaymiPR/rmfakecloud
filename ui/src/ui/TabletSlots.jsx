@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import apiService from "../services/api.service";
-import { confirm } from "./Dialog";
+import { confirm, Dialog } from "./Dialog";
 import { StateRow } from "./integration";
 import { tabletWork } from "./tabletBusy";
 import useWhileVisible from "./useWhileVisible";
@@ -25,6 +25,7 @@ export default function TabletSlots({ device, name, busy }) {
   const [slots, setSlots] = useState(null);
   const [checked, setChecked] = useState(null);
   const [working, setWorking] = useState("");
+  const [offer, setOffer] = useState(null);
   const chooser = useRef(null);
   const installing = slots && (slots.install === "running" || (slots.job && !slots.job.ended));
   const read = useCallback(() => apiService.tabletSlots(device).then((s) => {
@@ -95,11 +96,44 @@ export default function TabletSlots({ device, name, busy }) {
       .finally(() => setWorking(""));
   };
 
+  // an image reMarkable offers for this model, downloaded by the server: the same confirmations, an older one named
+  // with its version, model and the host it comes from
+  const listImages = () => {
+    setWorking("list");
+    apiService.tabletImages(device)
+      .then(setOffer)
+      .catch((e) => toast.error(reason(e)))
+      .finally(() => setWorking(""));
+  };
+  const download = async (image) => {
+    const from = offer;
+    setOffer(null);
+    if (!await confirm({
+      title: `Download and install ${image.version} into slot ${other}?`,
+      text: `This server downloads ${image.version} for ${from.model} from ${from.host} (${Math.round(image.size / 1048576)} MB), then writes slot ${other} of ${name} with the tablet's own updater, which checks reMarkable's signature. It cannot be stopped once it writes. Keep the tablet charging and awake. Slot ${slots.running} stays as it is. Once installed, the new one boots at the next restart, whatever causes it, and that cannot be undone here. ${AFTER}`,
+      action: `Install into slot ${other}`,
+      danger: true,
+    })) return;
+    if (image.older && !await confirm({
+      title: `Install ${image.version} for ${from.model} from ${from.host}?`,
+      text: `${image.version} is older than what the tablet runs, or that version is not known. ${OLDER}`,
+      action: "Install the older version",
+      danger: true,
+    })) return;
+    setWorking("install");
+    tabletWork(apiService.downloadTabletImage(device, image.version, image.older ? image.confirm : ""))
+      .then(read)
+      .catch((e) => toast.error(reason(e)))
+      .finally(() => setWorking(""));
+  };
+
   const ready = !busy && !working && !installing;
   const slotsDesc = `Runs ${slots.os} from slot ${slots.running}. ${slots.next === slots.running ? "The next restart boots the same." : `The next restart boots slot ${slots.next}.`}`
     + (checked ? ` Slot ${other}: ${checked.version || "no version"}, ${checked.sound ? "sound" : `filesystem ${checked.fsck}`}.` : "");
   const installDesc = installing
-    ? (slots.job && !slots.job.ended ? "Sending the image…" : `Installing into slot ${other}. Leave the tablet charging and awake.`)
+    ? (slots.job && !slots.job.ended
+      ? `${slots.job.kind === "os-download" ? "Downloading" : "Sending"} the image: ${Math.floor((100 * (slots.job.done || 0)) / (slots.job.total || 1))}%`
+      : `Installing into slot ${other}. Leave the tablet charging and awake.`)
     : `A reMarkable image for this tablet, written into slot ${other} by the tablet's own updater.`;
   // the other slot only once it is checked, and only when it ran before or its last install ended well
   const canSwitch = slots.switch !== "unsupported" && (target === slots.running || (checked?.sound && checked.version && (slots.bootable || []).includes(target)));
@@ -111,9 +145,24 @@ export default function TabletSlots({ device, name, busy }) {
         {slots.switch === "unsupported" && <small>Switching slots is not supported on this model</small>}
       </StateRow>
       <StateRow name="Install OS image" desc={installDesc}>
+        <button className="btn" disabled={!ready || slots.pending || slots.next !== slots.running} onClick={listImages}>{working === "list" ? "Reading…" : "Download"}</button>
         <button className="btn" disabled={!ready || slots.pending || slots.next !== slots.running} onClick={() => chooser.current.click()}>Choose image</button>
         <input ref={chooser} type="file" accept=".swu" hidden aria-label="OS image" onChange={(e) => { install(e.target.files[0]); e.target.value = ""; }} />
       </StateRow>
+      {offer && (
+        <Dialog title={`reMarkable's images for ${offer.model}`} onClose={() => setOffer(null)} footer={<button type="button" className="btn" onClick={() => setOffer(null)}>Cancel</button>}>
+          {offer.images.length === 0 ? <p>reMarkable offers no image of 3.22 or later for this model.</p> : (
+            <div className="choices">
+              {offer.images.map((i) => (
+                <button type="button" key={i.version} onClick={() => download(i)}>
+                  <strong>{i.version}</strong>
+                  <span>{Math.round(i.size / 1048576)} MB from {offer.host}{i.older ? ". Older than what runs now" : ""}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </Dialog>
+      )}
     </>
   );
 }

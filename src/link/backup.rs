@@ -413,7 +413,7 @@ impl Links {
             .unwrap_or_default();
         list.sort();
         list.reverse();
-        let job = self.jobs.lock().unwrap().get(device).filter(|j| j.kind != "os-install" && !account.is_empty() && j.account == account).cloned().map(|mut j| {
+        let job = self.jobs.lock().unwrap().get(device).filter(|j| !matches!(j.kind, "os-install" | "os-download") && !account.is_empty() && j.account == account).cloned().map(|mut j| {
             j.done = j.bytes.load(Ordering::Relaxed);
             j
         });
@@ -442,7 +442,7 @@ impl Links {
     /// Only the account that started it (its key, `account`) cancels it.
     pub fn backup_cancel(&self, device: &str, account: &str) -> Result<(), LinkError> {
         let mut jobs = self.jobs.lock().unwrap();
-        let Some(j) = jobs.get_mut(device).filter(|j| j.kind != "os-install" && j.ended.is_empty() && !account.is_empty() && j.account == account) else {
+        let Some(j) = jobs.get_mut(device).filter(|j| !matches!(j.kind, "os-install" | "os-download") && j.ended.is_empty() && !account.is_empty() && j.account == account) else {
             return Err(LinkError::Refused("no backup or put back runs".into()));
         };
         if !j.cancellable {

@@ -38,6 +38,8 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/os/check/{slot}", post(os_check))
         .route("/ui/api/tablets/{device}/os/done", post(os_done))
         .route("/ui/api/tablets/{device}/os/switch/{slot}", post(os_switch))
+        .route("/ui/api/tablets/{device}/os/images", get(os_images))
+        .route("/ui/api/tablets/{device}/os/download", post(os_download))
         .route("/ui/api/tablets/{device}/os/image", put(os_install))
         .route("/ui/api/tablets/{device}/backups", get(backups).post(backup_make))
         .route("/ui/api/tablets/{device}/backups/upload", post(backup_upload))
@@ -791,6 +793,44 @@ async fn os_install(State(app): State<S>, admin: Admin, Path(device): Path<Strin
     part.keep();
     match app.links.os_install_start(&device, &q.name, upload, downgrade) {
         Ok(version) => (StatusCode::ACCEPTED, Json(json!({"version": version}))).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// GET: the images reMarkable offers for the tablet's model, read from its list now.
+async fn os_images(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.os_images(&device).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct OsDownload {
+    version: String,
+    #[serde(default)]
+    confirm: String,
+    #[serde(default)]
+    confirmed: String,
+}
+
+/// POST {version, confirm, confirmed: "os-install"}: the image downloaded by the server from reMarkable, then sent and
+/// installed as an uploaded one; only as the owner's confirmed press, and an older one with its second confirmation.
+async fn os_download(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(req): Json<OsDownload>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    if req.confirmed != "os-install" {
+        return failed(&LinkError::Refused("installing an OS image runs only once confirmed on the tablet's page".into()), None);
+    }
+    match app.links.os_download_start(&device, &req.version, &req.confirm).await {
+        Ok(version) => {
+            audit(&admin, "os download", &device, &format!("{version} from {}", super::download::IMAGE_HOST));
+            (StatusCode::ACCEPTED, Json(json!({"version": version}))).into_response()
+        }
         Err(e) => failed(&e, None),
     }
 }

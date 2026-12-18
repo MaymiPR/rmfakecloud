@@ -459,6 +459,13 @@ them only on the owner's own confirmed press. None of it restarts the tablet: wh
   which checks reMarkable's signature, as a unit of its own (`homecloud-swupdate`), so a dropped link does not stop
   it, and there is no cancel. Once installed, the image boots at the next restart, whatever causes it, and that
   cannot be undone from the page. `os-done` reads how it went once it ends, and removes the image.
+- **Download** lists the images reMarkable offers for the tablet's model, 3.22 or later, from its public storage
+  (`remarkable-software.s3.us-east-2.amazonaws.com`), and the server downloads the one chosen from
+  `dlqathbgqp3nv.cloudfront.net`, on the owner's press only. Only these two hosts are reached, over https, with their
+  addresses checked as public and no redirect followed. The image is kept in the tablet's folder on the server only
+  until it is sent, at most the size the list gives and 2 GiB, and removed after. It then goes through every check
+  and the install below, as an uploaded image does. An image older than the running software, or any image while
+  the running version is not known, needs a second confirmation that names its version, the model and the host.
 - Before it sends an image, the server reads the image's
   [sw-description](https://sbabic.github.io/swupdate/sw-description.html), the first member of its cpio archive,
   and requires `sw-description.sig` as the second, so an unsigned image is not sent. The description's `version`
