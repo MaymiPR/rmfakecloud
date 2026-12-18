@@ -54,8 +54,23 @@ fn now() -> String {
 }
 
 impl Db {
+    /// Opens (or makes) the database; it and its journal files are readable by the server alone (0600).
     pub fn open(path: &Path) -> Result<Db> {
-        Self::init(Connection::open(path)?)
+        let db = Self::init(Connection::open(path)?)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut name = path.as_os_str().to_owned();
+            for side in ["", "-wal", "-shm"] {
+                name.push(side);
+                let file = std::path::PathBuf::from(&name);
+                if file.exists() {
+                    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
+                }
+                name = path.as_os_str().to_owned();
+            }
+        }
+        Ok(db)
     }
 
     #[cfg(test)]
@@ -66,8 +81,8 @@ impl Db {
     fn init(conn: Connection) -> Result<Db> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "busy_timeout", 5000)?;
-        let version: usize = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        for (i, step) in MIGRATIONS.iter().enumerate().skip(version) {
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        for (i, step) in MIGRATIONS.iter().enumerate().skip(usize::try_from(version).unwrap_or(0)) {
             conn.execute_batch(&format!("BEGIN; {step}; PRAGMA user_version = {}; COMMIT;", i + 1))?;
         }
         Ok(Db { conn: Mutex::new(conn) })
@@ -345,6 +360,21 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_database_is_the_servers_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rmfakecloud.db");
+        Db::open(&path).unwrap().add_event("u", "k", &json!({})).unwrap();
+        for side in ["rmfakecloud.db", "rmfakecloud.db-wal", "rmfakecloud.db-shm"] {
+            let file = dir.path().join(side);
+            if file.exists() {
+                assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600, "{side}");
+            }
+        }
+    }
 
     #[test]
     fn migrations_are_applied_once() {
