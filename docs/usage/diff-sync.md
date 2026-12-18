@@ -26,7 +26,20 @@ Everything is in the account's `sync/` folder, each file named by the SHA-256 of
 
 ## Getting lost documents back
 
-Earlier roots stay in the folder, so a document that dropped out of the tree can be put back. Two tools of the
+Earlier roots stay in the folder, so a whole library can go back to how it was at an earlier generation, with the
+server's own commands (in Docker, `docker exec rmfakecloud /rmfakecloud-rs root ...`):
+
+```sh
+rmfakecloud-rs root history NAME          # generation, time, hash, documents; the current root marked
+rmfakecloud-rs root rollback NAME 41      # generation 41's root becomes the root again, as a new generation
+```
+
+Every device then syncs back to that root. The server also guards the root itself: a root must name an index it
+stores; when `root` is missing, the newest root of the history whose index is stored becomes the root again; and a
+root from a device that removes every document of five or more, or nine in ten of fifty or more, is held, logged
+and refused with 409 until `rmfakecloud-rs root allow NAME` takes it.
+
+A single document that dropped out of the tree can be put back by itself. Two tools of the
 original Go server do it; they are in this repository's Go sources and read the same data folder. Build them with
 [Go](https://go.dev/doc/install):
 
