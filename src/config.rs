@@ -91,6 +91,29 @@ pub fn check_secret(secret: &str) -> Result<()> {
 
 /// The key the server signs with when `JWT_SECRET_KEY` is not set: the one kept in `DATADIR/jwt.key`, or a new random
 /// one written there once (mode 0600), so a restart keeps every login and paired device.
+/// The data folder exists, is the server's alone (0700) and can be written; a folder another user owns (made before
+/// the image ran as its own user) is named with the one command that fixes it.
+fn prepare_data_dir(dir: &std::path::Path) -> Result<()> {
+    let fix = |e: std::io::Error| {
+        anyhow::anyhow!(
+            "the data folder {} can not be written ({e}). The server runs as user 65532; give it the folder once, on the host: sudo chown -R 65532:65532 <the folder mounted at {}>",
+            dir.display(),
+            dir.display()
+        )
+    };
+    std::fs::create_dir_all(dir).map_err(fix)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // only its owner can change it: a folder that is not ours is left as it is
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let probe = dir.join(format!(".write-check.{}", std::process::id()));
+    std::fs::write(&probe, b"").map_err(fix)?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
 pub fn stored_secret(data_dir: &std::path::Path) -> Result<(String, PathBuf)> {
     let path = data_dir.join(KEY_FILE);
     let read = |path: &std::path::Path| -> Result<String> {
@@ -171,6 +194,10 @@ impl Config {
         };
 
         let secret = env("JWT_SECRET_KEY");
+        if !secret.is_empty() {
+            check_secret(&secret)?;
+        }
+        prepare_data_dir(&data_dir)?;
         let (secret, jwt_key_file) = if secret.is_empty() {
             let (kept, path) = stored_secret(&data_dir)?;
             (kept, Some(path))
@@ -443,6 +470,33 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_data_folder_is_kept_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        prepare_data_dir(&data).unwrap();
+        assert_eq!(std::fs::metadata(&data).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::read_dir(&data).unwrap().count(), 0, "the write check leaves nothing behind");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_data_folder_that_can_not_be_written_names_the_fix() {
+        use std::os::unix::fs::PermissionsExt;
+        // root writes anywhere: the refusal can only be seen as another user
+        if std::fs::metadata("/proc/self").map(|m| std::os::unix::fs::MetadataExt::uid(&m)).unwrap_or(0) == 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let err = format!("{:#}", prepare_data_dir(&locked.join("data")).unwrap_err());
+        assert!(err.contains("chown -R 65532:65532"), "{err}");
+    }
 
     #[test]
     fn the_placeholder_is_refused() {

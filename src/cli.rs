@@ -11,6 +11,7 @@ pub const USAGE: &str = "Commands:
 	listusers	list available users
 	s3push		copy everything the S3 mirror is missing to the bucket
 	s3pull		restore the data directory from the S3 mirror (existing files are kept)
+	health		exit 0 when the server on this machine answers (the image's health check)
 ";
 
 #[derive(Debug, Default, PartialEq)]

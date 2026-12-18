@@ -130,8 +130,37 @@ async fn run(cfg: Arc<config::Config>) -> Result<()> {
     Ok(())
 }
 
+/// `health`: asks the running server on this machine whether it answers (the image's health check: it has no shell
+/// or curl). Exit 0 when it does.
+fn health() -> i32 {
+    use std::io::{Read, Write};
+    let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(3000);
+    let listen = std::env::var("LISTEN_ADDRESS").ok().and_then(|a| a.parse::<std::net::IpAddr>().ok()).filter(|a| !a.is_unspecified());
+    let addr = std::net::SocketAddr::new(listen.unwrap_or(std::net::Ipv4Addr::LOCALHOST.into()), port);
+    let timeout = std::time::Duration::from_secs(5);
+    let Ok(mut conn) = std::net::TcpStream::connect_timeout(&addr, timeout) else {
+        eprintln!("unhealthy: nothing answers at {addr}");
+        return 1;
+    };
+    // with TLS_CERT the server speaks HTTPS: that it accepts the connection is the answer
+    if std::env::var("TLS_CERT").is_ok_and(|c| !c.is_empty()) {
+        return 0;
+    }
+    let _ = conn.set_read_timeout(Some(timeout));
+    let mut answer = String::new();
+    let asked = conn.write_all(b"GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n").and_then(|()| conn.read_to_string(&mut answer));
+    if asked.is_ok() && answer.starts_with("HTTP/1.") && answer.split_whitespace().nth(1) == Some("200") {
+        return 0;
+    }
+    eprintln!("unhealthy: {addr} answered {:?}", answer.lines().next().unwrap_or(""));
+    1
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("health") {
+        std::process::exit(health());
+    }
     if args.iter().skip(1).any(|a| matches!(a.as_str(), "-h" | "--help" | "-help")) {
         usage();
         return;
