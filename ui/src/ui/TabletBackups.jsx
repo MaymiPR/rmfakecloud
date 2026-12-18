@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import apiService from "../services/api.service";
 import constants from "../common/constants";
 import { Dialog, confirm } from "./Dialog";
-import { BlockRow, StateRow } from "./integration";
+import { BlockRow } from "./integration";
 import useWhileVisible from "./useWhileVisible";
 import { toast, reason } from "./toast";
 
@@ -134,17 +134,14 @@ export default function TabletBackups({ device, name, canRestore, busy, unlinked
   const done = !status && loaded && `Loaded the backup from ${when(loaded.name)}, ${mb(loaded.size)}, checked.`;
   return (
     <>
-      {status || done ? (
-        <BlockRow name="Backups" desc={desc}>
-          <div className="backup-job">
-            <p className="backup-status" role="status">{status || done}</p>
-            {running && <progress className="job-bar" max="1" value={share(job)} aria-label={job.kind === "backup" ? "Backup progress" : "Put back progress"} />}
-            <div className="backup-acts">{buttons}</div>
-          </div>
-        </BlockRow>
-      ) : (
-        <StateRow name="Backups" desc={desc}>{buttons}</StateRow>
-      )}
+      {/* one shape, idle or running: the name, its summary on a full-width line, a job's status and bar, the buttons */}
+      <BlockRow name="Backups" desc={desc}>
+        <div className="backup-job">
+          {(status || done) && <p className="backup-status" role="status">{status || done}</p>}
+          {running && <progress className="job-bar" max="1" value={share(job)} aria-label={job.kind === "backup" ? "Backup progress" : "Put back progress"} />}
+          <div className="backup-acts">{buttons}</div>
+        </div>
+      </BlockRow>
       {open && (
         <Dialog title="Backups" onClose={() => setOpen(false)}
           footer={<button type="button" className="btn" onClick={() => setOpen(false)}>Close</button>}>
