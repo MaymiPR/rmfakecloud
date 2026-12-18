@@ -358,6 +358,16 @@ mod tests {
         assert_eq!(std::fs::read_to_string(at(pair)).unwrap(), "abcdefgh\n");
         assert!(called().is_none() && said.contains("Not done with --yes (outside /home/root)"), "{said}");
         assert!(!said.contains("Do it?"), "--yes asks nothing: {said}");
+        // rmfakecloud-proxy-rs in the Go proxy's place (its program and its proxy.yml): the Go installer never runs
+        std::fs::write(at("home/root/rmfakecloud/rmfakecloud-proxy"), "#!/bin/sh\necho \"$*\" > \"$(dirname \"$0\")/called\"\n").unwrap();
+        std::fs::write(at("home/root/rmfakecloud/proxy.yml"), "upstream: https://cloud.example.com\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(at("home/root/rmfakecloud/rmfakecloud-proxy"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let said = run("y\ny\n", &["--repair", "--upstream", "http://192.0.2.10:3000"]);
+        assert!(called().is_none() && said.contains("rmfakecloud-proxy-rs is installed"), "{said}");
     }
 
     fn package(files: &[(&str, &str)]) -> Vec<u8> {

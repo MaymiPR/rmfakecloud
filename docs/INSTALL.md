@@ -147,13 +147,13 @@ scp 'root@10.11.99.1:/usr/share/remarkable/templates/*.template' .
 
 [`scp`](https://man.openbsd.org/scp) copies the files over SSH; `10.11.99.1` is the reMarkable's address over USB.
 With the [tablet link](remarkable/tablet-link.md), **Devices**, the tablet's page, **Fetch templates** does the same from the web ui.
-Then, in the web ui, open **Users and server**, **Page templates**, choose **Add templates** and pick every file it
+Then, in the web ui, open **Users and server**, **Fonts and templates**, choose **Add templates** and pick every file it
 copied. They are kept in the `templates` folder of the data folder, and they are reMarkable's: keep them to yourself.
 
 ## Fonts
 
 Typed text in PDFs is set in free fonts that come with the server. The server's owner may add their own copies of the
-reMarkable's fonts as `.ttf`, `.otf` or `.ttc` files in the web ui, under **Users and server**, **Fonts**: typed text
+reMarkable's fonts as `.ttf`, `.otf` or `.ttc` files in the web ui, under **Users and server**, **Fonts and templates**: typed text
 is then set in them, and so are the PDFs of notes sent from an Obsidian vault. The tab says which face each file sets,
 refuses a font that is none of the faces typed text uses, and removes a file; the change holds from the next PDF on.
 With the [tablet link](remarkable/tablet-link.md), **Devices**, the tablet's page, **Fetch fonts** fetches them from
