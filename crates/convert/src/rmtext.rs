@@ -417,6 +417,9 @@ pub struct Text {
     tail: Vec<u8>,
 }
 
+/// The most deleted characters of one page that [`Text::chars`] lays out one by one: far more than a page holds.
+pub const DELETED_BUDGET: u64 = 1 << 18;
+
 /// One character in reading order: `c` for a letter, `code` for a formatting code, neither for a deleted one.
 #[derive(Clone, Copy, Debug)]
 pub struct Ch {
@@ -592,12 +595,18 @@ impl Text {
         best
     }
 
-    /// Every character in reading order, deleted ones included.
+    /// Every character in reading order, deleted ones included. Deleted characters take one entry each up to
+    /// [`DELETED_BUDGET`] for the page; past it a deleted run is one entry, so a damaged page can not take the memory.
     pub fn chars(&self) -> Vec<Ch> {
         let mut flat: Vec<(Id, Id, Id, Ch)> = Vec::new();
+        let mut budget = DELETED_BUDGET;
         for it in &self.items {
             let glyphs: Vec<(Option<char>, Option<u32>)> = match &it.val {
-                _ if it.deleted > 0 => vec![(None, None); it.deleted.min(1 << 20) as usize],
+                _ if it.deleted > 0 => {
+                    let n = u64::from(it.deleted).min(budget).max(1);
+                    budget = budget.saturating_sub(n);
+                    vec![(None, None); n as usize]
+                }
                 Val::Text(s) => s.chars().map(|c| (Some(c), None)).collect(),
                 Val::Code(c) => vec![(None, Some(*c))],
                 Val::Empty => vec![(None, None)],
@@ -1296,6 +1305,19 @@ pub fn without_ours(raw: &[u8], author: &str, low: u64, everyone: bool) -> Resul
 
 #[cfg(test)]
 mod tests {
+    /// Deleted runs as long as the format allows, many times over, take no more than the budget.
+    #[test]
+    fn long_deleted_runs_stay_within_the_budget() {
+        let mut items: Vec<super::Item> = (0..64u64)
+            .map(|k| super::Item { id: (1, 1 + k * (1 << 32)), left: super::END, right: super::END, deleted: u32::MAX, val: super::Val::Empty })
+            .collect();
+        items.push(super::Item { id: (2, 1), left: super::END, right: super::END, deleted: 0, val: super::Val::Text("kept".into()) });
+        let t = super::Text { block_id: (0, 0), items, styles: Vec::new(), x: 0.0, y: 0.0, width: 0.0, tail: Vec::new() };
+        let chars = t.chars();
+        assert!(chars.len() as u64 <= super::DELETED_BUDGET + 64 + 4, "{} entries", chars.len());
+        assert_eq!(t.visible().iter().map(|c| c.0).collect::<String>(), "kept");
+    }
+
     use super::*;
 
     const AUTHOR: &str = "0f0e0d0c-0b0a-0908-0706-050403020100";

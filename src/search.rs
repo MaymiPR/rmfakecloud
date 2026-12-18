@@ -228,6 +228,22 @@ fn pages_of(st: &Storage, uid: &str, doc: &crate::storage::tree::HashDoc) -> Res
     Ok(order.into_iter().filter_map(|id| Some((id.clone(), hashes.get(&id)?.clone(), a.rm.remove(&id)?))).collect())
 }
 
+/// The start of the mark of a document whose pages are being read.
+const TRIED: &str = "tried ";
+/// The largest page that is read for search.
+const MAX_PAGE_BYTES: usize = 64 * 1024 * 1024;
+/// How long one page may take to read.
+const PAGE_TIME: Duration = Duration::from_secs(30);
+
+/// Reads a page on a blocking thread, within [`MAX_PAGE_BYTES`] and [`PAGE_TIME`].
+async fn parse_bounded(data: Vec<u8>) -> Option<rmapi::lines::Page> {
+    if data.len() > MAX_PAGE_BYTES {
+        return None;
+    }
+    let read = tokio::task::spawn_blocking(move || crate::pages::parse_page(&data).ok());
+    tokio::time::timeout(PAGE_TIME, read).await.ok()?.ok()?
+}
+
 /// Reads the account's documents again where they changed. Returns how many pages were sent for recognition.
 pub async fn index_user(st: &Storage, db: &Db, cfg: &Config, uid: &str, budget: &mut usize) -> Result<usize> {
     let tree = st.cached_tree(uid)?;
@@ -244,16 +260,28 @@ pub async fn index_user(st: &Storage, db: &Db, cfg: &Config, uid: &str, budget: 
         // the document's hash changes with any of its files; with handwriting on, it is only done when every page is
         // (hw2: read again once for the words of the tablet's search; 4: for its typed text)
         let done_mark = format!("{}{}", doc.entry.hash, if handwriting { "+hw4" } else { "" });
-        if db.doc_indexed(uid, &id)?.as_deref() == Some(done_mark.as_str()) {
+        let before = db.doc_indexed(uid, &id)?;
+        if before.as_deref() == Some(done_mark.as_str()) {
             continue;
         }
+        // marked before its pages are read: a page that stopped the server is not read again at the next start,
+        // only once the document changes
+        let tried_mark = format!("{TRIED}{done_mark}");
+        if before.as_deref() == Some(tried_mark.as_str()) {
+            continue;
+        }
+        db.set_doc_indexed(uid, &id, &tried_mark)?;
         let pages = pages_of(st, uid, doc)?;
         let known = db.page_hashes(uid, &id)?;
         let mut complete = true;
         let mut keep = HashSet::new();
-        for (n, (page_id, hash, data)) in pages.iter().enumerate() {
+        for (n, (page_id, hash, data)) in pages.into_iter().enumerate() {
             keep.insert(page_id.clone());
-            let Ok(page) = crate::pages::parse_page(data) else { continue };
+            let Some(page) = parse_bounded(data).await else {
+                tracing::warn!("search: page {} of {:?} can not be read", n + 1, doc.meta.document_name);
+                continue;
+            };
+            let (page_id, hash) = (&page_id, &hash);
             let typed = typed_text(&page);
             let has_ink = page.lines.iter().any(|l| rmapi::export::is_writing(l.brush));
             let (old_hash, old_hw, old_words) = known.get(page_id).cloned().unwrap_or_default();
@@ -287,6 +315,9 @@ pub async fn index_user(st: &Storage, db: &Db, cfg: &Config, uid: &str, budget: 
         db.drop_pages_except(uid, &id, &keep)?;
         if complete {
             db.set_doc_indexed(uid, &id, &done_mark)?;
+        } else {
+            // not finished, but nothing stopped the server: read again on the next pass
+            db.set_doc_indexed(uid, &id, before.as_deref().unwrap_or(""))?;
         }
     }
     db.drop_docs_except(uid, &live)?;
@@ -405,6 +436,40 @@ fn snippet(text: &str, lower: &str, at: usize, len: usize) -> String {
 mod tests {
     use super::*;
     use rmapi::lines::{Line, Page, Point};
+
+    /// A document whose pages were being read when the server stopped is not read again at the next start, only
+    /// once it changes; a page too large is not read.
+    #[tokio::test]
+    async fn a_document_that_stopped_the_server_is_not_read_again() {
+        use rmapi::sync::Doc;
+        let (dir, st) = crate::storage::testutil::storage();
+        let db = Db::open(&dir.path().join("search.db")).unwrap();
+        let cfg = Config::for_tests();
+        let meta = br#"{"visibleName":"B","type":"DocumentType","parent":"","lastModified":"1700000000000","createdTime":"1","new":false}"#.to_vec();
+        let content = br#"{"formatVersion":2,"cPages":{"pages":[{"id":"p1"}]}}"#.to_vec();
+        let page = |tail: &str| format!("reMarkable .lines file, version=6          {tail}").into_bytes();
+        st.commit("u", None, |t, r| {
+            t.insert(Doc::from_files(r, "b", vec![("b.metadata".into(), meta.clone()), ("b.content".into(), content.clone()), ("b/p1.rm".into(), page("one"))])?)
+        })
+        .unwrap();
+        let mut budget = 0;
+        index_user(&st, &db, &cfg, "u", &mut budget).await.unwrap();
+        let done = db.doc_indexed("u", "b").unwrap().unwrap();
+        assert!(!done.starts_with(TRIED), "read to the end: {done}");
+
+        // as the server leaves it when a page stops it
+        db.set_doc_indexed("u", "b", &format!("{TRIED}{done}")).unwrap();
+        index_user(&st, &db, &cfg, "u", &mut budget).await.unwrap();
+        assert_eq!(db.doc_indexed("u", "b").unwrap().unwrap(), format!("{TRIED}{done}"), "not read again");
+
+        // a change is read
+        st.commit("u", None, |t, r| t.patch(r, "b", &[("b/p1.rm".into(), page("two"))], &[])).unwrap();
+        index_user(&st, &db, &cfg, "u", &mut budget).await.unwrap();
+        let again = db.doc_indexed("u", "b").unwrap().unwrap();
+        assert!(again != done && !again.starts_with(TRIED), "{again}");
+
+        assert!(parse_bounded(vec![0; MAX_PAGE_BYTES + 1]).await.is_none());
+    }
 
     fn stroke(brush: i32, pts: &[(f32, f32)]) -> Line {
         Line { brush, color: 0, rgb: None, alpha: None, id: None, scale: 1.0, points: pts.iter().map(|&(x, y)| Point { x, y, ..Default::default() }).collect() }
