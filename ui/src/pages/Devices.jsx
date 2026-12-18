@@ -88,9 +88,14 @@ function Way({ name, desc, open, onToggle, children }) {
 function SetupCommands({ code }) {
   const [tablet, setTablet, at] = useTablet();
   const script = "/home/root/homecloud-setup.sh";
+  // the script runs as root on the reMarkable only when it is the one this server serves: its sha256 is checked there
+  const [sum, setSum] = useState("");
+  useEffect(() => {
+    apiService.setupSum().then((s) => setSum(s.sha256 || "")).catch(() => setSum(""));
+  }, []);
   const setup = [
     `scp homecloud-setup.sh ${at}:${script}`,
-    `ssh -t ${at} sh ${script} ${code || "CODE"}`,
+    `ssh -t ${at} "echo '${sum || "SHA256"}  ${script}' | sha256sum -c && sh ${script} ${code || "CODE"}"`,
   ].join("\n");
   const repair = `ssh -t ${at} sh ${script} --repair`;
   return (
@@ -101,10 +106,11 @@ function SetupCommands({ code }) {
         <small>{TERMINAL_WHERE}</small>
         <span className="way-buttons">
           <a className="btn small" href="/tablet/setup.sh" download="homecloud-setup.sh"><Icon name="download" />homecloud-setup.sh</a>
-          <button type="button" className="btn small" disabled={!code} onClick={() => copy(setup)}>Copy</button>
+          <button type="button" className="btn small" disabled={!code || !sum} onClick={() => copy(setup)}>Copy</button>
         </span>
       </div>
       <pre className="way-command" aria-label="Commands to add a tablet">{setup}</pre>
+      <small className="way-note">The reMarkable checks the script&apos;s sha256 before it runs it: {sum || "being read"}.</small>
       <div className="way-head">
         <small>After an update undid the cloud proxy:</small>
         <span className="way-buttons"><button type="button" className="btn small" onClick={() => copy(repair)}>Copy</button></span>
@@ -125,11 +131,14 @@ const WAYS = [
   ["usb", "USB", "Cabled to this server. Root password, once."],
 ];
 const NOT_HERE = "This server is not on the tablet's home network or cabled to it, so the root password is not sent. Link over Tailscale, cable the tablet to this server's machine, or run this command on the tablet.";
+const UNKNOWN_HOME = "This server runs where it cannot see your home network (in a container), so it takes any private address as home. Set RM_HOME_NETWORKS to your home network (as 192.168.1.0/24), or link over USB or Tailscale. To link here anyway, compare the fingerprint first (How to compare, below).";
 function LinkDialog({ device, title, steps, again, onClose, onLinked }) {
   const [way, setWay] = useState(again ? "command" : null);
   const [address, setAddress] = useState(again?.address || "");
   const [probed, setProbed] = useState(again ? { password: false, pasteCommand: again.pasteCommand } : null);
   const [password, setPassword] = useState("");
+  // the owner says the key shown is their tablet's: only then is the password asked
+  const [mine, setMine] = useState(false);
   const [error, setError] = useState(null);
   const [approve, setApprove] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -152,7 +161,10 @@ function LinkDialog({ device, title, steps, again, onClose, onLinked }) {
     setAddress(w === "usb" ? "10.11.99.1" : "");
     setError(null);
   };
-  const probe = () => run(async () => setProbed(await apiService.probeTablet(device.id, address)));
+  const probe = () => run(async () => {
+    setMine(false);
+    setProbed(await apiService.probeTablet(device.id, address));
+  });
   const done = (info) => {
     // in Add a tablet the next step says it
     if (!steps) toast.success(`Linked, software ${info.version}`);
@@ -161,14 +173,14 @@ function LinkDialog({ device, title, steps, again, onClose, onLinked }) {
   const link = () => run(async () => {
     const pw = password;
     setPassword("");
-    done(await apiService.linkTablet(device.id, pw));
+    done(await apiService.linkTablet(device.id, pw, probed.fingerprint));
   });
   const tailscale = () => run(async () => done(await apiService.linkTabletOverTailscale(device.id, address)));
   const check = () => run(async () => done(await apiService.checkTablet(device.id)));
   const step = !way ? "way" : !probed ? "address" : paste || way === "command" || !probed.password ? "paste" : "password";
   const command = paste || probed?.pasteCommand;
   const submit = { way: null, address: way === "tailscale" ? tailscale : probe, password: link, paste: check }[step];
-  const primary = { address: [way === "tailscale" ? "Link" : "Connect", !address.trim()], password: ["Link", !password], paste: ["Check link", false] }[step];
+  const primary = { address: [way === "tailscale" ? "Link" : "Connect", !address.trim()], password: ["Link", !password || !mine], paste: ["Check link", false] }[step];
   const back = () => {
     setError(null);
     setApprove(null);
@@ -220,13 +232,36 @@ function LinkDialog({ device, title, steps, again, onClose, onLinked }) {
       )}
       {step === "password" && (
         <>
+          {probed.home === "unknown" && <div className="notice" role="status">{UNKNOWN_HOME}</div>}
+          <div className="field link-key">
+            <span>The tablet's key</span>
+            <code aria-label="Fingerprint of the key that answered">{probed.fingerprint}</code>
+            <small>
+              The fingerprint of the SSH host key that answered at this address. The server pins it: every later connection must show the
+              same key. A device in the tablet's place on this Wi-Fi shows its own, so compare it over a USB cable, which this network cannot
+              reach.
+            </small>
+          </div>
+          <details className="field link-compare">
+            <summary>How to compare</summary>
+            <ol>
+              <li>Cable the tablet to your own computer with USB.</li>
+              <li>In a terminal there (PowerShell, or Terminal on a Mac), run <code>ssh-keyscan 10.11.99.1 &gt; tablet-keys.txt</code></li>
+              <li>Then run <code>ssh-keygen -lf tablet-keys.txt</code></li>
+              <li>One of the lines it prints must show this same <code>SHA256:</code> fingerprint. If none does, do not tick: something else answered.</li>
+            </ol>
+            <small>Linking over Tailscale needs no comparison: Tailscale tells the server which device it reaches.</small>
+          </details>
+          <label className="check">
+            <input type="checkbox" checked={mine} onChange={(e) => setMine(e.target.checked)} />
+            <span>This is my tablet</span>
+          </label>
           <label className="field">
             <span>Root password</span>
-            <input type="password" value={password} autoFocus autoComplete="off" onChange={(e) => setPassword(e.target.value)} />
+            <input type="password" value={password} disabled={!mine} autoComplete="off" onChange={(e) => setPassword(e.target.value)} />
             <small>On the tablet: Settings, Help, About, Copyrights and licenses. Used once, never kept.</small>
           </label>
           <button type="button" className="btn quiet small" onClick={() => setPaste(probed.pasteCommand)}>Use a command instead</button>
-          {probed.fingerprint && <p><small>The tablet's key: <code>{probed.fingerprint}</code></small></p>}
         </>
       )}
       {step === "paste" && (

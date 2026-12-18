@@ -163,7 +163,9 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
         "templatesFetched": !i.templates_software.is_empty(),
         "fontsFetched": !i.fonts_software.is_empty(),
         "device": device, "address": i.address, "linked": i.linked, "linkedAt": i.linked_at, "version": i.version,
-        "fingerprint": fingerprint(&i.host_key),
+        // a key only once it is the tablet's: linked, or proven; a candidate's is shown at Connect only, where the
+        // password may go
+        "fingerprint": if i.linked || i.proven { fingerprint(&i.host_key) } else { String::new() },
         // the root password is offered over USB only, from a server cabled to the tablet
         "usb": super::over_usb(&i.address) && super::usb_network(),
         "product": crate::product::name("remarkable", device, &i.board),
@@ -282,6 +284,11 @@ async fn probe(State(app): State<S>, admin: Admin, Path(device): Path<String>, J
             body["plan"] = json!(link_plan());
             body["pasteCommand"] = json!(paste(&app, &device));
             body["password"] = json!(info.password);
+            // the key's fingerprint only where the password may go, for the owner to confirm: elsewhere the form would
+            // name the host key of whatever answers at a private address
+            body["fingerprint"] = json!(if info.password { fingerprint(&info.host_key) } else { String::new() });
+            // how far the home check went: "same", "listed", or "unknown" where this server cannot tell the home network
+            body["home"] = json!(info.home);
             Json(body).into_response()
         }
         Err(e) => {
@@ -337,7 +344,11 @@ async fn tailscale(State(app): State<S>, admin: Admin, Path(device): Path<String
 struct LinkForm {
     #[serde(default)]
     password: Secret,
+    /// The fingerprint the owner confirmed as their tablet's ("This is my tablet"): the password goes only to that key.
+    #[serde(default)]
+    confirmed: String,
 }
+
 
 /// Whether the password reaches the server privately: over HTTPS, or from a private network (the LAN, or a VPN
 /// such as Tailscale).
@@ -373,14 +384,14 @@ async fn link(State(app): State<S>, admin: Admin, ConnectInfo(addr): ConnectInfo
     if let Err(e) = super::tries_left(&admin.0.uid, &target) {
         return failed(&e, None);
     }
-    match app.links.link(&device, form.password).await {
+    match app.links.link(&device, form.password, &form.confirmed).await {
         Ok(info) => {
             audit(&admin, "link", &device, &format!("linked, software {}", info.version));
             Json(info_of(&app, &device, &info)).into_response()
         }
         Err(e) => {
             audit(&admin, "link", &device, &e.to_string());
-            let offer = matches!(e, LinkError::PasswordRefused | LinkError::Unreachable | LinkError::Failed(_) | LinkError::NotHome(_));
+            let offer = matches!(e, LinkError::PasswordRefused | LinkError::Unreachable | LinkError::Failed(_) | LinkError::NotHome(_) | LinkError::NoTablet);
             failed(&e, if offer { paste(&app, &device) } else { None })
         }
     }
@@ -400,6 +411,16 @@ struct CheckQuery {
 async fn check(State(app): State<S>, admin: Admin, Path(device): Path<String>, Query(q): Query<CheckQuery>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
+    }
+    // a tablet that has not proved itself yet is reached only when the owner chooses Check link after the command: the
+    // page's own reads never connect to it, and each Check counts against the account's tries
+    if let Some(info) = app.links.info(&device).filter(|i| !i.linked && !i.proven) {
+        if q.quiet {
+            return Json(info_of(&app, &device, &info)).into_response();
+        }
+        if let Err(e) = super::tries_left(&admin.0.uid, &info.address) {
+            return failed(&e, None);
+        }
     }
     if q.quiet {
         let recent = {
@@ -464,6 +485,9 @@ struct ActQuery {
     /// action here, as the owner confirmed it on the page.
     #[serde(default)]
     anyway: String,
+    /// Put back: "other", a backup made before the tablet was reset or replaced, as the owner confirmed it again.
+    #[serde(default)]
+    tablet: String,
 }
 
 /// The actions that change the tablet's own system, each run only on the owner's own confirmed press.
@@ -513,6 +537,29 @@ fn transfer_file(app: &S, device: &str) -> std::path::PathBuf {
     app.links.folder(device).join(format!(".transfer-{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()))
 }
 
+/// Streams an upload's body into `file` within `cap` bytes and the server's floor of free disk space: over the cap is
+/// 413 with `too_large` as its reason, below the floor 507.
+async fn receive_capped(app: &S, body: axum::body::Body, file: &mut tokio::fs::File, cap: u64, too_large: &str) -> Result<(), Response> {
+    use futures::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    let refused = |e: crate::storage::NoRoom| {
+        let (code, error) = match e {
+            crate::storage::NoRoom::DiskFull(_) => (StatusCode::INSUFFICIENT_STORAGE, e.to_string()),
+            crate::storage::NoRoom::TooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, too_large.to_string()),
+        };
+        (code, Json(json!({"error": error}))).into_response()
+    };
+    let cut = |e: std::io::Error| failed(&LinkError::Failed(format!("the upload did not arrive whole: {e}")), None);
+    let mut upload = app.st.upload_up_to(cap).map_err(refused)?;
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| cut(std::io::Error::other(e)))?;
+        upload.take(chunk.len() as u64).map_err(refused)?;
+        file.write_all(&chunk).await.map_err(cut)?;
+    }
+    file.flush().await.map_err(cut)
+}
+
 /// GET ?path=: a folder's entries, folders first.
 async fn files_list(State(app): State<S>, admin: Admin, Path(device): Path<String>, Query(q): Query<FilePath>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
@@ -552,7 +599,6 @@ async fn files_get(State(app): State<S>, admin: Admin, Path(device): Path<String
 
 /// PUT ?path= with the file as the body: written on the tablet, under /home/root only.
 async fn files_put(State(app): State<S>, admin: Admin, Path(device): Path<String>, Query(q): Query<FilePath>, body: axum::body::Body) -> Response {
-    use futures::StreamExt;
     use tokio::io::AsyncWriteExt;
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
@@ -561,25 +607,42 @@ async fn files_put(State(app): State<S>, admin: Admin, Path(device): Path<String
         return failed(&LinkError::Refused("not a path the link takes".into()), None);
     }
     let upload = transfer_file(&app, &device);
+    let _gone = TransferFile(upload.clone());
     let kept = async {
-        let mut file = tokio::fs::File::create(&upload).await?;
+        let mut file = tokio::fs::File::create(&upload).await.map_err(|e| failed(&LinkError::Failed(e.to_string()), None))?;
         super::restrict(&upload, 0o600);
-        file.write_all(format!("{}\n", q.path).as_bytes()).await?;
-        let mut stream = body.into_data_stream();
-        while let Some(chunk) = stream.next().await {
-            file.write_all(&chunk.map_err(std::io::Error::other)?).await?;
-        }
-        file.flush().await
+        file.write_all(format!("{}\n", q.path).as_bytes()).await.map_err(|e| failed(&LinkError::Failed(e.to_string()), None))?;
+        // the tablet checks its own free space; the server keeps its floor while the file passes through
+        receive_capped(&app, body, &mut file, u64::MAX, "").await
     }
     .await;
-    let done = match kept {
-        Ok(()) => app.links.files_put(&device, &q.path, &upload, q.replace.as_deref() == Some("yes")).await,
-        Err(e) => Err(LinkError::Failed(format!("the upload did not arrive whole: {e}"))),
-    };
-    let _ = std::fs::remove_file(&upload);
-    match done {
+    if let Err(r) = kept {
+        return r;
+    }
+    match app.links.files_put(&device, &q.path, &upload, q.replace.as_deref() == Some("yes")).await {
         Ok(size) => Json(json!({"size": size})).into_response(),
         Err(e) => failed(&e, None),
+    }
+}
+
+/// Why a backup over its cap is refused.
+fn backup_too_large() -> String {
+    format!("a backup is at most {} GB, more than a reMarkable holds", super::backup::BACKUP_UPLOAD_MAX >> 30)
+}
+
+/// A transfer file, removed however its handler ends, a closed page included.
+struct TransferFile(std::path::PathBuf);
+impl TransferFile {
+    /// Left in place: another owns it now.
+    fn keep(mut self) {
+        self.0 = std::path::PathBuf::new();
+    }
+}
+impl Drop for TransferFile {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&self.0);
+        }
     }
 }
 
@@ -687,8 +750,6 @@ async fn os_switch(State(app): State<S>, admin: Admin, Path((device, slot)): Pat
 /// PUT ?name=&confirmed=os-install with the image as the body: sent to the tablet and installed into the other slot
 /// by its own updater, on its own; only as the owner's confirmed press.
 async fn os_install(State(app): State<S>, admin: Admin, Path(device): Path<String>, Query(q): Query<OsImage>, body: axum::body::Body) -> Response {
-    use futures::StreamExt;
-    use tokio::io::AsyncWriteExt;
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
@@ -704,20 +765,19 @@ async fn os_install(State(app): State<S>, admin: Admin, Path(device): Path<Strin
         return failed(&super::os::downgrade_refused(&version, &running), None);
     }
     let upload = transfer_file(&app, &device);
+    let part = TransferFile(upload.clone());
     let kept = async {
-        let mut file = tokio::fs::File::create(&upload).await?;
+        let mut file = tokio::fs::File::create(&upload).await.map_err(|e| failed(&LinkError::Failed(e.to_string()), None))?;
         super::restrict(&upload, 0o600);
-        let mut stream = body.into_data_stream();
-        while let Some(chunk) = stream.next().await {
-            file.write_all(&chunk.map_err(std::io::Error::other)?).await?;
-        }
-        file.flush().await
+        let most = format!("an OS image is at most {} MB here", crate::storage::max_upload() >> 20);
+        receive_capped(&app, body, &mut file, crate::storage::max_upload(), &most).await
     }
     .await;
-    if let Err(e) = kept {
-        let _ = std::fs::remove_file(&upload);
-        return failed(&LinkError::Failed(format!("the image did not arrive whole: {e}")), None);
+    if let Err(r) = kept {
+        return r;
     }
+    // the install job owns the image from here
+    part.keep();
     match app.links.os_install_start(&device, &q.name, upload, downgrade) {
         Ok(version) => (StatusCode::ACCEPTED, Json(json!({"version": version}))).into_response(),
         Err(e) => failed(&e, None),
@@ -729,7 +789,7 @@ async fn backups(State(app): State<S>, admin: Admin, Path(device): Path<String>)
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
-    Json(app.links.backup_list(&device)).into_response()
+    Json(app.links.backup_list(&device, &admin.0.uid)).into_response()
 }
 
 /// POST: a backup made now, on its own; the page follows it in the list.
@@ -737,8 +797,8 @@ async fn backup_make(State(app): State<S>, admin: Admin, Path(device): Path<Stri
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
-    match app.links.backup_start(&device, None) {
-        Ok(()) => (StatusCode::ACCEPTED, Json(app.links.backup_list(&device))).into_response(),
+    match app.links.backup_start(&device, None, &admin.0.uid) {
+        Ok(()) => (StatusCode::ACCEPTED, Json(app.links.backup_list(&device, &admin.0.uid))).into_response(),
         Err(e) => failed(&e, None),
     }
 }
@@ -749,7 +809,7 @@ async fn backup_cancel(State(app): State<S>, admin: Admin, Path(device): Path<St
         return r;
     }
     match app.links.backup_cancel(&device) {
-        Ok(()) => Json(app.links.backup_list(&device)).into_response(),
+        Ok(()) => Json(app.links.backup_list(&device, &admin.0.uid)).into_response(),
         Err(e) => failed(&e, None),
     }
 }
@@ -763,8 +823,6 @@ struct UploadName {
 /// POST ?file= with a backup downloaded before as the body: kept once it passes the checks of a backup the server
 /// makes, up to the server's largest upload. A body cut off leaves nothing.
 async fn backup_upload(State(app): State<S>, admin: Admin, Path(device): Path<String>, Query(q): Query<UploadName>, body: axum::body::Body) -> Response {
-    use futures::StreamExt;
-    use tokio::io::AsyncWriteExt;
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
@@ -773,30 +831,20 @@ async fn backup_upload(State(app): State<S>, admin: Admin, Path(device): Path<St
     }
     let upload = transfer_file(&app, &device);
     // removed if the upload is cut off (the page closed): the handler is dropped mid-way
-    struct Part(std::path::PathBuf);
-    impl Drop for Part {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-    let part = Part(upload.clone());
+    let part = TransferFile(upload.clone());
     let kept = async {
-        let mut file = tokio::fs::File::create(&upload).await?;
+        let mut file = tokio::fs::File::create(&upload).await.map_err(|e| failed(&LinkError::Failed(e.to_string()), None))?;
         super::restrict(&upload, 0o600);
-        let mut stream = body.into_data_stream();
-        while let Some(chunk) = stream.next().await {
-            file.write_all(&chunk.map_err(std::io::Error::other)?).await?;
-        }
-        file.flush().await
+        receive_capped(&app, body, &mut file, super::backup::BACKUP_UPLOAD_MAX, &backup_too_large()).await
     }
     .await;
-    if let Err(e) = kept {
-        return failed(&LinkError::Failed(format!("the backup did not arrive whole: {e}")), None);
+    if let Err(r) = kept {
+        return r;
     }
-    let done = app.links.backup_import(&device, &q.file, &part.0).await;
+    let done = app.links.backup_import(&device, &q.file, &part.0, &admin.0.uid).await;
     audit(&admin, "backup-upload", &device, if done.is_ok() { "ok" } else { "refused" });
     match done {
-        Ok(_) => Json(app.links.backup_list(&device)).into_response(),
+        Ok(_) => Json(app.links.backup_list(&device, &admin.0.uid)).into_response(),
         Err(e) => failed(&e, None),
     }
 }
@@ -845,8 +893,8 @@ async fn backup_restore(State(app): State<S>, admin: Admin, Path((device, name))
     if q.confirmed != "restore" {
         return failed(&LinkError::Refused("a restore writes over the tablet's documents and runs only once confirmed on its page".into()), None);
     }
-    match app.links.backup_start(&device, Some(name)) {
-        Ok(()) => (StatusCode::ACCEPTED, Json(app.links.backup_list(&device))).into_response(),
+    match app.links.backup_start_confirmed(&device, Some(name), &admin.0.uid, q.tablet == "other") {
+        Ok(()) => (StatusCode::ACCEPTED, Json(app.links.backup_list(&device, &admin.0.uid))).into_response(),
         Err(e) => failed(&e, None),
     }
 }
@@ -865,7 +913,7 @@ async fn backup_download(State(app): State<S>, admin: Admin, Path((device, name)
     if q.confirmed.as_deref() != Some("token") {
         return failed(&LinkError::Refused("it holds the tablet's cloud token: confirm to download it".into()), None);
     }
-    let Some(path) = app.links.backup_path(&device, &name) else {
+    let Some(path) = app.links.backup_path(&device, &name, &admin.0.uid) else {
         return (StatusCode::NOT_FOUND, Json(json!({"error": "no such backup"}))).into_response();
     };
     let size = std::fs::metadata(&path).map(|m| m.len()).ok();
@@ -881,8 +929,8 @@ async fn backup_delete(State(app): State<S>, admin: Admin, Path((device, name)):
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
-    match app.links.backup_delete(&device, &name) {
-        Ok(()) => Json(app.links.backup_list(&device)).into_response(),
+    match app.links.backup_delete(&device, &name, &admin.0.uid) {
+        Ok(()) => Json(app.links.backup_list(&device, &admin.0.uid)).into_response(),
         Err(e) => failed(&e, None),
     }
 }
@@ -1061,6 +1109,34 @@ async fn unlink(State(app): State<S>, admin: Admin, Path(device): Path<String>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The administrator's uploads to a tablet (a backup, a file, an OS image) stop at their cap and at the floor of
+    /// free disk space, with a reason the page shows.
+    #[tokio::test]
+    async fn an_upload_to_a_tablet_stops_at_its_cap_and_the_floor() {
+        let (_dir, st) = crate::storage::testutil::storage();
+        let app = crate::api::App::new(st.cfg.clone()).unwrap();
+        let path = app.st.temp_path("t").unwrap();
+        let mut file = tokio::fs::File::create(&path).await.unwrap();
+        let error = |r: Response| async move {
+            let status = r.status();
+            let body = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+            (status, serde_json::from_slice::<Value>(&body).unwrap()["error"].as_str().unwrap().to_string())
+        };
+        let body = |n: usize| axum::body::Body::from(vec![7u8; n]);
+        // under the cap: kept whole
+        receive_capped(&app, body(3 << 20), &mut file, 4 << 20, &backup_too_large()).await.unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 3 << 20);
+        // over it: 413, with the cap said
+        let r = receive_capped(&app, body(5 << 20), &mut file, 4 << 20, &backup_too_large()).await.unwrap_err();
+        assert_eq!(error(r).await, (StatusCode::PAYLOAD_TOO_LARGE, "a backup is at most 64 GB, more than a reMarkable holds".to_string()));
+        // the disk below its floor: 507 for any of them, a file put with no cap of its own included
+        *app.st.fake_free.lock().unwrap() = Some(10 << 20);
+        for cap in [super::super::backup::BACKUP_UPLOAD_MAX, u64::MAX, crate::storage::max_upload()] {
+            let r = receive_capped(&app, body(1), &mut file, cap, "").await.unwrap_err();
+            assert_eq!(error(r).await, (StatusCode::INSUFFICIENT_STORAGE, "the server's disk has less than 1024 MB free".to_string()));
+        }
+    }
 
     #[test]
     fn a_clients_config_is_checked_against_the_token_this_server_keeps() {
