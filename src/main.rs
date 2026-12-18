@@ -6,6 +6,7 @@ mod cli;
 mod config;
 mod db;
 mod email;
+mod find;
 mod events;
 mod hub;
 mod hwr;
