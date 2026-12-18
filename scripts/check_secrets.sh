@@ -15,9 +15,18 @@ ALLOW=(
 )
 
 found=0
-rule() { # name, extended regular expression, and optionally one for lines that are fine
+rule() { # name, extended regular expression, and optionally one for the invented values that are fine
     local hits
-    hits=$(git grep -n -I -E -e "$2" -- . "${ALLOW[@]}" | grep -v -E -e "${3:-^$}" | cut -d: -f1,2)
+    # a line is fine only when the match is gone once the invented values are taken out of it, so a real value on
+    # the same line as an invented one is still found
+    if [ -z "${3:-}" ]; then
+        hits=$(git grep -n -I -E -e "$2" -- . "${ALLOW[@]}" | cut -d: -f1,2)
+    else
+        hits=$(git grep -n -I -E -e "$2" -- . "${ALLOW[@]}" | while IFS= read -r line; do
+            local text="${line#*:*:}"
+            if grep -q -E -e "$2" <<< "$(sed -E "s#$3##g" <<< "$text")"; then cut -d: -f1,2 <<< "$line"; fi
+        done)
+    fi
     if [ -n "$hits" ]; then
         found=1
         while IFS= read -r hit; do echo "check_secrets: $1 at $hit"; done <<< "$hits"

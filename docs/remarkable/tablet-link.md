@@ -5,7 +5,8 @@ does not need a terminal. It is opt-in, for admins, one tablet at a time, and Un
 
 The server makes an SSH key of its own for the tablet and puts it in the tablet's `authorized_keys`, limited to one
 program, the link's dispatcher ([`tablet/link.sh`](../../tablet/link.sh)). With that key the tablet runs nothing but
-the dispatcher's named actions, whatever the server sends. The link needs the tablet's own SSH server (Dropbear), so
+the dispatcher's named actions, whatever the server sends. The dispatcher checks its key's tag first, then every word
+of the command in its exact form for that action, before it takes its lock or runs anything. The link needs the tablet's own SSH server (Dropbear), so
 SSH must be on: over USB, or on Wi-Fi with developer mode on the Paper Pro family. The tablet says whether it is
 locked before its SSH greeting; a locked tablet that refuses SSH is asked to be unlocked first.
 
@@ -60,14 +61,18 @@ alone. The password is never kept or logged, and only an admin can send it. Befo
    only the container's own network, not the home network: without `RM_HOME_NETWORKS` it cannot tell the home
    network, takes any private address, and the dialog says so above the fingerprint and names the setting. Set it to
    the home network (as `192.168.1.0/24`) where the image runs.
-3. **Connect** sends nothing secret: it reads the SSH identification and the host key. The password is asked only
-   when the answer starts with `SSH-2.0-dropbear`, as the tablet's SSH server does, and the address passed the rule
-   above; only then does the dialog show the host key's SHA256 fingerprint.
+3. **Connect** judges the address by the rule above first. Off the home network it connects to nothing, reads and
+   keeps no host key, and the dialog shows the command (below). On it, **Connect** sends nothing secret: it reads the
+   SSH identification and the host key. The password is asked only when the answer starts with `SSH-2.0-dropbear`,
+   as the tablet's SSH server does; only then does the dialog show the host key's SHA256 fingerprint.
 4. The owner confirms that fingerprint: **This is my tablet** must be ticked before the password field opens, and
    the server takes the password only with the fingerprint that was ticked, for that same key. A device in the
-   tablet's place on the Wi-Fi shows its own fingerprint, so compare it where the Wi-Fi cannot reach: cable the tablet
-   to this server, choose **USB** and **Connect**; Dropbear answers with the same host key on every network, so the
-   same tablet shows the same fingerprint there. Then **Back**, or link over USB at once.
+   tablet's place on the Wi-Fi shows its own fingerprint, so compare it where the Wi-Fi cannot reach. **How to
+   compare**, under the fingerprint, says how: cable the tablet to your own computer with USB, run
+   [`ssh-keyscan`](https://man.openbsd.org/ssh-keyscan) `10.11.99.1 > tablet-keys.txt`, then
+   [`ssh-keygen`](https://man.openbsd.org/ssh-keygen) `-lf tablet-keys.txt`; one line must show the same `SHA256:`
+   fingerprint, as Dropbear answers with the same host key on every network. This works whatever runs the server,
+   a container included. Linking over Tailscale needs no comparison.
 5. **Link** sends the password only to the confirmed host key, after asking root's login methods with SSH's `none`
    method (nothing secret) and finding a password login among them. This turns away a computer, a printer or a phone
    typed by mistake. It does not tell a reMarkable from a router or another device that runs Dropbear with password
@@ -76,9 +81,10 @@ alone. The password is never kept or logged, and only an admin can send it. Befo
    whatever came of them.
 
 A failed lookup, a closed port, silence, another SSH server and a device that is not Dropbear all get one message,
-after the same wait (10 seconds), so the form does not map the network by its words or its time. A typed public or
-Tailscale address is refused at once, before anything is sent. A device that answers at **Link** but does not offer
-root a password login gets that same message. A wrong password says so, as only a key the owner confirmed gets one,
+and every **Connect**, a tablet found included, answers after the same wait (10 seconds), so the form does not map the
+network by its words or its time. A typed public, Tailscale or loopback address is refused at once, before anything is
+sent. At **Link** the network rule comes first; then a device that does not offer root a password login, or whose SSH
+fails, gets that same message, and nothing it said is passed on. A wrong password says so, as only a key the owner confirmed gets one,
 and the tries make guessing slow.
 
 A tablet not linked yet keeps the host key its first **Connect** saw for 10 minutes: a new **Connect** that meets
@@ -87,7 +93,8 @@ the 10 minutes are over.
 
 **What remains:** at the one first link, a device already on the home network can answer in the tablet's place at its
 address and show its own fingerprint. If the owner ticks **This is my tablet** without comparing it, that device gets
-the root password. Over USB, with the command, or once the fingerprint is compared over USB, this does not apply.
+the root password. Over USB, with the command, over Tailscale, or once the fingerprint is compared over USB, this does
+not apply.
 
 After the first link the host key is pinned. Every later connection uses the server's key alone and refuses a changed
 host key: the tablet's page says **Host key changed** and offers **Forget this tablet**, which forgets the link here
@@ -113,14 +120,18 @@ mode on the tablet.
 server is on a tailnet itself (it reaches the node from a `100.64.0.0/10` address of its own, on a machine with a
 Tailscale interface, which holds an address in `fd7a:115c:a1e0::/48`), or when the tablet is typed by its full
 [MagicDNS](https://tailscale.com/kb/1081/magicdns) name (ending in `.ts.net`), which only the tailnet answers. A
-server in a container on Docker's own network has no tailnet address: type the full MagicDNS name there.
+server in a container on Docker's own network has no tailnet address: type the full MagicDNS name there. A name that
+does not resolve on this server says so, apart from a node that does not answer: in a container that does not use the
+tailnet's names, link over the home network instead.
 
 ### With the command
 
 **Run a command on the tablet** shows one command (with the password, **Use a command instead** shows it too): run it
 in an SSH session on the tablet, which writes what linking writes and a one-time code. The server's first connection
-must get that code back from the tablet before it pins the key or sends anything else; an answer without it links
-nothing, and **Connect** then makes a new command. When the password may not be sent from this server, the dialog
+must get that code back from the tablet before it pins the key it answered with, or sends anything else; an answer
+without it links nothing, and **Connect** then makes a new command. That first connection is made only when you
+choose **Check link**, never by the page's own reads, and like **Connect** it counts against the tries, answers after
+the same wait and says one thing whatever went wrong. When the password may not be sent from this server, the dialog
 says so in one line and shows the command.
 
 **Link again**, for a tablet linked before, needs no password: the server reaches it with the link's own key and the
@@ -350,11 +361,25 @@ time:
 
 - **Back up now** runs `backup-size`, then `backup`, which flushes what the interface wrote and sends
   `.local/share/remarkable/xochitl` and `.config/remarkable/xochitl.conf` as one tar. The interface keeps running.
-  The server writes it as it comes to `tablets/<device>/backups/<time>Z.tar`, at most a quarter more than
-  `backup-size` said plus 64 MiB, and keeps it only once it reads back whole. From dispatcher 40 the tablet sends its settings without their `[wifinetworks]` section, as
+  The server writes it as it comes to `tablets/<device>/backups/<time>Z.tar`, at most a quarter more than the
+  `used` that `backup-size` said plus 64 MiB, never more than the tablet's storage (`used` and `free` together) plus
+  64 MiB, nor 64 GB; a tablet that says neither gets no backup. It starts only with room on the server's disk for
+  what the tablet said and `RM_DISK_FLOOR_MB` left free, and stops once the disk is down to that floor. It is kept
+  only once it reads back whole, a check that writes no second copy. A put back starts only with room for the stream
+  it sends and the floor. From dispatcher 40 the tablet sends its settings without their `[wifinetworks]` section, as
   `.homecloud/send/xochitl.conf`, so the Wi-Fi passwords stay on the tablet. A backup still holds the cloud token,
   so it is readable by the server alone (0600, in a 0700 folder), like the link's key. **Download** gives a copy once confirmed: the confirmation says it holds the
   tablet's cloud token, and the server sends it only with `?confirmed=token`.
+- A backup is the account's that made or loaded it: the server writes the account and the host key of the tablet
+  linked then beside it, in `<time>Z.tar.owner`, and lists, downloads, puts back and deletes it only for that
+  account, whatever tablet is linked under the id. A backup whose host key is not the one pinned now (the tablet was
+  reset or replaced) is listed with a note, downloads as usual, and **Put back** asks a second time, naming that.
+- Backups kept before these records become, when the server starts, the account's that has the device in its
+  device list. When no account or more than one has it, they stay on disk, no page shows them, and the log says so.
+  To claim them, an administrator makes their own account the only one with the device (pair the tablet with it, and
+  remove the device from any other account's **Devices**), then restarts the server.
+- **Load a backup** takes a file up to 64 GB, and like every upload to a tablet it stops when the server's disk
+  falls below `RM_DISK_FLOOR_MB` free.
 - **Put back** asks first, saying that documents changed since the backup go back to how they were then. It runs
   `restore SIZE SHA256` (dispatcher 31) with a tar the server makes from the backup: only its folders and files
   under the documents folder, and its settings as a copy for **Settings**
@@ -480,11 +505,22 @@ The link runs [Vellum](https://github.com/vellum-dev/vellum), the tablet's packa
 of the web ui:
 
 - `vellum-state` reads what Vellum has installed from its own files and never runs `vellum`: the packages, its world
-  file, and each file a package owns with the sha1 it has on the tablet now, so a file changed by hand shows.
-- `vellum-add NAME`, `vellum-del NAME` and `vellum-upgrade NAME` (or `all`) run `vellum update` first where it
-  applies, then the one Vellum command. They run under the guard, one at a time (a lock in `/run` holds the run's
-  pid), and not while the interface fails by itself. The interface runs again at the end when a package's hook left
-  it stopped. They write only what the package's own recipe writes.
+  file, and each file a package owns with the sha1 it has on the tablet now, so a file changed by hand shows. Its
+  head line says `stale=yes` when Vellum was set up on another OS than the one that runs. It also gives each source
+  in Vellum's `repositories` file, in order, each key in its keys folder by the sha256 of the key's body alone (the
+  bytes of a private key never leave the tablet), and the state of the last action's snapshot.
+- `vellum-add NAME [VERSION]`, `vellum-del NAME` and `vellum-upgrade NAME [VERSION]` (or `all`) run `vellum update`
+  first where it applies, then the one Vellum command. They run under the guard, one at a time (a lock in `/run`
+  holds the run's pid), and not while the interface fails by itself. The interface runs again at the end when a
+  package's hook left it stopped. They write only what the package's own recipe writes.
+- From dispatcher 61 Vellum runs as its own transient unit,
+  [`systemd-run --unit=homecloud-vellum --collect --wait`](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html),
+  with its output in `/home/root/.vellum/state/homecloud-vellum.log`, so a dropped link does not stop it mid-way;
+  `vellum-log` gives that output's last 200 lines and whether the run still goes. What Vellum has (its world file and
+  each package's version) is kept first. When the installed version is not the `VERSION` the server planned
+  (`code=7`), or the interface does not keep running for 15 seconds after an add or an upgrade, the world file and
+  every package's version are put back, and the interface starts without the mods (`ui=restored`, or `ui=down` when
+  it does not settle either).
 
 Vellum's output comes back as it is, and its last line says Vellum's exit code and whether the interface runs.
 
@@ -501,6 +537,7 @@ Vellum's output comes back as it is, and its last line says Vellum's exit code a
 | `tablets/<device>/id_ed25519.pub` | Its public half |
 | `tablets/<device>/link.json` | The address, the pinned host key, when it was linked and the tablet's software version |
 | `tablets/<device>/backups/` | The tablet's backups, readable by the server alone |
+| `tablets/<device>/backups/<time>Z.tar.owner` | Whose the backup is: the account that made or loaded it and the host key of the tablet it came from |
 | `tablets/new-<id>/` | A tablet added and not paired yet, with who added it and the pairing code it waits for; it becomes `tablets/<device>/` when the tablet pairs with that code |
 
 The password is never written or logged. The log has one audit line for each action: who, which device, which action

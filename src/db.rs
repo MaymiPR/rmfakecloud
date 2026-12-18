@@ -179,6 +179,12 @@ impl Db {
         })
     }
 
+    /// The accounts that have paired the device `device_id`.
+    pub fn device_owners(&self, device_id: &str) -> Result<Vec<String>> {
+        let rows = self.rows("SELECT uid FROM devices WHERE device_id = ?1 ORDER BY uid", &[&device_id], |r| Ok(Value::String(r.get(0)?)))?;
+        Ok(rows.into_iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+    }
+
     /// Gives a device a name; an empty name returns to the device's own.
     pub fn rename_device(&self, uid: &str, device_id: &str, name: &str) -> Result<bool> {
         Ok(self.conn.lock().unwrap().execute("UPDATE devices SET name = ?3 WHERE uid = ?1 AND device_id = ?2", params![uid, device_id, name])? > 0)

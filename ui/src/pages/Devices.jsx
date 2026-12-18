@@ -131,7 +131,7 @@ const WAYS = [
   ["usb", "USB", "Cabled to this server. Root password, once."],
 ];
 const NOT_HERE = "This server is not on the tablet's home network or cabled to it, so the root password is not sent. Link over Tailscale, cable the tablet to this server's machine, or run this command on the tablet.";
-const UNKNOWN_HOME = "This server runs where it cannot see your home network (in a container), so it takes any private address as home. Set RM_HOME_NETWORKS to your home network (as 192.168.1.0/24), or link over USB or Tailscale. To link here anyway, compare the fingerprint over USB first.";
+const UNKNOWN_HOME = "This server runs where it cannot see your home network (in a container), so it takes any private address as home. Set RM_HOME_NETWORKS to your home network (as 192.168.1.0/24), or link over USB or Tailscale. To link here anyway, compare the fingerprint first (How to compare, below).";
 function LinkDialog({ device, title, steps, again, onClose, onLinked }) {
   const [way, setWay] = useState(again ? "command" : null);
   const [address, setAddress] = useState(again?.address || "");
@@ -238,10 +238,20 @@ function LinkDialog({ device, title, steps, again, onClose, onLinked }) {
             <code aria-label="Fingerprint of the key that answered">{probed.fingerprint}</code>
             <small>
               The fingerprint of the SSH host key that answered at this address. The server pins it: every later connection must show the
-              same key. A device in the tablet's place on this Wi-Fi shows its own, so compare it where this network cannot reach: cable the
-              tablet to this server and Connect over USB (10.11.99.1), which shows the same fingerprint for the same tablet.
+              same key. A device in the tablet's place on this Wi-Fi shows its own, so compare it over a USB cable, which this network cannot
+              reach.
             </small>
           </div>
+          <details className="field link-compare">
+            <summary>How to compare</summary>
+            <ol>
+              <li>Cable the tablet to your own computer with USB.</li>
+              <li>In a terminal there (PowerShell, or Terminal on a Mac), run <code>ssh-keyscan 10.11.99.1 &gt; tablet-keys.txt</code></li>
+              <li>Then run <code>ssh-keygen -lf tablet-keys.txt</code></li>
+              <li>One of the lines it prints must show this same <code>SHA256:</code> fingerprint. If none does, do not tick: something else answered.</li>
+            </ol>
+            <small>Linking over Tailscale needs no comparison: Tailscale tells the server which device it reaches.</small>
+          </details>
           <label className="check">
             <input type="checkbox" checked={mine} onChange={(e) => setMine(e.target.checked)} />
             <span>This is my tablet</span>
