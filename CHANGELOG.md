@@ -677,6 +677,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - An imported `.rmdoc` is checked before anything is stored: one document with a plain id, its files only, and
   limits on its entries and unpacked size; its files are unpacked to the store one at a time.
 - The fields of signed blob URLs are delimited, and ids are checked.
+- **Test connection** for a NAS uses the saved password only with the address, share and user it was saved for.
 
 ## 1.1.0 (2026-12-12)
 
