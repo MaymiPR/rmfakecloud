@@ -408,5 +408,6 @@ fn empty() -> Package {
         depends: Vec::new(),
         provides: Vec::new(),
         install_if: Vec::new(),
+        built: 0,
     }
 }
