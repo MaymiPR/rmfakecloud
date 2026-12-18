@@ -87,6 +87,9 @@ h2 = "0.4"
 # the fake NAS of the SMB source's tests: NTLMv2 and SMB 2.1 signing
 md4 = "0.10"
 md5 = { package = "md-5", version = "0.10" }
+# a request body that states a length without holding it, for the upload caps' route tests (http-body is a
+# dependency of the server too)
+tower = { version = "0.5", features = ["util"] }
 
 [profile.release]
 opt-level = 2
