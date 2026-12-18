@@ -696,6 +696,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   share with is shown only to those who may share.
 - **Test connection** for a NAS uses the saved password only with the address, share and user it was saved for.
 - A page the tablet shares to a messaging integration is decoded within size and memory limits.
+- rmapi-rs at 979115c: its index writer refuses bad rows, a missing root no longer empties a cached library, and
+  typed text is drawn with `skrifa` in place of `ttf-parser`.
 
 ## 1.1.0 (2026-12-12)
 
