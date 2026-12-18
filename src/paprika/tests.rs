@@ -1191,3 +1191,40 @@ async fn disconnecting_sends_what_was_not_sent_yet_or_refuses() {
     assert!(b.fake.lock().unwrap().uploads.iter().any(|(k, recs)| *k == "groceries" && recs.iter().any(|g| g["uid"] == "G1" && g["purchased"] == true)));
     assert!(b.app.paprika.by_token(&b.token).is_none());
 }
+
+#[tokio::test]
+async fn a_running_timer_keeps_the_account_s_linked_tablets_awake_until_none_runs() {
+    let b = Bench::start().await;
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    // no tablet linked: nothing is held and nothing fails; the app is told 0, so it says nothing
+    let id = b.ok("timers/add", json!({"name": "Bake", "seconds": 600})).await["timers"][0]["id"].as_u64().unwrap();
+    assert_eq!(b.ok("timers/start", json!({"id": id})).await["awake"], 0);
+    // the account's tablet, linked; another account's tablet, linked too
+    b.app.db.device_paired("cook", "RM-COOK", "reMarkable").unwrap();
+    b.app.db.device_paired("someone", "RM-OTHER", "reMarkable").unwrap();
+    for d in ["RM-COOK", "RM-OTHER"] {
+        let info = crate::link::LinkInfo { address: "192.0.2.1:22".into(), linked: true, ..Default::default() };
+        std::fs::create_dir_all(b._dir.path().join("tablets").join(d)).unwrap();
+        b.app.links.save(d, &info).unwrap();
+    }
+    let held = b.get("timers").await.1["awake"].as_u64().unwrap();
+    let t = now();
+    assert!((t + 600..=t + 662).contains(&held), "until the timer ends and a minute more: {held} at {t}");
+    assert_eq!(b.app.links.held_until("RM-COOK"), held);
+    assert_eq!(b.app.links.held_until("RM-OTHER"), 0, "only the tablets of the timer's own account");
+    assert_eq!(b.app.links.keep_awake_state("RM-COOK")["on"], false, "the tablet's own switch stays as it was");
+    assert_eq!(b.get("state").await.1["timers"]["awake"], held);
+    // paused: let go at once; started again and removed: let go at once
+    assert_eq!(b.ok("timers/pause", json!({"id": id})).await["awake"], 0);
+    assert_eq!(b.app.links.held_until("RM-COOK"), 0);
+    assert!(b.ok("timers/start", json!({"id": id})).await["awake"].as_u64().unwrap() > 0);
+    assert_eq!(b.ok("timers/remove", json!({"id": id})).await["awake"], 0);
+    assert_eq!(b.app.links.held_until("RM-COOK"), 0);
+    // a timer of a day is held at most four hours
+    let long = b.ok("timers/add", json!({"seconds": 86_400})).await["timers"][0]["id"].as_u64().unwrap();
+    let held = b.ok("timers/start", json!({"id": long})).await["awake"].as_u64().unwrap();
+    assert!(held <= now() + 4 * 3600, "at most four hours: {held}");
+    // Paprika turned off: let go
+    assert_eq!(b.ui("DELETE", "", json!({})).await.0, 200);
+    assert_eq!(b.app.links.held_until("RM-COOK"), 0);
+}
