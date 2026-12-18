@@ -689,6 +689,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - **Share a copy** is for administrators, and for every account when `RM_SHARING` is `all`; the list of accounts to
   share with is shown only to those who may share.
 - **Test connection** for a NAS uses the saved password only with the address, share and user it was saved for.
+- `quick-xml` 0.42 and `suppaftp` 13; a path, name or login sent to an FTP server may not hold a control character.
 
 ## 1.1.0 (2026-12-12)
 
