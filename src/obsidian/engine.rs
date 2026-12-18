@@ -202,7 +202,7 @@ fn stamp_now() -> String {
 
 impl Engine {
     pub async fn open(st: Arc<crate::storage::Storage>, hub: Arc<crate::hub::Hub>, db: Option<Arc<crate::db::Db>>, uid: &str, link: Link, state_path: PathBuf) -> Result<Engine> {
-        let vault = Vault::open(link).await?;
+        let vault = Vault::open(link, super::reach(&st, uid)).await?;
         let mut notes = Notes::open(Notes::file(&st.user_path(uid)?), CLIENT);
         let state = load_state(&state_path, &mut notes, uid)?;
         // what the settings file last held, until it is read again

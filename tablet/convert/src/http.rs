@@ -103,6 +103,10 @@ fn reply(stream: &mut TcpStream, status: u16, body: &serde_json::Value) -> Resul
 
 /// One request to the tablet's USB web interface at `addr`; returns the status and the answer's first bytes.
 fn web(addr: &str, method: &str, path: &str, content_type: &str, body: &[u8]) -> Result<(u16, String)> {
+    // one line of the request, whatever it was made from
+    if path.chars().any(|c| c.is_whitespace() || c.is_control()) || content_type.chars().any(|c| c == '\r' || c == '\n') {
+        return Err(anyhow!("the request names something that is not an address"));
+    }
     let sock = std::net::ToSocketAddrs::to_socket_addrs(addr)?.next().ok_or_else(|| anyhow!("no address for {addr}"))?;
     let mut stream = TcpStream::connect_timeout(&sock, Duration::from_secs(5))?;
     stream.set_read_timeout(Some(Duration::from_secs(120)))?;

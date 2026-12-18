@@ -155,8 +155,8 @@ jobs:
   busybox:
     name: Tablet link on BusyBox
     needs: changes
-    # not on a push to main: the image is published from a green run there, and this job is not a required check
-    # until its one failing test is fixed
+    # not on a push to main: the image is published from a green run there, and this job needs no second run of
+    # what the pull request already showed
     if: github.event_name != 'push' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30

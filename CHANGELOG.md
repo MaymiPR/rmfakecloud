@@ -24,6 +24,10 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### New
 
+- **Load a backup** on the Backups row: a backup downloaded before is uploaded, checked by the rules of a backup the
+  server makes, and listed to put back. It keeps the time in its file name.
+- **A library held back** shows on the documents page: when a device sends a library with far fewer documents, the
+  page asks **Take** or **Keep**, with the numbers, and **Take** asks once more before anything changes.
 - **Settings** on a tablet's page, under **Tools**: the tablet's own settings, changed one at a time, or all put
   back from one of the copies kept before each change. Tokens, passwords and e-mail addresses stay hidden.
 - **Backups** on a tablet's page, under **Tools**: its documents and settings kept on this server with one press,
@@ -245,6 +249,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Improved
 
+- **Backups:** **Back up now** and **Put back** show their step and a progress bar of the bytes moved, and either
+  one can be cancelled until the tablet has the whole backup.
 - **Package manager:** each plan reads Vellum's package list again, and a list older than the one read before is
   not taken.
 - **Release tags have a leading `v`** from the next release on, for the release and for its image
@@ -257,6 +263,13 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   version in place of `latest`. The data folder is 0700 and the database 0600. **An installation whose `data` folder
   belongs to root needs `sudo chown -R 65532:65532 data` once** (docs/INSTALL.md); the server says so when it stops.
 - **Database:** the server is built with rusqlite 0.44, which bundles SQLite 3.55.0.
+- **Updates** is a tab of its own under **Users and server**, before **Server log**, in place of the box above the
+  tabs. The sidebar's **Update available** line opens it, and the address keeps the tab through a reload.
+- **Fonts and templates** is one tab under **Users and server**: they serve every tablet and account, so they are
+  fetched there from a linked tablet (chosen when several are linked) or added by hand, in place of the two tabs
+  **Page templates** and **Fonts**.
+- **Integrations:** every row opens with a click, as Obsidian's and Paprika's do, and shows its settings with
+  **Remove** inside, in place of the **Edit** and **Remove** buttons on the row.
 - **Client addresses behind a proxy:** a forwarded address is taken only from a trusted proxy (`RM_TRUSTED_PROXIES`,
   by default this machine only), as the rightmost address that is not a proxy. The example
   settings leave `RM_TRUST_PROXY` off, and `OPEN_REGISTRATION` is judged by the connection.
@@ -435,6 +448,13 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Fixed
 
+- **Put back** no longer hangs when the tablet refuses it: the server reads the tablet's answer while it sends, so
+  the page shows the tablet's reason and the tablet is free again. A transfer that stops for two minutes ends with
+  an error, and the next backup or put back clears what an interrupted one left on the server.
+- **Put back**, OS install and Files no longer see a full tablet when its `df` puts the device name on a line of its
+  own, and a size of more than 12 digits is refused before any arithmetic (dispatcher 51: Link again).
+- The tablet's page knows rmfakecloud-proxy-rs and xovi-tripletap-rs: it shows them installed at their own version,
+  with no Update, and the Go proxy and the shell triple-tap are never installed over them (dispatcher 49).
 - The tablet link refuses a word of a command that is not plain, an extra word and an unknown action before it does
   anything (dispatcher 46).
 

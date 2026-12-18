@@ -188,6 +188,10 @@ fn convert(places: &Places, id: &str, to: &str) -> Result<Value> {
     // the document keeps its name; the file it is handed over as has a name the interface takes
     let name = meta["visibleName"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or("Document").to_string();
     let parent = meta["parent"].as_str().unwrap_or("").to_string();
+    // the folder is named in a request to the tablet's interface and in a file's path: only an id passes
+    if !parent.is_empty() && !valid_id(&parent) {
+        bail!("its folder is not named by an id");
+    }
 
     let mut state = State::load(&places.home);
     let (key, mut rec) = state.find(id).unwrap_or_else(|| (uuid::Uuid::new_v4().simple().to_string(), Rec::default()));
@@ -356,6 +360,22 @@ mod tests {
         assert_eq!(out["converted"], 1);
         set_server_held(&p, &[]).unwrap();
         assert_eq!(convert_all(&p, &["eeee-1".into()], "notebook")["results"][0]["changed"], true);
+    }
+
+    #[test]
+    fn a_folder_that_is_not_an_id_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = places(dir.path());
+        for (id, parent) in [("aaaa-9", "f1 HTTP/1.1\r\nX: y"), ("bbbb-9", "../up"), ("cccc-9", "a/b")] {
+            put_pdf(&p, id, "Odd");
+            let mut meta: Value = serde_json::from_slice(&std::fs::read(p.store.join(format!("{id}.metadata"))).unwrap()).unwrap();
+            meta["parent"] = parent.into();
+            std::fs::write(p.store.join(format!("{id}.metadata")), meta.to_string()).unwrap();
+            let out = convert_all(&p, &[id.to_string()], "notebook");
+            assert_eq!(out["results"][0]["ok"], false, "{out}");
+            assert!(out["results"][0]["error"].as_str().unwrap().contains("folder"), "{out}");
+        }
+        assert_eq!(std::fs::read_dir(&p.home).map(|d| d.flatten().filter(|f| f.file_name() == "kept").count()).unwrap_or(0), 0, "nothing was kept or made");
     }
 
     #[test]
