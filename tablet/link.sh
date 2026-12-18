@@ -28,7 +28,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=42
+dispatcher=43
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -320,7 +320,7 @@ want=${3:-}
 
 # what only reads runs beside anything; every other action takes the tablet's one lock first
 case "$action $arg" in
-    "status "* | "templates "* | "program "* | "token "* | "installed "* | "tripletap-version "* | "os-state "* | \
+    "status "* | "proof "* | "templates "* | "program "* | "token "* | "installed "* | "tripletap-version "* | "os-state "* | \
         "files-list "* | "files-get "* | "backup-size "* | "conf-read "* | "system "* | "pieces "* | "configs "* | \
         "vellum-state "* | "clients "* | "guard "* | "steady "* | "tailnet-ssh state" | "replaced-list "*) ;;
     *)
@@ -337,6 +337,17 @@ case "$action $arg" in
 esac
 
 case $action in
+    proof)
+        # the one-time secret the pasted command left, proving to the server that this is the tablet the command ran
+        # on: its sha256, never the secret itself, and then it is gone
+        p=/home/root/.homecloud/link-proof
+        if [ -f "$p" ]; then
+            echo "homecloud-link proof $(sha256sum "$p" | cut -d' ' -f1)"
+            rm -f "$p"
+        else
+            echo "homecloud-link proof none"
+        fi
+        ;;
     status)
         # the link works: the software version, for the server to check its actions against, this file's, and the
         # board ("reMarkable Chiappa"), for the server to name the model
