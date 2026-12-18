@@ -472,6 +472,11 @@ impl Manager {
         serde_json::from_slice(&std::fs::read(self.dir(uid).ok()?.join("config.json")).ok()?).ok()
     }
 
+    /// Whether the user set up Paprika.
+    pub fn connected(&self, uid: &str) -> bool {
+        self.config(uid).is_some()
+    }
+
     fn save_config(&self, uid: &str, c: &Config) -> anyhow::Result<()> {
         let dir = self.dir(uid)?;
         std::fs::create_dir_all(&dir)?;
