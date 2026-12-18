@@ -467,7 +467,7 @@ General:
 	RM_LOGFILE	Write logs to file
 	RM_HTTPS_COOKIE Send auth cookie only via https
 	RM_TRUST_PROXY	Take the client's address from X-Forwarded-For/X-Real-IP set by a trusted proxy
-	RM_TRUSTED_PROXIES	The proxies' addresses or networks, comma separated (default: this machine and the private networks)
+	RM_TRUSTED_PROXIES	The proxies' addresses or networks, comma separated (default: this machine only)
 	RM_HOME_NETWORKS	The home networks a tablet is linked on with its root password, comma separated (as 192.168.1.0/24)
 	HASH_SCHEMA_VERSION	Hash tree schema version: "3" or "4" (default: 3)
 	OPEN_REGISTRATION	Allow registration (from localhost only)
