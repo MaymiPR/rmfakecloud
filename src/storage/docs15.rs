@@ -111,8 +111,8 @@ impl Storage {
     /// library, else to the top level (a folder of the tablet or account it came from would make it an orphan, which
     /// is shown in the trash and removed with it).
     pub fn create_from_rmdoc(&self, uid: &str, parent: &str, data: &[u8], new_id: Option<&str>) -> Result<Document> {
-        // unpacked size allowed for an imported archive (guards against decompression bombs)
-        const MAX_UNPACKED: u64 = 4 << 30;
+        // unpacked size allowed for an imported archive (guards against decompression bombs), the library's
+        const MAX_UNPACKED: u64 = rmapi::upload::MAX_UNZIPPED;
         let mut zr = zip::ZipArchive::new(std::io::Cursor::new(data))?;
         let mut files: Vec<(String, Vec<u8>)> = Vec::new();
         let mut total = 0u64;
