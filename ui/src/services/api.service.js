@@ -314,7 +314,7 @@ class ApiServices {
   modsCheck() { return this.modsSend("POST", "/check"); }
   modsTablet(device, read) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}${read ? "?read=true" : ""}`); }
   modsPlan(device, verb, name) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}/${verb}/${encodeURIComponent(name)}`); }
-  modsRun(device, verb, name) { return tabletWork(this.modsSend("POST", `/tablets/${encodeURIComponent(device)}/${verb}/${encodeURIComponent(name)}`)); }
+  modsRun(device, verb, name) { return tabletWork(this.modsSend("POST", `/tablets/${encodeURIComponent(device)}/${verb}/${encodeURIComponent(name)}?confirmed=${encodeURIComponent(verb)}`)); }
   paprika() { return this.getJson("paprika"); }
   paprikaConnect(email, password) { return this.send("POST", "paprika/connect", { email, password }); }
   paprikaDisconnect() { return this.send("DELETE", "paprika"); }
