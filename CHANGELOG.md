@@ -253,9 +253,6 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   one can be cancelled until the tablet has the whole backup.
 - **Package manager:** each plan reads Vellum's package list again, and a list older than the one read before is
   not taken.
-- **Release tags have a leading `v`** from the next release on, for the release and for its image
-  (`ghcr.io/maymipr/rmfakecloud-rs:v1.2.0`). The releases `1.0.0` and `1.1.0` keep their tags, and the update check
-  compares both forms.
 - **Behind a proxy:** with `RM_TRUST_PROXY` on and no `RM_TRUSTED_PROXIES`, only a proxy on this machine is trusted;
   the server says so at start and names the address to add at the first forwarded request from another one.
 - **The image:** the server runs as its own user (65532) on a pinned base image, with a health check
