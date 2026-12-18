@@ -9,5 +9,5 @@
 
 - [ ] `scripts/check.sh` passes
 - [ ] A change to what the server does has a test; a change to the web ui has a step in `tests/e2e/ui.py`
-- [ ] A user-facing change has a line in `CHANGELOG.md` under `## Unreleased`
+- [ ] A user-facing change has its line in a new file in `changelog.d/` ([how](../changelog.d/README.md))
 - [ ] Nothing private is in the change: no host name, address, token, device id or document of a real installation
