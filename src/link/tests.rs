@@ -539,6 +539,8 @@ async fn the_password_is_never_logged() {
     let proof = links.info(DEVICE).unwrap().proof;
     let paste = paste_command(DEVICE, &links.key_line(DEVICE).unwrap(), &proof);
     assert!(paste.contains("HOMECLOUD_LINK") && !paste.contains(typed));
+    // the other keys arrive whole or the old file stays: grep's failure is not passed over
+    assert!(!paste.rsplit("HOMECLOUD_LINK").next().unwrap().contains("|| true") && install_commands(DEVICE, "x").iter().all(|(c, _)| !c.contains("|| true")));
     assert!(proof.len() == 64 && paste.contains(&format!("echo '{proof}' > /home/root/.homecloud/link-proof")), "{paste}");
 }
 
@@ -2016,7 +2018,19 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link proxy installed none"));
     // unlinked: the cloud patches' token goes with the key, the integrations' files stay
     assert!(at("home/root/.config/homecloud/config.qml").exists());
+    // a /home that runs full while the other keys are written leaves authorized_keys as it was
+    let keys = "ssh-ed25519 CHANGE_ME owner\nssh-ed25519 CHANGE_ME other\ncommand=\"x\" ssh-ed25519 CHANGE_ME rmfakecloud-link-test\n";
+    std::fs::write(at("home/root/.ssh/authorized_keys"), keys).unwrap();
+    script("bin/grep", &format!("if [ -f \"{root}/fullhome\" ] && [ \"$1\" = -v ]; then /usr/bin/grep \"$@\" | /usr/bin/head -n 1; exit 2; fi\nexec /usr/bin/grep \"$@\""));
+    std::fs::write(at("fullhome"), "").unwrap();
+    let (code, _, _) = run("unlink", "");
+    assert_eq!(code, Some(4));
+    assert_eq!(std::fs::read_to_string(at("home/root/.ssh/authorized_keys")).unwrap(), keys);
+    assert!(!at("home/root/.ssh/authorized_keys.homecloud").exists() && at("home/root/.config/homecloud/config.qml").exists());
+    std::fs::remove_file(at("fullhome")).unwrap();
+    std::fs::remove_file(at("bin/grep")).unwrap();
     assert_eq!(run("unlink", "").1, "homecloud-link unlinked");
+    assert_eq!(std::fs::read_to_string(at("home/root/.ssh/authorized_keys")).unwrap(), "ssh-ed25519 CHANGE_ME owner\nssh-ed25519 CHANGE_ME other\n");
     assert!(!at("home/root/.config/homecloud/config.qml").exists() && at("home/root/.config/rmpaprika/config.qml").exists());
 }
 
