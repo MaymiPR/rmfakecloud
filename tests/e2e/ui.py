@@ -1906,7 +1906,7 @@ with sync_playwright() as p:
     # several chosen install in one plan: Vellum's packages, what the pieces need, then the pieces
     page.get_by_label("Choose appload").check()
     page.get_by_label("Choose Convert").check()
-    check("2 chosen" in page.locator(".mods-apply").inner_text(), "the chosen packages gather in a bar with Install")
+    check("2 to install" in page.locator(".mods-apply").inner_text(), "the chosen packages gather in a bar with Install")
     page.locator(".mods-apply").get_by_role("button", name="Install").click()
     page.wait_for_selector("dialog .mods-plan", timeout=15000)
     dialog = page.locator("dialog").inner_text()
