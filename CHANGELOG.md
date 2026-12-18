@@ -672,6 +672,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   temporary folder (a Docker volume); a file is copied where it can not be moved there (os error 18).
 - Search reads each page on its own thread within a size and time limit, and a page that cannot be read is not
   read again at every start. Deleted text on a page is laid out within a fixed budget.
+- An imported `.rmdoc` is checked before anything is stored: one document with a plain id, its files only, and
+  limits on its entries and unpacked size; its files are unpacked to the store one at a time.
 - The fields of signed blob URLs are delimited, and ids are checked.
 - A root must be a stored root index. A missing root comes back from its history instead of an empty one, a
   device's root that takes away every document, or nearly all, waits for the owner, and `root history`,
