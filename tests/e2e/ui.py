@@ -1051,8 +1051,8 @@ with sync_playwright() as p:
     def answer_backups(r):
         backup_calls.append((r.request.method, r.request.url))
         if r.request.method == "POST" and r.request.url.endswith("/backups"):
-            backups["job"] = {"kind": "backup", "done": 52428800, "total": 104857600, "started": "2026-12-17T18:00:00Z", "ended": "", "error": "",
-                              "step": 2, "steps": 3, "stepName": "Receiving the documents", "cancellable": True}
+            backups["job"] = {"kind": "backup", "done": 0, "total": 0, "started": "2026-12-17T18:00:00Z", "ended": "", "error": "",
+                              "step": 1, "steps": 3, "stepName": "Reaching the tablet", "cancellable": True, "files": 0}
         elif r.request.method == "POST" and r.request.url.endswith("/backups/cancel"):
             backups["job"] = dict(backups["job"], ended="failed", error="cancelled", cancellable=False)
         elif r.request.method == "POST" and "/backups/upload?" in r.request.url:
@@ -1084,7 +1084,11 @@ with sync_playwright() as p:
     toolrow("Backups").get_by_text("Documents and settings, kept on this server.").wait_for(timeout=15000)
     check(toolrow("Backups").get_by_role("button", name="Open").count() == 0, "with no backup kept, Backups has only Back up now")
     toolrow("Backups").get_by_role("button", name="Back up now").click()
-    toolrow("Backups").get_by_text("Backing up: Receiving the documents (step 2 of 3), 50 MB of about 100 MB").wait_for(timeout=15000)
+    # held at its first step, with nothing counted yet: the step in words and a bar that moves without a figure
+    toolrow("Backups").get_by_text("Backing up: Reaching the tablet (step 1 of 3)").wait_for(timeout=15000)
+    check(toolrow("Backups").get_by_role("progressbar").get_attribute("value") is None, "before anything is counted the bar moves without a figure")
+    backups["job"] = dict(backups["job"], done=52428800, total=104857600, step=2, stepName="Receiving the documents")
+    toolrow("Backups").get_by_text("Backing up: Receiving the documents, 50 MB of about 100 MB (step 2 of 3)").wait_for(timeout=15000)
     bar = toolrow("Backups").get_by_role("progressbar")
     check(toolrow("Backups").get_by_role("button", name="Back up now").is_disabled() and abs(float(bar.get_attribute("value")) - 0.5) < 0.01,
           "a running backup names its step and shows how far it is on a bar, and Back up now waits")
@@ -1095,11 +1099,16 @@ with sync_playwright() as p:
     job_bar = bar.bounding_box()
     check(job_line["width"] > job_row["width"] * 0.8 and job_bar["width"] > job_row["width"] * 0.8 and job_cancel["y"] > job_bar["y"] + job_bar["height"] and job_line["height"] < 40,
           "a running backup's status and bar are full-width lines, its buttons under them: %s %s %s %s" % (job_row, job_line, job_bar, job_cancel))
-    backups.update({"backups": [{"name": "20261217T180000Z.tar", "size": 104857600}], "job": dict(backups["job"], done=104857600, ended="20261217T180000Z.tar")})
+    backups.update({"backups": [{"name": "20261217T180000Z.tar", "size": 104857600}], "job": dict(backups["job"], done=104857600, step=3, files=120, ended="20261217T180000Z.tar")})
     page.get_by_text("Backup kept").wait_for(timeout=15000)
+    # how it ended stays on the row, read after read and after a reload, until it is dismissed
+    backed_line = toolrow("Backups").get_by_role("status")
+    page.wait_for_timeout(2500)
+    check(re.fullmatch(r"Backed up .+, 120 files, 100 MB, checked\.", backed_line.inner_text()) is not None, "a kept backup is said on the row: %r" % backed_line.inner_text())
     # a put back cut off (a battery gone flat) is said on the row, with a button that finishes it
     page.reload()
     toolrow("Backups").get_by_text("A put back was cut off before it finished.").wait_for(timeout=15000)
+    check(toolrow("Backups").get_by_role("status").inner_text().startswith("Backed up "), "the kept line is still there after a reload")
     toolrow("Backups").get_by_role("button", name="Finish it").click()
     page.get_by_text("Put back finished").wait_for(timeout=15000)
     toolrow("Backups").get_by_role("button", name="Finish it").wait_for(state="detached", timeout=15000)
@@ -1108,6 +1117,9 @@ with sync_playwright() as p:
     kept_summary.wait_for(timeout=15000)
     kept_lines = kept_summary.evaluate("e => { const r = document.createRange(); r.selectNodeContents(e); return new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size; }")
     kept_box = kept_summary.bounding_box()
+    kept_open = toolrow("Backups").get_by_role("button", name="Open").bounding_box()
+    toolrow("Backups").get_by_role("button", name="Dismiss").click()
+    check(toolrow("Backups").get_by_role("status").count() == 0, "Dismiss takes the kept line away")
     kept_open = toolrow("Backups").get_by_role("button", name="Open").bounding_box()
     check(kept_lines == 1 and kept_open["y"] > kept_box["y"] + kept_box["height"],
           "an idle Backups row says its summary on one line, its buttons under it: %d lines, %s %s" % (kept_lines, kept_box, kept_open))
@@ -1139,10 +1151,10 @@ with sync_playwright() as p:
     check(any(m == "POST" and u.endswith("/backups/20261217T180000Z.tar/restore?confirmed=restore") for m, u in backup_calls), "confirmed, the restore names itself again: %s" % backup_calls)
     page.locator("dialog[open]").get_by_role("button", name="Close").click()
     # a put back being sent names its step, shows the bytes sent on a bar, and can be cancelled until the tablet has it all
-    toolrow("Backups").get_by_text("Putting back: Sending the backup (step 3 of 4), 50 MB of 100 MB").wait_for(timeout=15000)
+    toolrow("Backups").get_by_text("Putting back: Sending the backup, 50 MB of 100 MB (step 3 of 4)").wait_for(timeout=15000)
     check(abs(float(toolrow("Backups").get_by_role("progressbar").get_attribute("value")) - 0.625) < 0.01, "the bar counts the steps done and the bytes sent")
     toolrow("Backups").get_by_role("button", name="Cancel").click()
-    page.get_by_text("did not finish: cancelled").wait_for(timeout=15000)
+    toolrow("Backups").get_by_text("The put back did not finish: cancelled").wait_for(timeout=15000)
     check(any(m == "POST" and u.endswith("/backups/cancel") for m, u in backup_calls), "Cancel stops a put back still being sent: %s" % backup_calls)
     toolrow("Backups").get_by_role("button", name="Open").click()
     page.locator("dialog[open]").get_by_role("button", name="Put back").click()

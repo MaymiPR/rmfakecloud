@@ -2777,7 +2777,7 @@ dialog.sheet.wide {
   margin-top: 0.6rem;
 }
 
-/* a backup's or a put back's progress: what is done, never an animation */
+/* a backup's or a put back's progress: what is done, or, before that is known, the bar moving without a figure */
 .job-bar {
   display: block;
   width: 100%;

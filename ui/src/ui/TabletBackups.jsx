@@ -44,7 +44,15 @@ export default function TabletBackups({ device, name, canRestore, busy, unlinked
       setSeen("running");
     }
   }).catch(() => {}), [device, seen, running]);
-  useWhileVisible(read, running ? 2000 : 30000);
+  // read often while a job runs: a backup of a few documents is over in seconds
+  useWhileVisible(read, running ? 1000 : 30000);
+  // how the last job ended stays on the row until it is dismissed or the next one starts, also across a reload
+  const dismissKey = `backups-dismissed-${device}`;
+  const [dismissed, setDismissed] = useState(() => { try { return localStorage.getItem(dismissKey) || ""; } catch { return ""; } });
+  const dismiss = (started) => {
+    setDismissed(started);
+    try { localStorage.setItem(dismissKey, started); } catch { /* the line goes for this visit only */ }
+  };
 
   const start = (promise) => promise.then(setList).catch((e) => toast.error(reason(e)));
   // what put backs replaced, kept on the tablet for 30 days; read when the list opens
@@ -73,13 +81,14 @@ export default function TabletBackups({ device, name, canRestore, busy, unlinked
       .catch((e) => toast.error(reason(e)))
       .finally(() => { setTaking(false); readReplaced(); });
   };
-  const backUp = () => { setSeen("running"); setLoaded(null); start(apiService.backupTablet(device)); };
+  const backUp = () => { setSeen("running"); setLoaded(null); if (list?.job?.ended) dismiss(list.job.started); start(apiService.backupTablet(device)); };
   const putBack = async (b) => {
     if (!await confirm({ title: "Put back this backup?", text: `Puts the documents from ${when(b.name)} back on ${name} and restarts its interface. Documents changed since this backup go back to how they were then; the newer copies are kept on the tablet for 30 days and can be taken back here. Documents made since stay. Its settings come back as a copy under Settings.`, action: "Put back and restart", danger: true })) return;
     // a backup of the tablet before a reset or a replacement: said once more, by name
     if (b.otherTablet && !await confirm({ title: "Put back a backup from before a reset?", text: `This backup was made before ${name} was reset or replaced. Its documents and settings go onto the tablet linked now.`, action: "Put it back", danger: true })) return;
     setSeen("running");
     setLoaded(null);
+    if (list?.job?.ended) dismiss(list.job.started);
     start(apiService.restoreTabletBackup(device, b.name, b.otherTablet));
   };
   const cancel = () => apiService.cancelTabletBackup(device).then(setList).catch((e) => toast.error(reason(e)));
@@ -92,6 +101,7 @@ export default function TabletBackups({ device, name, canRestore, busy, unlinked
     if (!file) return;
     setLoading(true);
     setLoaded(null);
+    if (list?.job?.ended) dismiss(list.job.started);
     const before = new Set((list?.backups || []).map((b) => b.name));
     apiService.uploadTabletBackup(device, file)
       .then((l) => {
@@ -117,10 +127,13 @@ export default function TabletBackups({ device, name, canRestore, busy, unlinked
     : pending ? "A put back was cut off before it finished."
     : kept1 || "Documents and settings, kept on this server.";
   // a job that runs (back up, put back, load) has its own full-width lines under the name: what it does, then its bar
+  const files = (n) => (n === 1 ? "1 file" : `${n} files`);
   const status = running
-    ? `${job.kind === "backup" ? "Backing up" : "Putting back"}: ${job.stepName ? `${job.stepName} (step ${job.step} of ${job.steps})` : "starting"}${moved}`
+    ? `${job.kind === "backup" ? "Backing up" : "Putting back"}: ${job.stepName ? `${job.stepName}${moved}${job.files ? `, ${files(job.files)}` : ""} (step ${job.step} of ${job.steps})` : "starting"}`
     : loading ? "Loading the backup and checking it…"
     : null;
+  // the bar: how far, when that is known; until then it moves without a figure, so the row never looks still
+  const fraction = running ? share(job) : 0;
   const buttons = (
     <>
       {pending && !running && <button className="btn" disabled={busy || finishing} onClick={finishPutBack}>Finish it</button>}
@@ -131,15 +144,29 @@ export default function TabletBackups({ device, name, canRestore, busy, unlinked
       {backups.length > 0 && <button className="btn" onClick={() => { setOpen(true); if (!unlinked) readReplaced(); }}>Open</button>}
     </>
   );
-  const done = !status && loaded && `Loaded the backup from ${when(loaded.name)}, ${mb(loaded.size)}, checked.`;
+  // how the last job ended, until dismissed or the next one starts
+  const ended = !status && job?.ended && job.started !== dismissed && !loaded ? job : null;
+  const endedKept = ended && ended.kind === "backup" && !ended.error ? backups.find((b) => b.name === ended.ended) : null;
+  const done = status ? null
+    : loaded ? `Loaded the backup from ${when(loaded.name)}, ${mb(loaded.size)}, checked.`
+    : !ended ? null
+    : ended.error ? `The ${ended.kind === "backup" ? "backup" : "put back"} did not finish: ${ended.error}`
+    : ended.kind === "backup" ? `Backed up ${when(ended.ended)}${ended.files ? `, ${files(ended.files)}` : ""}${endedKept ? `, ${mb(endedKept.size)}` : ""}, checked.`
+    : `Put back ${new Date(ended.started).toLocaleString()}${ended.files ? `, ${files(ended.files)}` : ""}${ended.ended === "restored" ? "" : `; ${ended.ended.replace("restored, ", "")}`}.`;
+  const closeDone = () => { if (loaded) setLoaded(null); else if (ended) dismiss(ended.started); };
   return (
     <>
       {/* one shape, idle or running: the name, its summary on a full-width line, a job's status and bar, the buttons */}
       <BlockRow name="Backups" desc={desc}>
         <div className="backup-job">
           {(status || done) && <p className="backup-status" role="status">{status || done}</p>}
-          {running && <progress className="job-bar" max="1" value={share(job)} aria-label={job.kind === "backup" ? "Backup progress" : "Put back progress"} />}
-          <div className="backup-acts">{buttons}</div>
+          {(running || loading) && (fraction > 0
+            ? <progress className="job-bar" max="1" value={fraction} aria-label={job?.kind === "restore" ? "Put back progress" : "Backup progress"} />
+            : <progress className="job-bar" aria-label={loading ? "Load progress" : job?.kind === "restore" ? "Put back progress" : "Backup progress"} />)}
+          <div className="backup-acts">
+            {buttons}
+            {done && <button className="btn quiet" onClick={closeDone}>Dismiss</button>}
+          </div>
         </div>
       </BlockRow>
       {open && (

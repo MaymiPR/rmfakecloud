@@ -92,6 +92,8 @@ pub struct Job {
     pub step_name: &'static str,
     /// it may be cancelled now: a put back no longer once the tablet has all of it
     pub cancellable: bool,
+    /// the files and folders of the documents it holds, once its check has read them (0 until then)
+    pub files: u64,
     #[serde(skip)]
     pub abort: Option<tokio::task::AbortHandle>,
     /// The key of the account that started it: only that account sees it, its state and its error, and cancels it.
@@ -101,7 +103,7 @@ pub struct Job {
 
 impl Job {
     pub fn new(kind: &'static str) -> Job {
-        Job { kind, bytes: Arc::default(), done: 0, total: 0, started: chrono::Utc::now().to_rfc3339(), ended: String::new(), error: String::new(), step: 0, steps: 0, step_name: "", cancellable: false, abort: None, account: String::new() }
+        Job { kind, bytes: Arc::default(), done: 0, total: 0, started: chrono::Utc::now().to_rfc3339(), ended: String::new(), error: String::new(), step: 0, steps: 0, step_name: "", cancellable: false, files: 0, abort: None, account: String::new() }
     }
 }
 
@@ -221,22 +223,29 @@ fn long_name_entry(header: &[u8; 512], name: &str) -> Option<Vec<u8>> {
 /// before it, as the tablet's tar writes it, and is checked like any other; the name a link points to (`K`) is read
 /// and passed over. An entry of another kind (a link) refuses the whole backup, as one the server did not make.
 /// Returns the bytes written.
+#[cfg(test)]
 pub fn restore_stream(backup: &Path, out: &Path, time: &str) -> Result<u64, String> {
+    restore_counted(backup, out, time).map(|(written, _)| written)
+}
+
+/// `restore_stream`, with the number of entries (files and folders) it sends.
+fn restore_counted(backup: &Path, out: &Path, time: &str) -> Result<(u64, u64), String> {
     restore_into(backup, std::fs::File::create(out).map_err(|e| e.to_string())?, time)
 }
 
 /// Reads a backup through as `restore_stream` does and keeps nothing of it: the check that it reads back whole,
-/// with its documents, without a second copy on the disk.
+/// with its documents, without a second copy on the disk. Returns how many entries (files and folders) it holds.
 pub fn reads_back(backup: &Path) -> Result<u64, String> {
-    restore_into(backup, std::io::sink(), "00000000T000000Z")
+    restore_into(backup, std::io::sink(), "00000000T000000Z").map(|(_, entries)| entries)
 }
 
-fn restore_into(backup: &Path, out: impl Write, time: &str) -> Result<u64, String> {
+/// The bytes written and the entries kept.
+fn restore_into(backup: &Path, out: impl Write, time: &str) -> Result<(u64, u64), String> {
     let mut src = std::io::BufReader::new(std::fs::File::open(backup).map_err(|e| e.to_string())?);
     let mut dst = std::io::BufWriter::new(out);
     let mut written = 0u64;
     let mut header = [0u8; 512];
-    let mut entries = 0;
+    let mut entries = 0u64;
     // the name a long-name entry gave the next header
     let mut long: Option<String> = None;
     loop {
@@ -306,7 +315,7 @@ fn restore_into(backup: &Path, out: impl Write, time: &str) -> Result<u64, Strin
     }
     dst.write_all(&[0u8; 1024]).map_err(|e| e.to_string())?;
     dst.flush().map_err(|e| e.to_string())?;
-    Ok(written + 1024)
+    Ok((written + 1024, entries))
 }
 
 impl Links {
@@ -634,6 +643,13 @@ impl Links {
         }
     }
 
+    /// The files and folders the job's backup holds, once its check read them.
+    fn set_files(&self, device: &str, files: u64) {
+        if let Some(j) = self.jobs.lock().unwrap().get_mut(device) {
+            j.files = files;
+        }
+    }
+
     /// Free bytes on the server's data disk.
     pub(crate) fn server_free(&self) -> u64 {
         #[cfg(test)]
@@ -711,7 +727,8 @@ impl Links {
             self.set_step(device, 3);
             let from = part.clone();
             let read = tokio::task::spawn_blocking(move || reads_back(&from)).await.map_err(|e| LinkError::Failed(e.to_string()))?;
-            read.map_err(|e| LinkError::Failed(format!("the tablet's backup is not whole: {e}")))?;
+            let files = read.map_err(|e| LinkError::Failed(format!("the tablet's backup is not whole: {e}")))?;
+            self.set_files(device, files);
             self.record_owner(device, &name, account)?;
             if let Err(e) = std::fs::rename(&part, dir.join(&name)) {
                 let _ = std::fs::remove_file(self.owner_file(device, &name));
@@ -818,11 +835,12 @@ impl Links {
                 return Err(LinkError::Failed(format!("the server's disk has no room to send a backup of {} MB with {} MB left free", needs >> 20, floor >> 20)));
             }
             let (from, to) = (backup.clone(), stream.clone());
-            let size = tokio::task::spawn_blocking(move || restore_stream(&from, &to, &time))
+            let (size, files) = tokio::task::spawn_blocking(move || restore_counted(&from, &to, &time))
                 .await
                 .map_err(|e| LinkError::Failed(e.to_string()))?
                 .map_err(|e| LinkError::Failed(format!("this backup cannot be put back: {e}")))?;
             self.set_total(device, size);
+            self.set_files(device, files);
             let (_, sum) = super::file_sum(&stream).await.map_err(|e| LinkError::Failed(e.to_string()))?;
             self.set_step(device, 2);
             let mut conn = self.backup_conn(device).await?;
