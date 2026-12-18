@@ -9,7 +9,11 @@ all-features = true
 version = 2
 yanked = "deny"
 # an advisory that does not apply is named here with the reason, never switched off as a class
-ignore = []
+ignore = [
+    # the owner's dated exception; looked at again by 2027-03-18, with the move to jiff
+    { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained notice only, no defect named; also required by rrule, lopdf and suppaftp; review by 2027-03-18" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz: unmaintained notice only, no defect named; also required by rrule, lopdf and suppaftp; review by 2027-03-18" },
+]
 
 [licenses]
 version = 2
