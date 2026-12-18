@@ -39,6 +39,8 @@ Open `.env` and set:
 - `JWT_SECRET_KEY` to the key `openssl rand` printed. The server does not start while it says `CHANGE_ME` or has
   fewer than 32 characters. Keep it: a new key signs everybody out and every reMarkable has to be paired again.
 - `STORAGE_URL` to your HTTPS address, without a port, for example `https://rmfakecloud.example.com`.
+- `RM_HOME_NETWORKS` to your home network as your router shows it, in place of `192.168.1.0/24`. In a container the
+  server cannot see its own network, so without it any private address is taken as home when a tablet is linked.
 
 Open `compose.yml` and set the image's version in place of `CHANGE_ME`: the newest on the
 [releases page](https://github.com/MaymiPR/rmfakecloud-rs/releases), written as its tag, for example `v1.2.0`

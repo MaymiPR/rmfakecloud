@@ -43,7 +43,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 69;
+pub const DISPATCHER_VERSION: u32 = 70;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -97,8 +97,9 @@ pub const DISPATCHER_VERSION: u32 = 69;
 /// when the tablet is unpaired here, so it shows itself as not paired (see [`UNPAIR_DISPATCHER`]), and 68 checks each
 /// name of a `vellum-del` list as it checks one name, and 69 holds off the reboot on a crash also where
 /// emergency.target's own file is in /etc (masking rm-emergency.service, which it requires) and refuses to stop the
-/// interface when the masks cannot hold.
-pub const CURRENT_DISPATCHER: u32 = 69;
+/// interface when the masks cannot hold, and 70 takes back the Rust proxy's settings when its install fails midway,
+/// by its own install with the address it passed on to before.
+pub const CURRENT_DISPATCHER: u32 = 70;
 
 /// From dispatcher 67 Unpair tells a linked tablet (`unpair`): it takes its tokens out of xochitl.conf.
 pub const UNPAIR_DISPATCHER: u32 = 67;
@@ -1898,11 +1899,11 @@ impl Links {
         if found.is_empty() || !found.iter().all(|a| tailscale(a.ip()) || cfg!(test) && a.ip().is_loopback()) {
             return Err(LinkError::Refused(NOT_TAILSCALE.into()));
         }
-        // 100.64.0.0/10 is also a carrier's shared address space: a typed address is taken from a server on a tailnet
-        // itself, or when the tailnet's own resolver names it; a typed name is the tailnet's, as the owner's DNS gave it
-        let typed_address = host.parse::<IpAddr>().is_ok();
+        // 100.64.0.0/10 is also a carrier's shared address space: a node there is taken from a server on a tailnet
+        // itself, by a full MagicDNS name typed, or when the tailnet's own resolver names the address the name or the
+        // typed address came to; a short name any DNS turns into such an address is not enough
         let ip = found[0].ip();
-        if typed_address && !(cfg!(test) && ip.is_loopback()) && !address_taken(&host, ip, tailnet::RESOLVER).await {
+        if !(cfg!(test) && ip.is_loopback()) && !address_taken(&host, ip, tailnet::RESOLVER).await {
             tracing::info!(target: "audit", "tablet link: device {device}: {ip} is not named by the tailnet's resolver");
             return Err(LinkError::Refused(TYPE_THE_NAME.into()));
         }
@@ -3015,7 +3016,14 @@ async fn rs_proxy(conn: &mut Conn, upstream: &str, restart_anyway: bool) -> Resu
         Some(5) => return Err(LinkError::Refused(UNKNOWN_RUST_PROXY.into())),
         _ => None,
     }
-    .ok_or_else(|| LinkError::Failed(format!("{} did not point at this server: {}", rstools::PROXY.repository, said_err(&out))))?;
+    .ok_or_else(|| {
+        let err = said_err(&out);
+        LinkError::Failed(if err.contains("settings before were put back") {
+            "The cloud proxy could not point at this server, so its settings before were put back: try again.".into()
+        } else {
+            format!("{} did not point at this server: {err}", rstools::PROXY.repository)
+        })
+    })?;
     let Some((_, restarted)) = rstools::result_line(rstools::PROXY.name, said.split(" mods=").next().unwrap_or("")) else {
         return Err(LinkError::Failed(format!("{} did not say how it went", rstools::PROXY.repository)));
     };
@@ -3239,8 +3247,9 @@ pub fn tailnet_node(typed: &str, ip: IpAddr, from: Option<IpAddr>, tailnet_inter
     tailscale(ip) && (magic || tailnet_interface && from.is_some_and(tailscale))
 }
 
-/// Whether a typed 100.x address is a tailnet node's: this server is on the tailnet itself, or the tailnet's own
-/// resolver (`resolver`, Tailscale's 100.100.100.100) names it with a MagicDNS name, which a carrier's network does not.
+/// Whether the 100.x address a typed name or address came to is a tailnet node's: this server is on the tailnet
+/// itself, the name typed is a full MagicDNS name, or the tailnet's own resolver (`resolver`, Tailscale's
+/// 100.100.100.100) names the address with one, which a carrier's network does not.
 pub async fn address_taken(typed: &str, ip: IpAddr, resolver: SocketAddr) -> bool {
     tailnet_node(typed, ip, tailnet::route_from(ip), tailnet::has_tailnet_address())
         || tailscale(ip) && tailnet::reverse_name(ip, resolver).await.as_deref().is_some_and(magic_name)
