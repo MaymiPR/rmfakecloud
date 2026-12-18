@@ -73,14 +73,14 @@ fn env_bool(name: &str) -> bool {
     matches!(env(name).as_str(), "1" | "t" | "T" | "TRUE" | "true" | "True")
 }
 
-/// Where a reverse proxy runs when `RM_TRUSTED_PROXIES` does not say: this machine and the private networks (a proxy in
-/// another container reaches the server from one of those).
-const LOCAL_NETWORKS: &str = "127.0.0.0/8, ::1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7, fe80::/10";
+/// Where a reverse proxy runs when `RM_TRUSTED_PROXIES` does not say: this machine only. A proxy in another container,
+/// or on the host of a container, reaches the server from a network's gateway, which has to be listed.
+const LOOPBACK: &str = "127.0.0.0/8, ::1";
 
 /// `RM_TRUSTED_PROXIES`: addresses and networks (`192.0.2.7`, `198.51.100.0/24`, `2001:db8::/32`), separated by
-/// commas or spaces; empty means the local networks.
+/// commas or spaces; empty means this machine only.
 fn proxies(list: &str) -> Result<Vec<(std::net::IpAddr, u8)>> {
-    let list = if list.trim().is_empty() { LOCAL_NETWORKS } else { list };
+    let list = if list.trim().is_empty() { LOOPBACK } else { list };
     list.split([',', ' ']).map(str::trim).filter(|s| !s.is_empty()).map(|item| {
         let (ip, bits) = item.split_once('/').unwrap_or((item, ""));
         let ip: std::net::IpAddr = ip.parse().with_context(|| format!("RM_TRUSTED_PROXIES: {item:?} is not an address"))?;
@@ -365,9 +365,8 @@ impl Config {
         if self.trust_proxy && env("RM_TRUSTED_PROXIES").trim().is_empty() {
             tracing::warn!(
                 "RM_TRUST_PROXY is on without RM_TRUSTED_PROXIES: a forwarded client address is taken only from a proxy on \
-                 this machine or in a private network. Add RM_TRUSTED_PROXIES with the proxy's address, for example \
-                 RM_TRUSTED_PROXIES=127.0.0.1,::1 for a proxy on this machine or RM_TRUSTED_PROXIES=172.18.0.0/16 for one in \
-                 a Docker network"
+                 this machine (127.0.0.1, ::1). A proxy that reaches the server in a container comes from the network's \
+                 gateway: add RM_TRUSTED_PROXIES with that address; the log names it at the first forwarded request"
             );
         }
         if self.smtp.is_none() {
@@ -558,8 +557,12 @@ mod tests {
         let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
         assert!(!cfg.is_trusted_proxy(ip("127.0.0.1")), "nothing is trusted while RM_TRUST_PROXY is off");
         cfg.trust_proxy = true;
-        for local in ["127.0.0.1", "::1", "::ffff:127.0.0.1", "172.18.0.2", "192.168.1.20", "10.1.2.3", "fd00::1"] {
+        for local in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
             assert!(cfg.is_trusted_proxy(ip(local)), "{local}");
+        }
+        // with no list, a private network is no proxy: its gateway has to be listed
+        for other in ["172.18.0.1", "192.168.1.20", "10.1.2.3", "fd00::1", "203.0.113.9", "198.51.100.1", "2001:db8::1"] {
+            assert!(!cfg.is_trusted_proxy(ip(other)), "{other}");
         }
         for public in ["203.0.113.9", "198.51.100.1", "2001:db8::1", "172.32.0.1"] {
             assert!(!cfg.is_trusted_proxy(ip(public)), "{public}");
