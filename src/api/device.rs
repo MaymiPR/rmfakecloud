@@ -678,6 +678,24 @@ async fn store_upload(app: &S, uid: &str, blob_id: &str, headers: &HeaderMap, bo
             return Err((StatusCode::BAD_REQUEST, format!("Provided CRC32C \"{e}\" doesn't match calculated CRC32C \"{a}\".")).into_response());
         }
     }
+    // a blob is what its name says; one already stored that is keeps its place
+    match crate::storage::blob::content_matches(blob_id, &tmp) {
+        Ok(Some(false)) => {
+            let _ = std::fs::remove_file(&tmp);
+            tracing::warn!("blob {blob_id}: the upload's content does not match its name; refused");
+            return Err((StatusCode::BAD_REQUEST, "the content does not match the blob's name").into_response());
+        }
+        Ok(None) => tracing::debug!("blob {blob_id}: the name is not a content hash, stored as it is"),
+        Ok(Some(true)) => {}
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err500(e));
+        }
+    }
+    if app.st.blob_verifies(uid, blob_id) {
+        let _ = std::fs::remove_file(&tmp);
+        return Ok(1);
+    }
     app.st.store_blob_file_crc(uid, blob_id, &tmp, Some(crc)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         err500(e)
@@ -1457,7 +1475,7 @@ mod tests {
     async fn an_upload_is_checked_against_its_crc() {
         let (dir, st) = crate::storage::testutil::storage();
         let app = super::super::App::new(st.cfg.clone()).unwrap();
-        let id = "ab".repeat(32);
+        let id = rmapi::sync::index::sha256_hex(b"data");
         let with = |crc: &str| {
             let mut h = HeaderMap::new();
             h.insert(GCP_HASH_HEADER, HeaderValue::from_str(crc).unwrap());
@@ -1473,7 +1491,37 @@ mod tests {
         store_upload(&app, "u", &id, &right, Body::from("data"), 0).await.unwrap();
         assert_eq!(app.st.read_blob("u", &id).unwrap(), b"data");
         assert!(std::fs::read_to_string(app.st.user_path("u").unwrap().join(".crc32c")).unwrap().contains(&id));
-        store_upload(&app, "u", &"cd".repeat(32), &HeaderMap::new(), Body::from("more"), 0).await.unwrap();
+        store_upload(&app, "u", &rmapi::sync::index::sha256_hex(b"more"), &HeaderMap::new(), Body::from("more"), 0).await.unwrap();
+        drop(dir);
+    }
+
+    /// A blob is what its name says: its SHA-256, or a schema 3 index's hash of hashes. Other content is refused,
+    /// and a blob that is what its name says is never replaced.
+    #[tokio::test]
+    async fn a_blob_is_what_its_name_says() {
+        use rmapi::sync::index::{hash_of_hashes, sha256_hex};
+        let (dir, st) = crate::storage::testutil::storage();
+        let app = super::super::App::new(st.cfg.clone()).unwrap();
+        let none = HeaderMap::new();
+        let id = sha256_hex(b"page");
+        let resp = store_upload(&app, "u", &id, &none, Body::from("other"), 0).await.unwrap_err();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert!(!app.st.blob_exists("u", &id));
+        store_upload(&app, "u", &id, &none, Body::from("page"), 0).await.unwrap();
+        // a schema 3 index is named by its rows' hashes; another index with the same hashes keeps the first
+        let index = format!("3\n{id}:0:doc.content:0:4\n");
+        let mut rows = rmapi::sync::Index::parse(index.as_bytes()).unwrap().entries;
+        let named = hash_of_hashes(&mut rows).unwrap();
+        store_upload(&app, "u", &named, &none, Body::from(index.clone()), 0).await.unwrap();
+        let same_hashes = format!("3\n{id}:0:doc.pdf:0:4\n");
+        store_upload(&app, "u", &named, &none, Body::from(same_hashes), 0).await.unwrap();
+        assert_eq!(app.st.read_blob("u", &named).unwrap(), index.as_bytes());
+        // a blob stored before this check, damaged, gives way to the right content
+        app.st.store_blob("u", &sha256_hex(b"fix"), b"broken").unwrap();
+        store_upload(&app, "u", &sha256_hex(b"fix"), &none, Body::from("fix"), 0).await.unwrap();
+        assert_eq!(app.st.read_blob("u", &sha256_hex(b"fix")).unwrap(), b"fix");
+        // a name that is not a hash has nothing to compare
+        store_upload(&app, "u", "doc", &none, Body::from("anything"), 0).await.unwrap();
         drop(dir);
     }
 

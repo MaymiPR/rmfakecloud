@@ -682,6 +682,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - Integrations with an address (WebDAV, FTP, a NAS, a webhook, a calendar) reach this server's own network only for
   an administrator's account or a host `RM_OUTBOUND_ALLOW` names; each redirect is checked and a request has a total
   time limit.
+- An uploaded blob must hold what its name says, and a stored blob that does is kept.
 
 ## 1.1.0 (2026-12-12)
 
