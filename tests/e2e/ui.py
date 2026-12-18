@@ -483,11 +483,11 @@ with sync_playwright() as p:
     check([t.split("\n")[0] for t in page.locator("button.ob-nav").all_inner_texts()] == [] and page.locator(".crumbs", has_text="Manage").count() == 1, "an unlinked tablet's Manage is a page of its own")
     page.get_by_role("button", name="Back").click()
     check([t.split("\n")[0] for t in page.locator(".tablet-page button.ob-nav").all_inner_texts()] == ["Manage"], "an unlinked tablet has Manage only")
-    check(page.get_by_role("button", name="Link").count() == 1 and page.get_by_role("button", name="Fetch templates").count() == 0, "an unlinked tablet offers Link only")
+    check(page.get_by_role("button", name="Link", exact=True).count() == 1 and "unlink" not in page.locator("button.ob-nav", has_text="Manage").inner_text() and page.get_by_role("button", name="Fetch templates").count() == 0, "an unlinked tablet offers Link only")
     shot("device")
     # the tablet link, for an admin: the address comes first; an address outside the private networks is refused
     # before anything is sent, and an address where nothing answers says so
-    page.get_by_role("button", name="Link").click()
+    page.get_by_role("button", name="Link", exact=True).click()
     dialog = page.locator("dialog")
     dialog.get_by_label("Tablet address").fill("198.51.100.1")
     dialog.get_by_role("button", name="Connect").click()
@@ -505,7 +505,7 @@ with sync_playwright() as p:
     def answered(usb):
         body = {"device": "x", "address": "10.11.99.1" if usb else "192.0.2.10", "usb": usb, "linked": False, "fingerprint": "SHA256:CHANGE_ME", "pasteCommand": "echo CHANGE_ME", "plan": []}
         page.route("**/probe", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(body)))
-        page.get_by_role("button", name="Link").click()
+        page.get_by_role("button", name="Link", exact=True).click()
         dialog.get_by_label("Tablet address").fill(body["address"])
         dialog.get_by_role("button", name="Connect").click()
         dialog.get_by_role("button", name="Back").or_(dialog.locator("input[type=password]")).first.wait_for(timeout=5000)
