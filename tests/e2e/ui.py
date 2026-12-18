@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.parse
 from playwright.sync_api import sync_playwright
 
@@ -941,6 +942,14 @@ with sync_playwright() as p:
     mine["keepAwake"] = {"on": True, "awake": False, "at": 0, "pen": "", "error": "The tablet is not reachable: wake it, then try again."}
     page.get_by_text("Not awake now: The tablet is not reachable").wait_for(timeout=20000)
     check(awake_switch.is_checked() and awake_switch.is_enabled(), "on but not awake: the line says why, and the switch can turn it off")
+    # a running Paprika timer holds the tablet awake apart from the switch: a line says until when, and goes with it
+    held = int(time.time()) + 600
+    mine["keepAwake"] = {"on": False, "awake": True, "at": 1, "pen": "event2", "error": "", "heldUntil": held}
+    timer_row = tools.locator(".state-row", has_text="Paprika timer")
+    timer_row.wait_for(timeout=20000)
+    check("Kept awake by a Paprika timer until " in timer_row.inner_text() and not awake_switch.is_checked(), "a Paprika timer's hold has its own line, and the switch stays off")
+    mine["keepAwake"] = {"on": False, "awake": False, "at": 0, "pen": "", "error": "", "heldUntil": 0}
+    timer_row.wait_for(state="detached", timeout=20000)
     del mine["keepAwake"]
     # Manage, Unpair of a linked tablet: its confirmation says the tablet is told and its interface restarts once
     unpairs = []
