@@ -540,16 +540,6 @@ impl Account {
         Ok(())
     }
 
-    /// Deletes a document whose note was deleted in the vault.
-    pub fn unmake_gone(&mut self, listing: &mut Listing, id: &str) -> Result<()> {
-        self.st.delete_blob_document(&self.uid, id)?;
-        self.changed = true;
-        self.audit(format_args!("document {id}: deleted, its note was deleted in the vault"));
-        listing.docs.retain(|_, n| n.id != id);
-        listing.by_id.remove(id);
-        Ok(())
-    }
-
     /// Adds pages after a notebook's last one: (page id, page file).
     pub fn add_pages(&mut self, id: &str, pages: &[(String, Vec<u8>)]) -> Result<()> {
         let mut content = self.content(id)?;

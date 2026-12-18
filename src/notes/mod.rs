@@ -519,13 +519,6 @@ impl Notes {
         out
     }
 
-    /// Deletes every form kept for a record, the earlier ones too: what a note deleted in the vault leaves behind.
-    pub fn forget_kept(&self, key: &str) {
-        if let Ok(dir) = self.kept_dir(key) {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
-
     /// What is kept for records that are gone: (the folder, its .rmdoc files). Whoever removes a record decides
     /// what becomes of these; nothing is deleted here.
     pub fn orphans(&self) -> Vec<(PathBuf, Vec<PathBuf>)> {
