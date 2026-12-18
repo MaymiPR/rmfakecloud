@@ -242,6 +242,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Improved
 
+- **Screen sharing over MQTT:** the Compose example no longer publishes port 8883 (only software before 3.27 uses
+  it, and it needs TLS); a room's participant is told apart by account and client id; connections are capped.
+
 - **The signing key:** the server does not start when `JWT_SECRET_KEY` is the example's `CHANGE_ME` or shorter than
   32 bytes, and says how to make one; the Helm chart needs a key too. Without `JWT_SECRET_KEY`, the server makes a key
   once and keeps it in `jwt.key` in the data folder, and never writes it to the log. A server that ran without the

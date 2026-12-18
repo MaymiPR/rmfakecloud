@@ -18,6 +18,10 @@ use tokio::sync::mpsc;
 
 const MAX_PACKET: usize = 1 << 20;
 const OUT_QUEUE: usize = 256;
+/// Connections at once, signed in or not: what a Pi carries without trouble (a tablet and a browser per account).
+const MAX_CONNECTIONS: usize = 256;
+/// Signed-in connections of one account at once.
+const MAX_PER_ACCOUNT: usize = 16;
 
 type Validator = dyn Fn(&str) -> Option<String> + Send + Sync;
 
@@ -34,6 +38,7 @@ pub struct Broker {
     validate: Box<Validator>,
     rooms: Arc<RoomManager>,
     ice_servers: Vec<Value>,
+    slots: Arc<tokio::sync::Semaphore>,
 }
 
 /// Where the bytes of a connection come from.
@@ -206,7 +211,7 @@ pub fn acl_allows(user_id: &str, topic: &str, write: bool) -> bool {
 
 impl Broker {
     pub fn new(validate: Box<Validator>, rooms: Arc<RoomManager>, ice_servers: Vec<Value>) -> Arc<Broker> {
-        Arc::new(Broker { clients: Mutex::new(HashMap::new()), next: AtomicU64::new(1), validate, rooms, ice_servers })
+        Arc::new(Broker { clients: Mutex::new(HashMap::new()), next: AtomicU64::new(1), validate, rooms, ice_servers, slots: Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS)) })
     }
 
     /// Delivers a message to every subscription that matches and that the subscriber may read.
@@ -284,6 +289,11 @@ impl Broker {
 
     /// Runs one client connection to its end.
     pub async fn serve(self: Arc<Self>, mut t: Transport) -> Result<()> {
+        let Ok(_slot) = self.slots.clone().try_acquire_owned() else {
+            tracing::warn!("MQTT: {MAX_CONNECTIONS} connections at once, one more is closed");
+            t.close().await;
+            return Ok(());
+        };
         let mut buf = BytesMut::with_capacity(4096);
         let c = tokio::time::timeout(Duration::from_secs(15), self.read_connect(&mut t, &mut buf)).await.map_err(|_| anyhow!("CONNECT timeout"))??;
         // the token travels as the password (tablet) or as the username (web ui)
@@ -294,6 +304,12 @@ impl Broker {
             t.close().await;
             return Ok(());
         };
+        if self.clients.lock().unwrap().values().filter(|k| k.user_id == user_id).count() >= MAX_PER_ACCOUNT {
+            tracing::warn!("MQTT: {MAX_PER_ACCOUNT} connections of user_id={user_id} at once, one more is refused");
+            t.write(connack(c.v5, false)?).await?;
+            t.close().await;
+            return Ok(());
+        }
         let client_id = if c.client_id.is_empty() { format!("auto-{}", uuid::Uuid::new_v4()) } else { c.client_id.clone() };
         t.write(connack(c.v5, true)?).await?;
         tracing::info!("MQTT: client connected client_id={client_id} user_id={user_id}");
@@ -304,7 +320,7 @@ impl Broker {
         let res = self.session(&mut t, &mut buf, &mut rx, id, &c, &client_id, &user_id).await;
         t.close().await;
         self.clients.lock().unwrap().remove(&id);
-        self.rooms.remove_participant(&client_id);
+        self.rooms.remove_participant(&user_id, &client_id);
         tracing::info!("MQTT: client disconnected client_id={client_id} user_id={user_id}");
         res
     }
@@ -533,6 +549,43 @@ mod tests {
         let mut out = BytesMut::new();
         f(&mut out);
         c.write_all(&out).await.unwrap();
+    }
+
+    /// A connection of another account that uses the same client id leaves a room's participant alone when it ends.
+    #[tokio::test]
+    async fn a_client_id_of_another_account_removes_no_participant() {
+        let b = broker();
+        let (room, _) = b.rooms.create_room("alice", "tab");
+        let mut bob = connect(&b, "tab", "token-bob", false).await;
+        let mut buf = BytesMut::new();
+        assert!(matches!(next_v4(&mut bob, &mut buf).await, v4::Packet::ConnAck(a) if a.code == v4::ConnectReturnCode::Success));
+        drop(bob);
+        for _ in 0..50 {
+            if !b.has_connected_client("bob") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!b.has_connected_client("bob"));
+        assert!(b.rooms.room_exists(&room), "alice's room keeps her tablet");
+    }
+
+    #[tokio::test]
+    async fn an_account_has_a_connection_cap() {
+        let b = broker();
+        let mut open = Vec::new();
+        for i in 0..MAX_PER_ACCOUNT {
+            let mut c = connect(&b, &format!("carol-{i}"), "token-carol", false).await;
+            let mut buf = BytesMut::new();
+            assert!(matches!(next_v4(&mut c, &mut buf).await, v4::Packet::ConnAck(a) if a.code == v4::ConnectReturnCode::Success));
+            open.push(c);
+        }
+        let mut one_more = connect(&b, "carol-x", "token-carol", false).await;
+        let mut buf = BytesMut::new();
+        assert!(matches!(next_v4(&mut one_more, &mut buf).await, v4::Packet::ConnAck(a) if a.code == v4::ConnectReturnCode::BadUserNamePassword));
+        let mut dave = connect(&b, "dave-web", "token-dave", false).await;
+        let mut buf = BytesMut::new();
+        assert!(matches!(next_v4(&mut dave, &mut buf).await, v4::Packet::ConnAck(a) if a.code == v4::ConnectReturnCode::Success), "another account still connects");
     }
 
     #[tokio::test]
