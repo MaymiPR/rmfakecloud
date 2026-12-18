@@ -1,11 +1,14 @@
 //! The first link over home Wi-Fi with the root password, behind three checks made before the password leaves:
 //!
 //! 1. The address the connection reached: private (RFC 1918 or link-local IPv4, a unique local IPv6 address), not
-//!    loopback, not a Tailscale address and not this server's own; and, where the server sees its own networks, on
-//!    one of them (its route table, not a guess at the prefix).
-//! 2. The device: it answers with Dropbear's identification, with the host key the first contact saw, and offers root
-//!    a password login. That tells a reMarkable from a router or a computer by mistake; a device made to look like a
-//!    reMarkable passes it (see SECURITY.md).
+//!    loopback, not a Tailscale address and not this server's own; and on the home network: one of
+//!    `RM_HOME_NETWORKS` when it is set, else one of the networks the server reaches directly (its route table, not a
+//!    guess at the prefix). A server in a container sees only the container's networks: without `RM_HOME_NETWORKS` it
+//!    cannot tell the home network, and says so on the page before the password is asked.
+//! 2. The device: it answers with Dropbear's identification, with the host key the first contact saw and the owner
+//!    confirmed on the page, and offers root a password login. That turns away a computer, a printer or a phone
+//!    typed by mistake; a router or another device running Dropbear passes it, and so does one made to look like a
+//!    reMarkable: the fingerprint the owner confirms is the check against those (see SECURITY.md).
 //! 3. Once only: the password is used for this one connection, never kept or logged, and the host key that answered
 //!    is pinned; every later connection uses this server's key and refuses another host key.
 
@@ -20,6 +23,16 @@ pub struct NetView {
     pub onlink: Option<Vec<(IpAddr, u8)>>,
     /// It runs in a container, whose networks are not the home network's: being on none of them says nothing.
     pub container: bool,
+    /// `RM_HOME_NETWORKS`, the owner's own list: when set, the only networks the password goes to.
+    pub listed: Vec<(IpAddr, u8)>,
+}
+
+/// `RM_HOME_NETWORKS`, as the server started with it.
+static LISTED: std::sync::RwLock<Vec<(IpAddr, u8)>> = std::sync::RwLock::new(Vec::new());
+
+/// Keeps `RM_HOME_NETWORKS` for the checks: called once as the server starts.
+pub fn set_listed(nets: Vec<(IpAddr, u8)>) {
+    *LISTED.write().unwrap() = nets;
 }
 
 /// How far the address check went, said to the owner.
@@ -27,8 +40,22 @@ pub struct NetView {
 pub enum Checked {
     /// The address is on one of the server's own networks.
     SameNetwork,
-    /// The server cannot see the home network (a container, or no route table to read): private only.
+    /// The address is in `RM_HOME_NETWORKS`.
+    Listed,
+    /// The server cannot see the home network (a container, or no route table to read) and `RM_HOME_NETWORKS` is not
+    /// set: private only. The page says so, and the fingerprint the owner confirms is then the only check of the device.
     PrivateOnly,
+}
+
+impl Checked {
+    /// As the page reads it: "same", "listed" or "unknown".
+    pub fn name(&self) -> &'static str {
+        match self {
+            Checked::SameNetwork => "same",
+            Checked::Listed => "listed",
+            Checked::PrivateOnly => "unknown",
+        }
+    }
 }
 
 /// An address the password may go to (check 1), from the address alone and what the server sees of its networks.
@@ -46,6 +73,12 @@ pub fn home_address(ip: IpAddr, view: &NetView, own: impl Fn(IpAddr) -> bool) ->
     }
     if own(ip) {
         return Err(LinkError::NotHome(format!("{ip} is this server's own address, not the tablet's")));
+    }
+    if !view.listed.is_empty() {
+        return match view.listed.iter().any(|(net, len)| within(ip, *net, *len)) {
+            true => Ok(Checked::Listed),
+            false => Err(LinkError::NotHome(format!("{ip} is not on the home networks this server was given (RM_HOME_NETWORKS)"))),
+        };
     }
     match &view.onlink {
         Some(nets) if nets.iter().any(|(net, len)| within(ip, *net, *len)) => Ok(Checked::SameNetwork),
@@ -102,7 +135,12 @@ pub fn net_view() -> NetView {
     let v6 = std::fs::read_to_string("/proc/net/ipv6_route").unwrap_or_default();
     let onlink = v4.map(|t| onlink_v4(&t).into_iter().chain(onlink_v6(&v6)).collect());
     let container = ["/.dockerenv", "/run/.containerenv"].iter().any(|p| std::path::Path::new(p).exists());
-    NetView { onlink, container }
+    NetView { onlink, container, listed: LISTED.read().unwrap().clone() }
+}
+
+/// Check 1 for an address, with what this server sees now.
+pub fn home_check(ip: IpAddr) -> Result<Checked, LinkError> {
+    home_address(ip, &net_view(), own_address)
 }
 
 /// Whether an address is one of this machine's own: a socket can be bound to it.
@@ -123,13 +161,20 @@ impl Conn {
     /// Check 2, before the password: the identification was Dropbear's (`Conn::open`) and the host key the pinned
     /// one; here root's login methods are asked with "none", which sends nothing secret.
     pub async fn looks_like_a_remarkable(&mut self) -> Result<(), LinkError> {
-        let said = self.handle.authenticate_none("root").await.map_err(|e| LinkError::Failed(format!("SSH: {e}")))?;
+        // what the device's SSH said is not passed on: one answer, as for no tablet at all
+        let said = self.handle.authenticate_none("root").await.map_err(|e| {
+            tracing::info!("tablet link: the device at the address failed the none login: {e}");
+            LinkError::NoTablet
+        })?;
         let methods = match &said {
             russh::client::AuthResult::Success => Err(()),
             russh::client::AuthResult::Failure { remaining_methods, .. } => Ok(&**remaining_methods),
         };
         match not_a_remarkable(methods) {
-            Some(why) => Err(LinkError::NotHome(format!("the device at the address does not answer like a reMarkable ({why}), so the password was not sent"))),
+            Some(why) => {
+                tracing::info!("tablet link: the device at the address does not answer like a reMarkable: {why}");
+                Err(LinkError::NoTablet)
+            }
             None => Ok(()),
         }
     }
@@ -146,7 +191,7 @@ mod tests {
     }
 
     fn view(nets: &[&str], container: bool) -> NetView {
-        NetView { onlink: Some(nets.iter().map(|n| net(n)).collect()), container }
+        NetView { onlink: Some(nets.iter().map(|n| net(n)).collect()), container, listed: Vec::new() }
     }
 
     #[test]
@@ -172,6 +217,18 @@ mod tests {
         assert!(matches!(check("192.0.2.10", &docker), Err(LinkError::NotHome(_))));
         assert_eq!(check("10.0.0.20", &NetView::default()), Ok(Checked::PrivateOnly));
         assert!(matches!(check("192.168.1.2", &NetView::default()), Err(LinkError::NotHome(_))));
+        // RM_HOME_NETWORKS: in a container it names the home network; anywhere, it is the only one taken
+        let listed = NetView { listed: vec![net("192.168.1.0/24"), net("10.1.0.0/16")], ..view(&["172.17.0.0/16"], true) };
+        assert_eq!(check("192.168.1.20", &listed), Ok(Checked::Listed));
+        assert_eq!(check("::ffff:192.168.1.20", &listed), Ok(Checked::Listed));
+        assert_eq!(check("10.1.0.20", &listed), Ok(Checked::Listed));
+        for bad in ["10.2.0.20", "10.0.0.20", "172.17.0.9", "192.168.1.2", "100.100.1.2", "192.0.2.10"] {
+            assert!(check(bad, &listed).is_err(), "{bad}");
+        }
+        assert!(check("10.2.0.20", &listed).unwrap_err().to_string().contains("RM_HOME_NETWORKS"));
+        let lan_listed = NetView { listed: vec![net("10.1.0.0/16")], ..view(&["10.0.0.0/8"], false) };
+        assert!(check("10.2.0.20", &lan_listed).is_err(), "the list narrows what the route table would take");
+        assert_eq!([Checked::SameNetwork.name(), Checked::Listed.name(), Checked::PrivateOnly.name()], ["same", "listed", "unknown"]);
     }
 
     #[test]

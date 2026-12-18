@@ -561,18 +561,22 @@ with sync_playwright() as p:
     dialog.get_by_role("button", name="Connect").click()
     page.wait_for_function("() => /port is 22/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=15000)
     check(True, "the form tries the tablet's SSH port only")
-    # nothing, a closed port and another SSH server get one answer, whatever answers on port 22 here
     dialog.get_by_label("Tablet address").fill("127.0.0.1")
     dialog.get_by_role("button", name="Connect").click()
-    page.wait_for_function("() => /no reMarkable answered/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=15000)
+    page.wait_for_function("() => /this server's own address/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=15000)
+    check(True, "the server's own address is refused before anything is sent")
+    # a failed lookup, a closed port, silence and another SSH server get one answer, after one wait
+    dialog.get_by_label("Tablet address").fill("nothing.invalid")
+    dialog.get_by_role("button", name="Connect").click()
+    page.wait_for_function("() => /no reMarkable answered/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=20000)
     check("Tailscale, USB or the command" in dialog.get_by_role("alert").inner_text(), "the link says no tablet answered, and what to do next")
     check(dialog.locator("input[type=password]").count() == 0, "the password is asked only once the tablet answered")
     check(dialog.get_by_text("Use a command instead").count() == 0 and dialog.get_by_label("Command that links the tablet").count() == 0, "the paste command is not shown before it is needed")
     check(dialog.locator("button.primary").count() == 1, "the link dialog has one primary action")
     dialog.get_by_role("button", name="Cancel").click()
     # the root password only where this server shares the tablet's network: elsewhere the command, which proves it
-    def answered(usb):
-        body = {"device": "x", "address": "10.11.99.1" if usb else "192.0.2.10", "password": usb, "linked": False, "fingerprint": "SHA256:CHANGE_ME", "pasteCommand": "echo CHANGE_ME", "plan": []}
+    def answered(usb, home=""):
+        body = {"device": "x", "address": "10.11.99.1" if usb else "192.0.2.10", "password": usb, "linked": False, "fingerprint": "SHA256:CHANGE_ME", "pasteCommand": "echo CHANGE_ME", "plan": [], "home": home}
         page.route("**/probe", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(body)))
         page.get_by_role("button", name="Link", exact=True).click()
         dialog.get_by_role("button", name="Home network").click()
@@ -587,7 +591,27 @@ with sync_playwright() as p:
     dialog.get_by_role("button", name="Cancel").click()
     page.unroute("**/probe")
     answered(True)
-    check(dialog.locator("input[type=password]").count() == 1 and "SHA256:CHANGE_ME" in dialog.inner_text(), "on the tablet's network the password is asked, with the tablet's key shown")
+    check(dialog.locator("input[type=password]").count() == 1 and dialog.get_by_label("Fingerprint of the key that answered").inner_text().strip() == "SHA256:CHANGE_ME"
+          and "RM_HOME_NETWORKS" not in dialog.inner_text(), "on the tablet's network the tablet's key is shown first")
+    dialog.get_by_text("How to compare").click()
+    compare = dialog.locator("details.link-compare").inner_text()
+    check("ssh-keyscan 10.11.99.1 > tablet-keys.txt" in compare and "ssh-keygen -lf tablet-keys.txt" in compare and "Tailscale needs no comparison" in compare,
+          "How to compare gives the two commands for the owner's own computer over USB, and says Tailscale needs none")
+    check(dialog.locator("input[type=password]").is_disabled() and dialog.get_by_role("button", name="Link", exact=True).is_disabled(), "the password waits until the owner says the key is their tablet's")
+    dialog.get_by_label("This is my tablet").check()
+    dialog.locator("input[type=password]").fill("CHANGE_ME")
+    sent = []
+    page.route("**/link", lambda route: (sent.append(route.request.post_data_json), route.fulfill(status=400, content_type="application/json", body=json.dumps({"error": "stopped here", "reach": "error"}))))
+    dialog.get_by_role("button", name="Link", exact=True).click()
+    dialog.get_by_role("alert").wait_for(timeout=5000)
+    check(len(sent) == 1 and sent[0].get("confirmed") == "SHA256:CHANGE_ME", "the link sends the fingerprint the owner confirmed with the password")
+    page.unroute("**/link")
+    dialog.get_by_role("button", name="Cancel").click()
+    page.unroute("**/probe")
+    # in a container the server cannot tell the home network: the page says so, and what to set
+    answered(True, "unknown")
+    check("cannot see your home network" in dialog.inner_text() and "RM_HOME_NETWORKS" in dialog.inner_text() and dialog.locator("input[type=password]").is_disabled(),
+          "a server that cannot tell the home network says so and still asks for the key to be confirmed")
     dialog.get_by_role("button", name="Cancel").click()
     page.unroute("**/probe")
     # Tailscale: no password; an approval its rules ask for is shown as a link to open, not followed
@@ -1031,6 +1055,24 @@ with sync_playwright() as p:
     page.get_by_text("Backup loaded").wait_for(timeout=15000)
     check(any(m == "POST" and u.endswith("/backups/upload?file=tablet-20261201T000000Z.tar") for m, u in backup_calls) and "2 kept" in toolrow("Backups").inner_text(),
           "Load a backup sends the file with its name and lists it: %s" % backup_calls)
+    # a backup of the tablet before a reset (another host key): listed with a note, put back after a second question
+    backups["backups"][1]["otherTablet"] = True
+    page.reload()
+    toolrow("Backups").get_by_role("button", name="Open").click()
+    sheet = page.locator("dialog[open]")
+    old = sheet.locator("li", has=page.locator('a[href$="/backups/20261201T000000Z.tar"]'))
+    old.get_by_text("made before this tablet was reset or replaced").wait_for(timeout=15000)
+    check(old.get_by_role("link", name="Download").count() == 1, "a backup from before a reset is listed with a note and a download")
+    old.get_by_role("button", name="Put back").click()
+    page.locator("dialog[open]").last.get_by_role("button", name="Put back and restart").click()
+    second = page.locator("dialog[open]").last
+    second.get_by_role("button", name="Put it back").wait_for(timeout=15000)
+    check("reset or replaced" in second.inner_text(), "putting it back asks once more, naming the reset")
+    second.get_by_role("button", name="Put it back").click()
+    page.wait_for_timeout(500)
+    check(any(m == "POST" and u.endswith("/backups/20261201T000000Z.tar/restore?confirmed=restore&tablet=other") for m, u in backup_calls),
+          "confirmed twice, the put back names the other tablet: %s" % backup_calls)
+    sheet.get_by_role("button", name="Close").click()
     page.unroute("**/ui/api/tablets/*/backups**")
     page.unroute("**/ui/api/tablets/*/replaced**")
     # Files: any folder listed, any file downloaded; changes only under /home/root, deletes asked first
@@ -1684,17 +1726,20 @@ with sync_playwright() as p:
     def mods_row(name, state, installed=""):
         return {"name": name, "description": name + " for the tablet", "version": "2.0-r0", "installed": installed, "state": state, "license": "MIT",
                 "url": "", "size": 1, "needs": ["xovi"] if name == "appload" else [], "notWith": [], "fits": True, "why": "", "chosen": True, "kept": False,
-                "categories": ["launchers"] if name == "appload" else ["utilities"]}
+                "categories": ["launchers"] if name == "appload" else ["utilities"], "downloads": 40, "added": 1765000000, "framework": name == "xovi"}
     convert_row = {**mods_row("homecloud-converter", "none"), "source": "homecloud", "title": "Convert", "description": "Turns a PDF into a notebook", "license": "", "version": "", "categories": [], "needs": ["xovi", "qt-resource-rebuilder"]}
     mods_tab = {"device": "RM03B0000000000", "model": "Paper Pro Move", "os": "3.29.1.0", "osver": "3.29.1.0", "vellum": True, "reenable": "unneeded", "readAt": "",
-                "error": "", "busy": False, "rows": [mods_row("appload", "none"), mods_row("xovi", "installed", "2.0-r0"), mods_row("tailscale", "update", "1.0-r0"), mods_row("tripletap", "changed", "2.0-r0"), convert_row]}
+                "error": "", "busy": False, "rows": [mods_row("appload", "none"), mods_row("xovi", "installed", "2.0-r0"), mods_row("tailscale", "update", "1.0-r0"), mods_row("tripletap", "changed", "2.0-r0"), convert_row], "starred": []}
     mods_plan = {"steps": [{"verb": "add", "name": "xovi-extensions", "to": "19.0.1-r1", "why": "appload needs it"}, {"verb": "add", "name": "appload", "to": "2.0-r0"}], "problems": [], "notes": []}
     mods_selection = {**mods_plan, "vellum": ["appload"], "offerTripletap": True,
                       "items": [{"name": "homecloud-converter", "title": "Convert", "install": "install-converter"}]}
-    mods_ran, mods_offers, link_ran = [], [], []
+    mods_ran, mods_offers, link_ran, mods_stars = [], [], [], []
     def answer_mods(r):
         u = r.request.url.split("/ui/api/mods")[1]
-        if u.endswith("/selection"):
+        if u.startswith("/stars/"):
+            mods_stars.append((u, json.loads(r.request.post_data)["starred"]))
+            body = {"starred": ["appload"]}
+        elif u.endswith("/selection"):
             body = mods_selection
         elif u.endswith("/offer"):
             mods_offers.append(json.loads(r.request.post_data)["tripletap"])
@@ -1714,6 +1759,19 @@ with sync_playwright() as p:
     page.goto(base + "/integrations/mods")
     page.locator(".ob-nav", has_text="Discover").click()
     page.wait_for_url("**/integrations/mods/discover", timeout=15000)
+    # Discover opens on the Overview: Vellum's popular and new packages not on the tablet, and this server's pieces
+    page.wait_for_selector(".mods-section", timeout=15000)
+    popular = page.locator("section[aria-label='Popular this month']").inner_text()
+    check("appload" in popular and "tailscale" not in popular and "Convert" in page.locator("section[aria-label='Home cloud']").inner_text(),
+          "the Overview lists the popular packages not on the tablet, and the Home cloud pieces")
+    shot("mods-overview")
+    page.locator("section[aria-label='Popular this month']").get_by_role("button", name="Star appload").click()
+    page.wait_for_selector("button[aria-label='Unstar appload']", timeout=15000)
+    page.locator(".mods-filters").get_by_role("button", name="Starred", exact=True).click()
+    page.wait_for_url("**/integrations/mods/discover?filter=starred", timeout=15000)
+    check(mods_stars == [("/stars/appload", True)] and page.locator(".ob-row").count() == 1 and "appload" in page.locator(".ob-row").inner_text(),
+          "a star is kept on the server and the Starred filter lists it: %s" % mods_stars)
+    page.locator(".mods-filters").get_by_role("button", name="All", exact=True).click()
     page.wait_for_selector(".ob-row:has-text('tripletap')", timeout=15000)
     marks = {n: page.locator(".ob-row", has_text=n + " for the tablet").locator(".mark").inner_text() for n in ["appload", "xovi", "tailscale", "tripletap"]}
     check(marks == {"appload": "Not installed", "xovi": "Installed", "tailscale": "Update available", "tripletap": "Changed on the tablet"}, "Discover marks each package with its state in a word: %s" % marks)
@@ -1961,14 +2019,15 @@ with sync_playwright() as p:
     check(page.locator("button.device-row", has_text="Work laptop").count() == 1, "paired devices follow the renamed account")
 
     # refused on purpose above: a local folder from the web ui, a wrong Obsidian setup URI, a wrong Paprika password,
-    # a tablet link to a public address and to an address where nothing answers, an action on a tablet that is not
+    # a tablet link to a public address and to an address where nothing answers, the stand-in answer to the confirmed
+    # password (a 400, so nothing links), an action on a tablet that is not
     # linked and an action the link does not have, Sync now on a tablet that is asleep, the updates switch on a
     # tablet that does not answer, an upload over a document of that name (409) and the replace whose copy is made to
     # fail (500)
     linked = "/ui/api/tablets/"
     upload = base + "/ui/api/documents/upload"
     unexpected = [b for b in bad if b not in ("409 " + upload, "500 " + upload) and "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b and "400 " + base + "/ui/api/obsidian/connect" not in b and "400 " + base + "/ui/api/paprika/connect" not in b
-                  and not (b.startswith(("400 ", "502 ")) and linked in b and b.endswith(("/probe", "/relink", "/tailscale")))
+                  and not (b.startswith(("400 ", "502 ")) and linked in b and b.endswith(("/probe", "/relink", "/tailscale", "/link")))
                   and not (b.startswith("404 ") and linked in b and "/actions/" in b)
                   and not (b.startswith("409 ") and "/ui/api/devices/" in b and b.endswith("/sync"))
                   and not (b.startswith("502 ") and linked in b and "/actions/updates-" in b)]

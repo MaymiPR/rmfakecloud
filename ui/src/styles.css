@@ -271,6 +271,11 @@ input[type="radio"] {
   color: var(--ink-soft);
 }
 
+/* the host key's fingerprint the owner compares before the password */
+.link-key code {
+  overflow-wrap: anywhere;
+}
+
 .check {
   display: flex;
   align-items: center;
@@ -2487,6 +2492,29 @@ h1 .ig-dot {
 .mods-filters .chip.on .muted {
   color: inherit;
   opacity: 0.8;
+}
+.mods-star {
+  font: inherit;
+  font-size: 1.1rem;
+  line-height: 1;
+  padding: 4px 6px;
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+.mods-star.on {
+  color: var(--warn);
+}
+.mods-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 16px 0 6px;
+}
+.mods-section-head h3 {
+  margin: 0;
+  font-size: 1rem;
 }
 .mods-pick {
   width: 20px;

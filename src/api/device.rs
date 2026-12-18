@@ -508,34 +508,9 @@ where
     St: futures::Stream<Item = Result<Bytes, E>>,
     E: std::fmt::Display,
 {
-    use futures::StreamExt;
-    use tokio::io::AsyncWriteExt;
-    let refused = |e: crate::storage::NoRoom| {
-        let code = match e {
-            crate::storage::NoRoom::DiskFull(_) => StatusCode::INSUFFICIENT_STORAGE,
-            crate::storage::NoRoom::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
-        };
-        (code, e.to_string()).into_response()
-    };
+    let refused = |e: crate::storage::NoRoom| (super::no_room_status(&e), e.to_string()).into_response();
     let mut upload = app.st.upload().map_err(refused)?;
-    let res: Result<(u64, u32), Response> = async {
-        let mut f = tokio::fs::File::create(path).await.map_err(err500)?;
-        futures::pin_mut!(stream);
-        let mut crc = 0u32;
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(bad_req)?;
-            upload.take(chunk.len() as u64).map_err(refused)?;
-            crc = crc32c::crc32c_append(crc, &chunk);
-            f.write_all(&chunk).await.map_err(err500)?;
-        }
-        f.flush().await.map_err(err500)?;
-        Ok((upload.received, crc))
-    }
-    .await;
-    if res.is_err() {
-        let _ = tokio::fs::remove_file(path).await;
-    }
-    res
+    super::receive_counted(&mut upload, stream, path, refused).await
 }
 
 // ---- sync 1.5
@@ -698,9 +673,10 @@ struct CheckFiles {
     files: Vec<String>,
 }
 
-/// The listed blobs this server does not have (the tablet asks before it uploads a tree).
+/// The listed blobs this server does not have (the tablet asks before it uploads a tree), and those whose upload was
+/// refused because another blob holds the name: the tablet then uploads them again instead of naming another blob.
 fn missing_blobs(st: &crate::storage::Storage, uid: &str, files: &[String]) -> Vec<String> {
-    files.iter().filter(|f| { let id = sanitize(f); id.is_empty() || !st.blob_exists(uid, &id) }).cloned().collect()
+    files.iter().filter(|f| { let id = sanitize(f); id.is_empty() || !st.blob_exists(uid, &id) || st.name_refused(uid, &id) }).cloned().collect()
 }
 
 async fn check_files(State(app): State<S>, d: Device, body: Bytes) -> Response {
@@ -1548,6 +1524,12 @@ mod tests {
         assert_eq!(missing_blobs(&st, "u", &req.files), ["cd".repeat(32), "../x".to_string()]);
         let none: CheckFiles = serde_json::from_str(r#"{"files":null}"#).unwrap();
         assert!(missing_blobs(&st, "u", &none.files).is_empty());
+        // a name whose upload was refused is asked for again
+        let taken = rmapi::sync::index::sha256_hex(b"kept");
+        st.store_blob("u", &taken, b"kept").unwrap();
+        assert!(missing_blobs(&st, "u", std::slice::from_ref(&taken)).is_empty());
+        assert!(st.store_blob("u", &taken, b"other").is_err());
+        assert_eq!(missing_blobs(&st, "u", std::slice::from_ref(&taken)), std::slice::from_ref(&taken));
     }
 
     /// The bodies a route holds in memory stop at that route's cap, not at the uploads' one.

@@ -236,7 +236,7 @@ impl Broker {
     pub async fn listen(self: Arc<Self>, address: std::net::IpAddr, port: &str, tls: Option<Arc<rustls::ServerConfig>>) -> Result<()> {
         let port: u16 = port.parse().with_context(|| format!("invalid MQTT_PORT {port:?}"))?;
         let listener = tokio::net::TcpListener::bind((address, port)).await?;
-        tracing::info!("MQTT TCP listener ({}) on port {port}", if tls.is_some() { "TLS" } else { "plain" });
+        tracing::info!("MQTT TCP listener ({}) on {address}:{port}", if tls.is_some() { "TLS" } else { "plain, this machine only unless MQTT_LISTEN_ADDRESS says otherwise" });
         let acceptor = tls.map(tokio_rustls::TlsAcceptor::from);
         tokio::spawn(async move {
             loop {
