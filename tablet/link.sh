@@ -53,12 +53,16 @@ vtotal=7200
 # the starts of the interface since the link last reset its start counter, one time in seconds a line: the
 # interface's unit allows 4 starts in 10 minutes
 starts=/run/homecloud-link.starts
-# the units the interface's OnFailure= starts, which reboot the tablet
-onfailure="remarkable-fail.service emergency.target"
+# the units the interface's OnFailure= starts, which reboot the tablet, and the service emergency.target requires: a
+# runtime mask does not reach a unit whose own file is in /etc/systemd/system, as emergency.target's is on the Paper
+# Pro, so that target is held off by masking what it requires
+onfailure="remarkable-fail.service emergency.target rm-emergency.service"
+# where a unit's own file outranks a runtime mask
+etc_units=/etc/systemd/system
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=68
+dispatcher=69
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -237,13 +241,30 @@ take_over() {
     fi
     locked=1
 }
+# whether the masks hold: a unit of the list whose own file is in /etc/systemd/system (not a link to /dev/null, which
+# masks it for good) is held off only when it requires
+# at least one unit, and every unit it requires is in the list too and has no file there
+held() {
+    for u in $onfailure; do
+        [ -e "$etc_units/$u" ] || continue
+        # masked there for good: it cannot start either
+        [ "$(readlink "$etc_units/$u" 2>/dev/null)" = /dev/null ] && continue
+        req=$(sed -n 's/^[[:space:]]*Requires=//p' "$etc_units/$u" | tr ' ' '\n' | grep -v '^$')
+        [ -n "$req" ] || return 1
+        for r in $req; do
+            case " $onfailure " in *" $r "*) ;; *) return 1 ;; esac
+            [ ! -e "$etc_units/$r" ] || return 1
+        done
+    done
+    return 0
+}
 guard() {
     [ -n "${guarded:-}" ] && return
     # the owner first: a run killed before it masks leaves an owner only, which the next run clears harmlessly
     me >"$owner"
     # $onfailure is a fixed list of unit names set in this script, split on purpose into one word each
     # shellcheck disable=SC2086
-    if ! systemctl mask --runtime $onfailure >/dev/null 2>&1; then
+    if ! held || ! systemctl mask --runtime $onfailure >/dev/null 2>&1; then
         rm -f "$owner"
         echo "homecloud-link: the tablet's reboot on a crash could not be held off, so nothing restarts" >&2
         exit 1

@@ -210,15 +210,22 @@ to restart the tablet.
 
 The interface sometimes crashes on its way out, and its unit's `OnFailure=` then starts `remarkable-fail.service`
 and `emergency.target`, which reboot the tablet. A drop-in cannot empty `OnFailure=`, as it lists dependencies, so
-before each stop it causes the dispatcher masks those two units in memory with
+before each stop it causes the dispatcher masks those units in memory with
 [`systemctl mask --runtime`](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html#mask%20UNIT%E2%80%A6),
-which writes two links to `/dev/null` in `/run/systemd/system/`, and unmasks them with `systemctl unmask --runtime`
+which writes links to `/dev/null` in `/run/systemd/system/`, and unmasks them with `systemctl unmask --runtime`
 once the interface runs again with the mods, on every way the dispatcher ends; a reboot empties `/run` all the same.
 The run that masks them notes its process id, the boot (`/proc/sys/kernel/random/boot_id`) and its start time in
 `/run/homecloud-link.guard`, so a process id used again is not taken for it. A run ended by a signal (HUP, INT, TERM,
 or PIPE when the link drops) starts the interface again when it stopped it, then lifts the masks. A run killed where
 no trap runs (by SIGKILL) leaves them masked, so every call of the dispatcher first unmasks masks whose run is gone,
 before its action; a read of the tablet notes in the log when it did.
+A runtime mask does not reach a unit whose own file is in `/etc/systemd/system`, which outranks `/run` in
+[systemd's unit search path](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#Unit%20File%20Load%20Path).
+On the Paper Pro `emergency.target` is such a unit, and it requires `rm-emergency.service`, whose file is in
+`/usr/lib`. From dispatcher 69 the dispatcher masks `rm-emergency.service` too, so the target's start fails and
+nothing reboots. Before it masks, it reads each unit of its list that has a file in `/etc/systemd/system`: such a unit
+must require at least one unit, each of them in the list and without a file there. When that does not hold, the
+masks would not hold either, so nothing is stopped and the action says so.
 It stops the interface itself first: when it crashed on its way out, its unit is failed, `reset-failed` clears it,
 it is started as usual, and the action says so rather than failing. When the units cannot be masked, nothing
 restarts.
