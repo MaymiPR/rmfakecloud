@@ -365,6 +365,10 @@ impl Links {
             return Err(LinkError::Refused(format!("slot {slot} was not seen running here, and no install into it ended well, so the tablet is not restarted into it")));
         };
         let _held = self.hold_after_reads(device, "a restart into the other slot").await?;
+        // looked at again once held: an install may have started while the press waited for a read
+        if self.installing(device) {
+            return Err(LinkError::Refused("an OS install runs: the tablet restarts once it has ended".into()));
+        }
         let mut conn = self.os_conn_at(device, OS_REBOOT_DISPATCHER).await?;
         let out = conn.run_for(&format!("os-reboot {slot} {seen}"), b"", CHECK).await;
         conn.close().await;

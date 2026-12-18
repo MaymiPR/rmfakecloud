@@ -3208,6 +3208,20 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     assert!(code == Some(4) && said.contains("Battery at 19% while charging. Wait until 20%."), "not below 20% while charging: {said}");
     set("sys/class/power_supply/battery/capacity", "80");
     set("sys/class/power_supply/charger/online", "0");
+    // a level not read is refused: the battery's capacity gone, with the pen's supply still there
+    std::fs::remove_file(at("sys/class/power_supply/battery/capacity")).unwrap();
+    let (code, _, _) = run_with(&format!("os-install {} {sum}", image.len()), &image);
+    assert!(code == Some(4) && get("stderr").contains("the battery level could not be read"), "not with the level unread: {}", get("stderr"));
+    // a device's battery (scope=Device, as a stylus or keyboard may say) is skipped, even full and listed first
+    std::fs::create_dir_all(at("sys/class/power_supply/a-keyboard")).unwrap();
+    for (p, v) in [("type", "Battery"), ("scope", "Device"), ("capacity", "100"), ("status", "Full")] {
+        set(&format!("sys/class/power_supply/a-keyboard/{p}"), v);
+    }
+    set("sys/class/power_supply/battery/capacity", "39");
+    let (code, _, _) = run_with(&format!("os-install {} {sum}", image.len()), &image);
+    assert!(code == Some(4) && get("stderr").contains("Battery at 39%. Plug in the charger"), "a device's battery is not the tablet's: {}", get("stderr"));
+    std::fs::remove_dir_all(at("sys/class/power_supply/a-keyboard")).unwrap();
+    set("sys/class/power_supply/battery/capacity", "80");
     set("held", "");
     assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4), "not while the other slot is held open");
     std::fs::remove_file(at("held")).unwrap();
@@ -3281,6 +3295,10 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     std::fs::write(at("dev/mmcblk0boot0"), &boot0).unwrap();
     set("sys/class/power_supply/battery/capacity", "30");
     refused(&reboot2, "nor on a low battery");
+    // nor when the tablet's own level is not read: only the pen's supply says one
+    std::fs::remove_file(at("sys/class/power_supply/battery/capacity")).unwrap();
+    refused(&reboot2, "nor when the battery level is not read");
+    assert!(get("stderr").contains("the battery level could not be read"), "{}", get("stderr"));
     set("sys/class/power_supply/battery/capacity", "80");
     set("unitstate", "failed");
     refused(&reboot2, "nor after a failed install");
