@@ -2,10 +2,14 @@
 # the Go reference and the Rust server and compares the answers (parity), runs real clients against a built
 # server: rmapi, the web ui in headless Chrome, and the MQTT signaling of screen share (end to end), runs the
 # server's integrations against real servers and its Obsidian vault code against Self-hosted LiveSync's own
-# (services), and installs the helm chart on a Kubernetes cluster (helm).
-# Trigger: push to main, pull requests, and by hand. On main, documents and docs/ do not trigger it; on a pull
+# (services), installs the helm chart on a Kubernetes cluster (helm), checks the Rust and web ui dependencies
+# against the advisory databases and the licence list (deny.toml), fuzzes the code that reads pages, PDFs, archives
+# and Markdown from outside (fuzz/), and runs the tablet link's tests with BusyBox as the shell, as on the tablet.
+# Trigger: push to main, pull requests, by hand, and once a week for the two dependency jobs and a longer fuzz run alone
+# (an advisory can be published without a change here). A push to main skips those three: the pull request ran them
+# on the same files, and the image is published from a green run on main, which a new advisory must not hold back. On main, documents and docs/ do not trigger it; on a pull
 # request the jobs skip themselves when only those change, so they can be required checks.
-# Runners: ubuntu-24.04, five jobs. The services and helm jobs pull public images; they get no secrets.
+# Runners: ubuntu-24.04, nine jobs. The services and helm jobs pull public images; they get no secrets.
 # Does not: build or publish the image (release.yml does, after this workflow passed on main), or lint documents
 # (lint.yml does).
 name: CI
@@ -15,6 +19,8 @@ on:
     branches: [main]
     paths-ignore: ["**.md", "docs/**"]
   pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
   workflow_dispatch:
 
 concurrency:
@@ -50,14 +56,158 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
+          EVENT: ${{ github.event_name }}
         run: |
           code=true
+          # the weekly run is for the dependency and fuzz jobs, which ask for it themselves
+          if [ "$EVENT" = schedule ]; then code=false; fi
           if [ -n "$PR" ]; then
             files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')
             if ! grep -q -v -E '\.md$|^docs/' <<< "$files"; then code=false; fi
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "code=$code"
+
+  deny:
+    name: Dependencies
+    needs: changes
+    if: github.event_name == 'schedule' || (github.event_name != 'push' && needs.changes.outputs.code == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      DENY: 0.22.3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust stable
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-${{ env.DENY }}
+
+      # built from crates.io at a fixed version with its own lockfile; the cache above keeps the built program
+      - name: cargo-deny
+        run: command -v cargo-deny || cargo install --locked "cargo-deny@$DENY"
+
+      - name: Advisories, licences, bans and sources
+        run: cargo deny check
+
+  ui-audit:
+    name: Web ui dependencies
+    needs: changes
+    if: github.event_name == 'schedule' || (github.event_name != 'push' && needs.changes.outputs.code == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+
+      # reads ui/pnpm-lock.yaml and asks the registry; nothing is installed from the lock file
+      - name: No known advisory against a package the lock file names
+        run: |
+          npm install --global pnpm@10.28.0
+          cd ui && pnpm audit
+
+  fuzz:
+    name: Fuzz
+    needs: changes
+    if: github.event_name == 'schedule' || (github.event_name != 'push' && needs.changes.outputs.code == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      FUZZ: 0.13.2
+      SECONDS_EACH: ${{ github.event_name == 'schedule' && 600 || 60 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+
+      # libFuzzer's instrumentation needs a nightly compiler
+      - name: Rust nightly
+        run: rustup toolchain install nightly --profile minimal
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-${{ env.FUZZ }}
+
+      # built from crates.io at a fixed version with its own lockfile; the cache above keeps the built program
+      - name: cargo-fuzz
+        run: command -v cargo-fuzz || cargo install --locked "cargo-fuzz@$FUZZ"
+
+      - name: Every target
+        run: scripts/fuzz.sh "$SECONDS_EACH"
+
+      # the input that failed, to reproduce it: cargo +nightly fuzz run <target> <file>
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  busybox:
+    name: Tablet link on BusyBox
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust stable
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-test-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-test-
+
+      # built with the runner's own tools: BusyBox has an ar and a strings of its own that a build must not meet
+      - name: Build the tests
+        run: |
+          cargo test --locked -p rmfakecloud --no-run --message-format=json > build.json
+          python3 - <<'PY' >> "$GITHUB_ENV"
+          import json
+          for line in open("build.json"):
+              try:
+                  m = json.loads(line)
+              except ValueError:
+                  continue
+              # the server's unit tests: its program built as a test, not the program itself
+              if m.get("reason") == "compiler-artifact" and m.get("executable") and m["profile"]["test"]:
+                  if m["target"]["name"] == "rmfakecloud" and "bin" in m["target"]["kind"]:
+                      print("TESTS=" + m["executable"])
+          PY
+
+      # the tablet's shell and tools are BusyBox: the tests that run the real tablet/link.sh meet the same ones here
+      - name: The link's tests with BusyBox as sh and its tools first
+        run: |
+          # the plain package, not busybox-static: the static one's shell runs its own tools before those on PATH,
+          # and so would pass by the stand-ins the tests put there for mount, pidof and the like
+          sudo apt-get install --yes --no-install-recommends busybox
+          mkdir "$RUNNER_TEMP/busybox" "$RUNNER_TEMP/first"
+          busybox --install -s "$RUNNER_TEMP/busybox"
+          export PATH="$RUNNER_TEMP/busybox:$PATH"
+          [ "$(readlink -f "$(command -v sh)")" = "$(readlink -f "$(command -v busybox)")" ]
+          busybox | sed -n 1p
+          # this shell takes a tool from PATH before its own: a stand-in named like one of its tools is what runs
+          printf '#!/bin/sh\necho stand-in\n' > "$RUNNER_TEMP/first/pidof"
+          chmod +x "$RUNNER_TEMP/first/pidof"
+          [ "$(PATH="$RUNNER_TEMP/first:$PATH" sh -c 'pidof x')" = stand-in ]
+          "$TESTS" link::
 
   test:
     name: Lint and unit tests
