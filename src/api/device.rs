@@ -1317,7 +1317,7 @@ async fn integration_message(State(app): State<S>, d: Device, Path(integration):
     let Some(data) = data else { return bad_req("missing data") };
     // normalize to the shape the Go server forwarded: {"destinations": [...]}
     let destinations = serde_json::from_str::<Value>(&data).ok().and_then(|v| v.get("destinations").cloned()).unwrap_or(Value::Null);
-    match integrations::send_message(&cfg, json!({ "destinations": destinations }).to_string(), png).await {
+    match integrations::send_message(&cfg, integrations::net::Reach::of(&user), json!({ "destinations": destinations }).to_string(), png).await {
         Ok(id) => Json(json!({ "id": id })).into_response(),
         Err(e) => {
             tracing::error!("{e}");
@@ -1336,7 +1336,7 @@ async fn integration_calendar(State(app): State<S>, d: Device, Path(integration)
         _ => return err500("can't get calendar integration"),
     };
     let now = Utc::now();
-    match integrations::ics::list_events(&cfg.address, cfg.insecure, now, now + chrono::Duration::hours(72)).await {
+    match integrations::ics::list_events(&cfg.address, cfg.insecure, integrations::net::Reach::of(&user), now, now + chrono::Duration::hours(72)).await {
         Ok(r) => Json(r).into_response(),
         Err(e) => err500(e),
     }
