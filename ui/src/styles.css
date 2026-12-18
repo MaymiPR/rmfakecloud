@@ -632,6 +632,18 @@ pre.paste-command {
   font-weight: 500;
 }
 
+/* a row's name that opens it, for the keyboard: a button that looks like the name */
+button.name-cell {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  max-width: 100%;
+}
+
 .name-cell span {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2578,6 +2590,16 @@ h1 .ig-dot {
 
 .backup-list small {
   color: var(--ink-soft);
+}
+
+/* a backup's or a put back's progress: what is done, never an animation */
+.job-bar {
+  display: block;
+  width: 100%;
+  max-width: 24rem;
+  height: 0.5rem;
+  margin-top: 0.3rem;
+  accent-color: var(--pen);
 }
 
 .file-path {

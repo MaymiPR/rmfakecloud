@@ -160,7 +160,7 @@ function ObsidianFields({ form, set }) {
   );
 }
 
-function IntegrationDialog({ integration, ready, onClose, onSaved, taken, admin }) {
+function IntegrationDialog({ integration, ready, onClose, onSaved, onRemove, taken, admin }) {
   const editing = !!integration;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -276,6 +276,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, taken, admin 
   return (
     <Dialog title={editing ? `Edit "${integration.Name}"` : "Add an integration"} onClose={onClose} onSubmit={onSubmit}
       footer={<>
+        {editing && <button type="button" className="btn danger" style={{ marginRight: "auto" }} onClick={onRemove}>Remove</button>}
         <button type="button" className="btn" onClick={onClose}>Cancel</button>
         {isCloud && editing && <button type="button" className="btn" onClick={connect} disabled={busy || !ready[p]}>Connect again</button>}
         {p === "smb" && <button type="button" className="btn" onClick={testNas} disabled={testing}>{testing ? "Testing..." : "Test connection"}</button>}
@@ -435,19 +436,17 @@ export default function Integrations() {
                 state={modsState(mods)} updates={mods.tablets.reduce((n, t) => n + t.upgrades, 0)} onOpen={() => history.push("/integrations/mods")} />
             )}
             {list.filter((i) => i.Provider !== "obsidianfiles").map((i) => (
-              <tr key={i.ID}>
-                <td><span className="name-cell"><StatusDot state={i.Provider === "smb" ? nasState(i.Check) : cloud.includes(i.Provider) && !i.Connected ? { mood: "off", title: "Not connected" } : { mood: "ok", title: "On" }} /><Icon name="plug" /><span>{i.Name}</span></span></td>
+              // opens like the rows above: a click on the row, or its name for the keyboard; Remove is inside
+              <tr key={i.ID} className="ob-open" onClick={() => setDialog({ integration: i })}>
+                <td><button type="button" className="name-cell" onClick={(e) => { e.stopPropagation(); setDialog({ integration: i }); }}><StatusDot state={i.Provider === "smb" ? nasState(i.Check) : cloud.includes(i.Provider) && !i.Connected ? { mood: "off", title: "Not connected" } : { mood: "ok", title: "On" }} /><Icon name="plug" /><span>{i.Name}</span></button></td>
                 <td className="num">{providers[i.Provider] || i.Provider}{i.Provider === "smb" && `, ${nasState(i.Check).word}`}</td>
-                <td className="row-actions">
-                  <button className="btn small" onClick={() => setDialog({ integration: i })}>Edit</button>
-                  <button className="btn small danger" onClick={() => remove(i)}>Remove</button>
-                </td>
+                <td className="row-actions"><Icon name="right" /></td>
               </tr>
             ))}
           </tbody>
         </table>
       )}
-      {dialog && <IntegrationDialog admin={admin} taken={{ obsidian: !!obsidian?.connected, paprika: !!paprika?.connected, mods: !!mods?.added }} integration={dialog.integration} ready={ready} onClose={() => setDialog(null)} onSaved={() => { setDialog(null); load(); }} />}
+      {dialog && <IntegrationDialog admin={admin} taken={{ obsidian: !!obsidian?.connected, paprika: !!paprika?.connected, mods: !!mods?.added }} integration={dialog.integration} ready={ready} onClose={() => setDialog(null)} onRemove={() => { const i = dialog.integration; setDialog(null); remove(i); }} onSaved={() => { setDialog(null); load(); }} />}
     </div>
   );
 }
