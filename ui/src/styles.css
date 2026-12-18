@@ -2456,6 +2456,21 @@ h1 .ig-dot {
   border: 1.5px solid var(--ink-soft);
 }
 
+/* an opened folder of the fonts and templates tab: the way back and the folder's name */
+.folder-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 8px;
+}
+.folder-head h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 1rem;
+}
+
 /* the package manager: its search box, Upgrade all, and an action's plan */
 .mods-search {
   width: 100%;
