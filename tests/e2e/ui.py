@@ -1419,7 +1419,7 @@ with sync_playwright() as p:
     held.wait_for(timeout=15000)
     step = held.inner_text()
     check(held.get_by_role("button", name="Pair").count() == 0 and "disconnect, then pair" in step, "while Pair waits for the tablet, its page says the one step left and Pair waits: %s" % step)
-    kept = page.locator(".ob-row:has-text("Tablet's key")").inner_text()
+    kept = page.locator(".ob-row", has_text="Tablet's key").inner_text()
     check("SHA256:CHANGE_ME" in kept and "pinned" in kept, "the tablet's key stays to read on its page after the link: %s" % kept)
     # its steps: linked and paired, now on the tablet
     held.get_by_role("button", name="Steps").click()
