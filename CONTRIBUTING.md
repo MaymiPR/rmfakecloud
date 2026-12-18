@@ -118,3 +118,7 @@ and paired reMarkables depend on them.
   checks.
 - There is no `scripts/bump_version.py`, `release_notes.py` or `check_repo.py`; the version lives in `Cargo.toml`
   only.
+- The local check reports the dependency check as `deny=ci` when `cargo-deny` is not installed, because the
+  maintainer's computer gets no tools installed for the checks; CI builds it at a fixed version and runs it.
+- CI also runs once a week, for the two dependency jobs alone, because an advisory can be published against a
+  dependency without any change here.
