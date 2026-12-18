@@ -123,6 +123,14 @@ class ApiServices {
       return r.json();
     });
   }
+  // the sha256 of the setup script this server serves to this page, checked on the reMarkable before it runs
+  setupSum() {
+    return fetch(`${constants.ROOT_URL}/tablet/setup.sha256`, { headers: this.header() }).then((r) => {
+      handleError(r);
+      return r.json();
+    });
+  }
+
   getCode() {
     return fetch(`${constants.ROOT_URL}/newcode`, {
       method: "GET",
