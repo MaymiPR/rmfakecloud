@@ -752,7 +752,7 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
         <Group heading="Cloud connection">
           <PieceRow name="Patches" piece={link.pieces?.patches} desc="The Home cloud page and pairing." button="Install patches" current="Reinstall patches" busy={busy}
             untested={link.tested === false && link.anyway ? link.version : undefined} tried={link.tries?.patches}
-            config={configs.homecloud} onRepair={link.current ? () => repair("homecloud", "the Home cloud page") : undefined}
+            extra={link.tested === false ? misfit(link) : ""} config={configs.homecloud} onRepair={link.current ? () => repair("homecloud", "the Home cloud page") : undefined}
             onRun={link.current && (link.tested !== false || link.anyway) ? installPatches : undefined} />
           <PieceRow name="Cloud proxy" piece={link.pieces?.proxy} desc="Set it up again after a software update." button="Re-apply" busy={busy}
             current="Re-apply" extra={rustTool(link.pieces?.proxy, "rmfakecloud-proxy repair")}
