@@ -914,6 +914,26 @@ fn with_recipes(f: &Shared) {
 }
 
 #[tokio::test]
+async fn a_photo_too_large_to_decode_is_left_out_and_the_recipe_still_shows() {
+    let fake = fake();
+    with_recipes(&fake);
+    fake.lock().unwrap().photo = super::recipes::png_claiming(100_000);
+    let b = Bench::start_with(fake).await;
+    let mut list = Value::Null;
+    for _ in 0..100 {
+        list = b.get("recipes").await.1;
+        if list["count"] == 2 && list["reading"] == false {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(list["recipes"][1], json!({"uid": "R1", "name": "Test pie", "rating": 3, "category": "Desserts", "photo": false}), "{list}");
+    let (code, r) = b.get("recipe/R1").await;
+    assert_eq!((code, &r["description"]), (200, &json!("A test.")));
+    assert_eq!(b.get("photo/R1?size=s").await.0, 404);
+}
+
+#[tokio::test]
 async fn the_recipes_are_read_once_and_shown_without_markup() {
     let fake = fake();
     with_recipes(&fake);
