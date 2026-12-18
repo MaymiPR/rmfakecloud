@@ -188,7 +188,7 @@ pub async fn list(board: &str) -> Result<Vec<Image>, LinkError> {
         if !answer.status().is_success() {
             return Err(LinkError::Failed(format!("reMarkable's image list answered {}", answer.status())));
         }
-        let xml = answer.text().await.map_err(|e| LinkError::Failed(format!("reMarkable's image list cannot be read: {}", e.without_url())))?;
+        let xml = crate::integrations::net::text_capped(answer, crate::integrations::net::SMALL_REPLY).await.map_err(|e| LinkError::Failed(format!("reMarkable's image list cannot be read: {e}")))?;
         out.extend(offered(&xml, board));
         token = next_token(&xml);
         if token.is_none() {

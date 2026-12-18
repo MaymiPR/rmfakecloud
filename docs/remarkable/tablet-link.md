@@ -456,15 +456,18 @@ them only on the owner's own confirmed press. None of it restarts the tablet: wh
 - `os-install SIZE SHA256` takes a reMarkable image (`remarkable-production-image-<version>-<model>-public.swu`, for
   the tablet's model, 3.22 or later) on the input. It checks first: no update waits, the other slot is free, the
   battery is at 50% or more, the updater's arguments (`/usr/lib/swupdate/conf.d/09-swupdate-args`) name the key that
-  checks an image's signature with `-k` (dispatcher 57), and there is room in `/home`. Once the image is whole it runs the tablet's own updater,
+  checks an image's signature with `-k` (dispatcher 64), and there is room in `/home`. Once the image is whole it runs the tablet's own updater,
   which checks reMarkable's signature, as a unit of its own (`homecloud-swupdate`), so a dropped link does not stop
   it, and there is no cancel. Once installed, the image boots at the next restart, whatever causes it, and that
   cannot be undone from the page. `os-done` reads how it went once it ends, and removes the image.
-- **Download** lists the images reMarkable offers for the tablet's model, 3.22 or later, from its public storage
+- **From reMarkable** lists the images reMarkable offers for the tablet's model, 3.22 or later, from its public storage
   (`remarkable-software.s3.us-east-2.amazonaws.com`), and the server downloads the one chosen from
   `dlqathbgqp3nv.cloudfront.net`, on the owner's press only. Only these two hosts are reached, over https, with their
   addresses checked as public and no redirect followed. The image is kept in the tablet's folder on the server only
-  until it is sent, at most the size the list gives and 2 GiB, and removed after. It then goes through every check
+  until it is sent, at most the size the list gives and 2 GiB, and removed after. The list gives each image's
+  checksum, its [ETag](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html): an
+  image without one is not offered, and a download whose checksum differs is removed before the install sees it.
+  It then goes through every check
   and the install below, as an uploaded image does. An image older than the running software, or any image while
   the running version is not known, needs a second confirmation that names its version, the model and the host.
 - Before it sends an image, the server reads the image's
