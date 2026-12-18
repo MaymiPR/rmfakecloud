@@ -32,14 +32,19 @@ a new code and **Remove**.
 
 1. In the web ui, open **Devices**, choose the tablet, then **Link**.
 2. Type the tablet's address: `10.11.99.1` over USB, or its address on home Wi-Fi, and choose **Connect**. The server
-   keeps the tablet's host key.
-3. Type the tablet's root password (under **Settings**, **Help**, **About**, **Copyrights and licenses**) and choose
-   **Link**. The server uses it once to write the dispatcher and its key, then checks the link with the key alone.
+   keeps the host key that answered, but trusts it only once the tablet proves itself in the next step.
+3. Over USB, type the tablet's root password (under **Settings**, **Help**, **About**, **Copyrights and licenses**)
+   and choose **Link**. The server uses it once to write the dispatcher and its key, then checks the link with the key
+   alone. Over USB the tablet is the one at the end of the cable, so the key that answered is pinned.
 
-**Check:** the tablet's page says **Linked** in green, with its software version.
+**Check:** the tablet's page says **Linked** in green, with its software version. **Manage** shows the pinned key's
+SHA256 fingerprint, the one `ssh` shows on a computer the first time it connects to the tablet.
 
-Without the password, **Use a command instead** shows one command: run it in an SSH session on the tablet, which
-writes what linking writes; the tablet's page then reads the tablet by itself. The command also shows when the tablet refuses the password.
+Over Wi-Fi the root password is never asked: someone else on the network could answer in the tablet's place. The
+dialog shows one command instead (over USB, **Use a command instead** shows it too): run it in an SSH session on the
+tablet, which writes what linking writes and a one-time code. The server's first connection must get that code back
+from the tablet before it pins the key or sends anything else; an answer without it links nothing, and **Connect**
+then makes a new command. The command also shows when the tablet refuses the password.
 
 ## Actions
 

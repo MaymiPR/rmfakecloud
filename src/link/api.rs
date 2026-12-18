@@ -156,7 +156,10 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
         "templatesFetched": !i.templates_software.is_empty(),
         "fontsFetched": !i.fonts_software.is_empty(),
         "device": device, "address": i.address, "linked": i.linked, "linkedAt": i.linked_at, "version": i.version,
-        "fingerprint": fingerprint(&i.host_key), "product": crate::product::name("remarkable", device, &i.board),
+        "fingerprint": fingerprint(&i.host_key),
+        // the root password is offered over USB only
+        "usb": super::over_usb(&i.address),
+        "product": crate::product::name("remarkable", device, &i.board),
         // made before pairing: it waits for Pair
         "unpaired": unpaired(device),
         // its dispatcher has every action; an older one does Check link and Fetch templates only
@@ -222,7 +225,8 @@ fn own_device(app: &S, admin: &Admin, device: &str) -> Result<(), Response> {
 
 /// The command to paste, when the key cannot be put on the tablet with the password.
 fn paste(app: &S, device: &str) -> Option<String> {
-    app.links.key_line(device).ok().map(|line| paste_command(&app.links.tag_id(device), &line))
+    let proof = app.links.info(device).map(|i| i.proof).filter(|p| !p.is_empty())?;
+    app.links.key_line(device).ok().map(|line| paste_command(&app.links.tag_id(device), &line, &proof))
 }
 
 async fn list(State(app): State<S>, admin: Admin) -> Response {
@@ -253,14 +257,15 @@ struct Probe {
     address: String,
 }
 
-/// First contact: the tablet's host key to confirm, what linking writes, and the command to paste instead.
+/// First contact: the key that answered (trusted only once the tablet proves itself), what linking writes, and the
+/// command to paste, which carries the one-time secret the tablet proves itself with.
 async fn probe(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(req): Json<Probe>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
     match app.links.probe(&device, &req.address).await {
         Ok(info) => {
-            audit(&admin, "first contact", &device, "host key kept to be pinned");
+            audit(&admin, "first contact", &device, "host key kept until the tablet proves itself");
             let mut body = info_of(&app, &device, &info);
             body["plan"] = json!(link_plan());
             body["pasteCommand"] = json!(paste(&app, &device));
