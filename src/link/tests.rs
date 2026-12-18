@@ -1636,6 +1636,33 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     std::fs::create_dir_all(at("home/root/xovi/exthome/appload")).unwrap();
     assert_eq!(run_with(&format!("client-file rmpaprika/icon.png {}", super::proxy::sha256(icon)), "", icon).0, Some(0));
     assert!(at("home/root/xovi/exthome/appload/rmpaprika/icon.png").exists());
+    // a piece taken off, then put back as it was before, with the interface started again and judged alone
+    let qmd = "home/root/xovi/exthome/qt-resource-rebuilder/rmobsidian-3.29.qmd";
+    assert_eq!(run("piece-del rmobsidian/rmobsidian-3.29.qmd", "").1, "homecloud-link removed rmobsidian/rmobsidian-3.29.qmd");
+    assert!(!at(qmd).exists());
+    let (code, said, log) = run("piece-back rmobsidian/rmobsidian-3.29.qmd", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link piece-back rmobsidian/rmobsidian-3.29.qmd ui=restored"), "{log}");
+    assert!(log.contains("systemctl stop xochitl.service guarded") && log.contains("systemctl start xochitl.service"), "{log}");
+    assert_eq!(std::fs::read(at(qmd)).unwrap(), entry);
+    assert_eq!(run("piece-back rmobsidian/rmobsidian-3.29.qmd", "").0, Some(4), "what was put back is not kept twice");
+    // only the link's pieces, never a config.qml
+    for name in ["rmpaprika/config.qml", "homecloud/config.qml", "../link.sh", "rmobsidian/../../.ssh/authorized_keys", "xochitl.conf"] {
+        assert_eq!(run(&format!("piece-del {name}"), "").0, Some(2), "{name}");
+        assert_eq!(run(&format!("piece-back {name}"), "").0, Some(2), "{name}");
+    }
+    // a piece that is not there is no error, and a folder that still holds other files stays
+    assert_eq!(run("piece-del rmpaprika/manifest.json", "").0, Some(0));
+    assert!(at("home/root/xovi/exthome/appload/rmpaprika/icon.png").exists());
+    // a piece that was new is removed again by piece-back
+    let manifest = b"made up manifest";
+    assert_eq!(run_with(&format!("client-file rmpaprika/manifest.json {}", super::proxy::sha256(manifest)), "", manifest).0, Some(0));
+    assert_eq!(run("piece-back rmpaprika/manifest.json", "").1, "homecloud-link piece-back rmpaprika/manifest.json ui=restored");
+    assert!(!at("home/root/xovi/exthome/appload/rmpaprika/manifest.json").exists());
+    // the last file of rMPaprika's app taken off takes its folder too
+    assert_eq!(run("piece-del rmpaprika/icon.png", "").0, Some(0));
+    assert!(!at("home/root/xovi/exthome/appload/rmpaprika").exists());
+    std::fs::create_dir_all(at("home/root/xovi/exthome/appload/rmpaprika")).unwrap();
+    std::fs::write(at("home/root/xovi/exthome/appload/rmpaprika/icon.png"), icon).unwrap();
     // what is installed: the sum of each client's main file, or none
     assert_eq!(run("clients", "").1, format!("homecloud-link clients {} none none", super::proxy::sha256(entry)));
     // what of each piece is there, by name
@@ -3041,7 +3068,7 @@ const ACTION_WORDS: &[(&str, u8, u8, &str)] = &[
     ("installer", 1, 1, "837fef38dacebf196b0ff012b59c10440f3ff23a2270d7c70b4f01aa6a608535"), ("token", 0, 0, ""),
     ("installed", 0, 0, ""), ("proxy", 1, 1, "http://192.0.2.10:3000"), ("tripletap-file", 2, 2, "main.sh"),
     ("tripletap", 1, 1, "v1.1.1"), ("tripletap-version", 0, 0, ""), ("client-file", 1, 2, "rmpaprika/config.qml"),
-    ("client-remove", 1, 1, "rmobsidian/archive-cloud.svg"), ("converter-remove", 0, 0, ""), ("updates", 1, 1, "on"),
+    ("client-remove", 1, 1, "rmobsidian/archive-cloud.svg"), ("converter-remove", 0, 0, ""), ("piece-del", 1, 1, "homecloud-3.29.qmd"), ("piece-back", 1, 1, "homecloud-3.29.qmd"), ("updates", 1, 1, "on"),
     ("tailnet-ssh", 1, 1, "state"), ("os-state", 0, 0, ""), ("os-check", 1, 1, "2"), ("os-install", 1, 2, "1024"),
     ("os-done", 0, 0, ""), ("os-switch", 1, 2, "2"), ("files-list", 0, 0, ""), ("files-get", 0, 0, ""),
     ("files-put", 1, 2, "1"), ("files-mkdir", 0, 0, ""), ("files-rename", 0, 0, ""), ("files-delete", 0, 0, ""),

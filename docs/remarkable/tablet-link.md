@@ -443,6 +443,18 @@ of the web ui:
 
 Vellum's output comes back as it is, and its last line says Vellum's exit code and whether the interface runs.
 
+The link's own pieces (the Home cloud and pairing patches, rMObsidian's menu entry, rMPaprika's app, sidebar entry
+and `rmpaprika.qml`, and the converter's files) are optional items of the package manager from dispatcher 59:
+
+- `patch` and `client-file` write a piece, and keep the file it replaces, or a note that there was none, in
+  `/home/root/.vellum/state/homecloud-before.pieces/` (`/home/root/.config/homecloud/before/` without Vellum). The
+  converter's program is not kept: the interface does not load it.
+- `piece-del NAME` takes one piece off: its file where `client-file` writes it and its `.old` copy, kept first in
+  the same way. rMPaprika's folders go only when nothing else is left in them. A piece that is not there is not an
+  error, and a `config.qml` is never one.
+- `piece-back NAME` puts the kept file back, or removes the piece when there was none, then starts the interface
+  without the mods under the guard and judges it alone: its line ends `ui=restored` or `ui=down`.
+
 ## What is kept, and where
 
 | On the tablet | What it is |

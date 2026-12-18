@@ -34,7 +34,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=58
+dispatcher=59
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -190,6 +190,35 @@ keep_old() {
         echo "$n $1" >> "$trial/list"
     else
         echo "- $1" >> "$trial/list"
+    fi
+}
+# where a piece of the link lives on the tablet, by the name patch or client-file writes it under (a config.qml is
+# not a piece): nothing for any other name
+piece_path() {
+    case $1 in
+        homecloud-3.29.qmd | pairing-3.29.qmd) echo "$xovi/$1" ;;
+        rmobsidian/rmobsidian-3.29.qmd | rmpaprika/rmpaprika-sidebar-3.29.qmd) echo "$xovi/${1#*/}" ;;
+        rmpaprika/manifest.json | rmpaprika/icon.png | rmpaprika/resources.rcc) echo "$appload/$1" ;;
+        rmpaprika/rmpaprika.qml) echo "/home/root/.local/share/$1" ;;
+        rm-convert/rm-convert) echo /home/root/rm-convert/rm-convert ;;
+        rm-convert/rm-convert.sh) echo /home/root/xovi/scripts/post-start/rm-convert.sh ;;
+        rm-convert/rm-convert-3.29.qmd) echo "$xovi/rm-convert-3.29.qmd" ;;
+        *) return 1 ;;
+    esac
+}
+# a piece the interface loads, as it was before a change: its file kept, or a note that there was none, for piece-back.
+# The converter's program is not kept: the interface does not load it
+before=$vellum/state/homecloud-before.pieces
+[ -d "$vellum/state" ] || before=/home/root/.config/homecloud/before
+keep_before() {
+    [ "$1" = rm-convert/rm-convert ] && return 0
+    k="$before/$(echo "$1" | tr / _)"
+    mkdir -p "$before"
+    rm -f "$k" "$k.none"
+    if [ -f "$2" ]; then
+        cp -p "$2" "$k" || { echo "homecloud-link: $2 could not be kept for piece-back, so it was not changed" >&2; exit 4; }
+    else
+        : >"$k.none"
     fi
 }
 # the kept files back where they were, and the new ones that had none removed
@@ -389,7 +418,8 @@ case $action in
         replaced-list | swap-finish | conf-read | system | pieces | configs | vellum-state | clients | guard | \
         steady | restart | unlink) least=0 most=0 ;;
     code | installer | proxy | tripletap | client-remove | updates | tailnet-ssh | os-check | replaced-restore | \
-        conf-restore | vellum-add | vellum-del | vellum-upgrade | trial | dispatcher-put) least=1 most=1 ;;
+        conf-restore | vellum-add | vellum-del | vellum-upgrade | trial | dispatcher-put | piece-del | \
+        piece-back) least=1 most=1 ;;
     patch | client-file | os-install | os-switch | files-put) least=1 most=2 ;;
     tripletap-file | restore | conf-set) least=2 most=2 ;;
     *) echo "homecloud-link: not an action of the link" >&2; exit 2 ;;
@@ -476,6 +506,7 @@ case $action in
         [ -d "$xovi" ] || { echo "homecloud-link: xovi with qt-resource-rebuilder is not installed" >&2; exit 1; }
         receive "$xovi/$arg" 1048576 "$want"
         keep_old "$xovi/$arg"
+        keep_before "$arg" "$xovi/$arg"
         mv "$xovi/$arg.homecloud" "$xovi/$arg"
         echo "homecloud-link written $xovi/$arg"
         ;;
@@ -614,16 +645,11 @@ case $action in
     client-file)
         # one file of the integrations' tablet clients (rMObsidian's menu entry, rMPaprika's app and sidebar entry), or
         # the cloud patches' own config.qml, from the input, at most 1 MB, into its one place under /home/root
+        # rm-convert, the converter: its program (at most 32 MB), xovi's start hook and the Convert entry
         case $arg in
-            rmobsidian/rmobsidian-3.29.qmd | rmpaprika/rmpaprika-sidebar-3.29.qmd) to=$xovi/${arg#*/} ;;
+            homecloud-3.29.qmd | pairing-3.29.qmd) echo "homecloud-link: not a file of the integrations" >&2; exit 2 ;;
             rmobsidian/config.qml | rmpaprika/config.qml | homecloud/config.qml) to=/home/root/.config/$arg ;;
-            rmpaprika/manifest.json | rmpaprika/icon.png | rmpaprika/resources.rcc) to=$appload/$arg ;;
-            rmpaprika/rmpaprika.qml) to=/home/root/.local/share/$arg ;;
-            # rm-convert, the converter: its program (at most 32 MB), xovi's start hook and the Convert entry
-            rm-convert/rm-convert) to=/home/root/rm-convert/rm-convert ;;
-            rm-convert/rm-convert.sh) to=/home/root/xovi/scripts/post-start/rm-convert.sh ;;
-            rm-convert/rm-convert-3.29.qmd) to=$xovi/rm-convert-3.29.qmd ;;
-            *) echo "homecloud-link: not a file of the integrations" >&2; exit 2 ;;
+            *) to=$(piece_path "$arg") || { echo "homecloud-link: not a file of the integrations" >&2; exit 2; } ;;
         esac
         most=1048576
         [ "$arg" = rm-convert/rm-convert ] && most=33554432
@@ -640,7 +666,10 @@ case $action in
         esac
         case $arg in
             */config.qml) ;;
-            *) keep_old "$to" ;;
+            *)
+                keep_old "$to"
+                keep_before "$arg" "$to"
+                ;;
         esac
         mv "$to.homecloud" "$to"
         echo "homecloud-link written $to"
@@ -662,6 +691,40 @@ case $action in
             *) echo "homecloud-link: not a file the link removes" >&2; exit 2 ;;
         esac
         echo "homecloud-link removed $arg"
+        ;;
+    piece-del)
+        # one piece of the link taken off: its file where patch or client-file writes it, and its kept .old copy;
+        # rMPaprika's folders go only when nothing else is left in them. A piece that is not there is not an error
+        to=$(piece_path "$arg") || { echo "homecloud-link: not a piece of the link" >&2; exit 2; }
+        keep_before "$arg" "$to"
+        rm -f "$to" "$to.old"
+        case $arg in
+            rmpaprika/manifest.json | rmpaprika/icon.png | rmpaprika/resources.rcc | rmpaprika/rmpaprika.qml)
+                rmdir "$appload/rmpaprika" /home/root/.local/share/rmpaprika 2>/dev/null
+                ;;
+        esac
+        echo "homecloud-link removed $arg"
+        ;;
+    piece-back)
+        # a piece put back as it was before the last patch, client-file or piece-del changed it (or removed when it
+        # was not there), then the interface started without the mods and judged alone, under the guard
+        to=$(piece_path "$arg") || { echo "homecloud-link: not a piece of the link" >&2; exit 2; }
+        k="$before/$(echo "$arg" | tr / _)"
+        [ -f "$k" ] || [ -f "$k.none" ] || { echo "homecloud-link: nothing of $arg was kept to put back" >&2; exit 4; }
+        guard
+        stop_ui
+        if [ -f "$k" ]; then
+            mkdir -p "${to%/*}"
+            { cp -p "$k" "$to.homecloud" && mv -f "$to.homecloud" "$to"; } || { echo "homecloud-link: $arg could not be put back" >&2; exit 4; }
+        else
+            rm -f "$to"
+        fi
+        rm -f "$k" "$k.none"
+        reset
+        systemctl start xochitl.service
+        started_ui
+        if settle ui; then ui=restored; else ui=down; fi
+        echo "homecloud-link piece-back $arg ui=$ui"
         ;;
     converter-remove)
         # rm-convert taken off: the Convert entry, the start hook and the program, then its unit stopped; the
