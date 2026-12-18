@@ -194,25 +194,37 @@ pub fn verify(file: &[u8], key_name: &str, key_pem: &str) -> Result<Vec<Package>
     Ok(parse(&text))
 }
 
+/// A download read as it arrives, at most `cap` bytes and one minute in all: a larger answer is refused before it
+/// is held whole.
+pub(crate) async fn read_capped(url: &str, cap: usize) -> anyhow::Result<Vec<u8>> {
+    let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(60)).build()?;
+    let mut resp = http.get(url).send().await?.error_for_status()?;
+    if resp.content_length().is_some_and(|n| n > cap as u64) {
+        anyhow::bail!("the answer is larger than {cap} bytes");
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if body.len() + chunk.len() > cap {
+            anyhow::bail!("the answer is larger than {cap} bytes");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 /// The architecture's index from Vellum, verified; the bytes are answered too, to be kept as they came.
 pub async fn fetch(base: &str, arch: &str, key: (&str, &str)) -> Result<(Vec<u8>, Vec<Package>), String> {
     if !matches!(arch, "aarch64" | "armv7") {
         return Err(format!("Vellum has no packages for {arch}"));
     }
     let url = format!("{}/{arch}/APKINDEX.tar.gz", base.trim_end_matches('/'));
-    let body = async {
-        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(60)).build()?;
-        let resp = http.get(&url).send().await?.error_for_status()?;
-        resp.bytes().await
-    }
-    .await
-    .map_err(|e| {
-        tracing::warn!("package manager: the index of {arch}: {e}");
+    let body = read_capped(&url, LARGEST).await.map_err(|e| {
+        tracing::warn!("package manager: the index of {arch}: {e:#}");
         "this server could not download Vellum's package index: try again later".to_string()
     })?;
     let packages = verify(&body, key.0, key.1)?;
     if packages.is_empty() {
         return Err("Vellum's package index is empty".into());
     }
-    Ok((body.to_vec(), packages))
+    Ok((body, packages))
 }
