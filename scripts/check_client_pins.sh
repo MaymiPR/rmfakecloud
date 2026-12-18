@@ -19,6 +19,7 @@ done
 sum=$(value RMOBSIDIAN sha256)
 file=$(value RMOBSIDIAN file)
 version=$(value RMPAPRIKA version)
+tag=$(value RMPAPRIKA tag)
 if [ -z "$ref" ] || [ -z "$sum" ] || [ -z "$file" ] || [ -z "$version" ]; then
     echo "FAIL: could not read the pins from $js"
     exit 1
@@ -32,6 +33,12 @@ fi
 rust=$(sed -n 's/^pub const RMPAPRIKA_VERSION: &str = "\([^"]*\)";$/\1/p' src/tablet.rs)
 if [ "$rust" != "$version" ]; then
     echo "FAIL: src/tablet.rs offers rMPaprika ${rust:-of no version}, $js offers $version"
+    exit 1
+fi
+# the release's tag: the version, with a leading v after 1.0.0-rc.1, and the same in both places
+rusttag=$(sed -n 's/^pub const RMPAPRIKA_TAG: &str = "\([^"]*\)";$/\1/p' src/tablet.rs)
+if [ -z "$tag" ] || [ "$rusttag" != "$tag" ] || [ "${tag#v}" != "$version" ]; then
+    echo "FAIL: rMPaprika $version has the tag ${tag:-(none)} in $js and ${rusttag:-(none)} in src/tablet.rs"
     exit 1
 fi
 tmp=$(mktemp -d)
@@ -58,7 +65,7 @@ fi
 # the release has a sidebar package exactly when src/tablet.rs says it has (RMPAPRIKA_SIDEBAR): the server fetches it
 # only then, and a missing one would be a warning at every start
 sidebar=$(sed -n 's/^pub const RMPAPRIKA_SIDEBAR: bool = \(true\|false\);$/\1/p' src/tablet.rs)
-surl="https://github.com/MaymiPR/rMPaprika/releases/download/$version/rmpaprika-$version-sidebar.zip"
+surl="https://github.com/MaymiPR/rMPaprika/releases/download/$tag/rmpaprika-$version-sidebar.zip"
 scode=$(curl -sSL -o /dev/null -w '%{http_code}' --retry 3 "$surl" || true)
 case "$sidebar:$scode" in
     true:200) echo "ok   $surl" ;;
@@ -67,7 +74,7 @@ case "$sidebar:$scode" in
     false:200) echo "FAIL rMPaprika $version has a sidebar package: set RMPAPRIKA_SIDEBAR in src/tablet.rs"; rc=1 ;;
     *) echo "FAIL $surl answers $scode, and src/tablet.rs says ${sidebar:-nothing}"; rc=1 ;;
 esac
-zip="https://github.com/MaymiPR/rMPaprika/releases/download/$version/rmpaprika-$version-remarkable.zip"
+zip="https://github.com/MaymiPR/rMPaprika/releases/download/$tag/rmpaprika-$version-remarkable.zip"
 # the tablet link installs the same zip (src/link/clients.rs), pinned by its sha256
 zsum=$(sed -n 's/^pub const RMPAPRIKA_ZIP_SHA256: &str = "\([0-9a-f]\{64\}\)";$/\1/p' src/link/clients.rs)
 if curl -fsSL --retry 3 --retry-all-errors -o "$tmp/app.zip" "$zip"; then
