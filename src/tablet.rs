@@ -19,6 +19,14 @@ pub(crate) const PATCHES: &[(&str, &str)] = &[("homecloud-3.29.qmd", include_str
 /// The rMPaprika release whose sidebar entry the script offers: `RMPAPRIKA.version` of ui/src/ui/clientFiles.js
 /// (scripts/check_client_pins.sh checks that they agree).
 pub const RMPAPRIKA_VERSION: &str = "1.0.0-rc.1";
+/// That release's tag: `RMPAPRIKA.tag` of ui/src/ui/clientFiles.js. rMPaprika's tags have a leading `v` after
+/// 1.0.0-rc.1, whose tag is the bare version; the files of a release are named by the version either way.
+pub const RMPAPRIKA_TAG: &str = "1.0.0-rc.1";
+
+/// Where a release of rMPaprika holds one of its packages (`remarkable` or `sidebar`).
+pub(crate) fn rmpaprika_asset(tag: &str, version: &str, package: &str) -> String {
+    format!("https://github.com/MaymiPR/rMPaprika/releases/download/{tag}/rmpaprika-{version}-{package}.zip")
+}
 /// Whether that release has a sidebar package (`rmpaprika-<version>-sidebar.zip`): 1.0.0-rc.1 has none, so the entry
 /// is not fetched, and the app needs AppLoad on the tablet. scripts/check_client_pins.sh checks it against the release.
 pub const RMPAPRIKA_SIDEBAR: bool = false;
@@ -78,7 +86,7 @@ pub fn preload_sidebar(parts: Parts) {
 }
 
 async fn fetch_sidebar(version: &str) -> anyhow::Result<Parts> {
-    let url = format!("https://github.com/MaymiPR/rMPaprika/releases/download/{version}/rmpaprika-{version}-sidebar.zip");
+    let url = rmpaprika_asset(RMPAPRIKA_TAG, version, "sidebar");
     let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(20)).build()?;
     let body = http.get(&url).send().await?.error_for_status()?.bytes().await?;
     anyhow::ensure!(body.len() <= 4 << 20, "{url} is larger than a sidebar package");
@@ -166,6 +174,16 @@ fn setup(server: &str, sidebar: Option<&Parts>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A release's packages are under its tag and named by its version: the tag is the bare version for 1.0.0-rc.1
+    /// and has a leading v after it.
+    #[test]
+    fn a_package_is_under_the_tag_and_named_by_the_version() {
+        assert_eq!(rmpaprika_asset("1.0.0-rc.1", "1.0.0-rc.1", "remarkable"), "https://github.com/MaymiPR/rMPaprika/releases/download/1.0.0-rc.1/rmpaprika-1.0.0-rc.1-remarkable.zip");
+        assert_eq!(rmpaprika_asset("v1.0.0", "1.0.0", "sidebar"), "https://github.com/MaymiPR/rMPaprika/releases/download/v1.0.0/rmpaprika-1.0.0-sidebar.zip");
+        // the pinned tag is its version, with or without the v
+        assert_eq!(RMPAPRIKA_TAG.trim_start_matches('v'), RMPAPRIKA_VERSION);
+    }
 
     /// The braces of a patch, outside its strings and comments: each opened one is closed, and none closes before it
     /// opens. One brace too many ends a directive early, and qmldiff then drops the whole file when it loads.
