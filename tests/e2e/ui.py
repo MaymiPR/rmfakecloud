@@ -911,6 +911,27 @@ with sync_playwright() as p:
     for r in ["**/actions/stock-start", "**/actions/rebuild-hashtable", "**/actions/sleep-screen-reset", "**/sleep-screen"]:
         page.unroute(r)
     shot("tablet-interface")
+    # Tools, Keep awake: off unless the server says so; on, it waits for the first poke and says what it costs;
+    # on but not reaching the tablet, its line says why and the switch can still turn it off
+    mine["keepAwake"] = {"on": False, "awake": False, "at": 0, "pen": "", "error": ""}
+    tools = folder("Tools")
+    awake_row = tools.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^Keep awake$")))
+    awake_switch = awake_row.get_by_role("switch", name="Keep awake")
+    check(not awake_switch.is_checked() and "The tablet does not go to sleep. Uses more battery. No sleep screen, so no passcode prompt." in awake_row.inner_text(), "Keep awake is off, with what it does and what it costs")
+    sets, polls = [], []
+    page.route("**/keep-awake", lambda r: (sets.append(r.request.post_data), r.fulfill(status=200, content_type="application/json", body=json.dumps({"on": json.loads(r.request.post_data)["on"], "awake": False, "at": 0, "pen": "", "error": ""}))) if r.request.method == "PUT"
+               else (polls.append(1), r.fulfill(status=200, content_type="application/json", body=json.dumps({"on": True, "awake": True, "at": 1, "pen": "event2", "error": ""}))))
+    awake_switch.click()
+    page.wait_for_function("() => [...document.querySelectorAll('[role=switch]')].some((s) => s.getAttribute('aria-label') === 'Keep awake' && s.checked && !s.disabled)", timeout=10000)
+    check(sets == ['{"on":true}'] and len(polls) >= 1 and awake_switch.is_checked(), "on: one request, then read back until the tablet is awake: %s %s" % (sets, polls))
+    awake_switch.click()
+    page.wait_for_function("() => [...document.querySelectorAll('[role=switch]')].some((s) => s.getAttribute('aria-label') === 'Keep awake' && !s.checked && !s.disabled)", timeout=10000)
+    check(sets[-1] == '{"on":false}', "off is one request, with nothing read after it: %s" % sets)
+    page.unroute("**/keep-awake")
+    mine["keepAwake"] = {"on": True, "awake": False, "at": 0, "pen": "", "error": "The tablet is not reachable: wake it, then try again."}
+    page.get_by_text("Not awake now: The tablet is not reachable").wait_for(timeout=20000)
+    check(awake_switch.is_checked() and awake_switch.is_enabled(), "on but not awake: the line says why, and the switch can turn it off")
+    del mine["keepAwake"]
     # Tools: the system partition mods' Re-enable, xovi's Debug, and Uninstall Vellum, whose button names what goes
     tools = folder("Tools")
     check(all(tools.locator(".ob-row", has_text=n).count() == 1 for n in ["System partition mods", "xovi-extensions", "Vellum"]), "Tools has Re-enable, Debug and Uninstall where the tablet has Vellum and xovi")
