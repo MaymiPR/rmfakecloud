@@ -696,6 +696,26 @@ async fn the_client_signs_in_again_and_tries_a_failing_request_again() {
     assert!(matches!(nowhere.status().await, Err(Error::Other(m)) if m.starts_with("no answer from Paprika")));
 }
 
+/// An answer that never ends, with no length given: the client stops at its cap instead of reading it all.
+#[tokio::test]
+async fn an_endless_answer_is_cut_off_at_the_cap() {
+    let endless = || {
+        let chunk = bytes::Bytes::from(vec![b' '; 64 << 10]);
+        axum::body::Body::from_stream(futures::stream::repeat_with(move || Ok::<_, std::io::Error>(chunk.clone())))
+    };
+    let app = axum::Router::new().route("/api/v2/sync/groceries/", get(move || async move { endless() })).route("/photo", get(move || async move { endless() }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("session"), "session-1").unwrap();
+    let c = Client::new(&format!("{host}/api"), "cook@example.com", PASSWORD, Some(dir.path().join("session")));
+    let list = tokio::time::timeout(Duration::from_secs(30), c.part("groceries")).await.expect("the client stops reading");
+    assert!(matches!(list, Err(Error::Other(m)) if m.contains("larger than 32 MB")));
+    let photo = tokio::time::timeout(Duration::from_secs(30), c.photo(&format!("{host}/photo"))).await.expect("the photo stops too");
+    assert!(matches!(photo, Err(Error::Other(m)) if m.contains("larger than 20 MB")));
+}
+
 #[test]
 fn changes_not_sent_yet_survive_a_restart() {
     let dir = tempfile::tempdir().unwrap();
