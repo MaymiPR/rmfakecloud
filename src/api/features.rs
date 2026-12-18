@@ -29,6 +29,9 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/documents/{id}/archive", post(archive_document))
         .route("/ui/api/documents/{id}/share", post(share_document))
         .route("/ui/api/shares", get(shares))
+        .route("/ui/api/root/held", get(root_held))
+        .route("/ui/api/root/held/allow", post(root_held_allow))
+        .route("/ui/api/root/held/keep", post(root_held_keep))
         .route("/ui/api/sharetargets", get(share_targets))
         .route("/ui/api/admin/logs", get(logs))
         .route("/ui/api/search", get(search_text))
@@ -133,8 +136,11 @@ async fn remove_device(State(app): State<S>, web: Web, Path(id): Path<String>) -
         return err500(e);
     }
     match app.db.remove_device(&web.uid, &id) {
-        Ok(_) => {
-            app.links.drop_cloud_token(&id);
+        Ok(removed) => {
+            // the tablet's Home cloud token goes only with a device of this account
+            if removed || app.links.info(&id).is_some_and(|i| i.cloud_uid == web.uid) {
+                app.links.drop_cloud_token(&id);
+            }
             app.events.publish(&web.uid, "device.unpaired", json!({ "device": id }));
             status(StatusCode::OK)
         }
@@ -236,6 +242,41 @@ async fn share_document(State(app): State<S>, web: Web, Path(id): Path<String>, 
             status(StatusCode::OK)
         }
         Ok(Err(e)) => bad_req(e),
+        Err(e) => err500(e),
+    }
+}
+
+/// A root one of the account's devices sent that would take away nearly every document, waiting for the owner:
+/// `{"held": null}`, or `{"held": {"before": N, "after": M, "since": "<RFC 3339>"}}` (documents outside the trash).
+async fn root_held(State(app): State<S>, web: Web) -> Response {
+    match app.st.held_root(&web.uid) {
+        Ok(Some((_, before, after, since))) => Json(json!({"held": {"before": before, "after": after, "since": since}})).into_response(),
+        Ok(None) => Json(json!({"held": null})).into_response(),
+        Err(e) => err500(e),
+    }
+}
+
+/// The owner takes the held root: it becomes the current root and every device syncs it.
+async fn root_held_allow(State(app): State<S>, web: Web) -> Response {
+    let Ok(Some((hash, before, after, _))) = app.st.held_root(&web.uid) else { return bad_req("no root waits") };
+    let _w = app.hub.writing(&web.uid);
+    match app.st.set_root(&web.uid, &hash) {
+        Ok(generation) => {
+            tracing::info!("{} took the held root: {after} of {before} documents", web.uid);
+            app.hub.notify_sync(&web.uid, "root");
+            Json(json!({"generation": generation})).into_response()
+        }
+        Err(e) => err500(e),
+    }
+}
+
+/// The owner keeps the library as it is: the held root is forgotten.
+async fn root_held_keep(State(app): State<S>, web: Web) -> Response {
+    match app.st.discard_held_root(&web.uid) {
+        Ok(()) => {
+            tracing::info!("{} kept the library; the held root is forgotten", web.uid);
+            status(StatusCode::OK)
+        }
         Err(e) => err500(e),
     }
 }
@@ -425,5 +466,67 @@ mod sharing_tests {
         // an administrator gets past the switch to the document itself
         let r = share_document(State(app.clone()), web("alice", true), Path("doc".into()), Bytes::from(r#"{"userid":"bob"}"#)).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+#[cfg(test)]
+mod root_tests {
+    use super::*;
+
+    /// The web page learns that a root waits, and the owner takes it or keeps the library.
+    #[tokio::test]
+    async fn the_owner_answers_a_held_root_from_the_web_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        for i in 0..5 {
+            let tmp = app.st.temp_path("u").unwrap();
+            std::fs::write(&tmp, format!("%PDF {i}")).unwrap();
+            app.st.create_blob_document("u", &format!("{i}.pdf"), "", &tmp).unwrap();
+        }
+        let (full, _) = app.st.read_root("u").unwrap();
+        let (bytes, empty) = rmapi::sync::Index::serialize(rmapi::sync::Schema::V3, &mut []).unwrap();
+        app.st.store_blob("u", &empty, &bytes).unwrap();
+        let web = || Web { uid: "u".into(), browser_id: "b".into(), admin: false, sync15: true };
+        let body = |r: Response| async { serde_json::from_slice::<serde_json::Value>(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap() };
+        assert_eq!(body(root_held(State(app.clone()), web()).await).await, json!({"held": null}));
+        assert!(app.st.check_device_root("u", &empty).is_err());
+        let held = body(root_held(State(app.clone()), web()).await).await;
+        assert_eq!((held["held"]["before"].as_u64(), held["held"]["after"].as_u64()), (Some(5), Some(0)));
+        // keeping the library forgets it; taking it makes it the root
+        assert_eq!(root_held_keep(State(app.clone()), web()).await.status(), StatusCode::OK);
+        assert_eq!(app.st.read_root("u").unwrap().0, full);
+        assert_eq!(body(root_held(State(app.clone()), web()).await).await, json!({"held": null}));
+        assert_eq!(root_held_allow(State(app.clone()), web()).await.status(), StatusCode::BAD_REQUEST);
+        assert!(app.st.check_device_root("u", &empty).is_err());
+        assert_eq!(root_held_allow(State(app.clone()), web()).await.status(), StatusCode::OK);
+        assert_eq!(app.st.read_root("u").unwrap().0, empty);
+    }
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+
+    /// Removing a device keeps the tablet link's Home cloud token unless the device is the caller's.
+    #[tokio::test]
+    async fn a_device_of_another_account_keeps_its_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        for id in ["alice", "bob"] {
+            app.st.update_user(&crate::user::User::new(id, "CHANGE_ME").unwrap()).unwrap();
+        }
+        app.db.device_paired("alice", "tablet1", "reMarkable").unwrap();
+        let link = crate::link::LinkInfo { cloud_token: "CHANGE_ME".into(), cloud_uid: "alice".into(), ..Default::default() };
+        std::fs::create_dir_all(dir.path().join("tablets/tablet1")).unwrap();
+        app.links.save("tablet1", &link).unwrap();
+        let web = |uid: &str| Web { uid: uid.into(), browser_id: "b".into(), admin: false, sync15: true };
+        assert_eq!(remove_device(State(app.clone()), web("bob"), Path("tablet1".into())).await.status(), StatusCode::OK);
+        assert_eq!(app.links.info("tablet1").unwrap().cloud_token, "CHANGE_ME", "another account's removal leaves the token");
+        assert_eq!(remove_device(State(app.clone()), web("alice"), Path("tablet1".into())).await.status(), StatusCode::OK);
+        assert!(app.links.info("tablet1").unwrap().cloud_token.is_empty(), "the owner's removal drops it");
     }
 }

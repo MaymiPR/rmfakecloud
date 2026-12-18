@@ -34,7 +34,8 @@ server {
 }
 ```
 
-Set `STORAGE_URL=https://rmfakecloud.example.com`, `RM_HTTPS_COOKIE=1` and `RM_TRUST_PROXY=1` for the server, and
+Set `STORAGE_URL=https://rmfakecloud.example.com`, `RM_HTTPS_COOKIE=1` and `RM_TRUST_PROXY=1` for the server (and `RM_TRUSTED_PROXIES` with the proxy's
+address when it is not on the same machine or a private network), and
 close port 3000 to everything but nginx.
 
 **Check:** `https://rmfakecloud.example.com` shows the sign-in page, and the web ui's list updates by itself when the

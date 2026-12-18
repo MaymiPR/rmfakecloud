@@ -114,8 +114,9 @@ function SetupCommands({ code }) {
   );
 }
 
-// The tablet link: this server's own SSH key on the tablet, limited to the link's actions. The address first, then
-// the root password, used once; a command to paste on the tablet is there for when the password is not at hand.
+// The tablet link: this server's own SSH key on the tablet, limited to the link's actions. The address first; then,
+// over USB, the root password, used once, or anywhere the command to paste on the tablet, which proves to the server
+// that the tablet that answered is the one it ran on. Over Wi-Fi the password is never asked.
 function LinkDialog({ device, title, steps, onClose, onLinked }) {
   const [address, setAddress] = useState("");
   const [probed, setProbed] = useState(null);
@@ -146,7 +147,8 @@ function LinkDialog({ device, title, steps, onClose, onLinked }) {
     done(await apiService.linkTablet(device.id, pw));
   });
   const check = () => run(async () => done(await apiService.checkTablet(device.id)));
-  const step = !probed ? "address" : paste ? "paste" : "password";
+  const step = !probed ? "address" : paste || !probed.usb ? "paste" : "password";
+  const command = paste || probed?.pasteCommand;
   const submit = { address: probe, password: link, paste: check }[step];
   const primary = { address: ["Connect", !address.trim()], password: ["Link", !password], paste: ["Check link", false] }[step];
   const footer = <>
@@ -172,16 +174,18 @@ function LinkDialog({ device, title, steps, onClose, onLinked }) {
             <small>On the tablet: Settings, Help, About, Copyrights and licenses. Used once.</small>
           </label>
           <button type="button" className="btn quiet small" onClick={() => setPaste(probed.pasteCommand)}>Use a command instead</button>
+          {probed.fingerprint && <p><small>The tablet's key: <code>{probed.fingerprint}</code></small></p>}
         </>
       )}
       {step === "paste" && (
         <>
           <div className="paste-head">
-            <button type="button" className="btn quiet small" onClick={() => { setPaste(null); setError(null); }}><Icon name="left" />Back</button>
-            <button type="button" className="btn small" onClick={() => copy(paste)}>Copy</button>
+            <button type="button" className="btn quiet small" onClick={() => { if (probed.usb) setPaste(null); else setProbed(null); setError(null); }}><Icon name="left" />Back</button>
+            <button type="button" className="btn small" disabled={!command} onClick={() => copy(command)}>Copy</button>
           </div>
-          <p>Run this on the tablet over SSH (<code>ssh root@{address.trim()}</code>), then check the link.</p>
-          <pre className="paste-command" aria-label="Command that links the tablet">{paste}</pre>
+          {!probed.usb && <p>Over Wi-Fi the root password is not used. Plug in the USB cable and connect to 10.11.99.1, or run this command on the tablet.</p>}
+          <p>Run it on the tablet over SSH (<code>ssh root@{address.trim()}</code>), then check the link. It holds a one-time code the tablet gives back, so the link is made only with the tablet it ran on.</p>
+          {command && <pre className="paste-command" aria-label="Command that links the tablet">{command}</pre>}
         </>
       )}
       {error && <div className="notice error" role="alert">{error}</div>}
@@ -739,6 +743,11 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
               <StateRow name="Over Tailscale" desc={link.tailnet ? "Reached at its Tailscale address too, when it is away from home." : "Reach the tablet away from home, through Tailscale on the tablet."}>
                 <button className="btn" disabled={busy} onClick={() => switchTailnet(!link.tailnet)}>{link.tailnet ? "Turn off" : "Turn on"}</button>
               </StateRow>
+            )}
+            {admin && link && link.fingerprint && (
+              <div className="ob-row">
+                <span className="ob-row-text"><strong>Tablet's key</strong><small><code aria-label="The tablet's key">{link.fingerprint}</code></small></span>
+              </div>
             )}
             {admin && link && (
               <StateRow name="Unlink" desc="Takes this server's key off the tablet. Syncing goes on.">
