@@ -2556,6 +2556,45 @@ h1 .ig-dot {
   align-items: center;
   gap: 6px;
 }
+/* a package's preview: its facts, then a table of its versions */
+dialog.sheet.wide {
+  width: min(40rem, calc(100vw - 2rem));
+}
+.state-lead {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex: none;
+  min-width: 3.5rem;
+}
+.mods-open {
+  font: inherit;
+  font-weight: 600;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mods-open:hover,
+.mods-open:focus-visible {
+  text-decoration: underline;
+}
+.mods-preview table {
+  width: 100%;
+  margin-bottom: 0.9rem;
+}
+.mods-preview th {
+  width: 10rem;
+  text-align: left;
+  font-weight: normal;
+  color: var(--ink-soft);
+}
+.mods-preview .links {
+  display: flex;
+  gap: 1rem;
+}
 .mods-pick.remove {
   accent-color: var(--danger);
 }

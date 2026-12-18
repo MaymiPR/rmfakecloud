@@ -172,6 +172,25 @@ fn check_os_says_what_works_on_other_software() {
 }
 
 #[test]
+fn a_preview_lists_every_version_with_what_it_needs_of_the_tablet() {
+    let p = packages();
+    let s = tablet::parse(&state_text(&appload_stack(), &["appload"], &[])).unwrap();
+    let v = Manager::versions(&p, &s, "appload").unwrap();
+    let row = |i: usize, k: &str| v[i][k].clone();
+    assert_eq!((row(0, "version"), row(1, "version")), (json!("0.6.0-r2"), json!("0.5.3-r3")), "newest first");
+    assert_eq!(row(0, "os"), json!("3.28 or later and before 3.30"));
+    assert_eq!((row(0, "fits"), row(0, "why")), (json!(true), json!("")));
+    assert_eq!(row(1, "fits"), json!(false));
+    assert!(row(1, "why").as_str().unwrap().starts_with("needs software 3.26 or later and before 3.28"), "{}", v[1]);
+    assert_eq!((row(0, "size"), row(0, "built")), (json!(4400000), json!(1794954414)));
+    // a model it is not for, in words
+    let b = Manager::versions(&p, &s, "big-screen-mod").unwrap();
+    assert_eq!((b[0]["models"].clone(), b[0]["notModels"].clone()), (json!([]), json!(["Paper Pro Move"])));
+    assert_eq!(b[0]["fits"], json!(false));
+    assert!(Manager::versions(&p, &s, "not-in-the-index").is_none());
+}
+
+#[test]
 fn a_removal_takes_what_needs_it_first() {
     let p = packages();
     let w = world_of(&p, "3.29.1.0", &appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);
@@ -863,9 +882,11 @@ fn the_items_list_says_their_state() {
 fn the_filters_are_read_from_the_metadata() {
     let data = br#"{"generated": "x", "packages": {
         "battery-percentage": {
-            "1.10.0-r0": {"categories": ["ui", "utilities"], "upstream_author": "someone", "status": "maintained", "released": "2026-11-17T22:59:31Z", "first_released": "2026-01-27T18:18:23Z"},
+            "1.10.0-r0": {"categories": ["ui", "utilities"], "upstream_author": "someone", "status": "maintained", "released": "2026-11-17T22:59:31Z", "first_released": "2026-01-27T18:18:23Z",
+                "maintainer": "Example Keeper <keeper@example.com>", "donateurl": "https://example.com/give"},
             "1.9.0-r0": {"categories": ["ui"], "upstream_author": "old name", "status": "unmaintained", "released": "2026-01-27T18:18:23Z"}},
-        "odd": {"1.0.0-r0": {"categories": ["Has Spaces", "<b>", "fixes"], "upstream_author": "<script>", "status": "great", "released": "yesterday at noon"}},
+        "odd": {"1.0.0-r0": {"categories": ["Has Spaces", "<b>", "fixes"], "upstream_author": "<script>", "status": "great", "released": "yesterday at noon", "donateurl": "javascript:alert(1)"}},
+        "plain": {"1.0.0-r0": {"donateurl": "http://example.com/give"}},
         "../bad": {"1.0.0-r0": {"categories": ["ui"]}},
         "none": {"1.0.0-r0": {}}}}"#;
     let m = index::metadata(data).unwrap();
@@ -884,6 +905,8 @@ fn the_filters_are_read_from_the_metadata() {
             ..Default::default()
         }
     );
+    assert_eq!((b.maintainer.as_str(), b.donate.as_str()), ("Example Keeper", "https://example.com/give"), "the e-mail address is left out");
+    assert_eq!(m["plain"].donate, "", "only https links");
     assert_eq!(m["none"], index::Meta::default());
     assert!(!m.contains_key("../bad"));
     assert!(index::metadata(b"[]").is_err() && index::metadata(b"not json").is_err());
