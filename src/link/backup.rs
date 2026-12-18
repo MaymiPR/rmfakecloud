@@ -45,6 +45,18 @@ pub fn replaced_of(said: &str) -> Vec<Value> {
 /// A backup or a restore of a full tablet over Wi-Fi.
 const TRANSFER: Duration = Duration::from_secs(60 * 60);
 
+/// The most a backup may bring: a quarter more than the `used` bytes the tablet said, plus 64 MiB, never more than
+/// [`LARGEST_BACKUP`]; when the tablet said nothing, that ceiling.
+pub fn backup_cap(used: u64) -> u64 {
+    if used == 0 {
+        return LARGEST_BACKUP;
+    }
+    used.saturating_add(used / 4).saturating_add(64 << 20).min(LARGEST_BACKUP)
+}
+
+/// The most any backup may bring, whatever the tablet says: more than a reMarkable's storage holds.
+pub const LARGEST_BACKUP: u64 = 128 << 30;
+
 const DOCS: &str = ".local/share/remarkable/xochitl";
 const CONF: &str = ".config/remarkable/xochitl.conf";
 /// The name the settings have in a backup from dispatcher 40: a copy without the Wi-Fi networks.
@@ -449,6 +461,8 @@ impl Links {
         }
     }
 
+    /// What the tablet sends may be at most a quarter more than it said its documents take, and 64 MiB of tar's own
+    /// headers and padding ([`backup_cap`]); a stream past that is stopped, and nothing of it is kept.
     async fn backup(&self, device: &str, bytes: &AtomicU64) -> Result<String, LinkError> {
         let dir = self.backups(device);
         std::fs::create_dir_all(&dir).map_err(|e| LinkError::Failed(format!("cannot keep the backup: {e}")))?;
@@ -465,7 +479,7 @@ impl Links {
             self.set_step(device, 2);
             let mut file = tokio::fs::File::create(&part).await.map_err(|e| LinkError::Failed(format!("cannot keep the backup: {e}")))?;
             restrict(&part, 0o600);
-            let out = conn.run_into("backup", b"", &mut file, bytes, u64::MAX, TRANSFER).await?;
+            let out = conn.run_into("backup", b"", &mut file, bytes, backup_cap(used * 1024), TRANSFER).await?;
             drop(file);
             if out.code != Some(0) {
                 return Err(LinkError::Failed(format!("the tablet did not send its documents: {}", one_line(&out.stderr))));
