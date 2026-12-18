@@ -58,7 +58,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=67
+dispatcher=68
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -648,8 +648,10 @@ case $action in
         [ ${#arg} -le 64 ] && [ ${#want} -le 64 ] || nope
         ;;
     vellum-del)
-        # one name, or up to 16 joined by commas: no empty one, each of at most 64 characters, all not among them
+        # one name, or up to 16 joined by commas: no empty one, each starting with a letter or digit (never read as an
+        # option), each of at most 64 characters, all not among them
         case $arg in "" | ,* | *, | *,,*) nope ;; esac
+        case ",$arg" in *,[!A-Za-z0-9]*) nope ;; esac
         case $arg in *[!A-Za-z0-9._+,-]*) nope ;; esac
         [ -z "$want" ] || nope
         [ "$(echo "$arg" | tr ',' '\n' | awk 'length($0) > 64 || $0 == "all" { bad = 1 } END { print (bad || NR > 16) ? "no" : "ok" }')" = ok ] || nope
