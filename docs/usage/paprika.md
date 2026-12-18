@@ -99,7 +99,7 @@ the reMarkable** and **Advanced** are folder rows that each open a page. A setti
 | Account | The Paprika login. **Change the login** signs in again; another account replaces the lists of this one |
 | Advanced, while the app is open | How often Paprika is asked whether something changed: every minute unless set otherwise, or **On refresh**: only when the app's refresh button is tapped |
 | Advanced, while the app is closed | The same while nobody looks: every 15 minutes unless set otherwise, or never. The app asks Paprika when it opens |
-| Advanced, the monitor and Disconnect | An address called after every good check, at most once a minute (an [Uptime Kuma](https://github.com/louislam/uptime-kuma) push monitor, for example); **Disconnect** |
+| Advanced, the monitor and Disconnect | An address called after every good check, at most once a minute (an [Uptime Kuma](https://github.com/louislam/uptime-kuma) push monitor, for example), checked like every integration's address (see `RM_OUTBOUND_ALLOW` in [the settings](../CONFIGURATION.md)); **Disconnect** |
 
 ## How it treats Paprika
 

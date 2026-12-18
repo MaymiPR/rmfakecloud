@@ -29,6 +29,8 @@ mod storage;
 mod tablet;
 mod updates;
 mod user;
+#[cfg(test)]
+mod props;
 mod util;
 
 use anyhow::{Context, Result};

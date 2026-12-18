@@ -28,7 +28,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=43
+dispatcher=45
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -64,6 +64,7 @@ boot=$(cat "/proc/sys/kernel/random/boot_id" 2>/dev/null)
 me() { echo "$$ $boot $(sed 's/.*) //' /proc/$$/stat 2>/dev/null | cut -d' ' -f20)"; }
 # whether the run noted in the file $1 still goes: the same pid, in this boot, started at the same time
 alive() {
+    # the file holds three words (pid, boot id, start time) that are split on purpose into $1 to $3
     # shellcheck disable=SC2046
     set -- $(cat "$1" 2>/dev/null)
     [ -n "${1:-}" ] && [ "${2:-}" = "$boot" ] && [ -n "${3:-}" ] && [ "$(sed 's/.*) //' /proc/"$1"/stat 2>/dev/null | cut -d' ' -f20)" = "$3" ]
@@ -113,6 +114,7 @@ guard() {
     [ -n "${guarded:-}" ] && return
     # the owner first: a run killed before it masks leaves an owner only, which the next run clears harmlessly
     me >"$owner"
+    # $onfailure is a fixed list of unit names set in this script, split on purpose into one word each
     # shellcheck disable=SC2086
     if ! systemctl mask --runtime $onfailure >/dev/null 2>&1; then
         rm -f "$owner"
@@ -123,6 +125,7 @@ guard() {
 }
 unguard() {
     if [ -n "${guarded:-}" ]; then
+        # $onfailure is a fixed list of unit names set in this script, split on purpose into one word each
         # shellcheck disable=SC2086
         systemctl unmask --runtime $onfailure >/dev/null 2>&1
         rm -f "$owner"
@@ -136,6 +139,7 @@ if [ -f "$owner" ]; then
     if alive "$owner"; then
         left=held
     else
+        # $onfailure is a fixed list of unit names set in this script, split on purpose into one word each
         # shellcheck disable=SC2086
         systemctl unmask --runtime $onfailure >/dev/null 2>&1
         rm -f "$owner"
@@ -311,6 +315,7 @@ esac
 
 # the action and its one argument; no word of it is ever run or expanded
 set -f
+# the command is split into words on purpose, with globbing off (set -f above), and each word is checked below
 # shellcheck disable=SC2086
 set -- ${SSH_ORIGINAL_COMMAND:-}
 action=${1:-}
@@ -347,6 +352,19 @@ case $action in
         else
             echo "homecloud-link proof none"
         fi
+        ;;
+    dispatcher-put)
+        # a newer dispatcher from the server, over this key: the input, at most 256 KiB, with the sha256 given, then
+        # put in this one's place whole (a new file renamed over it; this run keeps reading the old one)
+        case $arg in
+            "" | *[!0-9a-f]*) echo "homecloud-link: dispatcher-put takes the new dispatcher's sha256" >&2; exit 2 ;;
+        esac
+        [ ${#arg} -eq 64 ] && [ -z "$want" ] || { echo "homecloud-link: dispatcher-put takes the new dispatcher's sha256" >&2; exit 2; }
+        self=/home/root/.homecloud/link.sh
+        receive "$self" 262144 "$arg"
+        head -n 1 "$self.homecloud" | grep -q '^#!/bin/sh' || { rm -f "$self.homecloud"; echo "homecloud-link: that is not a dispatcher" >&2; exit 4; }
+        chmod 700 "$self.homecloud" && mv -f "$self.homecloud" "$self" || exit 4
+        echo "homecloud-link dispatcher-put done"
         ;;
     status)
         # the link works: the software version, for the server to check its actions against, this file's, and the
@@ -1509,10 +1527,19 @@ HOOK
         ;;
     unlink)
         # takes this key off the tablet; the dispatcher goes too when no other server's key uses it
+        # the other keys must arrive whole: a write cut short (a full /home) leaves the old file as it is
         if [ -f "$keys" ]; then
-            grep -v " $tag\$" "$keys" > "$keys.homecloud" || true
-            chmod 600 "$keys.homecloud"
-            mv "$keys.homecloud" "$keys"
+            grep -v " $tag\$" "$keys" > "$keys.homecloud"
+            kept=$?
+            all=$(grep -c '' "$keys")
+            ours=$(grep -c " $tag\$" "$keys")
+            have=$(grep -c '' "$keys.homecloud" 2>/dev/null)
+            if [ "$kept" -gt 1 ] || [ "$have" != "$((all - ours))" ] || ! chmod 600 "$keys.homecloud" || ! sync; then
+                rm -f "$keys.homecloud"
+                echo "homecloud-link: the other keys could not be written whole, so authorized_keys stays as it was" >&2
+                exit 4
+            fi
+            mv "$keys.homecloud" "$keys" || exit 4
         fi
         # the cloud patches' token is this server's: it goes with the key
         rm -f /home/root/.config/homecloud/config.qml

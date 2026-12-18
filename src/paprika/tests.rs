@@ -647,6 +647,18 @@ async fn the_web_ui_sets_it_up() {
     assert_eq!(v, json!({"ok": true, "interval": 15, "idle": 0, "heartbeat": "https://status.example.com/push"}));
     assert_eq!(b.ui("PUT", "settings", json!({"page": true, "folder": "Kitchen"})).await.0, 200, "what an older page still sends is ignored");
     assert_eq!(b.ui("PUT", "settings", json!({"heartbeat": "ftp://x"})).await.0, 400);
+    // an address in this server's own network is an administrator's to choose
+    let uid = b.app.paprika.by_token(&b.token).unwrap().uid.clone();
+    let mut u = b.app.st.get_user(&uid).unwrap();
+    u.is_admin = false;
+    b.app.st.update_user(&u).unwrap();
+    let (code, v) = b.ui("PUT", "settings", json!({"heartbeat": "http://127.0.0.1:9/push"})).await;
+    assert_eq!(code, 400, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("own network"), "{v}");
+    u.is_admin = true;
+    b.app.st.update_user(&u).unwrap();
+    assert_eq!(b.ui("PUT", "settings", json!({"heartbeat": "http://127.0.0.1:9/push"})).await.0, 200);
+    assert_eq!(b.ui("PUT", "settings", json!({"heartbeat": "https://status.example.com/push"})).await.0, 200);
     assert_eq!(b.ui("POST", "check", json!({})).await.0, 200);
     // disconnecting forgets the login and ends the token; only the token's hash is kept
     assert_eq!(b.ui("DELETE", "", json!({})).await.0, 200);
@@ -669,7 +681,7 @@ async fn the_client_signs_in_again_and_tries_a_failing_request_again() {
     let host = serve_fake(f.clone()).await;
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("session"), "an-old-session").unwrap();
-    let mut c = Client::new(&format!("{host}/api/"), "cook@example.com", PASSWORD, Some(dir.path().join("session")));
+    let mut c = Client::new(&format!("{host}/api/"), "cook@example.com", PASSWORD, Some(dir.path().join("session")), crate::integrations::net::Reach::ANY);
     c.retry = Duration::from_millis(1);
     // the kept session has expired: one sign-in, then the answer
     assert_eq!(c.part("aisles").await.unwrap().len(), 2);
@@ -683,17 +695,46 @@ async fn the_client_signs_in_again_and_tries_a_failing_request_again() {
     f.lock().unwrap().failing = 0;
     f.lock().unwrap().too_many = true;
     assert!(matches!(c.status().await, Err(Error::RateLimited)));
-    let wrong = Client::new(&format!("{host}/api"), "cook@example.com", "wrong", None);
+    let wrong = Client::new(&format!("{host}/api"), "cook@example.com", "wrong", None, crate::integrations::net::Reach::ANY);
     match wrong.login().await {
         Err(Error::Login(m)) => assert!(!m.contains("wrong"), "the password is in no message"),
         other => panic!("{:?}", other.err()),
     }
     let nowhere = {
-        let mut c = Client::new("http://127.0.0.1:9/api", "a", "b", None);
+        let mut c = Client::new("http://127.0.0.1:9/api", "a", "b", None, crate::integrations::net::Reach::ANY);
         c.retry = Duration::from_millis(1);
         c
     };
     assert!(matches!(nowhere.status().await, Err(Error::Other(m)) if m.starts_with("no answer from Paprika")));
+}
+
+/// An answer that never ends, with no length given: the client stops at its cap instead of reading it all.
+#[tokio::test]
+async fn an_endless_answer_is_cut_off_at_the_cap() {
+    let endless = || {
+        let chunk = bytes::Bytes::from(vec![b' '; 64 << 10]);
+        axum::body::Body::from_stream(futures::stream::repeat_with(move || Ok::<_, std::io::Error>(chunk.clone())))
+    };
+    let app = axum::Router::new().route("/api/v2/sync/groceries/", get(move || async move { endless() })).route("/photo", get(move || async move { endless() }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("session"), "session-1").unwrap();
+    let c = Client::new(&format!("{host}/api"), "cook@example.com", PASSWORD, Some(dir.path().join("session")), crate::integrations::net::Reach::ANY);
+    let list = tokio::time::timeout(Duration::from_secs(30), c.part("groceries")).await.expect("the client stops reading");
+    assert!(matches!(list, Err(Error::Other(m)) if m.contains("larger than 32 MB")));
+    let photo = tokio::time::timeout(Duration::from_secs(30), c.photo(&format!("{host}/photo"))).await.expect("the photo stops too");
+    assert!(matches!(photo, Err(Error::Other(m)) if m.contains("larger than 20 MB")));
+}
+
+#[tokio::test]
+async fn a_photo_in_the_server_s_own_network_is_fetched_only_for_an_administrator() {
+    let c = Client::new("http://192.0.2.1/api", "cook@example.com", PASSWORD, None, crate::integrations::net::Reach::PUBLIC);
+    for url in ["http://127.0.0.1:9/photo", "http://[::1]:9/photo", "http://localhost:9/photo"] {
+        let refused = c.photo(url).await;
+        assert!(matches!(&refused, Err(Error::Other(m)) if m.contains("own network")), "{url}: {:?}", refused.err().map(|e| e.to_string()));
+    }
 }
 
 #[test]
