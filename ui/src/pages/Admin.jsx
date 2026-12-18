@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useHistory, useLocation } from "react-router-dom";
 import apiService from "../services/api.service";
 import { useAuthState } from "../common/useAuthContext";
 import { logout } from "../common/actions";
@@ -7,7 +8,8 @@ import Menu from "../ui/Menu";
 import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
 import { ago, fullDate, size } from "../ui/time";
-import { BlockRow, Commands, Group, Row, Toggle, UpdateDot } from "../ui/integration";
+import { BlockRow, Commands, Group, Row, StateRow, Toggle, UpdateDot } from "../ui/integration";
+import Select from "../ui/Select";
 
 function UserDialog({ user, isMe, onClose, onSaved }) {
   const { dispatch } = useAuthState();
@@ -216,7 +218,7 @@ function Templates() {
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(false); }} onDrop={drop}>
       <div className="actions" style={{ margin: "0.75rem 0" }}>
         <p className="muted" style={{ margin: 0, marginRight: "auto", maxWidth: "46rem" }}>
-          Notebook pages are drawn over their template. Fetch them from a linked tablet under Devices.
+          Notebook pages are drawn over their template. Fetch them from a linked tablet above, or add your own.
         </p>
         <button className="btn primary" onClick={() => input.current.click()} disabled={busy}><Icon name="upload" />Add templates</button>
         <input ref={input} type="file" accept=".template" multiple hidden onChange={(e) => { add(Array.from(e.target.files)); e.target.value = ""; }} />
@@ -284,7 +286,7 @@ function Fonts() {
       <div className="actions" style={{ margin: "0.75rem 0" }}>
         <p className="muted" style={{ margin: 0, marginRight: "auto", maxWidth: "46rem" }}>
           Typed text in PDFs is set in free fonts close to the reMarkable's. Fetch the tablet's own from a linked
-          tablet under Devices.
+          tablet above, or add your own.
         </p>
         <button className="btn primary" onClick={() => input.current.click()} disabled={busy}><Icon name="upload" />Add fonts</button>
         <input ref={input} type="file" accept=".ttf,.otf,.ttc" multiple hidden onChange={(e) => { add(Array.from(e.target.files)); e.target.value = ""; }} />
@@ -312,6 +314,97 @@ function Fonts() {
 }
 
 const FONT_FILE = /\.(ttf|otf|ttc)$/i;
+
+// What the server holds of a tablet's templates or fonts: fetched for its software (green), fetched from an older
+// software (yellow), or none yet (yellow). `held` counts what the server has, whoever added it.
+function fetched({ name, fetched: got, held, stale }) {
+  const have = !stale && (got || held > 0);
+  const what = name.toLowerCase();
+  return {
+    name,
+    have,
+    desc: stale ? "The tablet's OS changed." : held > 0 ? `${held} ${held === 1 ? what.replace(/s$/, "") : what}.` : have ? "" : `Copies the tablet's ${what} here.`,
+    tone: stale || !have ? "warn" : "good",
+    word: stale ? "Outdated" : have ? "On the server" : "Not fetched",
+  };
+}
+
+// Templates and fonts copied from a linked tablet. They serve every tablet and every account of this server, so
+// they are fetched here and not on one tablet's page; with several tablets linked, the one to read is chosen.
+function FromTablet({ onFetched }) {
+  const [links, setLinks] = useState(null);
+  const [names, setNames] = useState({});
+  const [chosen, setChosen] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => {
+    apiService.listTabletLinks().then((r) => setLinks(r.links.filter((l) => l.linked && !l.unpaired))).catch(() => setLinks([]));
+    apiService.listDevices().then((d) => setNames(Object.fromEntries(d.map((x) => [x.id, x.name || x.id])))).catch(() => {});
+  }, []);
+  useEffect(load, [load]);
+  if (!links) return null;
+  if (!links.length) {
+    return <Group heading="From a tablet"><Row name="No tablet is linked" desc="Link one under Devices to fetch its templates and fonts." /></Group>;
+  }
+  const link = links.find((l) => l.device === chosen) || links[0];
+  const run = async (action, what, title, text) => {
+    if (!await confirm({ title, text, action: "Fetch" })) return;
+    setBusy(true);
+    toast.info(`Fetching ${what}, this takes a minute`);
+    apiService.runTabletAction(link.device, action)
+      .then((r) => {
+        if (r.saved.length) toast.success(`Fetched ${r.saved.length} ${r.saved.length === 1 ? what.replace(/s$/, "") : what}`);
+        else toast.error(`The tablet has no ${what} to fetch`);
+        for (const f of r.refused || []) toast.error(`${f.file}: ${f.reason}`);
+      })
+      .catch((e) => toast.error(reason(e)))
+      .finally(() => { setBusy(false); load(); onFetched(); });
+  };
+  // fetching the templates may write on the tablet: its plan says so before it runs
+  const templates = async () => {
+    let plan;
+    try {
+      plan = await apiService.tabletActionPlan(link.device, "fetch-templates");
+    } catch (e) {
+      return toast.error(reason(e));
+    }
+    const writes = plan.steps.filter((s) => s.kind === "write").map((s) => s.path);
+    return run("fetch-templates", "templates", "Fetch templates?", writes.length ? `Also changes ${writes.join(", ")} on the tablet.` : "Copies the tablet's templates here. Nothing on the tablet changes.");
+  };
+  const fonts = () => run("fetch-fonts", "fonts", "Fetch fonts?", "Copies the tablet's fonts here. Nothing on the tablet changes.");
+  const rows = [
+    [fetched({ name: "Templates", fetched: link.templatesFetched, held: link.templatesHeld, stale: link.templatesStale }), templates],
+    [fetched({ name: "Fonts", fetched: link.fontsFetched, held: link.fontsHeld, stale: link.fontsStale }), fonts],
+  ];
+  return (
+    <Group heading="From a tablet">
+      {links.length > 1 && (
+        <Row name="Tablet" desc="The tablet to fetch from.">
+          <Select label="Tablet" value={link.device} options={links.map((l) => ({ value: l.device, label: names[l.device] || l.device }))} onChange={setChosen} />
+        </Row>
+      )}
+      {rows.map(([row, fetch]) => (
+        <StateRow key={row.name} name={row.name} desc={row.desc} tone={row.tone} word={row.word}>
+          <button className={`btn${row.have ? " small quiet" : ""}`} disabled={busy} onClick={fetch} aria-label={`${row.have ? "Fetch again" : "Fetch"}: ${row.name.toLowerCase()}`}>{row.have ? "Fetch again" : "Fetch"}</button>
+        </StateRow>
+      ))}
+    </Group>
+  );
+}
+
+// One tab for what the server draws documents with: fetched from a tablet, or added by hand.
+function FontsAndTemplates() {
+  // counts up after a fetch, so both lists are read again
+  const [fetches, setFetches] = useState(0);
+  return (
+    <>
+      <div className="ob"><FromTablet onFetched={() => setFetches((n) => n + 1)} /></div>
+      <h2 style={{ margin: "1.5rem 0 0" }}>Page templates</h2>
+      <Templates key={`t${fetches}`} />
+      <h2 style={{ margin: "1.5rem 0 0" }}>Fonts</h2>
+      <Fonts key={`f${fetches}`} />
+    </>
+  );
+}
 
 // The server's own update check: the version that runs, when it was last checked, a newer one with the commands that
 // install it on the host, and the switch for the daily check. The server never updates itself.
@@ -345,19 +438,22 @@ function Updates() {
   );
 }
 
+const TABS = [["users", "Users"], ["fonts", "Fonts and templates"], ["updates", "Updates"], ["log", "Server log"]];
+
 export default function Admin() {
-  const [tab, setTab] = useState("users");
+  // the tab is in the address (#updates), so the sidebar's "Update available" line opens the right one
+  const { hash } = useLocation();
+  const history = useHistory();
+  const tab = TABS.some(([id]) => id === hash.slice(1)) ? hash.slice(1) : "users";
   return (
     <div className="page">
       <div className="page-head"><div><h1>Users and server</h1></div></div>
-      <div className="ob"><Updates /></div>
       <div className="tabs" role="tablist">
-        <button role="tab" aria-selected={tab === "users"} onClick={() => setTab("users")}>Users</button>
-        <button role="tab" aria-selected={tab === "templates"} onClick={() => setTab("templates")}>Page templates</button>
-        <button role="tab" aria-selected={tab === "fonts"} onClick={() => setTab("fonts")}>Fonts</button>
-        <button role="tab" aria-selected={tab === "log"} onClick={() => setTab("log")}>Server log</button>
+        {TABS.map(([id, name]) => (
+          <button key={id} role="tab" aria-selected={tab === id} onClick={() => history.replace(id === "users" ? "/admin" : `/admin#${id}`)}>{name}</button>
+        ))}
       </div>
-      {tab === "users" ? <Users /> : tab === "templates" ? <Templates /> : tab === "fonts" ? <Fonts /> : <ServerLog />}
+      {tab === "users" ? <Users /> : tab === "fonts" ? <FontsAndTemplates /> : tab === "updates" ? <div className="ob"><Updates /></div> : <ServerLog />}
     </div>
   );
 }
