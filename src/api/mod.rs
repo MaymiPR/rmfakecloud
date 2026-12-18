@@ -490,7 +490,54 @@ async fn access_log(req: axum::extract::Request, next: axum::middleware::Next) -
     resp
 }
 
+/// Whether a request that changes something comes from this server's own page. A browser request signed in by the
+/// cookie alone (no Authorization header) to `/ui/api/` must name this server as its Origin when it names one, and
+/// carry JSON or the web ui's own header, which a page of another site cannot send without asking first.
+pub(crate) fn from_own_page(method: &Method, path: &str, headers: &HeaderMap, cloud_host: &str) -> bool {
+    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) || !path.starts_with("/ui/api/") || headers.contains_key(header::AUTHORIZATION) {
+        return true;
+    }
+    let value = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty());
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        let Some(origin) = origin.to_str().ok().and_then(|o| o.split_once("://")).map(|(_, h)| h.trim_end_matches('/').to_ascii_lowercase()) else {
+            return false;
+        };
+        // the address the browser used: as the proxy passed it on, as it reached this server, or the configured one
+        let forwarded = value("x-forwarded-host").map(|h| h.split(',').next().unwrap_or("").trim().to_string());
+        let ours = [value("host").map(str::to_string), forwarded, Some(cloud_host.to_string())];
+        if !ours.iter().flatten().any(|h| h.eq_ignore_ascii_case(&origin)) {
+            return false;
+        }
+    }
+    value("content-type").is_some_and(|t| t.to_ascii_lowercase().starts_with("application/json")) || headers.contains_key(UI_HEADER)
+}
+
+/// The header the web ui puts on its own requests (`ui/src/index.jsx`).
+pub const UI_HEADER: &str = "x-rm-request";
+
+/// The policy of the web ui's page: its own scripts only, never framed, and the one other place it reads (the pinned
+/// rMObsidian file on GitHub).
+const PAGE_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://raw.githubusercontent.com; worker-src 'self' blob:; frame-src 'self' blob:; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+
+/// Requests that change something come from this server's own page; every answer says not to guess its type and not
+/// to be framed, and the page gets its content policy.
+async fn request_origin(State(app): State<S>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    if !from_own_page(req.method(), req.uri().path(), req.headers(), &app.cfg.cloud_host) {
+        tracing::warn!("{} {} refused: it did not come from this server's page", req.method(), req.uri().path());
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "the request did not come from this server's page" }))).into_response();
+    }
+    let mut resp = next.run(req).await;
+    let h = resp.headers_mut();
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    if h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/html")) {
+        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(PAGE_POLICY));
+    }
+    resp
+}
+
 pub fn router(app: S) -> axum::Router {
+    let guard = axum::middleware::from_fn_with_state(app.clone(), request_origin);
     axum::Router::new()
         .route("/health", axum::routing::get(health))
         .route("/ui/api/version", axum::routing::get(version))
@@ -511,6 +558,7 @@ pub fn router(app: S) -> axum::Router {
         .layer(tower_http::compression::CompressionLayer::new().compress_when(
             tower_http::compression::DefaultPredicate::new().and(tower_http::compression::predicate::NotForContentType::const_new("application/octet-stream")),
         ))
+        .layer(guard)
         .layer(axum::middleware::from_fn(access_log))
         .with_state(app)
 }
@@ -518,6 +566,64 @@ pub fn router(app: S) -> axum::Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hm(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(), HeaderValue::from_str(v).unwrap());
+        }
+        h
+    }
+
+    #[test]
+    fn a_change_comes_from_the_own_page() {
+        let own = |m: Method, path: &str, h: &[(&str, &str)]| from_own_page(&m, path, &hm(h), "cloud.example.com");
+        let json = ("content-type", "application/json");
+        // reads, other paths and token-carrying clients are not judged
+        assert!(own(Method::GET, "/ui/api/users", &[]));
+        assert!(own(Method::POST, "/sync/v3/root", &[("content-type", "text/plain")]));
+        assert!(own(Method::POST, "/ui/api/users", &[("authorization", "Bearer x"), ("content-type", "text/plain")]));
+        // a form or text post, as another site's page can send it, is refused
+        assert!(!own(Method::POST, "/ui/api/users", &[("content-type", "text/plain")]));
+        assert!(!own(Method::POST, "/ui/api/users", &[("content-type", "multipart/form-data; boundary=x")]));
+        assert!(!own(Method::DELETE, "/ui/api/users/a", &[]));
+        // JSON or the page's own header passes, from this server's address
+        assert!(own(Method::POST, "/ui/api/users", &[json]));
+        assert!(own(Method::PUT, "/ui/api/tablets/d/files", &[("x-rm-request", "web"), ("content-type", "application/octet-stream")]));
+        assert!(own(Method::POST, "/ui/api/users", &[json, ("origin", "https://cloud.example.com"), ("host", "localhost:3000")]));
+        assert!(own(Method::POST, "/ui/api/users", &[json, ("origin", "http://pi.local:3000"), ("host", "pi.local:3000")]));
+        assert!(own(Method::POST, "/ui/api/users", &[json, ("origin", "https://rm.example.org"), ("x-forwarded-host", "rm.example.org")]));
+        // another origin on the same host or the parent domain is refused, JSON or not
+        assert!(!own(Method::POST, "/ui/api/users", &[json, ("origin", "http://pi.local:8080"), ("host", "pi.local:3000")]));
+        assert!(!own(Method::POST, "/ui/api/users", &[("x-rm-request", "web"), ("origin", "https://other.example.com"), ("host", "cloud.example.com")]));
+        assert!(!own(Method::POST, "/ui/api/users", &[json, ("origin", "null")]));
+    }
+
+    /// Through the router: a foreign request is refused before anything runs, every answer carries the headers, and
+    /// the page its content policy.
+    #[tokio::test]
+    async fn the_router_guards_changes_and_sets_the_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = App::new(Arc::new(cfg)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        let r = http.post(format!("{base}/ui/api/users")).header("content-type", "text/plain").body("{}").send().await.unwrap();
+        assert_eq!(r.status(), 403);
+        let r = http.post(format!("{base}/ui/api/users")).header("origin", "http://evil.example.net").json(&json!({})).send().await.unwrap();
+        assert_eq!(r.status(), 403);
+        let r = http.post(format!("{base}/ui/api/users")).json(&json!({})).send().await.unwrap();
+        assert_eq!(r.status(), 401, "the page's own kind of request reaches the sign-in check");
+        assert_eq!(r.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(r.headers()["x-frame-options"], "DENY");
+        let page = http.get(format!("{base}/documents")).send().await.unwrap();
+        let policy = page.headers()["content-security-policy"].to_str().unwrap().to_string();
+        assert!(policy.contains("frame-ancestors 'none'") && policy.contains("script-src 'self'"), "{policy}");
+    }
 
     #[test]
     fn a_storage_token_is_not_logged() {

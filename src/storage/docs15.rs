@@ -75,6 +75,11 @@ impl Storage {
     /// Gives a new account an empty but valid root index, in the configured schema. A root created concurrently is
     /// kept.
     pub fn create_empty_root(&self, uid: &str) -> Result<()> {
+        // an account that had a root never gets an empty one: `read_root` brings back the newest root of its
+        // history whose index is stored, and when none is, the owner decides (`root history`, `root rollback`)
+        if self.read_root(uid)?.0.is_empty() && self.has_root_history(uid)? {
+            bail!("the root of {uid} is missing and no root of its history is stored; see `root history {uid}`");
+        }
         let mut exists = false;
         let res = self.commit(uid, None, |t, _| {
             exists = !t.hash.is_empty();
@@ -894,10 +899,67 @@ mod tests {
         let root = s.blob_path("u", super::super::blob::ROOT_BLOB).unwrap();
         let away = root.with_extension("away");
         std::fs::rename(&root, &away).unwrap();
-        assert!(s.cached_tree("u").unwrap().docs.is_empty());
-        // the same root comes back: its documents are listed again, without a restart
-        std::fs::rename(&away, &root).unwrap();
+        // it is brought back from the history at once: the library still reads whole
         assert_eq!(s.cached_tree("u").unwrap().find_doc(&doc.id).unwrap().meta.document_name, "a");
+        assert_eq!(std::fs::read(&root).unwrap(), std::fs::read(&away).unwrap());
+    }
+
+    /// An account that had a root never gets an empty one; a device's root that takes away every document is held
+    /// until the owner allows it, and an older root can be brought back.
+    #[test]
+    fn a_root_that_empties_the_library_waits_for_the_owner() {
+        let (_d, s) = storage();
+        for i in 0..5 {
+            upload(&s, &format!("{i}.pdf"), format!("%PDF {i}").as_bytes());
+        }
+        let (full, g) = s.read_root("u").unwrap();
+        let (bytes, empty) = rmapi::sync::Index::serialize(rmapi::sync::Schema::V3, &mut []).unwrap();
+        s.store_blob("u", &empty, &bytes).unwrap();
+        let e = s.check_device_root("u", &empty).unwrap_err();
+        assert!(matches!(e.downcast_ref::<super::super::blob::BlobError>(), Some(super::super::blob::BlobError::Held { before: 5, after: 0 })), "{e}");
+        assert_eq!(s.held_root("u").unwrap().unwrap().0, empty);
+        assert!(s.check_device_root("u", &full).is_ok(), "a root that keeps them is not held");
+        assert!(s.check_device_root("u", &"e".repeat(64)).is_err(), "nor is one that is not stored let through");
+        // the owner allows it, then goes back
+        assert_eq!(s.set_root("u", &empty).unwrap(), g + 1);
+        assert!(s.held_root("u").unwrap().is_none() && s.cached_tree("u").unwrap().docs.is_empty());
+        assert_eq!(s.set_root("u", &full).unwrap(), g + 2);
+        assert_eq!(s.cached_tree("u").unwrap().docs.len(), 5);
+        // with the root and every root of its history gone, no empty root is made over it
+        let dir = s.blob_dir("u").unwrap();
+        std::fs::remove_file(dir.join(super::super::blob::ROOT_BLOB)).unwrap();
+        for l in s.root_history("u").unwrap() {
+            let _ = std::fs::remove_file(s.blob_path("u", &l.hash).unwrap());
+        }
+        assert!(s.create_empty_root("u").is_err());
+        assert!(s.read_root("u").unwrap().0.is_empty());
+    }
+
+    /// Emptying the trash is ordinary use: a root without the trashed documents is not held, even when they were the
+    /// whole library; one that also takes the documents outside the trash is.
+    #[test]
+    fn emptying_the_trash_is_not_held() {
+        let (_d, s) = storage();
+        let docs: Vec<Document> = (0..6).map(|i| upload(&s, &format!("{i}.pdf"), format!("%PDF {i}").as_bytes())).collect();
+        for d in &docs[..5] {
+            s.update_blob_document("u", &d.id, &d.name, TRASH).unwrap();
+        }
+        let (full, _) = s.read_root("u").unwrap();
+        let rows = rmapi::sync::Index::parse(&s.read_blob("u", &full).unwrap()).unwrap().entries;
+        let root_of = |keep: &dyn Fn(&str) -> bool| {
+            let mut kept: Vec<_> = rows.iter().filter(|e| keep(&e.id)).cloned().collect();
+            let (bytes, hash) = rmapi::sync::Index::serialize(rmapi::sync::Schema::V3, &mut kept).unwrap();
+            s.store_blob("u", &hash, &bytes).unwrap();
+            hash
+        };
+        let live = docs[5].id.clone();
+        assert!(s.check_device_root("u", &root_of(&|id| id == live)).is_ok(), "the trash emptied, one document left");
+        // all six in the trash, then emptied: nothing outside the trash is taken away
+        s.update_blob_document("u", &live, &docs[5].name, TRASH).unwrap();
+        let (bytes, empty) = rmapi::sync::Index::serialize(rmapi::sync::Schema::V3, &mut []).unwrap();
+        s.store_blob("u", &empty, &bytes).unwrap();
+        assert!(s.check_device_root("u", &empty).is_ok(), "a whole library emptied from the trash");
+        assert!(s.held_root("u").unwrap().is_none());
     }
 
     #[test]

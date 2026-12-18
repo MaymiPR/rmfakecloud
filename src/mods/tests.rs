@@ -328,7 +328,7 @@ fn manager(fake: Arc<Fake>) -> (Arc<Manager>, tempdir::Dir) {
         Box::pin(async move { Ok::<_, LinkError>(fake.answer(action, &arg)) })
     });
     // an address that answers nothing: the index kept here is the one used
-    let m = Manager::with_index(&dir.0, runner, "http://192.0.2.1:9", ("test.rsa.pub", TEST_KEY));
+    let m = Manager::with_index(&dir.0, runner, "http://127.0.0.1:9", ("test.rsa.pub", TEST_KEY));
     (m, dir)
 }
 
@@ -411,7 +411,7 @@ async fn an_upgrade_runs_and_a_failure_says_why() {
     let dir = tempdir::Dir::new();
     std::fs::create_dir_all(dir.0.join("mods")).unwrap();
     std::fs::write(dir.0.join("mods/APKINDEX-aarch64.tar.gz"), SIGNED).unwrap();
-    let m = Manager::with_index(&dir.0, failing, "http://192.0.2.1:9", ("test.rsa.pub", TEST_KEY));
+    let m = Manager::with_index(&dir.0, failing, "http://127.0.0.1:9", ("test.rsa.pub", TEST_KEY));
     let r = m.act("dev1", "add", "xovi").await.unwrap();
     assert_eq!(r["ok"], false);
     assert_eq!(r["error"], "Vellum could not install xovi (exit 1)");
@@ -437,10 +437,134 @@ fn settings_are_kept() {
         s.auto_check = true;
     })
     .unwrap();
-    let again = Manager::with_index(&dir.0, m.runner.clone(), "http://192.0.2.1:9", ("test.rsa.pub", TEST_KEY));
+    let again = Manager::with_index(&dir.0, m.runner.clone(), "http://127.0.0.1:9", ("test.rsa.pub", TEST_KEY));
     assert!(again.settings().added && again.settings().auto_check);
     // the kept index is verified again as it is read; one that does not verify is not used
     std::fs::write(dir.0.join("mods/APKINDEX-aarch64.tar.gz"), b"changed").unwrap();
-    let again = Manager::with_index(&dir.0, m.runner.clone(), "http://192.0.2.1:9", ("test.rsa.pub", TEST_KEY));
+    let again = Manager::with_index(&dir.0, m.runner.clone(), "http://127.0.0.1:9", ("test.rsa.pub", TEST_KEY));
     assert!(again.packages("aarch64").is_none());
+}
+
+#[test]
+fn an_older_index_is_not_taken() {
+    let kept = index::parse(TEXT);
+    assert!(kept.iter().all(|p| p.built > 0), "the build times are read");
+    assert_eq!(index::older_than(&kept, &kept), None);
+    // built earlier than what was read before: a replay
+    let earlier: Vec<_> = kept.iter().cloned().map(|mut p| { p.built -= 1_000_000; p }).collect();
+    assert!(index::older_than(&earlier, &kept).is_some());
+    // the same build times, but a package's newest version gone back
+    let mut downgraded = kept.clone();
+    let name = downgraded[0].name.clone();
+    for p in downgraded.iter_mut().filter(|p| p.name == name) {
+        p.version = "0.0.1-r0".into();
+    }
+    assert!(index::older_than(&downgraded, &kept).unwrap().contains(&name));
+    // a newer index with a package more, or one fewer, is taken
+    let mut newer = kept.clone();
+    newer.retain(|p| p.name != name);
+    assert_eq!(index::older_than(&newer, &kept), None);
+}
+
+/// An endless answer is cut at the cap and refused; one within it is read whole.
+#[tokio::test]
+async fn the_index_download_stops_at_its_cap() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut req = [0u8; 1024];
+                let n = sock.read(&mut req).await.unwrap_or(0);
+                let endless = String::from_utf8_lossy(&req[..n]).contains("endless");
+                if endless {
+                    // no length: chunks for as long as the reader takes them
+                    let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n").await;
+                    let block = vec![0u8; 64 * 1024];
+                    while sock.write_all(&block).await.is_ok() {}
+                } else {
+                    let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close\r\n\r\nhello").await;
+                }
+            });
+        }
+    });
+    let err = index::read_capped(&format!("http://{addr}/endless"), 1 << 20).await.unwrap_err();
+    assert!(err.to_string().contains("larger than"), "{err}");
+    assert_eq!(index::read_capped(&format!("http://{addr}/small"), 1 << 20).await.unwrap(), b"hello");
+}
+
+/// The link's view of the pieces: none of them on the tablet, or the ones named installed.
+fn pieces(current: &[&str]) -> BTreeMap<&'static str, crate::link::pieces::Piece> {
+    let none: BTreeMap<String, String> = ["homecloud", "pairing", "installer", "tripletap", "rmobsidian", "rmpaprika", "sidebar", "converter"].iter().map(|k| (k.to_string(), "none".to_string())).collect();
+    let mut states = crate::link::pieces::states(&none, crate::link::CURRENT_DISPATCHER);
+    for name in current {
+        if let Some(p) = states.get_mut(*name) {
+            p.state = "current";
+        }
+    }
+    states
+}
+
+#[test]
+fn an_item_brings_the_vellum_packages_it_needs() {
+    let p = packages();
+    let w = world_of(&p, "3.29.1.0", &base(), &[]);
+    let sel = items::select(&w, &pieces(&[]), &["homecloud-paprika".to_string()], false);
+    assert!(sel.plan.problems.is_empty(), "{:?}", sel.plan.problems);
+    assert_eq!(sel.vellum, ["xovi", "qt-resource-rebuilder", "appload"]);
+    assert_eq!(sel.items.iter().map(|i| i.name).collect::<Vec<_>>(), ["homecloud-paprika"]);
+    let names: Vec<&str> = sel.plan.steps.iter().map(|s| s.name.as_str()).collect();
+    for n in ["xovi", "qt-resource-rebuilder", "appload"] {
+        assert_eq!(names.iter().filter(|x| **x == n).count(), 1, "{n} once in {names:?}");
+    }
+    assert!(sel.plan.steps.iter().any(|s| s.name == "appload" && s.why == "rMPaprika needs it"), "{:?}", sel.plan.steps);
+    // the first mod on a tablet never asked offers triple-tap; answered, it is not offered again
+    assert!(sel.offer_tripletap);
+    assert!(!items::select(&w, &pieces(&[]), &["homecloud-paprika".to_string()], true).offer_tripletap);
+}
+
+#[test]
+fn several_names_make_one_plan() {
+    let p = packages();
+    let have = [base(), vec![("xovi", "0.3.3-r3")]].concat();
+    let w = world_of(&p, "3.29.1.0", &have, &["xovi"]);
+    let names = ["homecloud-tripletap", "homecloud-obsidian", "qt-resource-rebuilder", "homecloud-obsidian"].map(String::from);
+    let sel = items::select(&w, &pieces(&[]), &names, false);
+    assert!(sel.plan.problems.is_empty(), "{:?}", sel.plan.problems);
+    // what is installed is not planned again; a name asked twice is one
+    assert_eq!(sel.vellum, ["qt-resource-rebuilder"]);
+    // triple-tap goes after the mods it brings back, and with it chosen there is no offer
+    assert_eq!(sel.items.iter().map(|i| i.name).collect::<Vec<_>>(), ["homecloud-obsidian", "homecloud-tripletap"]);
+    assert!(!sel.offer_tripletap);
+    // an installed item is said, a mod already there means no offer, and a name that is no package is refused
+    let sel = items::select(&w, &pieces(&["obsidian"]), &["homecloud-obsidian".to_string(), "homecloud-pages".to_string(), "../x".to_string(), "homecloud-x".to_string()], false);
+    assert!(sel.plan.problems.iter().any(|p| p == "homecloud-x is not one of this server's pieces"), "{:?}", sel.plan.problems);
+    assert!(sel.plan.problems.iter().any(|p| p == "Send to vault is installed"), "{:?}", sel.plan.problems);
+    assert!(sel.plan.problems.iter().any(|p| p.contains("not a package name")), "{:?}", sel.plan.problems);
+    assert!(!sel.offer_tripletap);
+}
+
+#[test]
+fn the_items_list_says_their_state() {
+    let rows = items::rows(&pieces(&["tripletap"]));
+    let state = |n: &str| rows.iter().find(|r| r["name"] == n).unwrap()["state"].as_str().unwrap().to_string();
+    assert_eq!((state("homecloud-tripletap").as_str(), state("homecloud-obsidian").as_str()), ("installed", "none"));
+    assert!(rows.iter().all(|r| r["source"] == items::SOURCE));
+    // before the link's first read nothing is known
+    assert!(items::rows(&BTreeMap::new()).iter().all(|r| r["state"] == "unknown"));
+}
+
+#[test]
+fn categories_are_read_from_the_metadata() {
+    let data = br#"{"generated": "x", "packages": {
+        "battery-percentage": {"1.0.0-r0": {"categories": ["ui"]}, "1.1.0-r0": {"categories": ["ui", "utilities"]}},
+        "odd": {"1.0.0-r0": {"categories": ["Has Spaces", "<b>", "fixes"]}},
+        "../bad": {"1.0.0-r0": {"categories": ["ui"]}},
+        "none": {"1.0.0-r0": {}}}}"#;
+    let c = index::categories(data).unwrap();
+    assert_eq!(c["battery-percentage"], ["ui", "utilities"]);
+    assert_eq!(c["odd"], ["fixes"]);
+    assert!(!c.contains_key("../bad") && !c.contains_key("none"));
+    assert!(index::categories(b"[]").is_err() && index::categories(b"not json").is_err());
 }

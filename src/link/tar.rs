@@ -1,9 +1,12 @@
-//! The regular files of a tar stream (ustar, as BusyBox's tar writes it), by name. Folders, links and other entries
-//! are skipped; a stream that is cut short or malformed ends the list where it breaks.
+//! The regular files of a tar stream (ustar, with GNU long names as the tablet's tar writes them), by name.
+//! Folders, links and other entries are skipped; a stream that is cut short or malformed ends the list where it
+//! breaks.
 
 pub fn files(data: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     let mut at = 0;
+    // the name a GNU long-name entry gave the next header
+    let mut long: Option<String> = None;
     while at + 512 <= data.len() {
         let header = &data[at..at + 512];
         if header.iter().all(|b| *b == 0) {
@@ -17,11 +20,21 @@ pub fn files(data: &[u8]) -> Vec<(String, Vec<u8>)> {
         let Ok(size) = usize::from_str_radix(field(124, 136).trim(), 8) else { break };
         let kind = header[156];
         let prefix = if &header[257..262] == b"ustar" { field(345, 500) } else { String::new() };
-        let name = if prefix.is_empty() { field(0, 100) } else { format!("{prefix}/{}", field(0, 100)) };
         let body = at + 512;
         if body + size > data.len() {
             break;
         }
+        if kind == b'L' {
+            let d = &data[body..body + size];
+            long = Some(String::from_utf8_lossy(&d[..d.iter().position(|b| *b == 0).unwrap_or(d.len())]).into_owned());
+            at = body + size.div_ceil(512) * 512;
+            continue;
+        }
+        let name = match long.take() {
+            Some(n) => n,
+            None if prefix.is_empty() => field(0, 100),
+            None => format!("{prefix}/{}", field(0, 100)),
+        };
         if kind == b'0' || kind == 0 {
             out.push((name.trim_start_matches("./").to_string(), data[body..body + size].to_vec()));
         }

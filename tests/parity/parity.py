@@ -236,7 +236,8 @@ def scenario(base, log):
     s.note("web token lifetime h", round((claims["exp"] - time.time()) / 3600))
     cookie = h.get("set-cookie", "")
     s.note("cookie attrs", sorted(a.strip().split("=")[0].lower() for a in cookie.split(";")[1:]))
-    W = {"Cookie": cookie.split(";")[0]}
+    # the web ui marks its changes as its own (Go ignores the header)
+    W = {"Cookie": cookie.split(";")[0], "X-RM-Request": "parity"}
     WB = {"Authorization": "Bearer " + web}
     s.req("head ui", "HEAD", "/ui/api/", headers=W)
     s.req("head ui bearer", "HEAD", "/ui/api/", headers=WB)
@@ -347,7 +348,7 @@ def scenario(base, log):
     s.note("signed url params", sorted(urllib.parse.parse_qs(urllib.parse.urlparse(url).query).keys()))
     st, h, data = s.req("signed download root", "GET", url[url.index("/blobstorage"):], keep=("x-goog-hash",))
     s.note("signed download root generation (relative)", int(h.get("x-goog-generation", "-99")) - g0)
-    st, h, data = s.req("signed upload url", "POST", "/api/v1/signed-urls/uploads", body={"http_method": "PUT", "relative_path": "cd" * 32, "initial_sync": True}, headers=A)
+    st, h, data = s.req("signed upload url", "POST", "/api/v1/signed-urls/uploads", body={"http_method": "PUT", "relative_path": sha(b"blob via signed url"), "initial_sync": True}, headers=A)
     up = json.loads(data)["url"]
     s.req("signed upload blob", "PUT", up[up.index("/blobstorage"):], body=b"blob via signed url")
     s.req("read scope cannot write", "PUT", url[url.index("/blobstorage"):], body=b"x")
