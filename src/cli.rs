@@ -345,5 +345,10 @@ mod tests {
         assert_eq!(blobs(&st, &args("blobs report erin 10").split_off(1), &mut out), 0);
         assert!(String::from_utf8(out).unwrap().contains("(nothing was removed)"));
         assert_eq!(std::fs::read_dir(st.blob_dir("erin").unwrap()).unwrap().count(), before);
+        // a root that can not be read: nothing counts as unreachable
+        let (root, _) = st.read_root("erin").unwrap();
+        std::fs::write(st.blob_path("erin", &root).unwrap(), b"not an index").unwrap();
+        let broken = st.unreachable_blobs("erin", 10).unwrap();
+        assert!(broken.unreadable > 0 && broken.unreachable == 0, "{broken:?}");
     }
 }
