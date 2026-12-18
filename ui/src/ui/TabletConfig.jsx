@@ -84,12 +84,13 @@ export default function TabletConfig({ device, name, onClose, onDone }) {
                     if (editing === id) {
                       return (
                         <li key={id}>
-                          <form className="conf-edit" onSubmit={(e) => { e.preventDefault(); if (value !== t.value) set(s.name, t.key, value); }}>
+                          <div className="conf-edit" role="group" aria-label={t.key}>
                             <strong>{t.key}</strong>
-                            <input type="text" aria-label="Value" value={value} autoFocus maxLength={300} spellCheck="false" autoComplete="off" disabled={working} onChange={(e) => setValue(e.target.value)} />
+                            <input type="text" aria-label="Value" value={value} autoFocus maxLength={300} spellCheck="false" autoComplete="off" disabled={working} onChange={(e) => setValue(e.target.value)}
+                              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); if (value !== t.value) set(s.name, t.key, value); } }} />
                             <button type="button" className="btn small quiet" onClick={() => setEditing(null)}>Cancel</button>
-                            <button type="submit" className="btn small primary" disabled={working || value === t.value}>Set</button>
-                          </form>
+                            <button type="button" className="btn small primary" disabled={working || value === t.value} onClick={() => set(s.name, t.key, value)}>Set</button>
+                          </div>
                         </li>
                       );
                     }
