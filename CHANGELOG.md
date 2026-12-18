@@ -445,8 +445,6 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Fixed
 
-- A NAS that connects shows green by itself: the Integrations page checks each saved NAS with its saved settings
-  when it opens and after a save, and its row says why when it cannot connect. A restart no longer leaves it grey.
 - **Put back** no longer hangs when the tablet refuses it: the server reads the tablet's answer while it sends, so
   the page shows the tablet's reason and the tablet is free again. A transfer that stops for two minutes ends with
   an error, and the next backup or put back clears what an interrupted one left on the server.
