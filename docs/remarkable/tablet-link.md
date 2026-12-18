@@ -60,14 +60,18 @@ alone. The password is never kept or logged, and only an admin can send it. Befo
    only the container's own network, not the home network: without `RM_HOME_NETWORKS` it cannot tell the home
    network, takes any private address, and the dialog says so above the fingerprint and names the setting. Set it to
    the home network (as `192.168.1.0/24`) where the image runs.
-3. **Connect** sends nothing secret: it reads the SSH identification and the host key. The password is asked only
-   when the answer starts with `SSH-2.0-dropbear`, as the tablet's SSH server does, and the address passed the rule
-   above; only then does the dialog show the host key's SHA256 fingerprint.
+3. **Connect** judges the address by the rule above first. Off the home network it connects to nothing, reads and
+   keeps no host key, and the dialog shows the command (below). On it, **Connect** sends nothing secret: it reads the
+   SSH identification and the host key. The password is asked only when the answer starts with `SSH-2.0-dropbear`,
+   as the tablet's SSH server does; only then does the dialog show the host key's SHA256 fingerprint.
 4. The owner confirms that fingerprint: **This is my tablet** must be ticked before the password field opens, and
    the server takes the password only with the fingerprint that was ticked, for that same key. A device in the
-   tablet's place on the Wi-Fi shows its own fingerprint, so compare it where the Wi-Fi cannot reach: cable the tablet
-   to this server, choose **USB** and **Connect**; Dropbear answers with the same host key on every network, so the
-   same tablet shows the same fingerprint there. Then **Back**, or link over USB at once.
+   tablet's place on the Wi-Fi shows its own fingerprint, so compare it where the Wi-Fi cannot reach. **How to
+   compare**, under the fingerprint, says how: cable the tablet to your own computer with USB, run
+   [`ssh-keyscan`](https://man.openbsd.org/ssh-keyscan) `10.11.99.1 > tablet-keys.txt`, then
+   [`ssh-keygen`](https://man.openbsd.org/ssh-keygen) `-lf tablet-keys.txt`; one line must show the same `SHA256:`
+   fingerprint, as Dropbear answers with the same host key on every network. This works whatever runs the server,
+   a container included. Linking over Tailscale needs no comparison.
 5. **Link** sends the password only to the confirmed host key, after asking root's login methods with SSH's `none`
    method (nothing secret) and finding a password login among them. This turns away a computer, a printer or a phone
    typed by mistake. It does not tell a reMarkable from a router or another device that runs Dropbear with password
@@ -76,9 +80,10 @@ alone. The password is never kept or logged, and only an admin can send it. Befo
    whatever came of them.
 
 A failed lookup, a closed port, silence, another SSH server and a device that is not Dropbear all get one message,
-after the same wait (10 seconds), so the form does not map the network by its words or its time. A typed public or
-Tailscale address is refused at once, before anything is sent. A device that answers at **Link** but does not offer
-root a password login gets that same message. A wrong password says so, as only a key the owner confirmed gets one,
+and every **Connect**, a tablet found included, answers after the same wait (10 seconds), so the form does not map the
+network by its words or its time. A typed public, Tailscale or loopback address is refused at once, before anything is
+sent. At **Link** the network rule comes first; then a device that does not offer root a password login, or whose SSH
+fails, gets that same message, and nothing it said is passed on. A wrong password says so, as only a key the owner confirmed gets one,
 and the tries make guessing slow.
 
 A tablet not linked yet keeps the host key its first **Connect** saw for 10 minutes: a new **Connect** that meets
@@ -87,7 +92,8 @@ the 10 minutes are over.
 
 **What remains:** at the one first link, a device already on the home network can answer in the tablet's place at its
 address and show its own fingerprint. If the owner ticks **This is my tablet** without comparing it, that device gets
-the root password. Over USB, with the command, or once the fingerprint is compared over USB, this does not apply.
+the root password. Over USB, with the command, over Tailscale, or once the fingerprint is compared over USB, this does
+not apply.
 
 After the first link the host key is pinned. Every later connection uses the server's key alone and refuses a changed
 host key: the tablet's page says **Host key changed** and offers **Forget this tablet**, which forgets the link here
@@ -113,14 +119,16 @@ mode on the tablet.
 server is on a tailnet itself (it reaches the node from a `100.64.0.0/10` address of its own, on a machine with a
 Tailscale interface, which holds an address in `fd7a:115c:a1e0::/48`), or when the tablet is typed by its full
 [MagicDNS](https://tailscale.com/kb/1081/magicdns) name (ending in `.ts.net`), which only the tailnet answers. A
-server in a container on Docker's own network has no tailnet address: type the full MagicDNS name there.
+server in a container on Docker's own network has no tailnet address: type the full MagicDNS name there. A name that
+does not resolve on this server says so, apart from a node that does not answer: in a container that does not use the
+tailnet's names, link over the home network instead.
 
 ### With the command
 
 **Run a command on the tablet** shows one command (with the password, **Use a command instead** shows it too): run it
 in an SSH session on the tablet, which writes what linking writes and a one-time code. The server's first connection
-must get that code back from the tablet before it pins the key or sends anything else; an answer without it links
-nothing, and **Connect** then makes a new command. When the password may not be sent from this server, the dialog
+must get that code back from the tablet before it pins the key it answered with, or sends anything else; an answer
+without it links nothing, and **Connect** then makes a new command. When the password may not be sent from this server, the dialog
 says so in one line and shows the command.
 
 **Link again**, for a tablet linked before, needs no password: the server reaches it with the link's own key and the
@@ -176,7 +184,7 @@ Each action first says what it reads and writes, and runs only once that is conf
 | **Check OS** (Tools) | Not a link action: from what Vellum had at its last read and Vellum's package list, says for each installed package whether its version works on a software version typed in, another version does, or none does. Nothing on the tablet is read or changed |
 | **Stop** (Interface, the mods) | Starts the interface through xovi's stock start, without the mods, until its next restart; without xovi's stock start, through systemd. Under the guard, asked first, and refused while the interface fails by itself |
 | **Rebuild** (Interface, the hash table) | Runs qt-resource-rebuilder's `rebuild_hashtable` with the interface stopped and no input; the tablet asks for its passcode on its own screen. Its last 50 lines show in a dialog, then the interface starts with the mods |
-| **Choose** and **Reset** (Interface, the sleep screen) | Sends a PNG of at most 8 MiB with its sha256 to `/home/root/.homecloud/sleep-screen.png` and sets `SleepScreenPath` under `[General]` of xochitl.conf, a copy of the file kept first and the line changed while the interface is stopped; **Reset** takes the line and the picture away. Only that one line may differ, or nothing changes |
+| **Choose** and **Reset** (Interface, the sleep screen) | Sends a PNG of at most 8 MiB with its sha256 to `/home/root/.homecloud/sleep-screen.png` and sets `SleepScreenPath` under `[General]` of xochitl.conf, a copy of the file kept first (named and pruned to the five newest as the other copies are) and the line changed while the interface is stopped; **Reset** takes the line and the picture away. Only that one line may differ, or nothing changes, and the picture before stays |
 | **Re-enable** (Tools, the system partition mods) | Runs `vellum reenable` under the guard after an OS update, then says `vellum reenable status` |
 | **Debug** (Tools, xovi-extensions) | Runs xovi's `debug` start for 30 seconds with the interface stopped, shows its last 200 lines, then starts the interface with the mods |
 | **Uninstall** (Tools, Vellum) | Runs `vellum self uninstall -y`, or with **Remove the mods too** `vellum self uninstall --all -y`. Runs only on the owner's confirmed press, whose button names what goes |
@@ -494,11 +502,22 @@ The link runs [Vellum](https://github.com/vellum-dev/vellum), the tablet's packa
 of the web ui:
 
 - `vellum-state` reads what Vellum has installed from its own files and never runs `vellum`: the packages, its world
-  file, and each file a package owns with the sha1 it has on the tablet now, so a file changed by hand shows.
-- `vellum-add NAME`, `vellum-del NAME` and `vellum-upgrade NAME` (or `all`) run `vellum update` first where it
-  applies, then the one Vellum command. They run under the guard, one at a time (a lock in `/run` holds the run's
-  pid), and not while the interface fails by itself. The interface runs again at the end when a package's hook left
-  it stopped. They write only what the package's own recipe writes.
+  file, and each file a package owns with the sha1 it has on the tablet now, so a file changed by hand shows. Its
+  head line says `stale=yes` when Vellum was set up on another OS than the one that runs. It also gives each source
+  in Vellum's `repositories` file, in order, each key in its keys folder by the sha256 of the key's body alone (the
+  bytes of a private key never leave the tablet), and the state of the last action's snapshot.
+- `vellum-add NAME [VERSION]`, `vellum-del NAME` and `vellum-upgrade NAME [VERSION]` (or `all`) run `vellum update`
+  first where it applies, then the one Vellum command. They run under the guard, one at a time (a lock in `/run`
+  holds the run's pid), and not while the interface fails by itself. The interface runs again at the end when a
+  package's hook left it stopped. They write only what the package's own recipe writes.
+- From dispatcher 61 Vellum runs as its own transient unit,
+  [`systemd-run --unit=homecloud-vellum --collect --wait`](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html),
+  with its output in `/home/root/.vellum/state/homecloud-vellum.log`, so a dropped link does not stop it mid-way;
+  `vellum-log` gives that output's last 200 lines and whether the run still goes. What Vellum has (its world file and
+  each package's version) is kept first. When the installed version is not the `VERSION` the server planned
+  (`code=7`), or the interface does not keep running for 15 seconds after an add or an upgrade, the world file and
+  every package's version are put back, and the interface starts without the mods (`ui=restored`, or `ui=down` when
+  it does not settle either).
 
 Vellum's output comes back as it is, and its last line says Vellum's exit code and whether the interface runs.
 

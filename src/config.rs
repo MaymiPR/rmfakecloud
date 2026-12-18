@@ -57,6 +57,8 @@ pub struct Config {
     /// see them itself (in a container); empty when not set.
     pub home_networks: Vec<(std::net::IpAddr, u8)>,
     pub mqtt_port: String,
+    /// `MQTT_LISTEN_ADDRESS`: where MQTT listens when it is set; see [`Config::mqtt_address`].
+    pub mqtt_listen_address: Option<std::net::IpAddr>,
     pub ice_servers: Vec<Value>,
     pub hash_schema_version: String,
     /// The recipient that "Send by email" on the reMarkable writes into the user's Obsidian vault instead of mailing.
@@ -245,7 +247,26 @@ fn listen_address(v: &str) -> Result<std::net::IpAddr> {
     }
 }
 
+/// `MQTT_LISTEN_ADDRESS`: none when it is empty.
+fn mqtt_listen_address(v: &str) -> Result<Option<std::net::IpAddr>> {
+    match v.trim() {
+        "" => Ok(None),
+        a => a.parse().map(Some).with_context(|| format!("invalid MQTT_LISTEN_ADDRESS {a:?}")),
+    }
+}
+
 impl Config {
+    /// Where MQTT listens: `MQTT_LISTEN_ADDRESS` when it is set; else, with TLS, the HTTP listener's address, and
+    /// without TLS only this machine (loopback), since plain MQTT carries the tablet's token readable.
+    pub fn mqtt_address(&self, tls: bool) -> std::net::IpAddr {
+        match self.mqtt_listen_address {
+            Some(a) => a,
+            None if tls => self.listen_address,
+            None if self.listen_address.is_ipv6() => std::net::Ipv6Addr::LOCALHOST.into(),
+            None => std::net::Ipv4Addr::LOCALHOST.into(),
+        }
+    }
+
     pub fn from_env() -> Result<Config> {
         let data_dir = match env("DATADIR") {
             d if !d.is_empty() => PathBuf::from(d),
@@ -370,6 +391,7 @@ impl Config {
             trusted_proxies: proxies(&env("RM_TRUSTED_PROXIES"))?,
             home_networks: home_networks(&env("RM_HOME_NETWORKS"))?,
             mqtt_port,
+            mqtt_listen_address: mqtt_listen_address(&env("MQTT_LISTEN_ADDRESS"))?,
             listen_address,
             ice_servers,
             hash_schema_version,
@@ -474,6 +496,8 @@ General:
 
 MQTT (for screenshare):
 	MQTT_PORT	MQTT TCP port (default: 8883)
+	MQTT_LISTEN_ADDRESS	Address MQTT listens on (default: LISTEN_ADDRESS with TLS_CERT and TLS_KEY,
+			else 127.0.0.1, this machine only, since plain MQTT carries the tablet's token readable)
 	ICE_SERVERS	ICE servers for WebRTC (JSON array format)
 			Example: [{{"urls":["stun:stun.l.google.com:19302"]}}]
 			With auth: [{{"urls":["turn:server:port"],"username":"user","credential":"pass"}}]
@@ -535,6 +559,7 @@ impl Config {
             trusted_proxies: Vec::new(),
             home_networks: Vec::new(),
             mqtt_port: String::new(),
+            mqtt_listen_address: None,
             listen_address: std::net::Ipv4Addr::LOCALHOST.into(),
             ice_servers: Vec::new(),
             hash_schema_version: "3".into(),
@@ -671,6 +696,20 @@ mod tests {
         assert_eq!(listen_address(" 127.0.0.1 ").unwrap().to_string(), "127.0.0.1");
         assert_eq!(listen_address("::").unwrap().to_string(), "::");
         assert!(listen_address("localhost").is_err());
+    }
+
+    #[test]
+    fn plain_mqtt_stays_on_this_machine_unless_a_setting_says_otherwise() {
+        let mut cfg = Config::for_tests();
+        cfg.listen_address = listen_address("").unwrap();
+        assert_eq!(cfg.mqtt_address(true).to_string(), "0.0.0.0");
+        assert_eq!(cfg.mqtt_address(false).to_string(), "127.0.0.1");
+        cfg.listen_address = listen_address("::").unwrap();
+        assert_eq!(cfg.mqtt_address(false).to_string(), "::1");
+        cfg.mqtt_listen_address = mqtt_listen_address(" 0.0.0.0 ").unwrap();
+        assert_eq!(cfg.mqtt_address(false).to_string(), "0.0.0.0");
+        assert_eq!(mqtt_listen_address("").unwrap(), None);
+        assert!(mqtt_listen_address("everywhere").is_err());
     }
 
     #[test]

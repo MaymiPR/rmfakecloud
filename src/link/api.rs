@@ -163,7 +163,9 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
         "templatesFetched": !i.templates_software.is_empty(),
         "fontsFetched": !i.fonts_software.is_empty(),
         "device": device, "address": i.address, "linked": i.linked, "linkedAt": i.linked_at, "version": i.version,
-        "fingerprint": fingerprint(&i.host_key),
+        // a key only once it is the tablet's: linked, or proven; a candidate's is shown at Connect only, where the
+        // password may go
+        "fingerprint": if i.linked || i.proven { fingerprint(&i.host_key) } else { String::new() },
         // the root password is offered over USB only, from a server cabled to the tablet
         "usb": super::over_usb(&i.address) && super::usb_network(),
         "product": crate::product::name("remarkable", device, &i.board),
@@ -284,9 +286,7 @@ async fn probe(State(app): State<S>, admin: Admin, Path(device): Path<String>, J
             body["password"] = json!(info.password);
             // the key's fingerprint only where the password may go, for the owner to confirm: elsewhere the form would
             // name the host key of whatever answers at a private address
-            if !info.password {
-                body["fingerprint"] = json!("");
-            }
+            body["fingerprint"] = json!(if info.password { fingerprint(&info.host_key) } else { String::new() });
             // how far the home check went: "same", "listed", or "unknown" where this server cannot tell the home network
             body["home"] = json!(info.home);
             Json(body).into_response()

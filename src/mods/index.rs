@@ -268,6 +268,41 @@ pub async fn fetch_categories(base: &str) -> Result<BTreeMap<String, Vec<String>
     categories(&data)
 }
 
+/// Each package's downloads in the last 30 days, and the packages Vellum marks as frameworks or its own bootstrap
+/// (the ones a person does not pick for themselves), from Vellum's `stats/stats-overview.json`, for the Overview.
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Stats {
+    pub downloads: BTreeMap<String, u64>,
+    pub frameworks: Vec<String>,
+}
+
+pub fn stats(data: &[u8]) -> Result<Stats, String> {
+    let v: serde_json::Value = serde_json::from_slice(data).map_err(|e| format!("Vellum's package stats are not JSON: {e}"))?;
+    let mut out = Stats::default();
+    for p in v["packages"].as_array().ok_or("Vellum's package stats have no packages")? {
+        let Some(name) = p["name"].as_str().filter(|n| super::valid_name(n)) else { continue };
+        if let Some(n) = p["total_downloads"]["30d"].as_u64() {
+            out.downloads.insert(name.to_string(), n);
+        }
+        if p["is_framework"].as_bool() == Some(true) || p["is_bootstrap"].as_bool() == Some(true) {
+            out.frameworks.push(name.to_string());
+        }
+    }
+    out.frameworks.sort();
+    out.frameworks.dedup();
+    Ok(out)
+}
+
+/// Vellum's package stats, read as they arrive with the metadata's cap.
+pub async fn fetch_stats(base: &str) -> Result<Stats, String> {
+    let url = format!("{}/stats/stats-overview.json", base.trim_end_matches('/'));
+    let data = read_capped(&url, LARGEST_METADATA).await.map_err(|e| {
+        tracing::warn!("package manager: Vellum's package stats: {e:#}");
+        "Vellum's package stats could not be read".to_string()
+    })?;
+    stats(&data)
+}
+
 /// The architecture's index from Vellum, verified; the bytes are answered too, to be kept as they came.
 pub async fn fetch(base: &str, arch: &str, key: (&str, &str)) -> Result<(Vec<u8>, Vec<Package>), String> {
     if !matches!(arch, "aarch64" | "armv7") {
