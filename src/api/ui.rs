@@ -678,9 +678,10 @@ async fn create_document(State(app): State<S>, web: Web, mut form: Multipart) ->
         let (uid, n, par, path, sync15) = (web.uid.clone(), name.clone(), parent.clone(), tmp.clone(), web.sync15);
         let res = tokio::task::spawn_blocking(move || {
             if sync15 && copy && n.to_ascii_lowercase().ends_with(".rmdoc") {
-                let data = std::fs::read(&path);
+                // read from its file as it is unpacked, not into memory
+                let r = std::fs::File::open(&path).map_err(anyhow::Error::from).and_then(|f| st.import_rmdoc(&uid, &par, std::io::BufReader::new(f), Some(&uuid::Uuid::new_v4().to_string())));
                 let _ = std::fs::remove_file(&path);
-                st.create_from_rmdoc(&uid, &par, &data?, Some(&uuid::Uuid::new_v4().to_string()))
+                r
             } else if sync15 {
                 st.create_blob_document(&uid, &n, &par, &path)
             } else {
