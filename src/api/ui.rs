@@ -1101,6 +1101,50 @@ mod tests {
         assert_eq!(leftovers(), 0);
     }
 
+    /// A client that goes away in the middle of an upload leaves no file behind, neither the one it was sending nor
+    /// one it had sent before it.
+    #[tokio::test]
+    async fn an_upload_cut_off_leaves_no_files() {
+        use tokio::io::AsyncWriteExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = super::super::router(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        let token = http.post(format!("http://{addr}/ui/api/login")).json(&json!({"email": "owner", "password": "a-test-password"})).send().await.unwrap().text().await.unwrap();
+        let leftovers = || std::fs::read_dir(app.st.blob_dir("owner").unwrap()).map(|d| d.filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".tmp-")).count()).unwrap_or(0);
+        let mut body = Vec::new();
+        body.extend_from_slice(b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"One.pdf\"\r\n\r\n%PDF-1.4\n");
+        body.extend(std::iter::repeat_n(b' ', 1 << 20));
+        body.extend_from_slice(b"\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"Two.pdf\"\r\n\r\n%PDF-1.4\n");
+        body.extend(std::iter::repeat_n(b' ', 1 << 20));
+        let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let head = format!("POST /ui/api/documents/upload HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: {}\r\n\r\n", body.len() + (8 << 20));
+        c.write_all(head.as_bytes()).await.unwrap();
+        c.write_all(&body).await.unwrap();
+        c.flush().await.unwrap();
+        // both files have begun on the server's disk
+        for _ in 0..100 {
+            if leftovers() == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(leftovers(), 2, "the upload is under way");
+        drop(c);
+        for _ in 0..100 {
+            if leftovers() == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(leftovers(), 0, "the files of an upload cut off are removed");
+    }
+
     /// The first account is made only with the setup code from the log, once.
     #[tokio::test]
     async fn the_first_account_needs_the_setup_code() {
