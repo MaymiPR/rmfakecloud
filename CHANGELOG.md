@@ -734,6 +734,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   device's root that takes away every document outside the trash, or nearly all, waits for the owner, who takes it
   or keeps the library (`/ui/api/root/held`, or the `root` commands, which also list the roots and bring one back).
 - `quick-xml` 0.42 and `suppaftp` 13; a path, name or login sent to an FTP server may not hold a control character.
+- An uploaded blob must hold what its name says, and a stored blob that does is kept.
 
 ## 1.1.0 (2026-12-12)
 
