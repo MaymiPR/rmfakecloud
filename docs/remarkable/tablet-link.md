@@ -281,9 +281,12 @@ The owner's Rust tools take the place of the Go proxy and the shell triple-tap w
 [xovi-tripletap-rs](https://github.com/MaymiPR/xovi-tripletap-rs). The dispatcher knows each by its own files (the
 proxy's `/home/root/rmfakecloud/proxy.yml` beside its program, which the Go installer never writes; triple-tap's
 program `/home/root/xovi-tripletap/xovi-tripletap`, which the shell version does not have) and reads its version from
-its `status` line. Its row says **Installed** at that version with no button, and **Re-apply**, **Pair** and
-**Install triple-tap** are refused there, by the server and again by the dispatcher, so the Go installer and the shell
-triple-tap never replace them. When its status line says `repair=needed` after a software update, the row (for
+its `status` line. Its row says **Installed** at that version with no button, and the Go installer and the shell
+triple-tap never replace them. **Pair** and **Re-apply** keep the Rust proxy and only point it at this server, by its
+own `install` with this server's address: it writes `/etc/hosts`, its service and its certificate, and restarts the
+interface within the start limit. Only a build this server pins (rmfakecloud-proxy-rs 1.0.0) is run that way; another
+build is refused untouched, and the page says to run its `uninstall` on the tablet and Pair again. **Install
+triple-tap** is refused where xovi-tripletap-rs is, by the server and again by the dispatcher. When its status line says `repair=needed` after a software update, the row (for
 triple-tap, **Optional pieces**) says to run the tool's own `repair` on the tablet.
 
 While an update waits, a small dot marks the tablet's row in **Devices** and the integration's entry under
@@ -378,13 +381,16 @@ time:
   host key is not the one pinned now (the tablet was reset or replaced) is listed with a note, downloads as usual,
   and **Put back** asks a second time, naming that.
 - Backups no account owns are on disk and no page shows them. When the server starts, a record that holds an
-  account's name gets that account's key if it is still there, and on a server with one account the rest become
-  its own. On a server with more, the log names each one, and the server's administrator gives a device's to an
+  account's name gets that account's key only when the account of that name today (after any rename) was made
+  before the record; a record whose account is gone, or was made again since, waits. On a server with one account
+  a backup with no record becomes its own. On a server with more, the log names each one, and the server's administrator gives a device's to an
   account on the host, saying which: `docker exec rmfakecloud /rmfakecloud-rs backups` lists them, and
   `docker exec rmfakecloud /rmfakecloud-rs backups assign DEVICE ACCOUNT` assigns them.
 - **Load a backup** takes a file up to 64 GB, a file sent to the tablet is at most 512 MB, and an OS image at most
   2 GB. Each route holds its own limit as the body arrives, and refuses at once a body whose stated length is over
-  it (413); each stops when the server's disk falls below `RM_DISK_FLOOR_MB` free (507).
+  it (413); each stops when the server's disk falls below `RM_DISK_FLOOR_MB` free (507). A transfer file goes however
+  its request ends, a closed page or a reset stream included, and the server removes at start the work files a stop
+  left: `.transfer-*` in a tablet's folder, and `.part`, `.check` and `.restore` beside its backups.
 - **Put back** asks first, saying that documents changed since the backup go back to how they were then. It runs
   `restore SIZE SHA256` (dispatcher 31) with a tar the server makes from the backup: only its folders and files
   under the documents folder, and its settings as a copy for **Settings**

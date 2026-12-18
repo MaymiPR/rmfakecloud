@@ -58,7 +58,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=64
+dispatcher=65
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -408,6 +408,32 @@ rs_said() {
     case " $line " in *" repair=needed "*) v="${v:-unknown}+repair" ;; esac
     echo "${v:-unknown}"
 }
+# whether $1 is a build of the Rust tool $2 this link pins, by its sha256: only such a file is run
+pinned_rs() {
+    [ -x "$1" ] || return 1
+    case "$2 $(sha256sum "$1" | cut -d' ' -f1)" in
+        "rmfakecloud-proxy c42b200473986b5c7fe433130522032a6b8cc8d6181d4f9e64e24347e0801845" | \
+            "rmfakecloud-proxy 322befa0212a3c5ac508df4e4c1df49a6ceab051c79749fda52219c907e26618") return 0 ;;
+    esac
+    return 1
+}
+# an address the cloud proxy passes everything on to: http(s), plain characters, and not one it answers for itself
+upstream() {
+    case $1 in
+        http://?* | https://?*) ;;
+        *) echo "homecloud-link: not an address" >&2; exit 2 ;;
+    esac
+    case $1 in
+        *[!A-Za-z0-9.:/_-]*) echo "homecloud-link: not an address" >&2; exit 2 ;;
+    esac
+    host=${1#*://}
+    host=${host%%[:/]*}
+    case $host in
+        localhost | *.localhost | 127.* | appspot.com | *.appspot.com | remarkable.com | *.remarkable.com | \
+            remarkable.engineering | *.remarkable.engineering)
+            echo "homecloud-link: the proxy answers for $host itself" >&2; exit 2 ;;
+    esac
+}
 # refuses an action of the Go proxy or the shell triple-tap where the Rust tool is: neither replaces it
 not_over_rs() {
     case $1 in
@@ -464,7 +490,7 @@ case $action in
         steady | restart | unlink | stock | hashtab-rebuild | xovi-debug | vellum-reenable) least=0 most=0 ;;
     code | installer | proxy | tripletap | client-remove | updates | tailnet-ssh | os-check | replaced-restore | \
         conf-restore | vellum-del | trial | dispatcher-put | vellum-uninstall | sleep-screen) least=1 most=1 ;;
-    patch | client-file | os-install | os-switch | files-put | vellum-add | vellum-upgrade) least=1 most=2 ;;
+    patch | client-file | os-install | os-switch | files-put | vellum-add | vellum-upgrade | rs-proxy) least=1 most=2 ;;
     tripletap-file | restore | conf-set) least=2 most=2 ;;
     *) echo "homecloud-link: not an action of the link" >&2; exit 2 ;;
 esac
@@ -481,6 +507,10 @@ case $action in
 esac
 # the exact form of the words of the actions from dispatcher 59, checked before the lock and before anything put back
 case $action in
+    rs-proxy)
+        [ "$arg" = install ] || { echo "homecloud-link: rs-proxy takes install and an address" >&2; exit 2; }
+        upstream "$want"
+        ;;
     sleep-screen)
         # reset, or the picture's sha256
         case $arg in
@@ -716,20 +746,7 @@ case $action in
         # the cloud proxy, by its own installer, passing everything on to the address given: it writes /etc/hosts,
         # the proxy's service, its certificate authority into the trust store, and restarts the interface;
         # Vellum's mount-restore then makes the system partition read-only again
-        case $arg in
-            http://?* | https://?*) ;;
-            *) echo "homecloud-link: not an address" >&2; exit 2 ;;
-        esac
-        case $arg in
-            *[!A-Za-z0-9.:/_-]*) echo "homecloud-link: not an address" >&2; exit 2 ;;
-        esac
-        host=${arg#*://}
-        host=${host%%[:/]*}
-        case $host in
-            localhost | *.localhost | 127.* | appspot.com | *.appspot.com | remarkable.com | *.remarkable.com | \
-                remarkable.engineering | *.remarkable.engineering)
-                echo "homecloud-link: the proxy answers for $host itself" >&2; exit 2 ;;
-        esac
+        upstream "$arg"
         not_over_rs proxy
         [ -x "$proxy" ] || { echo "homecloud-link: the cloud proxy's installer is not on the tablet" >&2; exit 1; }
         # the installer starts the interface once without xovi (it unmounts /etc, which holds xovi's drop-in), and
@@ -746,6 +763,32 @@ case $action in
         if [ -x "$restore" ]; then "$restore" >/dev/null 2>&1; fi
         if xovi; then start_ui; fi
         echo "homecloud-link proxy installed $(loaded)$crashed"
+        ;;
+    rs-proxy)
+        # the cloud proxy by rmfakecloud-proxy-rs where it is installed already: kept, and pointed at the address given
+        # by its own install, which writes /etc/hosts, its service and its certificate authority in the trust store,
+        # and restarts the interface once, through xovi's start, only when the names it resolves or the authorities
+        # it trusts changed: under the guard, the start limit reset first, and started again when the tool leaves it
+        # stopped. Only a build this link pins is run; any other is left untouched.
+        rs_proxy || { echo "homecloud-link: rmfakecloud-proxy-rs is not on the tablet" >&2; exit 1; }
+        pinned_rs "$proxy_rs" rmfakecloud-proxy || { echo "homecloud-link: the tablet's rmfakecloud-proxy is not a build this server knows" >&2; exit 5; }
+        # a plain http address is the server's own choice, which the Go proxy took as it is
+        case $want in http://*) set -- install "$want" --allow-http ;; *) set -- install "$want" ;; esac
+        steady
+        guard
+        reset
+        if ! said=$("$proxy_rs" "$@" </dev/null 2>&1); then
+            printf '%s\n' "$said" | tail -n 5 >&2
+            systemctl is-active --quiet xochitl.service 2>/dev/null || start_ui
+            exit 4
+        fi
+        systemctl is-active --quiet xochitl.service 2>/dev/null || start_ui
+        line=$(printf '%s\n' "$said" | tail -n 1)
+        case "$line " in
+            "rmfakecloud-proxy "*" restart="*) ;;
+            *) echo "homecloud-link: rmfakecloud-proxy-rs did not say how it went" >&2; exit 4 ;;
+        esac
+        echo "homecloud-link rs-proxy $line mods=$(loaded)$crashed"
         ;;
     tripletap-file)
         # one file of rmitchellscott's xovi-tripletap v1.1.1 (GPL-3.0), from the input, into /home/root/xovi-tripletap;
