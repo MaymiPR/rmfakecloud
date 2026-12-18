@@ -152,7 +152,8 @@ impl Tablet {
                     (0, format!("homecloud-link {action}{said}\n"), String::new())
                 }
                 "backup-size" => (0, "homecloud-link backup-size used=4 free=100000\n".into(), String::new()),
-                "replaced-list" => (0, "homecloud-link replaced\nr 20261217T180000Z.42 3 2048\nr ../x 1 1\nr 20261216T180000Z.7 x 1\n".into(), String::new()),
+                "replaced-list" => (0, "homecloud-link replaced\nswap pending\nr 20261217T180000Z.42 3 2048\nr ../x 1 1\nr 20261216T180000Z.7 x 1\n".into(), String::new()),
+                "swap-finish" => (0, "homecloud-link swap-finish done\n".into(), String::new()),
                 c if c.starts_with("replaced-restore ") => {
                     self.state.lock().unwrap().ran.push((c.to_string(), String::new()));
                     (0, "homecloud-link replaced-restore code=0 replaced=20261217T190000Z.43 mods=yes\n".into(), String::new())
@@ -1798,24 +1799,59 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     }
     // a swap a flat battery cut off is finished by the next put back before anything is deleted: here the first
     // entry of a document was moved aside, the second not yet, and the backup's entry is still to come in
-    let staged = at("home/root/.homecloud/restore/staged/.local/share/remarkable/xochitl");
-    std::fs::create_dir_all(&staged).unwrap();
-    std::fs::write(staged.join("cccc-3333.metadata"), "from the backup").unwrap();
-    std::fs::write(docs.join("cccc-3333.metadata"), "old").unwrap();
     let cut = at("home/root/.homecloud/replaced/20261217T000001Z.7");
-    std::fs::create_dir_all(&cut).unwrap();
-    std::fs::write(cut.join("cccc-3333.content"), "old content").unwrap();
-    std::fs::write(
-        at("home/root/.homecloud/swap.journal"),
-        format!("src {root}/home/root/.homecloud/restore/staged/.local/share/remarkable/xochitl\ndest {root}/home/root/.homecloud/replaced/20261217T000001Z.7\naside cccc-3333\n"),
-    )
-    .unwrap();
+    let cut_swap = || {
+        let staged = at("home/root/.homecloud/restore/staged/.local/share/remarkable/xochitl");
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(staged.join("cccc-3333.metadata"), "from the backup").unwrap();
+        std::fs::write(docs.join("cccc-3333.metadata"), "old").unwrap();
+        let _ = std::fs::remove_dir_all(&cut);
+        std::fs::create_dir_all(&cut).unwrap();
+        std::fs::write(cut.join("cccc-3333.content"), "old content").unwrap();
+        std::fs::write(
+            at("home/root/.homecloud/swap.journal"),
+            format!("src {root}/home/root/.homecloud/restore/staged/.local/share/remarkable/xochitl\ndest {root}/home/root/.homecloud/replaced/20261217T000001Z.7\naside cccc-3333\n"),
+        )
+        .unwrap();
+    };
+    let swap_finished = |log: &str| {
+        assert_eq!(std::fs::read_to_string(docs.join("cccc-3333.metadata")).unwrap(), "from the backup");
+        assert_eq!(std::fs::read_to_string(cut.join("cccc-3333.metadata")).unwrap(), "old");
+        assert!(cut.join("cccc-3333.content").exists() && !at("home/root/.homecloud/swap.journal").exists() && !at("home/root/.homecloud/restore").exists());
+        assert!(log.contains("xovi-start guarded") && !at("masked").exists(), "the interface runs again: {log}");
+    };
+    cut_swap();
     let (code, _, log) = run_with(&format!("restore {size} {}", "0".repeat(64)), "", &stream);
     assert_eq!(code, Some(4), "the new put back itself does not arrive whole: {log}");
-    assert_eq!(std::fs::read_to_string(docs.join("cccc-3333.metadata")).unwrap(), "from the backup");
-    assert_eq!(std::fs::read_to_string(cut.join("cccc-3333.metadata")).unwrap(), "old");
-    assert!(cut.join("cccc-3333.content").exists() && !at("home/root/.homecloud/swap.journal").exists() && !at("home/root/.homecloud/restore").exists());
-    assert!(log.contains("xovi-start guarded") && !at("masked").exists(), "the interface runs again: {log}");
+    swap_finished(&log);
+    // the list says one is pending, and any action that writes finishes it first, before it runs
+    cut_swap();
+    let (code, listed, log) = run("replaced-list", "");
+    assert!(code == Some(0) && listed.lines().any(|l| l == "swap pending") && !log.contains("stop"), "{listed}");
+    let (code, said, log) = run("swap-finish", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link swap-finish done"), "{log}");
+    swap_finished(&log);
+    assert!(!run("replaced-list", "").1.contains("swap pending"));
+    cut_swap();
+    let (_, _, log) = run("trial maybe", "");
+    swap_finished(&log);
+    // a run cut off while it had the interface stopped finishes the swap it left before the interface starts
+    std::fs::write(
+        at("onstop"),
+        format!(
+            "[ -f \"{root}/cut-once\" ] || {{ : > \"{root}/cut-once\"; mkdir -p \"{root}/home/root/.homecloud/restore/staged/.local/share/remarkable/xochitl\" \"{root}/home/root/.homecloud/replaced/20261217T000001Z.7\"; \
+             echo 'from the backup' > \"{root}/home/root/.homecloud/restore/staged/.local/share/remarkable/xochitl/cccc-3333.metadata\"; \
+             printf 'src {root}/home/root/.homecloud/restore/staged/.local/share/remarkable/xochitl\\ndest {root}/home/root/.homecloud/replaced/20261217T000001Z.7\\n' > \"{root}/home/root/.homecloud/swap.journal\"; \
+             kill -TERM $(cut -d' ' -f1 \"{root}/run/homecloud-link.lock\"); }}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(docs.join("cccc-3333.metadata"), "old").unwrap();
+    let (_, _, log) = run("restart", "");
+    let _ = std::fs::remove_file(at("onstop"));
+    let _ = std::fs::remove_file(at("cut-once"));
+    assert_eq!(std::fs::read_to_string(docs.join("cccc-3333.metadata")).unwrap().trim(), "from the backup", "{log}");
+    assert!(!at("home/root/.homecloud/swap.journal").exists() && log.contains("xovi-start") && !at("masked").exists(), "{log}");
     std::fs::create_dir_all(docs.join("aaaa-1111")).unwrap();
     std::fs::write(docs.join("aaaa-1111/page.rm"), "lines").unwrap();
     // Files: anything listed or read; only what is under /home/root written, and never the link's own
@@ -2254,6 +2290,8 @@ async fn settings_and_backups_go_through_the_link() {
     links.check(DEVICE).await.unwrap();
     let replaced = links.replaced_list(DEVICE).await.unwrap();
     assert_eq!(replaced["replaced"], serde_json::json!([{"name": "20261217T180000Z.42", "documents": 3, "size": 2097152}]));
+    assert_eq!(replaced["pending"], true);
+    links.swap_finish(DEVICE).await.unwrap();
     let taken = links.replaced_restore(DEVICE, "20261217T180000Z.42").await.unwrap();
     assert_eq!((taken["complete"].as_bool(), taken["replaced"].as_str()), (Some(true), Some("20261217T190000Z.43")));
     assert_eq!(state.lock().unwrap().ran.last().unwrap().0, "replaced-restore 20261217T180000Z.42");

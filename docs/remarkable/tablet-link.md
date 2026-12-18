@@ -249,8 +249,10 @@ time:
     entries of its uuid (`uuid.metadata`, `uuid.content`, `uuid/` and the rest). All of the ones it has now move
     aside into `.homecloud/replaced/<time>.<run>/` first, then all of the backup's move in. When a move aside fails,
     what moved goes back and that document stays as it was. A document made since stays.
-  - A journal, `.homecloud/swap.journal`, notes each step before it is taken (dispatcher 37). A swap cut off, by a
-    battery gone flat, is finished by the next put back before anything else.
+  - A journal, `.homecloud/swap.journal`, notes each step before it is taken (dispatcher 37). From dispatcher 42 a
+    swap cut off is finished before the interface starts again: a run that is killed finishes it on its way out,
+    and after a battery gone flat the first action that takes the lock finishes it before it runs. `replaced-list`
+    says `swap pending` meanwhile, and the Backups row says so with **Finish it**, which runs `swap-finish`.
   - It starts the interface again.
 
   It does not run while the interface fails by itself, nor on software the link was not tested on, nor through an

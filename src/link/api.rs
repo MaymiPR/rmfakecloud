@@ -40,6 +40,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/backups/{name}", get(backup_download).delete(backup_delete))
         .route("/ui/api/tablets/{device}/backups/{name}/restore", post(backup_restore))
         .route("/ui/api/tablets/{device}/replaced", get(replaced_list))
+        .route("/ui/api/tablets/{device}/replaced/finish", post(swap_finish))
         .route("/ui/api/tablets/{device}/replaced/{name}/restore", post(replaced_restore))
 }
 
@@ -655,6 +656,17 @@ async fn replaced_list(State(app): State<S>, admin: Admin, Path(device): Path<St
     }
     match app.links.replaced_list(&device).await {
         Ok(v) => Json(v).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// POST: a put back that was cut off, finished. It completes what the owner already confirmed.
+async fn swap_finish(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.swap_finish(&device).await {
+        Ok(()) => Json(serde_json::json!({"finished": true})).into_response(),
         Err(e) => failed(&e, None),
     }
 }
