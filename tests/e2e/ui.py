@@ -1042,6 +1042,14 @@ with sync_playwright() as p:
           "a running backup's status and bar are full-width lines, its buttons under them: %s %s %s %s" % (job_row, job_line, job_bar, job_cancel))
     backups.update({"backups": [{"name": "20261217T180000Z.tar", "size": 104857600}], "job": dict(backups["job"], done=104857600, ended="20261217T180000Z.tar")})
     page.get_by_text("Backup kept").wait_for(timeout=15000)
+    # idle, the row has the same shape: the summary on one full-width line, the buttons on the row below
+    kept_summary = toolrow("Backups").get_by_text(re.compile("^1 kept, the newest from "))
+    kept_summary.wait_for(timeout=15000)
+    kept_lines = kept_summary.evaluate("e => { const r = document.createRange(); r.selectNodeContents(e); return new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size; }")
+    kept_box = kept_summary.bounding_box()
+    kept_open = toolrow("Backups").get_by_role("button", name="Open").bounding_box()
+    check(kept_lines == 1 and kept_open["y"] > kept_box["y"] + kept_box["height"],
+          "an idle Backups row says its summary on one line, its buttons under it: %d lines, %s %s" % (kept_lines, kept_box, kept_open))
     # a put back cut off (a battery gone flat) is said on the row, with a button that finishes it
     page.reload()
     toolrow("Backups").get_by_text("A put back was cut off before it finished.").wait_for(timeout=15000)
