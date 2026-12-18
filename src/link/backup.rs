@@ -412,12 +412,19 @@ impl Links {
     }
 
     /// At start: the backups no account owns get one where that is certain, and stay unreachable where it is not.
-    /// A record that held an account's name gets that account's key (`key_of`, which follows a rename and finds
-    /// nothing for an account deleted since). The rest go to the server's one account when it has only one (`sole`);
-    /// with more, they wait for the administrator's `backups assign`, and the log says which.
-    pub fn settle_backups(&self, sole: Option<&str>, key_of: impl Fn(&str) -> Option<String>) {
+    /// A record that held an account's name gets the key of the account of that name only when that account was made
+    /// before the record was written (`key_of(name, written)`, which follows a rename and finds nothing for an account
+    /// deleted since or made again after); otherwise it waits, even on a server of one account. A backup kept with no
+    /// record goes to the server's one account when it has only one (`sole`). The rest wait for the administrator's
+    /// `backups assign`, and the log says which.
+    pub fn settle_backups(&self, sole: Option<&str>, key_of: impl Fn(&str, std::time::SystemTime) -> Option<String>) {
         for (device, name, was) in self.unowned_backups() {
-            let key = Some(was.as_str()).filter(|w| !w.is_empty()).and_then(&key_of).or_else(|| sole.map(str::to_string)).filter(|k| !k.is_empty());
+            let key = if was.is_empty() {
+                sole.map(str::to_string)
+            } else {
+                std::fs::metadata(self.owner_file(&device, &name)).and_then(|m| m.modified()).ok().and_then(|written| key_of(&was, written))
+            };
+            let key = key.filter(|k| !k.is_empty());
             match key {
                 Some(key) => match self.record_owner(&device, &name, &key) {
                     Ok(()) => tracing::info!(target: "audit", "tablet link: backup {name} of device {device} recorded for its account"),
