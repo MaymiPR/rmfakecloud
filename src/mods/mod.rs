@@ -381,6 +381,26 @@ impl Manager {
             .collect()
     }
 
+    /// Check OS: whether each package the tablet has would work on software `os`, from its last read. Per package:
+    /// `works` (the version it has), `other` (another version does: `version`), `none` (no version does: `why`) or
+    /// `unknown` (not in Vellum's index).
+    pub fn check_os(packages: &[Package], s: &TabletState, os: &str) -> Vec<Value> {
+        let w = World::new(packages, os, &s.machine, &s.installed, &s.world);
+        w.installed
+            .iter()
+            .map(|(name, have)| {
+                let mine = packages.iter().find(|p| &p.name == name && &p.version == have);
+                let (state, version, why) = match (mine, w.best(name, None), w.newest(name)) {
+                    (Some(p), _, _) if w.unfit(p).is_none() => ("works", have.clone(), String::new()),
+                    (_, Some(b), _) => ("other", b.version.clone(), String::new()),
+                    (_, None, Some(n)) => ("none", String::new(), w.unfit(n).unwrap_or_default()),
+                    (_, None, None) => ("unknown", String::new(), String::new()),
+                };
+                json!({"name": name, "installed": have, "state": state, "version": version, "why": why})
+            })
+            .collect()
+    }
+
     /// The number of upgrades a tablet can take, from its last read.
     pub fn upgrades(&self, s: &TabletState) -> usize {
         let Some(p) = self.packages(tablet::apk_arch(&s.arch)) else { return 0 };
@@ -523,6 +543,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/mods/tablets/{device}/selection", post(selection))
         .route("/ui/api/mods/tablets/{device}/offer", put(offer))
         .route("/ui/api/mods/stars/{name}", put(star))
+        .route("/ui/api/mods/tablets/{device}/check-os/{os}", get(check_os))
         .route("/ui/api/mods/tablets/{device}/{verb}/{name}", get(plan).post(act))
 }
 
@@ -683,6 +704,25 @@ async fn tablet_view(State(app): State<S>, admin: Admin, Path(device): Path<Stri
         "starred": app.mods.stars(&admin.0.uid),
     }))
     .into_response()
+}
+
+/// GET: Check OS, for software the owner typed, from the tablet's last read; the tablet is not asked.
+async fn check_os(State(app): State<S>, admin: Admin, Path((device, os)): Path<(String, String)>) -> Response {
+    if let Err(r) = own(&app, &admin, &device) {
+        return r;
+    }
+    let parts: Vec<&str> = os.split('.').collect();
+    if os.len() > 20 || !(2..=4).contains(&parts.len()) || parts.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
+        return refuse(StatusCode::BAD_REQUEST, "a software version is numbers and dots, such as 3.30.0.1");
+    }
+    let Some(s) = app.mods.tablet(&device) else {
+        return refuse(StatusCode::CONFLICT, "what Vellum has on the tablet is not read yet: open Mods once");
+    };
+    let packages = match app.mods.packages_or_fetch(tablet::apk_arch(&s.arch)).await {
+        Ok(p) => p,
+        Err(e) => return refuse(StatusCode::BAD_GATEWAY, e),
+    };
+    Json(json!({"os": os, "now": s.os, "rows": Manager::check_os(&packages, &s, &os)})).into_response()
 }
 
 /// The link's view of the pieces on a tablet; empty before its first read.

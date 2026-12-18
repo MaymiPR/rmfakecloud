@@ -271,7 +271,10 @@ function PackageList({ view, tablet, busy, onAsk, onInstall, filter, onFilter })
 export default function Mods() {
   const { page } = useParams();
   const history = useHistory();
-  const filter = new URLSearchParams(useLocation().search).get("filter") || "overview";
+  const query = new URLSearchParams(useLocation().search);
+  const filter = query.get("filter") || "overview";
+  // a tablet named in the address (from its page's Choose) is the one shown, when it is linked
+  const asked = query.get("device") || "";
   const [installing, setInstalling] = useState(null);
   const [o, setO] = useState(null);
   const [device, setDevice] = useState("");
@@ -284,9 +287,9 @@ export default function Mods() {
   const load = useCallback(() => {
     apiService.mods().then((r) => {
       setO(r);
-      setDevice((d) => d || r.tablets[0]?.device || "");
+      setDevice((d) => d || r.tablets.find((t) => t.device === asked)?.device || r.tablets[0]?.device || "");
     }).catch((e) => toast.error(`Could not load the package manager: ${reason(e)}`));
-  }, []);
+  }, [asked]);
   useEffect(load, [load]);
 
   const readTablet = useCallback((fresh) => {

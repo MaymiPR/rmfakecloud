@@ -154,6 +154,24 @@ fn appload_stack() -> Vec<(&'static str, &'static str)> {
 }
 
 #[test]
+fn check_os_says_what_works_on_other_software() {
+    let p = packages();
+    let s = tablet::parse(&state_text(&appload_stack(), &["appload"], &[])).unwrap();
+    let state = |os: &str, n: &str| {
+        let rows = Manager::check_os(&p, &s, os);
+        let r = rows.iter().find(|r| r["name"] == n).unwrap().clone();
+        (r["state"].as_str().unwrap().to_string(), r["version"].as_str().unwrap().to_string())
+    };
+    assert_eq!(state("3.29.1.0", "appload"), ("works".into(), "0.6.0-r2".into()));
+    assert_eq!(state("3.27.0.1", "appload"), ("other".into(), "0.5.3-r3".into()), "an older version fits older software");
+    let rows = Manager::check_os(&p, &s, "3.31.0.1");
+    let appload = rows.iter().find(|r| r["name"] == "appload").unwrap();
+    assert_eq!(appload["state"], "none");
+    assert!(appload["why"].as_str().unwrap().contains("needs software"), "{appload}");
+    assert!(!rows.iter().any(|r| r["name"] == "remarkable-os" || r["name"] == "rmppmove"), "the system's own names are no rows");
+}
+
+#[test]
 fn a_removal_takes_what_needs_it_first() {
     let p = packages();
     let w = world_of(&p, "3.29.1.0", &appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);

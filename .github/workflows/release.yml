@@ -1,7 +1,7 @@
 # Build and release: builds the image ghcr.io/maymipr/rmfakecloud-rs for amd64 and arm64, checks that each one starts
 # and answers, and publishes it with a build provenance attestation.
-# Trigger: CI finishing green on main (publishes latest and sha-<commit>), a pushed tag that is a bare version
-# (publishes that version, for example 0.2.0), and by hand (builds and checks, publishes nothing).
+# Trigger: CI finishing green on main (publishes latest and sha-<commit>), a pushed tag that is a version with a
+# leading v (publishes the image under that tag, for example v1.2.0), and by hand (builds and checks, publishes nothing).
 # Runners: ubuntu-24.04; ubuntu-24.04-arm for the arm64 image, so neither image is built under emulation.
 # Does not: publish from main when CI failed, publish a tag that differs from the version in Cargo.toml, cancel a
 # running release, or use a secret other than the run's own token. Docker is driven by its command line: no
@@ -15,7 +15,7 @@ on:
     branches: [main]
   push:
     tags:
-      - "[0-9]+.[0-9]+.[0-9]+*"
+      - "v[0-9]+.[0-9]+.[0-9]+*"
   workflow_dispatch:
 
 concurrency:
@@ -65,8 +65,10 @@ jobs:
           case "$EVENT" in
             workflow_run) tags="latest sha-${sha:0:7}"; publish=true; channel=latest ;;
             push)
-              if [ "${GITHUB_REF_NAME%%-*}" != "$version" ]; then
-                echo "::error::the tag $GITHUB_REF_NAME is not the version in Cargo.toml ($version)"; exit 1
+              # the tag is the version in Cargo.toml with a leading v; a pre-release adds its part after a hyphen
+              tagged="${GITHUB_REF_NAME%%-*}"
+              if [ "$tagged" != "v$version" ]; then
+                echo "::error::the tag $GITHUB_REF_NAME is not v and the version in Cargo.toml (v$version)"; exit 1
               fi
               tags="$GITHUB_REF_NAME"; publish=true ;;
             *) tags="check"; publish=false ;;
