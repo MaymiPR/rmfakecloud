@@ -1587,7 +1587,12 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     std::fs::write(at("proc/sys/kernel/random/boot_id"), "boot-2\n").unwrap();
     assert!(run("status", "").1.starts_with("homecloud-link ok"));
     assert_eq!(std::fs::read(&at_home).unwrap(), broken, "a read, which takes no lock, puts nothing back");
-    assert_eq!(run("trial maybe", "").0, Some(2));
+    // a word the action does not take is refused before the lock: it puts nothing back
+    for bad in ["trial maybe", "updates maybe", "os-check 4", "restore 1234567890123 x", "conf-restore xochitl.conf.x", "vellum-add a;b", "code ABCDEFGH"] {
+        assert_eq!(run(bad, "").0, Some(2), "{bad}");
+    }
+    assert_eq!(std::fs::read(&at_home).unwrap(), broken, "a refused word takes no lock and starts no recovery");
+    assert_eq!(run("code abcdefgh", "").0, Some(0));
     assert_eq!(std::fs::read(&at_home).unwrap(), new, "put back by the first action after the restart that holds the lock");
     assert!(!at("home/root/.homecloud/trial").exists());
     // a trial left open in the same boot is put back when the next one begins
@@ -2208,7 +2213,10 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     swap_finished(&log);
     assert!(!run("replaced-list", "").1.contains("swap pending"));
     cut_swap();
-    let (_, _, log) = run("trial maybe", "");
+    let (code, _, _) = run("trial maybe", "");
+    assert_eq!(code, Some(2));
+    assert!(at("home/root/.homecloud/swap.journal").exists(), "a word refused before the lock finishes nothing");
+    let (_, _, log) = run("code abcdefgh", "");
     swap_finished(&log);
     // a run cut off while it had the interface stopped finishes the swap it left before the interface starts
     std::fs::write(
