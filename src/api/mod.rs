@@ -221,6 +221,26 @@ pub fn bytes_response(data: Vec<u8>, content_type: &str) -> Response {
     ([(header::CONTENT_TYPE, content_type.to_string())], data).into_response()
 }
 
+/// Removes the temporary files of uploads and imports that a server stopped in the middle of (killed, or past its
+/// shutdown wait) left in the accounts' blob folders; run at start, before anything listens. Returns how many.
+pub fn sweep_temp_files(st: &Storage) -> usize {
+    let mut removed = 0;
+    for user in st.get_users().unwrap_or_default() {
+        let Ok(dir) = st.blob_dir(&user.id) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let left = e.file_name().to_string_lossy().starts_with(".tmp-") && e.file_type().is_ok_and(|t| t.is_file());
+            if left && std::fs::remove_file(e.path()).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    if removed > 0 {
+        tracing::info!("removed {removed} temporary files that uploads left when the server stopped");
+    }
+    removed
+}
+
 /// The answer to an upload the size cap or the disk floor refuses: 413 over the cap, 507 below the floor.
 pub fn no_room_status(e: &crate::storage::NoRoom) -> StatusCode {
     match e {
@@ -643,6 +663,22 @@ mod tests {
         let behind = super::router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, behind).await.unwrap() });
         assert_eq!(forwarded(proxied).await.unwrap().status(), 401, "from a trusted proxy it counts");
+    }
+
+    /// What a stopped upload left is removed at start; the account's other files stay.
+    #[test]
+    fn leftover_temporary_files_are_swept() {
+        let (_dir, st) = crate::storage::testutil::storage();
+        st.register_user(&crate::user::User::new("u", "a-test-password").unwrap()).unwrap();
+        let blobs = st.blob_dir("u").unwrap();
+        std::fs::create_dir_all(&blobs).unwrap();
+        std::fs::write(blobs.join(".tmp-0f0e0d0c"), b"half").unwrap();
+        let tmp = st.temp_path("u").unwrap();
+        std::fs::write(&tmp, b"half").unwrap();
+        std::fs::write(blobs.join("abcdef"), b"kept").unwrap();
+        assert_eq!(sweep_temp_files(&st), 2);
+        assert!(!tmp.exists() && blobs.join("abcdef").exists());
+        assert_eq!(sweep_temp_files(&st), 0);
     }
 
     #[test]

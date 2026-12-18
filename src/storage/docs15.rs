@@ -196,7 +196,7 @@ impl Storage {
     /// id of letters, digits and dashes, every entry a file of that document, at most [`RMDOC_MAX_ENTRIES`] entries
     /// and [`RMDOC_MAX_UNPACKED`] bytes unpacked. Its files go to the blob store one at a time; only the
     /// `.metadata`, the `.content` and the files of a folder beside them are held in memory.
-    fn import_rmdoc<R: Read + std::io::Seek>(&self, uid: &str, parent: &str, reader: R, new_id: Option<&str>) -> Result<Document> {
+    pub(crate) fn import_rmdoc<R: Read + std::io::Seek>(&self, uid: &str, parent: &str, reader: R, new_id: Option<&str>) -> Result<Document> {
         let mut zr = zip::ZipArchive::new(reader)?;
         if zr.len() > RMDOC_MAX_ENTRIES {
             bail!("rmdoc: more than {RMDOC_MAX_ENTRIES} entries");

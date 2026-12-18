@@ -91,6 +91,7 @@ async fn run(cfg: Arc<config::Config>) -> Result<()> {
         _ => None,
     };
     let app = api::App::new(cfg.clone())?;
+    api::sweep_temp_files(&app.st);
     search::start(app.st.clone(), app.db.clone(), cfg.clone(), &app.events, app.hub.clone());
     app.obsidian.start(&app.events);
     app.paprika.start();
@@ -103,7 +104,11 @@ async fn run(cfg: Arc<config::Config>) -> Result<()> {
         m.alpn_protocols.clear();
         Arc::new(m)
     });
-    if let Err(e) = app.mqtt.clone().listen(cfg.mqtt_address(mqtt_tls.is_some()), &cfg.mqtt_port, mqtt_tls).await {
+    let mqtt_address = cfg.mqtt_address(mqtt_tls.is_some());
+    if let Some(w) = mqtt::loopback_warning(mqtt_tls.is_some(), mqtt_address) {
+        tracing::warn!("{w}");
+    }
+    if let Err(e) = app.mqtt.clone().listen(mqtt_address, &cfg.mqtt_port, mqtt_tls).await {
         tracing::error!("Failed to start MQTT broker: {e}");
     }
 
