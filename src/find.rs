@@ -1,5 +1,6 @@
-//! Find anything (`GET /ui/api/find`): one box for the signed-in person's tablets, documents, connections, the pages and actions of the
-//! web ui and, for an administrator, the mods in the package index this server keeps.
+//! Find anything (`GET /ui/api/find`): the data behind the web ui's one box: the signed-in person's tablets,
+//! documents and connections and, for an administrator, the mods in the package index this server keeps. The web ui's
+//! pages and actions are a list the page keeps itself.
 //!
 //! It is not `/ui/api/search`, the documents' text search, which stays as it is. Only names are searched here, never
 //! what a document holds, and only the caller's own: documents of their own account,
@@ -42,35 +43,8 @@ async fn find_route(State(app): State<S>, web: Web, Query(ask): Query<Ask>) -> R
     Json(find(&app, &web.uid, web.admin, web.sync15, &ask.q, limit)).into_response()
 }
 
-/// A place in the web ui a person can go or start from: `(title, sub, href, administrators only)`.
-type Place = (&'static str, &'static str, &'static str, bool);
-
-/// The pages of the web ui by what people call them.
-const PAGES: &[Place] = &[
-    ("Your account", "Name, e-mail and password", "/account", false),
-    ("Change your password", "Your account", "/account", false),
-    ("Devices and apps", "What is paired with your account", "/devices", false),
-    ("Connections", "Obsidian, Paprika and storage", "/integrations", false),
-    ("Activity", "What changed lately", "/activity", false),
-    ("Archive", "Documents kept off the tablet", "/archive", false),
-    ("Trash", "Documents you removed", "/trash", false),
-    ("Users", "Server settings", "/admin", true),
-    ("Server updates", "Server settings", "/admin", true),
-    ("Mods", "Add and update what the tablet runs", "/integrations/mods", true),
-];
-
-/// What a person can start from the web ui, by what they would call it.
-const ACTIONS: &[Place] = &[
-    ("Add a tablet", "Pair a tablet with this server", "/devices", false),
-    ("Upload a document", "Documents", "/documents", false),
-    ("Screen share", "Show a tablet's screen here", "/screenshare", false),
-];
-
-/// What can be done on one of an administrator's tablets, and the section of its page that does it.
-const TABLET_ACTIONS: &[(&str, &str)] = &[("Back up", "tools"), ("Keep awake", "tools"), ("Update the software of", "os"), ("Reconnect", "cloud")];
-
 /// The kinds in the order they come when they match as well: what a person most likely wants first.
-const ORDER: [&str; 7] = ["tablet", "action", "setting", "connection", "mod", "folder", "document"];
+const ORDER: [&str; 5] = ["tablet", "connection", "mod", "folder", "document"];
 
 /// How well `title` answers `words` (lower case): 0 it starts with the query, 1 a word of it does, 2 it holds every
 /// word; None it does not answer.
@@ -102,26 +76,11 @@ fn find(app: &S, uid: &str, admin: bool, sync15: bool, q: &str, limit: usize) ->
             hits.push((r, order, title.to_lowercase(), json!({"kind": if kind == "folder" { "document" } else { kind }, "title": title, "sub": sub, "href": href})));
         }
     };
-    // the caller's own paired tablets, and for an administrator what can be done on each
-    let tablets: Vec<(String, String)> = app.db.devices(uid).unwrap_or_default().iter().filter_map(|d| Some((d["id"].as_str()?.to_string(), d["description"].as_str().unwrap_or("").to_string()))).collect();
-    for (id, name) in &tablets {
-        let name = if name.is_empty() { "Tablet" } else { name.as_str() };
+    // the caller's own paired tablets
+    for d in app.db.devices(uid).unwrap_or_default() {
+        let Some(id) = d["id"].as_str() else { continue };
+        let name = d["description"].as_str().filter(|n| !n.is_empty()).unwrap_or("Tablet");
         add("tablet", name, "Tablet", format!("/devices/{id}"));
-        if admin {
-            for (verb, section) in TABLET_ACTIONS {
-                add("action", &format!("{verb} {name}"), name, format!("/devices/{id}/{section}"));
-            }
-        }
-    }
-    for (title, sub, href, only_admin) in PAGES {
-        if admin || !only_admin {
-            add("setting", title, sub, href.to_string());
-        }
-    }
-    for (title, sub, href, only_admin) in ACTIONS {
-        if admin || !only_admin {
-            add("action", title, sub, href.to_string());
-        }
     }
     // the account's connections: its integrations, and Obsidian and Paprika once set up
     if let Ok(user) = app.st.get_user(uid) {
@@ -229,10 +188,10 @@ mod tests {
         assert_eq!(folder[0]["sub"], "My files");
     }
 
-    /// Tablets are the caller's own; administrators find what they can do on each and their pages; nobody finds
-    /// another account's tablet. The best match comes first, and the limit holds.
+    /// Tablets are the caller's own; nobody finds another account's tablet. Pages and actions are the page's own list,
+    /// never answered here. The best match comes first, and the limit holds.
     #[test]
-    fn tablets_pages_and_actions_are_the_caller_s() {
+    fn tablets_are_the_caller_s_and_pages_are_not_answered() {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = crate::config::Config::for_tests();
         cfg.data_dir = dir.path().to_path_buf();
@@ -242,20 +201,18 @@ mod tests {
         }
         app.db.device_paired("alice", "tablet1", "Paper Pro Move").unwrap();
         app.db.device_paired("bob", "tablet2", "reMarkable 2").unwrap();
-        let user = find(&app, "alice", false, true, "paper", 20);
-        assert_eq!(titles(&user), ["Paper Pro Move"], "a person who is not an administrator finds the tablet, no link actions");
-        assert_eq!(user[0]["href"], "/devices/tablet1");
-        let admin = find(&app, "alice", true, true, "paper", 20);
-        assert_eq!(titles(&admin), ["Paper Pro Move", "Back up Paper Pro Move", "Keep awake Paper Pro Move", "Reconnect Paper Pro Move", "Update the software of Paper Pro Move"]);
-        assert_eq!(admin[1]["href"], "/devices/tablet1/tools");
+        app.db.device_paired("alice", "tablet3", "Paper notes").unwrap();
+        let mine = find(&app, "alice", true, true, "paper", 20);
+        assert_eq!(titles(&mine), ["Paper notes", "Paper Pro Move"], "{mine:?}");
+        assert_eq!(mine[1]["href"], "/devices/tablet1");
+        assert_eq!(mine[1]["kind"], "tablet");
         assert!(find(&app, "alice", true, true, "remarkable 2", 20).is_empty(), "bob's tablet is not alice's");
-        // pages: an administrator's are theirs alone
-        assert_eq!(titles(&find(&app, "alice", false, true, "users", 20)), Vec::<String>::new());
-        assert_eq!(titles(&find(&app, "alice", true, true, "users", 20)), ["Users"]);
-        assert_eq!(titles(&find(&app, "alice", false, true, "password", 20)), ["Change your password"]);
+        for page in ["users", "password", "add a tablet", "back up"] {
+            assert!(find(&app, "alice", true, true, page, 20).is_empty(), "{page}: pages and actions are the page's own");
+        }
         // every word must be there, in any order; the limit holds
-        assert_eq!(titles(&find(&app, "alice", true, true, "move back", 20)), ["Back up Paper Pro Move"]);
-        assert_eq!(find(&app, "alice", true, true, "a", 2).len(), 2);
+        assert_eq!(titles(&find(&app, "alice", true, true, "move pro", 20)), ["Paper Pro Move"]);
+        assert_eq!(find(&app, "alice", true, true, "paper", 1).len(), 1);
         assert!(find(&app, "alice", true, true, "   ", 20).is_empty(), "an empty query finds nothing");
     }
 
@@ -273,9 +230,12 @@ mod tests {
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         let r = find_route(State(app.clone()), web(), ask("é".repeat(LONGEST_QUERY), None)).await;
         assert_eq!(r.status(), StatusCode::OK, "counted in characters, not bytes");
-        let r = find_route(State(app.clone()), web(), ask("e".into(), Some(10_000))).await;
+        for i in 0..MOST + 10 {
+            app.db.device_paired("alice", &format!("tablet{i}"), &format!("Tablet {i}")).unwrap();
+        }
+        let r = find_route(State(app.clone()), web(), ask("tablet".into(), Some(10_000))).await;
         let got: Vec<Value> = serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap();
-        assert!(!got.is_empty() && got.len() <= MOST, "{}", got.len());
+        assert_eq!(got.len(), MOST);
     }
 
     #[test]
