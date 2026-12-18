@@ -7,8 +7,9 @@ export { UpdateDot };
 // state needs: Not installed (red, Install), Installed (green, no button), Update (yellow, Update), Changed on the
 // tablet (yellow, Reinstall, which asks first). The server works the state out from what the tablet has against its
 // pins; a piece it does not know yet shows `desc` and its `button`.
-const MARK = { none: ["bad", "Not installed"], current: ["good", "Installed"], update: ["warn", "Update"], changed: ["warn", "Changed"] };
-const BUTTON = { none: "Install", update: "Update", changed: "Reinstall" };
+// The cloud proxy also has Gone (red, Re-apply): an OS update took its system files.
+const MARK = { none: ["bad", "Not installed"], current: ["good", "Installed"], update: ["warn", "Update"], changed: ["warn", "Changed"], gone: ["bad", "Gone"] };
+const BUTTON = { none: "Install", update: "Update", changed: "Reinstall", gone: "Re-apply" };
 
 // A client's config.qml on the tablet, checked by the server: its token works, or it does not and Repair writes it
 // again. "lately": the file is right, but the interface still sends an older token.
@@ -34,6 +35,7 @@ const detail = (p, desc) => ({
   current: p?.installed ? `Version ${p.installed}.` : desc,
   update: p?.installed ? `${p.installed} to ${p.pinned}.` : p?.pinned ? `To ${p.pinned}.` : desc,
   changed: "Changed on the tablet.",
+  gone: "The software update removed it, so the tablet does not sync here until it is set up again.",
 }[p?.state]);
 
 // `onRemove` adds a quiet Remove. `config` is the client's config.qml state ({state}); with `onRepair`, a refused one shows Repair.

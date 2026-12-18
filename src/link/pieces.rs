@@ -37,7 +37,8 @@ pub fn rust_tool(installed: &BTreeMap<String, String>, piece: &str) -> Option<&'
 /// One piece on one tablet.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Piece {
-    /// "none", "current", "update" or "changed".
+    /// "none", "current", "update" or "changed"; for the cloud proxy also "gone", when an OS update took its system
+    /// files.
     pub state: &'static str,
     /// The version on the tablet, when it is one this server knows.
     #[serde(skip_serializing_if = "String::is_empty")]

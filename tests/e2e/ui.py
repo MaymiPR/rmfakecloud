@@ -601,6 +601,14 @@ with sync_playwright() as p:
           "a Rust tool shows its own version and no button that would replace it")
     check("run xovi-tripletap repair on the tablet" in rows["Triple-tap"].text_content(), "a Rust tool that wants its repair says so")
     mine["pieces"] = original
+    # an OS update took the proxy's system files: Gone in red, and Re-apply as the row's own button
+    mine["pieces"]["proxy"]["state"] = "gone"
+    page.reload()
+    page.get_by_text("The software update removed it").wait_for(timeout=15000)
+    proxyrow = page.locator(".state-row:not(.folder-row)", has_text="Cloud proxy")
+    gone = (marks("Cloud proxy"), proxyrow.locator(".mark.bad").count(), proxyrow.locator("button:not(.quiet)", has_text="Re-apply").count())
+    check(gone == (["Gone"], 1, 1), "a proxy an OS update took says Gone, with Re-apply: %s" % (gone,))
+    mine["pieces"]["proxy"]["state"] = "current"
     # each client's config.qml, checked against the token the server keeps: Connected, or Token refused with Repair
     mine["configs"] = {"homecloud": {"state": "ok"}, "rmpaprika": {"state": "refused"}}
     page.reload()
