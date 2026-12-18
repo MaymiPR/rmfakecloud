@@ -51,6 +51,8 @@ pub struct Config {
     /// in to an empty server.
     pub first_account_needs_code: bool,
     pub trust_proxy: bool,
+    /// The addresses (and networks) a forwarded client address is taken from when `trust_proxy` is on.
+    pub trusted_proxies: Vec<(std::net::IpAddr, u8)>,
     pub mqtt_port: String,
     pub ice_servers: Vec<Value>,
     pub hash_schema_version: String,
@@ -69,6 +71,41 @@ fn env(name: &str) -> String {
 /// Same truthiness as Go's strconv.ParseBool, errors count as false.
 fn env_bool(name: &str) -> bool {
     matches!(env(name).as_str(), "1" | "t" | "T" | "TRUE" | "true" | "True")
+}
+
+/// Where a reverse proxy runs when `RM_TRUSTED_PROXIES` does not say: this machine and the private networks (a proxy in
+/// another container reaches the server from one of those).
+const LOCAL_NETWORKS: &str = "127.0.0.0/8, ::1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7, fe80::/10";
+
+/// `RM_TRUSTED_PROXIES`: addresses and networks (`192.0.2.7`, `198.51.100.0/24`, `2001:db8::/32`), separated by
+/// commas or spaces; empty means the local networks.
+fn proxies(list: &str) -> Result<Vec<(std::net::IpAddr, u8)>> {
+    let list = if list.trim().is_empty() { LOCAL_NETWORKS } else { list };
+    list.split([',', ' ']).map(str::trim).filter(|s| !s.is_empty()).map(|item| {
+        let (ip, bits) = item.split_once('/').unwrap_or((item, ""));
+        let ip: std::net::IpAddr = ip.parse().with_context(|| format!("RM_TRUSTED_PROXIES: {item:?} is not an address"))?;
+        let max = if ip.is_ipv4() { 32 } else { 128 };
+        let bits = if bits.is_empty() { max } else { bits.parse::<u8>().ok().filter(|b| *b <= max).with_context(|| format!("RM_TRUSTED_PROXIES: {item:?} has no valid prefix length"))? };
+        Ok((ip, bits))
+    }).collect()
+}
+
+fn in_network(ip: std::net::IpAddr, (net, bits): (std::net::IpAddr, u8)) -> bool {
+    let mask = |len: u32, bits: u8| if bits == 0 { 0u128 } else { u128::MAX << (len - u32::from(bits)) };
+    match (ip, net) {
+        (std::net::IpAddr::V4(a), std::net::IpAddr::V4(n)) => (u128::from(u32::from(a)) ^ u128::from(u32::from(n))) & mask(32, bits) & 0xffff_ffff == 0,
+        (std::net::IpAddr::V6(a), std::net::IpAddr::V6(n)) => (u128::from(a) ^ u128::from(n)) & mask(128, bits) == 0,
+        _ => false,
+    }
+}
+
+impl Config {
+    /// Whether a forwarded client address is taken from `peer`: only with `RM_TRUST_PROXY` on, and only from a proxy
+    /// in `RM_TRUSTED_PROXIES`.
+    pub fn is_trusted_proxy(&self, peer: std::net::IpAddr) -> bool {
+        let peer = peer.to_canonical();
+        self.trust_proxy && self.trusted_proxies.iter().any(|n| in_network(peer, *n))
+    }
 }
 
 /// The fewest bytes a `JWT_SECRET_KEY` may have.
@@ -277,6 +314,7 @@ impl Config {
             https_cookie: env_bool("RM_HTTPS_COOKIE"),
             first_account_needs_code: true,
             trust_proxy: env_bool("RM_TRUST_PROXY"),
+            trusted_proxies: proxies(&env("RM_TRUSTED_PROXIES"))?,
             mqtt_port,
             listen_address,
             ice_servers,
@@ -367,7 +405,8 @@ General:
 	TLS_KEY		Path to the server certificate key.
 	RM_LOGFILE	Write logs to file
 	RM_HTTPS_COOKIE Send auth cookie only via https
-	RM_TRUST_PROXY	Trust the proxy for X-Forwarded-For/X-Real-IP (set only if behind a proxy)
+	RM_TRUST_PROXY	Take the client's address from X-Forwarded-For/X-Real-IP set by a trusted proxy
+	RM_TRUSTED_PROXIES	The proxies' addresses or networks, comma separated (default: this machine and the private networks)
 	HASH_SCHEMA_VERSION	Hash tree schema version: "3" or "4" (default: 3)
 	OPEN_REGISTRATION	Allow registration (from localhost only)
 
@@ -431,6 +470,7 @@ impl Config {
             https_cookie: false,
             first_account_needs_code: false,
             trust_proxy: false,
+            trusted_proxies: Vec::new(),
             mqtt_port: String::new(),
             listen_address: std::net::Ipv4Addr::LOCALHOST.into(),
             ice_servers: Vec::new(),
@@ -443,6 +483,26 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_listed_proxies_are_trusted() {
+        let mut cfg = Config::for_tests();
+        cfg.trusted_proxies = proxies("").unwrap();
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        assert!(!cfg.is_trusted_proxy(ip("127.0.0.1")), "nothing is trusted while RM_TRUST_PROXY is off");
+        cfg.trust_proxy = true;
+        for local in ["127.0.0.1", "::1", "::ffff:127.0.0.1", "172.18.0.2", "192.168.1.20", "10.1.2.3", "fd00::1"] {
+            assert!(cfg.is_trusted_proxy(ip(local)), "{local}");
+        }
+        for public in ["203.0.113.9", "198.51.100.1", "2001:db8::1", "172.32.0.1"] {
+            assert!(!cfg.is_trusted_proxy(ip(public)), "{public}");
+        }
+        cfg.trusted_proxies = proxies("192.0.2.7, 198.51.100.0/24 2001:db8::/32").unwrap();
+        assert!(cfg.is_trusted_proxy(ip("192.0.2.7")) && !cfg.is_trusted_proxy(ip("192.0.2.8")));
+        assert!(cfg.is_trusted_proxy(ip("198.51.100.200")) && cfg.is_trusted_proxy(ip("2001:db8:1::5")));
+        assert!(!cfg.is_trusted_proxy(ip("127.0.0.1")), "a list replaces the local networks");
+        assert!(proxies("192.0.2.0/33").is_err() && proxies("proxy.example.com").is_err());
+    }
 
     #[test]
     fn the_placeholder_is_refused() {

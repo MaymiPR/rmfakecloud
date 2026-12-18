@@ -3,8 +3,9 @@
 On a server reachable from the internet, [fail2ban](https://github.com/fail2ban/fail2ban) can block an address after
 a number of failed sign-ins. rmfakecloud logs each one as `login failed ip: <address>`.
 
-The server has to see the client's real address behind the reverse proxy: set `RM_TRUST_PROXY=1`
-([CONFIGURATION.md](../CONFIGURATION.md)).
+The server has to see the client's real address behind the reverse proxy: set `RM_TRUST_PROXY=1`, and
+`RM_TRUSTED_PROXIES` when the proxy is not on the same machine or a private network
+([CONFIGURATION.md](../CONFIGURATION.md)). An address a client writes into `X-Forwarded-For` itself is not taken.
 
 ## The jail
 
