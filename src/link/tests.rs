@@ -742,6 +742,9 @@ fn the_software_version_is_read_and_checked() {
     let sys = system_of("homecloud-link system os=3.29.1.0 active=/dev/mmcblk0p3 next=none pending=0 xoviversion= mods=yes\n").unwrap();
     assert_eq!(sys.into_iter().collect::<Vec<_>>(), [("active".into(), "/dev/mmcblk0p3".into()), ("mods".into(), "yes".into()), ("os".into(), "3.29.1.0".into()), ("pending".into(), "0".into())], "what the tablet could not read is left out");
     assert_eq!(system_of("something else"), None);
+    let long = "x".repeat(65);
+    let sys = system_of(&format!("homecloud-link system os=3.29.1.0 made=up engine={long} webui=true")).unwrap();
+    assert_eq!(sys.into_iter().collect::<Vec<_>>(), [("os".into(), "3.29.1.0".into()), ("webui".into(), "true".into())], "only the words the server reads, short");
     // a table's head as the tablet's own reads (3.29.1.0): its notice, then the software under its key
     let head = "000000000000000000000026486173687461622066696c6520666f7220514d4c444946462e20446f206e6f7420656469742ef45906d1817f427700000008332e32392e312e304b4054518d0bd3730000001d5f6461746554696d65436f6e7461696e65725469746c654865696768744e771e087317a1930000000f656e747279";
     assert_eq!(hashtab_software(head).as_deref(), Some("3.29.1.0"));
