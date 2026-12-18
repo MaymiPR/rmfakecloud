@@ -446,6 +446,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - **Put back** no longer hangs when the tablet refuses it: the server reads the tablet's answer while it sends, so
   the page shows the tablet's reason and the tablet is free again. A transfer that stops for two minutes ends with
   an error, and the next backup or put back clears what an interrupted one left on the server.
+- **Put back**, OS install and Files no longer see a full tablet when its `df` puts the device name on a line of its
+  own, and a size of more than 12 digits is refused before any arithmetic (dispatcher 51: Link again).
 - The tablet's page knows rmfakecloud-proxy-rs and xovi-tripletap-rs: it shows them installed at their own version,
   with no Update, and the Go proxy and the shell triple-tap are never installed over them (dispatcher 49).
 - The tablet link refuses a word of a command that is not plain, an extra word and an unknown action before it does

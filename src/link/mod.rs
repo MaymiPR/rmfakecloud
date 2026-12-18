@@ -40,7 +40,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 49;
+pub const DISPATCHER_VERSION: u32 = 51;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -75,8 +75,10 @@ pub const DISPATCHER_VERSION: u32 = 49;
 /// unlinks only when the other keys were written whole, and 45 takes a newer dispatcher over the link's own key, so
 /// Link again needs no password, and 46 refuses a word of the command that is not plain or an extra word before
 /// anything runs, and 49 says the Rust proxy and triple-tap by their own files and status lines, and never runs the
-/// Go proxy's installer or the shell triple-tap over them.
-pub const CURRENT_DISPATCHER: u32 = 49;
+/// Go proxy's installer or the shell triple-tap over them, and 51 reads the room left in df's POSIX form from the
+/// right (BusyBox wraps a long device name, which made every put back refuse with 0 MB free) and takes a size of at
+/// most 12 digits, so its arithmetic cannot overflow.
+pub const CURRENT_DISPATCHER: u32 = 51;
 
 /// From dispatcher 45 the dispatcher replaces itself with a newer one sent over the link's key (`dispatcher-put`).
 pub const DISPATCHER_PUT: u32 = 45;

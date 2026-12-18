@@ -1271,6 +1271,8 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     script("bin/bash", "exec sh \"$@\"");
     // BusyBox's head on the tablet has no -c
     script("bin/head", "case \"$1\" in -c*) echo \"head: invalid option -- 'c'\" >&2; exit 1 ;; esac\nexec /usr/bin/head \"$@\"");
+    // a df that puts a long device name on a line of its own, as BusyBox does without -P: the room is read anyway
+    script("bin/df", "echo 'Filesystem           1K-blocks      Used Available Use% Mounted on'\necho /dev/mapper/home-of-the-tablet\necho '                      30000000   1000000   9999999   4% /home'");
     script("home/root/rmfakecloud/install.sh", &format!("{guarded}\necho \"installer $*$(guarded)\" >> \"{log}\""));
     script("home/root/.vellum/bin/mount-restore", &format!("echo mount-restore >> \"{log}\""));
     // the stand-ins come first on the dispatcher's PATH
@@ -1840,7 +1842,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     std::fs::write(docs.join("aaaa-1111.metadata"), "{\"visibleName\": \"Notes\"}").unwrap();
     std::fs::write(docs.join("aaaa-1111/page.rm"), "lines").unwrap();
     let (code, said, log) = run("backup-size", "");
-    assert!(code == Some(0) && said.starts_with("homecloud-link backup-size used=") && said.contains(" free=") && log.is_empty(), "{said}");
+    assert!(code == Some(0) && said.starts_with("homecloud-link backup-size used=") && said.ends_with(" free=9999999") && log.is_empty(), "{said}");
     let sent = Command::new("sh").arg(unix(&at("link.sh"))).arg("rmfakecloud-link-test").env("SSH_ORIGINAL_COMMAND", "backup").output().unwrap();
     assert_eq!(sent.status.code(), Some(0), "{}", String::from_utf8_lossy(&sent.stderr));
     let files = super::tar::files(&sent.stdout);
@@ -1892,7 +1894,11 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     for bad in ["restore".to_string(), "restore 12x".into(), "restore -1".into(), format!("restore {size}"), format!("restore {size} {}", "G".repeat(64)), format!("restore {size} abc")] {
         assert_eq!(run_with(&bad, "", &stream).0, Some(2), "{bad}");
     }
-    assert_eq!(run_with(&format!("restore 999999999999999 {sum}"), "", &stream).0, Some(4), "not without room for it twice");
+    assert_eq!(run_with(&format!("restore 999999999999 {sum}"), "", &stream).0, Some(4), "not without room for it twice");
+    // a size of more than 12 digits is refused before any arithmetic: 2^62 doubled wraps negative and would pass
+    for size in ["9999999999999", "4611686018427387904"] {
+        assert_eq!(run_with(&format!("restore {size} {sum}"), "", &stream).0, Some(2), "{size}");
+    }
     assert_eq!(run_with(&format!("restore {size} {sum}"), "failed", &stream).0, Some(3), "not while the interface fails by itself");
     // a second put back keeps the first one's folder: each has its own, and the list names both
     std::fs::write(docs.join("aaaa-1111.metadata"), "changed again").unwrap();
@@ -2031,7 +2037,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     // the size is said and must arrive, with room for it; else nothing is written and no part stays
     let mut short = format!("{home}/short.txt\n").into_bytes();
     short.extend_from_slice(b"abc");
-    for (cmd, code) in [("files-put", 2), ("files-put x", 2), ("files-put 3 maybe", 2), ("files-put 5", 4), ("files-put 2", 4), ("files-put 999999999999999", 4)] {
+    for (cmd, code) in [("files-put", 2), ("files-put x", 2), ("files-put 3 maybe", 2), ("files-put 5", 4), ("files-put 2", 4), ("files-put 999999999999", 4), ("files-put 999999999999999", 2)] {
         assert_eq!(run_with(cmd, "", &short).0, Some(code), "{cmd}");
         assert!(!at("home/root/short.txt").exists(), "{cmd}");
     }
@@ -2561,6 +2567,8 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     // the slots: what runs, what boots next, and the other slot's version and health, as files
     script("usr/sbin/rootdev", &format!("case \"$1\" in --active) cat \"{root}/active\" ;; --next-boot) cat \"{root}/next\" ;; esac"));
     script("usr/sbin/swupdate-from-image-file", "exit 0");
+    // a df that puts a long device name on a line of its own, as BusyBox does without -P: the room is read anyway
+    script("bin/df", "echo 'Filesystem           1K-blocks      Used Available Use% Mounted on'\necho /dev/mapper/home-of-the-tablet\necho '                      30000000   1000000   9999999   4% /home'");
     script("bin/e2fsck", &format!("echo \"e2fsck $*\" >> \"{log}\"; exit $(cat \"{root}/fsck\")"));
     script("bin/mount", &format!("echo \"mount $*\" >> \"{log}\"; [ -f \"{root}/standby\" ] || exit 32; mkdir -p \"$4/etc\"; echo \"IMG_VERSION=\\\"$(cat \"{root}/standby\")\\\"\" > \"$4/etc/os-release\""));
     script("bin/umount", &format!("echo \"umount $*\" >> \"{log}\"; rm -rf \"$1/etc\""));
@@ -2640,7 +2648,7 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     // an image: only the one the server announced, whole, and then the stock updater as a unit of its own
     let image = b"made up image".to_vec();
     let sum = super::proxy::sha256(&image);
-    for bad in ["os-install", "os-install 12 abc", &format!("os-install x {sum}")] {
+    for bad in ["os-install", "os-install 12 abc", &format!("os-install x {sum}"), &format!("os-install 9999999999999 {sum}")] {
         assert_eq!(run_with(bad, &image).0, Some(2), "{bad}");
     }
     let (code, _, log) = run_with(&format!("os-install {} {}", image.len() + 1, sum), &image);
