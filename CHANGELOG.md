@@ -249,6 +249,11 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   version in place of `latest`. The data folder is 0700 and the database 0600. **An installation whose `data` folder
   belongs to root needs `sudo chown -R 65532:65532 data` once** (docs/INSTALL.md); the server says so when it stops.
 - **Database:** the server is built with rusqlite 0.44, which bundles SQLite 3.55.0.
+
+- Vellum's actions run in their own unit on the tablet, so a dropped connection does not stop one mid-way, and its
+  output can be read afterwards. An add or an upgrade that installs another version than planned, or after which the
+  interface does not keep running, is taken back to what Vellum had before. Dispatcher 47: **Link again**.
+
 - **Client addresses behind a proxy:** a forwarded address is taken only from a trusted proxy (`RM_TRUSTED_PROXIES`,
   by default this machine only), as the rightmost address that is not a proxy. The example
   settings leave `RM_TRUST_PROXY` off, and `OPEN_REGISTRATION` is judged by the connection.

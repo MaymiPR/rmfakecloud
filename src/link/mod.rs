@@ -40,7 +40,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 46;
+pub const DISPATCHER_VERSION: u32 = 47;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -74,8 +74,13 @@ pub const DISPATCHER_VERSION: u32 = 46;
 /// and 43 gives back the paste command's one-time secret, which proves the tablet before its key is trusted, and 44
 /// unlinks only when the other keys were written whole, and 45 takes a newer dispatcher over the link's own key, so
 /// Link again needs no password, and 46 refuses a word of the command that is not plain or an extra word before
-/// anything runs.
-pub const CURRENT_DISPATCHER: u32 = 46;
+/// anything runs, and 47 runs Vellum in its own unit, keeps what it had and takes an action back that installed
+/// another version than planned or left the interface unsettled, and says Vellum's sources and keys.
+pub const CURRENT_DISPATCHER: u32 = 47;
+
+/// From dispatcher 47 Vellum's actions take a planned version, are taken back when they fail it, and run in their
+/// own unit, whose output `vellum-log` reads; `vellum-state` says the sources, the keys' sums, `stale=` and the snapshot.
+pub const VELLUM_TRIAL_DISPATCHER: u32 = 47;
 
 /// From dispatcher 45 the dispatcher replaces itself with a newer one sent over the link's key (`dispatcher-put`).
 pub const DISPATCHER_PUT: u32 = 45;
@@ -1598,14 +1603,21 @@ impl Links {
     // the package manager (src/mods/) calls it; until it lands, only the tests do
     #[allow(dead_code)]
     pub async fn vellum(&self, device: &str, action: &str, arg: &str) -> Result<Output, LinkError> {
-        let named = !arg.is_empty()
-            && arg.len() <= 64
-            && arg.as_bytes()[0].is_ascii_alphanumeric()
-            && arg.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b));
+        self.vellum_planned(device, action, arg, "").await
+    }
+
+    /// [`Links::vellum`] with the version the server planned for vellum-add or vellum-upgrade of one package (from
+    /// dispatcher 47): another version installed is taken back on the tablet (`code=7`). vellum-log reads the last
+    /// run's output and whether it still goes.
+    #[allow(dead_code)]
+    pub async fn vellum_planned(&self, device: &str, action: &str, arg: &str, version: &str) -> Result<Output, LinkError> {
+        let word = |w: &str| !w.is_empty() && w.len() <= 64 && w.as_bytes()[0].is_ascii_alphanumeric() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b));
+        let named = word(arg);
+        let planned = version.is_empty() || (word(version) && matches!(action, "vellum-add" | "vellum-upgrade") && arg != "all");
         let writes = match action {
-            "vellum-state" if arg.is_empty() => false,
-            "vellum-add" | "vellum-del" if named && arg != "all" => true,
-            "vellum-upgrade" if named => true,
+            "vellum-state" | "vellum-log" if arg.is_empty() && version.is_empty() => false,
+            "vellum-add" | "vellum-del" if named && arg != "all" && planned => true,
+            "vellum-upgrade" if named && planned => true,
             _ => return Err(LinkError::Refused("not a Vellum action of the link".into())),
         };
         let _held = self.hold(device)?;
@@ -1614,19 +1626,23 @@ impl Links {
         let mut conn = Self::reach(&info).await?;
         conn.key(&key).await?;
         let result = async {
-            let (version, dispatcher, _) = status(&mut conn).await?;
+            let (software, dispatcher, _) = status(&mut conn).await?;
             if dispatcher < VELLUM_DISPATCHER {
                 return Err(LinkError::Outdated);
             }
-            if !tested(&version) {
-                return Err(LinkError::Untested(version));
+            if !tested(&software) {
+                return Err(LinkError::Untested(software));
+            }
+            if (!version.is_empty() || action == "vellum-log") && dispatcher < VELLUM_TRIAL_DISPATCHER {
+                return Err(LinkError::Outdated);
             }
             if !writes {
-                return conn.run_for("vellum-state", b"", VELLUM_READ).await;
+                return conn.run_for(action, b"", VELLUM_READ).await;
             }
             // a recipe's hooks may stop and start the interface: not while it fails by itself
             steady(&mut conn).await?;
-            let out = conn.run_for(&format!("{action} {arg}"), b"", VELLUM_WRITE).await?;
+            let command = if version.is_empty() { format!("{action} {arg}") } else { format!("{action} {arg} {version}") };
+            let out = conn.run_for(&command, b"", VELLUM_WRITE).await?;
             let last = out.stdout.lines().rev().find(|l| l.starts_with("homecloud-link vellum ")).unwrap_or("");
             let ok = out.code == Some(0) && last.split_whitespace().any(|w| w == "code=0");
             tracing::info!(target: "audit", "tablet link: {action} {arg} of device {device}: {}", if ok { "ok" } else { "failed" });

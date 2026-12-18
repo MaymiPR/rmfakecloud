@@ -278,6 +278,7 @@ impl Tablet {
                     (0, "homecloud-link removed rm-convert\n".into(), String::new())
                 }
                 "vellum-state" => (0, "homecloud-link vellum-state present=yes os=3.29.1.0 osver=3.29.1.0 arch=aarch64 machine=x reenable=ok\ninstalled demo 1.0.0-r1\n".into(), String::new()),
+                "vellum-log" => (0, "vellum says add demo\nhomecloud-link vellum-log running=no code=0\n".into(), String::new()),
                 c if c.starts_with("vellum-") => {
                     self.state.lock().unwrap().vellum.push(c.to_string());
                     (0, format!("vellum says {c}\nhomecloud-link vellum {c} code=0 ui=running\n"), String::new())
@@ -1237,10 +1238,17 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
              [ \"$2\" = xochitl.service ] && [ -f \"{root}/onstop\" ] && sh \"{root}/onstop\" ;; \
              mask) [ -f \"{root}/nomask\" ] && exit 1; echo \"systemctl $*\" >> \"{log}\"; : > \"{masked}\" ;; unmask) echo \"systemctl $*\" >> \"{log}\"; rm -f \"{masked}\" ;; \
              reset-failed) echo \"systemctl $*\" >> \"{log}\"; : > \"{unit}\" ;; \
-             is-active) echo \"systemctl $*\" >> \"{log}\"; [ \"$2\" = --quiet ] && {{ [ ! -f \"{root}/down\" ]; exit; }}; [ -f \"{root}/state\" ] && cat \"{root}/state\"; exit 0 ;; *) echo \"systemctl $*\" >> \"{log}\" ;; esac"
+             is-active) echo \"systemctl $*\" >> \"{log}\"; [ \"$3\" = homecloud-vellum.service ] && {{ [ -f \"{root}/vrunning\" ]; exit; }}; [ \"$2\" = --quiet ] && {{ [ ! -f \"{root}/down\" ]; exit; }}; [ -f \"{root}/state\" ] && cat \"{root}/state\"; exit 0 ;; *) echo \"systemctl $*\" >> \"{log}\" ;; esac"
         ),
     );
     script("bin/pidof", "echo 123");
+    // systemd-run runs the command here and now, its output appended where StandardOutput= says
+    script(
+        "bin/systemd-run",
+        &format!(
+            "echo \"systemd-run $1\" >> \"{log}\"\nout=/dev/null\nwhile [ $# -gt 0 ]; do case \"$1\" in -p) case \"$2\" in StandardOutput=append:*) out=${{2#StandardOutput=append:}} ;; esac; shift 2 ;; --setenv=*) export \"${{1#--setenv=}}\"; shift ;; -*) shift ;; *) break ;; esac; done\n\"$@\" >> \"$out\" 2>&1 </dev/null"
+        ),
+    );
     // the tablet's bash runs triple-tap's scripts; here sh does (Windows' own bash.exe starts WSL)
     script("bin/bash", "exec sh \"$@\"");
     // BusyBox's head on the tablet has no -c
@@ -1617,11 +1625,30 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     std::fs::write(v("lib/apk/db/installed"), format!("C:Q1x=\nP:demo\nV:1.0.0-r1\nF:{0}/home/root/.vellum/licenses/demo\nR:LICENSE\nZ:Q1made=\nR:GONE\nZ:Q1gone=\n\nP:other\nV:2.0-r0\n", root.trim_start_matches('/'))).unwrap();
     std::fs::write(v("etc/apk/world"), "demo\nremarkable-os=3.29.1.0-r0\n").unwrap();
     std::fs::write(v("state/osver"), "3.29.1.0").unwrap();
-    script("home/root/.vellum/bin/vellum", &format!("{guarded}\necho \"vellum $*$(guarded)\" >> \"{root}/log\"\necho \"vellum says $*\"\necho \"vellum warns\" >&2\nexit $(cat \"{root}/vcode\" 2>/dev/null || echo 0)"));
+    std::fs::create_dir_all(v("etc/apk/keys")).unwrap();
+    std::fs::write(v("etc/apk/repositories"), "# made up\n/home/root/.vellum/local-repo\n\n  https://packages.vellum.delivery  extra\n").unwrap();
+    std::fs::write(v("etc/apk/keys/local.rsa"), "-----BEGIN MADE UP KEY-----\nPRIVATEmadeup\n-----END MADE UP KEY-----\n").unwrap();
+    std::fs::write(v("etc/apk/keys/packages.rsa.pub"), "-----BEGIN PUBLIC KEY-----\r\nMIIB madeup\nkeybody\n-----END PUBLIC KEY-----\n").unwrap();
+    // Vellum's stand-in: an add puts the name in the world file, and breaks the interface when asked; a fix mends it
+    script(
+        "home/root/.vellum/bin/vellum",
+        &format!(
+            "{guarded}\necho \"vellum $*$(guarded)\" >> \"{root}/log\"\necho \"vellum says $*\"\necho \"vellum warns\" >&2\n\
+             case \"$1\" in add) echo \"$2\" >> \"{root}/home/root/.vellum/etc/apk/world\"; [ -f \"{root}/breaks\" ] && : > \"{root}/down\" ;; fix) rm -f \"{root}/down\" ;; esac\n\
+             exit $(cat \"{root}/vcode\" 2>/dev/null || echo 0)"
+        ),
+    );
     let (code, said, log) = run("vellum-state", "");
     let lines: Vec<&str> = said.lines().collect();
     assert_eq!(code, Some(0), "{said}");
-    assert!(lines[0].starts_with("homecloud-link vellum-state present=yes ") && lines[0].contains(" osver=3.29.1.0 ") && lines[0].ends_with(" reenable=unneeded"), "{}", lines[0]);
+    assert!(lines[0].starts_with("homecloud-link vellum-state present=yes ") && lines[0].contains(" osver=3.29.1.0 ") && lines[0].ends_with(" reenable=unneeded stale=no"), "{}", lines[0]);
+    // where it fetches from, its keys by their bodies' sums, and the last action's snapshot; then what it has
+    assert_eq!(lines[1..3], ["repo /home/root/.vellum/local-repo", "repo https://packages.vellum.delivery"]);
+    assert_eq!(lines[3], format!("key local.rsa {}", super::proxy::sha256(b"PRIVATEmadeup")));
+    assert_eq!(lines[4], format!("key packages.rsa.pub {}", super::proxy::sha256(b"MIIBmadeupkeybody")));
+    assert_eq!(lines[5], "snapshot none");
+    assert!(!said.contains("PRIVATEmadeup"), "a private key's bytes never leave the tablet");
+    let lines = &lines[5..];
     assert_eq!(lines[1..5], ["installed demo 1.0.0-r1", "installed other 2.0-r0", "world demo", "world remarkable-os=3.29.1.0-r0"]);
     let sha1 = |b: &[u8]| {
         use sha1::Digest;
@@ -1631,14 +1658,19 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert!(lines[6].starts_with("file demo Q1gone= missing /"), "{}", lines[6]);
     assert!(!log.contains("vellum ") && !at("run/homecloud-vellum.lock").exists(), "Vellum is never run to read its state: {log}");
     std::fs::write(v("hooks/post-os-upgrade/tun"), "").unwrap();
-    assert!(run("vellum-state", "").1.lines().next().unwrap().ends_with(" reenable=needed"), "a hook to run again after an OS update, not yet run");
+    assert!(run("vellum-state", "").1.lines().next().unwrap().ends_with(" reenable=needed stale=no"), "a hook to run again after an OS update, not yet run");
     // add: the index updated, then the package, under the guard, Vellum's output passed through with its code
     std::fs::write(at("state"), "active").unwrap();
     let (code, said, log) = run("vellum-add demo", "");
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("vellum says update") && said.contains("vellum says add demo") && said.contains("vellum warns"), "{said}");
     assert!(said.ends_with("homecloud-link vellum vellum-add demo code=0 ui=running"), "{said}");
-    assert!(log.contains("vellum update guarded\nvellum add demo guarded") && log.contains("systemctl unmask"), "{log}");
+    assert!(log.contains("systemd-run --unit=homecloud-vellum\nvellum update guarded\nsystemd-run --unit=homecloud-vellum\nvellum add demo guarded") && log.contains("systemctl unmask"), "Vellum runs in its own unit: {log}");
+    // what it said and how it ended are kept for a server whose reading ended first
+    let (code, said, _) = run("vellum-log", "");
+    assert_eq!(code, Some(0));
+    assert!(said.contains("vellum says add demo") && said.ends_with("homecloud-link vellum-log running=no code=0"), "{said}");
+    assert_eq!(run("vellum-state", "").1.lines().find(|l| l.starts_with("snapshot ")), Some("snapshot kept"));
     assert!(!at("run/homecloud-vellum.lock").exists() && !at("masked").exists(), "the lock and the masks are gone after");
     // Vellum's own failure is said in code=, and the interface a hook left stopped is started again
     std::fs::write(at("vcode"), "1").unwrap();
@@ -1652,7 +1684,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert!(said.ends_with("code=0 ui=running") && log.contains("vellum upgrade -y guarded") && !log.contains("upgrade -y all"), "{log}");
     assert!(run("vellum-upgrade demo", "").2.contains("vellum upgrade -y demo guarded"));
     // names checked again; all is for upgrade only; another run holding the lock; a failing interface; no Vellum
-    for bad in ["vellum-add -x", "vellum-add a/b", "vellum-del all", "vellum-add", "vellum-add demo extra", "vellum-add $(reboot)"] {
+    for bad in ["vellum-add -x", "vellum-add a/b", "vellum-del all", "vellum-add", "vellum-add demo -1", "vellum-add demo 1/2", "vellum-del demo 1.0", "vellum-upgrade all 1.0", "vellum-add $(reboot)"] {
         let (code, _, log) = run(bad, "");
         assert_eq!((code, log.contains("vellum ")), (Some(2), false), "{bad}");
     }
@@ -1669,6 +1701,32 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert!(at("run/homecloud-vellum.lock").exists(), "and stays its");
     std::fs::write(at("run/homecloud-vellum.lock"), "999999").unwrap();
     assert_eq!(run("vellum-add demo", "").0, Some(0), "a lock whose run is gone is taken over");
+    // a run a dropped link left going in its unit is still Vellum's
+    std::fs::write(at("vrunning"), "").unwrap();
+    let (code, _, log) = run("vellum-add demo", "");
+    assert_eq!((code, log.contains("vellum ")), (Some(5), false));
+    assert!(run("vellum-log", "").1.ends_with("running=yes code=0"));
+    std::fs::remove_file(at("vrunning")).unwrap();
+    // the version the server planned: the one installed passes; another takes the action back (code 7)
+    let world = std::fs::read_to_string(v("etc/apk/world")).unwrap();
+    let (code, said, _) = run("vellum-add demo 1.0.0-r1", "");
+    assert_eq!(code, Some(0));
+    assert!(said.ends_with("code=0 ui=running"), "{said}");
+    std::fs::write(v("etc/apk/world"), &world).unwrap();
+    let (code, said, log) = run("vellum-add demo 2.0-r0", "");
+    assert_eq!(code, Some(0));
+    assert!(said.ends_with("homecloud-link vellum vellum-add demo code=7 ui=restored"), "{said}");
+    assert!(log.contains("vellum fix guarded") && log.contains("systemctl start xochitl.service\n"), "taken back, the interface started without mods: {log}");
+    assert_eq!(std::fs::read_to_string(v("etc/apk/world")).unwrap(), world, "the world as it was");
+    assert_eq!(run("vellum-state", "").1.lines().find(|l| l.starts_with("snapshot ")), Some("snapshot restored"));
+    // an interface that does not settle after an add is taken back and left running
+    std::fs::write(at("breaks"), "").unwrap();
+    let (code, said, log) = run("vellum-add demo", "");
+    std::fs::remove_file(at("breaks")).unwrap();
+    assert_eq!(code, Some(0));
+    assert!(said.ends_with("code=0 ui=restored") && log.contains("vellum fix guarded"), "{said}\n{log}");
+    assert!(!at("down").exists(), "the interface runs");
+    assert_eq!(std::fs::read_to_string(v("etc/apk/world")).unwrap(), world);
     assert_eq!(run("vellum-add demo", "failed").0, Some(3), "not while the interface fails by itself");
     std::fs::remove_file(at("state")).unwrap();
     std::fs::remove_file(v("bin/vellum")).unwrap();
@@ -2226,18 +2284,31 @@ async fn vellum_actions_run_through_the_link_with_their_names_checked_first() {
     let added = links.vellum(DEVICE, "vellum-add", "demo").await.unwrap();
     assert!(added.stdout.trim_end().ends_with("code=0 ui=running"), "{}", added.stdout);
     links.vellum(DEVICE, "vellum-upgrade", "all").await.unwrap();
-    assert_eq!(state.lock().unwrap().vellum, ["vellum-add demo", "vellum-upgrade all"]);
+    // the version the server planned goes as the third word; the last run's output is read back
+    links.vellum_planned(DEVICE, "vellum-upgrade", "demo", "1.1.0-r0").await.unwrap();
+    assert!(links.vellum_planned(DEVICE, "vellum-log", "", "").await.unwrap().stdout.contains("running=no code=0"));
+    for (action, arg, version) in [("vellum-del", "demo", "1.0"), ("vellum-upgrade", "all", "1.0"), ("vellum-add", "demo", "-1"), ("vellum-add", "demo", "1 0"), ("vellum-log", "", "1.0"), ("vellum-log", "demo", "")] {
+        assert!(matches!(links.vellum_planned(DEVICE, action, arg, version).await, Err(LinkError::Refused(_))), "{action} {arg} {version}");
+    }
+    assert_eq!(state.lock().unwrap().vellum, ["vellum-add demo", "vellum-upgrade all", "vellum-upgrade demo 1.1.0-r0"]);
     assert!(!links.info(DEVICE).unwrap().system.is_empty(), "the system is read again after a write");
     // not while the interface fails by itself; not with an older dispatcher
     state.lock().unwrap().failing = true;
     assert_eq!(links.vellum(DEVICE, "vellum-del", "demo").await.unwrap_err(), LinkError::Failing);
     state.lock().unwrap().failing = false;
-    assert_eq!(state.lock().unwrap().vellum.len(), 2);
+    assert_eq!(state.lock().unwrap().vellum.len(), 3);
     let (older, _) = tablet_with(host_key(4), "SSH-2.0-dropbear_2025.89", false, VELLUM_DISPATCHER - 1).await;
     let other = Links::new(data.path());
     other.probe("RM02B0000000002", &older).await.unwrap();
     other.link("RM02B0000000002", Secret::new(PASSWORD)).await.unwrap();
     assert_eq!(other.vellum("RM02B0000000002", "vellum-state", "").await.unwrap_err(), LinkError::Outdated);
+    // a planned version and the log need dispatcher 47
+    let (before, before_state) = tablet_with(host_key(5), "SSH-2.0-dropbear_2025.89", false, VELLUM_TRIAL_DISPATCHER - 1).await;
+    other.probe("RM02B0000000003", &before).await.unwrap();
+    other.link("RM02B0000000003", Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(other.vellum_planned("RM02B0000000003", "vellum-add", "demo", "1.0.0-r1").await.unwrap_err(), LinkError::Outdated);
+    assert_eq!(other.vellum_planned("RM02B0000000003", "vellum-log", "", "").await.unwrap_err(), LinkError::Outdated);
+    assert!(before_state.lock().unwrap().vellum.is_empty(), "nothing ran");
 }
 
 #[tokio::test]
@@ -2949,8 +3020,8 @@ const ACTION_WORDS: &[(&str, u8, u8, &str)] = &[
     ("backup-size", 0, 0, ""), ("backup", 0, 0, ""), ("restore", 2, 2, "1024"), ("replaced-list", 0, 0, ""),
     ("swap-finish", 0, 0, ""), ("replaced-restore", 1, 1, "20261201T000000Z.1"), ("conf-read", 0, 0, ""),
     ("conf-set", 2, 2, "General"), ("conf-restore", 1, 1, "xochitl.conf.20261201T000000Z.1"), ("system", 0, 0, ""),
-    ("pieces", 0, 0, ""), ("configs", 0, 0, ""), ("vellum-state", 0, 0, ""), ("vellum-add", 1, 1, "demo"),
-    ("vellum-del", 1, 1, "demo"), ("vellum-upgrade", 1, 1, "demo"), ("clients", 0, 0, ""), ("guard", 0, 0, ""),
+    ("pieces", 0, 0, ""), ("configs", 0, 0, ""), ("vellum-state", 0, 0, ""), ("vellum-add", 1, 2, "demo"),
+    ("vellum-del", 1, 1, "demo"), ("vellum-upgrade", 1, 2, "demo"), ("vellum-log", 0, 0, ""), ("clients", 0, 0, ""), ("guard", 0, 0, ""),
     ("steady", 0, 0, ""), ("trial", 1, 1, "begin"), ("restart", 0, 0, ""), ("unlink", 0, 0, ""),
 ];
 
