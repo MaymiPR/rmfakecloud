@@ -147,7 +147,10 @@ fn prepare_data_dir(dir: &std::path::Path) -> Result<()> {
         // only its owner can change it: a folder that is not ours is left as it is
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
-    let probe = dir.join(format!(".write-check.{}", std::process::id()));
+    // a name of its own each time: two checks at once never write or remove the same file
+    static PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let probe = dir.join(format!(".write-check.{}.{n}", std::process::id()));
     std::fs::write(&probe, b"").map_err(fix)?;
     let _ = std::fs::remove_file(&probe);
     Ok(())
