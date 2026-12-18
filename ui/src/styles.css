@@ -1,8 +1,7 @@
 /*
-  The look: the tablet's own world. Cool e-ink greys, ink-black text, one pen colour (ballpoint blue)
-  for the things you can press. Lists are ruled like paper, not boxed into cards; the only thing with
-  a shadow is a sheet of paper (a document page, a dialog).
-  Type: IBM Plex Sans for the interface, Source Serif 4 for titles and document names.
+  The look is docs/design/spec.html: quiet greys, one accent colour for what can be pressed, state colours only for
+  state. Every colour, size and corner is a token from tokens.css, imported before this file.
+  Type: IBM Plex Sans, one family.
 */
 @import "@fontsource/ibm-plex-sans/latin-400.css";
 @import "@fontsource/ibm-plex-sans/latin-ext-400.css";
@@ -10,65 +9,26 @@
 @import "@fontsource/ibm-plex-sans/latin-ext-500.css";
 @import "@fontsource/ibm-plex-sans/latin-600.css";
 @import "@fontsource/ibm-plex-sans/latin-ext-600.css";
-@import "@fontsource-variable/source-serif-4/wght.css";
 
 :root {
-  --panel: #eef0ed; /* e-ink grey: sidebar, desk behind a page */
-  --paper: #ffffff;
-  --ink: #15181c;
-  --ink-soft: #5d646c;
-  --rule: #dcdfda;
-  --hover: #f1f3f0;
-  --pen: #2447b8; /* ballpoint blue */
-  --pen-soft: #e6ebfa;
-  --on-pen: #ffffff;
-  --danger: #b3261e;
-  --danger-soft: #fbe9e7;
-  --ok: #1f7a4d;
-  --warn: #9a6200;
-  --sheet-shadow: 0 1px 2px rgba(21, 24, 28, 0.08), 0 12px 32px rgba(21, 24, 28, 0.12);
-  --sans: "IBM Plex Sans", system-ui, sans-serif;
-  --serif: "Source Serif 4 Variable", "Source Serif 4", Georgia, serif;
-  --radius: 6px;
-  color-scheme: light;
-}
-
-:root[data-theme="dark"] {
-  --panel: #111315;
-  --paper: #181b1e;
-  --ink: #e9ebe7;
-  --ink-soft: #9aa1a8;
-  --rule: #2a2e32;
-  --hover: #1f2327;
-  --pen: #9db4ff;
-  --pen-soft: #1f2a4a;
-  --on-pen: #0d1220;
-  --danger: #ff8a80;
-  --danger-soft: #3a1c1a;
-  --ok: #6fcf97;
-  --warn: #e6b450;
-  --sheet-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.5);
-  color-scheme: dark;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --panel: #111315;
-    --paper: #181b1e;
-    --ink: #e9ebe7;
-    --ink-soft: #9aa1a8;
-    --rule: #2a2e32;
-    --hover: #1f2327;
-    --pen: #9db4ff;
-    --pen-soft: #1f2a4a;
-    --on-pen: #0d1220;
-    --danger: #ff8a80;
-    --danger-soft: #3a1c1a;
-    --ok: #6fcf97;
-    --warn: #e6b450;
-    --sheet-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.5);
-    color-scheme: dark;
-  }
+  /* the older names of this file, now each a token from tokens.css; pages move to the token names as they are redone */
+  --panel: var(--c-bg); /* behind the pages: sidebar, desk behind a page */
+  --paper: var(--c-surface);
+  --ink: var(--c-text);
+  --ink-soft: var(--c-muted);
+  --rule: var(--c-line);
+  --hover: var(--c-hover);
+  --pen: var(--c-accent);
+  --pen-soft: var(--c-accent-soft);
+  --on-pen: var(--c-accent-ink);
+  --danger: var(--c-bad);
+  --danger-soft: var(--c-bad-soft);
+  --ok: var(--c-ok);
+  --warn: var(--c-warn);
+  --sheet-shadow: var(--shadow-2);
+  --sans: var(--font);
+  --serif: var(--font);
+  --radius: var(--r-sm);
 }
 
 * {
@@ -85,7 +45,7 @@ body {
   margin: 0;
   background: var(--paper);
   color: var(--ink);
-  font: 400 0.875rem/1.5 var(--sans);
+  font: var(--fw-regular) var(--fs-md)/var(--lh) var(--font);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -97,7 +57,7 @@ p {
 }
 
 h1 {
-  font: 600 1.75rem/1.2 var(--serif);
+  font: var(--fw-strong) var(--fs-2xl)/var(--lh-tight) var(--font);
   letter-spacing: -0.01em;
 }
 
@@ -111,7 +71,7 @@ a {
 
 code,
 pre {
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 0.8125rem;
 }
 
@@ -721,7 +681,7 @@ a.name-cell:hover span {
   align-items: baseline;
   flex-wrap: wrap;
   gap: 0.15rem 0.5rem;
-  font: 600 1.75rem/1.2 var(--serif);
+  font: var(--fw-strong) var(--fs-2xl)/var(--lh-tight) var(--font);
   letter-spacing: -0.01em;
 }
 
@@ -1033,7 +993,7 @@ dialog.sheet {
 }
 
 dialog.sheet::backdrop {
-  background: rgba(21, 24, 28, 0.35);
+  background: var(--c-scrim);
 }
 
 dialog.sheet form,
@@ -1405,7 +1365,7 @@ dialog.sheet .sheet-text {
     position: fixed;
     inset: 0;
     z-index: 45;
-    background: rgba(21, 24, 28, 0.35);
+    background: var(--c-scrim);
     border: 0;
   }
 

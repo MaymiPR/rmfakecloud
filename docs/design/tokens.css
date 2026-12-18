@@ -1,0 +1,108 @@
+/* rmfakecloud design tokens. One file, CSS variables only, so the real web UI can import it as is.
+   Dark is the default; light applies with data-theme="light" on <html>, or by the system when data-theme is "auto". */
+:root {
+  /* colour: surfaces, from back to front */
+  --c-bg: #121417;
+  --c-surface: #1a1d21;
+  --c-raised: #22262b;
+  --c-hover: #2a2f35;
+  --c-line: #2f343a;
+  --c-line-strong: #3d434a;
+  /* colour: text */
+  --c-text: #e9ebee;
+  --c-muted: #a3aab2;
+  --c-faint: #8a929b;
+  /* colour: accent and states; -soft is a tint for backgrounds, -ink is text on the solid colour */
+  --c-accent: #8fb3ff;
+  --c-accent-ink: #0d1526;
+  --c-accent-soft: rgba(143, 179, 255, 0.14);
+  --c-ok: #5cc08e;
+  --c-ok-soft: rgba(92, 192, 142, 0.16);
+  --c-warn: #e2b350;
+  --c-warn-soft: rgba(226, 179, 80, 0.14);
+  --c-bad: #f07a7a;
+  --c-bad-solid: #b93434;
+  --c-bad-soft: rgba(240, 122, 122, 0.13);
+  --c-scrim: rgba(0, 0, 0, 0.6);
+  --c-paper: #f7f6f1;
+
+  /* type: one family, six sizes, two weights */
+  --font: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --fs-xs: 12px;   /* labels above groups, tags */
+  --fs-sm: 13px;   /* second lines, help */
+  --fs-md: 14px;   /* body, rows, buttons */
+  --fs-lg: 16px;   /* dialog titles, tile values */
+  --fs-xl: 20px;   /* section titles */
+  --fs-2xl: 26px;  /* page titles */
+  --lh: 1.5;
+  --lh-tight: 1.25;
+  --fw-regular: 400;
+  --fw-strong: 600;
+
+  /* space: a 4 px rhythm */
+  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 20px; --s-6: 24px; --s-8: 32px; --s-10: 40px;
+
+  /* shape */
+  --r-sm: 6px;   /* chips, tags, inputs inside rows */
+  --r-md: 10px;  /* buttons, inputs, groups */
+  --r-lg: 14px;  /* tiles, dialogs */
+  --r-pill: 999px;
+
+  /* depth: only dialogs, sheets and toasts float */
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-2: 0 16px 48px rgba(0, 0, 0, 0.45);
+
+  /* size */
+  --h-control: 36px;
+  --h-control-sm: 30px;
+  --h-row: 56px;
+  --w-page: 1120px;
+  --w-read: 760px;
+
+  /* motion: only for state (progress, a row opening, a sheet arriving) */
+  --t-fast: 120ms;
+  --t-med: 200ms;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  color-scheme: dark;
+}
+[data-theme="light"] {
+  --c-bg: #f4f5f7;
+  --c-surface: #ffffff;
+  --c-raised: #f0f2f4;
+  --c-hover: #e8ebee;
+  --c-line: #dde1e5;
+  --c-line-strong: #c6ccd2;
+  --c-text: #1a1d21;
+  --c-muted: #555d66;
+  --c-faint: #5f6873;
+  --c-accent: #2c5bcc;
+  --c-accent-ink: #ffffff;
+  --c-accent-soft: rgba(44, 91, 204, 0.10);
+  --c-ok: #17794a;
+  --c-ok-soft: rgba(23, 121, 74, 0.12);
+  --c-warn: #8a5a00;
+  --c-warn-soft: rgba(176, 120, 0, 0.12);
+  --c-bad: #b8322f;
+  --c-bad-solid: #b8322f;
+  --c-bad-soft: rgba(184, 50, 47, 0.08);
+  --c-scrim: rgba(20, 24, 28, 0.45);
+  --shadow-1: 0 1px 2px rgba(20, 24, 28, 0.08);
+  --shadow-2: 0 16px 48px rgba(20, 24, 28, 0.18);
+  color-scheme: light;
+}
+@media (prefers-color-scheme: light) {
+  [data-theme="auto"] {
+    --c-bg: #f4f5f7; --c-surface: #ffffff; --c-raised: #f0f2f4; --c-hover: #e8ebee; --c-line: #dde1e5; --c-line-strong: #c6ccd2;
+    --c-text: #1a1d21; --c-muted: #555d66; --c-faint: #5f6873;
+    --c-accent: #2c5bcc; --c-accent-ink: #ffffff; --c-accent-soft: rgba(44, 91, 204, 0.10);
+    --c-ok: #17794a; --c-ok-soft: rgba(23, 121, 74, 0.12); --c-warn: #8a5a00; --c-warn-soft: rgba(176, 120, 0, 0.12);
+    --c-bad: #b8322f; --c-bad-solid: #b8322f; --c-bad-soft: rgba(184, 50, 47, 0.08); --c-scrim: rgba(20, 24, 28, 0.45);
+    --shadow-1: 0 1px 2px rgba(20, 24, 28, 0.08); --shadow-2: 0 16px 48px rgba(20, 24, 28, 0.18);
+    color-scheme: light;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --t-fast: 0ms; --t-med: 0ms; }
+}
