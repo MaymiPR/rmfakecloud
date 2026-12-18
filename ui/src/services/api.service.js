@@ -252,6 +252,10 @@ class ApiServices {
   // an action that changes the tablet's own system, named again as the owner's confirmation of this press
   runConfirmedTabletAction(device, action) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/${action}?confirmed=${action}`); }
   unlinkTablet(device) { return this.tabletLink("DELETE", `/${encodeURIComponent(device)}`); }
+  // a library a device sent that the server holds back until the owner takes it or keeps the one there is
+  heldLibrary() { return this.getJson("root/held"); }
+  takeHeldLibrary() { return this.send("POST", "root/held/allow"); }
+  keepHeldLibrary() { return this.send("POST", "root/held/keep"); }
   archiveDocument(id) { return this.send("POST", `documents/${id}/archive`); }
   restoreDocument(id) { return this.send("POST", `archive/${id}/restore`); }
   deleteArchived(id) { return this.send("DELETE", `archive/${id}`); }

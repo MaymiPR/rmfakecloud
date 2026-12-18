@@ -204,6 +204,38 @@ with sync_playwright() as p:
     page.wait_for_selector("text=The trash is empty", timeout=15000)
     page.goto(base + "/documents")
     page.wait_for_selector("tbody tr", timeout=15000)
+    # a library a device sent that the server holds back: one notice with the numbers and the two answers. Keep asks
+    # nothing; Take names the numbers again before anything changes. The server's answers are stood in for here.
+    check(page.locator(".held-library").count() == 0, "no notice while no library is held")
+    held = {"held": {"before": 40, "after": 2, "since": "2026-01-01T00:00:00Z"}}
+    held_asked = []
+    def answer_held(r):
+        held_asked.append((r.request.method, r.request.url.split("/ui/api/")[1]))
+        if r.request.method == "POST":
+            held["held"] = None
+            return r.fulfill(status=200, content_type="application/json", body="{}")
+        r.fulfill(status=200, content_type="application/json", body=json.dumps(held))
+    page.route("**/ui/api/root/held**", answer_held)
+    page.reload()
+    notice = page.locator(".held-library")
+    notice.wait_for(timeout=15000)
+    check("A device sent a library with 2 of 40 documents. Take it, or keep the library?" in notice.inner_text(), "the notice says how many documents the sent library has: %s" % notice.inner_text())
+    notice.get_by_role("button", name="Take").click()
+    asks = page.locator("dialog").inner_text()
+    check("from 40 documents to 2" in asks and ("POST", "root/held/allow") not in held_asked, "Take names the numbers and changes nothing before the answer: %s" % asks)
+    page.locator("dialog").get_by_role("button", name="Cancel").click()
+    notice.get_by_role("button", name="Keep").click()
+    page.wait_for_function("() => !document.querySelector('.held-library')", timeout=15000)
+    check(("POST", "root/held/keep") in held_asked and ("POST", "root/held/allow") not in held_asked, "Keep keeps the library and the notice goes: %s" % held_asked)
+    held["held"] = {"before": 40, "after": 2, "since": "2026-01-01T00:00:00Z"}
+    page.reload()
+    notice.wait_for(timeout=15000)
+    notice.get_by_role("button", name="Take").click()
+    page.locator("dialog").get_by_role("button", name="Take it").click()
+    page.wait_for_function("() => !document.querySelector('.held-library')", timeout=15000)
+    check(("POST", "root/held/allow") in held_asked, "Take, once confirmed, takes the sent library: %s" % held_asked)
+    page.unroute("**/ui/api/root/held**")
+    page.wait_for_selector("tbody tr", timeout=15000)
     page.get_by_label("Search all documents").fill("")
 
     # the reader
