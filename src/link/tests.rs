@@ -1844,6 +1844,18 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let again = [&png[..], b" again"].concat();
     assert_eq!(run_with(&format!("sleep-screen {}", super::proxy::sha256(&again)), "", &again).0, Some(0));
     assert_eq!(std::fs::read_to_string(&conf).unwrap().matches("SleepScreenPath=").count(), 1, "the line is replaced, not added twice");
+    // settings that are not written leave the picture as it was, and nothing of the attempt behind: here the new
+    // picture is already in place when xochitl.conf cannot be replaced
+    script("bin/mv", "for a; do last=$a; done\ncase $last in */xochitl.conf) exit 1 ;; esac\nfor m in /bin/mv /usr/bin/mv; do [ -x \"$m\" ] && exec \"$m\" \"$@\"; done\nexit 1");
+    let third = [&png[..], b" third"].concat();
+    let (code, said, _) = run_with(&format!("sleep-screen {}", super::proxy::sha256(&third)), "", &third);
+    assert_eq!(code, Some(4), "{said}");
+    assert_eq!(std::fs::read(at("home/root/.homecloud/sleep-screen.png")).unwrap(), again, "the old picture is back after a failed write");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap().matches("SleepScreenPath=").count(), 1);
+    for left in ["home/root/.homecloud/sleep-screen.png.homecloud", "home/root/.homecloud/sleep-screen.png.before", "home/root/.config/remarkable/xochitl.conf.homecloud"] {
+        assert!(!at(left).exists(), "{left}");
+    }
+    std::fs::remove_file(at("bin/mv")).unwrap();
     let text = b"not a picture".to_vec();
     assert_eq!(run_with(&format!("sleep-screen {}", super::proxy::sha256(&text)), "", &text).0, Some(4));
     assert_eq!(std::fs::read(at("home/root/.homecloud/sleep-screen.png")).unwrap(), again, "nothing changes for a file that is not a PNG");
@@ -1851,6 +1863,22 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!(run("sleep-screen reset", "").0, Some(0));
     assert_eq!(std::fs::read_to_string(&conf).unwrap(), "[General]\nAirplaneMode=false\n[Wifi]\nx=1\n");
     assert!(!at("home/root/.homecloud/sleep-screen.png").exists());
+    // a new picture whose settings are not written is taken away again: there was none before
+    script("bin/sync", "exit 1");
+    assert_eq!(run_with(&format!("sleep-screen {}", super::proxy::sha256(&png)), "", &png).0, Some(4));
+    assert!(!at("home/root/.homecloud/sleep-screen.png").exists(), "the new picture is removed after a failed write");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), "[General]\nAirplaneMode=false\n[Wifi]\nx=1\n");
+    std::fs::remove_file(at("bin/sync")).unwrap();
+    // each copy of the settings is named as the other copies are, and only the five newest stay
+    for _ in 0..4 {
+        assert_eq!(run("sleep-screen reset", "").0, Some(0));
+    }
+    let copies: Vec<String> = std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(copies.len(), 5, "{copies:?}");
+    assert!(copies.iter().all(|c| {
+        let p: Vec<&str> = c.strip_prefix("xochitl.conf.").unwrap_or("").split('.').collect();
+        p.len() == 2 && p[0].len() == 16 && p[0].ends_with('Z') && p[1].len() == 6 && p[1].bytes().all(|b| b.is_ascii_digit())
+    }), "{copies:?}");
     for bad in ["sleep-screen picture", "sleep-screen RESET", &format!("sleep-screen {}", "A".repeat(64)), &format!("sleep-screen {}", "0".repeat(63))] {
         assert_eq!(run(bad, "").0, Some(2), "{bad}");
     }
