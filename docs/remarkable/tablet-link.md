@@ -490,11 +490,22 @@ The link runs [Vellum](https://github.com/vellum-dev/vellum), the tablet's packa
 of the web ui:
 
 - `vellum-state` reads what Vellum has installed from its own files and never runs `vellum`: the packages, its world
-  file, and each file a package owns with the sha1 it has on the tablet now, so a file changed by hand shows.
-- `vellum-add NAME`, `vellum-del NAME` and `vellum-upgrade NAME` (or `all`) run `vellum update` first where it
-  applies, then the one Vellum command. They run under the guard, one at a time (a lock in `/run` holds the run's
-  pid), and not while the interface fails by itself. The interface runs again at the end when a package's hook left
-  it stopped. They write only what the package's own recipe writes.
+  file, and each file a package owns with the sha1 it has on the tablet now, so a file changed by hand shows. Its
+  head line says `stale=yes` when Vellum was set up on another OS than the one that runs. It also gives each source
+  in Vellum's `repositories` file, in order, each key in its keys folder by the sha256 of the key's body alone (the
+  bytes of a private key never leave the tablet), and the state of the last action's snapshot.
+- `vellum-add NAME [VERSION]`, `vellum-del NAME` and `vellum-upgrade NAME [VERSION]` (or `all`) run `vellum update`
+  first where it applies, then the one Vellum command. They run under the guard, one at a time (a lock in `/run`
+  holds the run's pid), and not while the interface fails by itself. The interface runs again at the end when a
+  package's hook left it stopped. They write only what the package's own recipe writes.
+- From dispatcher 61 Vellum runs as its own transient unit,
+  [`systemd-run --unit=homecloud-vellum --collect --wait`](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html),
+  with its output in `/home/root/.vellum/state/homecloud-vellum.log`, so a dropped link does not stop it mid-way;
+  `vellum-log` gives that output's last 200 lines and whether the run still goes. What Vellum has (its world file and
+  each package's version) is kept first. When the installed version is not the `VERSION` the server planned
+  (`code=7`), or the interface does not keep running for 15 seconds after an add or an upgrade, the world file and
+  every package's version are put back, and the interface starts without the mods (`ui=restored`, or `ui=down` when
+  it does not settle either).
 
 Vellum's output comes back as it is, and its last line says Vellum's exit code and whether the interface runs.
 

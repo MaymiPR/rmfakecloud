@@ -15,6 +15,30 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 /// Text up to this many characters per chunk; binary this many bytes.
+/// Most bytes of an answer of the vault's database, whose address the account chose. An answer is held in memory
+/// while it is read, so each kind has its limit: one that names or lists documents (a whole vault's list, with the
+/// pieces every file is made of), and one that brings the pieces of a single file. A larger answer is an error, as
+/// one that cannot be read is: never an empty vault.
+#[cfg(not(test))]
+const LIST_REPLY: u64 = 256 << 20;
+#[cfg(not(test))]
+const FILE_REPLY: u64 = crate::integrations::net::FILE_REPLY;
+/// Small in the tests, so that an answer over the limit is cheap to make.
+#[cfg(test)]
+const LIST_REPLY: u64 = 2 << 20;
+#[cfg(test)]
+const FILE_REPLY: u64 = 1 << 20;
+/// An answer that says only whether something changed or was written.
+const SHORT_REPLY: u64 = 1 << 20;
+
+/// The body of an answer, given up as soon as it passes `cap` bytes.
+async fn body(r: reqwest::Response, cap: u64) -> Result<Vec<u8>> {
+    crate::integrations::net::read_capped(r, cap).await.map_err(|e| match e.downcast_ref::<crate::integrations::net::TooLarge>() {
+        Some(_) => anyhow::anyhow!("the vault's database sent an answer larger than {} MB", cap >> 20),
+        None => e,
+    })
+}
+
 const TEXT_CHUNK: usize = 1000;
 const BINARY_CHUNK: usize = 100 * 1024;
 const SYNC_PARAMETERS: &str = "_local/obsidian_livesync_sync_parameters";
@@ -66,7 +90,7 @@ impl Poller {
     pub async fn wait(&self, since: &str, secs: u64) -> Result<bool> {
         let url = format!("{}/_changes?feed=longpoll&timeout={}&since={}&limit=1", self.db, secs * 1000, urlencoding::encode(since));
         let r = self.http.get(url).timeout(std::time::Duration::from_secs(secs + 30)).basic_auth(&self.user, Some(&self.password)).send().await?;
-        let v: Value = r.error_for_status()?.json().await?;
+        let v: Value = serde_json::from_slice(&body(r.error_for_status()?, SHORT_REPLY).await?)?;
         Ok(v["results"].as_array().is_some_and(|a| !a.is_empty()))
     }
 }
@@ -194,7 +218,7 @@ impl Vault {
             .send()
             .await?;
         let status = r.status();
-        let v = answer(status, &r.bytes().await?)?;
+        let v = answer(status, &body(r, LIST_REPLY).await?)?;
         if !status.is_success() {
             bail!(
                 "{} {}",
@@ -215,7 +239,7 @@ impl Vault {
             .send()
             .await?;
         let status = r.status();
-        let v = answer(status, &r.bytes().await?)?;
+        let v = answer(status, &body(r, SHORT_REPLY).await?)?;
         if status.as_u16() == 409 {
             return Ok(None);
         }
@@ -229,16 +253,17 @@ impl Vault {
         Ok(Some(v["rev"].as_str().unwrap_or("").to_string()))
     }
 
-    async fn post_json(&self, path: &str, body: &Value) -> Result<Value> {
+    /// POST `doc` and read an answer of at most `cap` bytes.
+    async fn post_json(&self, path: &str, doc: &Value, cap: u64) -> Result<Value> {
         let r = self
             .http
             .post(self.url(path))
             .basic_auth(&self.user, Some(&self.password))
-            .json(body)
+            .json(doc)
             .send()
             .await?;
         let status = r.status();
-        let v = answer(status, &r.bytes().await?)?;
+        let v = answer(status, &body(r, cap).await?)?;
         if !status.is_success() {
             bail!(
                 "{} {}",
@@ -371,7 +396,7 @@ impl Vault {
             }
         }
         for part in ids.chunks(500) {
-            let v = self.post_json("_all_docs?include_docs=true", &json!({"keys": part})).await?;
+            let v = self.post_json("_all_docs?include_docs=true", &json!({"keys": part}), LIST_REPLY).await?;
             for row in rows_of(&v, "rows")? {
                 if row["doc"].is_object() {
                     if let Some(e) = self.readable(&row["doc"])? {
@@ -396,7 +421,7 @@ impl Vault {
         };
         if !missing.is_empty() {
             let v = self
-                .post_json("_all_docs?include_docs=true", &json!({"keys": missing}))
+                .post_json("_all_docs?include_docs=true", &json!({"keys": missing}), FILE_REPLY)
                 .await?;
             let mut got = HashMap::new();
             for row in rows_of(&v, "rows")? {
@@ -502,7 +527,7 @@ impl Vault {
         if !docs.is_empty() {
             // a chunk that exists already has the same content: its conflict is ignored. Any other refusal means a
             // piece of the file is not in the vault, and the file is not written
-            let v = self.post_json("_bulk_docs", &json!({"docs": docs})).await?;
+            let v = self.post_json("_bulk_docs", &json!({"docs": docs}), LIST_REPLY).await?;
             for row in rows_of(&v, "")? {
                 if let Some(error) = row["error"].as_str().filter(|e| *e != "conflict") {
                     bail!("{path}: the vault refused a piece of the file ({error}: {})", row["reason"].as_str().unwrap_or(""));
@@ -720,6 +745,42 @@ mod tests {
         v.put_json("f:0123", &doc).await.unwrap().unwrap();
         assert_eq!(v.list().await.unwrap().0.len(), 1);
         assert!(v.changes(&next, None).await.unwrap().0.is_empty());
+    }
+
+    /// An answer larger than its limit is given up while it arrives and is an error that says so: the list of a
+    /// vault, the wait for a change, and the pieces of one file.
+    #[tokio::test]
+    async fn an_answer_over_its_limit_is_an_error() {
+        use axum::routing::get;
+        let url = super::super::fakecouch::start().await;
+        let db = format!("large-{}", uuid::Uuid::new_v4().simple());
+        reqwest::Client::new().put(format!("{url}/{db}")).basic_auth("admin", Some("admin")).send().await.unwrap();
+        reqwest::Client::new().put(format!("{url}/{db}/obsydian_livesync_version")).basic_auth("admin", Some("admin")).json(&json!({"version": 12, "type": "versioninfo"})).send().await.unwrap();
+        let s = Settings { couchdb_uri: url, couchdb_user: "admin".into(), couchdb_password: "admin".into(), couchdb_dbname: db, ..Default::default() };
+        let writer = Vault::open(s.clone(), crate::integrations::net::Reach::ANY).await.unwrap();
+        // one file whose pieces together pass the limit of a file's answer (no two pieces alike, so each is its own
+        // document); a small one beside it still reads
+        let big: Vec<u8> = (0..FILE_REPLY as u32 + (200 << 10)).map(|i| (i ^ (i >> 8) ^ (i >> 16).wrapping_mul(31)) as u8).collect();
+        writer.write("Media/big.bin", &big, 1_700_000_000_000).await.unwrap();
+        writer.write("Notes/Small.md", b"small", 1_700_000_000_000).await.unwrap();
+        // opened again, so no piece is remembered from the writing
+        let mut v = Vault::open(s, crate::integrations::net::Reach::ANY).await.unwrap();
+        let (files, _) = v.list().await.unwrap();
+        let of = |p: &str| files.iter().find(|e| e.path == p).unwrap().clone();
+        assert_eq!(v.read(&of("Notes/Small.md")).await.unwrap(), b"small");
+        let said = v.read(&of("Media/big.bin")).await.map(|d| format!("read {} bytes", d.len())).unwrap_or_else(|e| e.to_string());
+        assert_eq!(said, format!("the vault's database sent an answer larger than {} MB", FILE_REPLY >> 20));
+
+        // a database that never stops answering: the list and the wait end at their limits
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endless = format!("http://{}", listener.local_addr().unwrap());
+        let stream = || async { axum::body::Body::from_stream(futures::stream::repeat_with(|| Ok::<_, std::io::Error>(bytes::Bytes::from(vec![b' '; 64 << 10])))) };
+        tokio::spawn(async move { axum::serve(listener, axum::Router::new().fallback(get(stream))).await.unwrap() });
+        let poller = Poller { db: format!("{endless}/db"), ..v.poller() };
+        assert!(poller.wait("0", 1).await.unwrap_err().to_string().contains("larger than 1 MB"));
+        v.db = format!("{endless}/db");
+        let said = v.list().await.unwrap_err().to_string();
+        assert_eq!(said, format!("the vault's database sent an answer larger than {} MB", LIST_REPLY >> 20));
     }
 
     /// An answer that cannot be read is an error, never an empty vault or "from the start".
