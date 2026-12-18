@@ -249,8 +249,6 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Improved
 
-- **Screen sharing over MQTT:** the Compose example no longer publishes port 8883 (only software before 3.27 uses
-  it, and it needs TLS); a room's participant is told apart by account and client id; connections are capped.
 - **Backups:** **Back up now** and **Put back** show their step and a progress bar of the bytes moved, and either
   one can be cancelled until the tablet has the whole backup.
 - **Package manager:** each plan reads Vellum's package list again, and a list older than the one read before is
