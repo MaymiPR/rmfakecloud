@@ -1644,6 +1644,14 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let keys: Vec<&str> = pieces.iter().map(|(k, _)| *k).collect();
     assert_eq!(keys, ["homecloud", "pairing", "rmobsidian", "rmpaprika", "sidebar", "installer", "tripletap", "converter", "proxyrs", "tripletaprs"], "{said}");
     let rmobsidian = super::proxy::sha256(entry);
+    // read again, a sum comes from what was kept for a file of the same size and time, and is read anew when they change
+    let sums = at("home/root/.homecloud/sums");
+    let kept = std::fs::read_to_string(&sums).unwrap();
+    assert!(kept.lines().any(|l| l.starts_with(&format!("{rmobsidian} "))), "{kept}");
+    std::fs::write(&sums, kept.replace(&rmobsidian, &"0".repeat(64))).unwrap();
+    assert!(run("pieces", "").1.contains(&format!("rmobsidian={}", "0".repeat(64))), "kept, not read again");
+    std::fs::write(&sums, "").unwrap();
+    assert_eq!(run("pieces", "").1, said, "read again once nothing is kept");
     assert!(pieces.contains(&("homecloud", "none")) && pieces.contains(&("rmobsidian", rmobsidian.as_str())) && pieces.contains(&("rmpaprika", "none")), "{said}");
     // the icons rMObsidian's entry no longer uses go, and nothing else can be removed
     std::fs::create_dir_all(at("home/root/.config/rmobsidian")).unwrap();
@@ -2825,7 +2833,16 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     assert_eq!(code, Some(0), "{said}");
     assert!(said.starts_with("homecloud-link tailnet-ssh hook=yes unit=") && said.ends_with(" address=100.100.1.2:2222"), "{said}");
     let hook = get("home/root/xovi/scripts/post-start/homecloud-ssh.sh");
-    assert!(hook.contains("dropbear -F -E -s -G root -p \"$ip:2222\"") && hook.contains("--unit=homecloud-ssh"), "keys only, on the tailnet address: {hook}");
+    assert!(hook.contains("dropbear -F -E -s -j -k -G root -p \"$ip:2222\"") && hook.contains("--unit=homecloud-ssh"), "keys only, no forwarding, on the tailnet address: {hook}");
+    assert!(hook.contains("StartLimitBurst=20") && hook.contains("StartLimitIntervalSec=900"), "it stops trying when Tailscale stays off: {hook}");
+    // a hook an older dispatcher wrote is replaced by the one this dispatcher writes as the state is read
+    let hook_path = at("home/root/xovi/scripts/post-start/homecloud-ssh.sh");
+    std::fs::write(&hook_path, hook.replace(" -j -k", "")).unwrap();
+    assert_eq!(run("tailnet-ssh state").0, Some(0));
+    assert_eq!(get("home/root/xovi/scripts/post-start/homecloud-ssh.sh"), hook);
+    assert!(!at("home/root/xovi/scripts/post-start/homecloud-ssh.sh.homecloud").exists());
+    assert_eq!(run("tailnet-ssh state").0, Some(0));
+    assert_eq!(get("home/root/xovi/scripts/post-start/homecloud-ssh.sh"), hook);
     assert!(log.contains("systemd-run --unit=homecloud-ssh"), "started now: {log}");
     set("sys/devices/platform/lpgpr/secboot", "locked");
     set("sys/devices/platform/lpgpr/facmode", "off");

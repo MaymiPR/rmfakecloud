@@ -217,7 +217,9 @@ sha256, so connecting again does not. An installed client keeps a quiet **Reinst
 
 Each piece the link installs (the patches, the cloud proxy, triple-tap, **Send to vault**, the **rMPaprika app** and
 the link's software itself) has one row, which every read and every action bring up to date. The server compares
-the sha256 of the piece's main file on the tablet (triple-tap's version, the dispatcher's number) with its own pin:
+the sha256 of the piece's main file on the tablet (triple-tap's version, the dispatcher's number) with its own pin.
+From dispatcher 59 the tablet keeps each sum with the file's size and time in `/home/root/.homecloud/sums` and
+hashes a file again only when they change, so the page's reads cost the tablet little:
 
 | Row says | Button | When |
 |---|---|---|
@@ -344,9 +346,11 @@ A backup or a restore runs on its own, holding the tablet until it ends, and the
 **Over Tailscale** (in **Manage**, dispatcher 29) runs `tailnet-ssh on`. Where Tailscale runs on the tablet, it
 writes a hook into xovi's start (`/home/root/xovi/scripts/post-start/homecloud-ssh.sh`) and runs it. The hook starts
 a dropbear of the link's own as the unit `homecloud-ssh`, which is gone at the next boot until xovi's start runs
-it again: on the tablet's tailnet address alone, port 2222, with keys only (`-s`, no password logins), only in
-developer mode, and with the tablet's own host key. So the server's key and its forced command hold there as on port
-22. Nothing is written outside `/home/root`.
+it again: on the tablet's tailnet address alone, port 2222, with keys only (`-s`, no password logins), with no port
+forwarding (`-j -k`, dispatcher 59), only in developer mode, and with the tablet's own host key. It takes every key
+in root's `authorized_keys`, as port 22 does, so the server's key and its forced command hold there as on port 22.
+While Tailscale stays off, the unit tries every 30 seconds and stops after 20 tries in 15 minutes, until xovi's next
+start. `tailnet-ssh state` replaces a hook an older dispatcher wrote. Nothing is written outside `/home/root`.
 
 The server reaches the tablet there with its key and the pinned host key before it keeps the address, and from then
 on tries it whenever the tablet's own address does not answer. A Tailscale address is taken on port 2222 only.

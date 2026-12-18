@@ -566,7 +566,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
     .finally(() => { setRenaming(false); onChanged(); });
   // the link's own SSH port on the tablet's tailnet address, keys only
   const switchTailnet = async (on) => {
-    if (on && !await confirm({ title: "Reach it over Tailscale?", text: "Starts a second SSH server on the tablet, on its Tailscale address only (port 2222), that takes this server's key and no passwords. Tailscale must run on the tablet.", action: "Turn on" })) return;
+    if (on && !await confirm({ title: "Reach it over Tailscale?", text: "Starts a second SSH server on the tablet, on its Tailscale address only (port 2222), that takes the keys in the tablet's own list (this server's among them), no passwords and no forwarding. Tailscale must run on the tablet.", action: "Turn on" })) return;
     tabletWork(apiService.switchTabletTailnet(device.id, on ? "on" : "off"))
       .then((r) => toast.success(on ? `Reached at ${r.address}` : "Not reached over Tailscale any more"))
       .catch((e) => toast.error(reason(e)))

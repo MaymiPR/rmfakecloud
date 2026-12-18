@@ -34,7 +34,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=58
+dispatcher=59
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -760,21 +760,26 @@ case $action in
         # at the next boot; nothing is written outside /home/root.
         hook=/home/root/xovi/scripts/post-start/homecloud-ssh.sh
         tailnet() { ip -4 -o addr show tailscale0 2>/dev/null | awk '{ print $4 }' | cut -d/ -f1 | tr -dc '0-9.'; }
-        case $arg in
-            on)
-                [ -d "${hook%/*}" ] || { echo "homecloud-link: the tablet has no xovi, whose start runs the hook" >&2; exit 6; }
-                [ -n "$(tailnet)" ] || { echo "homecloud-link: Tailscale is not running on the tablet" >&2; exit 4; }
-                cat >"$hook.homecloud" <<'HOOK'
+        # the hook as this dispatcher writes it, beside the one in place
+        new_hook() {
+            cat >"$hook.homecloud" <<'HOOK'
 #!/bin/sh
 # rmfakecloud's tablet link over Tailscale: dropbear on the tailnet address alone, port 2222, keys only. Written by
 # the tablet link (tailnet-ssh on) and removed by tailnet-ssh off.
 cat /sys/devices/platform/lpgpr/secboot /sys/devices/platform/lpgpr/facmode 2>/dev/null | grep -q -e unlocked -e on || exit 0
 systemctl is-active --quiet homecloud-ssh && exit 0
 systemctl reset-failed homecloud-ssh 2>/dev/null
-exec systemd-run --unit=homecloud-ssh --property=Restart=always --property=RestartSec=15 /bin/sh -c \
-    'ip=$(ip -4 -o addr show tailscale0 2>/dev/null | awk "{ print \$4 }" | cut -d/ -f1); [ -n "$ip" ] || exit 1; exec /usr/sbin/dropbear -F -E -s -G root -p "$ip:2222" -r /etc/dropbear/dropbear_ed25519_host_key'
+exec systemd-run --unit=homecloud-ssh --property=Restart=always --property=RestartSec=30 \
+    --property=StartLimitIntervalSec=900 --property=StartLimitBurst=20 /bin/sh -c \
+    'ip=$(ip -4 -o addr show tailscale0 2>/dev/null | awk "{ print \$4 }" | cut -d/ -f1); [ -n "$ip" ] || exit 1; exec /usr/sbin/dropbear -F -E -s -j -k -G root -p "$ip:2222" -r /etc/dropbear/dropbear_ed25519_host_key'
 HOOK
-                chmod 755 "$hook.homecloud"
+            chmod 755 "$hook.homecloud"
+        }
+        case $arg in
+            on)
+                [ -d "${hook%/*}" ] || { echo "homecloud-link: the tablet has no xovi, whose start runs the hook" >&2; exit 6; }
+                [ -n "$(tailnet)" ] || { echo "homecloud-link: Tailscale is not running on the tablet" >&2; exit 4; }
+                new_hook
                 mv -f "$hook.homecloud" "$hook"
                 sh "$hook" >/dev/null 2>&1
                 sleep 2
@@ -784,7 +789,13 @@ HOOK
                 systemctl stop homecloud-ssh 2>/dev/null
                 systemctl reset-failed homecloud-ssh 2>/dev/null
                 ;;
-            state) ;;
+            state)
+                # a hook an older dispatcher wrote is replaced, and runs at the next start of the interface
+                if [ -f "$hook" ]; then
+                    new_hook
+                    if [ "$(sha256sum < "$hook.homecloud")" = "$(sha256sum < "$hook")" ]; then rm -f "$hook.homecloud"; else mv -f "$hook.homecloud" "$hook"; fi
+                fi
+                ;;
             *) echo "homecloud-link: tailnet-ssh takes on, off or state" >&2; exit 2 ;;
         esac
         hooked=no
@@ -1449,8 +1460,22 @@ HOOK
         ;;
     pieces)
         # what is installed of each piece the link puts on the tablet, as name=value: the sha256 of its main file,
-        # triple-tap's version while its service is enabled, each Rust tool's version from its status line, or none
-        sum() { if [ -f "$1" ]; then sha256sum "$1" | cut -d' ' -f1; else echo none; fi; }
+        # triple-tap's version while its service is enabled, each Rust tool's version from its status line, or none.
+        # The page reads this often, so a file's sum is kept with its size and time and read again only when they change
+        sums=/home/root/.homecloud/sums
+        sum() {
+            [ -f "$1" ] || { echo none; return; }
+            k="$1 $(stat -c '%s %Y' "$1" 2>/dev/null)"
+            s=$(awk -v k="$k" 'substr($0, 66) == k { print substr($0, 1, 64); exit }' "$sums" 2>/dev/null | tr -dc '0-9a-f')
+            if [ ${#s} -ne 64 ]; then
+                s=$(sha256sum "$1" | cut -d' ' -f1)
+                mkdir -p "${sums%/*}"
+                # at most a few dozen lines: the oldest go first
+                [ "$(wc -l < "$sums" 2>/dev/null || echo 0)" -lt 40 ] || { tail -n 20 "$sums" > "$sums.homecloud" && mv -f "$sums.homecloud" "$sums"; }
+                echo "$s $k" >> "$sums"
+            fi
+            echo "$s"
+        }
         v=$(tr -dc 'A-Za-z0-9.-' < "$tripletap/version.txt" 2>/dev/null)
         systemctl is-enabled --quiet xovi-tripletap.service 2>/dev/null || v=
         echo "homecloud-link pieces homecloud=$(sum "$xovi/homecloud-3.29.qmd") pairing=$(sum "$xovi/pairing-3.29.qmd")" \
