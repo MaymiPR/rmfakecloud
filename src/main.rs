@@ -103,7 +103,7 @@ async fn run(cfg: Arc<config::Config>) -> Result<()> {
         m.alpn_protocols.clear();
         Arc::new(m)
     });
-    if let Err(e) = app.mqtt.clone().listen(cfg.listen_address, &cfg.mqtt_port, mqtt_tls).await {
+    if let Err(e) = app.mqtt.clone().listen(cfg.mqtt_address(mqtt_tls.is_some()), &cfg.mqtt_port, mqtt_tls).await {
         tracing::error!("Failed to start MQTT broker: {e}");
     }
 
