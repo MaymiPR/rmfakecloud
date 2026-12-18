@@ -17,10 +17,11 @@ or no is on with `1` or `true`.
 | `LOGFORMAT` | text | `json` writes one JSON object per line |
 | `RM_LOGFILE` | | Also writes the log to this file |
 | `RM_HTTPS_COOKIE` | off | Sends the sign-in cookie over HTTPS only. Turn it on behind an HTTPS reverse proxy; the server warns at start while it is off |
-| `RM_TRUST_PROXY` | off | Takes the client's address from `X-Forwarded-For` and `X-Real-IP`. Turn it on only behind a reverse proxy |
+| `RM_TRUST_PROXY` | off | Takes the client's address from `X-Forwarded-For` (or `X-Real-IP`) when the connection comes from a trusted proxy: the rightmost address that is not itself a trusted proxy. Turn it on only behind a reverse proxy |
+| `RM_TRUSTED_PROXIES` | this machine and the private networks | The proxies' addresses or networks, separated by commas: `192.0.2.7, 198.51.100.0/24`. A connection from anywhere else is taken at its own address, whatever it sends |
 | `TLS_CERT`, `TLS_KEY` | | A certificate and its key: the server then speaks HTTPS itself. Set both or neither |
 | `HASH_SCHEMA_VERSION` | `3` | The hash tree format of sync 1.5: `3` or `4` |
-| `OPEN_REGISTRATION` | off | Accepts new accounts at `/ui/api/register`, from the server's own machine only. The web ui has no page for it; administrators add accounts under **Users and server** |
+| `OPEN_REGISTRATION` | off | Accepts new accounts at `/ui/api/register`, from the server's own machine only (the connection, and behind a proxy the forwarded client too). The web ui has no page for it; administrators add accounts under **Users and server** |
 
 ## Notebooks in the web ui
 
