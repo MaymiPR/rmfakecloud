@@ -14,7 +14,7 @@ The account itself is `users/<name>/.userprofile`, a YAML file:
 | `isadmin` | Whether the account administers the server: accounts, roles, the server log |
 | `sync15` | Whether the account uses sync 1.5 ([diff-sync.md](diff-sync.md)); new accounts do |
 | `integrations` | The account's integrations ([integrations.md](integrations.md)) |
-| `revokeddevices` | Devices unpaired from the web ui, whose old device and user tokens are refused |
+| `revokeddevices` | The account's own devices that were unpaired, each with its latest unpair time: their older device and user tokens are refused. An entry stays for good, since a device token never expires |
 
 Everything in it is also changed from the web ui (**Users and server**, **Account**, **Integrations**) or from the
 command line ([CONFIGURATION.md](../CONFIGURATION.md#accounts-from-the-command-line)). Edit the file by hand only

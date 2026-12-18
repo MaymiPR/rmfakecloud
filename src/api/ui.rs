@@ -270,7 +270,7 @@ async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
     if user.needs_rehash() {
         let (st, id, pw) = (app.st.clone(), user.id.clone(), form.password.clone());
         // read again: what changed in the profile meanwhile is kept
-        let stored = tokio::task::spawn_blocking(move || st.get_user(&id).and_then(|mut u| u.set_password(&pw).and_then(|()| st.update_user(&u)))).await;
+        let stored = tokio::task::spawn_blocking(move || st.modify_user(&id, |u| u.set_password(&pw))).await;
         if !matches!(stored, Ok(Ok(()))) {
             tracing::warn!("[ui] the password of {} is kept with its older parameters", user.id);
         }
@@ -336,16 +336,21 @@ async fn change_password(State(app): State<S>, web: Web, body: Bytes) -> Respons
         return bad_req("Invalid email or password");
     }
     let changed = !req.new_password.is_empty();
-    if changed {
-        if user.set_password(&req.new_password).is_err() {
-            return status(StatusCode::INTERNAL_SERVER_ERROR);
+    let saved = app.st.modify_user(&user.id, |u| {
+        if changed {
+            u.set_password(&req.new_password)?;
+            // every other session ends; this browser gets a new one
+            u.end_sessions();
         }
-        // every other session ends; this browser gets a new one
-        user.end_sessions();
-    }
-    user.updated_at = Utc::now().fixed_offset();
-    if let Err(e) = app.st.update_user(&user) {
-        return err500(e);
+        u.updated_at = Utc::now().fixed_offset();
+        Ok(u.clone())
+    });
+    user = match saved {
+        Ok(u) => u,
+        Err(e) => return err500(e),
+    };
+    if changed {
+        close_web_mqtt(&app, &user.id);
     }
     if !changed {
         return Json(user.to_ui_json()).into_response();
@@ -840,6 +845,14 @@ struct VmUser {
     new_userid: String,
 }
 
+/// The web ui's MQTT sessions of an account whose sessions just ended: closed now, not only at their next connect.
+fn close_web_mqtt(app: &S, uid: &str) {
+    let closed = app.mqtt.close_web(uid);
+    if closed > 0 {
+        tracing::info!("{uid}: {closed} web ui MQTT sessions closed with the account's sessions");
+    }
+}
+
 async fn update_user(State(app): State<S>, a: Admin, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<VmUser>(&body) else { return status(StatusCode::BAD_REQUEST) };
     let new_id = req.new_userid.trim();
@@ -854,31 +867,38 @@ async fn update_user(State(app): State<S>, a: Admin, body: Bytes) -> Response {
         tracing::info!("user {} is now named {new_id}", req.userid);
         userid = new_id.to_string();
     }
-    let Ok(mut user) = app.st.get_user(&userid) else { return status(StatusCode::INTERNAL_SERVER_ERROR) };
-    if !req.newpassword.is_empty() {
-        if user.set_password(&req.newpassword).is_err() {
-            return status(StatusCode::INTERNAL_SERVER_ERROR);
-        }
-        // a password set by an administrator signs the account out everywhere
-        user.end_sessions();
+    // an admin can not demote themselves, so there is always one left
+    if req.is_admin == Some(false) && app.st.current_uid(&userid) == a.0.uid {
+        return bad_req("you can not remove your own admin role");
     }
-    if !req.email.is_empty() {
-        user.email = req.email;
-    }
-    if let Some(admin) = req.is_admin {
-        // an admin can not demote themselves, so there is always one left
-        if !admin && user.id == a.0.uid {
-            return bad_req("you can not remove your own admin role");
+    let ended = app.st.modify_user(&userid, |user| {
+        let mut ended = false;
+        if !req.newpassword.is_empty() {
+            user.set_password(&req.newpassword)?;
+            // a password set by an administrator signs the account out everywhere
+            ended = true;
         }
-        if user.is_admin && !admin {
+        if !req.email.is_empty() {
+            user.email = req.email.clone();
+        }
+        if let Some(admin) = req.is_admin {
             // the administrator's sessions end with the role
+            ended |= user.is_admin && !admin;
+            user.is_admin = admin;
+        }
+        if ended {
             user.end_sessions();
         }
-        user.is_admin = admin;
-    }
-    user.updated_at = Utc::now().fixed_offset();
-    match app.st.update_user(&user) {
-        Ok(()) => status(StatusCode::ACCEPTED),
+        user.updated_at = Utc::now().fixed_offset();
+        Ok((ended, user.id.clone()))
+    });
+    match ended {
+        Ok((ended, uid)) => {
+            if ended {
+                close_web_mqtt(&app, &uid);
+            }
+            status(StatusCode::ACCEPTED)
+        }
         Err(e) => err500(e),
     }
 }
@@ -1146,6 +1166,43 @@ async fn screenshare_delete_room(State(app): State<S>, web: Web, Path(_room): Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A password change, by the account or by an administrator, closes the account's open web ui MQTT sessions at
+    /// once; its devices' sessions stay.
+    #[tokio::test]
+    async fn a_password_change_closes_the_web_ui_s_mqtt_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = super::super::router(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        let login = |pw: &'static str| http.post(format!("{base}/ui/api/login")).json(&json!({"email": "owner", "password": pw})).send();
+        let token = login("a-test-password").await.unwrap().text().await.unwrap();
+        let closed = |rx: &mut tokio::sync::mpsc::Receiver<_>| matches!(rx.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Disconnected));
+        // nothing changed: nothing closes
+        let mut web = app.mqtt.fake_session("owner", "");
+        let mut tablet = app.mqtt.fake_session("owner", "tablet1");
+        let r = http.post(format!("{base}/ui/api/profile")).bearer_auth(&token).json(&json!({"userid": "owner", "currentPassword": "a-test-password"})).send().await.unwrap();
+        assert!(r.status().is_success(), "{}", r.status());
+        assert!(!closed(&mut web));
+        // the account's own change
+        let r = http.post(format!("{base}/ui/api/profile")).bearer_auth(&token).json(&json!({"userid": "owner", "currentPassword": "a-test-password", "newPassword": "another-test-password"})).send().await.unwrap();
+        assert!(r.status().is_success(), "{}", r.status());
+        assert!(closed(&mut web), "the web ui's MQTT session ends");
+        assert!(!closed(&mut tablet), "the tablet's stays");
+        // an administrator's change of it
+        let token = login("another-test-password").await.unwrap().text().await.unwrap();
+        let mut web = app.mqtt.fake_session("owner", "");
+        let r = http.put(format!("{base}/ui/api/users")).bearer_auth(&token).json(&json!({"userid": "owner", "newpassword": "a-third-test-password"})).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::ACCEPTED);
+        assert!(closed(&mut web), "an administrator's change closes it too");
+        assert!(!closed(&mut tablet));
+        assert!(login("a-third-test-password").await.unwrap().status().is_success());
+    }
 
     /// A web upload is held to the size cap, counted over all its files, and to the disk floor; a refused one leaves
     /// no document and no partial file.

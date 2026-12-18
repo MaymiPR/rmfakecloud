@@ -143,6 +143,11 @@ async fn new_device(State(app): State<S>, body: Bytes) -> Response {
         Ok(r) => r,
         Err(r) => return r,
     };
+    // a device token with no device could never be unpaired
+    if req.device_id.is_empty() || req.device_id.len() > 128 {
+        tracing::warn!("pairing: no device id, or one too long");
+        return status(StatusCode::BAD_REQUEST);
+    }
     let Some(uid) = app.codes.consume_code(&req.code.to_lowercase()) else {
         tracing::warn!("pairing: code not found");
         return status(StatusCode::BAD_REQUEST);
@@ -193,14 +198,20 @@ fn device_claims(app: &S, headers: &HeaderMap) -> Option<DeviceClaims> {
 async fn delete_device(State(app): State<S>, headers: HeaderMap) -> StatusCode {
     let Some(c) = device_claims(&app, &headers) else { return StatusCode::UNAUTHORIZED };
     let uid = c.user_id.trim_start_matches("auth0|");
-    let Ok(mut user) = app.st.get_user(uid) else { return StatusCode::INTERNAL_SERVER_ERROR };
-    if user.is_device_token_revoked(&c.device_id, c.iat) {
-        return StatusCode::UNAUTHORIZED;
-    }
-    user.revoke_device(&c.device_id);
-    if let Err(e) = app.st.update_user(&user) {
-        tracing::error!("device delete: cannot save user {uid}: {e}");
-        return StatusCode::INTERNAL_SERVER_ERROR;
+    let revoked = app.st.modify_user(uid, |user| {
+        if user.is_device_token_revoked(&c.device_id, c.iat) {
+            return Ok(false);
+        }
+        user.revoke_device(&c.device_id);
+        Ok(true)
+    });
+    match revoked {
+        Ok(true) => {}
+        Ok(false) => return StatusCode::UNAUTHORIZED,
+        Err(e) => {
+            tracing::error!("device delete: cannot save user {uid}: {e}");
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        }
     }
     // the tablet's Home cloud token goes only with a device of this account
     if app.db.remove_device(uid, &c.device_id).unwrap_or(false) || app.links.info(&c.device_id).is_some_and(|i| i.cloud_uid == uid) {
@@ -213,7 +224,7 @@ async fn delete_device(State(app): State<S>, headers: HeaderMap) -> StatusCode {
 
 /// The device token is exchanged for a 3 hour user token carrying the profile and the scopes.
 async fn new_user_token(State(app): State<S>, headers: HeaderMap) -> Response {
-    let Some(device) = device_claims(&app, &headers) else { return status(StatusCode::UNAUTHORIZED) };
+    let Some(device) = device_claims(&app, &headers).filter(|d| !d.device_id.is_empty()) else { return status(StatusCode::UNAUTHORIZED) };
     let uid = device.user_id.trim_start_matches("auth0|");
     let user = match app.st.get_user(uid) {
         Ok(u) => u,

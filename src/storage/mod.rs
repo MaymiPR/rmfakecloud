@@ -88,6 +88,9 @@ pub struct Storage {
     pub mirror: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>,
     /// One lock per user guards the root generation check-and-set.
     root_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// One lock per user guards a profile's read, change and write, so two changes at once (an unpair and a password
+    /// change) both stay.
+    profile_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Former user names and the account each one belongs to now (`users/.renamed.json`). Tokens are
     /// signed with the name an account had at the time, so paired tablets keep working after a rename.
     renamed: std::sync::RwLock<HashMap<String, String>>,
@@ -271,7 +274,7 @@ fn mkdir_private(p: &Path) -> Result<()> {
 
 impl Storage {
     pub fn new(cfg: Arc<Config>) -> Result<Storage> {
-        let s = Storage { cfg, mirror: Default::default(), root_locks: Mutex::new(HashMap::new()), renamed: Default::default(), deleted: Default::default(), tree_locks: Default::default(), libraries: Default::default(), crcs: Default::default(),
+        let s = Storage { cfg, mirror: Default::default(), root_locks: Mutex::new(HashMap::new()), profile_locks: Default::default(), renamed: Default::default(), deleted: Default::default(), tree_locks: Default::default(), libraries: Default::default(), crcs: Default::default(),
             #[cfg(test)]
             fake_free: Default::default(),
             #[cfg(test)]
@@ -429,7 +432,31 @@ impl Storage {
         Ok(())
     }
 
+    fn profile_lock(&self, uid: &str) -> Arc<Mutex<()>> {
+        self.profile_locks.lock().unwrap().entry(uid.to_string()).or_default().clone()
+    }
+
     pub fn update_user(&self, u: &User) -> Result<()> {
+        if u.id.is_empty() {
+            bail!("empty id");
+        }
+        let lock = self.profile_lock(&u.id);
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.write_user(u)
+    }
+
+    /// Reads the account's profile, changes it with `change` and writes it, while no other change of that profile
+    /// runs: what another change wrote meanwhile is kept. Nothing is written when `change` fails.
+    pub fn modify_user<T>(&self, uid: &str, change: impl FnOnce(&mut User) -> Result<T>) -> Result<T> {
+        let lock = self.profile_lock(uid);
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut user = self.get_user(uid)?;
+        let out = change(&mut user)?;
+        self.write_user(&user)?;
+        Ok(out)
+    }
+
+    fn write_user(&self, u: &User) -> Result<()> {
         if u.id.is_empty() {
             bail!("empty id");
         }
