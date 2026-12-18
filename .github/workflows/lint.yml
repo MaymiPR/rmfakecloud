@@ -42,6 +42,9 @@ jobs:
       - name: The tablet's scripts use only what its BusyBox has
         run: scripts/check_tablet_shell.sh
 
+      - name: The files people copy keep their safe defaults
+        run: scripts/check_examples.sh && scripts/check_examples.sh self-test
+
       # until after release 1.2.0 (CONTRIBUTING.md, Deviations)
       - name: CHANGELOG entry files
         run: scripts/changelog.sh check && scripts/changelog.sh self-test

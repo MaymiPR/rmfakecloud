@@ -199,6 +199,19 @@ pub async fn text_capped(resp: reqwest::Response, cap: u64) -> Result<String> {
     Ok(String::from_utf8_lossy(&read_capped(resp, cap).await?).into_owned())
 }
 
+/// An http client for one fixed public host the server itself names (not a user): its addresses are checked as public,
+/// and no redirect is followed, so it reaches that host only.
+pub fn fixed_client(total: Duration) -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(total)
+        .dns_resolver(Arc::new(Guard(Reach::PUBLIC)))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
