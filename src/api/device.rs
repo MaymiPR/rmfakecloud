@@ -772,6 +772,16 @@ async fn store_upload(app: &S, uid: &str, blob_id: &str, headers: &HeaderMap, bo
             return Err(err500(e));
         }
     }
+    // another document's index under the same name (a schema 3 index is named by its files' hashes only) is refused,
+    // not answered as stored: the tablet's document would read the other one's files
+    if let Err(e) = app.st.check_name_free(uid, blob_id, crate::storage::blob::NewBlob::File(&tmp)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(if is_blob_err(&e, |b| matches!(b, BlobError::Taken)) {
+            (StatusCode::CONFLICT, "another blob is stored under this name").into_response()
+        } else {
+            err500(e)
+        });
+    }
     if app.st.blob_verifies(uid, blob_id) {
         let _ = std::fs::remove_file(&tmp);
         return Ok(1);
@@ -1729,13 +1739,16 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         assert!(!app.st.blob_exists("u", &id));
         store_upload(&app, "u", &id, &none, Body::from("page"), 0).await.unwrap();
-        // a schema 3 index is named by its rows' hashes; another index with the same hashes keeps the first
+        // a schema 3 index is named by its rows' hashes; another document's index with the same hashes is refused,
+        // and the same rows with a corrected size keep the first
         let index = format!("3\n{id}:0:doc.content:0:4\n");
         let mut rows = rmapi::sync::Index::parse(index.as_bytes()).unwrap().entries;
         let named = hash_of_hashes(&mut rows).unwrap();
         store_upload(&app, "u", &named, &none, Body::from(index.clone()), 0).await.unwrap();
-        let same_hashes = format!("3\n{id}:0:doc.pdf:0:4\n");
-        store_upload(&app, "u", &named, &none, Body::from(same_hashes), 0).await.unwrap();
+        let other_doc = format!("3\n{id}:0:copy.content:0:4\n");
+        let resp = store_upload(&app, "u", &named, &none, Body::from(other_doc), 0).await.unwrap_err();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        store_upload(&app, "u", &named, &none, Body::from(format!("3\n{id}:0:doc.content:0:5\n")), 0).await.unwrap();
         assert_eq!(app.st.read_blob("u", &named).unwrap(), index.as_bytes());
         // a blob stored before this check, damaged, gives way to the right content
         app.st.store_blob("u", &sha256_hex(b"fix"), b"broken").unwrap();

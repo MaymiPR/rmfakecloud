@@ -705,29 +705,6 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
   const syncNow = () => apiService.syncDevice(device.id)
     .then(() => toast.success("The tablet syncs now"))
     .catch((e) => toast.error(reason(e)));
-  // xovi-tripletap: triple-pressing the power button starts xovi again
-  const installTripletap = async () => {
-    if (!await confirm({ title: "Install triple-tap?", text: "Adds its service to the system and restarts the interface.", action: "Install and restart" })) return;
-    toast.info("Installing triple-tap, this takes a minute");
-    apiService.runTabletAction(device.id, "install-tripletap")
-      .then((r) => { toast.success(`Triple-tap ${r.tripletap} installed`); onLinks(); })
-      .catch((e) => toast.error(e.message));
-  };
-  const installConverter = async () => {
-    if (!await confirm({ title: "Install Convert?", text: "Adds Convert to a document's More menu and restarts the interface.", action: "Install and restart" })) return;
-    toast.info("Installing Convert, this takes a minute");
-    apiService.runTabletAction(device.id, "install-converter")
-      .then(() => toast.success("Convert installed"))
-      .catch((e) => toast.error(e.message))
-      .finally(onLinks);
-  };
-  const removeConverter = async () => {
-    if (!await confirm({ title: "Remove Convert?", text: "Takes Convert off the tablet and restarts the interface. Documents stay as they are.", action: "Remove and restart", danger: true })) return;
-    apiService.runTabletAction(device.id, "remove-converter")
-      .then(() => toast.success("Convert removed"))
-      .catch((e) => toast.error(e.message))
-      .finally(onLinks);
-  };
   // the interface started again, through xovi when the tablet has it, so the mods load; each start counts against
   // the tablet's own limit, so it is asked first
   const restart = async (what) => {
@@ -887,7 +864,15 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
   const ifaceFine = iface.some((r) => r.name === "Mods" && r.word === "Running") ? "Running" : "All set";
   const os = link ? osRows(link) : [];
   const shownOff = wantOff ?? updates?.off;
-  const ifaceRows = [...asSummary(iface), [...pieceMark(link?.pieces?.tripletap), "Triple-tap"], ...(link?.pieces?.converter ? [[...pieceMark(link.pieces.converter), "Convert"]] : [])];
+  // the optional pieces on the tablet (from the package manager), each with its state; one not installed says nothing
+  const optional = link ? [["Triple-tap", link.pieces?.tripletap, "xovi-tripletap repair"], ["Convert", link.pieces?.converter]].filter(([, p]) => p && p.state !== "none") : [];
+  const optionalMarks = optional.map(([n, p]) => [...pieceMark(p), n]);
+  const optionalMark = optional.length ? summarize(optionalMarks, optional.map(([n]) => n).join(", ")) : ["unknown", "None"];
+  const optionalNote = [
+    ...optional.map(([n, p, repair]) => repair && p.repair ? `${n}: an OS update took its system files, run ${repair} on the tablet.` : ""),
+    link?.pieces?.converter && link.pieces.converter.state !== "none" && link.system?.webui === "false" ? "Convert needs the USB web interface on, in the tablet's Storage settings." : "",
+  ].filter(Boolean).join(" ");
+  const ifaceRows = [...asSummary(iface), ...optionalMarks];
   // each folder's state in a few words, from its worst row
   const marks = !link ? {} : {
     cloud: summarize(cloud, "All set"),
@@ -948,15 +933,9 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
               onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; setSleepScreen(f); }} />
           </StateRow>
         )}
-        {link.pieces?.converter && (
-          <PieceRow name="Convert" piece={link.pieces.converter} desc="Turns a PDF into a notebook and back, on the tablet itself." button="Install"
-            extra={link.system?.webui === "false" ? "Needs the USB web interface on, in the tablet's Storage settings." : ""} busy={busy}
-            onRun={link.current && link.tested !== false ? installConverter : undefined}
-            onRemove={link.current && link.pieces.converter.state !== "none" ? removeConverter : undefined} />
-        )}
-        <PieceRow name="Triple-tap" piece={link.pieces?.tripletap} desc="Triple-press the power button to bring the mods back." button="Install triple-tap" busy={busy}
-          extra={rustTool(link.pieces?.tripletap, "xovi-tripletap repair")}
-          onRun={link.current && !link.pieces?.tripletap?.tool ? installTripletap : undefined} />
+        <StateRow name="Optional pieces" desc={optionalNote || "Triple-tap, Convert, the Obsidian and Paprika entries and more, in the package manager."} tone={optionalMark[0]} word={optionalMark[1]}>
+          <Link className="btn" to={`/integrations/mods/discover?filter=homecloud&device=${encodeURIComponent(device.id)}`}>Choose</Link>
+        </StateRow>
       </Group>
     ),
     os: (
