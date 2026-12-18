@@ -195,12 +195,18 @@ jobs:
       # the tablet's shell and tools are BusyBox: the tests that run the real tablet/link.sh meet the same ones here
       - name: The link's tests with BusyBox as sh and its tools first
         run: |
-          sudo apt-get install --yes --no-install-recommends busybox-static
-          mkdir "$RUNNER_TEMP/busybox"
+          # the plain package, not busybox-static: the static one's shell runs its own tools before those on PATH,
+          # and so would pass by the stand-ins the tests put there for mount, pidof and the like
+          sudo apt-get install --yes --no-install-recommends busybox
+          mkdir "$RUNNER_TEMP/busybox" "$RUNNER_TEMP/first"
           busybox --install -s "$RUNNER_TEMP/busybox"
           export PATH="$RUNNER_TEMP/busybox:$PATH"
           [ "$(readlink -f "$(command -v sh)")" = "$(readlink -f "$(command -v busybox)")" ]
           busybox | sed -n 1p
+          # this shell takes a tool from PATH before its own: a stand-in named like one of its tools is what runs
+          printf '#!/bin/sh\necho stand-in\n' > "$RUNNER_TEMP/first/pidof"
+          chmod +x "$RUNNER_TEMP/first/pidof"
+          [ "$(PATH="$RUNNER_TEMP/first:$PATH" sh -c 'pidof x')" = stand-in ]
           "$TESTS" link::
 
   test:
