@@ -1201,8 +1201,20 @@ dialog.sheet .sheet-text {
 }
 
 .toast.error {
-  background: var(--danger);
-  color: var(--paper);
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  background: var(--c-bad-solid);
+  color: #fff;
+}
+.toast-close {
+  border: 0;
+  background: none;
+  color: inherit;
+  font-weight: var(--fw-strong);
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 0;
 }
 
 /* ------------------------------------------------------------ pages */

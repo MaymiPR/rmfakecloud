@@ -2366,6 +2366,27 @@ with sync_playwright() as p:
     page.wait_for_selector("text=Change password", timeout=15000)
     check(True, "account page opens")
 
+    # the component set, and the action pattern: ask with what the tablet will do, progress in place, a result that
+    # stays; a failure toast stays until it is closed
+    page.goto(base + "/design")
+    page.wait_for_selector("h1:has-text('Components')", timeout=15000)
+    check(page.locator(".k-tile").count() == 4, "the component page shows the four tiles")
+    page.locator("[data-action]").get_by_role("button", name="Back up now").click()
+    check(page.locator("dialog .k-what").first.inner_text().startswith("No restart"), "an action asks first and says what the tablet will do")
+    page.locator("dialog").get_by_role("button", name="Back up", exact=True).click()
+    page.locator("[data-action] .k-result").filter(has_text="Backed up").wait_for(timeout=10000)
+    check(True, "the action shows its progress in place and a result line that stays")
+    page.get_by_role("switch", name="Pretend the tablet is away").check()
+    page.locator("[data-action]").get_by_role("button", name="Back up now").click()
+    page.locator("dialog").get_by_role("button", name="Run when it is back").click()
+    page.locator("[data-action] .k-result").filter(has_text="Queued").wait_for(timeout=10000)
+    check(True, "an action the tablet can not run now is queued instead of refused")
+    page.get_by_role("button", name="Show a failure").click()
+    page.wait_for_timeout(4000)
+    check(page.locator(".toast.error").count() == 1, "a failure toast stays")
+    page.locator(".toast.error").get_by_role("button", name="Close").click()
+    check(page.locator(".toast.error").count() == 0, "a failure toast closes")
+
     # dark theme and a phone-sized window
     page.get_by_role("button", name=re.compile("^Theme")).click()
     page.get_by_role("button", name=re.compile("^Theme")).click()
