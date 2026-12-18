@@ -176,6 +176,16 @@ the sha256 of the piece's main file on the tablet (triple-tap's version, the dis
 | **Update** (yellow), *installed* to *pinned* | **Update** | the tablet has a version this server pinned before |
 | **Changed** (yellow) | **Reinstall** | the file matches no pin this server ever had: it was changed by hand. Reinstall asks first; the server refuses to replace it otherwise |
 
+The owner's Rust tools take the place of the Go proxy and the shell triple-tap where they are installed:
+[rmfakecloud-proxy-rs](https://github.com/MaymiPR/rmfakecloud-proxy-rs) and
+[xovi-tripletap-rs](https://github.com/MaymiPR/xovi-tripletap-rs). The dispatcher knows each by its own files (the
+proxy's `/home/root/rmfakecloud/proxy.yml` beside its program, which the Go installer never writes; triple-tap's
+program `/home/root/xovi-tripletap/xovi-tripletap`, which the shell version does not have) and reads its version from
+its `status` line. Its row says **Installed** at that version with no button, and **Re-apply**, **Pair** and
+**Install triple-tap** are refused there, by the server and again by the dispatcher, so the Go installer and the shell
+triple-tap never replace them. When its status line says `repair=needed` after a software update, the row says to run
+the tool's own `repair` on the tablet.
+
 While an update waits, a small dot marks the tablet's row in **Devices** and the integration's entry under
 **Integrations**.
 
