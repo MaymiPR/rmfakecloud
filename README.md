@@ -199,7 +199,7 @@ Settings are environment variables, in `.env` beside `compose.yml`. The ones eve
 | `JWT_SECRET_KEY` | Signs logins and paired devices, at least 32 bytes (`openssl rand -base64 48`). Unset, one is made once and kept in the data folder. Keep it: a new one means pairing every reMarkable again |
 | `STORAGE_URL` | Your HTTPS address, as the reMarkable reaches it, without a port |
 | `RM_HTTPS_COOKIE` | `1` behind an HTTPS reverse proxy |
-| `RM_TRUST_PROXY` | `1` behind a reverse proxy, so the log shows real addresses |
+| `RM_TRUST_PROXY` | `1` behind a reverse proxy on the same machine or a private network, so the log shows real addresses; `RM_TRUSTED_PROXIES` names a proxy elsewhere |
 
 Email, handwriting conversion, screen sharing, events for other programs and a live backup to S3-compatible storage
 are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
