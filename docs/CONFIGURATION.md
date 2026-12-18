@@ -188,6 +188,8 @@ The server's program also manages accounts. In Docker, run it inside the contain
 | `setuser -u NAME -s=false` | Switches the account to the old sync (1.0); `-s` switches it back. New accounts use sync 1.5 |
 | `root history USER` | Lists the account's library roots (sync 1.5), oldest first: generation, time, hash and how many documents, the current one marked, and a root held back (below) with what it would leave |
 | `root rollback USER GENERATION` | Makes that generation's root the account's root again, as a new generation, so every device syncs back to it |
+| `backups` | Lists the tablet backups no account owns, which no page shows: those kept before backups had owners, on a server with more than one account |
+| `backups assign DEVICE USER` | Gives each of the device's backups that no account owns to the account, and prints which |
 | `root allow USER` | Takes the held root: the one a device sent that would have removed nearly every document |
 
 A root a device sends is not taken when it removes every document of five or more, or nine in ten of fifty or more:

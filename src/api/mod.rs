@@ -112,8 +112,17 @@ impl App {
         let paprika = crate::paprika::Manager::new(st.clone());
         crate::link::home::set_listed(cfg.home_networks.clone());
         let links = Arc::new(crate::link::Links::new(&cfg.data_dir));
-        // backups kept before each had a record of its owner become the account's that owns the tablet today
-        links.adopt_backups(|device| db.device_owners(device).unwrap_or_default());
+        // backups no account owns yet: a record that named an account gets its key; the rest go to the one account
+        // a server with only one has, and otherwise wait for the administrator's `backups assign`
+        let accounts = st.get_users().map(|u| u.into_iter().map(|u| u.id).collect::<Vec<_>>()).unwrap_or_default();
+        let sole = match accounts.as_slice() {
+            [only] => db.account_key(only).ok(),
+            _ => None,
+        };
+        links.settle_backups(sole.as_deref(), |name| {
+            let now = st.current_uid(name);
+            st.user_exists(&now).then(|| db.account_key(&now).ok()).flatten()
+        });
         let mods = crate::mods::Manager::new(&cfg.data_dir, crate::mods::Manager::link_runner(links.clone()));
         Ok(Arc::new(App {
             cfg,
