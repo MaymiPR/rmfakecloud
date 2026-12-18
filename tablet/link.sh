@@ -58,7 +58,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=65
+dispatcher=67
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -89,6 +89,24 @@ recent() {
     if [ "$a" -gt "$b" ]; then echo "$a"; else echo "$b"; fi
 }
 noted() { date +%s >>"$starts"; }
+# the seconds until fewer than 2 starts are in the last 10 minutes, by the notes and by the journal, the later of the
+# two (0 when there are fewer already): the second newest start leaves the window then
+clear_in() {
+    now=$(date +%s)
+    second() { sort -n | awk -v now="$now" '{ p = q; q = $1; n++ } END { s = n >= 2 ? p + 600 - now : 0; if (s < 0) s = 0; print s }'; }
+    a=$(awk -v t=$((now - 600)) '$1 > t { print int($1) }' "$starts" 2>/dev/null | second)
+    b=$(journalctl -q -o short-unix MESSAGE_ID=39f53479d3a045ac8e11786248231fbf UNIT=xochitl.service --since=-600s 2>/dev/null |
+        awk '{ print int($1) }' | second)
+    if [ "${a:-0}" -gt "${b:-0}" ]; then echo "${a:-0}"; else echo "${b:-0}"; fi
+}
+# the starts line: how many starts the last 10 minutes hold, and in how many seconds a Vellum action is let through
+starts_line() {
+    n=$(recent)
+    c=0
+    [ "$n" -lt 2 ] || c=$(clear_in)
+    [ "$n" -lt 2 ] || [ "$c" -ge 1 ] || c=1
+    echo "homecloud-link starts count=$n clear-in=$c"
+}
 # whether one more start stays within 3 in 10 minutes: of the 4 the unit allows, one is kept for a crash restart
 room() { [ "$(recent)" -lt 3 ]; }
 # an interface that fails by itself right now (its unit failed, or systemd restarted it after a crash since it was
@@ -408,6 +426,32 @@ rs_said() {
     case " $line " in *" repair=needed "*) v="${v:-unknown}+repair" ;; esac
     echo "${v:-unknown}"
 }
+# whether $1 is a build of the Rust tool $2 this link pins, by its sha256: only such a file is run
+pinned_rs() {
+    [ -x "$1" ] || return 1
+    case "$2 $(sha256sum "$1" | cut -d' ' -f1)" in
+        "rmfakecloud-proxy c42b200473986b5c7fe433130522032a6b8cc8d6181d4f9e64e24347e0801845" | \
+            "rmfakecloud-proxy 322befa0212a3c5ac508df4e4c1df49a6ceab051c79749fda52219c907e26618") return 0 ;;
+    esac
+    return 1
+}
+# an address the cloud proxy passes everything on to: http(s), plain characters, and not one it answers for itself
+upstream() {
+    case $1 in
+        http://?* | https://?*) ;;
+        *) echo "homecloud-link: not an address" >&2; exit 2 ;;
+    esac
+    case $1 in
+        *[!A-Za-z0-9.:/_-]*) echo "homecloud-link: not an address" >&2; exit 2 ;;
+    esac
+    host=${1#*://}
+    host=${host%%[:/]*}
+    case $host in
+        localhost | *.localhost | 127.* | appspot.com | *.appspot.com | remarkable.com | *.remarkable.com | \
+            remarkable.engineering | *.remarkable.engineering)
+            echo "homecloud-link: the proxy answers for $host itself" >&2; exit 2 ;;
+    esac
+}
 # refuses an action of the Go proxy or the shell triple-tap where the Rust tool is: neither replaces it
 not_over_rs() {
     case $1 in
@@ -452,7 +496,11 @@ want=${3:-}
 # every word: plain characters only, never read as an option, at most 256 bytes
 for word in "$@"; do
     case $word in
-        -* | *[!A-Za-z0-9._/:+-]*) echo "homecloud-link: not a word of the link" >&2; exit 2 ;;
+        -* | *[!A-Za-z0-9._/:+,-]*) echo "homecloud-link: not a word of the link" >&2; exit 2 ;;
+    esac
+    # a comma only in the names of vellum-del
+    case $word in
+        *,*) [ "$action" = vellum-del ] && [ "$word" = "$arg" ] || { echo "homecloud-link: not a word of the link" >&2; exit 2; } ;;
     esac
     [ ${#word} -le 256 ] || { echo "homecloud-link: not a word of the link" >&2; exit 2; }
 done
@@ -464,7 +512,7 @@ case $action in
         steady | restart | unlink | stock | hashtab-rebuild | xovi-debug | vellum-reenable | unpair) least=0 most=0 ;;
     code | installer | proxy | tripletap | client-remove | updates | tailnet-ssh | os-check | replaced-restore | \
         conf-restore | vellum-del | trial | dispatcher-put | vellum-uninstall | sleep-screen) least=1 most=1 ;;
-    patch | client-file | os-install | os-switch | files-put | vellum-add | vellum-upgrade) least=1 most=2 ;;
+    patch | client-file | os-install | os-switch | files-put | vellum-add | vellum-upgrade | rs-proxy) least=1 most=2 ;;
     tripletap-file | restore | conf-set) least=2 most=2 ;;
     *) echo "homecloud-link: not an action of the link" >&2; exit 2 ;;
 esac
@@ -481,6 +529,10 @@ case $action in
 esac
 # the exact form of the words of the actions from dispatcher 59, checked before the lock and before anything put back
 case $action in
+    rs-proxy)
+        [ "$arg" = install ] || { echo "homecloud-link: rs-proxy takes install and an address" >&2; exit 2; }
+        upstream "$want"
+        ;;
     sleep-screen)
         # reset, or the picture's sha256
         case $arg in
@@ -590,10 +642,17 @@ case $action in
         case $arg in *[!A-Za-z0-9.]*) nope ;; esac
         [ ${#arg} -le 60 ] || nope
         ;;
-    vellum-add | vellum-del | vellum-upgrade)
+    vellum-add | vellum-upgrade)
         case $arg in *[!A-Za-z0-9._+-]*) nope ;; esac
         case $want in *[!A-Za-z0-9._+-]*) nope ;; esac
         [ ${#arg} -le 64 ] && [ ${#want} -le 64 ] || nope
+        ;;
+    vellum-del)
+        # one name, or up to 16 joined by commas: no empty one, each of at most 64 characters, all not among them
+        case $arg in "" | ,* | *, | *,,*) nope ;; esac
+        case $arg in *[!A-Za-z0-9._+,-]*) nope ;; esac
+        [ -z "$want" ] || nope
+        [ "$(echo "$arg" | tr ',' '\n' | awk 'length($0) > 64 || $0 == "all" { bad = 1 } END { print (bad || NR > 16) ? "no" : "ok" }')" = ok ] || nope
         ;;
 esac
 
@@ -716,20 +775,7 @@ case $action in
         # the cloud proxy, by its own installer, passing everything on to the address given: it writes /etc/hosts,
         # the proxy's service, its certificate authority into the trust store, and restarts the interface;
         # Vellum's mount-restore then makes the system partition read-only again
-        case $arg in
-            http://?* | https://?*) ;;
-            *) echo "homecloud-link: not an address" >&2; exit 2 ;;
-        esac
-        case $arg in
-            *[!A-Za-z0-9.:/_-]*) echo "homecloud-link: not an address" >&2; exit 2 ;;
-        esac
-        host=${arg#*://}
-        host=${host%%[:/]*}
-        case $host in
-            localhost | *.localhost | 127.* | appspot.com | *.appspot.com | remarkable.com | *.remarkable.com | \
-                remarkable.engineering | *.remarkable.engineering)
-                echo "homecloud-link: the proxy answers for $host itself" >&2; exit 2 ;;
-        esac
+        upstream "$arg"
         not_over_rs proxy
         [ -x "$proxy" ] || { echo "homecloud-link: the cloud proxy's installer is not on the tablet" >&2; exit 1; }
         # the installer starts the interface once without xovi (it unmounts /etc, which holds xovi's drop-in), and
@@ -746,6 +792,32 @@ case $action in
         if [ -x "$restore" ]; then "$restore" >/dev/null 2>&1; fi
         if xovi; then start_ui; fi
         echo "homecloud-link proxy installed $(loaded)$crashed"
+        ;;
+    rs-proxy)
+        # the cloud proxy by rmfakecloud-proxy-rs where it is installed already: kept, and pointed at the address given
+        # by its own install, which writes /etc/hosts, its service and its certificate authority in the trust store,
+        # and restarts the interface once, through xovi's start, only when the names it resolves or the authorities
+        # it trusts changed: under the guard, the start limit reset first, and started again when the tool leaves it
+        # stopped. Only a build this link pins is run; any other is left untouched.
+        rs_proxy || { echo "homecloud-link: rmfakecloud-proxy-rs is not on the tablet" >&2; exit 1; }
+        pinned_rs "$proxy_rs" rmfakecloud-proxy || { echo "homecloud-link: the tablet's rmfakecloud-proxy is not a build this server knows" >&2; exit 5; }
+        # a plain http address is the server's own choice, which the Go proxy took as it is
+        case $want in http://*) set -- install "$want" --allow-http ;; *) set -- install "$want" ;; esac
+        steady
+        guard
+        reset
+        if ! said=$("$proxy_rs" "$@" </dev/null 2>&1); then
+            printf '%s\n' "$said" | tail -n 5 >&2
+            systemctl is-active --quiet xochitl.service 2>/dev/null || start_ui
+            exit 4
+        fi
+        systemctl is-active --quiet xochitl.service 2>/dev/null || start_ui
+        line=$(printf '%s\n' "$said" | tail -n 1)
+        case "$line " in
+            "rmfakecloud-proxy "*" restart="*) ;;
+            *) echo "homecloud-link: rmfakecloud-proxy-rs did not say how it went" >&2; exit 4 ;;
+        esac
+        echo "homecloud-link rs-proxy $line mods=$(loaded)$crashed"
         ;;
     tripletap-file)
         # one file of rmitchellscott's xovi-tripletap v1.1.1 (GPL-3.0), from the input, into /home/root/xovi-tripletap;
@@ -1694,6 +1766,7 @@ HOOK
             echo "key $(basename "$k" | tr -dc 'A-Za-z0-9._-') $(sed '/^-----/d' "$k" | tr -d '\r\n ' | sha256sum | cut -d' ' -f1)"
         done
         echo "snapshot $(tr -dc '[:lower:]' <"$snap.state" 2>/dev/null || echo none)"
+        starts_line
         db=$vellum/lib/apk/db/installed
         awk '/^P:/ { p = substr($0, 3) } /^V:/ { print "installed " p " " substr($0, 3) }' "$db" 2>/dev/null
         sed -n 's/^\(..*\)$/world \1/p' "$vellum/etc/apk/world" 2>/dev/null
@@ -1728,6 +1801,7 @@ HOOK
             journalctl -q -n 0 >/dev/null 2>&1 || echo "homecloud-link: the journal cannot be read; the interface's starts are counted from the link's notes alone" >&2
             if [ "$(recent)" -ge 2 ]; then
                 echo "homecloud-link: the interface was started $(recent) times in the last 10 minutes; try again later" >&2
+                starts_line
                 exit 4
             fi
             mkdir -p "$vellum/state"
@@ -1855,7 +1929,9 @@ HOOK
                 code=$?
                 ;;
             vellum-del)
-                vel del "$arg"
+                # one or more names, given apart (word splitting with globbing off, each name checked before the lock)
+                # shellcheck disable=SC2046
+                vel del $(echo "$arg" | tr ',' ' ')
                 code=$?
                 ;;
             vellum-upgrade)
