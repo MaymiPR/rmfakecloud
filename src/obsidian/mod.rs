@@ -347,7 +347,8 @@ impl Manager {
                             *r.beat.lock().unwrap() = Some(std::time::Instant::now());
                             tokio::spawn(async move {
                                 if let Err(e) = reqwest::Client::new().get(&url).timeout(Duration::from_secs(10)).send().await {
-                                    tracing::warn!("obsidian: the heartbeat address did not answer: {e}");
+                                    // without the address: it can hold a key of the service it reports to
+                                    tracing::warn!("obsidian: the heartbeat address did not answer: {}", e.without_url());
                                 }
                             });
                         }
