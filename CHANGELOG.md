@@ -249,8 +249,6 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Improved
 
-- **Replacing a document on upload:** the new copy is uploaded first, and only then the one in the cloud goes to the
-  trash, where it can be put back. A failed upload leaves the old one as it was.
 - **Backups:** **Back up now** and **Put back** show their step and a progress bar of the bytes moved, and either
   one can be cancelled until the tablet has the whole backup.
 - **Package manager:** each plan reads Vellum's package list again, and a list older than the one read before is
