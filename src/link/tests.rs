@@ -634,7 +634,7 @@ async fn another_ssh_server_is_refused() {
     // one answer for another SSH server, a closed port or nothing: the form does not map the network
     let e = links.probe(DEVICE, &address).await.unwrap_err();
     assert_eq!(e, LinkError::NoTablet);
-    assert!(e.to_string().contains("Tailscale, USB or the command"));
+    assert!(e.to_string().contains("Tailscale or USB"));
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
     assert_eq!(links.probe(DEVICE, &closed).await.unwrap_err(), LinkError::NoTablet);
     assert!(links.info(DEVICE).is_none());
@@ -673,12 +673,8 @@ async fn the_password_is_never_logged() {
     assert!(logged.contains("after the refusal"), "the log is captured");
     assert!(!logged.contains(typed) && !e.to_string().contains(typed), "{logged}");
     assert!(!format!("{e:?}").contains(typed));
-    let proof = links.info(DEVICE).unwrap().proof;
-    let paste = paste_command(DEVICE, &links.key_line(DEVICE).unwrap(), &proof);
-    assert!(paste.contains("HOMECLOUD_LINK") && !paste.contains(typed));
     // the other keys arrive whole or the old file stays: grep's failure is not passed over
-    assert!(!paste.rsplit("HOMECLOUD_LINK").next().unwrap().contains("|| true") && install_commands(DEVICE, "x").iter().all(|(c, _)| !c.contains("|| true")));
-    assert!(proof.len() == 64 && paste.contains(&format!("echo '{proof}' > /home/root/.homecloud/link-proof")), "{paste}");
+    assert!(install_commands(DEVICE, "x").iter().all(|(c, _)| !c.contains("|| true")));
 }
 
 #[tokio::test]
@@ -3677,7 +3673,7 @@ async fn the_password_goes_only_to_a_device_that_offers_root_a_password_login() 
     links.probe(DEVICE, &address).await.unwrap();
     let e = confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap_err();
     assert_eq!(e, LinkError::NoTablet, "one answer, as for no tablet at all: what answered is not told apart");
-    assert!(e.to_string().contains("the command"), "the refusal says what to do next: {e}");
+    assert!(e.to_string().contains("Tailscale or USB"), "the refusal says what to do next: {e}");
     assert!(state.lock().unwrap().passwords == 0 && state.lock().unwrap().ran.is_empty());
     state.lock().unwrap().keys_only = false;
     let linked = confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
@@ -4339,7 +4335,7 @@ async fn the_password_goes_only_to_the_key_the_owner_confirmed() {
     let other = host_key(2).public_key().fingerprint(HashAlg::Sha256).to_string();
     for ticked in ["", other.as_str(), "SHA256:CHANGE_ME"] {
         let e = links.link(DEVICE, Secret::new(PASSWORD), ticked).await.unwrap_err();
-        assert!(matches!(&e, LinkError::Refused(w) if w.contains("This is my tablet")), "{ticked}: {e}");
+        assert!(matches!(&e, LinkError::Refused(w) if w.contains("key was not read first")), "{ticked}: {e}");
     }
     assert!(state.lock().unwrap().passwords == 0 && state.lock().unwrap().ran.is_empty(), "nothing reached the tablet");
     let shown = fingerprint(&links.info(DEVICE).unwrap().host_key);
@@ -4428,7 +4424,7 @@ async fn off_the_home_network_a_connect_reads_nothing_and_the_command_links() {
     }
     assert!(state.lock().unwrap().ran.is_empty() && state.lock().unwrap().passwords == 0);
     // nothing to confirm, so no password goes
-    assert!(matches!(confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await, Err(LinkError::Refused(w)) if w.contains("This is my tablet")));
+    assert!(matches!(confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await, Err(LinkError::Refused(w)) if w.contains("key was not read first")));
     // the command ran on the tablet: its first answer proves it, and only then its key is pinned
     let key = links.key(DEVICE).unwrap().public_key().clone();
     state.lock().unwrap().keys.push(key);

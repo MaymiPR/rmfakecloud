@@ -271,9 +271,14 @@ input[type="radio"] {
   color: var(--ink-soft);
 }
 
-/* the host key's fingerprint the owner compares before the password */
+/* the tablet's key, in one line, and its optional check folded under it */
 .link-key code {
   overflow-wrap: anywhere;
+}
+
+.link-key details {
+  margin-top: 0.3rem;
+  font-size: 0.85rem;
 }
 
 .check {
@@ -329,27 +334,6 @@ input[type="radio"] {
   align-items: center;
   gap: 0.5rem;
   margin-bottom: 0.9rem;
-}
-
-/* the link's command to paste: its Back and Copy above it, the command below */
-.paste-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 0.6rem;
-}
-
-pre.paste-command {
-  max-height: 12rem;
-  margin: 0 0 0.9rem;
-  padding: 0.45rem 0.6rem;
-  overflow: auto;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius);
-  background: var(--paper);
-  font: 0.8rem/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 .copy-line code,
@@ -870,10 +854,6 @@ html.moving-rows * {
   .link-ways {
     grid-template-columns: 1fr;
   }
-}
-
-.link-other {
-  margin-top: 0.75rem;
 }
 
 /* lifting: it grows out of the row; dropping: it shrinks into the folder; let go elsewhere: it goes back */
