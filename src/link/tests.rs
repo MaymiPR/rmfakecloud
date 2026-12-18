@@ -2306,13 +2306,20 @@ fn a_restore_sends_only_the_documents_and_the_settings_as_a_copy() {
     let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, [".local/share/remarkable/xochitl/aaaa-1111.metadata", long.trim_start_matches("./"), ".homecloud/backup/xochitl.conf.20261217T000000Z.0"]);
     assert_eq!(files[1].1, b"lines");
-    // a link or a long-name entry refuses the whole backup; so does a damaged or cut one, or one without documents
-    for (bad, kind) in [("./.local/share/remarkable/xochitl/l", b'2'), ("././@LongLink", b'L')] {
-        let mut t = tar_entry(bad, kind, b"");
-        t.extend([0u8; 1024]);
-        std::fs::write(&backup, &t).unwrap();
-        assert!(super::backup::restore_stream(&backup, &out, "20261217T000000Z").is_err(), "{bad}");
-    }
+    // a link refuses the whole backup; so does a long name with no entry after it or past 4096 bytes, or a
+    // damaged or cut backup, or one without documents
+    let mut t = tar_entry("./.local/share/remarkable/xochitl/l", b'2', b"");
+    t.extend([0u8; 1024]);
+    std::fs::write(&backup, &t).unwrap();
+    assert!(super::backup::restore_stream(&backup, &out, "20261217T000000Z").is_err());
+    let mut t = tar_entry("././@LongLink", b'L', b"./.local/share/remarkable/xochitl/x\0");
+    t.extend([0u8; 1024]);
+    std::fs::write(&backup, &t).unwrap();
+    assert!(super::backup::restore_stream(&backup, &out, "x").unwrap_err().contains("long name"));
+    let mut t = tar_entry("././@LongLink", b'L', &vec![b'a'; 5000]);
+    t.extend([0u8; 1024]);
+    std::fs::write(&backup, &t).unwrap();
+    assert!(super::backup::restore_stream(&backup, &out, "x").unwrap_err().contains("long name"));
     let mut damaged = tar.clone();
     damaged[0] ^= 1;
     std::fs::write(&backup, &damaged).unwrap();
@@ -2324,6 +2331,40 @@ fn a_restore_sends_only_the_documents_and_the_settings_as_a_copy() {
     std::fs::write(&backup, &none).unwrap();
     assert!(super::backup::restore_stream(&backup, &out, "x").unwrap_err().contains("no documents"));
     assert!(super::backup::backup_name("20261217T000000Z.tar") && !super::backup::backup_name("../20261217T000000Z.tar") && !super::backup::backup_name("20261217X000000Z.tar"));
+}
+
+/// A backup as the tablet's tar writes it: a path over 100 characters, which no ustar split fits, comes as a GNU
+/// long-name entry (`L`) before its header; a link's long target (`K`) is passed over with its link refused.
+#[test]
+fn a_backup_with_long_names_is_taken_and_sent_back_with_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backup, out) = (dir.path().join("b.tar"), dir.path().join("r.tar"));
+    // one part of 160 characters: no prefix and name split fits it
+    let long = format!("./.local/share/remarkable/xochitl/aaaa-1111/{}.rm", "c".repeat(160));
+    let mut tar = Vec::new();
+    tar.extend(tar_entry("./.local/share/remarkable/xochitl/", b'5', b""));
+    tar.extend(tar_entry("././@LongLink", b'L', format!("{long}\0").as_bytes()));
+    tar.extend(tar_entry(&long[long.len() - 99..], b'0', b"lines"));
+    // a long name that climbs out is left out like a short one
+    let out_of = format!("./.local/share/remarkable/xochitl/../../../.ssh/{}", "k".repeat(120));
+    tar.extend(tar_entry("././@LongLink", b'L', format!("{out_of}\0").as_bytes()));
+    tar.extend(tar_entry("x", b'0', b"key"));
+    tar.extend(tar_entry("./.local/share/remarkable/xochitl/aaaa-1111.metadata", b'0', b"{}"));
+    tar.extend([0u8; 1024]);
+    std::fs::write(&backup, &tar).unwrap();
+    let size = super::backup::restore_stream(&backup, &out, "20261217T000000Z").unwrap();
+    let sent = std::fs::read(&out).unwrap();
+    assert_eq!(sent.len() as u64, size);
+    let files = super::tar::files(&sent);
+    let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, [long.trim_start_matches("./"), ".local/share/remarkable/xochitl/aaaa-1111.metadata"]);
+    assert_eq!(files[0].1, b"lines");
+    // a link with a long target is still refused
+    let mut t = tar_entry("././@LongLink", b'K', format!("/{}\0", "t".repeat(120)).as_bytes());
+    t.extend(tar_entry("./.local/share/remarkable/xochitl/l", b'2', b""));
+    t.extend([0u8; 1024]);
+    std::fs::write(&backup, &t).unwrap();
+    assert!(super::backup::restore_stream(&backup, &out, "x").unwrap_err().contains("(2)"));
 }
 
 #[tokio::test]

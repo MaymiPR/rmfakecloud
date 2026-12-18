@@ -432,6 +432,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   server cabled to the tablet over USB, and the command is offered otherwise. An OS image is asked for a second
   time when the tablet's running version cannot be read.
 
+- **Back up now** takes a tablet whose documents have a path over 100 characters: the tablet's tar writes it as a
+  long-name entry, which the server now reads, checks like any other name and sends back on a put back.
+
 - **Obsidian** keeps a note's document when the note is renamed or moved in the vault: the document on the
   reMarkable takes the new name or folder with everything written on it, instead of being deleted and sent anew. A
   note deleted in the vault no longer deletes its document for good: a notebook or a document written on goes to
