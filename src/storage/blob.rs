@@ -39,6 +39,36 @@ pub fn content_matches(id: &str, path: &Path) -> Result<Option<bool>> {
 }
 use std::path::{Path, PathBuf};
 
+/// Blobs refused since the server started because another blob is stored under their name.
+static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many blobs were refused since the server started because another blob is stored under their name.
+#[cfg(test)]
+pub fn taken_count() -> u64 {
+    TAKEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether two indexes list the same rows (id, hash and type) in the same schema. Under schema 3 an index is named
+/// by its rows' hashes only, so a root or a document index whose sizes are corrected keeps its name, and one of them
+/// may replace the other. Rows with other ids under the same name are another document's index.
+pub fn same_rows(a: &[u8], b: &[u8]) -> bool {
+    let rows = |d: &[u8]| {
+        rmapi::sync::Index::parse(d).ok().map(|ix| {
+            let mut v: Vec<(String, String, String)> = ix.entries.into_iter().map(|e| (e.id, e.hash, e.kind)).collect();
+            v.sort();
+            (ix.schema, v)
+        })
+    };
+    matches!((rows(a), rows(b)), (Some(x), Some(y)) if x == y)
+}
+
+/// A blob about to be stored: its bytes, or a file that holds them.
+#[derive(Clone, Copy)]
+pub enum NewBlob<'a> {
+    Bytes(&'a [u8]),
+    File(&'a Path),
+}
+
 pub const ROOT_BLOB: &str = "root";
 const HISTORY_FILE: &str = ".root.history";
 const CACHED_TREE: &str = ".tree";
@@ -79,6 +109,8 @@ pub enum BlobError {
     WrongGeneration(i64),
     /// A device's root that would take away every document, or nearly every one, waits for the owner.
     Held { before: usize, after: usize },
+    /// Another blob, which is what the name says, is stored under this name.
+    Taken,
 }
 impl std::fmt::Display for BlobError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -86,6 +118,7 @@ impl std::fmt::Display for BlobError {
             BlobError::NotFound => write!(f, "not found"),
             BlobError::WrongGeneration(g) => write!(f, "wrong generation, current is {g}"),
             BlobError::Held { before, after } => write!(f, "a root that keeps {after} of {before} documents waits for the owner's OK"),
+            BlobError::Taken => write!(f, "another blob is stored under this name"),
         }
     }
 }
@@ -385,11 +418,46 @@ impl Storage {
         }
     }
 
+    /// Refuses to store `new` under `id` where another blob is stored that is what the name says: a blob is never
+    /// replaced by other bytes, except an index whose rows stay the same and whose sizes change. A stored blob that
+    /// is not what its name says (damaged, or under a name that is no hash) gives way. Each refusal is counted and
+    /// logged.
+    pub fn check_name_free(&self, uid: &str, id: &str, new: NewBlob) -> Result<()> {
+        let p = self.blob_path(uid, id)?;
+        if !p.is_file() || content_matches(id, &p)? != Some(true) {
+            return Ok(());
+        }
+        let old_len = std::fs::metadata(&p)?.len();
+        let new_bytes: Option<std::borrow::Cow<[u8]>> = match new {
+            NewBlob::Bytes(b) => Some(b.into()),
+            NewBlob::File(f) if std::fs::metadata(f)?.len() <= MAX_INDEX_CHECK => Some(std::fs::read(f)?.into()),
+            NewBlob::File(_) => None,
+        };
+        let same = match (&new_bytes, new) {
+            // what the name says: the bytes of the stored blob, which is what its name says too
+            (Some(b), _) if rmapi::sync::index::sha256_hex(b) == id => true,
+            (Some(b), _) if old_len <= MAX_INDEX_CHECK => {
+                let old = std::fs::read(&p)?;
+                old == **b || same_rows(&old, b)
+            }
+            (Some(_), _) => false,
+            (None, NewBlob::File(f)) => content_matches(id, f)? == Some(true),
+            (None, NewBlob::Bytes(_)) => unreachable!("bytes are always at hand"),
+        };
+        if same {
+            return Ok(());
+        }
+        let n = TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        tracing::warn!("blob {id} of {uid}: another blob is stored under this name; refused ({n} refused since the start)");
+        Err(BlobError::Taken.into())
+    }
+
     /// Stores a (non root) blob from memory.
     pub fn store_blob(&self, uid: &str, id: &str, data: &[u8]) -> Result<()> {
         if id == ROOT_BLOB {
             bail!("the root needs a generation");
         }
+        self.check_name_free(uid, id, NewBlob::Bytes(data))?;
         std::fs::create_dir_all(self.blob_dir(uid)?)?;
         let p = self.blob_path(uid, id)?;
         write_atomic(&p, data)?;
@@ -414,6 +482,7 @@ impl Storage {
         if id == ROOT_BLOB {
             bail!("the root needs a generation");
         }
+        self.check_name_free(uid, id, NewBlob::File(tmp))?;
         let p = self.blob_path(uid, id)?;
         // on disk before it has its name: a root names it only after this, so a power cut cannot leave a root that
         // names a short blob (the server's own blobs are written the same way, by write_atomic)
