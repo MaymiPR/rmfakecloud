@@ -242,8 +242,15 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Improved
 
+- **Behind a proxy:** with `RM_TRUST_PROXY` on and no `RM_TRUSTED_PROXIES`, only a proxy on this machine is trusted;
+  the server says so at start and names the address to add at the first forwarded request from another one.
+- **The image:** the server runs as its own user (65532) on a pinned base image, with a health check
+  (`rmfakecloud-rs health`); the Compose example adds a read-only system, no capabilities, limits, log rotation and a
+  version in place of `latest`. The data folder is 0700 and the database 0600. **An installation whose `data` folder
+  belongs to root needs `sudo chown -R 65532:65532 data` once** (docs/INSTALL.md); the server says so when it stops.
+- **Database:** the server is built with rusqlite 0.44, which bundles SQLite 3.55.0.
 - **Client addresses behind a proxy:** a forwarded address is taken only from a trusted proxy (`RM_TRUSTED_PROXIES`,
-  by default this machine and the private networks), as the rightmost address that is not a proxy. The example
+  by default this machine only), as the rightmost address that is not a proxy. The example
   settings leave `RM_TRUST_PROXY` off, and `OPEN_REGISTRATION` is judged by the connection.
 - **Web ui requests:** a change sent with the sign-in cookie is taken only from the web ui's own page, every answer
   says not to be framed or sniffed, and the page carries a content security policy. Package actions on a tablet run
@@ -419,6 +426,19 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   `scripts/device/automagic.sh`. Nothing ran them; the Go server the parity check builds is unchanged.
 
 ### Fixed
+
+- The tablet link refuses a word of a command that is not plain, an extra word and an unknown action before it does
+  anything (dispatcher 46).
+- **Unlink** and linking leave the tablet's `authorized_keys` as it was when the other keys cannot be written whole,
+  for example on a full `/home`, instead of replacing it with a shorter file.
+
+- **Link again** works over Wi-Fi with no password: the server uses the link's own key and sends the tablet its newer
+  link software over it. Link software older than this needs the command once. The root password is used only on a
+  server cabled to the tablet over USB, and the command is offered otherwise. An OS image is asked for a second
+  time when the tablet's running version cannot be read.
+
+- **Back up now** takes a tablet whose documents have a path over 100 characters: the tablet's tar writes it as a
+  long-name entry, which the server now reads, checks like any other name and sends back on a put back.
 
 - **Obsidian** keeps a note's document when the note is renamed or moved in the vault: the document on the
   reMarkable takes the new name or folder with everything written on it, instead of being deleted and sent anew. A
@@ -704,6 +724,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - A root must be a stored root index. A missing root comes back from its history instead of an empty one, and a
   device's root that takes away every document outside the trash, or nearly all, waits for the owner, who takes it
   or keeps the library (`/ui/api/root/held`, or the `root` commands, which also list the roots and bring one back).
+- `quick-xml` 0.42 and `suppaftp` 13; a path, name or login sent to an FTP server may not hold a control character.
 
 ## 1.1.0 (2026-12-12)
 

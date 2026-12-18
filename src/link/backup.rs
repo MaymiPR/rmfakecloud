@@ -121,18 +121,43 @@ pub fn renamed_for_tests(header: &[u8; 512], name: &str) -> [u8; 512] {
     renamed(header, name).unwrap()
 }
 
+/// The longest name a GNU long-name entry may give.
+const LONG_NAME: u64 = 4096;
+
+/// A GNU long-name entry (`././@LongLink`, type `L`) that carries `name` for the header after it.
+fn long_name_entry(header: &[u8; 512], name: &str) -> Option<Vec<u8>> {
+    let mut h = renamed(header, "././@LongLink")?;
+    h[156] = b'L';
+    h[124..136].copy_from_slice(format!("{:011o}\0", name.len() + 1).as_bytes());
+    h[148..156].fill(b' ');
+    let sum: u32 = h.iter().map(|b| *b as u32).sum();
+    h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let mut out = h.to_vec();
+    out.extend_from_slice(name.as_bytes());
+    out.push(0);
+    out.resize(512 + (name.len() + 1).div_ceil(512) * 512, 0);
+    Some(out)
+}
+
 /// What a restore sends, made from a kept backup: only its folders and regular files under the documents folder,
-/// and its settings as a copy for Settings. An entry of another kind (a link, a long name) refuses the whole
-/// backup, as one the server did not make. Returns the bytes written.
+/// and its settings as a copy for Settings. A name too long for a ustar header comes as a GNU long-name entry (`L`)
+/// before it, as the tablet's tar writes it, and is checked like any other; the name a link points to (`K`) is read
+/// and passed over. An entry of another kind (a link) refuses the whole backup, as one the server did not make.
+/// Returns the bytes written.
 pub fn restore_stream(backup: &Path, out: &Path, time: &str) -> Result<u64, String> {
     let mut src = std::io::BufReader::new(std::fs::File::open(backup).map_err(|e| e.to_string())?);
     let mut dst = std::io::BufWriter::new(std::fs::File::create(out).map_err(|e| e.to_string())?);
     let mut written = 0u64;
     let mut header = [0u8; 512];
     let mut entries = 0;
+    // the name a long-name entry gave the next header
+    let mut long: Option<String> = None;
     loop {
         src.read_exact(&mut header).map_err(|_| "the backup is cut short".to_string())?;
         if header.iter().all(|b| *b == 0) {
+            if long.is_some() {
+                return Err("the backup ends with a long name and no entry for it".into());
+            }
             break;
         }
         let stored: u32 = u32::from_str_radix(header_field(&header, 148, 156).trim(), 8).map_err(|_| "the backup is not a tar")?;
@@ -145,13 +170,40 @@ pub fn restore_stream(backup: &Path, out: &Path, time: &str) -> Result<u64, Stri
         let padded = size.div_ceil(512) * 512;
         let kind = header[156];
         let prefix = if &header[257..262] == b"ustar" { header_field(&header, 345, 500) } else { String::new() };
-        let name = if prefix.is_empty() { header_field(&header, 0, 100) } else { format!("{prefix}/{}", header_field(&header, 0, 100)) };
+        if kind == b'L' || kind == b'K' {
+            if size > LONG_NAME || long.is_some() && kind == b'L' {
+                return Err("the backup holds a long name the server does not take".into());
+            }
+            let mut data = vec![0u8; padded as usize];
+            src.read_exact(&mut data).map_err(|_| "the backup is cut short".to_string())?;
+            data.truncate(size as usize);
+            let end = data.iter().position(|b| *b == 0).unwrap_or(data.len());
+            if kind == b'L' {
+                long = Some(String::from_utf8(data[..end].to_vec()).map_err(|_| "the backup holds a long name that is not text")?);
+            }
+            continue;
+        }
+        let name = match long.take() {
+            Some(n) => n,
+            None if prefix.is_empty() => header_field(&header, 0, 100),
+            None => format!("{prefix}/{}", header_field(&header, 0, 100)),
+        };
         let keep = match kind {
             b'0' | 0 | b'5' => restored_name(&name, time),
             _ => return Err(format!("the backup holds an entry the server does not make ({})", kind as char)),
         };
-        match keep.and_then(|n| renamed(&header, &n)) {
-            Some(h) => {
+        // a name that fits no ustar header goes before it as a long-name entry, its header keeping the name's end
+        let fitted = keep.and_then(|n| match renamed(&header, &n) {
+            Some(h) => Some((Vec::new(), h)),
+            None => {
+                let short: String = n.chars().rev().take(99).collect::<Vec<_>>().into_iter().rev().collect();
+                Some((long_name_entry(&header, &n)?, renamed(&header, short.trim_start_matches('/'))?))
+            }
+        });
+        match fitted {
+            Some((before, h)) => {
+                dst.write_all(&before).map_err(|e| e.to_string())?;
+                written += before.len() as u64;
                 dst.write_all(&h).map_err(|e| e.to_string())?;
                 std::io::copy(&mut (&mut src).take(padded), &mut dst).map_err(|e| e.to_string())?;
                 written += 512 + padded;
