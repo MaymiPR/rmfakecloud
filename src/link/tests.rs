@@ -4467,6 +4467,7 @@ fn the_links_work_files_are_swept_at_start() {
     assert!(work.iter().all(|f| !f.exists()), "every work file is gone");
     assert!(kept.iter().all(|f| f.exists()), "backups, records and links stay");
     assert_eq!(links.sweep_transfers(), 0);
+}
 
 /// A tablet with Vellum for the Vellum unit's tests: the interface's unit, the masks and a start counter in files,
 /// systemd-run running the whole action's unit apart from the dispatcher (so killing the dispatcher leaves it going),
