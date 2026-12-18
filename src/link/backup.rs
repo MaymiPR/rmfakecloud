@@ -467,6 +467,24 @@ impl Links {
         })
     }
 
+    /// How `account`'s last backup of the tablet failed, while the server keeps that job: its error, or None when the
+    /// last one did not fail (or there is none). Only what the server holds is read.
+    pub fn backup_failed(&self, device: &str, account: &str) -> Option<String> {
+        let jobs = self.jobs.lock().unwrap();
+        let j = jobs.get(device).filter(|j| j.kind == "backup" && j.ended == "failed" && !account.is_empty() && j.account == account)?;
+        Some(j.error.clone())
+    }
+
+    /// A backup of `account`'s that failed, as a job that ended so leaves it, for tests elsewhere.
+    #[cfg(test)]
+    pub fn fake_failed_backup(&self, device: &str, account: &str, error: &str) {
+        let mut j = Job::new("backup");
+        j.ended = "failed".into();
+        j.error = error.into();
+        j.account = account.into();
+        self.jobs.lock().unwrap().insert(device.into(), j);
+    }
+
     /// One of `account`'s backups deleted, with its record.
     pub fn backup_delete(&self, device: &str, name: &str, account: &str) -> Result<(), LinkError> {
         if !backup_name(name) {

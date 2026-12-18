@@ -181,6 +181,11 @@ pub fn start(data_dir: PathBuf) {
     });
 }
 
+/// The version a check found that is newer than this one, from the last check kept on disk: nothing is asked here.
+pub fn available_now() -> Option<String> {
+    available(&load(), env!("CARGO_PKG_VERSION"), crate::api::CHANNEL.unwrap_or(""), crate::api::REVISION.unwrap_or(""))
+}
+
 fn view(s: &Saved) -> serde_json::Value {
     let revision = crate::api::REVISION.unwrap_or("");
     let channel = crate::api::CHANNEL.unwrap_or("");
