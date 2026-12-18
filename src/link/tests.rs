@@ -1822,8 +1822,9 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!(lines[3], format!("key local.rsa {}", super::proxy::sha256(b"PRIVATEmadeup")));
     assert_eq!(lines[4], format!("key packages.rsa.pub {}", super::proxy::sha256(b"MIIBmadeupkeybody")));
     assert_eq!(lines[5], "snapshot none");
+    assert!(lines[6].starts_with("homecloud-link starts count="), "{}", lines[6]);
     assert!(!said.contains("PRIVATEmadeup"), "a private key's bytes never leave the tablet");
-    let lines = &lines[5..];
+    let lines = &lines[6..];
     assert_eq!(lines[1..5], ["installed demo 1.0.0-r1", "installed other 2.0-r0", "world demo", "world remarkable-os=3.29.1.0-r0"]);
     let sha1 = |b: &[u8]| {
         use sha1::Digest;
@@ -2611,6 +2612,20 @@ async fn vellum_actions_run_through_the_link_with_their_names_checked_first() {
     assert_eq!(other.vellum("RM02B0000000004", "vellum-add", "demo").await.unwrap_err(), LinkError::Outdated);
     assert!(other.vellum("RM02B0000000004", "vellum-state", "").await.is_ok());
     assert!(unitless_state.lock().unwrap().vellum.is_empty(), "nothing ran");
+    // several names in one vellum-del: their form is checked first, and they need dispatcher 65
+    let seventeen = (0..17).map(|i| format!("p{i}")).collect::<Vec<_>>().join(",");
+    for arg in [",demo", "demo,", "demo,,other", "demo,all", "demo,-x", "demo other", seventeen.as_str()] {
+        assert!(matches!(links.vellum_planned(DEVICE, "vellum-del", arg, "").await, Err(LinkError::Refused(_))), "{arg}");
+    }
+    assert!(matches!(links.vellum_planned(DEVICE, "vellum-add", "demo,other", "").await, Err(LinkError::Refused(_))));
+    let ran = state.lock().unwrap().vellum.len();
+    let _ = links.vellum(DEVICE, "vellum-del", "demo,other").await;
+    assert_eq!(state.lock().unwrap().vellum.get(ran).map(String::as_str), Some("vellum-del demo,other"), "one action for both");
+    let (single, single_state) = tablet_with(host_key(7), "SSH-2.0-dropbear_2025.89", false, super::VELLUM_MANY_DISPATCHER - 1).await;
+    other.probe("RM02B0000000005", &single).await.unwrap();
+    confirm_link(&other, "RM02B0000000005", Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(other.vellum("RM02B0000000005", "vellum-del", "demo,other").await.unwrap_err(), LinkError::Outdated);
+    assert!(single_state.lock().unwrap().vellum.is_empty(), "nothing ran");
 }
 
 #[tokio::test]
@@ -4593,6 +4608,8 @@ impl VellumTablet {
                    [ -f \"{r}/crash-on-add\" ] && echo 1 > \"{r}/restarts\"\n\
                    [ -f \"{r}/hook-starts\" ] && printf 'Started\\nStarted\\n' >> \"{r}/journal\" ;;\n\
                  fix) [ -f \"{r}/fixfails\" ] && exit 1; rm -f \"{r}/breaks\"; exit 0 ;;\n\
+                 del) shift; for p; do grep -vx \"$p\" \"{r}/home/root/.vellum/etc/apk/world\" > \"{r}/w\"; mv \"{r}/w\" \"{r}/home/root/.vellum/etc/apk/world\"; done\n\
+                   [ -f \"{r}/breaks-on-add\" ] && {{ : > \"{r}/breaks\"; : > \"{r}/down\"; }} ;;\n\
                  esac\nexit $(cat \"{r}/vcode\" 2>/dev/null || echo 0)"
             ),
         );
@@ -4771,6 +4788,55 @@ fn a_hung_vellum_run_ends_at_its_limit_and_is_taken_back() {
     std::fs::remove_file(t.at("hangs")).unwrap();
     let (code, said, _) = t.run("vellum-add demo");
     assert_eq!((code, VellumTablet::said(&said)), (Some(0), "homecloud-link vellum vellum-add demo code=0 ui=running back=none"));
+}
+
+#[test]
+fn several_packages_go_in_one_vellum_del_and_a_refusal_says_when_it_clears() {
+    if no_sh() {
+        return;
+    }
+    let t = VellumTablet::new();
+    std::fs::write(t.at("home/root/.vellum/etc/apk/world"), "demo\nother\nthird\n").unwrap();
+    // several names, one action: one del of them all, and the names joined in the last line
+    let (code, said, log) = t.run("vellum-del demo,other");
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-del demo,other code=0 ui=running back=none", "{said}");
+    let runs: Vec<&str> = log.lines().filter(|l| l.starts_with("vellum del ")).collect();
+    assert_eq!(runs, ["vellum del demo other guarded"], "{log}");
+    assert_eq!(t.read("home/root/.vellum/etc/apk/world"), "third\n");
+    // the interface does not settle after it: all of them are taken back together
+    std::fs::write(t.at("home/root/.vellum/etc/apk/world"), "demo\nother\nthird\n").unwrap();
+    std::fs::write(t.at("breaks-on-add"), "").unwrap();
+    let (_, said, _) = t.run("vellum-del demo,other");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-del demo,other code=7 ui=restored back=taken", "{said}");
+    assert_eq!(t.read("home/root/.vellum/etc/apk/world"), "demo\nother\nthird\n");
+    std::fs::remove_file(t.at("breaks-on-add")).unwrap();
+    // the names' form, before the lock: none empty, at most 16, none all, commas for vellum-del only
+    let seventeen = (0..17).map(|i| format!("p{i}")).collect::<Vec<_>>().join(",");
+    let long = "x".repeat(65);
+    for wrong in ["vellum-del ,demo", "vellum-del demo,", "vellum-del demo,,other", "vellum-del demo,all", &format!("vellum-del {seventeen}"), &format!("vellum-del demo,{long}"), "vellum-del demo 1.0", "vellum-add demo,other", "vellum-upgrade a,b"] {
+        let out = t.command(wrong).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{wrong}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let sixteen = (0..16).map(|i| format!("p{i}")).collect::<Vec<_>>().join(",");
+    assert_eq!(t.run(&format!("vellum-del {sixteen}")).0, Some(0));
+    // refused by the start guard: the starts line says how many and when a Vellum action is let through again, the
+    // later of the notes and the journal
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    std::fs::write(t.at("run/homecloud-link.starts"), format!("{}\n{}\n", now - 500, now - 100)).unwrap();
+    std::fs::write(t.at("journal"), format!("{}.25 host systemd[1]: Started\n{}.5 host systemd[1]: Started\n", now - 400, now - 300)).unwrap();
+    let out = t.command("vellum-del demo,other").output().unwrap();
+    assert_eq!(out.status.code(), Some(4));
+    let line = String::from_utf8_lossy(&out.stdout).lines().find(|l| l.starts_with("homecloud-link starts ")).unwrap_or("").to_string();
+    let clear: u64 = line.strip_prefix("homecloud-link starts count=2 clear-in=").unwrap_or_else(|| panic!("{line}")).parse().unwrap();
+    assert!((198..=200).contains(&clear), "the journal's second newest leaves the window in 200 s: {line}");
+    // the same line in vellum-state, which only reads; 0 when fewer than 2 starts are in the window
+    let state = t.command("vellum-state").output().unwrap();
+    assert!(String::from_utf8_lossy(&state.stdout).lines().any(|l| l.starts_with("homecloud-link starts count=2 clear-in=")), "{}", String::from_utf8_lossy(&state.stdout));
+    std::fs::remove_file(t.at("journal")).unwrap();
+    t.noted(1);
+    let state = t.command("vellum-state").output().unwrap();
+    assert!(String::from_utf8_lossy(&state.stdout).lines().any(|l| l == "homecloud-link starts count=1 clear-in=0"), "{}", String::from_utf8_lossy(&state.stdout));
 }
 
 #[test]
