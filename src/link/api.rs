@@ -26,6 +26,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/tailscale", post(tailscale))
         .route("/ui/api/tablets/{device}/check", post(check))
         .route("/ui/api/tablets/{device}/actions/{action}", get(plan).post(act))
+        .route("/ui/api/tablets/{device}/sleep-screen", put(sleep_screen).layer(axum::extract::DefaultBodyLimit::max(super::SLEEP_SCREEN_LARGEST + 4096)))
         .route("/ui/api/tablets/{device}/config", get(conf_read).put(conf_set))
         .route("/ui/api/tablets/{device}/config/restore", post(conf_restore))
         .route("/ui/api/tablets/{device}/files", get(files_list).put(files_put).delete(files_delete).layer(axum::extract::DefaultBodyLimit::max(super::files::LARGEST_FILE as usize + 4096)))
@@ -478,7 +479,25 @@ struct ActQuery {
 
 /// The actions that change the tablet's own system, each run only on the owner's own confirmed press.
 fn needs_confirming(a: Action) -> bool {
-    matches!(a, Action::UpdatesOff | Action::UpdatesOn)
+    matches!(a, Action::UpdatesOff | Action::UpdatesOn | Action::VellumUninstall | Action::VellumUninstallAll)
+}
+
+/// PUT a PNG: the tablet's sleep screen.
+async fn sleep_screen(State(app): State<S>, admin: Admin, Path(device): Path<String>, body: axum::body::Bytes) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    let input = Input { picture: body.to_vec(), ..Input::default() };
+    match app.links.run(&device, Action::SleepScreen, &input).await {
+        Ok(result) => {
+            audit(&admin, "sleep-screen", &device, "done: the sleep screen set");
+            Json(result).into_response()
+        }
+        Err(e) => {
+            audit(&admin, "sleep-screen", &device, &e.to_string());
+            failed(&e, None)
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -989,7 +1008,18 @@ async fn act(State(app): State<S>, admin: Admin, headers: HeaderMap, Path((devic
                 Action::InstallPaprika => format!("done: rMPaprika {}", result["paprika"].as_str().unwrap_or("")),
                 Action::RepairConfig => format!("done: {}'s config.qml written again with a new token, the interface restarted", result["client"].as_str().unwrap_or("")),
                 Action::UpdatesOff | Action::UpdatesOn => format!("done: automatic updates {}, the update service {}", result["autoupdate"].as_str().unwrap_or(""), result["engine"].as_str().unwrap_or("")),
+                Action::StockStart => "done: the interface runs without the mods".to_string(),
+                Action::SleepScreen => "done: the sleep screen set".to_string(),
+                Action::SleepScreenReset => "done: the sleep screen is the tablet's own again".to_string(),
+                Action::RebuildHashtable | Action::XoviDebug | Action::VellumReenable | Action::VellumUninstall | Action::VellumUninstallAll => format!("done: exit code {}", result["code"]),
             };
+            // what Vellum has changed: the package manager reads it again
+            if matches!(a, Action::VellumReenable | Action::VellumUninstall | Action::VellumUninstallAll) {
+                let (mods, device) = (app.mods.clone(), device.clone());
+                tokio::spawn(async move {
+                    let _ = mods.read(&device).await;
+                });
+            }
 
             audit(&admin, a.name(), &device, &said);
             Json(result).into_response()
