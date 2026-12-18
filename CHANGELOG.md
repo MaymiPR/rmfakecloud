@@ -735,8 +735,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   or keeps the library (`/ui/api/root/held`, or the `root` commands, which also list the roots and bring one back).
 - `quick-xml` 0.42 and `suppaftp` 13; a path, name or login sent to an FTP server may not hold a control character.
 - An uploaded blob must hold what its name says, and a stored blob that does is kept.
-- rmapi-rs at 8770494: its index writer refuses bad rows, a missing root no longer empties a cached library, and
-  typed text is drawn with `skrifa` in place of `ttf-parser`.
+- rmapi-rs at 5c399c7: its index writer refuses bad rows, a missing root no longer empties a cached library,
+  typed text is drawn with `skrifa` in place of `ttf-parser`, and an author number out of range is an error when
+  typed text is written.
 
 ## 1.1.0 (2026-12-12)
 
