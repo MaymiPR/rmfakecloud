@@ -221,6 +221,26 @@ pub fn bytes_response(data: Vec<u8>, content_type: &str) -> Response {
     ([(header::CONTENT_TYPE, content_type.to_string())], data).into_response()
 }
 
+/// Removes the temporary files of uploads and imports that a server stopped in the middle of (killed, or past its
+/// shutdown wait) left in the accounts' blob folders; run at start, before anything listens. Returns how many.
+pub fn sweep_temp_files(st: &Storage) -> usize {
+    let mut removed = 0;
+    for user in st.get_users().unwrap_or_default() {
+        let Ok(dir) = st.blob_dir(&user.id) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let left = e.file_name().to_string_lossy().starts_with(".tmp-") && e.file_type().is_ok_and(|t| t.is_file());
+            if left && std::fs::remove_file(e.path()).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    if removed > 0 {
+        tracing::info!("removed {removed} temporary files that uploads left when the server stopped");
+    }
+    removed
+}
+
 /// The answer to an upload the size cap or the disk floor refuses: 413 over the cap, 507 below the floor.
 pub fn no_room_status(e: &crate::storage::NoRoom) -> StatusCode {
     match e {
@@ -493,8 +513,9 @@ async fn access_log(req: axum::extract::Request, next: axum::middleware::Next) -
 
 /// Whether a request that changes something comes from this server's own page. A browser request signed in by the
 /// cookie alone (no Authorization header) to `/ui/api/` must name this server as its Origin when it names one, and
-/// carry JSON or the web ui's own header, which a page of another site cannot send without asking first.
-pub(crate) fn from_own_page(method: &Method, path: &str, headers: &HeaderMap, cloud_host: &str) -> bool {
+/// carry JSON or the web ui's own header, which a page of another site cannot send without asking first. The forwarded
+/// host counts only when the request came from a trusted proxy (`from_proxy`).
+pub(crate) fn from_own_page(method: &Method, path: &str, headers: &HeaderMap, cloud_host: &str, from_proxy: bool) -> bool {
     if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) || !path.starts_with("/ui/api/") || headers.contains_key(header::AUTHORIZATION) {
         return true;
     }
@@ -504,7 +525,7 @@ pub(crate) fn from_own_page(method: &Method, path: &str, headers: &HeaderMap, cl
             return false;
         };
         // the address the browser used: as the proxy passed it on, as it reached this server, or the configured one
-        let forwarded = value("x-forwarded-host").map(|h| h.split(',').next().unwrap_or("").trim().to_string());
+        let forwarded = value("x-forwarded-host").filter(|_| from_proxy).map(|h| h.split(',').next().unwrap_or("").trim().to_string());
         let ours = [value("host").map(str::to_string), forwarded, Some(cloud_host.to_string())];
         if !ours.iter().flatten().any(|h| h.eq_ignore_ascii_case(&origin)) {
             return false;
@@ -523,7 +544,9 @@ const PAGE_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'sel
 /// Requests that change something come from this server's own page; every answer says not to guess its type and not
 /// to be framed, and the page gets its content policy.
 async fn request_origin(State(app): State<S>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
-    if !from_own_page(req.method(), req.uri().path(), req.headers(), &app.cfg.cloud_host) {
+    let peer = req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|c| c.0.ip());
+    let from_proxy = peer.is_some_and(|p| app.cfg.is_trusted_proxy(p));
+    if !from_own_page(req.method(), req.uri().path(), req.headers(), &app.cfg.cloud_host, from_proxy) {
         tracing::warn!("{} {} refused: it did not come from this server's page", req.method(), req.uri().path());
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "the request did not come from this server's page" }))).into_response();
     }
@@ -578,7 +601,8 @@ mod tests {
 
     #[test]
     fn a_change_comes_from_the_own_page() {
-        let own = |m: Method, path: &str, h: &[(&str, &str)]| from_own_page(&m, path, &hm(h), "cloud.example.com");
+        let own = |m: Method, path: &str, h: &[(&str, &str)]| from_own_page(&m, path, &hm(h), "cloud.example.com", false);
+        let proxied = |m: Method, path: &str, h: &[(&str, &str)]| from_own_page(&m, path, &hm(h), "cloud.example.com", true);
         let json = ("content-type", "application/json");
         // reads, other paths and token-carrying clients are not judged
         assert!(own(Method::GET, "/ui/api/users", &[]));
@@ -593,7 +617,9 @@ mod tests {
         assert!(own(Method::PUT, "/ui/api/tablets/d/files", &[("x-rm-request", "web"), ("content-type", "application/octet-stream")]));
         assert!(own(Method::POST, "/ui/api/users", &[json, ("origin", "https://cloud.example.com"), ("host", "localhost:3000")]));
         assert!(own(Method::POST, "/ui/api/users", &[json, ("origin", "http://pi.local:3000"), ("host", "pi.local:3000")]));
-        assert!(own(Method::POST, "/ui/api/users", &[json, ("origin", "https://rm.example.org"), ("x-forwarded-host", "rm.example.org")]));
+        // the forwarded host counts from a trusted proxy only
+        assert!(proxied(Method::POST, "/ui/api/users", &[json, ("origin", "https://rm.example.org"), ("x-forwarded-host", "rm.example.org")]));
+        assert!(!own(Method::POST, "/ui/api/users", &[json, ("origin", "https://rm.example.org"), ("x-forwarded-host", "rm.example.org"), ("host", "localhost:3000")]));
         // another origin on the same host or the parent domain is refused, JSON or not
         assert!(!own(Method::POST, "/ui/api/users", &[json, ("origin", "http://pi.local:8080"), ("host", "pi.local:3000")]));
         assert!(!own(Method::POST, "/ui/api/users", &[("x-rm-request", "web"), ("origin", "https://other.example.com"), ("host", "cloud.example.com")]));
@@ -624,6 +650,35 @@ mod tests {
         let page = http.get(format!("{base}/documents")).send().await.unwrap();
         let policy = page.headers()["content-security-policy"].to_str().unwrap().to_string();
         assert!(policy.contains("frame-ancestors 'none'") && policy.contains("script-src 'self'"), "{policy}");
+        // a forwarded host from a peer that is not a trusted proxy does not make another origin this server's
+        let forwarded = |base: String| http.post(format!("{base}/ui/api/users")).header("origin", "https://rm.example.org").header("x-forwarded-host", "rm.example.org").json(&json!({})).send();
+        assert_eq!(forwarded(base).await.unwrap().status(), 403);
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().join("behind-proxy");
+        cfg.trust_proxy = true;
+        cfg.trusted_proxies = vec![("127.0.0.1".parse().unwrap(), 32)];
+        let app = App::new(Arc::new(cfg)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxied = format!("http://{}", listener.local_addr().unwrap());
+        let behind = super::router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, behind).await.unwrap() });
+        assert_eq!(forwarded(proxied).await.unwrap().status(), 401, "from a trusted proxy it counts");
+    }
+
+    /// What a stopped upload left is removed at start; the account's other files stay.
+    #[test]
+    fn leftover_temporary_files_are_swept() {
+        let (_dir, st) = crate::storage::testutil::storage();
+        st.register_user(&crate::user::User::new("u", "a-test-password").unwrap()).unwrap();
+        let blobs = st.blob_dir("u").unwrap();
+        std::fs::create_dir_all(&blobs).unwrap();
+        std::fs::write(blobs.join(".tmp-0f0e0d0c"), b"half").unwrap();
+        let tmp = st.temp_path("u").unwrap();
+        std::fs::write(&tmp, b"half").unwrap();
+        std::fs::write(blobs.join("abcdef"), b"kept").unwrap();
+        assert_eq!(sweep_temp_files(&st), 2);
+        assert!(!tmp.exists() && blobs.join("abcdef").exists());
+        assert_eq!(sweep_temp_files(&st), 0);
     }
 
     #[test]

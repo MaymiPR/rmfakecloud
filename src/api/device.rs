@@ -673,9 +673,10 @@ struct CheckFiles {
     files: Vec<String>,
 }
 
-/// The listed blobs this server does not have (the tablet asks before it uploads a tree).
+/// The listed blobs this server does not have (the tablet asks before it uploads a tree), and those whose upload was
+/// refused because another blob holds the name: the tablet then uploads them again instead of naming another blob.
 fn missing_blobs(st: &crate::storage::Storage, uid: &str, files: &[String]) -> Vec<String> {
-    files.iter().filter(|f| { let id = sanitize(f); id.is_empty() || !st.blob_exists(uid, &id) }).cloned().collect()
+    files.iter().filter(|f| { let id = sanitize(f); id.is_empty() || !st.blob_exists(uid, &id) || st.name_refused(uid, &id) }).cloned().collect()
 }
 
 async fn check_files(State(app): State<S>, d: Device, body: Bytes) -> Response {
@@ -1523,6 +1524,12 @@ mod tests {
         assert_eq!(missing_blobs(&st, "u", &req.files), ["cd".repeat(32), "../x".to_string()]);
         let none: CheckFiles = serde_json::from_str(r#"{"files":null}"#).unwrap();
         assert!(missing_blobs(&st, "u", &none.files).is_empty());
+        // a name whose upload was refused is asked for again
+        let taken = rmapi::sync::index::sha256_hex(b"kept");
+        st.store_blob("u", &taken, b"kept").unwrap();
+        assert!(missing_blobs(&st, "u", std::slice::from_ref(&taken)).is_empty());
+        assert!(st.store_blob("u", &taken, b"other").is_err());
+        assert_eq!(missing_blobs(&st, "u", std::slice::from_ref(&taken)), std::slice::from_ref(&taken));
     }
 
     /// The bodies a route holds in memory stop at that route's cap, not at the uploads' one.

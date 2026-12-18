@@ -231,12 +231,36 @@ impl Broker {
         let prefix = format!("{user_id}-");
         self.clients.lock().unwrap().values().any(|c| c.user_id == user_id || c.client_id.starts_with(&prefix))
     }
+}
 
+/// How the start log names the MQTT listener.
+fn listener_kind(tls: bool, address: std::net::IpAddr) -> &'static str {
+    match (tls, address.is_loopback()) {
+        (true, _) => "TLS",
+        (false, true) => "plain, this machine only",
+        (false, false) => "plain",
+    }
+}
+
+/// The start warning for plain MQTT on this machine only: a reMarkable before software 3.27 that was sent to the
+/// published port gets no screen share, and nothing else would say so.
+pub fn loopback_warning(tls: bool, address: std::net::IpAddr) -> Option<String> {
+    (!tls && address.is_loopback()).then(|| {
+        format!(
+            "MQTT has no TLS (TLS_CERT, TLS_KEY), so it listens on {address} only: screen sharing on a reMarkable before \
+             software 3.27 works only through a proxy on this machine that ends TLS. Set TLS_CERT and TLS_KEY to reach it \
+             from the network, or MQTT_LISTEN_ADDRESS for a proxy in another container; software 3.27 and later does not \
+             use MQTT"
+        )
+    })
+}
+
+impl Broker {
     /// Listens for raw MQTT on `address`:`port`, with TLS when a config is given.
     pub async fn listen(self: Arc<Self>, address: std::net::IpAddr, port: &str, tls: Option<Arc<rustls::ServerConfig>>) -> Result<()> {
         let port: u16 = port.parse().with_context(|| format!("invalid MQTT_PORT {port:?}"))?;
         let listener = tokio::net::TcpListener::bind((address, port)).await?;
-        tracing::info!("MQTT TCP listener ({}) on {address}:{port}", if tls.is_some() { "TLS" } else { "plain, this machine only unless MQTT_LISTEN_ADDRESS says otherwise" });
+        tracing::info!("MQTT TCP listener ({}) on {address}:{port}", listener_kind(tls.is_some(), address));
         let acceptor = tls.map(tokio_rustls::TlsAcceptor::from);
         tokio::spawn(async move {
             loop {
@@ -734,6 +758,18 @@ mod tests {
         drop(web);
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(!b.rooms.room_exists(&room), "room goes away with its last participant");
+    }
+
+    /// The start log says where plain MQTT listens, and warns once when that is this machine only.
+    #[test]
+    fn the_start_names_where_plain_mqtt_listens() {
+        let (lo, any): (std::net::IpAddr, std::net::IpAddr) = ("127.0.0.1".parse().unwrap(), "0.0.0.0".parse().unwrap());
+        assert_eq!(listener_kind(false, lo), "plain, this machine only");
+        assert_eq!(listener_kind(false, any), "plain");
+        assert_eq!(listener_kind(true, lo), "TLS");
+        assert!(loopback_warning(false, lo).unwrap().contains("TLS_CERT"));
+        assert!(loopback_warning(false, "::1".parse().unwrap()).is_some());
+        assert!(loopback_warning(false, any).is_none() && loopback_warning(true, lo).is_none());
     }
 
     #[test]

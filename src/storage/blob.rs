@@ -42,6 +42,14 @@ use std::path::{Path, PathBuf};
 /// Blobs refused since the server started because another blob is stored under their name.
 static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The names refused per account since the server started, until a blob is stored under them: the tablet asks
+/// for them again ([`Storage::name_refused`]) rather than take them as stored.
+static REFUSED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<(String, String)>>> = std::sync::LazyLock::new(Default::default);
+
+/// How old a stored blob that no recent root names must be before another blob may take its name: the blobs of a
+/// sync are stored before the root that names them, so a newer one may still be named.
+const UNNAMED_GIVES_WAY_AFTER: std::time::Duration = std::time::Duration::from_secs(3600);
+
 /// How many blobs were refused since the server started because another blob is stored under their name.
 #[cfg(test)]
 pub fn taken_count() -> u64 {
@@ -447,9 +455,49 @@ impl Storage {
         if same {
             return Ok(());
         }
+        if self.unnamed_since(uid, id, &p)? {
+            tracing::info!("blob {id} of {uid}: the stored blob no recent root names gives way to another");
+            return Ok(());
+        }
+        REFUSED.lock().unwrap().insert((uid.to_string(), id.to_string()));
         let n = TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         tracing::warn!("blob {id} of {uid}: another blob is stored under this name; refused ({n} refused since the start)");
         Err(BlobError::Taken.into())
+    }
+
+    /// Whether the blob at `p` is older than [`UNNAMED_GIVES_WAY_AFTER`] and neither a root of the window
+    /// ([`Self::window_roots`]), the held root, nor a document of theirs is named `id`: then it is left from a document
+    /// that is gone, and another blob may take its name. A root that can not be read names everything.
+    fn unnamed_since(&self, uid: &str, id: &str, p: &Path) -> Result<bool> {
+        let age = std::fs::metadata(p)?.modified()?.elapsed().unwrap_or_default();
+        if age < UNNAMED_GIVES_WAY_AFTER {
+            return Ok(false);
+        }
+        let mut roots = self.window_roots(uid)?;
+        roots.extend(self.held_root(uid)?.map(|h| h.0));
+        for root in roots {
+            if root == id {
+                return Ok(false);
+            }
+            match self.root_rows(uid, &root) {
+                Ok(rows) if rows.iter().all(|(_, h)| h != id) => {}
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether a blob named `id` was refused since the server started and none was stored under that name since: the
+    /// tablet uploads it again rather than name a blob it did not store.
+    pub fn name_refused(&self, uid: &str, id: &str) -> bool {
+        REFUSED.lock().unwrap().contains(&(uid.to_string(), id.to_string()))
+    }
+
+    fn name_stored(uid: &str, id: &str) {
+        let mut r = REFUSED.lock().unwrap();
+        if !r.is_empty() {
+            r.remove(&(uid.to_string(), id.to_string()));
+        }
     }
 
     /// Stores a (non root) blob from memory.
@@ -461,6 +509,7 @@ impl Storage {
         std::fs::create_dir_all(self.blob_dir(uid)?)?;
         let p = self.blob_path(uid, id)?;
         write_atomic(&p, data)?;
+        Self::name_stored(uid, id);
         self.remember_crc(uid, id, &p, crc32c::crc32c(data));
         self.mirrored(&p);
         Ok(())
@@ -488,6 +537,7 @@ impl Storage {
         // names a short blob (the server's own blobs are written the same way, by write_atomic)
         std::fs::OpenOptions::new().write(true).open(tmp)?.sync_data()?;
         move_file(tmp, &p)?;
+        Self::name_stored(uid, id);
         if let Some(crc) = crc {
             self.remember_crc(uid, id, &p, crc);
         }
