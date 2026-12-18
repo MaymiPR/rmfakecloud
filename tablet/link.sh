@@ -1553,7 +1553,7 @@ HOOK
                 vel reenable
                 code=$?
                 # only the status says how it went: reenable itself always ends with 0
-                echo "homecloud-link reenable $(vel reenable status | tail -n 1 | tr -dc 'a-z')"
+                echo "homecloud-link reenable $(vel reenable status | tail -n 1 | tr -dc '[:lower:]')"
                 ;;
             vellum-uninstall)
                 if [ "$arg" = all ]; then vel self uninstall --all -y; else vel self uninstall -y; fi
