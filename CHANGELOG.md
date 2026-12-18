@@ -665,6 +665,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - **Obsidian:** nested numbered lists in sent notes are numbered 1., a., i., as the reMarkable numbers them.
 - **Obsidian:** notes are sent to the reMarkable when the data folder is on another disk than the container's
   temporary folder (a Docker volume); a file is copied where it can not be moved there (os error 18).
+- The fields of signed blob URLs are delimited, and ids are checked.
 
 ## 1.1.0 (2026-12-12)
 
