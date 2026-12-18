@@ -684,6 +684,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   time limit.
 - **Share a copy** is for administrators, and for every account when `RM_SHARING` is `all`; the list of accounts to
   share with is shown only to those who may share.
+- A page the tablet shares to a messaging integration is decoded within size and memory limits.
 
 ## 1.1.0 (2026-12-12)
 
