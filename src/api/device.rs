@@ -158,7 +158,7 @@ async fn new_device(State(app): State<S>, body: Bytes) -> Response {
     if let Some(other) = device_of_another(&app, &uid, &req.device_id) {
         tracing::warn!("pairing: the device id {} is a device of the account {other}: its tablet link is left as it is", req.device_id);
     } else {
-        app.links.paired(&req.code.to_lowercase(), &req.device_id);
+        app.links.paired(&req.code.to_lowercase(), &req.device_id, &uid);
     }
     let iat = app.st.get_user(&uid).map(|u| u.device_token_iat(&req.device_id)).unwrap_or_else(|_| Utc::now().timestamp());
     if let Err(e) = app.db.device_paired(&uid, &req.device_id, &req.device_desc) {
@@ -174,8 +174,16 @@ async fn new_device(State(app): State<S>, body: Bytes) -> Response {
 
 /// The account other than `uid` that the device `device` belongs to: the account its tablet link's cloud token is for,
 /// or one that has paired it.
+/// A sync of `uid`'s root noted in the timeline of the tablet's link, off the request's thread, and only when the link
+/// is that account's: another account's device of the same id notes nothing.
+fn note_root_sync(app: &S, uid: &str, device: &str, before: String, hash: String) -> Option<tokio::task::JoinHandle<()>> {
+    app.links.link_of(device, uid)?;
+    let (app, device, uid) = (app.clone(), device.to_string(), uid.to_string());
+    Some(tokio::task::spawn_blocking(move || app.links.note_sync(&device, || crate::link::timeline::changed(&app.st, &uid, &before, &hash))))
+}
+
 fn device_of_another(app: &S, uid: &str, device: &str) -> Option<String> {
-    if let Some(owner) = app.links.info(device).map(|i| i.cloud_uid).filter(|o| !o.is_empty() && o != uid) {
+    if let Some(owner) = app.links.info(device).and_then(|i| crate::link::account_of(&i).map(str::to_string)).filter(|o| o != uid) {
         return Some(owner);
     }
     app.st.get_users().ok()?.into_iter().map(|u| u.id).filter(|o| o != uid).find(|o| app.db.devices(o).is_ok_and(|ds| ds.iter().any(|d| d["id"] == device)))
@@ -619,7 +627,7 @@ async fn sync_update_root_v3(State(app): State<S>, d: Device, body: Bytes) -> Re
     match stored {
         Ok(generation) => {
             app.events.publish(&d.uid, crate::events::SYNC, json!({ "device": d.device_id }));
-            app.links.note_sync(&d.device_id, || crate::link::timeline::changed(&app.st, &d.uid, &before, &req.hash));
+            note_root_sync(&app, &d.uid, &d.device_id, before, req.hash.clone());
             if req.broadcast {
                 app.hub.notify_sync(&d.uid, &d.device_id);
             }
@@ -1527,6 +1535,23 @@ mod tests {
         assert_eq!(missing_blobs(&st, "u", &req.files), ["cd".repeat(32), "../x".to_string()]);
         let none: CheckFiles = serde_json::from_str(r#"{"files":null}"#).unwrap();
         assert!(missing_blobs(&st, "u", &none.files).is_empty());
+    }
+
+    /// A sync is noted on a tablet's timeline only for the account its link belongs to: another account syncing under
+    /// the same device id, which a tablet says of itself at pairing, notes nothing there.
+    #[tokio::test]
+    async fn only_the_link_s_own_account_notes_a_sync_on_its_timeline() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = crate::api::App::new(std::sync::Arc::new(cfg)).unwrap();
+        std::fs::create_dir_all(dir.path().join("tablets/tablet1")).unwrap();
+        app.links.save("tablet1", &crate::link::LinkInfo { linked: true, account: "alice".into(), ..Default::default() }).unwrap();
+        assert!(note_root_sync(&app, "bob", "tablet1", String::new(), String::new()).is_none(), "another account's sync is not noted");
+        assert!(app.links.timeline("tablet1").is_empty());
+        note_root_sync(&app, "alice", "tablet1", String::new(), String::new()).expect("the link's own account").await.unwrap();
+        assert_eq!(app.links.timeline("tablet1").iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["sync"]);
+        assert!(app.links.link_of("tablet1", "bob").is_none() && app.links.link_of("tablet1", "").is_none());
     }
 
     /// The bodies a route holds in memory stop at that route's cap, not at the uploads' one.

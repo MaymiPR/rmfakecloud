@@ -682,11 +682,13 @@ mod or a software version, what it is about. The server records an event as it d
   runs.
 - a backup or a put back, once it ends; a restart into the other slot; Link and Unlink.
 - a read that finds another software version than the last read did.
-- a sync: the documents the tablet's new root has that the root before did not, counted into one event while the
-  syncs are less than 30 minutes apart.
+- a sync by the account the link belongs to (the one that paired the tablet through it): the documents the tablet's
+  new root has that the root before did not, counted into one event while the syncs are less than 30 minutes apart.
+  A device id is the tablet's own word at pairing, so another account's device of the same id notes nothing.
 
 It keeps 90 days, and at most the newest 1000 events, per tablet. `limit` is at most 200, and `before` an RFC 3339
-time. No address, key or token is written into it.
+time. A title or a cause keeps at most 300 characters. No address, key or token is written into it. **Unlink**
+keeps the timeline, with the unlink in it, as the tablet's record; forgetting the link here takes it away.
 
 ## What is kept, and where
 
@@ -703,7 +705,7 @@ time. No address, key or token is written into it.
 | `tablets/<device>/keep-awake` | There while the tablet's **Keep awake** switch is on |
 | `tablets/<device>/backups/` | The tablet's backups, readable by the server alone |
 | `tablets/<device>/backups/<time>Z.tar.owner` | Whose the backup is: the account that made or loaded it and the host key of the tablet it came from |
-| `tablets/.timeline/<device>.jsonl` | The tablet's timeline (see [Timeline](#timeline)); it stays after **Unlink**, with the unlink in it |
+| `tablets/.timeline/<device>.jsonl` | The tablet's timeline (see [Timeline](#timeline)); it stays after **Unlink**, with the unlink in it, and goes when the link is forgotten |
 | `tablets/new-<id>/` | A tablet added and not paired yet, with who added it and the pairing code it waits for; it becomes `tablets/<device>/` when the tablet pairs with that code |
 
 The password is never written or logged. The log has one audit line for each action: who, which device, which action

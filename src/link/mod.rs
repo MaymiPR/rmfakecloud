@@ -1551,6 +1551,10 @@ pub struct LinkInfo {
     /// A link made before the tablet was paired: who made it. Its folder is `new-<id>` until the tablet pairs.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub owner: String,
+    /// The account whose pairing code paired the tablet through this link; empty for a link paired before it was kept.
+    /// See [`account_of`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
     /// The pairing code Pair wrote on the tablet: the tablet that pairs with it is this link's.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pair_code: String,
@@ -1667,6 +1671,13 @@ impl Drop for Held<'_> {
     }
 }
 
+/// The account a link belongs to: the one that paired its tablet through it, the one that made it while the tablet is
+/// not paired yet, or, for a link paired before that was kept, the account its patches were installed for; none when
+/// none of these is known.
+pub fn account_of(info: &LinkInfo) -> Option<&str> {
+    [&info.account, &info.owner, &info.cloud_uid].into_iter().map(String::as_str).find(|a| !a.is_empty())
+}
+
 /// A device id as a folder name: letters, digits and dashes only.
 pub fn valid_device(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
@@ -1766,10 +1777,18 @@ impl Links {
         Ok(())
     }
 
-    /// Forgets a link here, without reaching the tablet.
+    /// Forgets a link here, without reaching the tablet, with its timeline.
     pub fn forget(&self, device: &str) {
         self.stop_keeper(device);
         let _ = std::fs::remove_dir_all(self.folder(device));
+        let _ = std::fs::remove_file(self.timeline_file(device));
+    }
+
+    /// The link of tablet `device` when it is account `uid`'s, or none. A device id is the tablet's own word at
+    /// pairing and the links are kept by it for every account, so a link with that id is not by itself this account's:
+    /// only the account it belongs to ([`account_of`]) is.
+    pub fn link_of(&self, device: &str, uid: &str) -> Option<LinkInfo> {
+        self.info(device).filter(|i| !uid.is_empty() && account_of(i) == Some(uid))
     }
 
     /// The id the key on the tablet is tagged with.
@@ -1779,7 +1798,7 @@ impl Links {
 
     /// A tablet paired with `code`: the link Pair wrote that code with becomes the link of `device`. False when no link
     /// waits for this code, or `device` already has one.
-    pub fn paired(&self, code: &str, device: &str) -> bool {
+    pub fn paired(&self, code: &str, device: &str, account: &str) -> bool {
         if code.is_empty() || !valid_device(device) || unpaired(device) {
             return false;
         }
@@ -1796,6 +1815,7 @@ impl Links {
         info.pair_at.clear();
         info.pair_token = None;
         info.pair_typed = false;
+        info.account = account.to_string();
         info.owner.clear();
         if !self.folder(device).exists() {
             if std::fs::rename(self.folder(&id), self.folder(device)).is_err() {

@@ -132,8 +132,17 @@ pub fn changed(st: &crate::storage::Storage, uid: &str, before: &str, after: &st
     after.into_iter().filter(|r| !before.contains(r)).count() as u64
 }
 
+/// The most characters an event's title and cause keep: what an action or the tablet said is cut there.
+const LONGEST: usize = 300;
+
+/// An event with its title and cause cut to [`LONGEST`] characters.
+fn capped(event: &Event) -> Event {
+    let cut = |t: &str| if t.chars().count() > LONGEST { format!("{}…", t.chars().take(LONGEST).collect::<String>()) } else { t.to_string() };
+    Event { title: cut(&event.title), cause: cut(&event.cause), ..event.clone() }
+}
+
 impl Links {
-    pub(super) fn timeline_file(&self, device: &str) -> PathBuf {
+    pub(crate) fn timeline_file(&self, device: &str) -> PathBuf {
         self.dir.join(".timeline").join(format!("{device}.jsonl"))
     }
 
@@ -175,7 +184,7 @@ impl Links {
             }
             let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&file)?;
             f.set_len(keep as u64)?;
-            let mut line = serde_json::to_vec(event).map_err(std::io::Error::other)?;
+            let mut line = serde_json::to_vec(&capped(event)).map_err(std::io::Error::other)?;
             line.push(b'\n');
             std::io::Seek::seek(&mut f, std::io::SeekFrom::End(0))?;
             f.write_all(&line)?;
@@ -331,5 +340,18 @@ mod tests {
         }
         let t = links.timeline(DEVICE);
         assert_eq!((t.len(), t.last().unwrap().title.clone()), (MOST, format!("r{}", MOST + 4)));
+    }
+
+    #[test]
+    fn a_long_title_or_cause_is_cut_and_forget_takes_the_timeline_away() {
+        let (_data, links) = linked();
+        links.note(DEVICE, Event::new("error", "t".repeat(LONGEST + 50), "c".repeat(5000), "bad"));
+        let e = links.timeline(DEVICE).pop().unwrap();
+        assert_eq!((e.title.chars().count(), e.cause.chars().count()), (LONGEST + 1, LONGEST + 1));
+        assert!(e.cause.ends_with('…'));
+        // Forget takes the link and its timeline; Unlink keeps the timeline, as the tablet's record
+        assert!(links.timeline_file(DEVICE).is_file());
+        links.forget(DEVICE);
+        assert!(!links.timeline_file(DEVICE).exists() && links.timeline(DEVICE).is_empty());
     }
 }
