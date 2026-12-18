@@ -23,6 +23,7 @@ pub mod tripletap;
 pub mod pieces;
 pub mod rstools;
 pub mod awake;
+pub mod health;
 pub mod qrc;
 mod tar;
 #[cfg(test)]
