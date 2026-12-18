@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glance · rmfakecloud</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="ui.css">
+<style>
+  /* Glance: the phone view saved to the home screen. One screen, no scrolling when all is well. */
+  body { background: var(--c-bg); }
+  .gl { max-width: 420px; margin: 0 auto; padding: var(--s-4) var(--s-4) var(--s-10); }
+  .gl-top { display: flex; align-items: center; gap: var(--s-3); margin-bottom: var(--s-4); }
+  .gl-top h1 { font-size: var(--fs-xl); margin: 0; flex: 1; }
+  .gl-pick { display: flex; gap: 6px; margin-bottom: var(--s-4); }
+  .gl-state { border-radius: var(--r-lg); padding: var(--s-5); background: var(--c-surface); border: 1px solid var(--c-line); margin-bottom: var(--s-4); }
+  .gl-state .big { font-size: var(--fs-2xl); font-weight: var(--fw-strong); line-height: 1.15; margin: 4px 0; }
+  .gl-state.ok .big { color: var(--c-ok); } .gl-state.need .big { color: var(--c-warn); } .gl-state.bad .big { color: var(--c-bad); }
+  .gl-four { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-2); margin-bottom: var(--s-4); }
+  .gl-four div { background: var(--c-surface); border: 1px solid var(--c-line); border-radius: var(--r-md); padding: var(--s-3); min-width: 0; }
+  .gl-four b { display: block; font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .gl-four span { font-size: var(--fs-xs); color: var(--c-muted); }
+  .gl-acts { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-2); margin-bottom: var(--s-5); }
+  .gl-acts > * { min-width: 0; }
+</style>
+</head>
+<body>
+<main class="gl" id="main" tabindex="-1"></main>
+<div class="scrim" id="scrim" onclick="if(event.target===this)closeDialog()"></div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<div id="jump" class="jumpbox"><div class="res"></div></div>
+<script src="core.js"></script>
+<script src="screens-tablet.js"></script>
+<script>
+/* The glance view reuses the same data and the same action pattern as the full site. */
+function glance() {
+  const L = needsList().filter((x) => x[0] !== "Server");
+  const away = S.st === "away", bad = S.st === "error";
+  const cls = L.length ? "need" : bad ? "bad" : "ok";
+  const head = L.length ? `${L.length} thing${L.length > 1 ? "s" : ""} need${L.length > 1 ? "" : "s"} you` : away ? "Away since Monday" : bad ? "Can not reach it" : "All is well";
+  const sub = L.length ? "Each has its one fix below." : away ? "It syncs and backs up by itself when it is back." : bad ? "The server could not reach the tablet. Your data is safe." : "Synced 2 min ago, backed up last night, up to date.";
+  const t = (k) => { const d = TILE[k][S.st] || TILE[k].normal; return [d[0], TILE[k].k[0]]; };
+  const ev = TL[0][1].concat(TL[1][1]).slice(0, 3);
+  document.getElementById("main").innerHTML = `
+    <div class="gl-top"><h1>${T().name}</h1><a class="btn quiet sm" href="app.html#overview">Open the site</a></div>
+    <div class="gl-pick">${Object.entries(TABLETS).map(([k, v]) => `<button class="chip${S.t === k ? " on" : ""}" aria-pressed="${S.t === k}" onclick="S.t='${k}';S.st=${k === "rm2" ? "'away'" : "'normal'"};save();glance()">${v.name}</button>`).join("")}</div>
+    <div class="gl-state ${cls}" role="status"><div class="faint" style="font-size:12px">${hintText()}</div><div class="big">${head}</div><div class="muted">${sub}</div></div>
+    ${L.length ? `<div class="group" style="margin-bottom:16px">${L.map(([who, ti, why, a, i]) => `<div class="row" data-host><span class="ri">${ic(i)}</span><div class="main"><div class="t">${ti}</div><div class="s">${why}</div></div><div class="x">${a}</div></div>`).join("")}</div>` : ""}
+    <div class="gl-four">${["sync", "backup", "sw", "mods"].map((k) => { const [v, n] = t(k); return `<div><span>${n}</span><b>${v}</b></div>`; }).join("")}</div>
+    <div class="gl-acts"><div data-host>${btn(ic("refresh") + "Sync now", "wide", "run(this,{steps:['Asking the tablet'],done:'Synced'})")}</div><div data-host>${btn(ic("archive") + "Back up now", "wide", "act(this,'backup')")}</div></div>
+    <h2 style="font-size:var(--fs-md)">What happened</h2>
+    <div class="group">${ev.map(([tm, c, ti, why]) => `<div class="row keep"><span class="dot ${c}" style="margin:0 4px"></span><div class="main"><div class="t">${ti}</div><div class="s">${why}</div></div><span class="m faint">${tm}</span></div>`).join("")}</div>
+    <p class="faint" style="margin-top:16px;font-size:12px">Add this page to your phone's home screen. It shows the tablet you picked last.</p>
+    <details class="proto" style="position:static;margin-top:20px"><summary>Prototype</summary><div class="pr"><b>State</b>${STATES.map(([k, n]) => `<button class="${S.st === k ? "on" : ""}" onclick="S.st='${k}';save();glance()">${n}</button>`).join("")}</div></details>`;
+}
+function hintText() { const h = typeof hint === "function" ? hint() : ""; return h.replace(/<[^>]+>/g, ""); }
+openJump = () => { location.href = "app.html#overview"; };
+glance();
+</script>
+</body>
+</html>

@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C3 spec · rmfakecloud</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="ui.css">
+<style>
+  .doc { max-width: 980px; margin: 0 auto; padding: var(--s-8) var(--s-4) var(--s-10); }
+  .doc h1 { font-size: var(--fs-2xl); margin: 0 0 var(--s-2); }
+  .doc h2 { margin-top: var(--s-10); padding-top: var(--s-4); border-top: 1px solid var(--c-line); }
+  .doc h3 { margin: var(--s-6) 0 var(--s-2); font-size: var(--fs-lg); }
+  .toc { display: flex; flex-wrap: wrap; gap: 6px; margin: var(--s-4) 0; }
+  .sw { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--s-2); }
+  .sw div { border: 1px solid var(--c-line); border-radius: var(--r-md); overflow: hidden; background: var(--c-surface); }
+  .sw i { display: block; height: 44px; border-bottom: 1px solid var(--c-line); }
+  .sw span { display: block; padding: 6px 8px; font-size: var(--fs-xs); color: var(--c-muted); font-family: var(--font-mono); overflow-wrap: anywhere; }
+  .ex { border: 1px dashed var(--c-line-strong); border-radius: var(--r-md); padding: var(--s-4); margin: var(--s-2) 0 var(--s-3); display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; }
+  .ex.block { display: block; }
+  .rule { color: var(--c-muted); margin: 0 0 var(--s-2); }
+  .rule b { color: var(--c-text); }
+  .sp { display: flex; align-items: flex-end; gap: var(--s-3); flex-wrap: wrap; }
+  .sp div { background: var(--c-accent-soft); border: 1px solid var(--c-accent); }
+  .doc ol li, .doc ul li { margin: 6px 0; }
+  .doc code { font-size: 12.5px; }
+</style>
+</head>
+<body>
+<main class="doc" id="main" tabindex="-1">
+  <a class="back" href="notes.html">Notes</a>
+  <h1>The C3 spec</h1>
+  <p class="lead">What the real site is built from: the tokens, each component with its states and when to use it, the words, where every old page went, and the order to build it in.</p>
+  <nav class="toc" aria-label="On this page" onclick="const a=event.target.closest('a');if(a){event.preventDefault();document.querySelector(a.getAttribute('href')).scrollIntoView();}"><a class="chip" href="#tokens">Tokens</a><a class="chip" href="#type">Type and space</a><a class="chip" href="#comp">Components</a><a class="chip" href="#action">The action pattern</a><a class="chip" href="#states">States</a><a class="chip" href="#words">Words</a><a class="chip" href="#routes">Where pages went</a><a class="chip" href="#order">Build order</a></nav>
+
+  <h2 id="tokens">Tokens</h2>
+  <p class="rule">All of them are CSS variables in <a href="tokens.css"><code>tokens.css</code></a>. Pages use the names, never a raw colour or size. Dark is the default; <code>data-theme="light"</code> or <code>"auto"</code> on the root changes every value at once. In the real site the file is <code>ui/src/tokens.css</code>, imported first.</p>
+  <h3>Colours</h3><div class="sw" id="colors"></div>
+  <p class="rule" style="margin-top:12px"><b>Use:</b> text on surfaces is <code>--c-text</code>, second lines <code>--c-muted</code>, hints <code>--c-faint</code> (all at least 4.5:1). Accent marks the one main action and links. Ok, warn and bad only mean state, never decoration, and always come with a word.</p>
+
+  <h2 id="type">Type and space</h2>
+  <div class="group" style="padding:16px 20px" id="types"></div>
+  <p class="rule" style="margin-top:12px"><b>Rule:</b> one h1 per page (<code>--fs-2xl</code>), section heads h2 (<code>--fs-lg</code>), row titles <code>--fs-md</code> at 500, second lines <code>--fs-sm</code> muted. Numbers in tables use tabular figures.</p>
+  <h3>Spacing: a 4 px rhythm</h3><div class="sp" id="space"></div>
+  <p class="rule" style="margin-top:12px">Inside a row 12, between rows 0 (a line divides them), between groups 24, before a section head 32. Controls are 36 high (30 small); a row is at least 56; anything touched on a phone is at least 44.</p>
+  <h3>Corners, shadows, motion</h3>
+  <p class="rule"><code>--r-sm 6</code> tags and inputs, <code>--r-md 10</code> buttons and tiles, <code>--r-lg 14</code> groups and dialogs, <code>--r-pill</code> chips. Shadows only on what floats (dialogs, toasts, the find box). Motion only shows a state change: progress, a busy dot, a dialog opening. <code>prefers-reduced-motion</code> turns it all off.</p>
+  <h3>Icons</h3><div class="ex" id="icons"></div>
+  <p class="rule">One set, 24 grid, 1.7 stroke, round ends, in <code>core.js</code>. An icon never stands alone without a label or an <code>aria-label</code>.</p>
+
+  <h2 id="comp">Components</h2>
+  <div id="comps"></div>
+
+  <h2 id="action">The action pattern</h2>
+  <p class="rule">Every action that changes a tablet, a connection or data goes the same way. Try it:</p>
+  <div class="group"><div class="row" data-host><span class="ri" id="ic-backup"></span><div class="main"><div class="t">Back up now</div><div class="s">Switch the prototype state to see the blocked case.</div></div><div class="x" id="act-demo"></div></div></div>
+  <ol>
+    <li><b>Ask</b> in a dialog: the question as the title ("Restart its app?"), one line on what it does, and a grey line on what the tablet will do (restarts or not, and how long). The main button repeats the verb.</li>
+    <li><b>Safe to do now?</b> If the tablet can not do it now (away, restarted too often, battery low), the grey line says why and when, and the button becomes "Run when it is back" or "Run it at 14:32". It is queued on the server, shown where the button was, with Cancel. Never a disabled button with no reason.</li>
+    <li><b>Progress in place</b>, where the button was: the step in words, a bar, the steps below when there are several. The page stays usable.</li>
+    <li><b>A result line that stays</b> until the page is left: what happened and the next step if there is one. A failure says what failed in plain words and offers Try again; its toast stays until closed.</li>
+  </ol>
+  <p class="rule"><b>Skip the dialog</b> only when the action is undone by pressing it again and touches nothing on the tablet (Sync now, Look now, Test).</p>
+
+  <h2 id="states">States every page has</h2>
+  <div class="group">
+    <div class="row keep"><div class="main"><div class="t">Loading</div><div class="s">Grey bars where the rows will be, in the same shape. Never a spinner on a blank page.</div></div><a class="btn quiet sm" href="app.html?st=loading#docs">See</a></div>
+    <div class="row keep"><div class="main"><div class="t">Empty</div><div class="s">An icon, what is missing in a few words, why it would be there, and the one action that fills it.</div></div><a class="btn quiet sm" href="app.html?st=empty#connections">See</a></div>
+    <div class="row keep"><div class="main"><div class="t">Error</div><div class="s">What could not be read, that the data is safe, and Try again.</div></div><a class="btn quiet sm" href="app.html?st=error#docs">See</a></div>
+    <div class="row keep"><div class="main"><div class="t">Busy</div><div class="s">The tablet is doing something: the tile says what, with an indeterminate bar.</div></div><a class="btn quiet sm" href="app.html?st=busy#overview">See</a></div>
+    <div class="row keep"><div class="main"><div class="t">Needs you</div><div class="s">Listed on Overview with a count; the place it belongs shows it too, with the fix.</div></div><a class="btn quiet sm" href="app.html?st=need#overview">See</a></div>
+    <div class="row keep"><div class="main"><div class="t">Away</div><div class="s">Last seen in words; actions offer to run when it is back.</div></div><a class="btn quiet sm" href="app.html?st=away#overview">See</a></div>
+    <div class="row keep"><div class="main"><div class="t">Not allowed</div><div class="s">A person who is not an admin following a link to a server page sees one line and the way to their own settings.</div></div><a class="btn quiet sm" href="app.html?role=user#users">See</a></div>
+  </div>
+
+  <h2 id="words">Words</h2>
+  <h3>Rules</h3>
+  <ul>
+    <li>Say what to do, then a short why. "Reconnect: its update removed the link to this server."</li>
+    <li>The tablet's name, not "the device". "Paper Pro Move restarts its app", not "The device will be restarted".</li>
+    <li>Buttons are verbs that say the result: Back up now, Put back, Install, Reconnect. Never OK or Submit.</li>
+    <li>Times in words when near ("2 min ago", "Yesterday, 21:10"), dates when far ("14 Dec").</li>
+    <li>No jargon on the page: no hash, slot, partition, token, payload. They may appear in a fold for someone fixing something.</li>
+    <li>Sentence case everywhere. No exclamation marks. No dashes as punctuation; use a colon or a full stop.</li>
+    <li>Never blame: "That user name and password do not match", not "You entered a wrong password".</li>
+    <li>Examples use placeholders only: Paper Pro Move, 192.168.1.20, 192.0.2.10, you@example.com, CHANGE_ME.</li>
+  </ul>
+  <h3>Word list</h3>
+  <div class="group"><table class="table"><thead><tr><th>Say</th><th>Not</th><th>Means</th></tr></thead><tbody id="words-t"></tbody></table></div>
+
+  <h2 id="routes">Where every old page went</h2>
+  <div class="group"><table class="table"><thead><tr><th>Old page</th><th>New place</th></tr></thead><tbody id="routes-t"></tbody></table></div>
+
+  <h2 id="order">Build order</h2>
+  <p class="rule">Small steps; after each one the site works and can ship. The old page stays reachable until its new place is done.</p>
+  <ol id="order-l"></ol>
+</main>
+<script src="core.js"></script>
+<script src="screens-tablet.js"></script>
+<script>
+document.body.insertAdjacentHTML("beforeend", `<div class="scrim" id="scrim" onclick="if(event.target===this)closeDialog()"></div><div class="toasts" id="toasts" aria-live="polite"></div>`);
+/* the spec page reuses the site's builders but has no router */
+render = () => {}; openJump = () => {};
+const $ = (id) => document.getElementById(id);
+const CS = getComputedStyle(document.documentElement);
+$("colors").innerHTML = ["bg", "surface", "raised", "hover", "line", "line-strong", "text", "muted", "faint", "accent", "accent-ink", "accent-soft", "ok", "ok-soft", "warn", "warn-soft", "bad", "bad-soft", "bad-solid", "paper"].map((c) => `<div><i style="background:var(--c-${c})"></i><span>--c-${c}</span></div>`).join("");
+$("types").innerHTML = [["2xl", "Page title"], ["xl", "Big numbers, sign in"], ["lg", "Section head"], ["md", "Row title and body"], ["sm", "Second lines, small buttons"], ["xs", "Labels, tags, legends"]].map(([k, t]) => `<div style="display:flex;gap:16px;align-items:baseline;padding:6px 0;border-bottom:1px solid var(--c-line)"><code style="width:80px;flex:none">--fs-${k}</code><span style="font-size:var(--fs-${k});${k === "2xl" || k === "lg" ? "font-weight:var(--fw-strong)" : ""}">${t}</span></div>`).join("");
+$("space").innerHTML = [1, 2, 3, 4, 5, 6, 8, 10].map((n) => `<span style="text-align:center;font-size:12px" class="muted"><div style="width:var(--s-${n});height:var(--s-${n})"></div>${n * 4}</span>`).join("");
+$("icons").innerHTML = Object.keys(ICONS).map((k) => `<span title="${k}" style="display:inline-flex;flex-direction:column;align-items:center;gap:4px;width:64px;font-size:11px" class="muted">${ic(k)}${k}</span>`).join("");
+$("ic-backup").innerHTML = ic("archive");
+$("act-demo").innerHTML = btn("Back up now", "sm", "act(this,'backup')") + `<span class="hstack" style="margin-left:8px">${btn("Normal", "quiet sm", "S.st='normal';toast('State: normal')")}${btn("Away", "quiet sm", "S.st='away';toast('State: away')")}</span>`;
+
+const C = [
+  ["Button", "Primary for the one main action of a page or dialog (at most one in view). Default for the rest. Quiet for actions that only open something or are rarely used. Danger, outlined, on the page; danger solid only as the last button of the dialog that confirms it. Small inside rows.",
+    btn("Back up now", "primary") + btn("Download") + btn("Rename", "quiet") + btn("Delete", "danger") + btn("Delete forever", "danger solid") + btn("Sync now", "sm") + btn("Off", "", "", "disabled") + btn(ic("more"), "quiet icon-only", "", 'aria-label="More"')],
+  ["Row and group", "The unit of every list and every setting: icon, title, one second line, then the value or an action on the right. A row that opens a page is a link with a chevron. Rows live in a group; a label above a group names it. Use rows for anything with one obvious action or value.",
+    group(row("Every night", "At 21:00 · keeps the last 10", sw(true, "Every night")), row("Paper Pro Move", "3.30.0.1 · synced 2 min ago", st("ok", "Connected"), { icon: "tablet", href: "javascript:void 0" }), row("Old journal 2024", "Archived 3 Nov · 28 MB", btn("Restore", "sm"), { icon: "archive" })), 1],
+  ["Fold", "A row that opens in place, for what most people never need (advanced settings, other versions, how to update). Never fold what needs the person.",
+    group(fold("Other versions", "3 you can install", "", `<p class="muted" style="margin:0">Inside the fold.</p>`)), 1],
+  ["Tile", "Only on a tablet's Overview: four, each one thing that can be well or not (Sync, Backup, Software, Mods). The value in a few words, one line, one action. A tile never holds a list.",
+    `<div class="tiles" style="width:100%">${tiles()}</div>`, 1],
+  ["Dialog", "To confirm what changes something, or to choose among a few things. Title is the question; the last button is the answer. On a phone it is a sheet from the bottom. Never a dialog for information only: use a notice.",
+    btn("Open a dialog", "", "ask('Restart its app?','Mods load again. Open documents stay open.','Restart')")],
+  ["Toast", "Says an action finished when its result is not on screen. Disappears after 3.5 s, except failures, which stay with Close. Never the only place a result is shown.",
+    btn("Show a toast", "", "toast('Backed up')") + btn("A failure", "", "toast('Could not reach the tablet',true)")],
+  ["Notice", "A state that belongs to the whole page (away, the software changed, an error reading). At most one per page, at the top, with its one action.",
+    notice("warn", "alert", "<b>The tablet's software changed.</b> Reconnect to sync again.", btn("Reconnect", "sm")) + `<div style="height:8px"></div>` + notice("info", "moon", "Paper Pro Move is away. Changes reach it when it is back."), 1],
+  ["The one select", "Every choice of one among a few is the same native select, label above or on the left. More than seven choices, or ones that need a picture: a list of radios in a dialog.",
+    sel(["Every night", "Every week", "Only by hand"], "Back up")],
+  ["Switch", "For a setting that takes effect at once. If it needs a confirm or a restart, it is a button, not a switch.",
+    sw(true, "Demo switch") + sw(false, "Demo switch off")],
+  ["Field", "Label above, help below in faint, error below in red replacing the help. Errors say how to fix it.",
+    `<div style="width:100%;max-width:360px">${field("Address", "192.168.1.20", "A name or an address.")}${field("Password", "", "", { type: "password", error: "That user name and password do not match." })}</div>`, 1],
+  ["Status and tag", "Status: a dot and a word, for a thing's state. Tag: a word in a box, for a kind or a count (New, Update, Needs you). Colour never without a word.",
+    st("ok", "Connected") + st("busy", "Syncing") + st("warn", "Check it") + st("bad", "Not syncing") + st("", "Away") + tag("New", "new") + tag("Update", "accent") + tag("Needs you", "warn")],
+  ["Progress and result", "Where the action started. Steps in words; a percent only when it is real.",
+    `<div style="width:100%" data-host>${btn("Run a demo", "", "run(this,{steps:['Reading the tablet','Copying 1,280 documents','Checking'],done:'Backed up',doneSub:'1,280 documents · 1.1 GB'})")}</div>`, 1],
+  ["Table", "Only for many items with the same few facts to compare (users, archive, emails). On a phone each row becomes a card with labels. Otherwise use rows.",
+    `<div class="group" style="width:100%"><table class="table"><thead><tr><th>User</th><th>Role</th><th>Tablets</th></tr></thead><tbody><tr><td class="first" data-l="User">admin</td><td data-l="Role">Admin</td><td data-l="Tablets">2</td></tr><tr><td class="first" data-l="User">sam</td><td data-l="Role">User</td><td data-l="Tablets">1</td></tr></tbody></table></div>`, 1],
+  ["Empty", "The page's whole content when it has none: icon, what, why, one action.",
+    group(empty("archive", "Nothing is archived", "Archive a document from its menu to free space on the tablet.")), 1],
+  ["Loading", "Grey bars in the shape of what is coming.", skeleton(2), 1],
+  ["Chips", "Filters that can be on together, or a small set of views. Pressed state is announced.",
+    `<div class="chips"><button class="chip on" aria-pressed="true">All</button><button class="chip" aria-pressed="false">Templates</button><button class="chip" aria-pressed="false">Tools</button></div>`],
+];
+$("comps").innerHTML = C.map(([n, r, ex, block]) => `<h3>${n}</h3><p class="rule">${r}</p><div class="ex${block ? " block" : ""}">${ex}</div>`).join("");
+
+$("words-t").innerHTML = [
+  ["Tablet", "Device", "A reMarkable. Apps (the desktop app) are apps."],
+  ["Software", "OS, firmware, image", "What runs on the tablet, with its version."],
+  ["Your way back", "Other slot, fallback partition", "The software the tablet had before, which it can switch back to."],
+  ["Mods", "Packages, hacks", "Things added to the tablet from the mod list."],
+  ["Extras", "Optional pieces", "What this server adds to the tablet: triple-tap, Send to vault, Paprika, converter."],
+  ["Reconnect", "Re-apply, re-patch", "Set up the link to this server again, after the tablet's software changed."],
+  ["Link", "SSH access, key exchange", "Let this server reach the tablet to set it up. Unlink takes it back."],
+  ["Pair / Unpair", "Register, revoke token", "Let a tablet or app sync with this account, or stop it."],
+  ["Back up / Put back", "Backup / Restore", "Copy the tablet's documents to the server, and copy them back."],
+  ["Take back", "Undo restore", "Return to what the tablet had before a put back."],
+  ["Archive", "Cold storage", "Kept here, off the tablet. Restore puts it back on."],
+  ["Restart its app", "Restart xochitl", "The tablet's screen app starts again; the tablet stays on."],
+  ["Reboot", "Restart the system", "The whole tablet starts again."],
+  ["Keep awake", "Disable sleep, no suspend", "The tablet does not sleep while plugged in."],
+  ["Away", "Offline, unreachable", "Asleep or out of reach; it comes back by itself."],
+  ["Needs you", "Alerts, issues, errors", "Things only you can decide, each with its fix."],
+  ["Connection", "Integration", "Obsidian, Paprika, a NAS, a cloud drive."],
+  ["Run it at 14:32", "Rate limited", "Waits to stay safe, then runs by itself."],
+].map((r) => `<tr><td class="first" data-l="Say"><b>${r[0]}</b></td><td data-l="Not">${r[1]}</td><td data-l="Means">${r[2]}</td></tr>`).join("");
+
+$("routes-t").innerHTML = [
+  ["Login", "signin.html#signin", "Sign in"],
+  ["Documents, Archive, Trash", "#docs", "Documents: My files, Archive, Trash"],
+  ["Activity (changes, sent emails, shares)", "#activity", "Documents: Activity"],
+  ["Devices (list)", "#devices", "Settings: Devices and apps; the tablet name switches tablets"],
+  ["Devices: add a tablet", "#add", "Settings: Devices and apps, Add a tablet; first run: Welcome"],
+  ["A device: status, Re-apply", "#overview", "Tablet: Overview (Needs you, tiles, What happened)"],
+  ["A device: Cloud connection", "#tools", "Tablet: Tools, Link to this server"],
+  ["A device: Interface, Optional pieces", "#tools", "Tablet: Tools, Extras"],
+  ["A device: Tools, Fixes, Vellum", "#tools", "Tablet: Tools, On the tablet and When something is off"],
+  ["A device: Backups", "#backups", "Tablet: Backups"],
+  ["A device: OS", "#software", "Tablet: Software"],
+  ["A device: Device details", "#tools", "Tablet: Tools, This tablet"],
+  ["A device: Packages (discover, installed, updates, queue, settings)", "#mods", "Tablet: Mods"],
+  ["Fonts, Page templates (on the tablet)", "#fonts", "Tablet: Mods, Fonts and Page templates"],
+  ["Screen share", "#screenshare", "Tablet: Screen share, next to its name"],
+  ["Integrations", "#connections", "Connections"],
+  ["Integrations: Obsidian, Paprika, NAS, storage", "#obsidian", "Connections: each its own page"],
+  ["Admin: users", "#users", "Settings: Users"],
+  ["Admin: server, log, updates, storage", "#server", "Settings: Server"],
+  ["Admin: fonts and templates for drawing", "#drawing", "Settings: Drawing pages"],
+  ["Account", "#account", "Settings: Your account"],
+].map(([o, h, n]) => `<tr><td class="first" data-l="Old page">${o}</td><td data-l="New place"><a href="${h.includes(".html") ? h : "app.html" + h}">${n}</a></td></tr>`).join("");
+
+$("order-l").innerHTML = [
+  "<b>Tokens and base.</b> Add tokens.css and the base styles; switch the current pages to the tokens. Nothing moves; colours and spacing settle.",
+  "<b>Components.</b> Button, row, group, fold, field, the one select, switch, status, tag, notice, empty, loading, dialog, toast, progress and result, as React components with their states, used first on Account and Settings.",
+  "<b>The frame.</b> The top bar with four places, the phone bottom bar, the skip link, and redirects from the old addresses so bookmarks keep working.",
+  "<b>Settings.</b> The hub, Users, Your account, Server, Drawing pages, Devices and apps. The not-allowed page for people who are not admins.",
+  "<b>Documents.</b> My files with the selection bar and the document menu, the reader, Archive, Trash, Activity.",
+  "<b>The action pattern.</b> One hook for ask, run later, progress in place and the result line, with the server's queue for actions that run later. Used on the old device pages first.",
+  "<b>The tablet page.</b> Overview with Needs you, the four tiles and the safe-to-do line; the tablet switcher. The old device page stays one click away.",
+  "<b>Backups and Software tabs</b>, then <b>Tools</b>: link, extras, on the tablet, when something is off, this tablet. The old device page goes.",
+  "<b>Mods.</b> The list, the preview pane, the plan dialog, the queue, Fonts and Page templates. The old packages page goes.",
+  "<b>Connections.</b> The list, Add a connection, then Obsidian, Paprika, NAS and the storage forms, one per release if needed.",
+  "<b>New ideas</b>, each only if kept: What happened, Update everything, the health check, Find anything, Glance.",
+  "<b>Checks in CI.</b> A step in tests/e2e/ui.py for each page; a 390 px run and a contrast run in the headless browser.",
+].map((t) => `<li>${t}</li>`).join("");
+</script>
+</body>
+</html>

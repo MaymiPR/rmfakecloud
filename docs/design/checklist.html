@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C3 checklist · rmfakecloud</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="ui.css">
+<style>
+  .doc { max-width: 980px; margin: 0 auto; padding: var(--s-8) var(--s-4) var(--s-10); }
+  .doc h1 { font-size: var(--fs-2xl); margin: 0 0 var(--s-2); }
+  .ck td:first-child { width: 28px; color: var(--c-ok); }
+  .ck td.h { font-weight: var(--fw-strong); background: var(--c-raised); color: var(--c-text); }
+  .ck a { margin-right: 10px; white-space: nowrap; }
+  .ck .ic { width: 16px; height: 16px; }
+  @media (max-width: 700px) { .ck td:first-child { display: none; } .ck tr td { display: block; border: 0; padding: 4px 12px; } .ck tr { display: block; border-bottom: 1px solid var(--c-line); padding: 8px 0; } }
+</style>
+</head>
+<body>
+<main class="doc">
+  <a class="back" href="notes.html">Notes</a>
+  <h1>Everything the site does, and where it is in C3</h1>
+  <p class="lead">Each line of the round one inventory, ticked when C3 has it, with a link to the page and the state that shows it. The last group is what C3 adds.</p>
+  <p class="muted" id="count"></p>
+  <div class="group"><table class="table ck"><tbody id="t"></tbody></table></div>
+</main>
+<script>
+const R = [
+  ["Signing in"],
+  ["Sign in, wrong password, signing in, server not answering", "signin.html#signin", "signin.html#wrong", "signin.html#down"],
+  ["Create the first account with the setup code", "signin.html#first"],
+  ["Signed out", "signin.html#out"],
+  ["Account: change password (with the mismatch error), light or dark, sign out", "#account", "?st=error#account"],
+  ["Server version, answers or not, update available", "#server"],
+  ["Passcode reset asked by a tablet: approve or dismiss", "?st=need#overview"],
+  ["Documents"],
+  ["Folders, crumbs, search in names and in the text, new folder", "#docs"],
+  ["Upload with progress, drop to upload", "#docs", "?st=busy#docs"],
+  ["Choose several: move, download, archive, move to trash", "#docs"],
+  ["One document: open, rename, move, share a copy, download as PDF or .rmdoc, archive, trash", "#docs"],
+  ["Empty folder, loading, could not read", "?st=empty#docs", "?st=loading#docs", "?st=error#docs"],
+  ["Reader: pages, download", "#reader"],
+  ["The tablet sent a smaller library: take it or keep", "?st=need#docs"],
+  ["Archive: restore, delete forever, empty state", "#archive", "?st=empty#archive"],
+  ["Trash: put back, delete forever, empty, empty state", "#trash", "?st=empty#trash"],
+  ["Activity: changes, emails sent, shared copies, empty states", "#activity", "?st=empty#activity"],
+  ["Tablets"],
+  ["Devices and apps, unpair an app", "#devices"],
+  ["Add a tablet: home network, Tailscale, USB, pairing code, check the key, progress, errors", "#add", "?st=error#add"],
+  ["First run, no tablet yet", "#welcome"],
+  ["The tablet page: status, safe-to-do line, Needs you, four tiles", "#overview", "?st=need#overview", "?st=away#overview"],
+  ["Every tile state: normal, busy, needs you, away, not linked, loading, error", "#overview", "?st=busy#overview", "?st=empty#overview", "?st=loading#overview", "?st=error#overview"],
+  ["Two tablets: switch from the name; the second is away", "?st=away#overview"],
+  ["Cloud connection: reconnect, reinstall patches, restart, unpair (was Re-apply)", "#tools", "?st=need#software"],
+  ["Optional pieces (extras): triple-tap, Send to vault, Paprika, converter; install, update, repair, remove, Update all", "#tools"],
+  ["Tools: keep awake with its caution, Tailscale, settings (find, change, earlier settings), files, sleep screen", "#tools"],
+  ["Fixes: restart, stop mods, debug, rebuild the hash table, system partition mods, check a software version", "#tools"],
+  ["Vellum: uninstall, keep or remove the mods", "#tools"],
+  ["Backups: back up now with progress, finished line, failed, away", "#backups", "?st=busy#backups", "?st=need#backups", "?st=away#backups"],
+  ["Backups: list, put back with progress, download, delete, take back, load a file, every night, keep", "#backups", "?st=empty#backups"],
+  ["Software: running and other slot, switch back with reboot", "#software"],
+  ["Software: versions, from a file, which mods work, install progress, reboot, software changed so reconnect", "#software", "?st=need#software"],
+  ["Software: automatic updates, update waiting", "#software"],
+  ["Device: rename, model, device id, tablet key, unlink, forget, unpair", "#tools"],
+  ["Screen share: rotate, colour, full screen, end, Firefox over USB", "#screenshare"],
+  ["Mods"],
+  ["Browse: search, order, developer, category chips, starred, fits this software", "#mods"],
+  ["Star and checkbox on the left, preview on a click: About with README, Pictures, Changes", "#mods"],
+  ["A plan before install: what it adds, what it needs, what conflicts", "#mods"],
+  ["Install or remove several at once", "#mods"],
+  ["Updates, Update all", "#mods"],
+  ["Run it later: queued until a time, cancel", "?st=need#mods"],
+  ["Fonts folder, Page templates folder", "#fonts", "#templates"],
+  ["Daily check, check now, triple-tap, remove the mod manager", "#mods"],
+  ["Connections"],
+  ["List with states, add a connection (every kind), empty, loading, error", "#connections", "#conn-add", "?st=empty#connections", "?st=error#connections"],
+  ["Obsidian: set up, sync, pause, folders, notes and notebooks options, menu entries", "#setup-obsidian", "#obsidian"],
+  ["Obsidian: conflicts with Compare, conflict mode, deleted copies, removals waiting, no longer synced", "?st=need#obsidian"],
+  ["Obsidian: handwriting kept in Archive, trash, database, webhook, recent activity, disconnect", "#obsidian"],
+  ["Paprika: set up, account, the app (install, repair, download), new key, how often, disconnect, not connected", "#setup-paprika", "#paprika", "?st=need#paprika", "?st=empty#paprika"],
+  ["NAS (SMB): set up, share, folder, login, test works or fails, remove", "#setup-nas", "#nas", "?st=error#nas"],
+  ["Dropbox, Drive, OneDrive, WebDAV, FTP, folder, calendar, messages: one form each", "#setup-storage", "#storage"],
+  ["Server"],
+  ["Users: add, edit, rename signs you out, make admin, delete", "#users", "?st=error#users"],
+  ["Server log with filter and copy, update check now and daily, how to update, storage", "#server", "?st=empty#server"],
+  ["Fonts and templates for drawing pages: fetch, add, remove, outdated", "#drawing", "?st=need#drawing"],
+  ["A person who is not an admin: no server pages, a plain message if they follow a link", "?role=user#settings", "?role=user#users"],
+  ["An address that does not exist", "#nowhere"],
+  ["New in C3 (each can be refused in the notes)"],
+  ["What happened: a timeline with plain causes", "#overview"],
+  ["Safe to do now? An action that can not run now offers to run later", "?st=need#tools", "?st=away#backups"],
+  ["Update everything: one plan, backup first", "#overview"],
+  ["Health check: explains a problem and offers the one fix", "#tools", "?st=need#tools"],
+  ["Find anything (Ctrl K or /)", "#overview"],
+  ["Glance: the phone view", "glance.html"],
+];
+const ICON = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>';
+const nm = (h) => h.replace("signin.html#", "signin: ").replace("glance.html", "glance").replace(/^\?(st|role)=([a-z]+)#(.*)$/, "$3 ($2)").replace(/^#/, "");
+let n = 0;
+document.getElementById("t").innerHTML = R.map((r) => {
+  if (r.length === 1) return `<tr><td class="h" colspan="2">${r[0]}</td></tr>`;
+  n++;
+  return `<tr><td><span class="sr">Done</span>${ICON}</td><td>${r[0]}<br>${r.slice(1).map((h) => `<a href="${h.endsWith(".html") || h.includes(".html#") ? h : "app.html" + h}">${nm(h)}</a>`).join("")}</td></tr>`;
+}).join("");
+document.getElementById("count").textContent = `${n} lines, ${n} ticked.`;
+if (new URLSearchParams(location.search).has("light")) document.documentElement.dataset.theme = "light";
+</script>
+</body>
+</html>
