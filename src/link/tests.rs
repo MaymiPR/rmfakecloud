@@ -53,6 +53,8 @@ struct State {
     installer_written: bool,
     /// the secret a pasted command left on the tablet, which `proof` gives back once as its sha256
     proof: Option<String>,
+    /// password logins tried
+    passwords: u32,
 }
 
 #[derive(Clone)]
@@ -357,6 +359,7 @@ impl server::Handler for Tablet {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        self.state.lock().unwrap().passwords += 1;
         Ok(if user == "root" && password == PASSWORD { Auth::Accept } else { Auth::reject() })
     }
 
@@ -542,6 +545,38 @@ async fn the_password_is_never_logged() {
     // the other keys arrive whole or the old file stays: grep's failure is not passed over
     assert!(!paste.rsplit("HOMECLOUD_LINK").next().unwrap().contains("|| true") && install_commands(DEVICE, "x").iter().all(|(c, _)| !c.contains("|| true")));
     assert!(proof.len() == 64 && paste.contains(&format!("echo '{proof}' > /home/root/.homecloud/link-proof")), "{paste}");
+}
+
+#[tokio::test]
+async fn link_again_with_a_valid_key_over_a_non_usb_address_succeeds_without_a_password() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let before = state.lock().unwrap().passwords;
+    // Link again over Wi-Fi: the link's own key and the pinned host key, no password
+    let again = links.relink(DEVICE).await.unwrap();
+    assert!(again.linked);
+    assert_eq!(state.lock().unwrap().passwords, before, "no password was tried");
+    // a dispatcher older than 45 cannot take a new one over the key: Outdated, and the command links it once,
+    // without a one-time code, as the host key is pinned already
+    let (old, old_state) = tablet_with(host_key(2), "SSH-2.0-dropbear_2025.89", false, 44).await;
+    links.probe("other", &old).await.unwrap();
+    let mut info = links.info("other").unwrap();
+    info.linked = true;
+    info.proof.clear();
+    links.save("other", &info).unwrap();
+    let key = links.key("other").unwrap().public_key().clone();
+    old_state.lock().unwrap().keys.push(key);
+    assert_eq!(links.relink("other").await.unwrap_err(), LinkError::Outdated);
+    assert_eq!(old_state.lock().unwrap().passwords, 0);
+    // a tablet never linked has nothing to link again with
+    assert_eq!(links.relink("never").await.unwrap_err(), LinkError::NotLinked);
+    // the root password only from this server's own USB network
+    for (ip, usb) in [("10.11.99.2", true), ("10.11.99.7", true), ("10.11.99.8", false), ("192.168.1.2", false), ("10.11.98.1", false)] {
+        assert_eq!(super::usb_local(ip.parse().unwrap()), usb, "{ip}");
+    }
 }
 
 #[tokio::test]
@@ -2016,6 +2051,20 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert!(!at("masked").exists());
     let (code, said, _) = run("proxy http://192.0.2.10:3000", "");
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link proxy installed none"));
+    // a newer dispatcher over the key: whole and with its sha256, or nothing changes
+    std::fs::create_dir_all(at("home/root/.homecloud")).unwrap();
+    std::fs::write(at("home/root/.homecloud/link.sh"), "#!/bin/sh\nold\n").unwrap();
+    let newer = "#!/bin/sh\n# newer\n";
+    let sum = super::proxy::sha256(newer.as_bytes());
+    assert_eq!(run_with(&format!("dispatcher-put {}", "0".repeat(64)), "", newer.as_bytes()).0, Some(4));
+    assert_eq!(run_with("dispatcher-put x", "", newer.as_bytes()).0, Some(2));
+    let other = "echo not a dispatcher\n";
+    assert_eq!(run_with(&format!("dispatcher-put {}", super::proxy::sha256(other.as_bytes())), "", other.as_bytes()).0, Some(4));
+    assert_eq!(std::fs::read_to_string(at("home/root/.homecloud/link.sh")).unwrap(), "#!/bin/sh\nold\n");
+    let (code, said, _) = run_with(&format!("dispatcher-put {sum}"), "", newer.as_bytes());
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link dispatcher-put done"));
+    assert_eq!(std::fs::read_to_string(at("home/root/.homecloud/link.sh")).unwrap(), newer);
+    assert!(!at("home/root/.homecloud/link.sh.homecloud").exists());
     // unlinked: the cloud patches' token goes with the key, the integrations' files stay
     assert!(at("home/root/.config/homecloud/config.qml").exists());
     // a /home that runs full while the other keys are written leaves authorized_keys as it was
@@ -2758,6 +2807,10 @@ async fn the_os_tools_go_through_the_link_and_name_the_image_they_take() {
     assert!(!upload.exists());
     for (a, b, is) in [("3.29.0.9", "3.29.1.0", true), ("3.29.1.0", "3.29.1.0", false), ("3.30.0.1", "3.29.1.0", false), ("3.9.0.0", "3.10.0.0", true), ("x", "3.29.1.0", false), ("3.29.0.9", "", false)] {
         assert_eq!(super::os::older(a, b), is, "{a} {b}");
+    }
+    // a running version that cannot be read needs the confirmation too
+    for (running, needs) in [(Some("3.29.1.0"), false), (Some("3.31.0.1"), true), (Some(""), true), (Some("unknown"), true), (None, true)] {
+        assert_eq!(super::os::needs_downgrade("3.30.0.1", running), needs, "{running:?}");
     }
     std::fs::write(&upload, &image).unwrap();
     assert_eq!(links.os_install_start(DEVICE, name, upload.clone(), false).unwrap(), "3.30.0.1");

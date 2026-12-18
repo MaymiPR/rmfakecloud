@@ -41,6 +41,16 @@ pub fn older(a: &str, b: &str) -> bool {
     matches!((parts(a), parts(b)), (Some(a), Some(b)) if !b.is_empty() && a < b)
 }
 
+/// Whether installing `version` needs the downgrade confirmed: it is older than what the tablet runs, or what the
+/// tablet runs cannot be read, so it may be.
+pub fn needs_downgrade(version: &str, running: Option<&str>) -> bool {
+    let readable = |v: &str| v.split('.').count() > 1 && v.split('.').all(|p| p.parse::<u32>().is_ok());
+    match running {
+        Some(r) if readable(r) => older(version, r),
+        _ => true,
+    }
+}
+
 /// Why an image older than the running software is not installed without its own confirmation: an older interface
 /// may not open what a newer one wrote, and once installed it boots at the next restart.
 pub fn downgrade_refused(version: &str, running: &str) -> LinkError {
@@ -324,7 +334,7 @@ impl Links {
         if description_version(&description).as_deref() != Some(version.as_str()) {
             return refuse(LinkError::Refused(format!("{name} says inside it is not {version}, so it is not sent")));
         }
-        if !downgrade && older(&version, &info.version) {
+        if !downgrade && needs_downgrade(&version, Some(&info.version)) {
             return refuse(downgrade_refused(&version, &info.version));
         }
         if !self.busy.lock().unwrap().insert(device.to_string()) {
@@ -373,9 +383,9 @@ impl Links {
             let hw = f.get("hw").cloned().unwrap_or_default();
             let description = sw_description(upload).unwrap_or_default();
             // and is not older than the software the tablet runs now, unless the downgrade was confirmed
-            if let (Some(version), Some(running)) = (&not_older, f.get("os")) {
-                if older(version, running) {
-                    return Err(downgrade_refused(version, running));
+            if let Some(version) = &not_older {
+                if needs_downgrade(version, f.get("os").map(String::as_str)) {
+                    return Err(downgrade_refused(version, f.get("os").map_or("a version it does not say", String::as_str)));
                 }
             }
             if description_fits(&description, &hw) {
