@@ -255,3 +255,14 @@ fn the_password_never_reaches_the_browser_or_the_log() {
     let webdav = IntegrationConfig { provider: crate::integrations::WEBDAV.into(), password: "p".into(), ..Default::default() };
     assert_eq!(webdav.to_ui_json()["Password"], "p");
 }
+
+#[test]
+fn the_saved_password_goes_only_to_its_own_nas() {
+    let saved = crate::user::IntegrationConfig { provider: PROVIDER.into(), address: "nas.example.com".into(), share: "Books".into(), username: USER.into(), password: PASSWORD.into(), ..Default::default() };
+    for (address, share, user) in [("nas.example.com", "Books", USER), ("smb://NAS.example.com:445", "/books/", USER), ("\\\\nas.example.com", "books", " reader ")] {
+        assert_eq!(saved_password(address, share, user, &saved).unwrap(), PASSWORD, "{address} {share} {user}");
+    }
+    for (address, share, user) in [("192.0.2.10", "Books", USER), ("nas.example.com:4450", "Books", USER), ("nas.example.com", "films", USER), ("nas.example.com", "Books", "admin")] {
+        assert_eq!(saved_password(address, share, user, &saved), Err(Failure::PasswordNeeded), "{address} {share} {user}");
+    }
+}
