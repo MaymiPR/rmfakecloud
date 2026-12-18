@@ -16,28 +16,61 @@ use std::sync::Mutex;
 
 /// Text up to this many characters per chunk; binary this many bytes.
 /// Most bytes of an answer of the vault's database, whose address the account chose. An answer is held in memory
-/// while it is read, so each kind has its limit: one that names or lists documents (a whole vault's list, with the
-/// pieces every file is made of), and one that brings the pieces of a single file. A larger answer is an error, as
-/// one that cannot be read is: never an empty vault.
+/// and parsed there, on a server that may be a Raspberry Pi, so each kind has a limit near what a vault needs. A
+/// larger answer is an error, as one that cannot be read is: never an empty vault.
+///
+/// A list names each file with the ids of its pieces, not its content: about 300 bytes a file and 50 a piece, so a
+/// note of 10 kB is about 1 kB of list and a vault of 20,000 such notes about 20 MB.
 #[cfg(not(test))]
-const LIST_REPLY: u64 = 256 << 20;
+const LIST_REPLY: u64 = 64 << 20;
+/// The pieces of a file are asked for some at a time. A piece is about 140 kB as LiveSync writes it (100 kB of a
+/// file), so an answer with [`PIECES`] of them is about 9 MB; where pieces are larger, fewer are asked for at once.
 #[cfg(not(test))]
-const FILE_REPLY: u64 = crate::integrations::net::FILE_REPLY;
+const PIECES_REPLY: u64 = 32 << 20;
+const PIECES: usize = 64;
 /// Small in the tests, so that an answer over the limit is cheap to make.
 #[cfg(test)]
 const LIST_REPLY: u64 = 2 << 20;
 #[cfg(test)]
-const FILE_REPLY: u64 = 1 << 20;
+const PIECES_REPLY: u64 = 256 << 10;
+
+/// The largest file of the vault this server reads: a file is whole in memory while it is read and made into a
+/// document, at about three times its size, so the limit is a quarter of the memory that is free (`available`, in
+/// bytes; 256 MB where the system does not say), and never over 1 GB.
+fn file_limit(available: Option<u64>) -> u64 {
+    available.map_or(256 << 20, |a| (a / 4).clamp(16 << 20, 1 << 30))
+}
+
+/// The memory the system says is free for new work (Linux's MemAvailable).
+fn memory_available() -> Option<u64> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kb: u64 = info.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
+    Some(kb << 10)
+}
+
 /// An answer that says only whether something changed or was written.
 const SHORT_REPLY: u64 = 1 << 20;
 
 /// The body of an answer, given up as soon as it passes `cap` bytes.
 async fn body(r: reqwest::Response, cap: u64) -> Result<Vec<u8>> {
     crate::integrations::net::read_capped(r, cap).await.map_err(|e| match e.downcast_ref::<crate::integrations::net::TooLarge>() {
-        Some(_) => anyhow::anyhow!("the vault's database sent an answer larger than {} MB", cap >> 20),
+        Some(_) => anyhow::Error::new(TooLarge(cap)),
         None => e,
     })
 }
+
+/// An answer of the vault's database that passed its limit.
+#[derive(Debug)]
+struct TooLarge(u64);
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 >> 20 {
+            0 => write!(f, "the vault's database sent an answer larger than {} kB", self.0 >> 10),
+            mb => write!(f, "the vault's database sent an answer larger than {mb} MB"),
+        }
+    }
+}
+impl std::error::Error for TooLarge {}
 
 const TEXT_CHUNK: usize = 1000;
 const BINARY_CHUNK: usize = 100 * 1024;
@@ -419,10 +452,18 @@ impl Vault {
                 .cloned()
                 .collect()
         };
-        if !missing.is_empty() {
-            let v = self
-                .post_json("_all_docs?include_docs=true", &json!({"keys": missing}), FILE_REPLY)
-                .await?;
+        // some at a time, and fewer where an answer passes its limit: one piece alone that does is an error
+        let (mut at, mut some) = (0, PIECES);
+        while at < missing.len() {
+            let part = &missing[at..missing.len().min(at + some)];
+            let v = match self.post_json("_all_docs?include_docs=true", &json!({"keys": part}), PIECES_REPLY).await {
+                Err(e) if e.downcast_ref::<TooLarge>().is_some() && part.len() > 1 => {
+                    some = part.len() / 2;
+                    continue;
+                }
+                answer => answer?,
+            };
+            at += part.len();
             let mut got = HashMap::new();
             for row in rows_of(&v, "rows")? {
                 let doc = &row["doc"];
@@ -453,6 +494,13 @@ impl Vault {
 
     /// The content of a file.
     pub async fn read(&self, e: &Entry) -> Result<Vec<u8>> {
+        #[cfg(not(test))]
+        let limit = file_limit(memory_available());
+        #[cfg(test)]
+        let limit = 1 << 20;
+        if e.size.max(0) as u64 > limit {
+            bail!("{}: too large for this server ({} MB; it reads files up to {} MB with the memory it has)", e.path, e.size >> 20, limit >> 20);
+        }
         let pieces = self.chunks(&e.children).await?;
         if e.kind == "plain" {
             return Ok(pieces.concat().into_bytes());
@@ -758,18 +806,30 @@ mod tests {
         reqwest::Client::new().put(format!("{url}/{db}/obsydian_livesync_version")).basic_auth("admin", Some("admin")).json(&json!({"version": 12, "type": "versioninfo"})).send().await.unwrap();
         let s = Settings { couchdb_uri: url, couchdb_user: "admin".into(), couchdb_password: "admin".into(), couchdb_dbname: db, ..Default::default() };
         let writer = Vault::open(s.clone(), crate::integrations::net::Reach::ANY).await.unwrap();
-        // one file whose pieces together pass the limit of a file's answer (no two pieces alike, so each is its own
-        // document); a small one beside it still reads
-        let big: Vec<u8> = (0..FILE_REPLY as u32 + (200 << 10)).map(|i| (i ^ (i >> 8) ^ (i >> 16).wrapping_mul(31)) as u8).collect();
-        writer.write("Media/big.bin", &big, 1_700_000_000_000).await.unwrap();
+        // no two pieces alike, so each piece is its own document
+        let bytes = |n: u32| (0..n).map(|i: u32| (i ^ (i >> 8) ^ (i >> 16).wrapping_mul(31)) as u8).collect::<Vec<u8>>();
+        // six pieces that pass the limit of one answer together: they are asked for fewer at a time, and the file reads
+        let several = bytes(600 << 10);
+        writer.write("Media/several.bin", &several, 1_700_000_000_000).await.unwrap();
+        // a file larger than this server reads (1 MB in the tests) is refused by its size, before a piece is asked for
+        writer.write("Media/big.bin", &bytes((1 << 20) + (200 << 10)), 1_700_000_000_000).await.unwrap();
         writer.write("Notes/Small.md", b"small", 1_700_000_000_000).await.unwrap();
         // opened again, so no piece is remembered from the writing
         let mut v = Vault::open(s, crate::integrations::net::Reach::ANY).await.unwrap();
         let (files, _) = v.list().await.unwrap();
         let of = |p: &str| files.iter().find(|e| e.path == p).unwrap().clone();
         assert_eq!(v.read(&of("Notes/Small.md")).await.unwrap(), b"small");
+        assert!(of("Media/several.bin").children.len() as u64 * (130 << 10) > PIECES_REPLY, "the pieces pass one answer's limit");
+        assert!(v.read(&of("Media/several.bin")).await.unwrap() == several);
         let said = v.read(&of("Media/big.bin")).await.map(|d| format!("read {} bytes", d.len())).unwrap_or_else(|e| e.to_string());
-        assert_eq!(said, format!("the vault's database sent an answer larger than {} MB", FILE_REPLY >> 20));
+        assert_eq!(said, "Media/big.bin: too large for this server (1 MB; it reads files up to 1 MB with the memory it has)");
+        assert!(v.chunks.lock().unwrap().len() <= 7, "no piece of the refused file was fetched");
+        // the limit follows the memory that is free: a quarter of it, between 16 MB and 1 GB
+        assert_eq!(file_limit(None), 256 << 20);
+        assert_eq!(file_limit(Some(2 << 30)), 512 << 20);
+        assert_eq!(file_limit(Some(32 << 20)), 16 << 20);
+        assert_eq!(file_limit(Some(64 << 30)), 1 << 30);
+        assert!(memory_available().is_none_or(|m| m > 0));
 
         // a database that never stops answering: the list and the wait end at their limits
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
