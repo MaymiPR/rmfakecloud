@@ -137,15 +137,22 @@ pub fn list(user: &User) -> Vec<Integration> {
 /// what it sends there is answered 404.
 pub fn drop_retired(st: &crate::storage::Storage) {
     let Ok(users) = st.get_users() else { return };
-    for mut u in users {
-        let before = u.integrations.len();
-        u.integrations.retain(|i| !RETIRED.contains(&i.provider.as_str()));
-        let gone = before - u.integrations.len();
-        if gone > 0 {
-            match st.update_user(&u) {
-                Ok(()) => tracing::info!("took {gone} retired integration(s) (the Obsidian vault inbox) off the account {}", u.id),
-                Err(e) => tracing::error!("cannot take the retired integrations off the account {}: {e}", u.id),
+    for u in users {
+        if !u.integrations.iter().any(|i| RETIRED.contains(&i.provider.as_str())) {
+            continue;
+        }
+        let dropped = st.modify_user_or(&u.id, |u| {
+            let before = u.integrations.len();
+            u.integrations.retain(|i| !RETIRED.contains(&i.provider.as_str()));
+            match before - u.integrations.len() {
+                0 => Err(()),
+                gone => Ok(gone),
             }
+        });
+        match dropped {
+            Ok(Ok(gone)) => tracing::info!("took {gone} retired integration(s) (the Obsidian vault inbox) off the account {}", u.id),
+            Ok(Err(())) => {}
+            Err(e) => tracing::error!("cannot take the retired integrations off the account {}: {e}", u.id),
         }
     }
 }

@@ -144,15 +144,38 @@ async fn sync_device(State(app): State<S>, web: Web, Path(id): Path<String>) -> 
     }
 }
 
+/// The longest device id an Unpair takes; a tablet's is a 36 character uuid.
+const MAX_DEVICE_ID: usize = 128;
+
 /// Unpairs a device from the web: its device token and every user token made from it stop working, so the tablet's
 /// next request is refused and can not bring the device back; only pairing again does. A tablet this admin linked is
 /// told through the link, so it shows itself as not paired; any other shows it at its next sync. Its link and its
 /// backups stay.
+///
+/// Only a device of the account is unpaired: one it has a record of, one it unpaired before, or the tablet linked to
+/// it. Any other id is not found, whether or not another account has it, and nothing is written, so the profile's
+/// list of unpaired devices grows only with the account's own. That list keeps each device's latest unpair for good:
+/// a device token never expires, so dropping an old entry would make that device's old token work again.
 async fn remove_device(State(app): State<S>, web: Web, Path(id): Path<String>) -> Response {
-    let Ok(mut user) = app.st.get_user(&web.uid) else { return status(StatusCode::UNAUTHORIZED) };
-    user.revoke_device(&id);
-    if let Err(e) = app.st.update_user(&user) {
-        return err500(e);
+    if id.is_empty() || id.len() > MAX_DEVICE_ID {
+        return status(StatusCode::BAD_REQUEST);
+    }
+    let recorded = match app.db.has_device(&web.uid, &id) {
+        Ok(r) => r,
+        Err(e) => return err500(e),
+    };
+    let linked_here = app.links.info(&id).is_some_and(|i| i.cloud_uid == web.uid);
+    let revoked = app.st.modify_user(&web.uid, |user| {
+        if !(recorded || linked_here || user.revoked_devices.contains_key(&id)) {
+            return Ok(false);
+        }
+        user.revoke_device(&id);
+        Ok(true)
+    });
+    match revoked {
+        Ok(true) => {}
+        Ok(false) => return status(StatusCode::NOT_FOUND),
+        Err(e) => return err500(e),
     }
     // what the device has open now ends with it: its notifications websocket and its MQTT sessions
     let closed = app.hub.close_device(&web.uid, &id) + app.mqtt.close_device(&web.uid, &id);
@@ -562,10 +585,58 @@ mod device_tests {
         std::fs::create_dir_all(dir.path().join("tablets/tablet1")).unwrap();
         app.links.save("tablet1", &link).unwrap();
         let web = |uid: &str| Web { uid: uid.into(), browser_id: "b".into(), admin: false, sync15: true };
-        assert_eq!(remove_device(State(app.clone()), web("bob"), Path("tablet1".into())).await.status(), StatusCode::OK);
+        // another account's device is not found there, the same as an id nobody has, and nothing is written
+        let bob_before = std::fs::read(dir.path().join("users/bob/.userprofile")).unwrap();
+        for id in ["tablet1", "nobody-has-this"] {
+            assert_eq!(remove_device(State(app.clone()), web("bob"), Path(id.into())).await.status(), StatusCode::NOT_FOUND, "{id}");
+        }
+        assert_eq!(std::fs::read(dir.path().join("users/bob/.userprofile")).unwrap(), bob_before, "bob's profile is unchanged");
+        assert!(app.st.get_user("bob").unwrap().revoked_devices.is_empty());
         assert_eq!(app.links.info("tablet1").unwrap().cloud_token, "CHANGE_ME", "another account's removal leaves the token");
+        // an id too long is refused before anything is looked up
+        assert_eq!(remove_device(State(app.clone()), web("alice"), Path("x".repeat(129))).await.status(), StatusCode::BAD_REQUEST);
         assert_eq!(remove_device(State(app.clone()), web("alice"), Path("tablet1".into())).await.status(), StatusCode::OK);
         assert!(app.links.info("tablet1").unwrap().cloud_token.is_empty(), "the owner's removal drops it");
+        // unpaired once, it can be unpaired again (its record is gone, its entry stays), and the entry is the latest
+        let first = app.st.get_user("alice").unwrap().revoked_devices["tablet1"];
+        assert_eq!(remove_device(State(app.clone()), web("alice"), Path("tablet1".into())).await.status(), StatusCode::OK);
+        let alice = app.st.get_user("alice").unwrap();
+        assert_eq!(alice.revoked_devices.len(), 1, "one entry per device");
+        assert!(alice.revoked_devices["tablet1"] >= first);
+    }
+
+    /// Unpairs and password changes at the same time: every one of them is kept in the profile.
+    #[test]
+    fn profile_changes_at_once_all_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let st = std::sync::Arc::new(crate::storage::Storage::new(std::sync::Arc::new(cfg)).unwrap());
+        st.update_user(&crate::user::User::new("alice", "CHANGE_ME").unwrap()).unwrap();
+        let threads: Vec<_> = (0..16)
+            .map(|i| {
+                let st = st.clone();
+                std::thread::spawn(move || {
+                    st.modify_user("alice", |u| {
+                        // a slow change, so the others run into it
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        if i == 0 {
+                            u.end_sessions();
+                        }
+                        u.revoke_device(&format!("tablet{i}"));
+                        Ok(())
+                    })
+                    .unwrap()
+                })
+            })
+            .collect();
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        let alice = st.get_user("alice").unwrap();
+        assert_eq!(alice.revoked_devices.len(), 16, "no unpair is lost: {:?}", alice.revoked_devices.keys());
+        assert!(alice.sessions_valid_after.is_some(), "nor the end of the sessions");
+        // a change that fails writes nothing
+        assert!(st.modify_user("alice", |u| { u.revoke_device("never"); anyhow::bail!("no") as anyhow::Result<()> }).is_err());
+        assert!(!st.get_user("alice").unwrap().revoked_devices.contains_key("never"));
     }
 
     /// Unpaired from the web, a tablet's user token is refused at once, and its sync brings no device back: only
@@ -632,6 +703,14 @@ mod device_tests {
         let answer = remove_device(State(app.clone()), web, Path("tablet2".into())).await;
         let said: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(answer.into_body(), 1 << 16).await.unwrap()).unwrap();
         assert_eq!(said["tablet"], "next-sync");
+        // a user token with no device could never be unpaired: neither MQTT nor the http api takes it
+        let deviceless = {
+            let mut c: crate::auth::UserClaims = crate::auth::parse(&token(app.st.get_user("alice").unwrap().device_token_iat("tablet1")), &app.cfg.jwt_secret_key).unwrap();
+            c.device_id.clear();
+            crate::auth::sign(&c, &app.cfg.jwt_secret_key).unwrap()
+        };
+        assert_eq!(mqtt(&deviceless), None);
+        assert_eq!(sync(deviceless).await.unwrap().status(), StatusCode::UNAUTHORIZED);
         // the web ui's session token, as the browser's MQTT client sends it: it parses as a device token's claims too,
         // with no profile, and must still get in as the web ui; one from before a password change does not
         let alice = app.st.get_user("alice").unwrap();

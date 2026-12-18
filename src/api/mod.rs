@@ -94,11 +94,11 @@ impl App {
         // a provider that replaces refresh tokens as they are used (Microsoft): keep the newest in the profile
         let saver = st.clone();
         crate::integrations::cloud::on_new_refresh_token(move |uid, id, token| {
-            let saved = saver.get_user(uid).and_then(|mut u| {
+            let saved = saver.modify_user(uid, |u| {
                 if let Some(i) = u.integrations.iter_mut().find(|i| i.id == id) {
                     i.refreshtoken = token.to_string();
                 }
-                saver.update_user(&u)
+                Ok(())
             });
             if let Err(e) = saved {
                 tracing::error!("cannot keep the new refresh token of {uid}: {e}");
@@ -220,6 +220,10 @@ fn validate_mqtt_token(token: &str, key: &[u8], st: &Storage) -> Option<(String,
     // anything else goes on to the web ui's check
     if let Some(c) = auth::parse::<UserClaims>(token, key).ok().filter(|c| !c.profile.user_id.is_empty() && c.version == auth::TOKEN_VERSION) {
         let uid = st.current_uid(&sanitize_uid(c.profile.user_id.trim_start_matches("auth0|")));
+        // a token with no device can not be unpaired, so it is never taken
+        if c.device_id.is_empty() {
+            return None;
+        }
         let user = st.get_user(&uid).ok()?;
         if user.is_device_token_revoked(&c.device_id, c.iat) {
             tracing::info!("MQTT: a token of the removed device {} is refused", c.device_id);
@@ -393,7 +397,8 @@ impl FromRequestParts<S> for Device {
             tracing::warn!("[auth-middleware] token parsing: {e}");
             unauthorized()
         })?;
-        if claims.profile.user_id.is_empty() || claims.version != auth::TOKEN_VERSION {
+        // a token with no device can not be unpaired, so it is never taken
+        if claims.profile.user_id.is_empty() || claims.device_id.is_empty() || claims.version != auth::TOKEN_VERSION {
             return Err(unauthorized());
         }
         let agent = parts.headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("");

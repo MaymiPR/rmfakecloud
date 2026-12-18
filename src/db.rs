@@ -207,6 +207,11 @@ impl Db {
         Ok(self.conn.lock().unwrap().execute("UPDATE devices SET name = ?3 WHERE uid = ?1 AND device_id = ?2", params![uid, device_id, name])? > 0)
     }
 
+    /// Whether the account has a record of the device: it paired it, or the device synced before pairing was recorded.
+    pub fn has_device(&self, uid: &str, device_id: &str) -> Result<bool> {
+        Ok(self.conn.lock().unwrap().query_row("SELECT COUNT(*) FROM devices WHERE uid = ?1 AND device_id = ?2", params![uid, device_id], |r| r.get::<_, i64>(0))? > 0)
+    }
+
     pub fn remove_device(&self, uid: &str, device_id: &str) -> Result<bool> {
         Ok(self.conn.lock().unwrap().execute("DELETE FROM devices WHERE uid = ?1 AND device_id = ?2", params![uid, device_id])? > 0)
     }

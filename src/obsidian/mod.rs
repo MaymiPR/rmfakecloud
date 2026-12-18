@@ -780,9 +780,8 @@ async fn put_heartbeat(State(app): State<S>, web: Web, body: Bytes) -> Response 
 
 /// Lists the vault under the reMarkable's Import files, or takes it away.
 fn set_import_files(app: &S, uid: &str, on: bool) -> anyhow::Result<()> {
-    let mut u = app.st.get_user(uid)?;
-    if crate::integrations::set_vault_files(&mut u, on) {
-        app.st.update_user(&u)?;
+    let changed = app.st.modify_user_or(uid, |u| if crate::integrations::set_vault_files(u, on) { Ok(()) } else { Err(()) })?;
+    if changed.is_ok() {
         tracing::info!(target: crate::logging::AUDIT, "obsidian ({uid}) [web]: the vault is {} Import files", if on { "listed under" } else { "taken off" });
     }
     Ok(())

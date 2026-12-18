@@ -339,6 +339,24 @@ impl Broker {
         before - clients.len()
     }
 
+    /// Closes the web ui's MQTT sessions of an account (those without a device), as when its sessions end with a
+    /// password change. How many it closed.
+    pub fn close_web(&self, user_id: &str) -> usize {
+        let mut clients = self.clients.lock().unwrap();
+        let before = clients.len();
+        clients.retain(|_, c| !(c.user_id == user_id && c.device_id.is_empty()));
+        before - clients.len()
+    }
+
+    /// A session as one held by a connection, for tests elsewhere: its queue ends when the session is closed.
+    #[cfg(test)]
+    pub fn fake_session(&self, user_id: &str, device_id: &str) -> mpsc::Receiver<(String, Vec<u8>, QoS)> {
+        let (tx, rx) = mpsc::channel(1);
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.clients.lock().unwrap().insert(id, Client { client_id: format!("fake-{id}"), user_id: user_id.into(), device_id: device_id.into(), subs: Vec::new(), tx });
+        rx
+    }
+
     /// Runs one client connection to its end.
     pub async fn serve(self: Arc<Self>, mut t: Transport) -> Result<()> {
         let Ok(_slot) = self.slots.clone().try_acquire_owned() else {
@@ -672,6 +690,29 @@ mod tests {
         let n = tokio::time::timeout(Duration::from_secs(5), gone.read(&mut buf)).await.expect("closed at once").unwrap();
         assert_eq!(n, 0, "the unpaired device's connection ends");
         for c in [&mut other, &mut web, &mut bob] {
+            send(c, |o| { v4::PingReq.write(o).unwrap(); }).await;
+            let mut buf = BytesMut::new();
+            assert!(matches!(next_v4(c, &mut buf).await, v4::Packet::PingResp), "the others stay");
+        }
+    }
+
+    /// The account's sessions ended (a password change): its web ui connections close at once; its devices and another
+    /// account's web ui stay.
+    #[tokio::test]
+    async fn closing_an_account_s_web_ui_ends_those_sessions_only() {
+        let b = broker();
+        let mut web = connect(&b, "web", "token-alice", false).await;
+        let mut tablet = connect(&b, "tablet", "token-alice@tablet1", false).await;
+        let mut bob = connect(&b, "bob", "token-bob", false).await;
+        for c in [&mut web, &mut tablet, &mut bob] {
+            let mut buf = BytesMut::new();
+            assert!(matches!(next_v4(c, &mut buf).await, v4::Packet::ConnAck(a) if a.code == v4::ConnectReturnCode::Success));
+        }
+        assert_eq!(b.close_web("alice"), 1);
+        let mut buf = [0u8; 16];
+        let n = tokio::time::timeout(Duration::from_secs(5), web.read(&mut buf)).await.expect("closed at once").unwrap();
+        assert_eq!(n, 0, "the web ui's connection ends");
+        for c in [&mut tablet, &mut bob] {
             send(c, |o| { v4::PingReq.write(o).unwrap(); }).await;
             let mut buf = BytesMut::new();
             assert!(matches!(next_v4(c, &mut buf).await, v4::Packet::PingResp), "the others stay");
