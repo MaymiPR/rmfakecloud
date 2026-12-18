@@ -120,29 +120,24 @@ function SetupCommands({ code }) {
   );
 }
 
-// The tablet link: this server's own SSH key on the tablet, limited to the link's actions. Three ways first: the root
-// password on the home network or over USB, used once and only when this server shares that network with the tablet;
-// Tailscale SSH, with no password; or, under Other ways, the command to paste on the tablet, which proves to the server
-// that the tablet that answered is the one it ran on. `again` opens it at the command for a linked tablet whose link
-// software cannot be updated over its key.
+// The tablet link: this server's own SSH key on the tablet, limited to the link's actions. Over the home network or
+// USB: the address and the root password, used once. The server reads the tablet's key first and pins it, so every
+// later connection must show the same key; the page shows it in one line. Over Tailscale: no password.
 const WAYS = [
   ["home", "Home network", "Same Wi-Fi as this server. Root password, once."],
   ["tailscale", "Tailscale", "Both on your tailnet. No password."],
   ["usb", "USB", "Cabled to this server. Root password, once."],
 ];
-const NOT_HERE = "This server is not on the tablet's home network or cabled to it, so the root password is not sent. Link over Tailscale, cable the tablet to this server's machine, or run this command on the tablet.";
-const UNKNOWN_HOME = "This server runs where it cannot see your home network (in a container), so it takes any private address as home. Set RM_HOME_NETWORKS to your home network (as 192.168.1.0/24), or link over USB or Tailscale. To link here anyway, compare the fingerprint first (How to compare, below).";
-function LinkDialog({ device, title, steps, again, onClose, onLinked }) {
-  const [way, setWay] = useState(again ? "command" : null);
-  const [address, setAddress] = useState(again?.address || "");
-  const [probed, setProbed] = useState(again ? { password: false, pasteCommand: again.pasteCommand } : null);
+const NOT_HERE = "This address is not on your home network, so the password is not sent. Link over Tailscale, or cable the tablet to this server's machine.";
+function LinkDialog({ device, title, steps, onClose, onLinked }) {
+  const [way, setWay] = useState(null);
+  const [address, setAddress] = useState("");
+  // the key that answered at the address, kept while the address stays: a second try does not read it again
+  const [probed, setProbed] = useState(null);
   const [password, setPassword] = useState("");
-  // the owner says the key shown is their tablet's: only then is the password asked
-  const [mine, setMine] = useState(false);
   const [error, setError] = useState(null);
   const [approve, setApprove] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [paste, setPaste] = useState(null);
   const run = async (work) => {
     setBusy(true);
     setError(null);
@@ -152,45 +147,37 @@ function LinkDialog({ device, title, steps, again, onClose, onLinked }) {
     } catch (e) {
       setError(e.message);
       if (e.approve) setApprove(e.approve);
-      if (e.pasteCommand) setPaste(e.pasteCommand);
     }
     setBusy(false);
   };
   const pick = (w) => {
     setWay(w);
     setAddress(w === "usb" ? "10.11.99.1" : "");
+    setProbed(null);
     setError(null);
   };
-  const probe = () => run(async () => {
-    setMine(false);
-    setProbed(await apiService.probeTablet(device.id, address));
-  });
   const done = (info) => {
     // in Add a tablet the next step says it
     if (!steps) toast.success(`Linked, software ${info.version}`);
     onLinked(info);
   };
+  // the key first, then the password once; a wrong password keeps the form
   const link = () => run(async () => {
+    const at = address.trim();
+    let key = probed?.address === at ? probed : null;
+    if (!key) {
+      const answer = await apiService.probeTablet(device.id, at);
+      if (!answer.password) throw new Error(NOT_HERE);
+      key = { address: at, fingerprint: answer.fingerprint };
+      setProbed(key);
+    }
     const pw = password;
     setPassword("");
-    done(await apiService.linkTablet(device.id, pw, probed.fingerprint));
+    done(await apiService.linkTablet(device.id, pw, key.fingerprint));
   });
   const tailscale = () => run(async () => done(await apiService.linkTabletOverTailscale(device.id, address)));
-  const check = () => run(async () => done(await apiService.checkTablet(device.id)));
-  const step = !way ? "way" : !probed ? "address" : paste || way === "command" || !probed.password ? "paste" : "password";
-  const command = paste || probed?.pasteCommand;
-  const submit = { way: null, address: way === "tailscale" ? tailscale : probe, password: link, paste: check }[step];
-  const primary = { address: [way === "tailscale" ? "Link" : "Connect", !address.trim()], password: ["Link", !password || !mine], paste: ["Check link", false] }[step];
-  const back = () => {
-    setError(null);
-    setApprove(null);
-    if (step === "address") setWay(null);
-    else if (step === "paste" && paste && probed?.password) setPaste(null);
-    else {
-      setProbed(null);
-      setPaste(null);
-    }
-  };
+  const submit = !way ? null : way === "tailscale" ? tailscale : link;
+  const primary = way && ["Link", !address.trim() || (way !== "tailscale" && !password)];
   const footer = <>
     <button type="button" className="btn" onClick={onClose}>Cancel</button>
     {primary && <button type="submit" className="btn primary" disabled={busy || primary[1]}>{primary[0]}</button>}
@@ -199,82 +186,49 @@ function LinkDialog({ device, title, steps, again, onClose, onLinked }) {
     <Dialog title={title || `Link ${nameOf(device)}`} onClose={onClose} onSubmit={submit || undefined} footer={footer}>
       {steps && <Steps at={0} />}
       <div className="step-body" data-step="link">
-      {step === "way" && (
-        <>
-          <div className="choices link-ways">
-            {WAYS.map(([w, name, when]) => (
-              <button type="button" key={w} onClick={() => pick(w)}>
-                <strong>{name}</strong>
-                <span>{when}</span>
-              </button>
-            ))}
-          </div>
-          <p className="link-other"><small>Other ways: </small><button type="button" className="btn quiet small" onClick={() => pick("command")}>Run a command on the tablet</button></p>
-        </>
+      {!way && (
+        <div className="choices link-ways">
+          {WAYS.map(([w, name, when]) => (
+            <button type="button" key={w} onClick={() => pick(w)}>
+              <strong>{name}</strong>
+              <span>{when}</span>
+            </button>
+          ))}
+        </div>
       )}
-      {step === "address" && (
-        <>
-          <button type="button" className="btn quiet small" onClick={back}><Icon name="left" />Back</button>
-          {way === "tailscale" ? (
-            <label className="field">
-              <span>Tailscale name or address</span>
-              <input type="text" value={address} autoFocus placeholder="remarkable" onChange={(e) => setAddress(e.target.value)} />
-              <small>As the Tailscale admin console lists the tablet. Your tailnet's SSH rules must let this server in as root.</small>
-            </label>
-          ) : (
-            <label className="field">
-              <span>Tablet address</span>
-              <input type="text" value={address} autoFocus placeholder={way === "usb" ? "10.11.99.1" : "192.168.1.10"} onChange={(e) => setAddress(e.target.value)} />
-              <small>{way === "usb" ? "10.11.99.1 over the cable." : way === "command" ? "Its address on your home Wi-Fi, or 10.11.99.1 over USB." : "On the tablet: Settings, Help, About, its IP address."}</small>
-            </label>
-          )}
-        </>
+      {way && <button type="button" className="btn quiet small" onClick={() => { setError(null); setApprove(null); setWay(null); }}><Icon name="left" />Back</button>}
+      {way === "tailscale" && (
+        <label className="field">
+          <span>Tailscale name or address</span>
+          <input type="text" value={address} autoFocus placeholder="remarkable" onChange={(e) => setAddress(e.target.value)} />
+          <small>As the Tailscale admin console lists the tablet. Your tailnet's SSH rules must let this server in as root.</small>
+        </label>
       )}
-      {step === "password" && (
+      {way && way !== "tailscale" && (
         <>
-          {probed.home === "unknown" && <div className="notice" role="status">{UNKNOWN_HOME}</div>}
-          <div className="field link-key">
-            <span>The tablet's key</span>
-            <code aria-label="Fingerprint of the key that answered">{probed.fingerprint}</code>
-            <small>
-              The fingerprint of the SSH host key that answered at this address. The server pins it: every later connection must show the
-              same key. A device in the tablet's place on this Wi-Fi shows its own, so compare it over a USB cable, which this network cannot
-              reach.
-            </small>
-          </div>
-          <details className="field link-compare">
-            <summary>How to compare</summary>
-            <ol>
-              <li>Cable the tablet to your own computer with USB.</li>
-              <li>In a terminal there (PowerShell, or Terminal on a Mac), run <code>ssh-keyscan 10.11.99.1 &gt; tablet-keys.txt</code></li>
-              <li>Then run <code>ssh-keygen -lf tablet-keys.txt</code></li>
-              <li>One of the lines it prints must show this same <code>SHA256:</code> fingerprint. If none does, do not tick: something else answered.</li>
-            </ol>
-            <small>Linking over Tailscale needs no comparison: Tailscale tells the server which device it reaches.</small>
-          </details>
-          <label className="check">
-            <input type="checkbox" checked={mine} onChange={(e) => setMine(e.target.checked)} />
-            <span>This is my tablet</span>
+          <label className="field">
+            <span>Tablet address</span>
+            <input type="text" value={address} autoFocus={way !== "usb"} placeholder={way === "usb" ? "10.11.99.1" : "192.168.1.10"} onChange={(e) => setAddress(e.target.value)} />
           </label>
           <label className="field">
             <span>Root password</span>
-            <input type="password" value={password} disabled={!mine} autoComplete="off" onChange={(e) => setPassword(e.target.value)} />
-            <small>On the tablet: Settings, Help, About, Copyrights and licenses. Used once, never kept.</small>
+            <input type="password" value={password} autoFocus={way === "usb"} autoComplete="off" onChange={(e) => setPassword(e.target.value)} />
+            <small>On the tablet: Settings, Help, About, Copyrights and licenses.</small>
           </label>
-          <button type="button" className="btn quiet small" onClick={() => setPaste(probed.pasteCommand)}>Use a command instead</button>
-        </>
-      )}
-      {step === "paste" && (
-        <>
-          <div className="paste-head">
-            <button type="button" className="btn quiet small" onClick={back}><Icon name="left" />Back</button>
-            <button type="button" className="btn small" disabled={!command} onClick={() => copy(command)}>Copy</button>
-          </div>
-          {again
-            ? <p>The link software on the tablet is too old to be updated over its key. Run this once; later updates need nothing.</p>
-            : way !== "command" && !probed.password && <p>{NOT_HERE}</p>}
-          <p>Run it on the tablet over SSH (<code>ssh root@{address.trim()}</code>), then check the link.{again ? "" : " It holds a one-time code the tablet gives back, so the link is made only with the tablet it ran on."}</p>
-          {command && <pre className="paste-command" aria-label="Command that links the tablet">{command}</pre>}
+          {probed?.address === address.trim() && probed.fingerprint && (
+            <div className="field link-key">
+              <span>Tablet key <code aria-label="The tablet's key">{probed.fingerprint}</code></span>
+              <details className="link-compare">
+                <summary>Check it (optional)</summary>
+                <ol>
+                  <li>Cable the tablet to your own computer with USB.</li>
+                  <li>In a terminal there (PowerShell, or Terminal on a Mac), run <code>ssh-keyscan 10.11.99.1 &gt; tablet-keys.txt</code></li>
+                  <li>Then run <code>ssh-keygen -lf tablet-keys.txt</code></li>
+                  <li>One line must show this same <code>SHA256:</code>. If none does, something else answered: do not link.</li>
+                </ol>
+              </details>
+            </div>
+          )}
         </>
       )}
       {error && (
@@ -674,16 +628,14 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
   const state = status(device);
   const base = `/devices/${encodeURIComponent(device.id)}`;
   const go = (s) => { history.push(s ? `${base}/${s}` : base); window.scrollTo(0, 0); };
-  // Link again for a linked tablet: its own key, no password; the command once when its link software is too old
-  const [again, setAgain] = useState(null);
+  // Link again for a linked tablet: its own key, no password; the password form when that does not work
   const relink = () => {
     if (!link?.linked) return setLinking(true);
     toast.info("Linking again with this server's key");
     return apiService.relinkTablet(device.id)
       .then((info) => { toast.success(`Linked, software ${info.version}`); onLinks(); })
       .catch((e) => {
-        if (e.pasteCommand) setAgain({ address: link.address, pasteCommand: e.pasteCommand });
-        else if (e.reach === "changed") toast.error(e.message);
+        if (e.reach === "changed") toast.error(e.message);
         else { toast.error(e.message); setLinking(true); }
       });
   };
@@ -1086,7 +1038,6 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
       {open && <div className="tablet-page tablet-section" data-section={open}>{pages[open]}</div>}
 
       {linking && <LinkDialog device={device} onClose={() => setLinking(false)} onLinked={() => { setLinking(false); onLinks(); }} />}
-      {again && <LinkDialog device={device} again={again} onClose={() => setAgain(null)} onLinked={() => { setAgain(null); onLinks(); }} />}
       {browsing && <TabletFiles device={device.id} name={name} onClose={() => setBrowsing(false)} />}
       {configuring && <TabletConfig device={device.id} name={name} onClose={() => setConfiguring(false)} onDone={onLinks} />}
       {checkingOs && <CheckOs device={device.id} now={link?.system?.os} onClose={() => setCheckingOs(false)} />}

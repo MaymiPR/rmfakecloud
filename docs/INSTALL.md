@@ -149,7 +149,9 @@ scp 'root@10.11.99.1:/usr/share/remarkable/templates/*.template' .
 [`scp`](https://man.openbsd.org/scp) copies the files over SSH; `10.11.99.1` is the reMarkable's address over USB.
 With the [tablet link](remarkable/tablet-link.md), **Users and server**, **Fonts and templates**, **From a tablet** does the same from the web ui.
 Then, in the web ui, open **Users and server**, **Fonts and templates**, choose **Add templates** and pick every file it
-copied. They are kept in the `templates` folder of the data folder, and they are reMarkable's: keep them to yourself.
+copied. The tab lists them in folders by kind, the first word of each name after the tablet's orientation mark (`P`
+or `LS`), and lists the fonts in folders by the face each sets. They are kept in the `templates` folder of the data
+folder, and they are reMarkable's: keep them to yourself.
 
 ## Fonts
 
