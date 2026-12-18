@@ -977,6 +977,11 @@ with sync_playwright() as p:
     check(head() == ["Not reachable"] and page.locator(".tablet-page .state-row").first.locator(".mark.unknown").count() == 1, "a tablet that does not answer is Not reachable, in grey")
     mine["system"].pop("hashtabos")
     mine["system"]["hashtab"] = "no"
+    # another host key answered: the page says so and offers only the deliberate Forget this tablet
+    mine["reach"] = "changed"
+    page.reload()
+    page.locator(".tablet-page .state-row").first.get_by_role("button", name="Forget this tablet").wait_for(timeout=15000)
+    check(head() == ["Host key changed"] and page.locator(".tablet-page .state-row").first.get_by_role("button", name="Link again").count() == 0, "a changed host key is said in red, with Forget this tablet and no Link again")
     mine["reach"] = "relink"
     page.reload()
     page.locator(".tablet-page .state-row").first.get_by_role("button", name="Link again").wait_for(timeout=15000)

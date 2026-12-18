@@ -61,6 +61,8 @@ struct State {
     proof: Option<String>,
     /// password logins tried
     passwords: u32,
+    /// root has no password login, as on a device that only takes keys
+    keys_only: bool,
 }
 
 #[derive(Clone)]
@@ -368,7 +370,11 @@ impl server::Handler for Tablet {
     type Error = russh::Error;
 
     async fn auth_none(&mut self, user: &str) -> Result<Auth, Self::Error> {
-        Ok(if user == "root" && self.state.lock().unwrap().none { Auth::Accept } else { Auth::reject() })
+        let st = self.state.lock().unwrap();
+        if user == "root" && st.none {
+            return Ok(Auth::Accept);
+        }
+        Ok(Auth::Reject { proceed_with_methods: st.keys_only.then(|| russh::MethodSet::from(&[russh::MethodKind::PublicKey][..])), partial_success: false })
     }
 
     async fn authentication_banner(&mut self) -> Result<Option<String>, Self::Error> {
@@ -3186,23 +3192,38 @@ fn the_dispatcher_refuses_every_hostile_word_before_anything_runs() {
 
 #[test]
 fn the_root_password_goes_only_to_the_home_network_this_server_is_on() {
+    // the rules themselves, with a route table given, are tested in home.rs; whatever this machine's networks are,
+    // a public address, Tailscale and this server's own address never take the password
     let at = |l: &str, p: &str| super::home_network(l.parse().unwrap(), p.parse().unwrap());
-    // the same home network
-    assert!(at("192.168.1.20:5000", "192.168.1.10:22"));
-    assert!(at("10.0.0.2:5000", "10.0.0.9:22"));
-    assert!(at("169.254.3.1:5000", "169.254.3.7:22"));
-    assert!(at("[fd00:1:2:3::5]:5000", "[fd00:1:2:3::9]:22"));
-    // a server in a container sees only its own network: the tablet's address alone is checked
-    assert!(at("172.17.0.2:5000", "192.168.1.10:22"));
-    // another network, a public address, Tailscale, loopback, this server itself
-    assert!(!at("192.168.1.20:5000", "10.0.1.2:22"));
     assert!(!at("192.168.1.20:5000", "192.0.2.10:22"));
     assert!(!at("192.168.1.20:5000", "100.100.1.2:22"));
     assert!(!at("172.17.0.2:5000", "100.100.1.2:22"));
-    assert!(!at("192.168.1.20:5000", "192.168.1.20:22"));
-    assert!(!at("[fd00:1:2:3::5]:5000", "[fd00:1:2:4::9]:22"));
     assert!(!at("[fd00:1:2:3::5]:5000", "[2001:db8::9]:22"));
-    assert!(!at("[fd00:1:2:3::5]:5000", "192.168.1.10:22"));
+    assert!(!at("192.168.1.20:5000", "127.0.0.1:22"));
+}
+
+/// The device is looked at before the password: one that offers root no password login is not a reMarkable, and gets
+/// nothing.
+#[tokio::test]
+async fn the_password_goes_only_to_a_device_that_offers_root_a_password_login() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    state.lock().unwrap().keys_only = true;
+    links.probe(DEVICE, &address).await.unwrap();
+    let e = links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap_err();
+    assert!(matches!(&e, LinkError::NotHome(w) if w.contains("does not answer like a reMarkable")), "{e}");
+    assert!(e.to_string().contains("the command"), "the refusal says what to do next: {e}");
+    assert!(state.lock().unwrap().passwords == 0 && state.lock().unwrap().ran.is_empty());
+    state.lock().unwrap().keys_only = false;
+    let linked = links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    assert!(linked.linked && linked.proven && linked.proof.is_empty(), "the password proved it: no secret kept");
+    // only the tablet's SSH port is tried
+    assert!(links.probe("other", "192.168.1.20:2222").await.is_err_and(|e| e.to_string().contains("port is 22")));
+    // a linked tablet's record is never replaced over Tailscale
+    let before = links.info(DEVICE).unwrap();
+    assert!(links.link_tailscale(DEVICE, &address).await.is_err_and(|e| e.to_string().contains("linked already")));
+    assert_eq!(links.info(DEVICE).unwrap(), before);
 }
 
 #[test]

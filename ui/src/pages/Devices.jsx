@@ -478,6 +478,7 @@ const linkMark = (link) => ({
   ok: ["good", "Linked", ""],
   unreachable: ["unknown", "Not reachable", "Asleep or away; read again once it answers."],
   relink: ["warn", "Link again", "The tablet no longer takes this server's key."],
+  changed: ["bad", "Host key changed", "Another device answers at its address, or the tablet was reset. Nothing was sent."],
   error: ["bad", "Error", ""],
 }[link.reach] || ["unknown", "Reading", ""]);
 
@@ -550,6 +551,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       .then((info) => { toast.success(`Linked, software ${info.version}`); onLinks(); })
       .catch((e) => {
         if (e.pasteCommand) setAgain({ address: link.address, pasteCommand: e.pasteCommand });
+        else if (e.reach === "changed") toast.error(e.message);
         else { toast.error(e.message); setLinking(true); }
       });
   };
@@ -688,6 +690,14 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       .catch((e) => toast.error(e.message))
       .finally(onLinks);
   };
+  // another host key answered: only this deliberate step links the tablet from the start
+  const forget = async () => {
+    if (!await confirm({ title: `Forget ${name}?`, text: "Another device may be answering at its address. Forget it only if this tablet was reset or replaced; then link it again.", action: "Forget", danger: true })) return;
+    apiService.unlinkTablet(device.id)
+      .then(() => toast.success("Forgotten here. Link it again to use it"))
+      .catch((e) => toast.error(e.message))
+      .finally(onLinks);
+  };
   const unlink = async () => {
     if (!await confirm({ title: `Unlink ${name}?`, text: "Takes this server's key off the tablet. Syncing goes on.", action: "Unlink", danger: true })) return;
     apiService.unlinkTablet(device.id)
@@ -710,6 +720,8 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
     head = linkMark(link);
     headAction = link.reach === "relink"
       ? <button className="btn" disabled={busy} onClick={relink}>Link again</button>
+      : link.reach === "changed"
+      ? <button className="btn" disabled={busy} onClick={forget}>Forget this tablet</button>
       : <button className="btn small quiet icon" aria-label="Read the tablet now" title="Read the tablet now" disabled={busy} onClick={readNow}><Icon name="refresh" /></button>;
   }
   // the integrations' clients whose token the server refuses: shown here too, each with its Repair

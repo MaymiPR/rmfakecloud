@@ -16,6 +16,7 @@ pub mod config;
 pub mod files;
 pub mod os;
 pub mod tailnet;
+pub mod home;
 pub mod converter;
 pub mod tripletap;
 pub mod pieces;
@@ -697,6 +698,8 @@ pub enum LinkError {
     Dropped,
     Refused(String),
     Failed(String),
+    /// the device at a home address does not answer like a reMarkable: why
+    NotHome(String),
 }
 
 impl std::fmt::Display for LinkError {
@@ -707,7 +710,7 @@ impl std::fmt::Display for LinkError {
             Self::Tailscale => write!(f, "that is a Tailscale address: choose Tailscale to link over it"),
             Self::Unreachable => write!(f, "the tablet is not reachable (asleep or off the network): wake it, or use the command below"),
             Self::NotDropbear(s) => write!(f, "the address answers with {s}, not the tablet's own SSH server (Tailscale SSH answers on a Tailscale address): use the tablet's Wi-Fi or USB address"),
-            Self::HostKeyChanged => write!(f, "the tablet's host key changed, so this server no longer trusts it: if the tablet was reset or replaced, choose Unlink, then link it again"),
+            Self::HostKeyChanged => write!(f, "the tablet answered with another host key than the one pinned at its first link, so nothing was sent: if it was reset or replaced, choose Forget this tablet, then link it again"),
             Self::NoTablet => write!(f, "no reMarkable answered at that address: check the address and that the tablet is awake, or link over Tailscale, USB or the command"),
             Self::TailscaleApproval(url) => write!(f, "Tailscale wants you to approve this once: open {url}, approve, then choose Link over Tailscale again"),
             Self::PasswordRefused => write!(f, "the tablet did not accept the password: check it in the tablet's settings, or install the key with the command below"),
@@ -723,6 +726,7 @@ impl std::fmt::Display for LinkError {
             Self::Dropped => write!(f, "the tablet restarted during this step: it is checked again once it is back"),
             Self::Refused(why) => write!(f, "refused: {why}"),
             Self::Failed(why) => write!(f, "{why}"),
+            Self::NotHome(why) => write!(f, "{why}: link over Tailscale, USB or the command"),
         }
     }
 }
@@ -1448,6 +1452,11 @@ impl Links {
     /// Nothing is written on the tablet.
     pub async fn probe(&self, device: &str, address: &str) -> Result<LinkInfo, LinkError> {
         let _held = self.hold(device)?;
+        // the tablet's SSH port only, so the form cannot time other ports
+        let (host, port) = parse_address(address)?;
+        if port != 22 && !(cfg!(test) && host.starts_with("127.")) {
+            return Err(LinkError::Refused("the tablet's SSH port is 22: type its address without another port".into()));
+        }
         let addr = resolve(address).await?;
         // nothing, a closed port and another device's SSH are one answer: the form does not map the network
         let conn = Conn::open(addr, None).await.map_err(|e| match e {
@@ -1503,6 +1512,10 @@ impl Links {
             return Err(LinkError::Refused("that is not a Tailscale address (100.64.0.0/10) or a tailnet name".into()));
         }
         let _held = self.hold(device)?;
+        // a linked tablet's record is never replaced here: Link again, or Unlink first
+        if self.info(device).is_some_and(|i| i.linked) {
+            return Err(LinkError::Refused("this tablet is linked already: choose Link again".into()));
+        }
         let line = self.key_line(device)?;
         let tag_id = self.tag_id(device);
         let mut conn = Conn::open_as(found[0], None, TAILSCALE_SSH).await.map_err(|e| match e {
@@ -1523,7 +1536,8 @@ impl Links {
         .await;
         conn.close().await;
         let out = ran?;
-        let own = tailnet::state_of(&out.stdout).map(|(_, _, a)| a).filter(|a| !a.is_empty());
+        // the link's port on the very address Tailscale SSH answered at, not one the answer names
+        let own = tailnet::state_of(&out.stdout).map(|(_, _, a)| a).filter(|a| a.rsplit_once(':').is_some_and(|(ip, _)| ip.parse::<IpAddr>().is_ok_and(|ip| ip == found[0].ip())));
         let started = async {
             let own = own.ok_or(LinkError::Unreachable)?;
             let c = Conn::open(resolve(&own).await?, None).await?;
@@ -1569,10 +1583,17 @@ impl Links {
             let plan = link_plan();
             plan.check().map_err(LinkError::Refused)?;
             let mut conn = Self::reach(&info).await?;
+            // nothing secret first: root's login methods, asked with "none"
+            if let Err(e) = conn.looks_like_a_remarkable().await {
+                conn.close().await;
+                return Err(e);
+            }
             let authed = conn.password(&password).await;
             drop(password);
             authed?;
+            // the password proved the tablet: the command's secret is not needed any more
             info.proven = true;
+            info.proof.clear();
             self.save(device, &info)?;
             // any software: the link's own files depend on none
             for (command, input) in install_commands(&self.tag_id(device), &line) {
@@ -2564,31 +2585,14 @@ pub fn tailscale_approval(banner: &str) -> Option<String> {
 }
 
 /// Whether the root password may go to `peer` on the home network from `local`, this server's own end of the
-/// connection: both on a private network (RFC 1918 or link-local IPv4, unique local or link-local IPv6), the tablet
-/// not loopback, not Tailscale and not this server itself, and in the same network as this server: the same /24 (a
-/// /64 for IPv6). A server in a container (its own address in 172.16.0.0/12, behind the host's address translation)
-/// cannot see the home network, so there only the tablet's address is checked.
+/// connection: `home::home_address` on the address the connection reached, with what this server sees of its own
+/// networks (its route table; in a container, which cannot see the home network, the address as private only).
 pub fn home_network(local: SocketAddr, peer: SocketAddr) -> bool {
-    let (l, p) = (local.ip().to_canonical(), peer.ip().to_canonical());
     // the tests' stand-in tablets listen on the loopback address
-    if cfg!(test) && l.is_loopback() && p.is_loopback() {
+    if cfg!(test) && local.ip().is_loopback() && peer.ip().is_loopback() {
         return true;
     }
-    if p.is_loopback() || l.is_loopback() || l == p || tailscale(p) {
-        return false;
-    }
-    match (l, p) {
-        (IpAddr::V4(l), IpAddr::V4(p)) => {
-            let home = |v: std::net::Ipv4Addr| v.is_private() || v.is_link_local();
-            let container = l.octets()[0] == 172 && (16..32).contains(&l.octets()[1]);
-            home(l) && home(p) && (l.octets()[..3] == p.octets()[..3] || container)
-        }
-        (IpAddr::V6(l), IpAddr::V6(p)) => {
-            let home = |v: std::net::Ipv6Addr| (v.segments()[0] & 0xfe00) == 0xfc00 || (v.segments()[0] & 0xffc0) == 0xfe80;
-            home(l) && home(p) && l.segments()[..4] == p.segments()[..4]
-        }
-        _ => false,
-    }
+    home::home_address(peer.ip(), &home::net_view(), home::own_address).is_ok()
 }
 
 /// A few tries a minute: per account and per tablet address, so the link's forms cannot scan a network or guess a

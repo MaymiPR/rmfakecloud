@@ -25,8 +25,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 ### New
 
 - **Link a tablet** offers three ways side by side: **Home network** and **USB** with the root password, sent once
-  and only from a server on the tablet's own network, and **Tailscale** with no password. The command stays under
-  **Other ways**.
+  and only from a server on the tablet's own network to a device that offers root a password login, and
+  **Tailscale** with no password. The command stays under **Other ways**. First links are limited to a few a minute.
+  A tablet that answers with another host key says **Host key changed** and offers **Forget this tablet**.
 - **A library held back** shows on the documents page: when a device sends a library with far fewer documents, the
   page asks **Take** or **Keep**, with the numbers, and **Take** asks once more before anything changes.
 - **Settings** on a tablet's page, under **Tools**: the tablet's own settings, changed one at a time, or all put
@@ -441,6 +442,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   `scripts/device/automagic.sh`. Nothing ran them; the Go server the parity check builds is unchanged.
 
 ### Fixed
+
+- **Connect** in the link dialog no longer unlinks a tablet linked before: it keeps its link and changes only its
+  address, and only when the pinned host key answers there.
 
 - The tablet link refuses a word of a command that is not plain, an extra word and an unknown action before it does
   anything (dispatcher 46).

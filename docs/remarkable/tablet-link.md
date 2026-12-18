@@ -50,18 +50,20 @@ SHA256 fingerprint, the one `ssh` shows on a computer the first time it connects
 The server uses the password for one connection, writes the dispatcher and its key, then checks the link with the key
 alone. The password is never kept or logged, and only an admin can send it. Before it is sent:
 
-1. The address must be private: RFC 1918 or link-local IPv4, or a unique local or link-local IPv6 address; never a
-   public address, loopback, a Tailscale address or this server's own. A name is resolved once and the server
-   connects to the checked address.
+1. The address the connection reached must be private: RFC 1918 or link-local IPv4, or a unique local IPv6 address
+   (`fc00::/7`); never a public address, loopback, a Tailscale address or one of this server's own. Only port 22 is
+   tried.
 2. **Connect** sends nothing secret: it reads the SSH identification and the host key. The password is asked only
-   when the answer starts with `SSH-2.0-dropbear`, as the tablet's SSH server does, and **Link** sends it only to that
-   same host key. This proves the device runs Dropbear and that the device that answered at **Connect** is the one
-   that gets the password. It does not prove the device is a reMarkable: any Dropbear server, or a program that says
-   it is one, passes.
-3. This server's own end of the connection must be in the USB network (10.11.99.0/29), or in the same network as the
-   tablet: the same /24 for IPv4, the same /64 for IPv6. A server in a container, whose own address is in
-   172.16.0.0/12 behind the host's address translation, cannot see the home network, so there only the tablet's
-   address is checked.
+   when the answer starts with `SSH-2.0-dropbear`, as the tablet's SSH server does. **Link** sends it only to that
+   same host key, and only after asking root's login methods with SSH's `none` method (nothing secret) and finding a
+   password login among them, as a reMarkable offers. This proves the device that answered at **Connect** is the one
+   that gets the password, and tells a reMarkable from a router or a computer typed by mistake. It does not prove the
+   device is a reMarkable: a Dropbear server with password logins, or a program that says it is one, passes.
+3. This server's own end of the connection must be in the USB network (10.11.99.0/29), or the tablet's address must be
+   on one of the networks this server reaches directly, read from its route table (`/proc/net/route` and
+   `/proc/net/ipv6_route`). A server in a container (the image under Docker, which marks it with `/.dockerenv`) sees
+   only the container's own network, not the home network, so there the tablet's address is checked as private
+   only. That is the image's usual setup.
 4. An account, and a tablet address, get five tries a minute, whatever came of them.
 
 Closed ports, devices that are not Dropbear and addresses where nothing answers all get one message, so the form does
@@ -74,8 +76,9 @@ must match the one `ssh root@<address>` shows on a computer cabled to the tablet
 does not apply.
 
 After the first link the host key is pinned. Every later connection uses the server's key alone and refuses a changed
-host key, with a message to choose **Unlink**, then link again; **Unlink** forgets the link here even when the tablet
-does not answer. Choosing **Connect** again for a linked tablet changes only its address when the same host key
+host key: the tablet's page says **Host key changed** and offers **Forget this tablet**, which forgets the link here
+after a confirmation, even when the tablet does not answer; link it again only once you know it was reset or
+replaced. Choosing **Connect** again for a linked tablet changes only its address when the same host key
 answers, and refuses another.
 
 ### With Tailscale SSH

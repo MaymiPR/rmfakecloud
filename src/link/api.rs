@@ -74,7 +74,9 @@ fn reach(e: &LinkError) -> &'static str {
     match e {
         LinkError::Unreachable | LinkError::Dropped => "unreachable",
         LinkError::Busy => "busy",
-        LinkError::NotLinked | LinkError::KeyRefused | LinkError::HostKeyChanged | LinkError::NotForced | LinkError::Outdated => "relink",
+        LinkError::NotLinked | LinkError::KeyRefused | LinkError::NotForced | LinkError::Outdated => "relink",
+        // another key answers: only a deliberate Forget this tablet links it from the start
+        LinkError::HostKeyChanged => "changed",
         _ => "error",
     }
 }
@@ -375,7 +377,7 @@ async fn link(State(app): State<S>, admin: Admin, ConnectInfo(addr): ConnectInfo
         }
         Err(e) => {
             audit(&admin, "link", &device, &e.to_string());
-            let offer = matches!(e, LinkError::PasswordRefused | LinkError::Unreachable | LinkError::Failed(_));
+            let offer = matches!(e, LinkError::PasswordRefused | LinkError::Unreachable | LinkError::Failed(_) | LinkError::NotHome(_));
             failed(&e, if offer { paste(&app, &device) } else { None })
         }
     }
@@ -1040,7 +1042,7 @@ mod tests {
     fn the_pages_reads_leave_a_quiet_tablet_alone_for_longer() {
         let gaps: Vec<u64> = (0..7).map(|n| quiet_gap(n).as_secs()).collect();
         assert_eq!(gaps, [20, 40, 80, 160, 300, 300, 300]);
-        assert_eq!((reach(&LinkError::Unreachable), reach(&LinkError::KeyRefused), reach(&LinkError::HostKeyChanged), reach(&LinkError::Busy)), ("unreachable", "relink", "relink", "busy"));
+        assert_eq!((reach(&LinkError::Unreachable), reach(&LinkError::KeyRefused), reach(&LinkError::HostKeyChanged), reach(&LinkError::Busy)), ("unreachable", "relink", "changed", "busy"));
         let d = "RM03B0000000001";
         assert_eq!(last_reach(d), Value::Null, "before any read the state is not known");
         assert!(remember(d, Ok(())), "the first read is a change");
