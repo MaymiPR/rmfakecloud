@@ -367,8 +367,8 @@ impl Storage {
     /// Puts an archived document back into the account, where it was (or at the top when its folder is gone).
     pub fn restore_document(&self, uid: &str, doc_id: &str) -> Result<Document> {
         let path = self.archived_path(uid, doc_id)?;
-        let data = std::fs::read(&path).map_err(|_| anyhow!("not in the archive"))?;
-        let doc = self.create_from_rmdoc(uid, "", &data, None)?;
+        let file = std::fs::File::open(&path).map_err(|_| anyhow!("not in the archive"))?;
+        let doc = self.import_rmdoc(uid, "", std::io::BufReader::new(file), None)?;
         std::fs::remove_file(&path)?;
         Ok(doc)
     }
