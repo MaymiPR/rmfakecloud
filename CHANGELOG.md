@@ -242,8 +242,15 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Improved
 
+- **Behind a proxy:** with `RM_TRUST_PROXY` on and no `RM_TRUSTED_PROXIES`, only a proxy on this machine is trusted;
+  the server says so at start and names the address to add at the first forwarded request from another one.
+- **The image:** the server runs as its own user (65532) on a pinned base image, with a health check
+  (`rmfakecloud-rs health`); the Compose example adds a read-only system, no capabilities, limits, log rotation and a
+  version in place of `latest`. The data folder is 0700 and the database 0600. **An installation whose `data` folder
+  belongs to root needs `sudo chown -R 65532:65532 data` once** (docs/INSTALL.md); the server says so when it stops.
+- **Database:** the server is built with rusqlite 0.44, which bundles SQLite 3.55.0.
 - **Client addresses behind a proxy:** a forwarded address is taken only from a trusted proxy (`RM_TRUSTED_PROXIES`,
-  by default this machine and the private networks), as the rightmost address that is not a proxy. The example
+  by default this machine only), as the rightmost address that is not a proxy. The example
   settings leave `RM_TRUST_PROXY` off, and `OPEN_REGISTRATION` is judged by the connection.
 
 - Linking a tablet: the root password is used over USB only; over Wi-Fi the link is made with the command, which
@@ -426,6 +433,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   link software over it. Link software older than this needs the command once. The root password is used only on a
   server cabled to the tablet over USB, and the command is offered otherwise. An OS image is asked for a second
   time when the tablet's running version cannot be read.
+
+- **Back up now** takes a tablet whose documents have a path over 100 characters: the tablet's tar writes it as a
+  long-name entry, which the server now reads, checks like any other name and sends back on a put back.
 
 - **Obsidian** keeps a note's document when the note is renamed or moved in the vault: the document on the
   reMarkable takes the new name or folder with everything written on it, instead of being deleted and sent anew. A

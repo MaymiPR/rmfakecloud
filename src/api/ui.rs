@@ -77,9 +77,24 @@ pub(crate) fn client_ip(app: &S, addr: &SocketAddr, headers: &HeaderMap) -> Stri
     forwarded_client(&app.cfg, addr.ip(), headers).to_string()
 }
 
+/// Says once which address a forwarded request came from that is no trusted proxy: the one to add when it is the
+/// reverse proxy.
+fn untrusted_proxy_once(peer: std::net::IpAddr) {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        tracing::warn!(
+            "a request from {peer} carries X-Forwarded-For, but {peer} is not in RM_TRUSTED_PROXIES, so the client's address \
+             is taken as {peer}. If {peer} is the reverse proxy, add RM_TRUSTED_PROXIES={peer}"
+        );
+    });
+}
+
 fn forwarded_client(cfg: &crate::config::Config, peer: std::net::IpAddr, headers: &HeaderMap) -> std::net::IpAddr {
     let peer = peer.to_canonical();
     if !cfg.is_trusted_proxy(peer) {
+        if cfg.trust_proxy && headers.contains_key("x-forwarded-for") {
+            untrusted_proxy_once(peer);
+        }
         return peer;
     }
     let hops: Vec<&str> = headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).map(str::trim).collect();
