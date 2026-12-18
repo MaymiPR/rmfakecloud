@@ -542,10 +542,26 @@ fn is_blob_err(e: &anyhow::Error, f: impl Fn(&BlobError) -> bool) -> bool {
     e.downcast_ref::<BlobError>().map(f).unwrap_or(false)
 }
 
+/// A device's new root must name a stored root index; one that takes away every document, or nearly all, is held
+/// for the owner and answered 409.
+fn check_device_root(app: &S, uid: &str, hash: &str) -> Result<(), Response> {
+    app.st.check_device_root(uid, hash).map_err(|e| {
+        if is_blob_err(&e, |b| matches!(b, BlobError::Held { .. })) {
+            (StatusCode::CONFLICT, e.to_string()).into_response()
+        } else {
+            tracing::warn!("a device of {uid} sent a root that is refused: {e}");
+            bad_req(e)
+        }
+    })
+}
+
 async fn sync_update_root_v3(State(app): State<S>, d: Device, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<SyncRootRequest>(&body) else { return status(StatusCode::BAD_REQUEST) };
     let stored = {
         let _w = app.hub.writing(&d.uid);
+        if let Err(r) = check_device_root(&app, &d.uid, &req.hash) {
+            return r;
+        }
         app.st.store_root(&d.uid, req.hash.as_bytes(), req.generation)
     };
     match stored {
@@ -659,7 +675,8 @@ async fn store_upload(app: &S, uid: &str, blob_id: &str, headers: &HeaderMap, bo
     let _w = app.hub.writing(uid);
     if blob_id == ROOT_BLOB {
         let bytes = axum::body::to_bytes(body, 4096).await.map_err(|_| status(StatusCode::BAD_REQUEST))?;
-        return app.st.store_root(uid, &bytes, generation).map_err(|e| {
+        check_device_root(app, uid, String::from_utf8_lossy(&bytes).trim())?;
+        return app.st.store_root(uid, String::from_utf8_lossy(&bytes).trim().as_bytes(), generation).map_err(|e| {
             if is_blob_err(&e, |b| matches!(b, BlobError::WrongGeneration(_))) {
                 status(StatusCode::PRECONDITION_FAILED)
             } else {

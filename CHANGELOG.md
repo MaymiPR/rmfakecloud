@@ -671,6 +671,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - **Obsidian:** notes are sent to the reMarkable when the data folder is on another disk than the container's
   temporary folder (a Docker volume); a file is copied where it can not be moved there (os error 18).
 - The fields of signed blob URLs are delimited, and ids are checked.
+- A root must be a stored root index. A missing root comes back from its history instead of an empty one, a
+  device's root that takes away every document, or nearly all, waits for the owner, and `root history`,
+  `root rollback` and `root allow` list the roots and bring one back.
 
 ## 1.1.0 (2026-12-12)
 
