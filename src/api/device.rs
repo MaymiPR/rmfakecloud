@@ -7,7 +7,7 @@ use crate::config::DEFAULT_HOST;
 use crate::hub::{DocumentNotification, DOC_ADDED, DOC_DELETED};
 use crate::integrations::{self, Download};
 use crate::state::PasscodeReset;
-use crate::storage::blob::{verify_url_params, BlobError, READ_SCOPE, ROOT_BLOB, WRITE_SCOPE};
+use crate::storage::blob::{is_url_blob_id, is_url_uid, verify_url_params, BlobError, READ_SCOPE, ROOT_BLOB, WRITE_SCOPE};
 use crate::storage::{RawMetadata, EPUB_EXT, PDF_EXT};
 use crate::util::{b64, crc32c_b64, crc_to_b64, rfc3339nano, sanitize};
 use axum::body::{Body, Bytes};
@@ -493,6 +493,9 @@ fn blob_url_response(app: &S, d: &Device, body: &[u8], write: bool) -> Response 
     if req.relative_path.is_empty() {
         return bad_req("no rel");
     }
+    if !is_url_blob_id(&req.relative_path) {
+        return bad_req("invalid relative path");
+    }
     let (url, exp) = match app.st.blob_url(&d.uid, &req.relative_path, write) {
         Ok(x) => x,
         Err(e) => return err500(e),
@@ -739,15 +742,18 @@ struct BlobParams {
 impl BlobParams {
     /// Checks the signature and scope of a signed blob url. Returns the sanitized blob id.
     fn verify(&self, app: &S, scope: &str) -> Result<String, Response> {
-        let blob_id = sanitize(&self.blobid);
-        let (exp, signature, got_scope) = (sanitize(&self.exp), sanitize(&self.signature), sanitize(&self.scope));
-        if verify_url_params(&[&self.uid, &blob_id, &exp, &got_scope], &exp, &signature, &app.cfg.jwt_secret_key).is_err() || got_scope != scope {
+        // every field is taken only as it was signed: one that cleaning would change is refused, not cleaned
+        if !is_url_uid(&self.uid) || !is_url_blob_id(&self.blobid) {
             return Err(status(StatusCode::FORBIDDEN));
         }
-        if blob_id.is_empty() {
-            return Err(status(StatusCode::BAD_REQUEST));
+        let (exp, signature, got_scope) = (&self.exp, &self.signature, &self.scope);
+        if [exp, signature, got_scope].iter().any(|f| sanitize(f) != **f) {
+            return Err(status(StatusCode::FORBIDDEN));
         }
-        Ok(blob_id)
+        if verify_url_params(&[&self.uid, &self.blobid, exp, got_scope], exp, signature, &app.cfg.jwt_secret_key).is_err() || got_scope != scope {
+            return Err(status(StatusCode::FORBIDDEN));
+        }
+        Ok(self.blobid.clone())
     }
 }
 
@@ -1413,6 +1419,7 @@ async fn screenshare_direct(State(app): State<S>, d: Device, Path(room): Path<St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::blob::sign_url_params;
 
     #[test]
     fn check_files_lists_the_missing_blobs() {
@@ -1537,5 +1544,72 @@ mod tests {
         assert_eq!(ext_from_content_type("application/pdf"), Some(".pdf"));
         assert_eq!(ext_from_content_type("application/epub+zip; charset=binary"), Some(".epub"));
         assert_eq!(ext_from_content_type("text/html"), None);
+    }
+
+    /// A signed blob url opens only the blob of the account it was signed for, with its fields exactly as signed.
+    #[tokio::test]
+    async fn a_signed_blob_url_reaches_only_what_it_was_signed_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        for uid in ["a", "b", "ab", "abc", "name@example.com"] {
+            app.st.register_user(&crate::user::User::new(uid, "CHANGE_ME").unwrap()).unwrap();
+            app.st.store_blob(uid, "doc", format!("doc of {uid}").as_bytes()).unwrap();
+            app.st.store_blob(uid, "cdoc", format!("cdoc of {uid}").as_bytes()).unwrap();
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = super::super::router(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        let key = app.cfg.jwt_secret_key.clone();
+        let exp = (chrono::Utc::now().timestamp() + 60).to_string();
+        let get = |uid: &str, blobid: &str, sig: &str| {
+            let url = format!("{base}/blobstorage?blobid={}&exp={exp}&scope=read&signature={sig}&uid={}", urlencoding::encode(blobid), urlencoding::encode(uid));
+            let http = http.clone();
+            async move {
+                let r = http.get(url).send().await.unwrap();
+                (r.status().as_u16(), r.text().await.unwrap_or_default())
+            }
+        };
+        let put = |uid: &str, blobid: &str, sig: &str| {
+            let url = format!("{base}/blobstorage?blobid={}&exp={exp}&scope=write&signature={sig}&uid={}", urlencoding::encode(blobid), urlencoding::encode(uid));
+            let http = http.clone();
+            async move { http.put(url).body("x").send().await.unwrap().status().as_u16() }
+        };
+
+        // the url the server hands out works, for an e-mail address as the account too
+        for uid in ["a", "name@example.com"] {
+            let (url, _) = app.st.blob_url(uid, "doc", false).unwrap();
+            let r = http.get(format!("{base}{url}")).send().await.unwrap();
+            assert_eq!(r.status(), 200, "{uid}");
+            assert_eq!(r.text().await.unwrap(), format!("doc of {uid}"));
+        }
+
+        // a signature for one account, with its fields split another way, opens nothing
+        let sig = sign_url_params(&["a", "/bdoc", &exp, READ_SCOPE], &key).unwrap();
+        assert_eq!(get("a/b", "doc", &sig).await.0, 403);
+        let sig = sign_url_params(&["ab", "cdoc", &exp, READ_SCOPE], &key).unwrap();
+        assert_eq!(get("abc", "doc", &sig).await.0, 403);
+        assert_eq!(get("ab", "cdoc", &sig).await, (200, "cdoc of ab".to_string()), "the url as signed works");
+        let sig = sign_url_params(&["ab", "cdoc", &exp, WRITE_SCOPE], &key).unwrap();
+        assert_eq!(put("abc", "doc", &sig).await, 403);
+        // an id that cleaning would change is refused, not cleaned, even when it is the one signed
+        for (uid, blobid) in [("x/a", "doc"), ("a", "do.c"), ("a", "../doc"), ("a", "")] {
+            let sig = sign_url_params(&[uid, if blobid.is_empty() { "-" } else { blobid }, &exp, READ_SCOPE], &key).unwrap();
+            assert_eq!(get(uid, blobid, &sig).await.0, 403, "{uid} {blobid}");
+        }
+        assert_eq!(app.st.read_blob("abc", "doc").unwrap(), b"doc of abc", "nothing was written");
+
+        // the server signs only a plain blob id
+        let d = super::super::Device { uid: "a".into(), device_id: "d".into(), device_desc: "t".into(), sync15: true };
+        for bad in ["/broot", "..", "a/b", "ro.ot", ""] {
+            let body = serde_json::to_vec(&json!({"relative_path": bad})).unwrap();
+            assert_eq!(blob_url_response(&app, &d, &body, false).status(), StatusCode::BAD_REQUEST, "{bad}");
+        }
+        let body = serde_json::to_vec(&json!({"relative_path": "root"})).unwrap();
+        assert_eq!(blob_url_response(&app, &d, &body, true).status(), StatusCode::OK);
+        assert!(app.st.blob_url("a/b", "root", false).is_err() && app.st.blob_url("a", "/root", false).is_err());
     }
 }

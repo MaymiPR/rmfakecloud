@@ -402,6 +402,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Fixed
 
+- The fields of signed blob URLs are delimited, and ids are checked.
 - A change of settings is judged by the interface alone, a stale lock is taken over in one step, a cut-off trial is
   put back only under the lock, and Files keeps a process's open files back. Dispatcher 41: Link again.
 - Wi-Fi passwords stay on the tablet: a backup leaves its Wi-Fi networks out, and Files keeps `xochitl.conf` back.
