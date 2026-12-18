@@ -158,7 +158,12 @@ async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
     }) {
         Ok(u) => u,
         Err(e) => {
-            tracing::error!("[ui] {e} cannot load user, login failed ip: {ip}");
+            // a name with no account is not logged: it may be a password typed into the wrong field
+            if e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)) {
+                tracing::warn!("[ui] no such account, login failed ip: {ip}");
+            } else {
+                tracing::error!("[ui] {e:#} cannot load user, login failed ip: {ip}");
+            }
             return status(StatusCode::UNAUTHORIZED);
         }
     };
@@ -166,7 +171,7 @@ async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
     let (u, pw) = (user.clone(), form.password.clone());
     let ok = tokio::task::spawn_blocking(move || u.check_password(&pw)).await.ok().and_then(|r| r.ok()).unwrap_or(false);
     if !ok {
-        tracing::warn!("[ui] wrong password for: {}, login failed ip: {ip}", form.email);
+        tracing::warn!("[ui] wrong password for: {}, login failed ip: {ip}", user.id);
         return status(StatusCode::UNAUTHORIZED);
     }
     let lifetime = chrono::Duration::hours(24);
@@ -1054,6 +1059,43 @@ mod tests {
         assert!(!crate::api::setup_code_matches("ABCD-EFGH-JKLN", "ABCD-EFGH-JKLM"));
         assert!(!crate::api::setup_code_matches("ABCD-EFGH", "ABCD-EFGH-JKLM"));
         assert!(!crate::api::setup_code_matches("", ""));
+    }
+
+    /// What a failed sign-in writes to the log: the address for fail2ban, never a name typed for no account.
+    #[tokio::test]
+    async fn a_failed_login_logs_no_typed_name() {
+        let (_dir, st) = crate::storage::testutil::storage();
+        st.register_user(&User::new("owner", "the-right-password").unwrap()).unwrap();
+        let app = crate::api::App::new(st.cfg.clone()).unwrap();
+        let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let sink = said.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || Sink(sink.clone()))
+            .finish();
+        let _log = tracing::subscriber::set_default(subscriber);
+        let addr: SocketAddr = "192.0.2.7:4000".parse().unwrap();
+        let try_login = |email: &str, password: &str| {
+            let body = Bytes::from(serde_json::to_vec(&json!({"email": email, "password": password})).unwrap());
+            login(State(app.clone()), ConnectInfo(addr), HeaderMap::new(), body)
+        };
+        assert_eq!(try_login("typed-password-in-name-field", "x").await.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(try_login("owner", "wrong").await.status(), StatusCode::UNAUTHORIZED);
+        let log = String::from_utf8(said.lock().unwrap().clone()).unwrap();
+        assert!(log.contains("no such account, login failed ip: 192.0.2.7"), "{log}");
+        assert!(log.contains("wrong password for: owner, login failed ip: 192.0.2.7"), "{log}");
+        assert!(!log.contains("typed-password-in-name-field"), "{log}");
+    }
+
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
     fn doc(id: &str, name: &str, typ: &str, parent: &str) -> InternalDoc {
