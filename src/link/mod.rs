@@ -859,13 +859,13 @@ pub enum LinkError {
 impl std::fmt::Display for LinkError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::BadAddress(a) => write!(f, "{a:?} is not an address: type the tablet's address, as 192.0.2.10 or 192.0.2.10:22"),
-            Self::NotPrivate => write!(f, "the address is not on a private network: the link reaches tablets on home Wi-Fi or over USB only"),
-            Self::Tailscale => write!(f, "that is a Tailscale address: choose Tailscale to link over it"),
-            Self::Unreachable => write!(f, "the tablet is not reachable: wake it, then try again"),
-            Self::NotDropbear(s) => write!(f, "the address answers with {s}, not the tablet's own SSH server (Tailscale SSH answers on a Tailscale address): use the tablet's Wi-Fi or USB address"),
+            Self::BadAddress(_) => write!(f, "That is not an address: type it as 192.168.1.10."),
+            Self::NotPrivate => write!(f, "That address is not on a private network: use the tablet's Wi-Fi or USB address."),
+            Self::Tailscale => write!(f, "That is a Tailscale address: choose Tailscale."),
+            Self::Unreachable => write!(f, "The tablet is not reachable: wake it, then try again."),
+            Self::NotDropbear(_) => write!(f, "That is not the tablet's own SSH server: use its Wi-Fi or USB address."),
             Self::HostKeyChanged => write!(f, "the tablet answered with another host key than the one pinned at its first link, so nothing was sent: if it was reset or replaced, choose Forget this tablet, then link it again"),
-            Self::NoTablet => write!(f, "no reMarkable answered at that address: check the address and that the tablet is awake, or link over Tailscale or USB"),
+            Self::NoTablet => write!(f, "No reMarkable answered there: check the address and wake the tablet, or link over Tailscale or USB."),
             Self::TailscaleApproval(url) => write!(f, "Tailscale wants you to approve this once: open {url}, approve, then choose Link over Tailscale again"),
             Self::PasswordRefused => write!(f, "Wrong password. Try again."),
             Self::KeyRefused => write!(f, "the tablet did not accept this server's key: link it again"),
@@ -878,13 +878,24 @@ impl std::fmt::Display for LinkError {
             Self::Failing => write!(f, "The tablet's interface keeps failing on its own. Restart the tablet, then try again"),
             Self::Busy => write!(f, "another action runs on this tablet now: wait for it to finish"),
             Self::Dropped => write!(f, "the tablet restarted during this step: it is checked again once it is back"),
-            Self::Refused(why) => write!(f, "refused: {why}"),
+            Self::Refused(why) => write!(f, "{}", sentence(why)),
             Self::Failed(why) => write!(f, "{why}"),
-            Self::NotHome(why) => write!(f, "{why}: link over Tailscale or USB"),
-            Self::CandidateChanged { first, now } if !first.is_empty() && !now.is_empty() => write!(f, "another device answered than at the first Connect a few minutes ago (first {first}, now {now}), so nothing was kept: if the tablet was reset, connect again in 10 minutes; if not, something else answers at that address: link over USB"),
-            Self::CandidateChanged { .. } => write!(f, "another device answered than at the first Connect a few minutes ago, so nothing was kept: if the tablet was reset, connect again in 10 minutes; if not, something else answers at that address: link over USB"),
+            Self::NotHome(why) => write!(f, "{}", sentence(&format!("{why}: link over Tailscale or USB"))),
+            Self::CandidateChanged { first, now } if !first.is_empty() && !now.is_empty() => write!(f, "Another device answered than a few minutes ago ({first}, now {now}), so nothing was kept: if the tablet was reset, try again in 10 minutes."),
+            Self::CandidateChanged { .. } => write!(f, "Another device answered than a few minutes ago, so nothing was kept: if the tablet was reset, try again in 10 minutes."),
         }
     }
+}
+
+/// A reason as the page shows it: one sentence, capitalised, with its full stop.
+fn sentence(why: &str) -> String {
+    let why = why.trim();
+    let mut c = why.chars();
+    let mut s = c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default();
+    if !s.ends_with(['.', '?', '!']) {
+        s.push('.');
+    }
+    s
 }
 
 /// A password, kept out of logs and wiped after use.
@@ -1863,14 +1874,18 @@ impl Links {
         if found.is_empty() {
             return Err(LinkError::Refused(not_resolved(&host)));
         }
-        if !found.iter().all(|a| tailscale(a.ip()) || cfg!(test) && a.ip().is_loopback()) {
-            return Err(LinkError::Refused("that is not a Tailscale address (100.64.0.0/10) or a tailnet name".into()));
+        // a name stands for the node's 100.x address and, often, its Tailscale IPv6 one: the 100.x address is used
+        let found: Vec<SocketAddr> = found.into_iter().filter(|a| !tailscale_v6(a.ip())).collect();
+        if found.is_empty() || !found.iter().all(|a| tailscale(a.ip()) || cfg!(test) && a.ip().is_loopback()) {
+            return Err(LinkError::Refused(NOT_TAILSCALE.into()));
         }
-        // 100.64.0.0/10 is also a carrier's shared address space: a node there is taken only from a server on a tailnet
-        // itself, or by a MagicDNS name, which only the tailnet answers
-        let on_tailnet = found.iter().all(|a| cfg!(test) && a.ip().is_loopback() || tailnet_node(&host, a.ip(), tailnet::route_from(a.ip()), tailnet::has_tailnet_address()));
-        if !on_tailnet {
-            return Err(LinkError::Refused("this server is not on a tailnet itself, so a 100.64.0.0/10 address may be a carrier's, not Tailscale's: type the tablet's full MagicDNS name (as remarkable.example.ts.net), or link over the home network or USB".into()));
+        // 100.64.0.0/10 is also a carrier's shared address space: a typed address is taken from a server on a tailnet
+        // itself, or when the tailnet's own resolver names it; a typed name is the tailnet's, as the owner's DNS gave it
+        let typed_address = host.parse::<IpAddr>().is_ok();
+        let ip = found[0].ip();
+        if typed_address && !(cfg!(test) && ip.is_loopback()) && !address_taken(&host, ip, tailnet::RESOLVER).await {
+            tracing::info!(target: "audit", "tablet link: device {device}: {ip} is not named by the tailnet's resolver");
+            return Err(LinkError::Refused(TYPE_THE_NAME.into()));
         }
         address_tries_left(found[0].ip())?;
         let _held = self.hold(device)?;
@@ -1890,7 +1905,7 @@ impl Links {
             let looked = conn.run(NODE_CHECK, b"").await?;
             if !remarkable_node(&looked.stdout) {
                 tracing::info!(target: "audit", "tablet link: device {device}: the Tailscale node is not a reMarkable; nothing written");
-                return Err(LinkError::Refused("the Tailscale node at that address is not a reMarkable (no reMarkable model, xochitl or /home/root), so nothing was written: check the name in the Tailscale admin console".into()));
+                return Err(LinkError::Refused("that Tailscale node is not a reMarkable, so nothing was written".into()));
             }
             for (command, input) in install_commands(&tag_id, &line) {
                 let out = conn.run(&command, input.as_bytes()).await?;
@@ -1915,7 +1930,7 @@ impl Links {
         }
         .await;
         let Ok((own, host_key)) = started else {
-            return Err(LinkError::Refused("the tablet's own SSH did not start on Tailscale (it needs xovi and developer mode): link over the home network or USB".into()));
+            return Err(LinkError::Refused("the tablet's SSH did not start on Tailscale: it needs xovi and developer mode".into()));
         };
         let old = self.info(device).unwrap_or_default();
         let info = LinkInfo { address: own.clone(), tailnet: own, host_key, owner: old.owner, tag_id: old.tag_id, proven: true, ..LinkInfo::default() };
@@ -3176,10 +3191,10 @@ pub fn usb_network() -> bool {
 }
 
 /// The one answer of a Check before the tablet proved itself, whatever went wrong.
-pub const NOT_PROVEN: &str = "the tablet did not give back the command's secret, so nothing was linked: run the command on the tablet, then choose Check link; if it ran and this repeats, choose Back and Connect for a new command";
+pub const NOT_PROVEN: &str = "the tablet did not prove itself, so nothing was linked: link it again";
 
 /// Why the root password is not sent, and what to do instead.
-pub const PASSWORD_NOT_HERE: &str = "this address is not on your home network, so the password is not sent: link over Tailscale, or cable the tablet to this server's machine";
+pub const PASSWORD_NOT_HERE: &str = "this address is not on your home network: link over Tailscale or USB";
 /// How Tailscale SSH says who it is.
 const TAILSCALE_SSH: &str = "SSH-2.0-Tailscale";
 /// What a Tailscale node is asked before the link writes anything there: its model, and that xochitl and root's home
@@ -3188,7 +3203,7 @@ pub(crate) const NODE_CHECK: &str = "tr -d '\\000' < /proc/device-tree/model 2>/
 
 /// Why a Tailscale name was not linked when it does not resolve on this server.
 pub fn not_resolved(host: &str) -> String {
-    format!("{host} does not resolve on this server: check the full name in the Tailscale admin console (it ends in .ts.net); if it is right, this server (in a container, say) does not use your tailnet's names, so link over the home network or USB")
+    format!("{host} does not resolve here: type the full name from the Tailscale admin console")
 }
 
 /// Whether a node's answer to [`NODE_CHECK`] is a reMarkable's: a reMarkable model, xochitl and root's home.
@@ -3200,11 +3215,34 @@ pub fn remarkable_node(said: &str) -> bool {
 /// Whether `ip`, found for `typed`, is a tailnet node: a Tailscale address, and this server sends to it from a tailnet
 /// address of its own on a machine with a Tailscale interface, or the name is a MagicDNS one (`.ts.net`).
 pub fn tailnet_node(typed: &str, ip: IpAddr, from: Option<IpAddr>, tailnet_interface: bool) -> bool {
-    let magic = typed.trim_end_matches('.').to_ascii_lowercase().ends_with(".ts.net") && typed.parse::<IpAddr>().is_err();
+    let magic = magic_name(typed) && typed.parse::<IpAddr>().is_err();
     tailscale(ip) && (magic || tailnet_interface && from.is_some_and(tailscale))
 }
+
+/// Whether a typed 100.x address is a tailnet node's: this server is on the tailnet itself, or the tailnet's own
+/// resolver (`resolver`, Tailscale's 100.100.100.100) names it with a MagicDNS name, which a carrier's network does not.
+pub async fn address_taken(typed: &str, ip: IpAddr, resolver: SocketAddr) -> bool {
+    tailnet_node(typed, ip, tailnet::route_from(ip), tailnet::has_tailnet_address())
+        || tailscale(ip) && tailnet::reverse_name(ip, resolver).await.as_deref().is_some_and(magic_name)
+}
+
+/// A full MagicDNS name: it ends in `.ts.net`, which only a tailnet answers.
+pub fn magic_name(name: &str) -> bool {
+    let n = name.trim_end_matches('.').to_ascii_lowercase();
+    n.ends_with(".ts.net") && n.len() > ".ts.net".len()
+}
+
+/// Whether an address is in Tailscale's own IPv6 network (fd7a:115c:a1e0::/48).
+pub fn tailscale_v6(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V6(v6) if v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0])
+}
+
+/// A typed 100.x address the tailnet's resolver does not name.
+pub const TYPE_THE_NAME: &str = "Type the tablet's Tailscale name instead.";
+/// An address, or a name, outside Tailscale's.
+pub const NOT_TAILSCALE: &str = "That is not a Tailscale address: type the tablet's Tailscale name.";
 /// Why Tailscale SSH did not let this server in.
-pub const TAILSCALE_NOT_ALLOWED: &str = "Tailscale SSH did not let this server in as root: allow this server's node in the tailnet's SSH rules, or link over the home network, USB or the command";
+pub const TAILSCALE_NOT_ALLOWED: &str = "Tailscale SSH did not let this server in: allow its node as root in the tailnet's SSH rules";
 /// How long a login over Tailscale SSH may wait, as one waiting for an approval does.
 const TAILSCALE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
 
