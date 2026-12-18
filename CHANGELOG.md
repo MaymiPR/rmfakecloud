@@ -420,6 +420,11 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - **Unlink** and linking leave the tablet's `authorized_keys` as it was when the other keys cannot be written whole,
   for example on a full `/home`, instead of replacing it with a shorter file.
 
+- **Link again** works over Wi-Fi with no password: the server uses the link's own key and sends the tablet its newer
+  link software over it. Link software older than this needs the command once. The root password is used only on a
+  server cabled to the tablet over USB, and the command is offered otherwise. An OS image is asked for a second
+  time when the tablet's running version cannot be read.
+
 - **Obsidian** keeps a note's document when the note is renamed or moved in the vault: the document on the
   reMarkable takes the new name or folder with everything written on it, instead of being deleted and sent anew. A
   note deleted in the vault no longer deletes its document for good: a notebook or a document written on goes to

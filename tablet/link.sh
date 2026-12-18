@@ -28,7 +28,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=44
+dispatcher=45
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -352,6 +352,19 @@ case $action in
         else
             echo "homecloud-link proof none"
         fi
+        ;;
+    dispatcher-put)
+        # a newer dispatcher from the server, over this key: the input, at most 256 KiB, with the sha256 given, then
+        # put in this one's place whole (a new file renamed over it; this run keeps reading the old one)
+        case $arg in
+            "" | *[!0-9a-f]*) echo "homecloud-link: dispatcher-put takes the new dispatcher's sha256" >&2; exit 2 ;;
+        esac
+        [ ${#arg} -eq 64 ] && [ -z "$want" ] || { echo "homecloud-link: dispatcher-put takes the new dispatcher's sha256" >&2; exit 2; }
+        self=/home/root/.homecloud/link.sh
+        receive "$self" 262144 "$arg"
+        head -n 1 "$self.homecloud" | grep -q '^#!/bin/sh' || { rm -f "$self.homecloud"; echo "homecloud-link: that is not a dispatcher" >&2; exit 4; }
+        chmod 700 "$self.homecloud" && mv -f "$self.homecloud" "$self" || exit 4
+        echo "homecloud-link dispatcher-put done"
         ;;
     status)
         # the link works: the software version, for the server to check its actions against, this file's, and the
