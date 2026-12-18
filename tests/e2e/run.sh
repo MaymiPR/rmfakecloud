@@ -13,7 +13,7 @@ trap 'kill $PID $FAKE 2>/dev/null || true; rm -rf "$WORK"' EXIT
 PORT=3931
 PID='' FAKE=''
 URL=http://localhost:$PORT
-export JWT_SECRET_KEY=e2e LISTEN_ADDRESS=127.0.0.1 DATADIR="$WORK/data" PORT MQTT_PORT=18931 STORAGE_URL=$URL
+export JWT_SECRET_KEY=e2e-only-key-of-at-least-thirty-two-bytes LISTEN_ADDRESS=127.0.0.1 DATADIR="$WORK/data" PORT MQTT_PORT=18931 STORAGE_URL=$URL
 # a Dropbox app that does not exist: the sign-in round trip is checked up to the provider
 export RM_DROPBOX_APP_KEY=e2e-dropbox-key RM_DROPBOX_APP_SECRET=CHANGE_ME
 # a Paprika of our own, for the Paprika integration's page (ui.py)

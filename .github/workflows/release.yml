@@ -123,7 +123,7 @@ jobs:
 
       - name: The image starts, creates the first user and serves the web ui
         run: |
-          docker run -d --name smoke -p 3000:3000 -e JWT_SECRET_KEY=smoke "$IMAGE:build-$SHA-$ARCH"
+          docker run -d --name smoke -p 3000:3000 "$IMAGE:build-$SHA-$ARCH"
           for _ in $(seq 1 30); do curl -fs http://localhost:3000/health >/dev/null && break; sleep 1; done
           curl -fs http://localhost:3000/health
           # Output is captured before grep -q reads it: piped, grep -q can end the writer early (SIGPIPE) and pipefail

@@ -242,6 +242,11 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Improved
 
+- **The signing key:** the server does not start when `JWT_SECRET_KEY` is the example's `CHANGE_ME` or shorter than
+  32 bytes, and says how to make one; the Helm chart needs a key too. Without `JWT_SECRET_KEY`, the server makes a key
+  once and keeps it in `jwt.key` in the data folder, and never writes it to the log. A server that ran without the
+  key signs everybody out once more after this update, then keeps its logins across restarts.
+
 - **Device page:** Status first, then Model and Device id side by side; the Paired row is gone.
 - **Page templates:** one line points to **Fetch templates** on a linked tablet's page instead of a command; the
   command stays in [INSTALL.md](docs/INSTALL.md#page-templates).
@@ -665,6 +670,10 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - **Obsidian:** nested numbered lists in sent notes are numbered 1., a., i., as the reMarkable numbers them.
 - **Obsidian:** notes are sent to the reMarkable when the data folder is on another disk than the container's
   temporary folder (a Docker volume); a file is copied where it can not be moved there (os error 18).
+- Search reads each page on its own thread within a size and time limit, and a page that cannot be read is not
+  read again at every start. Deleted text on a page is laid out within a fixed budget.
+- An imported `.rmdoc` is checked before anything is stored: one document with a plain id, its files only, and
+  limits on its entries and unpacked size; its files are unpacked to the store one at a time.
 - The fields of signed blob URLs are delimited, and ids are checked.
 
 ## 1.1.0 (2026-12-12)

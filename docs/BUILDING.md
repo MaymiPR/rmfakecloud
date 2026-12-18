@@ -26,8 +26,10 @@ The first line builds the web ui into `ui/dist`; the second builds the server, w
 Run it:
 
 ```sh
-JWT_SECRET_KEY=CHANGE_ME DATADIR=./data target/release/rmfakecloud
+DATADIR=./data target/release/rmfakecloud
 ```
+
+Without `JWT_SECRET_KEY` the server makes a signing key once and keeps it in `./data/jwt.key`.
 
 **Check:** `http://localhost:3000` shows **Create your account**. The account made there administers the server.
 
