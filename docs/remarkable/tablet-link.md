@@ -358,11 +358,25 @@ time:
 
 - **Back up now** runs `backup-size`, then `backup`, which flushes what the interface wrote and sends
   `.local/share/remarkable/xochitl` and `.config/remarkable/xochitl.conf` as one tar. The interface keeps running.
-  The server writes it as it comes to `tablets/<device>/backups/<time>Z.tar`, at most a quarter more than
-  `backup-size` said plus 64 MiB, and keeps it only once it reads back whole. From dispatcher 40 the tablet sends its settings without their `[wifinetworks]` section, as
+  The server writes it as it comes to `tablets/<device>/backups/<time>Z.tar`, at most a quarter more than the
+  `used` that `backup-size` said plus 64 MiB, never more than the tablet's storage (`used` and `free` together) plus
+  64 MiB, nor 64 GB; a tablet that says neither gets no backup. It starts only with room on the server's disk for
+  what the tablet said and `RM_DISK_FLOOR_MB` left free, and stops once the disk is down to that floor. It is kept
+  only once it reads back whole, a check that writes no second copy. A put back starts only with room for the stream
+  it sends and the floor. From dispatcher 40 the tablet sends its settings without their `[wifinetworks]` section, as
   `.homecloud/send/xochitl.conf`, so the Wi-Fi passwords stay on the tablet. A backup still holds the cloud token,
   so it is readable by the server alone (0600, in a 0700 folder), like the link's key. **Download** gives a copy once confirmed: the confirmation says it holds the
   tablet's cloud token, and the server sends it only with `?confirmed=token`.
+- A backup is the account's that made or loaded it: the server writes the account and the host key of the tablet
+  linked then beside it, in `<time>Z.tar.owner`, and lists, downloads, puts back and deletes it only for that
+  account, whatever tablet is linked under the id. A backup whose host key is not the one pinned now (the tablet was
+  reset or replaced) is listed with a note, downloads as usual, and **Put back** asks a second time, naming that.
+- Backups kept before these records become, when the server starts, the account's that has the device in its
+  device list. When no account or more than one has it, they stay on disk, no page shows them, and the log says so.
+  To claim them, an administrator makes their own account the only one with the device (pair the tablet with it, and
+  remove the device from any other account's **Devices**), then restarts the server.
+- **Load a backup** takes a file up to 64 GB, and like every upload to a tablet it stops when the server's disk
+  falls below `RM_DISK_FLOOR_MB` free.
 - **Put back** asks first, saying that documents changed since the backup go back to how they were then. It runs
   `restore SIZE SHA256` (dispatcher 31) with a tar the server makes from the backup: only its folders and files
   under the documents folder, and its settings as a copy for **Settings**
@@ -520,6 +534,7 @@ Vellum's output comes back as it is, and its last line says Vellum's exit code a
 | `tablets/<device>/id_ed25519.pub` | Its public half |
 | `tablets/<device>/link.json` | The address, the pinned host key, when it was linked and the tablet's software version |
 | `tablets/<device>/backups/` | The tablet's backups, readable by the server alone |
+| `tablets/<device>/backups/<time>Z.tar.owner` | Whose the backup is: the account that made or loaded it and the host key of the tablet it came from |
 | `tablets/new-<id>/` | A tablet added and not paired yet, with who added it and the pairing code it waits for; it becomes `tablets/<device>/` when the tablet pairs with that code |
 
 The password is never written or logged. The log has one audit line for each action: who, which device, which action

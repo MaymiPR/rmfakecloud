@@ -76,8 +76,10 @@ export default function TabletBackups({ device, name, canRestore, busy, unlinked
   const backUp = () => { setSeen("running"); start(apiService.backupTablet(device)); };
   const putBack = async (b) => {
     if (!await confirm({ title: "Put back this backup?", text: `Puts the documents from ${when(b.name)} back on ${name} and restarts its interface. Documents changed since this backup go back to how they were then; the newer copies are kept on the tablet for 30 days and can be taken back here. Documents made since stay. Its settings come back as a copy under Settings.`, action: "Put back and restart", danger: true })) return;
+    // a backup of the tablet before a reset or a replacement: said once more, by name
+    if (b.otherTablet && !await confirm({ title: "Put back a backup from before a reset?", text: `This backup was made before ${name} was reset or replaced. Its documents and settings go onto the tablet linked now.`, action: "Put it back", danger: true })) return;
     setSeen("running");
-    start(apiService.restoreTabletBackup(device, b.name));
+    start(apiService.restoreTabletBackup(device, b.name, b.otherTablet));
   };
   const cancel = () => apiService.cancelTabletBackup(device).then(setList).catch((e) => toast.error(reason(e)));
   // a backup downloaded before, loaded back: the server checks it as it checks its own before listing it
@@ -129,7 +131,7 @@ export default function TabletBackups({ device, name, canRestore, busy, unlinked
           <ul className="backup-list">
             {backups.map((b) => (
               <li key={b.name}>
-                <span><strong>{when(b.name)}</strong><small>{mb(b.size)}</small></span>
+                <span><strong>{when(b.name)}</strong><small>{mb(b.size)}{b.otherTablet && ", made before this tablet was reset or replaced"}</small></span>
                 <a className="btn quiet" href={`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/backups/${b.name}`} download
                   onClick={async (e) => {
                     e.preventDefault();
