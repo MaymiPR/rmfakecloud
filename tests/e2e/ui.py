@@ -225,7 +225,7 @@ with sync_playwright() as p:
             break
         page.wait_for_timeout(250)
     check(any(e["id"] == nb for e in tree.get("Trash") or []) and any(e["name"] == "Typed in the browser" and e["id"] != nb for e in tree["Entries"]),
-          "a replace uploads the new copy and moves the old document to the trash")
+          "a replace uploads the new copy and moves the old document to the trash: %s" % {k: [(e.get("id", "")[:8], e.get("name")) for e in tree.get(k) or []] for k in ("Entries", "Trash")})
     page.goto(base + "/trash")
     row_action("Typed in the browser", "Delete forever")
     page.locator("dialog").get_by_role("button", name="Delete forever").click()
