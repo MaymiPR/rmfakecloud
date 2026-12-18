@@ -1303,7 +1303,7 @@ async fn integration_message(State(app): State<S>, d: Device, Path(integration):
     tracing::info!("the reMarkable shared a page to the {} integration with the fields: {}; data keys: {}", cfg.provider, seen.join(", "), if keys.is_empty() { "none".to_string() } else { keys.join(", ") });
     let Some(attachment) = attachment else { return bad_req("no attachment") };
     // the screenshot is forwarded as png, whatever (decodable) image the tablet sent
-    let png = match image::load_from_memory(&attachment) {
+    let png = match decode_page(&attachment) {
         Ok(img) => {
             let mut out = std::io::Cursor::new(Vec::new());
             if img.write_to(&mut out, image::ImageFormat::Png).is_err() {
@@ -1323,6 +1323,21 @@ async fn integration_message(State(app): State<S>, d: Device, Path(integration):
             bad_req("unable to send the message")
         }
     }
+}
+
+/// The largest side of a page image the tablet shares; its screens are under 2200 pixels.
+const PAGE_SIDE: u32 = 8192;
+
+/// A page image the tablet shared, decoded within limits: a file that says it is larger, or needs more memory, is
+/// refused before anything is allocated for it.
+fn decode_page(data: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(PAGE_SIDE);
+    limits.max_image_height = Some(PAGE_SIDE);
+    limits.max_alloc = Some(PAGE_SIDE as u64 * PAGE_SIDE as u64 * 4);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()?;
+    reader.limits(limits);
+    reader.decode()
 }
 
 async fn integration_calendar(State(app): State<S>, d: Device, Path(integration): Path<String>) -> Response {
@@ -1474,6 +1489,33 @@ mod tests {
         assert_eq!(new_device(State(app.clone()), body).await.status(), StatusCode::OK);
         assert_eq!(app.links.info("tablet1").unwrap().host_key, "alice's", "alice's link is still hers");
         assert!(app.links.info(&new).is_some(), "the new link waits for its own tablet");
+    /// A shared page whose image says it is huge is refused without decoding it; a real page decodes.
+    #[test]
+    fn a_page_image_is_decoded_within_limits() {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut c = !0u32;
+            for &b in data {
+                c ^= b as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+                }
+            }
+            !c
+        }
+        let mut png = Vec::new();
+        image::DynamicImage::new_luma8(1404, 1872).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        assert!(decode_page(&png).is_ok());
+        // the same file with its header saying a larger size, its checksum made right again: refused by the limits,
+        // also where the decoder's own default (512 MB) would have allocated for it
+        for side in [9_000u32, 100_000] {
+            let mut huge = png.clone();
+            huge[16..20].copy_from_slice(&side.to_be_bytes());
+            huge[20..24].copy_from_slice(&side.to_be_bytes());
+            let crc = crc32(&huge[12..29]);
+            huge[29..33].copy_from_slice(&crc.to_be_bytes());
+            assert!(matches!(decode_page(&huge), Err(image::ImageError::Limits(_))), "{side}");
+        }
+        assert!(decode_page(b"not an image").is_err());
     }
 
     /// The web ui's pages under /integrations/ are pages, not the reMarkable's API: only what is under
