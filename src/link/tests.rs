@@ -2682,17 +2682,26 @@ async fn the_os_tools_go_through_the_link_and_name_the_image_they_take() {
     let upload = data.path().join("image");
     let name = "remarkable-production-image-3.30.0.1-chiappa-public.swu";
     std::fs::write(&upload, b"made up image").unwrap();
-    assert!(matches!(links.os_install_start(DEVICE, "image.swu", upload.clone()), Err(LinkError::Refused(_))));
+    assert!(matches!(links.os_install_start(DEVICE, "image.swu", upload.clone(), false), Err(LinkError::Refused(_))));
     assert!(!upload.exists(), "a refused upload is not kept");
     // an image is read before it is sent: it starts with a sw-description that gives the version its name says
     std::fs::write(&upload, b"made up image").unwrap();
-    assert!(matches!(links.os_install_start(DEVICE, name, upload.clone()), Err(LinkError::Refused(e)) if e.contains("sw-description")));
+    assert!(matches!(links.os_install_start(DEVICE, name, upload.clone(), false), Err(LinkError::Refused(e)) if e.contains("sw-description")));
     std::fs::write(&upload, swu("software = { version = \"3.29.1.0\"; hardware-compatibility: [ \"1.0\" ]; };")).unwrap();
-    assert!(matches!(links.os_install_start(DEVICE, name, upload.clone()), Err(LinkError::Refused(e)) if e.contains("not 3.30.0.1")));
+    assert!(matches!(links.os_install_start(DEVICE, name, upload.clone(), false), Err(LinkError::Refused(e)) if e.contains("not 3.30.0.1")));
     assert!(!upload.exists());
     let image = swu("software =\n{\n    version = \"3.30.0.1\";\n    chiappa = {\n        hardware-compatibility: [ \"1.0\", \"#RE:^2\\.[0-9]$\" ];\n    };\n};\n");
     std::fs::write(&upload, &image).unwrap();
-    assert_eq!(links.os_install_start(DEVICE, name, upload.clone()).unwrap(), "3.30.0.1");
+    // an image older than the running 3.29.1.0 only with the downgrade confirmed on its own
+    let old_name = "remarkable-production-image-3.29.0.9-chiappa-public.swu";
+    std::fs::write(&upload, swu("software =\n{\n    version = \"3.29.0.9\";\n    chiappa = {\n        hardware-compatibility: [ \"1.0\" ];\n    };\n};\n")).unwrap();
+    assert!(matches!(links.os_install_start(DEVICE, old_name, upload.clone(), false), Err(LinkError::Refused(e)) if e.contains("older than 3.29.1.0")));
+    assert!(!upload.exists());
+    for (a, b, is) in [("3.29.0.9", "3.29.1.0", true), ("3.29.1.0", "3.29.1.0", false), ("3.30.0.1", "3.29.1.0", false), ("3.9.0.0", "3.10.0.0", true), ("x", "3.29.1.0", false), ("3.29.0.9", "", false)] {
+        assert_eq!(super::os::older(a, b), is, "{a} {b}");
+    }
+    std::fs::write(&upload, &image).unwrap();
+    assert_eq!(links.os_install_start(DEVICE, name, upload.clone(), false).unwrap(), "3.30.0.1");
     for _ in 0..100 {
         if links.os_state(DEVICE).await.ok().and_then(|s| s["job"]["ended"].as_str().map(str::to_string)).is_some_and(|e| !e.is_empty()) {
             break;
