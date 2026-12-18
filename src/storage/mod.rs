@@ -432,8 +432,11 @@ impl Storage {
         Ok(())
     }
 
+    /// The lock of an account's profile, keyed on the account's current name in lower case: a former name, or the
+    /// name in other letters (one folder on a file system that ignores case), finds the same lock.
     fn profile_lock(&self, uid: &str) -> Arc<Mutex<()>> {
-        self.profile_locks.lock().unwrap().entry(uid.to_string()).or_default().clone()
+        let key = self.current_uid(uid).to_lowercase();
+        self.profile_locks.lock().unwrap().entry(key).or_default().clone()
     }
 
     pub fn update_user(&self, u: &User) -> Result<()> {
@@ -446,14 +449,25 @@ impl Storage {
     }
 
     /// Reads the account's profile, changes it with `change` and writes it, while no other change of that profile
-    /// runs: what another change wrote meanwhile is kept. Nothing is written when `change` fails.
+    /// runs: what another change wrote meanwhile is kept. Nothing is written when `change` fails. Every change of a
+    /// profile goes through here (or [`Storage::modify_user_or`]); `update_user` is for a profile made new.
     pub fn modify_user<T>(&self, uid: &str, change: impl FnOnce(&mut User) -> Result<T>) -> Result<T> {
+        self.modify_user_or(uid, change)?
+    }
+
+    /// As [`Storage::modify_user`], for a change that may refuse with its own error `E`: then nothing is written and
+    /// the refusal comes back inside. The outer error is a profile that could not be read or written.
+    pub fn modify_user_or<T, E>(&self, uid: &str, change: impl FnOnce(&mut User) -> std::result::Result<T, E>) -> Result<std::result::Result<T, E>> {
         let lock = self.profile_lock(uid);
         let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut user = self.get_user(uid)?;
-        let out = change(&mut user)?;
-        self.write_user(&user)?;
-        Ok(out)
+        match change(&mut user) {
+            Ok(out) => {
+                self.write_user(&user)?;
+                Ok(Ok(out))
+            }
+            Err(refused) => Ok(Err(refused)),
+        }
     }
 
     fn write_user(&self, u: &User) -> Result<()> {
@@ -474,6 +488,12 @@ impl Storage {
         if new.is_empty() || new.len() > 64 || new.starts_with('.') || sanitize_uid(new) != new {
             bail!("that user name can not be used");
         }
+        // the profile is changed under the locks of both names (one lock for a change of letter case only), taken in
+        // one order so two renames can not wait on each other
+        let (a, b) = (self.profile_lock(old), self.profile_lock(new));
+        let (first, second) = if Arc::ptr_eq(&a, &b) { (a, None) } else if self.current_uid(old).to_lowercase() < new.to_lowercase() { (a, Some(b)) } else { (b, Some(a)) };
+        let _held = first.lock().unwrap_or_else(|e| e.into_inner());
+        let _held_too = second.as_ref().map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
         let mut user = self.get_user(old)?;
         let old = user.id.clone();
         let (from, to) = (self.user_path(&old)?, self.user_path(new)?);
@@ -489,7 +509,7 @@ impl Storage {
         std::fs::rename(&from, &to)?;
         user.id = new.to_string();
         user.updated_at = chrono::Utc::now().fixed_offset();
-        if let Err(e) = self.update_user(&user) {
+        if let Err(e) = self.write_user(&user) {
             // do not leave a folder whose profile names somebody else
             let _ = std::fs::rename(&to, &from);
             return Err(e);
@@ -685,6 +705,57 @@ pub(crate) mod testutil {
 
 #[cfg(test)]
 mod tests {
+    /// One profile has one lock, however its name is written: in other letters (one folder where the file system
+    /// ignores case) or by a former name after a rename; a change made meanwhile stays through the rename.
+    #[test]
+    fn a_profile_has_one_lock_by_any_of_its_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let st = super::Storage::new(std::sync::Arc::new(cfg)).unwrap();
+        st.update_user(&crate::user::User::new("alice", "CHANGE_ME").unwrap()).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&st.profile_lock("alice"), &st.profile_lock("ALICE")));
+        assert!(!std::sync::Arc::ptr_eq(&st.profile_lock("alice"), &st.profile_lock("bob")));
+        st.modify_user("alice", |u| {
+            u.revoke_device("tablet1");
+            Ok(())
+        })
+        .unwrap();
+        st.rename_user("alice", "alicia").unwrap();
+        assert!(std::sync::Arc::ptr_eq(&st.profile_lock("alice"), &st.profile_lock("Alicia")), "the former name finds the new name's lock");
+        let u = st.get_user("alicia").unwrap();
+        assert!(u.revoked_devices.contains_key("tablet1"), "the unpair stays through the rename");
+        // a rename back takes the two locks in the same order, and is not held up by them
+        st.rename_user("alicia", "alice").unwrap();
+        assert!(st.get_user("alice").unwrap().revoked_devices.contains_key("tablet1"));
+    }
+
+    /// Every change of a stored profile reads it, changes it and writes it under its lock: outside the tests only the
+    /// command line, a process of its own that makes or replaces an account, writes a profile with `update_user`.
+    #[test]
+    fn every_profile_change_takes_the_lock() {
+        let mut found = Vec::new();
+        let mut stack = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                let name = p.file_name().unwrap().to_string_lossy().to_string();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if name.ends_with(".rs") && !name.ends_with("tests.rs") && !name.ends_with("_test.rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    let code = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+                    let code = code.split("#[cfg(test)]\nmod ").next().unwrap();
+                    for (n, line) in code.lines().enumerate() {
+                        if line.contains(".update_user(") {
+                            found.push(format!("{}:{}", p.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap().display(), n + 1));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found.len() == 1 && found[0].replace('\\', "/").trim_start_matches('/').starts_with("src/cli.rs:"), "a profile written without its lock: {found:?}");
+    }
     use super::testutil::storage;
     use super::*;
 

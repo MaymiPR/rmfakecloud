@@ -94,11 +94,11 @@ impl App {
         // a provider that replaces refresh tokens as they are used (Microsoft): keep the newest in the profile
         let saver = st.clone();
         crate::integrations::cloud::on_new_refresh_token(move |uid, id, token| {
-            let saved = saver.get_user(uid).and_then(|mut u| {
+            let saved = saver.modify_user(uid, |u| {
                 if let Some(i) = u.integrations.iter_mut().find(|i| i.id == id) {
                     i.refreshtoken = token.to_string();
                 }
-                saver.update_user(&u)
+                Ok(())
             });
             if let Err(e) = saved {
                 tracing::error!("cannot keep the new refresh token of {uid}: {e}");

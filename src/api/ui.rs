@@ -867,14 +867,15 @@ async fn update_user(State(app): State<S>, a: Admin, body: Bytes) -> Response {
         tracing::info!("user {} is now named {new_id}", req.userid);
         userid = new_id.to_string();
     }
-    // an admin can not demote themselves, so there is always one left
-    if req.is_admin == Some(false) && app.st.current_uid(&userid) == a.0.uid {
-        return bad_req("you can not remove your own admin role");
-    }
-    let ended = app.st.modify_user(&userid, |user| {
+    let ended = app.st.modify_user_or(&userid, |user| {
+        // an admin can not demote themselves, so there is always one left: the profile as loaded says whose it is,
+        // whatever the spelling of the name asked for
+        if req.is_admin == Some(false) && user.id == a.0.uid {
+            return Err(bad_req("you can not remove your own admin role"));
+        }
         let mut ended = false;
         if !req.newpassword.is_empty() {
-            user.set_password(&req.newpassword)?;
+            user.set_password(&req.newpassword).map_err(err500)?;
             // a password set by an administrator signs the account out everywhere
             ended = true;
         }
@@ -893,12 +894,13 @@ async fn update_user(State(app): State<S>, a: Admin, body: Bytes) -> Response {
         Ok((ended, user.id.clone()))
     });
     match ended {
-        Ok((ended, uid)) => {
+        Ok(Ok((ended, uid))) => {
             if ended {
                 close_web_mqtt(&app, &uid);
             }
             status(StatusCode::ACCEPTED)
         }
+        Ok(Err(refused)) => refused,
         Err(e) => err500(e),
     }
 }
@@ -947,6 +949,13 @@ fn load_user(app: &S, web: &Web) -> Result<User, Response> {
     app.st.get_user(&web.uid).map_err(|_| status(StatusCode::UNAUTHORIZED))
 }
 
+/// Changes the signed in account's profile under its lock (see [`crate::storage::Storage::modify_user`]); a change
+/// that answers with its own response writes nothing.
+fn edit_user<T>(app: &S, web: &Web, change: impl FnOnce(&mut User) -> Result<T, Response>) -> Result<T, Response> {
+    load_user(app, web)?;
+    app.st.modify_user_or(&web.uid, change).map_err(err500)?
+}
+
 async fn list_integrations(State(app): State<S>, web: Web) -> Response {
     match load_user(&app, &web) {
         Ok(u) => Json(u.integrations.iter().map(|i| i.to_ui_json()).collect::<Vec<_>>()).into_response(),
@@ -980,14 +989,12 @@ async fn create_integration(State(app): State<S>, web: Web, body: Bytes) -> Resp
             return bad_req(e);
         }
     }
-    let mut user = match load_user(&app, &web) {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
-    user.integrations.push(int.clone());
-    match app.st.update_user(&user) {
+    match edit_user(&app, &web, |user| {
+        user.integrations.push(int.clone());
+        Ok(())
+    }) {
         Ok(()) => Json(int.to_ui_json()).into_response(),
-        Err(e) => err500(e),
+        Err(r) => r,
     }
 }
 
@@ -1010,57 +1017,57 @@ async fn update_integration(State(app): State<S>, web: Web, Path(intid): Path<St
     if int.provider == integrations::LOCALFS {
         return warn_localfs(&int);
     }
-    let mut user = match load_user(&app, &web) {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
     let intid = sanitize(&intid);
-    let Some(slot) = user.integrations.iter_mut().find(|i| i.id == intid) else { return status(StatusCode::NOT_FOUND) };
-    // an existing local directory integration can not be repointed from the ui either
-    if slot.provider == integrations::LOCALFS {
-        return warn_localfs(&int);
-    }
-    int.id = slot.id.clone();
-    // a connected account keeps its tokens: the web ui never sees them
-    if integrations::cloud::Kind::of(&slot.provider).is_some() {
-        int.provider = slot.provider.clone();
-        int.refreshtoken = std::mem::take(&mut slot.refreshtoken);
-        int.accesstoken = std::mem::take(&mut slot.accesstoken);
-        integrations::cloud::forget(&web.uid, &int.id);
-    }
-    // the web ui never has a password or token: an empty one keeps the saved one
-    if integrations::cloud::Kind::of(&slot.provider).is_none() {
-        if let Err(e) = int.keep_secrets_of(slot) {
-            return bad_req(e);
+    let saved = edit_user(&app, &web, |user| {
+        let Some(slot) = user.integrations.iter_mut().find(|i| i.id == intid) else { return Err(status(StatusCode::NOT_FOUND)) };
+        // an existing local directory integration can not be repointed from the ui either
+        if slot.provider == integrations::LOCALFS {
+            return Err(warn_localfs(&int));
         }
-    }
-    if int.provider == integrations::SMB {
-        if let Err(e) = crate::smb::validate(&int) {
-            return bad_req(e);
+        int.id = slot.id.clone();
+        // a connected account keeps its tokens: the web ui never sees them
+        if integrations::cloud::Kind::of(&slot.provider).is_some() {
+            int.provider = slot.provider.clone();
+            int.refreshtoken = std::mem::take(&mut slot.refreshtoken);
+            int.accesstoken = std::mem::take(&mut slot.accesstoken);
+            integrations::cloud::forget(&web.uid, &int.id);
         }
-    }
-    *slot = int.clone();
-    match app.st.update_user(&user) {
-        Ok(()) => Json(int.to_ui_json()).into_response(),
-        Err(e) => err500(e),
+        // the web ui never has a password or token: an empty one keeps the saved one
+        if integrations::cloud::Kind::of(&slot.provider).is_none() {
+            if let Err(e) = int.keep_secrets_of(slot) {
+                return Err(bad_req(e));
+            }
+        }
+        if int.provider == integrations::SMB {
+            if let Err(e) = crate::smb::validate(&int) {
+                return Err(bad_req(e));
+            }
+        }
+        *slot = int.clone();
+        Ok(int.to_ui_json())
+    });
+    match saved {
+        Ok(json) => Json(json).into_response(),
+        Err(r) => r,
     }
 }
 
 async fn delete_integration(State(app): State<S>, web: Web, Path(intid): Path<String>) -> Response {
-    let mut user = match load_user(&app, &web) {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
     let intid = sanitize(&intid);
-    let before = user.integrations.len();
-    user.integrations.retain(|i| i.id != intid);
-    if user.integrations.len() == before {
-        return status(StatusCode::NOT_FOUND);
-    }
-    integrations::cloud::forget(&web.uid, &intid);
-    match app.st.update_user(&user) {
-        Ok(()) => status(StatusCode::ACCEPTED),
-        Err(e) => err500(e),
+    let removed = edit_user(&app, &web, |user| {
+        let before = user.integrations.len();
+        user.integrations.retain(|i| i.id != intid);
+        if user.integrations.len() == before {
+            return Err(status(StatusCode::NOT_FOUND));
+        }
+        Ok(())
+    });
+    match removed {
+        Ok(()) => {
+            integrations::cloud::forget(&web.uid, &intid);
+            status(StatusCode::ACCEPTED)
+        }
+        Err(r) => r,
     }
 }
 
@@ -1202,6 +1209,14 @@ mod tests {
         assert!(closed(&mut web), "an administrator's change closes it too");
         assert!(!closed(&mut tablet));
         assert!(login("a-third-test-password").await.unwrap().status().is_success());
+        // the last administrator can not demote themselves, also by their name in other letters (one folder where the
+        // file system ignores case): the profile as loaded says whose it is
+        let token = login("a-third-test-password").await.unwrap().text().await.unwrap();
+        for name in ["owner", "OWNER", "Owner"] {
+            let r = http.put(format!("{base}/ui/api/users")).bearer_auth(&token).json(&json!({"userid": name, "isAdmin": false})).send().await.unwrap();
+            assert_ne!(r.status(), StatusCode::ACCEPTED, "{name}");
+            assert!(app.st.get_user("owner").unwrap().is_admin, "{name}: still an administrator");
+        }
     }
 
     /// A web upload is held to the size cap, counted over all its files, and to the disk floor; a refused one leaves

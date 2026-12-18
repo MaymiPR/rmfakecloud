@@ -135,24 +135,27 @@ async fn callback(State(app): State<S>, headers: HeaderMap, Query(q): Query<Hash
         Err(e) => return failed(&e.to_string()),
     };
     let Some(refresh) = tokens.refresh else { return failed("the provider gave no lasting access; remove the app's access in your account and connect again") };
-    let mut user = match app.st.get_user(&st.uid) {
-        Ok(u) => u,
-        Err(_) => return failed("the account is gone"),
-    };
-    let id = if let Some(slot) = user.integrations.iter_mut().find(|i| !integration.is_empty() && i.id == integration) {
-        slot.refreshtoken = refresh;
-        slot.accesstoken.clear();
-        slot.id.clone()
-    } else {
-        let int = IntegrationConfig { id: uuid::Uuid::new_v4().to_string(), provider: kind.provider().into(), name: st.name.clone(), refreshtoken: refresh, ..Default::default() };
-        let id = int.id.clone();
-        user.integrations.push(int);
-        id
-    };
-    cloud::forget(&st.uid, &id);
-    if let Err(e) = app.st.update_user(&user) {
-        tracing::error!("{e}");
-        return failed("the account could not be saved");
+    if app.st.get_user(&st.uid).is_err() {
+        return failed("the account is gone");
+    }
+    let saved = app.st.modify_user(&st.uid, |user| {
+        Ok(if let Some(slot) = user.integrations.iter_mut().find(|i| !integration.is_empty() && i.id == integration) {
+            slot.refreshtoken = refresh;
+            slot.accesstoken.clear();
+            slot.id.clone()
+        } else {
+            let int = IntegrationConfig { id: uuid::Uuid::new_v4().to_string(), provider: kind.provider().into(), name: st.name.clone(), refreshtoken: refresh, ..Default::default() };
+            let id = int.id.clone();
+            user.integrations.push(int);
+            id
+        })
+    });
+    match saved {
+        Ok(id) => cloud::forget(&st.uid, &id),
+        Err(e) => {
+            tracing::error!("{e}");
+            return failed("the account could not be saved");
+        }
     }
     tracing::info!("[ui] {} connected {} as {:?}", st.uid, kind.provider(), st.name);
     back(&format!("connected={}", urlencoding::encode(&st.name)))
