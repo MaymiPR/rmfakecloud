@@ -53,7 +53,12 @@ pub struct Config {
     pub trust_proxy: bool,
     /// The addresses (and networks) a forwarded client address is taken from when `trust_proxy` is on.
     pub trusted_proxies: Vec<(std::net::IpAddr, u8)>,
+    /// `RM_HOME_NETWORKS`: the home networks a tablet is linked on with its root password, where the server cannot
+    /// see them itself (in a container); empty when not set.
+    pub home_networks: Vec<(std::net::IpAddr, u8)>,
     pub mqtt_port: String,
+    /// `MQTT_LISTEN_ADDRESS`: where MQTT listens when it is set; see [`Config::mqtt_address`].
+    pub mqtt_listen_address: Option<std::net::IpAddr>,
     pub ice_servers: Vec<Value>,
     pub hash_schema_version: String,
     /// The recipient that "Send by email" on the reMarkable writes into the user's Obsidian vault instead of mailing.
@@ -80,14 +85,32 @@ const LOOPBACK: &str = "127.0.0.0/8, ::1";
 /// `RM_TRUSTED_PROXIES`: addresses and networks (`192.0.2.7`, `198.51.100.0/24`, `2001:db8::/32`), separated by
 /// commas or spaces; empty means this machine only.
 fn proxies(list: &str) -> Result<Vec<(std::net::IpAddr, u8)>> {
-    let list = if list.trim().is_empty() { LOOPBACK } else { list };
+    networks("RM_TRUSTED_PROXIES", if list.trim().is_empty() { LOOPBACK } else { list })
+}
+
+/// Addresses and networks (`192.0.2.7`, `198.51.100.0/24`, `2001:db8::/32`), separated by commas or spaces; `name` is
+/// the setting's, for the error.
+fn networks(name: &str, list: &str) -> Result<Vec<(std::net::IpAddr, u8)>> {
     list.split([',', ' ']).map(str::trim).filter(|s| !s.is_empty()).map(|item| {
         let (ip, bits) = item.split_once('/').unwrap_or((item, ""));
-        let ip: std::net::IpAddr = ip.parse().with_context(|| format!("RM_TRUSTED_PROXIES: {item:?} is not an address"))?;
+        let ip: std::net::IpAddr = ip.parse().with_context(|| format!("{name}: {item:?} is not an address"))?;
         let max = if ip.is_ipv4() { 32 } else { 128 };
-        let bits = if bits.is_empty() { max } else { bits.parse::<u8>().ok().filter(|b| *b <= max).with_context(|| format!("RM_TRUSTED_PROXIES: {item:?} has no valid prefix length"))? };
-        Ok((ip, bits))
+        let bits = if bits.is_empty() { max } else { bits.parse::<u8>().ok().filter(|b| *b <= max).with_context(|| format!("{name}: {item:?} has no valid prefix length"))? };
+        Ok((ip.to_canonical(), bits))
     }).collect()
+}
+
+/// `RM_HOME_NETWORKS`: only private networks, as the root password goes only there.
+fn home_networks(list: &str) -> Result<Vec<(std::net::IpAddr, u8)>> {
+    let nets = networks("RM_HOME_NETWORKS", list)?;
+    for (ip, bits) in &nets {
+        let private = match ip {
+            std::net::IpAddr::V4(v4) => (v4.is_private() || v4.is_link_local()) && *bits >= 8,
+            std::net::IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00 && *bits >= 7,
+        };
+        anyhow::ensure!(private, "RM_HOME_NETWORKS: {ip}/{bits} is not a private home network (as 192.168.1.0/24)");
+    }
+    Ok(nets)
 }
 
 fn in_network(ip: std::net::IpAddr, (net, bits): (std::net::IpAddr, u8)) -> bool {
@@ -224,7 +247,26 @@ fn listen_address(v: &str) -> Result<std::net::IpAddr> {
     }
 }
 
+/// `MQTT_LISTEN_ADDRESS`: none when it is empty.
+fn mqtt_listen_address(v: &str) -> Result<Option<std::net::IpAddr>> {
+    match v.trim() {
+        "" => Ok(None),
+        a => a.parse().map(Some).with_context(|| format!("invalid MQTT_LISTEN_ADDRESS {a:?}")),
+    }
+}
+
 impl Config {
+    /// Where MQTT listens: `MQTT_LISTEN_ADDRESS` when it is set; else, with TLS, the HTTP listener's address, and
+    /// without TLS only this machine (loopback), since plain MQTT carries the tablet's token readable.
+    pub fn mqtt_address(&self, tls: bool) -> std::net::IpAddr {
+        match self.mqtt_listen_address {
+            Some(a) => a,
+            None if tls => self.listen_address,
+            None if self.listen_address.is_ipv6() => std::net::Ipv6Addr::LOCALHOST.into(),
+            None => std::net::Ipv4Addr::LOCALHOST.into(),
+        }
+    }
+
     pub fn from_env() -> Result<Config> {
         let data_dir = match env("DATADIR") {
             d if !d.is_empty() => PathBuf::from(d),
@@ -347,7 +389,9 @@ impl Config {
             first_account_needs_code: true,
             trust_proxy: env_bool("RM_TRUST_PROXY"),
             trusted_proxies: proxies(&env("RM_TRUSTED_PROXIES"))?,
+            home_networks: home_networks(&env("RM_HOME_NETWORKS"))?,
             mqtt_port,
+            mqtt_listen_address: mqtt_listen_address(&env("MQTT_LISTEN_ADDRESS"))?,
             listen_address,
             ice_servers,
             hash_schema_version,
@@ -445,12 +489,15 @@ General:
 	RM_LOGFILE	Write logs to file
 	RM_HTTPS_COOKIE Send auth cookie only via https
 	RM_TRUST_PROXY	Take the client's address from X-Forwarded-For/X-Real-IP set by a trusted proxy
-	RM_TRUSTED_PROXIES	The proxies' addresses or networks, comma separated (default: this machine and the private networks)
+	RM_TRUSTED_PROXIES	The proxies' addresses or networks, comma separated (default: this machine only)
+	RM_HOME_NETWORKS	The home networks a tablet is linked on with its root password, comma separated (as 192.168.1.0/24)
 	HASH_SCHEMA_VERSION	Hash tree schema version: "3" or "4" (default: 3)
 	OPEN_REGISTRATION	Allow registration (from localhost only)
 
 MQTT (for screenshare):
 	MQTT_PORT	MQTT TCP port (default: 8883)
+	MQTT_LISTEN_ADDRESS	Address MQTT listens on (default: LISTEN_ADDRESS with TLS_CERT and TLS_KEY,
+			else 127.0.0.1, this machine only, since plain MQTT carries the tablet's token readable)
 	ICE_SERVERS	ICE servers for WebRTC (JSON array format)
 			Example: [{{"urls":["stun:stun.l.google.com:19302"]}}]
 			With auth: [{{"urls":["turn:server:port"],"username":"user","credential":"pass"}}]
@@ -510,7 +557,9 @@ impl Config {
             first_account_needs_code: false,
             trust_proxy: false,
             trusted_proxies: Vec::new(),
+            home_networks: Vec::new(),
             mqtt_port: String::new(),
+            mqtt_listen_address: None,
             listen_address: std::net::Ipv4Addr::LOCALHOST.into(),
             ice_servers: Vec::new(),
             hash_schema_version: "3".into(),
@@ -575,6 +624,19 @@ mod tests {
     }
 
     #[test]
+    fn the_home_networks_are_private_networks_only() {
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        assert_eq!(home_networks("").unwrap(), vec![]);
+        let nets = home_networks("10.0.0.0/8, fd12:3456::/64 172.16.0.0/12").unwrap();
+        assert_eq!(nets, vec![(ip("10.0.0.0"), 8), (ip("fd12:3456::"), 64), (ip("172.16.0.0"), 12)]);
+        assert!(home_networks("192.168.0.0/16").is_ok());
+        // a public network, the whole address space, a Tailscale address or a name could send the password anywhere
+        for bad in ["192.0.2.0/24", "0.0.0.0/0", "10.0.0.0/7", "100.64.0.0/10", "2001:db8::/32", "home.example.com", "10.0.0.0/33"] {
+            assert!(home_networks(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn the_placeholder_is_refused() {
         let e = check_secret("CHANGE_ME").unwrap_err().to_string();
         assert!(e.contains("openssl rand -base64 48"), "{e}");
@@ -634,6 +696,20 @@ mod tests {
         assert_eq!(listen_address(" 127.0.0.1 ").unwrap().to_string(), "127.0.0.1");
         assert_eq!(listen_address("::").unwrap().to_string(), "::");
         assert!(listen_address("localhost").is_err());
+    }
+
+    #[test]
+    fn plain_mqtt_stays_on_this_machine_unless_a_setting_says_otherwise() {
+        let mut cfg = Config::for_tests();
+        cfg.listen_address = listen_address("").unwrap();
+        assert_eq!(cfg.mqtt_address(true).to_string(), "0.0.0.0");
+        assert_eq!(cfg.mqtt_address(false).to_string(), "127.0.0.1");
+        cfg.listen_address = listen_address("::").unwrap();
+        assert_eq!(cfg.mqtt_address(false).to_string(), "::1");
+        cfg.mqtt_listen_address = mqtt_listen_address(" 0.0.0.0 ").unwrap();
+        assert_eq!(cfg.mqtt_address(false).to_string(), "0.0.0.0");
+        assert_eq!(mqtt_listen_address("").unwrap(), None);
+        assert!(mqtt_listen_address("everywhere").is_err());
     }
 
     #[test]

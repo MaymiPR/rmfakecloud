@@ -154,6 +154,24 @@ fn appload_stack() -> Vec<(&'static str, &'static str)> {
 }
 
 #[test]
+fn check_os_says_what_works_on_other_software() {
+    let p = packages();
+    let s = tablet::parse(&state_text(&appload_stack(), &["appload"], &[])).unwrap();
+    let state = |os: &str, n: &str| {
+        let rows = Manager::check_os(&p, &s, os);
+        let r = rows.iter().find(|r| r["name"] == n).unwrap().clone();
+        (r["state"].as_str().unwrap().to_string(), r["version"].as_str().unwrap().to_string())
+    };
+    assert_eq!(state("3.29.1.0", "appload"), ("works".into(), "0.6.0-r2".into()));
+    assert_eq!(state("3.27.0.1", "appload"), ("other".into(), "0.5.3-r3".into()), "an older version fits older software");
+    let rows = Manager::check_os(&p, &s, "3.31.0.1");
+    let appload = rows.iter().find(|r| r["name"] == "appload").unwrap();
+    assert_eq!(appload["state"], "none");
+    assert!(appload["why"].as_str().unwrap().contains("needs software"), "{appload}");
+    assert!(!rows.iter().any(|r| r["name"] == "remarkable-os" || r["name"] == "rmppmove"), "the system's own names are no rows");
+}
+
+#[test]
 fn a_removal_takes_what_needs_it_first() {
     let p = packages();
     let w = world_of(&p, "3.29.1.0", &appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);
@@ -567,4 +585,32 @@ fn categories_are_read_from_the_metadata() {
     assert_eq!(c["odd"], ["fixes"]);
     assert!(!c.contains_key("../bad") && !c.contains_key("none"));
     assert!(index::categories(b"[]").is_err() && index::categories(b"not json").is_err());
+}
+
+#[test]
+fn stats_are_read_from_vellum() {
+    let data = br#"{"packages": [
+        {"name": "battery-percentage", "total_downloads": {"30d": 120, "all": 900}},
+        {"name": "xovi-extensions", "total_downloads": {"30d": 2884}, "is_framework": true},
+        {"name": "vellum", "total_downloads": {"30d": 40}, "is_bootstrap": true},
+        {"name": "../bad", "total_downloads": {"30d": 1}}]}"#;
+    let s = index::stats(data).unwrap();
+    assert_eq!((s.downloads["battery-percentage"], s.downloads["xovi-extensions"]), (120, 2884));
+    assert!(!s.downloads.contains_key("../bad"));
+    assert_eq!(s.frameworks, ["vellum", "xovi-extensions"]);
+    assert!(index::stats(b"{}").is_err());
+}
+
+#[test]
+fn stars_belong_to_their_account() {
+    let (m, _dir) = manager(Fake::new(&[], &[]));
+    assert_eq!(m.star("a", "appload", true).unwrap(), ["appload"]);
+    m.star("a", "homecloud-converter", true).unwrap();
+    m.star("b", "tailscale", true).unwrap();
+    assert_eq!(m.stars("a"), ["appload", "homecloud-converter"]);
+    assert_eq!(m.stars("b"), ["tailscale"]);
+    // a star twice is one, and an unstar takes it away
+    m.star("a", "appload", true).unwrap();
+    assert_eq!(m.star("a", "appload", false).unwrap(), ["homecloud-converter"]);
+    assert!(m.stars("c").is_empty());
 }

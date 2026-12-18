@@ -508,34 +508,9 @@ where
     St: futures::Stream<Item = Result<Bytes, E>>,
     E: std::fmt::Display,
 {
-    use futures::StreamExt;
-    use tokio::io::AsyncWriteExt;
-    let refused = |e: crate::storage::NoRoom| {
-        let code = match e {
-            crate::storage::NoRoom::DiskFull(_) => StatusCode::INSUFFICIENT_STORAGE,
-            crate::storage::NoRoom::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
-        };
-        (code, e.to_string()).into_response()
-    };
+    let refused = |e: crate::storage::NoRoom| (super::no_room_status(&e), e.to_string()).into_response();
     let mut upload = app.st.upload().map_err(refused)?;
-    let res: Result<(u64, u32), Response> = async {
-        let mut f = tokio::fs::File::create(path).await.map_err(err500)?;
-        futures::pin_mut!(stream);
-        let mut crc = 0u32;
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(bad_req)?;
-            upload.take(chunk.len() as u64).map_err(refused)?;
-            crc = crc32c::crc32c_append(crc, &chunk);
-            f.write_all(&chunk).await.map_err(err500)?;
-        }
-        f.flush().await.map_err(err500)?;
-        Ok((upload.received, crc))
-    }
-    .await;
-    if res.is_err() {
-        let _ = tokio::fs::remove_file(path).await;
-    }
-    res
+    super::receive_counted(&mut upload, stream, path, refused).await
 }
 
 // ---- sync 1.5
@@ -771,6 +746,16 @@ async fn store_upload(app: &S, uid: &str, blob_id: &str, headers: &HeaderMap, bo
             let _ = std::fs::remove_file(&tmp);
             return Err(err500(e));
         }
+    }
+    // another document's index under the same name (a schema 3 index is named by its files' hashes only) is refused,
+    // not answered as stored: the tablet's document would read the other one's files
+    if let Err(e) = app.st.check_name_free(uid, blob_id, crate::storage::blob::NewBlob::File(&tmp)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(if is_blob_err(&e, |b| matches!(b, BlobError::Taken)) {
+            (StatusCode::CONFLICT, "another blob is stored under this name").into_response()
+        } else {
+            err500(e)
+        });
     }
     if app.st.blob_verifies(uid, blob_id) {
         let _ = std::fs::remove_file(&tmp);
@@ -1729,13 +1714,16 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         assert!(!app.st.blob_exists("u", &id));
         store_upload(&app, "u", &id, &none, Body::from("page"), 0).await.unwrap();
-        // a schema 3 index is named by its rows' hashes; another index with the same hashes keeps the first
+        // a schema 3 index is named by its rows' hashes; another document's index with the same hashes is refused,
+        // and the same rows with a corrected size keep the first
         let index = format!("3\n{id}:0:doc.content:0:4\n");
         let mut rows = rmapi::sync::Index::parse(index.as_bytes()).unwrap().entries;
         let named = hash_of_hashes(&mut rows).unwrap();
         store_upload(&app, "u", &named, &none, Body::from(index.clone()), 0).await.unwrap();
-        let same_hashes = format!("3\n{id}:0:doc.pdf:0:4\n");
-        store_upload(&app, "u", &named, &none, Body::from(same_hashes), 0).await.unwrap();
+        let other_doc = format!("3\n{id}:0:copy.content:0:4\n");
+        let resp = store_upload(&app, "u", &named, &none, Body::from(other_doc), 0).await.unwrap_err();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        store_upload(&app, "u", &named, &none, Body::from(format!("3\n{id}:0:doc.content:0:5\n")), 0).await.unwrap();
         assert_eq!(app.st.read_blob("u", &named).unwrap(), index.as_bytes());
         // a blob stored before this check, damaged, gives way to the right content
         app.st.store_blob("u", &sha256_hex(b"fix"), b"broken").unwrap();

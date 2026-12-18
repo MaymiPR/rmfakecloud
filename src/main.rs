@@ -103,33 +103,45 @@ async fn run(cfg: Arc<config::Config>) -> Result<()> {
         m.alpn_protocols.clear();
         Arc::new(m)
     });
-    if let Err(e) = app.mqtt.clone().listen(cfg.listen_address, &cfg.mqtt_port, mqtt_tls).await {
+    if let Err(e) = app.mqtt.clone().listen(cfg.mqtt_address(mqtt_tls.is_some()), &cfg.mqtt_port, mqtt_tls).await {
         tracing::error!("Failed to start MQTT broker: {e}");
     }
 
-    let router = api::router(app).into_make_service_with_connect_info::<SocketAddr>();
     let port: u16 = cfg.port.parse().with_context(|| format!("invalid PORT {:?}", cfg.port))?;
     let addr = SocketAddr::new(cfg.listen_address, port);
     tracing::info!("HTTP listening on {addr}");
-    match tls {
-        Some(tls) => {
-            tracing::info!("Starting HTTPS server");
-            let handle = axum_server::Handle::new();
-            let h = handle.clone();
-            tokio::spawn(async move {
-                shutdown_signal().await;
-                h.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
-            });
-            axum_server::bind_rustls(addr, axum_server::tls_rustls::RustlsConfig::from_config(tls)).handle(handle).serve(router).await?;
-        }
-        None => {
-            tracing::info!("Starting HTTP server (plain)");
-            let listener = tokio::net::TcpListener::bind(addr).await.with_context(|| format!("cannot listen on {addr}"))?;
-            axum::serve(listener, router).with_graceful_shutdown(shutdown_signal()).await?;
-        }
-    }
+    tracing::info!("{}", if tls.is_some() { "Starting HTTPS server" } else { "Starting HTTP server (plain)" });
+    let handle = axum_server::Handle::new();
+    let h = handle.clone();
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        h.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
+    });
+    serve(api::router(app), addr, tls, handle, HEADER_READ_TIMEOUT).await.with_context(|| format!("cannot serve on {addr}"))?;
     tracing::info!("Stopped");
     Ok(())
+}
+
+/// How long a client has to send a request's headers. A connection that sends them slower is closed; a request's
+/// body, a download and a websocket have no limit here.
+const HEADER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Serves the router on `addr`, with TLS when given, until `handle` shuts it down. hyper applies its header read
+/// timeout only with a timer, which neither `axum::serve` nor axum-server gives it.
+async fn serve(router: axum::Router, addr: SocketAddr, tls: Option<Arc<rustls::ServerConfig>>, handle: axum_server::Handle, header_read: std::time::Duration) -> std::io::Result<()> {
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    match tls {
+        Some(tls) => {
+            let mut server = axum_server::bind_rustls(addr, axum_server::tls_rustls::RustlsConfig::from_config(tls)).handle(handle);
+            server.http_builder().http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(header_read);
+            server.serve(service).await
+        }
+        None => {
+            let mut server = axum_server::bind(addr).handle(handle);
+            server.http_builder().http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(header_read);
+            server.serve(service).await
+        }
+    }
 }
 
 /// `health`: asks the running server on this machine whether it answers (the image's health check: it has no shell
@@ -184,5 +196,118 @@ fn main() {
     if let Err(e) = rt.block_on(run(cfg)) {
         tracing::error!("{e:#}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+    fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+        #[allow(deprecated)]
+        Arc::new(rustls::crypto::ring::default_provider())
+    }
+
+    /// One DER element: its tag, its length and its content.
+    fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        let n = content.len();
+        if n < 0x80 {
+            out.push(n as u8);
+        } else {
+            let len: Vec<u8> = n.to_be_bytes().into_iter().skip_while(|b| *b == 0).collect();
+            out.push(0x80 | len.len() as u8);
+            out.extend(len);
+        }
+        out.extend_from_slice(content);
+        out
+    }
+
+    /// A throwaway self-signed Ed25519 certificate for localhost, made here: no key is kept in the repository.
+    fn self_signed() -> Arc<rustls::ServerConfig> {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        let key = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let ed25519 = der(0x30, &der(0x06, &[0x2b, 0x65, 0x70]));
+        let name = der(0x30, &der(0x31, &der(0x30, &[der(0x06, &[0x55, 0x04, 0x03]), der(0x0c, b"localhost")].concat())));
+        let validity = der(0x30, &[der(0x17, b"200101000000Z"), der(0x18, b"99991231235959Z")].concat());
+        let spki = der(0x30, &[ed25519.clone(), der(0x03, &[&[0u8][..], key.public_key().as_ref()].concat())].concat());
+        let tbs = der(0x30, &[der(0xa0, &der(0x02, &[2])), der(0x02, &[1]), ed25519.clone(), name.clone(), validity, name, spki].concat());
+        let sig = key.sign(&tbs);
+        let cert = der(0x30, &[tbs, ed25519, der(0x03, &[&[0u8][..], sig.as_ref()].concat())].concat());
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(pkcs8.as_ref().to_vec().into());
+        let cfg = rustls::ServerConfig::builder_with_provider(provider()).with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(vec![cert.into()], key).unwrap();
+        Arc::new(cfg)
+    }
+
+    /// The test's client takes the throwaway certificate as it is.
+    #[derive(Debug)]
+    struct AnyCert;
+    impl rustls::client::danger::ServerCertVerifier for AnyCert {
+        fn verify_server_cert(&self, _: &rustls::pki_types::CertificateDer, _: &[rustls::pki_types::CertificateDer], _: &rustls::pki_types::ServerName, _: &[u8], _: rustls::pki_types::UnixTime) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        }
+        fn verify_tls12_signature(&self, _: &[u8], _: &rustls::pki_types::CertificateDer, _: &rustls::DigitallySignedStruct) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
+        fn verify_tls13_signature(&self, _: &[u8], _: &rustls::pki_types::CertificateDer, _: &rustls::DigitallySignedStruct) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            provider().signature_verification_algorithms.supported_schemes()
+        }
+    }
+
+    /// Starts `serve` on a free port with a one-second header timeout.
+    async fn start(tls: Option<Arc<rustls::ServerConfig>>) -> (SocketAddr, axum_server::Handle) {
+        let router = axum::Router::new().route("/", axum::routing::get(|| async { "hello" }));
+        let handle = axum_server::Handle::new();
+        let h = handle.clone();
+        tokio::spawn(async move { serve(router, "127.0.0.1:0".parse().unwrap(), tls, h, Duration::from_secs(1)).await.unwrap() });
+        let addr = handle.listening().await.expect("the server listens");
+        (addr, handle)
+    }
+
+    /// A whole request is answered; one whose headers stop halfway is closed after the timeout.
+    async fn answers_and_closes<S: AsyncRead + AsyncWrite + Unpin>(mut whole: S, mut half: S) {
+        whole.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut answer = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(10), whole.read_to_end(&mut answer)).await.expect("an answer");
+        let answer = String::from_utf8_lossy(&answer);
+        assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with("hello"), "{answer}");
+
+        half.write_all(b"GET / HTTP/1.1\r\nHost: local").await.unwrap();
+        half.flush().await.unwrap();
+        let started = Instant::now();
+        let mut rest = Vec::new();
+        let closed = tokio::time::timeout(Duration::from_secs(10), half.read_to_end(&mut rest)).await;
+        assert!(closed.is_ok(), "the half-sent request is still open after 10 s");
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(900) && took < Duration::from_secs(5), "closed after {took:?}");
+        assert!(!String::from_utf8_lossy(&rest).contains("200 OK"));
+    }
+
+    #[tokio::test]
+    async fn a_half_sent_request_is_closed_on_plain_http() {
+        let (addr, handle) = start(None).await;
+        let connect = || tokio::net::TcpStream::connect(addr);
+        answers_and_closes(connect().await.unwrap(), connect().await.unwrap()).await;
+        handle.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_half_sent_request_is_closed_on_https() {
+        let (addr, handle) = start(Some(self_signed())).await;
+        let mut client = rustls::ClientConfig::builder_with_provider(provider()).with_safe_default_protocol_versions().unwrap().dangerous().with_custom_certificate_verifier(Arc::new(AnyCert)).with_no_client_auth();
+        client.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
+        let connect = || async {
+            let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+            connector.connect(rustls::pki_types::ServerName::try_from("localhost").unwrap(), tcp).await.unwrap()
+        };
+        answers_and_closes(connect().await, connect().await).await;
+        handle.shutdown();
     }
 }

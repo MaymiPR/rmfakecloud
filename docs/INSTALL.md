@@ -41,7 +41,8 @@ Open `.env` and set:
 - `STORAGE_URL` to your HTTPS address, without a port, for example `https://rmfakecloud.example.com`.
 
 Open `compose.yml` and set the image's version in place of `CHANGE_ME`: the newest on the
-[releases page](https://github.com/MaymiPR/rmfakecloud-rs/releases), for example `1.2.0`. Keep the port on this
+[releases page](https://github.com/MaymiPR/rmfakecloud-rs/releases), written as its tag, for example `v1.2.0`
+(the releases up to `1.1.0` have no `v`). Keep the port on this
 machine (`127.0.0.1`) or your private network, with the HTTPS proxy of Step 3 in front of it.
 
 An installation made before the image ran as its own user has a `data` folder that belongs to root: the server then
@@ -146,7 +147,7 @@ scp 'root@10.11.99.1:/usr/share/remarkable/templates/*.template' .
 ```
 
 [`scp`](https://man.openbsd.org/scp) copies the files over SSH; `10.11.99.1` is the reMarkable's address over USB.
-With the [tablet link](remarkable/tablet-link.md), **Devices**, the tablet's page, **Fetch templates** does the same from the web ui.
+With the [tablet link](remarkable/tablet-link.md), **Users and server**, **Fonts and templates**, **From a tablet** does the same from the web ui.
 Then, in the web ui, open **Users and server**, **Fonts and templates**, choose **Add templates** and pick every file it
 copied. They are kept in the `templates` folder of the data folder, and they are reMarkable's: keep them to yourself.
 
@@ -156,8 +157,8 @@ Typed text in PDFs is set in free fonts that come with the server. The server's 
 reMarkable's fonts as `.ttf`, `.otf` or `.ttc` files in the web ui, under **Users and server**, **Fonts and templates**: typed text
 is then set in them, and so are the PDFs of notes sent from an Obsidian vault. The tab says which face each file sets,
 refuses a font that is none of the faces typed text uses, and removes a file; the change holds from the next PDF on.
-With the [tablet link](remarkable/tablet-link.md), **Devices**, the tablet's page, **Fetch fonts** fetches them from
-the tablet instead.
+With the [tablet link](remarkable/tablet-link.md), **From a tablet** in the same tab fetches them from the tablet
+instead.
 The files are kept in the `fonts` folder of the data folder, beside `templates`, where they may also be placed by
 hand; the server reads that folder when it starts, and its log names the folder and how many faces it found
 (`Fonts: /data/fonts (6 faces)`). A face the folder lacks stays in the free fonts; the tablet has no SemiBold, so

@@ -208,20 +208,62 @@ impl Manager {
         std::fs::read(self.dir.join("categories.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
     }
 
-    /// Reads the categories again and keeps them; a failure keeps the ones read before.
+    /// The downloads and frameworks, as last read from Vellum; empty before the first read.
+    pub fn stats(&self) -> index::Stats {
+        std::fs::read(self.dir.join("stats.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+    }
+
+    fn keep(&self, file: &str, value: &impl Serialize) {
+        let kept = serde_json::to_vec(value).map_err(|e| e.to_string()).and_then(|d| {
+            std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+            crate::storage::write_atomic(&self.dir.join(file), &d).map_err(|e| e.to_string())
+        });
+        if let Err(e) = kept {
+            tracing::warn!("package manager: {file} was not kept: {e}");
+        }
+    }
+
+    /// Reads the categories and the stats again and keeps them; a failure keeps the ones read before.
     async fn fetch_categories(&self) {
         match index::fetch_categories(&self.base).await {
-            Ok(c) => {
-                let kept = serde_json::to_vec(&c).map_err(|e| e.to_string()).and_then(|d| {
-                    std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
-                    crate::storage::write_atomic(&self.dir.join("categories.json"), &d).map_err(|e| e.to_string())
-                });
-                if let Err(e) = kept {
-                    tracing::warn!("package manager: the categories were not kept: {e}");
-                }
-            }
+            Ok(c) => self.keep("categories.json", &c),
             Err(e) => tracing::info!("package manager: {e}; the list keeps the categories it had"),
         }
+        match index::fetch_stats(&self.base).await {
+            Ok(s) => self.keep("stats.json", &s),
+            Err(e) => tracing::info!("package manager: {e}; the Overview keeps the stats it had"),
+        }
+    }
+
+    /// The packages an account starred, the same on every tablet.
+    pub fn stars(&self, uid: &str) -> Vec<String> {
+        self.all_stars().remove(uid).unwrap_or_default()
+    }
+
+    fn all_stars(&self) -> BTreeMap<String, Vec<String>> {
+        std::fs::read(self.dir.join("stars.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+    }
+
+    /// Stars or unstars a package for an account; at most 500 stars an account.
+    pub fn star(&self, uid: &str, name: &str, on: bool) -> Result<Vec<String>, String> {
+        let _guard = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+        let mut all = self.all_stars();
+        let mine = all.entry(uid.to_string()).or_default();
+        mine.retain(|n| n != name);
+        if on {
+            if mine.len() >= 500 {
+                return Err("at most 500 stars".into());
+            }
+            mine.push(name.to_string());
+            mine.sort();
+        }
+        let out = mine.clone();
+        if out.is_empty() {
+            all.remove(uid);
+        }
+        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        crate::storage::write_atomic(&self.dir.join("stars.json"), &serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        Ok(out)
     }
 
     async fn fetch(&self, arch: &str) -> Result<usize, String> {
@@ -335,6 +377,26 @@ impl Manager {
                     "chosen": w.world.contains(name),
                     "kept": resolve::KEPT.contains(&name),
                 })
+            })
+            .collect()
+    }
+
+    /// Check OS: whether each package the tablet has would work on software `os`, from its last read. Per package:
+    /// `works` (the version it has), `other` (another version does: `version`), `none` (no version does: `why`) or
+    /// `unknown` (not in Vellum's index).
+    pub fn check_os(packages: &[Package], s: &TabletState, os: &str) -> Vec<Value> {
+        let w = World::new(packages, os, &s.machine, &s.installed, &s.world);
+        w.installed
+            .iter()
+            .map(|(name, have)| {
+                let mine = packages.iter().find(|p| &p.name == name && &p.version == have);
+                let (state, version, why) = match (mine, w.best(name, None), w.newest(name)) {
+                    (Some(p), _, _) if w.unfit(p).is_none() => ("works", have.clone(), String::new()),
+                    (_, Some(b), _) => ("other", b.version.clone(), String::new()),
+                    (_, None, Some(n)) => ("none", String::new(), w.unfit(n).unwrap_or_default()),
+                    (_, None, None) => ("unknown", String::new(), String::new()),
+                };
+                json!({"name": name, "installed": have, "state": state, "version": version, "why": why})
             })
             .collect()
     }
@@ -480,6 +542,8 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/mods/tablets/{device}", get(tablet_view))
         .route("/ui/api/mods/tablets/{device}/selection", post(selection))
         .route("/ui/api/mods/tablets/{device}/offer", put(offer))
+        .route("/ui/api/mods/stars/{name}", put(star))
+        .route("/ui/api/mods/tablets/{device}/check-os/{os}", get(check_os))
         .route("/ui/api/mods/tablets/{device}/{verb}/{name}", get(plan).post(act))
 }
 
@@ -618,9 +682,18 @@ async fn tablet_view(State(app): State<S>, admin: Admin, Path(device): Path<Stri
     let device_name = resolve::device(&s.machine).map_or("this tablet", |(d, _)| resolve::model_words(d));
     let mut rows = Manager::rows(&packages, &s);
     let categories = app.mods.categories();
+    let stats = app.mods.stats();
+    // a package's first release: the earliest build of any of its versions in the index
+    let mut added: HashMap<&str, u64> = HashMap::new();
+    for p in packages.iter().filter(|p| p.built > 0) {
+        added.entry(p.name.as_str()).and_modify(|t| *t = (*t).min(p.built)).or_insert(p.built);
+    }
     for r in &mut rows {
-        let cats = r["name"].as_str().and_then(|n| categories.get(n)).cloned().unwrap_or_default();
-        r["categories"] = json!(cats);
+        let name = r["name"].as_str().unwrap_or_default().to_string();
+        r["categories"] = json!(categories.get(&name).cloned().unwrap_or_default());
+        r["downloads"] = json!(stats.downloads.get(&name).copied().unwrap_or(0));
+        r["added"] = json!(added.get(name.as_str()).copied().unwrap_or(0));
+        r["framework"] = json!(stats.frameworks.binary_search(&name).is_ok());
     }
     rows.extend(items::rows(&pieces_of(&app, &device)));
     Json(json!({
@@ -628,8 +701,28 @@ async fn tablet_view(State(app): State<S>, admin: Admin, Path(device): Path<Stri
         "readAt": s.read_at, "error": error, "busy": app.mods.busy.lock().unwrap_or_else(|p| p.into_inner()).contains(&device),
         "rows": rows,
         "offerAnswered": app.mods.offer_answered(&device),
+        "starred": app.mods.stars(&admin.0.uid),
     }))
     .into_response()
+}
+
+/// GET: Check OS, for software the owner typed, from the tablet's last read; the tablet is not asked.
+async fn check_os(State(app): State<S>, admin: Admin, Path((device, os)): Path<(String, String)>) -> Response {
+    if let Err(r) = own(&app, &admin, &device) {
+        return r;
+    }
+    let parts: Vec<&str> = os.split('.').collect();
+    if os.len() > 20 || !(2..=4).contains(&parts.len()) || parts.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
+        return refuse(StatusCode::BAD_REQUEST, "a software version is numbers and dots, such as 3.30.0.1");
+    }
+    let Some(s) = app.mods.tablet(&device) else {
+        return refuse(StatusCode::CONFLICT, "what Vellum has on the tablet is not read yet: open Mods once");
+    };
+    let packages = match app.mods.packages_or_fetch(tablet::apk_arch(&s.arch)).await {
+        Ok(p) => p,
+        Err(e) => return refuse(StatusCode::BAD_GATEWAY, e),
+    };
+    Json(json!({"os": os, "now": s.os, "rows": Manager::check_os(&packages, &s, &os)})).into_response()
 }
 
 /// The link's view of the pieces on a tablet; empty before its first read.
@@ -649,6 +742,22 @@ async fn selection(State(app): State<S>, admin: Admin, Path(device): Path<String
     }
     match app.mods.select(&device, &req.names, &pieces_of(&app, &device)).await {
         Ok(sel) => Json(json!(sel)).into_response(),
+        Err(e) => refuse(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct StarRequest {
+    starred: bool,
+}
+
+/// PUT {starred}: stars or unstars a package, or a Home cloud piece, for the account.
+async fn star(State(app): State<S>, admin: Admin, Path(name): Path<String>, Json(req): Json<StarRequest>) -> Response {
+    if !valid_name(&name) && items::item(&name).is_none() {
+        return refuse(StatusCode::BAD_REQUEST, "not a package name");
+    }
+    match app.mods.star(&admin.0.uid, &name, req.starred) {
+        Ok(starred) => Json(json!({"starred": starred})).into_response(),
         Err(e) => refuse(StatusCode::BAD_REQUEST, e),
     }
 }
