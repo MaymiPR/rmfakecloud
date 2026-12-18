@@ -34,7 +34,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=51
+dispatcher=58
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -76,6 +76,22 @@ receive() {
 # of the dispatcher, so the tablet's protection is back once the interface runs
 # this run, as its pid, the boot and its start time, so a pid used again by another process is not taken for it
 boot=$(cat "/proc/sys/kernel/random/boot_id" 2>/dev/null)
+# the name of a new copy of xochitl.conf in folder $1: the time, then a counter above every copy of that second, so
+# the names sort in the order the copies were made (a process id would not: one second can hold two copies, and a
+# counter that only skips names in use would start again at 1 once the oldest copies are removed)
+copy_name() {
+    t=$(date -u +%Y%m%dT%H%M%SZ)
+    c=0
+    set +f
+    for f in "$1/xochitl.conf.$t."*; do
+        n=${f##*.}
+        case $n in '' | *[!0-9]*) continue ;; esac
+        n=$(echo "$n" | sed 's/^0*//')
+        [ "${n:-0}" -gt "$c" ] && c=${n:-0}
+    done
+    set -f
+    echo "$1/xochitl.conf.$t.$(printf %06d $((c + 1)))"
+}
 me() { echo "$$ $boot $(sed 's/.*) //' /proc/$$/stat 2>/dev/null | cut -d' ' -f20)"; }
 # whether the run noted in the file $1 still goes: the same pid, in this boot, started at the same time
 alive() {
@@ -634,6 +650,15 @@ case $action in
         # entry, which the Home cloud patch draws itself now
         case $arg in
             rmobsidian/archive-cloud.svg | rmobsidian/archive-server.svg) rm -f "/home/root/.config/$arg" ;;
+            # rMPaprika's AppLoad copy, where its own sidebar entry opens the app (3.29.1 and later): moved aside
+            # into the backup folder, the one copy before it replaced, so it can be put back by hand
+            rmpaprika/appload)
+                if [ -d "$appload/rmpaprika" ]; then
+                    mkdir -p /home/root/.homecloud/backup
+                    rm -rf /home/root/.homecloud/backup/appload-rmpaprika
+                    mv "$appload/rmpaprika" /home/root/.homecloud/backup/appload-rmpaprika
+                fi
+                ;;
             *) echo "homecloud-link: not a file the link removes" >&2; exit 2 ;;
         esac
         echo "homecloud-link removed $arg"
@@ -664,7 +689,7 @@ case $action in
         [ -f "$conf" ] || { echo "homecloud-link: the tablet has no xochitl.conf" >&2; exit 4; }
         grep -q '^\[General\]' "$conf" || { echo "homecloud-link: xochitl.conf has no [General] section, so nothing was changed" >&2; exit 4; }
         mkdir -p /home/root/.homecloud/backup
-        kept=/home/root/.homecloud/backup/xochitl.conf.$(date -u +%Y%m%dT%H%M%SZ).$$
+        kept=$(copy_name /home/root/.homecloud/backup)
         cp -p "$conf" "$kept" || { echo "homecloud-link: the copy of xochitl.conf could not be kept, so nothing was changed" >&2; exit 4; }
         new="$conf.homecloud"
         rm -f "$new"
@@ -1302,7 +1327,7 @@ HOOK
         steady
         mkdir -p "$backups"
         chmod 700 "$backups"
-        kept=$backups/xochitl.conf.$(date -u +%Y%m%dT%H%M%SZ).$$
+        kept=$(copy_name "$backups")
         cp -p "$conf" "$kept" || { echo "homecloud-link: the copy of xochitl.conf could not be kept, so nothing was changed" >&2; exit 4; }
         chmod 600 "$kept"
         new="$conf.homecloud"
