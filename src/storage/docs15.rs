@@ -935,6 +935,33 @@ mod tests {
         assert!(s.read_root("u").unwrap().0.is_empty());
     }
 
+    /// Emptying the trash is ordinary use: a root without the trashed documents is not held, even when they were the
+    /// whole library; one that also takes the documents outside the trash is.
+    #[test]
+    fn emptying_the_trash_is_not_held() {
+        let (_d, s) = storage();
+        let docs: Vec<Document> = (0..6).map(|i| upload(&s, &format!("{i}.pdf"), format!("%PDF {i}").as_bytes())).collect();
+        for d in &docs[..5] {
+            s.update_blob_document("u", &d.id, &d.name, TRASH).unwrap();
+        }
+        let (full, _) = s.read_root("u").unwrap();
+        let rows = rmapi::sync::Index::parse(&s.read_blob("u", &full).unwrap()).unwrap().entries;
+        let root_of = |keep: &dyn Fn(&str) -> bool| {
+            let mut kept: Vec<_> = rows.iter().filter(|e| keep(&e.id)).cloned().collect();
+            let (bytes, hash) = rmapi::sync::Index::serialize(rmapi::sync::Schema::V3, &mut kept).unwrap();
+            s.store_blob("u", &hash, &bytes).unwrap();
+            hash
+        };
+        let live = docs[5].id.clone();
+        assert!(s.check_device_root("u", &root_of(&|id| id == live)).is_ok(), "the trash emptied, one document left");
+        // all six in the trash, then emptied: nothing outside the trash is taken away
+        s.update_blob_document("u", &live, &docs[5].name, TRASH).unwrap();
+        let (bytes, empty) = rmapi::sync::Index::serialize(rmapi::sync::Schema::V3, &mut []).unwrap();
+        s.store_blob("u", &empty, &bytes).unwrap();
+        assert!(s.check_device_root("u", &empty).is_ok(), "a whole library emptied from the trash");
+        assert!(s.held_root("u").unwrap().is_none());
+    }
+
     #[test]
     fn readers_after_a_commit_refresh_the_cache_together() {
         let (_d, s) = storage();

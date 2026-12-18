@@ -543,11 +543,13 @@ fn is_blob_err(e: &anyhow::Error, f: impl Fn(&BlobError) -> bool) -> bool {
 }
 
 /// A device's new root must name a stored root index; one that takes away every document, or nearly all, is held
-/// for the owner and answered 409.
+/// for the owner and answered as a generation mismatch (412), which the tablet already meets and answers by syncing
+/// again from the server's root.
 fn check_device_root(app: &S, uid: &str, hash: &str) -> Result<(), Response> {
     app.st.check_device_root(uid, hash).map_err(|e| {
         if is_blob_err(&e, |b| matches!(b, BlobError::Held { .. })) {
-            (StatusCode::CONFLICT, e.to_string()).into_response()
+            app.events.publish(uid, "root.held", json!({}));
+            status(StatusCode::PRECONDITION_FAILED)
         } else {
             tracing::warn!("a device of {uid} sent a root that is refused: {e}");
             bad_req(e)

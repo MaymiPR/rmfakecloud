@@ -229,8 +229,22 @@ impl Storage {
 
     /// The number of documents in a stored root index; an error when it is not a readable index.
     pub fn root_documents(&self, uid: &str, hash: &str) -> Result<usize> {
+        Ok(self.root_rows(uid, hash)?.len())
+    }
+
+    /// The rows of the root index `hash`: (document id, its index's hash).
+    fn root_rows(&self, uid: &str, hash: &str) -> Result<Vec<(String, String)>> {
         let data = self.read_blob(uid, hash)?;
-        Ok(rmapi::sync::Index::parse(&data).map_err(|e| anyhow!("the root index {hash} can not be read: {e}"))?.entries.len())
+        let index = rmapi::sync::Index::parse(&data).map_err(|e| anyhow!("the root index {hash} can not be read: {e}"))?;
+        Ok(index.entries.into_iter().map(|e| (e.id, e.hash)).collect())
+    }
+
+    /// Whether the document whose index is `doc_hash` is in the trash, as its metadata says.
+    fn in_trash(&self, uid: &str, doc_hash: &str) -> bool {
+        let Ok(index) = self.read_blob(uid, doc_hash).map_err(|_| ()).and_then(|d| rmapi::sync::Index::parse(&d).map_err(|_| ())) else { return false };
+        index.entries.iter().filter(|e| e.id.ends_with(".metadata")).any(|e| {
+            self.read_blob(uid, &e.hash).ok().and_then(|m| serde_json::from_slice::<serde_json::Value>(&m).ok()).is_some_and(|v| v["parent"] == "trash")
+        })
     }
 
     /// Holds a device's new root when it takes away every document or nearly all ([`root_drop_held`]): it is kept
@@ -239,9 +253,17 @@ impl Storage {
         if !is_root_hash(hash.as_bytes()) {
             bail!("'{hash}' is not a root hash");
         }
-        let after = self.root_documents(uid, hash)?;
+        let after_rows = self.root_rows(uid, hash)?;
         let (old, _) = self.read_root(uid)?;
-        let before = if old.is_empty() { 0 } else { self.root_documents(uid, &old).unwrap_or(0) };
+        let old_rows = if old.is_empty() { Vec::new() } else { self.root_rows(uid, &old).unwrap_or_default() };
+        // the documents outside the trash, before and among them those still there: emptying the trash takes away
+        // nothing that counts here (documents are read only when the plain counts would hold the root)
+        if !root_drop_held(old_rows.len(), after_rows.len()) {
+            return Ok(());
+        }
+        let kept: std::collections::HashSet<&str> = after_rows.iter().map(|(id, _)| id.as_str()).collect();
+        let live: Vec<&(String, String)> = old_rows.iter().filter(|(_, h)| !self.in_trash(uid, h)).collect();
+        let (before, after) = (live.len(), live.iter().filter(|(id, _)| kept.contains(id.as_str())).count());
         if root_drop_held(before, after) {
             let held = self.blob_dir(uid)?.join(HELD_FILE);
             write_atomic(&held, format!("{hash} {before} {after} {}\n", Utc::now().format("%Y-%m-%dT%H:%M:%SZ")).as_bytes())?;
@@ -259,6 +281,14 @@ impl Storage {
         match f[..] {
             [h, b, a, t] => Ok(Some((h.to_string(), b.parse().unwrap_or(0), a.parse().unwrap_or(0), t.to_string()))),
             _ => Ok(None),
+        }
+    }
+
+    /// Forgets the held root: the current one stays.
+    pub fn discard_held_root(&self, uid: &str) -> Result<()> {
+        match std::fs::remove_file(self.blob_dir(uid)?.join(HELD_FILE)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
         }
     }
 
