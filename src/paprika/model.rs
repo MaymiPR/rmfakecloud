@@ -99,6 +99,7 @@ pub struct State {
     pub interval: u64,
     pub eased: f64,
     /// changes Paprika has not confirmed yet
+    pub pending_grocery_lists: Vec<Value>,
     pub pending_groceries: Vec<Value>,
     pub pending_pantry: Vec<Value>,
     /// for each change not sent yet, the record as Paprika had it when the change was made: `{"uid", "base"}`, with
@@ -340,7 +341,7 @@ impl Core {
     pub fn load(state_file: PathBuf) -> Core {
         let state: State = std::fs::read(&state_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let mut core = Core { state_file: Some(state_file), ..Default::default() };
-        for (part, records) in [("groceries", &state.pending_groceries), ("pantry", &state.pending_pantry)] {
+        for (part, records) in [("grocery_lists", &state.pending_grocery_lists), ("groceries", &state.pending_groceries), ("pantry", &state.pending_pantry)] {
             let map = core.pending.entry(part).or_default();
             for r in records {
                 map.insert(s(r, "uid").to_string(), r.clone());
@@ -351,7 +352,11 @@ impl Core {
             }
         }
         for b in &state.pending_bases {
-            let part = if b["part"] == "pantry" { "pantry" } else { "groceries" };
+            let part = match b["part"].as_str() {
+                Some("pantry") => "pantry",
+                Some("grocery_lists") => "grocery_lists",
+                _ => "groceries",
+            };
             core.bases.entry(part).or_default().insert(s(b, "uid").to_string(), b["base"].clone());
         }
         core.state = state;
@@ -362,9 +367,10 @@ impl Core {
 
     /// The state to write, or None when it is what was written last.
     pub fn unsaved(&mut self) -> Option<Unsaved> {
+        self.state.pending_grocery_lists = self.pending.get("grocery_lists").map(|m| m.values().cloned().collect()).unwrap_or_default();
         self.state.pending_groceries = self.pending.get("groceries").map(|m| m.values().cloned().collect()).unwrap_or_default();
         self.state.pending_pantry = self.pending.get("pantry").map(|m| m.values().cloned().collect()).unwrap_or_default();
-        self.state.pending_bases = ["groceries", "pantry"]
+        self.state.pending_bases = ["grocery_lists", "groceries", "pantry"]
             .iter()
             .flat_map(|part| self.bases.get(part).into_iter().flat_map(move |m| m.iter().map(move |(uid, base)| json!({"part": part, "uid": uid, "base": base}))))
             .collect();
@@ -564,9 +570,14 @@ impl Core {
     }
 
     /// The records waiting to be sent: groceries, then the pantry.
+    #[cfg(test)]
     pub fn take_pending(&self) -> (Vec<Value>, Vec<Value>) {
-        let of = |part: &str| self.pending.get(part).map(|m| m.values().cloned().collect()).unwrap_or_default();
-        (of("groceries"), of("pantry"))
+        (self.pending_of("groceries"), self.pending_of("pantry"))
+    }
+
+    /// The records of one kind waiting to be sent.
+    pub fn pending_of(&self, part: &str) -> Vec<Value> {
+        self.pending.get(part).map(|m| m.values().cloned().collect()).unwrap_or_default()
     }
 
     /// Paprika took these records. One that changed again while it was on its way stays queued.
@@ -793,6 +804,42 @@ impl Core {
                 json!({"i": i, "line": line, "name": name, "aisle": aisle, "pantry": pantry, "onList": there, "pick": !pantry && !there})
             })
             .collect()
+    }
+
+    /// The grocery list of this name, letter case aside, made when there is none, the way the Paprika app makes one:
+    /// shaped like the lists Paprika has, last in their order and not the default. Queued for Paprika like a tick;
+    /// the uploads send it before any item on it. Returns its key.
+    pub fn list_named(&mut self, name: &str) -> String {
+        let lists = self.part("grocery_lists");
+        let alive: Vec<&Value> = lists.iter().filter(|g| !truthy(g.get("deleted"))).collect();
+        if let Some(g) = alive.iter().find(|g| s(g, "name").trim().to_lowercase() == name.trim().to_lowercase()) {
+            return s(g, "uid").to_string();
+        }
+        // another list's fields, emptied: a field Paprika keeps (such as a linked reminders list) is never copied
+        let mut list = match alive.first().and_then(|g| g.as_object()) {
+            Some(o) => Value::Object(
+                o.iter()
+                    .map(|(k, v)| {
+                        let empty = match v {
+                            Value::String(_) => json!(""),
+                            Value::Bool(_) => json!(false),
+                            Value::Number(_) => json!(0),
+                            _ => Value::Null,
+                        };
+                        (k.clone(), empty)
+                    })
+                    .collect(),
+            ),
+            None => json!({}),
+        };
+        let last = alive.iter().filter_map(|g| g.get("order_flag").and_then(Value::as_i64)).max().unwrap_or(0);
+        let uid = new_uid();
+        list["uid"] = uid.clone().into();
+        list["name"] = name.trim().into();
+        list["order_flag"] = (last + 1).into();
+        list["is_default"] = false.into();
+        self.queue("grocery_lists", [list]);
+        uid
     }
 
     /// Puts a recipe's chosen lines on a grocery list, each filed under its aisle and marked with the recipe, as the
