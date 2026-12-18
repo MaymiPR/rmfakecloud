@@ -245,6 +245,7 @@ class ApiServices {
   tabletBackups(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/backups`, undefined, true); }
   backupTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/backups`); }
   tabletReplaced(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/replaced`); }
+  finishPutBack(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/replaced/finish`); }
   takeBackReplaced(device, name) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/replaced/${name}/restore?confirmed=restore`); }
   restoreTabletBackup(device, name) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/backups/${name}/restore?confirmed=restore`); }
   deleteTabletBackup(device, name) { return this.tabletLink("DELETE", `/${encodeURIComponent(device)}/backups/${name}`); }

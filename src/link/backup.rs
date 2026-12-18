@@ -19,6 +19,9 @@ pub const RESTORE_DISPATCHER: u32 = 31;
 /// The dispatcher that swaps a put back in document by document with a journal, keeps what each put back replaced
 /// in a folder of its own, and takes those back.
 pub const REPLACED_DISPATCHER: u32 = 37;
+/// The dispatcher that finishes a put back cut off before any other action, says one is pending, and finishes it on
+/// its own (`swap-finish`).
+pub const SWAP_FINISH_DISPATCHER: u32 = 42;
 /// Taking back the documents a put back replaced: moves on the tablet, with the interface restarted.
 const TAKE_BACK: Duration = Duration::from_secs(10 * 60);
 
@@ -324,7 +327,29 @@ impl Links {
         if out.code != Some(0) {
             return Err(LinkError::Failed(format!("the tablet did not list them: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))));
         }
-        Ok(json!({"replaced": replaced_of(&out.stdout)}))
+        Ok(json!({"replaced": replaced_of(&out.stdout), "pending": out.stdout.lines().any(|l| l == "swap pending")}))
+    }
+
+    /// A put back that was cut off (a battery gone flat, a dropped link), finished: the rest of its documents
+    /// swapped in, with the interface stopped for it.
+    pub async fn swap_finish(&self, device: &str) -> Result<(), LinkError> {
+        let _held = self.hold(device)?;
+        let mut conn = self.backup_conn(device).await?;
+        let out = async {
+            if status(&mut conn).await?.1 < SWAP_FINISH_DISPATCHER {
+                return Err(LinkError::Outdated);
+            }
+            conn.run_for("swap-finish", b"", TAKE_BACK).await
+        }
+        .await;
+        conn.close().await;
+        let out = out?;
+        tracing::info!(target: "audit", "tablet link: swap-finish of device {device}: {}", if out.code == Some(0) { "ok" } else { "failed" });
+        if out.code == Some(0) && out.stdout.trim() == "homecloud-link swap-finish done" {
+            Ok(())
+        } else {
+            Err(LinkError::Failed(format!("the tablet did not finish the put back: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))))
+        }
     }
 
     /// The documents a put back replaced, taken back the same way: swapped in, and the ones there now kept in a
