@@ -42,8 +42,11 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   files uploaded, folders made, and files or empty folders renamed or deleted. Keys, passwords, Wi-Fi settings and
   the link's own files are kept back; a file that holds a cloud token downloads after a confirmation. Dispatcher
   30: Link again.
-- **Package manager** under Integrations (admins): Vellum's mods for a linked tablet in three folders, Discover,
-  Installed and Upgrades, each package marked Not installed, Installed, Update available or Changed on the tablet.
+- **Package manager** under Integrations (admins): Vellum's mods and this server's own pieces for a linked tablet
+  (the Home cloud pages and pairing, triple-tap, Send to vault, rMPaprika, Convert), in Discover, with filters for
+  Installed, Home cloud and Vellum's categories, and Upgrades. Each is marked Not installed, Installed, Update
+  available or Changed on the tablet. Several chosen install in one plan: Vellum's packages, what the pieces need,
+  then the pieces, and the first mod offers triple-tap once.
   Install, Upgrade and Remove show what they bring or take with them first: dependencies, the newest version for the
   tablet's software and model, packages that exclude each other. The server reads Vellum's package list itself and
   uses it only when its signature checks out against Vellum's key, pinned in the server; a daily check (a switch) and
@@ -242,6 +245,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Improved
 
+- **Package manager:** each plan reads Vellum's package list again, and a list older than the one read before is
+  not taken.
 - **Release tags have a leading `v`** from the next release on, for the release and for its image
   (`ghcr.io/maymipr/rmfakecloud-rs:v1.2.0`). The releases `1.0.0` and `1.1.0` keep their tags, and the update check
   compares both forms.
@@ -732,6 +737,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   device's root that takes away every document outside the trash, or nearly all, waits for the owner, who takes it
   or keeps the library (`/ui/api/root/held`, or the `root` commands, which also list the roots and bring one back).
 - `quick-xml` 0.42 and `suppaftp` 13; a path, name or login sent to an FTP server may not hold a control character.
+- An uploaded blob must hold what its name says, and a stored blob that does is kept.
 
 ## 1.1.0 (2026-12-12)
 
