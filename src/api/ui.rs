@@ -623,6 +623,12 @@ async fn create_folder(State(app): State<S>, web: Web, body: Bytes) -> Response 
 }
 
 async fn create_document(State(app): State<S>, web: Web, mut form: Multipart) -> Response {
+    // every file of the upload together within the size cap, and the data disk above its floor
+    let refused = |e: crate::storage::NoRoom| err_json(super::no_room_status(&e), e);
+    let mut upload = match app.st.upload() {
+        Ok(u) => u,
+        Err(e) => return refused(e),
+    };
     let mut parent = String::new();
     let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
     let cleanup = |files: &[(String, std::path::PathBuf)]| {
@@ -652,9 +658,9 @@ async fn create_document(State(app): State<S>, web: Web, mut form: Multipart) ->
                     Ok(p) => p,
                     Err(e) => return err500(e),
                 };
-                if super::stream_to_file(field, &tmp).await.is_err() {
+                if let Err(r) = super::receive_counted(&mut upload, field, &tmp, refused).await {
                     cleanup(&files);
-                    return bad_req("cant open attachment");
+                    return r;
                 }
                 files.push((name, tmp));
             }
@@ -1040,6 +1046,52 @@ async fn screenshare_delete_room(State(app): State<S>, web: Web, Path(_room): Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A web upload is held to the size cap, counted over all its files, and to the disk floor; a refused one leaves
+    /// no document and no partial file.
+    #[tokio::test]
+    async fn a_web_upload_stays_within_the_cap_and_the_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = super::super::router(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        let token = http.post(format!("{base}/ui/api/login")).json(&json!({"email": "owner", "password": "a-test-password"})).send().await.unwrap().text().await.unwrap();
+        let upload = |sizes: &[usize]| {
+            let mut form = reqwest::multipart::Form::new().text("parent", "root");
+            for (i, n) in sizes.iter().enumerate() {
+                let mut pdf = b"%PDF-1.4\n".to_vec();
+                pdf.resize(*n, b' ');
+                form = form.part("file", reqwest::multipart::Part::bytes(pdf).file_name(format!("Doc {i}.pdf")));
+            }
+            http.post(format!("{base}/ui/api/documents/upload")).bearer_auth(&token).multipart(form).send()
+        };
+        let names = || -> Vec<String> {
+            let t = app.st.cached_tree("owner").unwrap();
+            t.docs.iter().map(|d| d.meta.document_name.clone()).collect()
+        };
+        let leftovers = || std::fs::read_dir(app.st.blob_dir("owner").unwrap()).map(|d| d.filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".tmp-")).count()).unwrap_or(0);
+        *app.st.fake_cap.lock().unwrap() = Some(2 << 20);
+        // each file is under the cap, both together are not
+        let r = upload(&[3 << 19, 3 << 19]).await.unwrap();
+        assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(r.json::<Value>().await.unwrap()["error"].as_str().unwrap().contains("the most this server takes"));
+        assert!(names().is_empty(), "nothing of a refused upload is kept");
+        assert_eq!(leftovers(), 0);
+        assert_eq!(upload(&[1 << 20]).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(names(), vec!["Doc 0".to_string()]);
+        // the disk below its floor
+        *app.st.fake_free.lock().unwrap() = Some(0);
+        let r = upload(&[1 << 10]).await.unwrap();
+        assert_eq!(r.status(), StatusCode::INSUFFICIENT_STORAGE);
+        assert!(r.json::<Value>().await.unwrap()["error"].as_str().unwrap().contains("free"));
+        assert_eq!(names().len(), 1);
+        assert_eq!(leftovers(), 0);
+    }
 
     /// The first account is made only with the setup code from the log, once.
     #[tokio::test]
