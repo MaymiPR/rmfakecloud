@@ -219,6 +219,11 @@ with sync_playwright() as p:
         return (t.Trash || []).some(e => e.id === nb) && t.Entries.some(e => e.name === 'Typed in the browser' && e.id !== nb); }""", arg=nb, timeout=15000)
     check(True, "a replace uploads the new copy and moves the old document to the trash")
     page.goto(base + "/trash")
+    try:
+        page.wait_for_selector("tbody tr:has-text('Typed in the browser')", timeout=15000)
+    except Exception:
+        pass
+    check("Typed in the browser" in page.inner_text("main"), "the trash page lists the old document: %r" % page.inner_text("main")[:600])
     row_action("Typed in the browser", "Delete forever")
     page.locator("dialog").get_by_role("button", name="Delete forever").click()
     page.wait_for_selector("text=The trash is empty", timeout=15000)
