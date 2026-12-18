@@ -1033,6 +1033,13 @@ with sync_playwright() as p:
     bar = toolrow("Backups").get_by_role("progressbar")
     check(toolrow("Backups").get_by_role("button", name="Back up now").is_disabled() and abs(float(bar.get_attribute("value")) - 0.5) < 0.01,
           "a running backup names its step and shows how far it is on a bar, and Back up now waits")
+    # its status line and bar take the row's width under the name, with Cancel and the other buttons on the row below
+    job_line = toolrow("Backups").get_by_role("status").bounding_box()
+    job_row = toolrow("Backups").bounding_box()
+    job_cancel = toolrow("Backups").get_by_role("button", name="Cancel").bounding_box()
+    job_bar = bar.bounding_box()
+    check(job_line["width"] > job_row["width"] * 0.8 and job_bar["width"] > job_row["width"] * 0.8 and job_cancel["y"] > job_bar["y"] + job_bar["height"] and job_line["height"] < 40,
+          "a running backup's status and bar are full-width lines, its buttons under them: %s %s %s %s" % (job_row, job_line, job_bar, job_cancel))
     backups.update({"backups": [{"name": "20261217T180000Z.tar", "size": 104857600}], "job": dict(backups["job"], done=104857600, ended="20261217T180000Z.tar")})
     page.get_by_text("Backup kept").wait_for(timeout=15000)
     # a put back cut off (a battery gone flat) is said on the row, with a button that finishes it
@@ -1092,6 +1099,8 @@ with sync_playwright() as p:
     page.get_by_text("Backup loaded").wait_for(timeout=15000)
     check(any(m == "POST" and u.endswith("/backups/upload?file=tablet-20261201T000000Z.tar") for m, u in backup_calls) and "2 kept" in toolrow("Backups").inner_text(),
           "Load a backup sends the file with its name and lists it: %s" % backup_calls)
+    loaded_line = toolrow("Backups").get_by_role("status").inner_text()
+    check(loaded_line.startswith("Loaded the backup from ") and loaded_line.endswith(", 1 MB, checked."), "a loaded backup is said on the row with its date, size and check: %r" % loaded_line)
     # a backup of the tablet before a reset (another host key): listed with a note, put back after a second question
     backups["backups"][1]["otherTablet"] = True
     page.reload()

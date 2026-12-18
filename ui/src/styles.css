@@ -2643,6 +2643,22 @@ h1 .ig-dot {
   border-radius: 8px;
 }
 
+/* a running backup job: its status and bar on full-width lines under the name, its buttons on the row below */
+.backup-status {
+  margin: 0.4rem 0 0;
+}
+
+.backup-job .job-bar {
+  max-width: none;
+}
+
+.backup-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+}
+
 /* a backup's or a put back's progress: what is done, never an animation */
 .job-bar {
   display: block;
