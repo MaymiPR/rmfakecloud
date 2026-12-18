@@ -1489,6 +1489,8 @@ mod tests {
         assert_eq!(new_device(State(app.clone()), body).await.status(), StatusCode::OK);
         assert_eq!(app.links.info("tablet1").unwrap().host_key, "alice's", "alice's link is still hers");
         assert!(app.links.info(&new).is_some(), "the new link waits for its own tablet");
+    }
+
     /// A shared page whose image says it is huge is refused without decoding it; a real page decodes.
     #[test]
     fn a_page_image_is_decoded_within_limits() {
