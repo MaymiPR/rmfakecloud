@@ -2595,6 +2595,16 @@ h1 .ig-dot {
   color: var(--ink-soft);
 }
 
+/* a backup's or a put back's progress: what is done, never an animation */
+.job-bar {
+  display: block;
+  width: 100%;
+  max-width: 24rem;
+  height: 0.5rem;
+  margin-top: 0.3rem;
+  accent-color: var(--pen);
+}
+
 .file-path {
   display: flex;
   flex-wrap: wrap;

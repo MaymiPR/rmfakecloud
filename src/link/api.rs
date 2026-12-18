@@ -39,6 +39,8 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/os/switch/{slot}", post(os_switch))
         .route("/ui/api/tablets/{device}/os/image", put(os_install).layer(axum::extract::DefaultBodyLimit::max(super::os::LARGEST_IMAGE as usize)))
         .route("/ui/api/tablets/{device}/backups", get(backups).post(backup_make))
+        .route("/ui/api/tablets/{device}/backups/upload", crate::api::big(post(backup_upload)))
+        .route("/ui/api/tablets/{device}/backups/cancel", post(backup_cancel))
         .route("/ui/api/tablets/{device}/backups/{name}", get(backup_download).delete(backup_delete))
         .route("/ui/api/tablets/{device}/backups/{name}/restore", post(backup_restore))
         .route("/ui/api/tablets/{device}/replaced", get(replaced_list))
@@ -718,6 +720,64 @@ async fn backup_make(State(app): State<S>, admin: Admin, Path(device): Path<Stri
     }
     match app.links.backup_start(&device, None) {
         Ok(()) => (StatusCode::ACCEPTED, Json(app.links.backup_list(&device))).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// POST: the running backup, or a put back still being sent, cancelled.
+async fn backup_cancel(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.backup_cancel(&device) {
+        Ok(()) => Json(app.links.backup_list(&device)).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+#[derive(Deserialize)]
+struct UploadName {
+    #[serde(default)]
+    file: String,
+}
+
+/// POST ?file= with a backup downloaded before as the body: kept once it passes the checks of a backup the server
+/// makes, up to the server's largest upload. A body cut off leaves nothing.
+async fn backup_upload(State(app): State<S>, admin: Admin, Path(device): Path<String>, Query(q): Query<UploadName>, body: axum::body::Body) -> Response {
+    use futures::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    if app.links.info(&device).filter(|i| i.linked).is_none() {
+        return failed(&LinkError::NotLinked, None);
+    }
+    let upload = transfer_file(&app, &device);
+    // removed if the upload is cut off (the page closed): the handler is dropped mid-way
+    struct Part(std::path::PathBuf);
+    impl Drop for Part {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let part = Part(upload.clone());
+    let kept = async {
+        let mut file = tokio::fs::File::create(&upload).await?;
+        super::restrict(&upload, 0o600);
+        let mut stream = body.into_data_stream();
+        while let Some(chunk) = stream.next().await {
+            file.write_all(&chunk.map_err(std::io::Error::other)?).await?;
+        }
+        file.flush().await
+    }
+    .await;
+    if let Err(e) = kept {
+        return failed(&LinkError::Failed(format!("the backup did not arrive whole: {e}")), None);
+    }
+    let done = app.links.backup_import(&device, &q.file, &part.0).await;
+    audit(&admin, "backup-upload", &device, if done.is_ok() { "ok" } else { "refused" });
+    match done {
+        Ok(_) => Json(app.links.backup_list(&device)).into_response(),
         Err(e) => failed(&e, None),
     }
 }

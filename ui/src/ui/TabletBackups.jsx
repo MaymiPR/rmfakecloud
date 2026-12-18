@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import apiService from "../services/api.service";
 import constants from "../common/constants";
 import { Dialog, confirm } from "./Dialog";
@@ -11,6 +11,14 @@ const mb = (bytes) => (bytes >= 1 << 30 ? `${(bytes / (1 << 30)).toFixed(1)} GB`
 const when = (name) => {
   const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z/.exec(name);
   return m ? new Date(Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6])).toLocaleString() : name;
+};
+
+// How far a job is, from 0 to 1: its steps done, and the part of the step that moves bytes that has moved. A backup's
+// total is what the tablet said it holds, so its share stops short of the step's end until the step is over.
+const share = (j) => {
+  if (!j.steps || !j.step) return 0;
+  const moving = j.total > 0 && j.done > 0 ? Math.min(j.done / j.total, 0.99) : 0;
+  return Math.min(1, (j.step - 1 + moving) / j.steps);
 };
 
 // The Backups row of a tablet's Tools: its documents and settings kept on this server, made on a press, and put back
@@ -69,22 +77,45 @@ export default function TabletBackups({ device, name, canRestore, busy }) {
     setSeen("running");
     start(apiService.restoreTabletBackup(device, b.name));
   };
+  const cancel = () => apiService.cancelTabletBackup(device).then(setList).catch((e) => toast.error(reason(e)));
+  // a backup downloaded before, loaded back: the server checks it as it checks its own before listing it
+  const picker = useRef(null);
+  const [loading, setLoading] = useState(false);
+  const load = (file) => {
+    if (!file) return;
+    setLoading(true);
+    apiService.uploadTabletBackup(device, file)
+      .then((l) => { setList(l); toast.success("Backup loaded"); })
+      .catch((e) => toast.error(reason(e)))
+      .finally(() => { setLoading(false); if (picker.current) picker.current.value = ""; });
+  };
   const remove = async (b) => {
     if (!await confirm({ title: "Delete this backup?", text: `The backup from ${when(b.name)} is deleted from this server.`, action: "Delete", danger: true })) return;
     apiService.deleteTabletBackup(device, b.name).then(setList).catch((e) => toast.error(reason(e)));
   };
 
   const backups = list?.backups || [];
-  const progress = running && (list.job.total ? `${mb(list.job.done)} of about ${mb(list.job.total)}` : mb(list.job.done));
+  const job = list?.job;
+  // the bytes of the step that moves them, while it does
+  const moved = running && job.done > 0 && job.done < job.total ? `, ${mb(job.done)} of ${job.kind === "backup" ? "about " : ""}${mb(job.total)}` : "";
   const desc = running
-    ? `${list.job.kind === "backup" ? "Backing up" : "Putting back"}… ${progress}`
+    ? (
+      <>
+        {job.kind === "backup" ? "Backing up" : "Putting back"}: {job.stepName ? `${job.stepName} (step ${job.step} of ${job.steps})` : "starting"}{moved}
+        <progress className="job-bar" max="1" value={share(job)} aria-label={job.kind === "backup" ? "Backup progress" : "Put back progress"} />
+      </>
+    )
+    : loading ? "Loading the backup and checking it…"
     : pending ? "A put back was cut off before it finished."
     : backups.length ? `${backups.length} kept, the newest from ${when(backups[0].name)}.` : "Documents and settings, kept on this server.";
   return (
     <>
       <StateRow name="Backups" desc={desc}>
         {pending && !running && <button className="btn" disabled={busy || finishing} onClick={finishPutBack}>Finish it</button>}
+        {running && job.cancellable && <button className="btn" onClick={cancel}>Cancel</button>}
         <button className="btn" disabled={busy || running} onClick={backUp}>Back up now</button>
+        <button className="btn" disabled={loading} onClick={() => picker.current?.click()}>Load a backup</button>
+        <input ref={picker} type="file" accept=".tar,application/x-tar" hidden aria-label="Backup file" onChange={(e) => load(e.target.files[0])} />
         {backups.length > 0 && <button className="btn" onClick={() => { setOpen(true); readReplaced(); }}>Open</button>}
       </StateRow>
       {open && (
