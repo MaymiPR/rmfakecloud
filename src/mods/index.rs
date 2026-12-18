@@ -6,6 +6,7 @@
 //! b8b9ba1c2b38a4d81f8d3cd59b182bdb57a82e43, sha256 below); an index it does not verify is never used. The request
 //! carries nothing of this server or its tablets: no cookie, no user agent of ours, no device.
 
+use std::collections::BTreeMap;
 use super::version::{deps, Dep};
 use flate2::bufread::GzDecoder;
 use std::io::Read;
@@ -232,6 +233,39 @@ pub(crate) async fn read_capped(url: &str, cap: usize) -> anyhow::Result<Vec<u8>
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+/// The largest metadata file read: Vellum's is about 1 MB.
+const LARGEST_METADATA: usize = 8 << 20;
+
+/// Each package's categories from Vellum's `packages-metadata.json` (the union over its versions), for the list's
+/// filters. The file is not signed, so it only sorts the list: what installs is decided by the verified index alone.
+pub fn categories(data: &[u8]) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let v: serde_json::Value = serde_json::from_slice(data).map_err(|e| format!("Vellum's package metadata is not JSON: {e}"))?;
+    let slug = |c: &str| c.len() <= 32 && !c.is_empty() && c.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let mut out = BTreeMap::new();
+    for (name, versions) in v["packages"].as_object().ok_or("Vellum's package metadata has no packages")? {
+        if !super::valid_name(name) {
+            continue;
+        }
+        let mut cats: Vec<String> = versions.as_object().into_iter().flat_map(|o| o.values()).filter_map(|i| i["categories"].as_array()).flatten().filter_map(|c| c.as_str()).filter(|c| slug(c)).map(str::to_string).collect();
+        cats.sort();
+        cats.dedup();
+        if !cats.is_empty() {
+            out.insert(name.clone(), cats);
+        }
+    }
+    Ok(out)
+}
+
+/// Vellum's package metadata, read as it arrives with a cap, and its categories.
+pub async fn fetch_categories(base: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let url = format!("{}/packages-metadata.json", base.trim_end_matches('/'));
+    let data = read_capped(&url, LARGEST_METADATA).await.map_err(|e| {
+        tracing::warn!("package manager: Vellum's package metadata: {e:#}");
+        "Vellum's package metadata could not be read".to_string()
+    })?;
+    categories(&data)
 }
 
 /// The architecture's index from Vellum, verified; the bytes are answered too, to be kept as they came.

@@ -11,6 +11,7 @@
 //! tablet's Vellum had at its last read (`tablets/<device>.json`).
 
 pub mod index;
+pub mod items;
 pub mod resolve;
 pub mod tablet;
 pub mod version;
@@ -114,6 +115,45 @@ impl Manager {
         self.busy.lock().unwrap_or_else(|p| p.into_inner()).insert(device.to_string()).then(|| Held(self, device.to_string()))
     }
 
+    /// Whether the triple-tap offer was answered for a tablet; it is asked once.
+    pub fn offer_answered(&self, device: &str) -> bool {
+        self.offers().contains_key(device)
+    }
+
+    fn offers(&self) -> BTreeMap<String, bool> {
+        std::fs::read(self.dir.join("offers.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+    }
+
+    /// Keeps the owner's answer to the triple-tap offer for a tablet.
+    pub fn answer_offer(&self, device: &str, yes: bool) -> Result<(), String> {
+        let _guard = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+        let mut all = self.offers();
+        all.insert(device.to_string(), yes);
+        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        crate::storage::write_atomic(&self.dir.join("offers.json"), &serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    }
+
+    /// What installing several names does on a tablet, Vellum's packages and Home cloud items mixed, from a fresh
+    /// read of it.
+    pub async fn select(&self, device: &str, names: &[String], pieces: &BTreeMap<&'static str, crate::link::pieces::Piece>) -> Result<items::Selection, String> {
+        if names.is_empty() || names.len() > 32 {
+            return Err("choose between 1 and 32 packages".into());
+        }
+        let s = self.read(device).await?;
+        let arch = tablet::apk_arch(&s.arch);
+        let p = if s.present { self.packages_or_fetch(arch).await? } else { Arc::new(Vec::new()) };
+        let w = Self::world(&p, &s);
+        let mut sel = items::select(&w, pieces, names, self.offer_answered(device));
+        if !s.present && !sel.vellum.is_empty() {
+            sel.plan.problems.retain(|p| !p.starts_with("Vellum does not offer"));
+            sel.plan.problems.push(format!("{} come from Vellum, which is not on the tablet: add the package manager to install it", sel.vellum.join(", ")));
+        }
+        if s.reenable == "needed" {
+            sel.plan.notes.push("after the software update the packages need Re-enable on the tablet's page".into());
+        }
+        Ok(sel)
+    }
+
     fn index_file(&self, arch: &str) -> PathBuf {
         self.dir.join(format!("APKINDEX-{arch}.tar.gz"))
     }
@@ -145,6 +185,7 @@ impl Manager {
         arches.dedup();
         let mut count = 0;
         let mut error = String::new();
+        self.fetch_categories().await;
         for arch in &arches {
             match self.fetch(arch).await {
                 Ok(n) => count += n,
@@ -159,6 +200,27 @@ impl Manager {
             Ok(count)
         } else {
             Err(error)
+        }
+    }
+
+    /// Each package's categories, as last read from Vellum; empty before the first read.
+    pub fn categories(&self) -> BTreeMap<String, Vec<String>> {
+        std::fs::read(self.dir.join("categories.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+    }
+
+    /// Reads the categories again and keeps them; a failure keeps the ones read before.
+    async fn fetch_categories(&self) {
+        match index::fetch_categories(&self.base).await {
+            Ok(c) => {
+                let kept = serde_json::to_vec(&c).map_err(|e| e.to_string()).and_then(|d| {
+                    std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+                    crate::storage::write_atomic(&self.dir.join("categories.json"), &d).map_err(|e| e.to_string())
+                });
+                if let Err(e) = kept {
+                    tracing::warn!("package manager: the categories were not kept: {e}");
+                }
+            }
+            Err(e) => tracing::info!("package manager: {e}; the list keeps the categories it had"),
         }
     }
 
@@ -416,6 +478,8 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/mods/settings", put(put_settings))
         .route("/ui/api/mods/check", post(check_now))
         .route("/ui/api/mods/tablets/{device}", get(tablet_view))
+        .route("/ui/api/mods/tablets/{device}/selection", post(selection))
+        .route("/ui/api/mods/tablets/{device}/offer", put(offer))
         .route("/ui/api/mods/tablets/{device}/{verb}/{name}", get(plan).post(act))
 }
 
@@ -552,12 +616,57 @@ async fn tablet_view(State(app): State<S>, admin: Admin, Path(device): Path<Stri
         Err(e) => return refuse(StatusCode::BAD_GATEWAY, e),
     };
     let device_name = resolve::device(&s.machine).map_or("this tablet", |(d, _)| resolve::model_words(d));
+    let mut rows = Manager::rows(&packages, &s);
+    let categories = app.mods.categories();
+    for r in &mut rows {
+        let cats = r["name"].as_str().and_then(|n| categories.get(n)).cloned().unwrap_or_default();
+        r["categories"] = json!(cats);
+    }
+    rows.extend(items::rows(&pieces_of(&app, &device)));
     Json(json!({
         "device": device, "model": device_name, "os": s.os, "osver": s.osver, "vellum": s.present, "reenable": s.reenable,
         "readAt": s.read_at, "error": error, "busy": app.mods.busy.lock().unwrap_or_else(|p| p.into_inner()).contains(&device),
-        "rows": Manager::rows(&packages, &s),
+        "rows": rows,
+        "offerAnswered": app.mods.offer_answered(&device),
     }))
     .into_response()
+}
+
+/// The link's view of the pieces on a tablet; empty before its first read.
+fn pieces_of(app: &S, device: &str) -> BTreeMap<&'static str, crate::link::pieces::Piece> {
+    app.links.info(device).map(|i| crate::link::pieces::states(&i.installed, i.dispatcher)).unwrap_or_default()
+}
+
+#[derive(Deserialize)]
+struct SelectionRequest {
+    names: Vec<String>,
+}
+
+/// POST {names}: what installing them does, Vellum's packages and Home cloud items together.
+async fn selection(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(req): Json<SelectionRequest>) -> Response {
+    if let Err(r) = own(&app, &admin, &device) {
+        return r;
+    }
+    match app.mods.select(&device, &req.names, &pieces_of(&app, &device)).await {
+        Ok(sel) => Json(json!(sel)).into_response(),
+        Err(e) => refuse(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct OfferAnswer {
+    tripletap: bool,
+}
+
+/// PUT {tripletap}: the answer to the triple-tap offer, kept so it is asked once.
+async fn offer(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(a): Json<OfferAnswer>) -> Response {
+    if let Err(r) = own(&app, &admin, &device) {
+        return r;
+    }
+    match app.mods.answer_offer(&device, a.tripletap) {
+        Ok(()) => Json(json!({"answered": true})).into_response(),
+        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
 }
 
 async fn plan(State(app): State<S>, admin: Admin, Path((device, verb, name)): Path<(String, String, String)>) -> Response {

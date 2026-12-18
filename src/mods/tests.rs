@@ -493,3 +493,77 @@ async fn the_index_download_stops_at_its_cap() {
     assert!(err.to_string().contains("larger than"), "{err}");
     assert_eq!(index::read_capped(&format!("http://{addr}/small"), 1 << 20).await.unwrap(), b"hello");
 }
+
+/// The link's view of the pieces: none of them on the tablet, or the ones named installed.
+fn pieces(current: &[&str]) -> BTreeMap<&'static str, crate::link::pieces::Piece> {
+    let none: BTreeMap<String, String> = ["homecloud", "pairing", "installer", "tripletap", "rmobsidian", "rmpaprika", "sidebar", "converter"].iter().map(|k| (k.to_string(), "none".to_string())).collect();
+    let mut states = crate::link::pieces::states(&none, crate::link::CURRENT_DISPATCHER);
+    for name in current {
+        if let Some(p) = states.get_mut(*name) {
+            p.state = "current";
+        }
+    }
+    states
+}
+
+#[test]
+fn an_item_brings_the_vellum_packages_it_needs() {
+    let p = packages();
+    let w = world_of(&p, "3.29.1.0", &base(), &[]);
+    let sel = items::select(&w, &pieces(&[]), &["paprika".to_string()], false);
+    assert!(sel.plan.problems.is_empty(), "{:?}", sel.plan.problems);
+    assert_eq!(sel.vellum, ["xovi", "qt-resource-rebuilder", "appload"]);
+    assert_eq!(sel.items.iter().map(|i| i.name).collect::<Vec<_>>(), ["paprika"]);
+    let names: Vec<&str> = sel.plan.steps.iter().map(|s| s.name.as_str()).collect();
+    for n in ["xovi", "qt-resource-rebuilder", "appload"] {
+        assert_eq!(names.iter().filter(|x| **x == n).count(), 1, "{n} once in {names:?}");
+    }
+    assert!(sel.plan.steps.iter().any(|s| s.name == "appload" && s.why == "rMPaprika needs it"), "{:?}", sel.plan.steps);
+    // the first mod on a tablet never asked offers triple-tap; answered, it is not offered again
+    assert!(sel.offer_tripletap);
+    assert!(!items::select(&w, &pieces(&[]), &["paprika".to_string()], true).offer_tripletap);
+}
+
+#[test]
+fn several_names_make_one_plan() {
+    let p = packages();
+    let have = [base(), vec![("xovi", "0.3.3-r3")]].concat();
+    let w = world_of(&p, "3.29.1.0", &have, &["xovi"]);
+    let names = ["tripletap", "obsidian", "qt-resource-rebuilder", "obsidian"].map(String::from);
+    let sel = items::select(&w, &pieces(&[]), &names, false);
+    assert!(sel.plan.problems.is_empty(), "{:?}", sel.plan.problems);
+    // what is installed is not planned again; a name asked twice is one
+    assert_eq!(sel.vellum, ["qt-resource-rebuilder"]);
+    // triple-tap goes after the mods it brings back, and with it chosen there is no offer
+    assert_eq!(sel.items.iter().map(|i| i.name).collect::<Vec<_>>(), ["obsidian", "tripletap"]);
+    assert!(!sel.offer_tripletap);
+    // an installed item is said, a mod already there means no offer, and a name that is no package is refused
+    let sel = items::select(&w, &pieces(&["obsidian"]), &["obsidian".to_string(), "homecloud".to_string(), "../x".to_string()], false);
+    assert!(sel.plan.problems.iter().any(|p| p == "Send to vault is installed"), "{:?}", sel.plan.problems);
+    assert!(sel.plan.problems.iter().any(|p| p.contains("not a package name")), "{:?}", sel.plan.problems);
+    assert!(!sel.offer_tripletap);
+}
+
+#[test]
+fn the_items_list_says_their_state() {
+    let rows = items::rows(&pieces(&["tripletap"]));
+    let state = |n: &str| rows.iter().find(|r| r["name"] == n).unwrap()["state"].as_str().unwrap().to_string();
+    assert_eq!((state("tripletap").as_str(), state("obsidian").as_str()), ("installed", "none"));
+    assert!(rows.iter().all(|r| r["source"] == items::SOURCE));
+    // before the link's first read nothing is known
+    assert!(items::rows(&BTreeMap::new()).iter().all(|r| r["state"] == "unknown"));
+}
+
+#[test]
+fn categories_are_read_from_the_metadata() {
+    let data = br#"{"generated": "x", "packages": {
+        "battery-percentage": {"1.0.0-r0": {"categories": ["ui"]}, "1.1.0-r0": {"categories": ["ui", "utilities"]}},
+        "odd": {"1.0.0-r0": {"categories": ["Has Spaces", "<b>", "fixes"]}},
+        "../bad": {"1.0.0-r0": {"categories": ["ui"]}},
+        "none": {"1.0.0-r0": {}}}}"#;
+    let c = index::categories(data).unwrap();
+    assert_eq!(c["battery-percentage"], ["ui", "utilities"]);
+    assert_eq!(c["odd"], ["fixes"]);
+    assert!(!c.contains_key("../bad") && !c.contains_key("none"));
+    assert!(index::categories(b"[]").is_err() && index::categories(b"not json").is_err());
+}
