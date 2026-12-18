@@ -617,7 +617,10 @@ with sync_playwright() as p:
           "Check it gives the two commands for the owner's own computer over USB")
     dialog.locator("input[type=password]").fill("CHANGE_ME")
     dialog.get_by_role("button", name="Link", exact=True).click()
-    page.wait_for_function("() => !document.querySelector('dialog button.primary')?.disabled", timeout=5000)
+    for _ in range(50):
+        if len(sent) == 2:
+            break
+        page.wait_for_timeout(100)
     check(len(sent) == 2 and len(probes) == 1, "a second try sends the password again without reading the key again: %d %d" % (len(sent), len(probes)))
     page.unroute("**/link")
     dialog.get_by_role("button", name="Cancel").click()
