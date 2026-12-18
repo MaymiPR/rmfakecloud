@@ -83,10 +83,12 @@ Its page has three folders, **Discover**, **Installed** and **Upgrades**, with *
 **Not installed**, **Installed**, **Update available** or **Changed on the tablet**. **Install**, **Upgrade**,
 **Remove** and **Update all** first show what they bring or take with them: dependencies, the newest version for the
 tablet's software and model, and packages that exclude each other. Several packages chosen with their boxes install,
-or are removed, after one confirmation that names them all.
+or are removed, after one confirmation that names them all. It lists Vellum's packages only: the pieces this
+server installs itself (Triple-tap, Send to vault, the rMPaprika app, Convert) are on the tablet's page, under
+**Interface**, **Optional pieces** ([tablet-link.md](../remarkable/tablet-link.md#optional-pieces)).
 
 **Discover** opens on an overview of popular, new and recently updated packages, with filters for **All**,
-**Starred**, **Installed**, **Home cloud** and each category, and for **All** an order (popular this month, downloads,
+**Starred**, **Installed** and each category, and for **All** an order (popular this month, downloads,
 added, updated, name), a developer, and whether to show what does not fit the tablet or is no longer maintained. The
 categories, developers, release dates and maintenance come from Vellum's package metadata and the downloads from its
 statistics; both are unsigned, so they only sort and filter the list.
