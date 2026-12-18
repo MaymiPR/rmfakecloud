@@ -620,9 +620,9 @@ with sync_playwright() as p:
         page.goto(base + "/devices/" + device)
         page.locator("button.ob-nav").first.wait_for(timeout=15000)
     summary = lambda: [" ".join(t.split()) for t in page.locator(".tablet-page button.ob-nav").all_inner_texts()]
-    check(summary() == ["Cloud Sync, patches, repairs Patches: changed", "Interface The reMarkable UI and its mods Triple-tap: not installed", "OS Updates and boot slots 3.29.1.0", "Tools Settings, backups, files", "Manage Rename, unlink, unpair"],
+    check(summary() == ["Cloud Sync, patches, repairs Patches: changed", "Interface The reMarkable UI and its mods", "OS Updates and boot slots 3.29.1.0", "Tools Settings, backups, files", "Manage Rename, unlink, unpair"],
           "each folder is one row that says its worst row in a few words: %s" % summary())
-    check(page.locator("button.ob-nav", has_text="Interface").locator(".mark.bad").count() == 1 and page.locator("button.ob-nav", has_text="Cloud").locator(".mark.warn").count() == 1, "a folder's dot is its worst row's colour")
+    check(page.locator("button.ob-nav", has_text="Interface").locator(".mark.bad").count() == 0 and page.locator("button.ob-nav", has_text="Cloud").locator(".mark.warn").count() == 1, "a folder's dot is its worst row's colour; an optional piece not installed is none")
     columns = page.evaluate("() => [...new Set([...document.querySelectorAll('.tablet-page button.ob-nav .state-st')].map((e) => Math.round(e.getBoundingClientRect().left)))]")
     check(len(columns) == 1, "every folder's state starts in one column: %s" % columns)
     shot("tablet-closed")
@@ -638,7 +638,11 @@ with sync_playwright() as p:
     cloud = folder("Cloud")
     check(marks("Patches") == ["Changed"] and cloud.get_by_role("button", name="Reinstall", exact=True).count() == 0 and cloud.get_by_role("button", name="Install", exact=True).count() == 0, "while the link is older, the pieces show their state only")
     folder("Interface")
-    check(marks("Triple-tap") == ["Not installed"] and page.locator(".state-row", has_text="Triple-tap").locator(".mark.bad").count() == 1, "each piece says its state in a word with its colour: %s" % marks("Triple-tap"))
+    # the optional pieces are one row: none installed is no fault, and Choose opens them in the package manager
+    optrow = page.locator(".state-row", has=page.locator("strong", has_text="Optional pieces"))
+    check(marks("Optional pieces") == ["None"] and optrow.locator(".mark.bad").count() == 0 and page.locator("strong", has_text=re.compile("^Triple-tap$")).count() == 0 and page.get_by_role("button", name="Install triple-tap").count() == 0,
+          "triple-tap and Convert are no rows of their own, and none installed is not a fault: %s" % marks("Optional pieces"))
+    check(optrow.get_by_role("link", name="Choose").get_attribute("href") == "/integrations/mods/discover?filter=homecloud&device=" + device, "Choose opens the package manager's Home cloud filter for this tablet")
     mine.update({"current": True, "updates": 0, "pieces": {"dispatcher": {"state": "current", "installed": "16", "pinned": "16"}, "patches": {"state": "current", "installed": "66f8b58b", "pinned": "66f8b58b"}, "tripletap": {"state": "current", "installed": "v1.1.1", "pinned": "v1.1.1"}, "proxy": {"state": "current", "installed": "v0.0.11", "pinned": "v0.0.11"}}})
     cloud = folder("Cloud")
     page.get_by_text("Version 66f8b58b.").wait_for(timeout=15000)
@@ -669,10 +673,10 @@ with sync_playwright() as p:
     proxyrow = folder("Cloud").locator(".ob-row", has_text="Cloud proxy")
     page.get_by_text("By rmfakecloud-proxy-rs.").wait_for(timeout=15000)
     check(proxyrow.get_by_role("button").count() == 0 and "Version 1.0.0." in proxyrow.text_content(), "the Rust proxy shows its own version and no button that would replace it")
-    taprow = folder("Interface").locator(".ob-row", has_text="Triple-tap")
-    page.get_by_text("By xovi-tripletap-rs.").wait_for(timeout=15000)
-    check(taprow.get_by_role("button").count() == 0 and "Version 1.0.0." in taprow.text_content() and "run xovi-tripletap repair on the tablet" in taprow.text_content(),
-          "the Rust triple-tap shows its own version, no button, and says when it wants its repair")
+    taprow = folder("Interface").locator(".ob-row", has_text="Optional pieces")
+    page.get_by_text("run xovi-tripletap repair on the tablet").wait_for(timeout=15000)
+    check(taprow.get_by_role("button").count() == 0 and marks("Optional pieces") == ["Triple-tap"],
+          "an installed triple-tap is named on the optional pieces' row, which says when the Rust one wants its repair")
     mine["pieces"] = original
     # each client's config.qml, checked against the token the server keeps, in the group it belongs to
     mine["configs"] = {"homecloud": {"state": "ok"}, "rmobsidian": {"state": "ok"}, "rmpaprika": {"state": "refused"}}
@@ -694,17 +698,13 @@ with sync_playwright() as p:
     shot("tablet-cloud")
     page.unroute("**/actions/repair-config*")
     mine.pop("configs")
-    # the converter on the tablet: Install while it is not there, a quiet Remove once it is, and what it needs
-    mine["pieces"]["converter"] = {"state": "none", "pinned": "07b208e5"}
-    folder("Interface")
-    convert = page.locator(".state-row", has=page.locator("strong", has_text="Convert"))
-    convert.wait_for(timeout=15000)
-    check(convert.get_by_role("button", name="Install", exact=True).count() == 1 and convert.get_by_role("button", name="Remove").count() == 0, "Convert not installed: Install, no Remove")
+    # the converter installed: named on the optional pieces' row, with the one thing it needs said
     mine["pieces"]["converter"] = {"state": "current", "installed": "07b208e5", "pinned": "07b208e5"}
     mine["system"] = {"os": "3.29.1.0", "webui": "false", "converter": "active"}
-    page.reload()
-    page.get_by_text("Needs the USB web interface on").wait_for(timeout=15000)
-    check(marks("Convert") == ["Installed"] and convert.locator("button.quiet", has_text="Remove").count() == 1, "Convert installed: Installed, a quiet Remove, and the one thing it needs said")
+    folder("Interface")
+    page.get_by_text("Convert needs the USB web interface on").wait_for(timeout=15000)
+    check(marks("Optional pieces") == ["Triple-tap, Convert"] and page.locator(".state-row", has=page.locator("strong", has_text="Convert")).count() == 0,
+          "Convert installed is named with triple-tap on one row: %s" % marks("Optional pieces"))
     del mine["pieces"]["converter"]
     del mine["system"]
     folder("OS")
