@@ -271,7 +271,7 @@ fn rows_carry_the_four_states() {
 #[test]
 fn a_writing_actions_answer_is_read() {
     let out = |code, stdout: &str| Output { code: Some(code), data: Vec::new(), stdout: stdout.into(), stderr: "homecloud-link: why".into() };
-    assert_eq!(tablet::outcome(&out(0, "(1/1) Installing x (1.0)\nOK\nhomecloud-link vellum vellum-add x code=0 ui=started\n")).unwrap(), (0, "started".to_string(), vec!["(1/1) Installing x (1.0)".to_string(), "OK".to_string()]));
+    assert_eq!(tablet::outcome(&out(0, "(1/1) Installing x (1.0)\nOK\nhomecloud-link vellum vellum-add x code=0 ui=started\n")).unwrap(), (0, "started".to_string(), String::new(), vec!["(1/1) Installing x (1.0)".to_string(), "OK".to_string()]));
     assert_eq!(tablet::outcome(&out(0, "ERROR: unable to select packages\nhomecloud-link vellum vellum-add x code=1\n")).unwrap().0, 1);
     assert!(tablet::outcome(&out(5, "")).unwrap_err().contains("another Vellum action"));
     assert!(tablet::outcome(&out(6, "")).unwrap_err().contains("not installed"));
@@ -432,8 +432,33 @@ async fn an_upgrade_runs_and_a_failure_says_why() {
     let m = Manager::with_index(&dir.0, failing, "http://127.0.0.1:9", ("test.rsa.pub", TEST_KEY));
     let r = m.act("dev1", "add", "xovi").await.unwrap();
     assert_eq!(r["ok"], false);
-    assert_eq!(r["error"], "Vellum could not install xovi (exit 1)");
+    assert_eq!(r["error"], "Vellum could not install xovi (exit 1).");
     assert_eq!(r["lines"], json!(["ERROR: network error"]));
+}
+
+#[tokio::test]
+async fn a_take_back_that_failed_is_said() {
+    let have = base();
+    let fake = Fake::new(&have, &[]);
+    // the tablet took the add back and that failed, and the interface was not started a 5th time
+    let runner: Runner = Arc::new(move |_d, action, arg| {
+        let fake = fake.clone();
+        Box::pin(async move {
+            if action == tablet::STATE {
+                return Ok(fake.answer(action, &arg));
+            }
+            Ok(Output { code: Some(0), data: Vec::new(), stdout: format!("homecloud-link vellum {action} {arg} code=7 ui=held back=failed\n"), stderr: String::new() })
+        })
+    });
+    let dir = tempdir::Dir::new();
+    std::fs::create_dir_all(dir.0.join("mods")).unwrap();
+    std::fs::write(dir.0.join("mods/APKINDEX-aarch64.tar.gz"), SIGNED).unwrap();
+    let m = Manager::with_index(&dir.0, runner, "http://127.0.0.1:9", ("test.rsa.pub", TEST_KEY));
+    let r = m.act("dev1", "add", "xovi").await.unwrap();
+    assert_eq!(r["ok"], false);
+    let e = r["error"].as_str().unwrap();
+    assert!(e.contains("taking it back failed: the tablet's packages are not as they were") && e.contains("5th start in 10 minutes"), "{e}");
+    assert_eq!(r["ui"], "held");
 }
 
 #[tokio::test]
