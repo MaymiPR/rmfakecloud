@@ -861,12 +861,12 @@ impl std::fmt::Display for LinkError {
             Self::BadAddress(a) => write!(f, "{a:?} is not an address: type the tablet's address, as 192.0.2.10 or 192.0.2.10:22"),
             Self::NotPrivate => write!(f, "the address is not on a private network: the link reaches tablets on home Wi-Fi or over USB only"),
             Self::Tailscale => write!(f, "that is a Tailscale address: choose Tailscale to link over it"),
-            Self::Unreachable => write!(f, "the tablet is not reachable (asleep or off the network): wake it, or use the command below"),
+            Self::Unreachable => write!(f, "the tablet is not reachable: wake it, then try again"),
             Self::NotDropbear(s) => write!(f, "the address answers with {s}, not the tablet's own SSH server (Tailscale SSH answers on a Tailscale address): use the tablet's Wi-Fi or USB address"),
             Self::HostKeyChanged => write!(f, "the tablet answered with another host key than the one pinned at its first link, so nothing was sent: if it was reset or replaced, choose Forget this tablet, then link it again"),
-            Self::NoTablet => write!(f, "no reMarkable answered at that address: check the address and that the tablet is awake, or link over Tailscale, USB or the command"),
+            Self::NoTablet => write!(f, "no reMarkable answered at that address: check the address and that the tablet is awake, or link over Tailscale or USB"),
             Self::TailscaleApproval(url) => write!(f, "Tailscale wants you to approve this once: open {url}, approve, then choose Link over Tailscale again"),
-            Self::PasswordRefused => write!(f, "the tablet did not accept the password: check it in the tablet's settings, or install the key with the command below"),
+            Self::PasswordRefused => write!(f, "Wrong password. Try again."),
             Self::KeyRefused => write!(f, "the tablet did not accept this server's key: link it again"),
             Self::NotForced => write!(f, "the tablet runs any command with this server's key, not only the link's actions: unlink"),
             Self::Unsupported(v) => write!(f, "this was not tested on software {v}: Install anyway tries it, and puts the tablet's files back if the interface does not run with it"),
@@ -879,9 +879,9 @@ impl std::fmt::Display for LinkError {
             Self::Dropped => write!(f, "the tablet restarted during this step: it is checked again once it is back"),
             Self::Refused(why) => write!(f, "refused: {why}"),
             Self::Failed(why) => write!(f, "{why}"),
-            Self::NotHome(why) => write!(f, "{why}: link over Tailscale, USB or the command"),
-            Self::CandidateChanged { first, now } if !first.is_empty() && !now.is_empty() => write!(f, "another device answered than at the first Connect a few minutes ago (first {first}, now {now}), so nothing was kept: if the tablet was reset, connect again in 10 minutes; if not, something else answers at that address: link over USB or the command"),
-            Self::CandidateChanged { .. } => write!(f, "another device answered than at the first Connect a few minutes ago, so nothing was kept: if the tablet was reset, connect again in 10 minutes; if not, something else answers at that address: link over USB or the command"),
+            Self::NotHome(why) => write!(f, "{why}: link over Tailscale or USB"),
+            Self::CandidateChanged { first, now } if !first.is_empty() && !now.is_empty() => write!(f, "another device answered than at the first Connect a few minutes ago (first {first}, now {now}), so nothing was kept: if the tablet was reset, connect again in 10 minutes; if not, something else answers at that address: link over USB"),
+            Self::CandidateChanged { .. } => write!(f, "another device answered than at the first Connect a few minutes ago, so nothing was kept: if the tablet was reset, connect again in 10 minutes; if not, something else answers at that address: link over USB"),
         }
     }
 }
@@ -1869,7 +1869,7 @@ impl Links {
         // itself, or by a MagicDNS name, which only the tailnet answers
         let on_tailnet = found.iter().all(|a| cfg!(test) && a.ip().is_loopback() || tailnet_node(&host, a.ip(), tailnet::route_from(a.ip()), tailnet::has_tailnet_address()));
         if !on_tailnet {
-            return Err(LinkError::Refused("this server is not on a tailnet itself, so a 100.64.0.0/10 address may be a carrier's, not Tailscale's: type the tablet's full MagicDNS name (as remarkable.example.ts.net), or link over the home network, USB or the command".into()));
+            return Err(LinkError::Refused("this server is not on a tailnet itself, so a 100.64.0.0/10 address may be a carrier's, not Tailscale's: type the tablet's full MagicDNS name (as remarkable.example.ts.net), or link over the home network or USB".into()));
         }
         address_tries_left(found[0].ip())?;
         let _held = self.hold(device)?;
@@ -1914,7 +1914,7 @@ impl Links {
         }
         .await;
         let Ok((own, host_key)) = started else {
-            return Err(LinkError::Refused("the tablet's own SSH did not start on Tailscale (it needs xovi and developer mode): link over the home network, USB or the command".into()));
+            return Err(LinkError::Refused("the tablet's own SSH did not start on Tailscale (it needs xovi and developer mode): link over the home network or USB".into()));
         };
         let old = self.info(device).unwrap_or_default();
         let info = LinkInfo { address: own.clone(), tailnet: own, host_key, owner: old.owner, tag_id: old.tag_id, proven: true, ..LinkInfo::default() };
@@ -1946,9 +1946,9 @@ impl Links {
         let line = self.key_line(device)?;
         let _held = self.hold(device)?;
         let mut info = self.info(device).ok_or(LinkError::NotLinked)?;
-        // the owner said this key is their tablet's ("This is my tablet"), before anything is sent
+        // the password goes only with the key the page read at this address, before anything is sent
         if !key_confirmed(&info, confirmed) {
-            return Err(LinkError::Refused("confirm the tablet's key first: tick This is my tablet once its fingerprint matches, then link".into()));
+            return Err(LinkError::Refused("the tablet's key was not read first: choose Link again".into()));
         }
         {
             let plan = link_plan();
@@ -3144,17 +3144,6 @@ fn install_commands(device: &str, line: &str) -> Vec<(String, String)> {
     ]
 }
 
-/// Without the password: one command to paste in a root shell on the tablet, which writes what linking writes.
-pub fn paste_command(device: &str, line: &str, proof: &str) -> String {
-    let tag = tag(device);
-    // the proof is hex digits only, so it needs no quoting beyond this
-    let proof: String = proof.chars().filter(char::is_ascii_hexdigit).collect();
-    format!(
-        "umask 077; mkdir -p /home/root/.homecloud /home/root/.ssh && cat > {DISPATCHER_PATH} <<'HOMECLOUD_LINK'\n{}HOMECLOUD_LINK\nchmod 700 {DISPATCHER_PATH} && echo '{proof}' > /home/root/.homecloud/link-proof && touch {KEYS_PATH} && {{ grep -v ' {tag}$' {KEYS_PATH}; [ $? -le 1 ] && echo '{line}'; }} > {KEYS_PATH}.homecloud && chmod 600 {KEYS_PATH}.homecloud && mv {KEYS_PATH}.homecloud {KEYS_PATH}\n",
-        DISPATCHER
-    )
-}
-
 /// The tablet's address over USB, where the root password may be used.
 pub const USB_ADDRESS: &str = "10.11.99.1";
 
@@ -3182,7 +3171,7 @@ pub fn usb_network() -> bool {
 pub const NOT_PROVEN: &str = "the tablet did not give back the command's secret, so nothing was linked: run the command on the tablet, then choose Check link; if it ran and this repeats, choose Back and Connect for a new command";
 
 /// Why the root password is not sent, and what to do instead.
-pub const PASSWORD_NOT_HERE: &str = "this server is not on the tablet's home network or cabled to it, so the root password is not sent: link over Tailscale, cable the tablet to this server's machine, or run the command";
+pub const PASSWORD_NOT_HERE: &str = "this address is not on your home network, so the password is not sent: link over Tailscale, or cable the tablet to this server's machine";
 /// How Tailscale SSH says who it is.
 const TAILSCALE_SSH: &str = "SSH-2.0-Tailscale";
 /// What a Tailscale node is asked before the link writes anything there: its model, and that xochitl and root's home
@@ -3191,7 +3180,7 @@ pub(crate) const NODE_CHECK: &str = "tr -d '\\000' < /proc/device-tree/model 2>/
 
 /// Why a Tailscale name was not linked when it does not resolve on this server.
 pub fn not_resolved(host: &str) -> String {
-    format!("{host} does not resolve on this server: check the full name in the Tailscale admin console (it ends in .ts.net); if it is right, this server (in a container, say) does not use your tailnet's names, so link over the home network, USB or the command")
+    format!("{host} does not resolve on this server: check the full name in the Tailscale admin console (it ends in .ts.net); if it is right, this server (in a container, say) does not use your tailnet's names, so link over the home network or USB")
 }
 
 /// Whether a node's answer to [`NODE_CHECK`] is a reMarkable's: a reMarkable model, xochitl and root's home.
@@ -3273,10 +3262,10 @@ pub fn over_usb(address: &str) -> bool {
     a == USB_ADDRESS || a == format!("{USB_ADDRESS}:22") || (cfg!(test) && a.starts_with("127.0.0.1:"))
 }
 
-/// Whether the owner confirmed the host key the password would go to: the fingerprint they ticked is this record's
-/// candidate key's.
-pub fn key_confirmed(info: &LinkInfo, ticked: &str) -> bool {
-    !info.host_key.is_empty() && !ticked.is_empty() && fingerprint(&info.host_key) == ticked
+/// Whether the page sent the host key the password would go to: the fingerprint it read is this record's candidate
+/// key's.
+pub fn key_confirmed(info: &LinkInfo, read: &str) -> bool {
+    !info.host_key.is_empty() && !read.is_empty() && fingerprint(&info.host_key) == read
 }
 
 /// The host key as people compare it: `SHA256:...`.
