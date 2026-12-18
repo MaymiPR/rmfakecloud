@@ -681,6 +681,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - An imported `.rmdoc` is checked before anything is stored: one document with a plain id, its files only, and
   limits on its entries and unpacked size; its files are unpacked to the store one at a time.
 - The fields of signed blob URLs are delimited, and ids are checked.
+- Integrations with an address (WebDAV, FTP, a NAS, a webhook, a calendar) reach this server's own network only for
+  an administrator's account or a host `RM_OUTBOUND_ALLOW` names; each redirect is checked and a request has a total
+  time limit.
 
 ## 1.1.0 (2026-12-12)
 
