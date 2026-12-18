@@ -469,7 +469,7 @@ case $action in
             *) nope ;;
         esac
         ;;
-    client-remove) case $arg in rmobsidian/archive-cloud.svg | rmobsidian/archive-server.svg) ;; *) nope ;; esac ;;
+    client-remove) case $arg in rmobsidian/archive-cloud.svg | rmobsidian/archive-server.svg | rmpaprika/appload) ;; *) nope ;; esac ;;
     updates) case $arg in on | off) ;; *) nope ;; esac ;;
     tailnet-ssh) case $arg in on | off | state) ;; *) nope ;; esac ;;
     trial) case $arg in begin | restart | verify) ;; *) nope ;; esac ;;

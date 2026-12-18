@@ -3414,6 +3414,58 @@ impl FakeTablet {
 }
 
 #[test]
+fn a_wrong_word_starts_no_recovery_of_an_open_trial_or_a_cut_off_swap() {
+    if std::process::Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
+        eprintln!("no sh here: skipped");
+        return;
+    }
+    // a tablet with a trial opened in another boot, which the next action under the lock puts back, and a put back
+    // cut off, which it finishes first: a word an action does not take must reach neither
+    let pending = || {
+        let tablet = FakeTablet::new();
+        let at = |p: &str| tablet.dir.path().join(p);
+        std::fs::create_dir_all(at("home/root/.homecloud/trial")).unwrap();
+        std::fs::create_dir_all(at("home/root/.homecloud/swap-src")).unwrap();
+        std::fs::create_dir_all(at("home/root/.local/share/remarkable/xochitl")).unwrap();
+        std::fs::write(at("home/root/.homecloud/trial/open"), "an-earlier-boot\n").unwrap();
+        std::fs::write(at("home/root/.homecloud/trial/list"), format!("- {}/home/root/new-in-the-trial\n", tablet.root)).unwrap();
+        std::fs::write(at("home/root/new-in-the-trial"), "x").unwrap();
+        std::fs::write(at("home/root/.homecloud/swap.journal"), format!("src {0}/home/root/.homecloud/swap-src\ndest {0}/home/root/.local/share/remarkable/xochitl\n", tablet.root)).unwrap();
+        tablet
+    };
+    // the recovery does run for a word that is right, so the check below would see it
+    let tablet = pending();
+    let before = tablet.listing();
+    let (_, _, tools) = tablet.run("rmfakecloud-link-test", "updates on");
+    assert!(tablet.listing() != before && tools.contains("systemctl"), "the fake's trial and swap are recovered by a right word: {tools}");
+    let mut failures = Vec::new();
+    let tablet = pending();
+    let before = tablet.listing();
+    for &(action, _, most, valid) in ACTION_WORDS {
+        if most == 0 {
+            continue;
+        }
+        // plain characters, but not a word the action takes, first and (where two are taken) second
+        let mut commands = vec![format!("{action} zz/zz")];
+        if most == 2 {
+            commands.push(format!("{action} {valid} zz/zz"));
+        }
+        for command in commands {
+            let (code, said, tools) = tablet.run("rmfakecloud-link-test", &command);
+            if code != Some(2) || !tools.is_empty() || tablet.listing() != before {
+                failures.push(format!("{command:?}: exit {code:?}, output {said:?}, tools {tools:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "a wrong word reached the lock's recovery:\n{}", failures.join("\n"));
+    // a guard a killed run left (its owner gone) is cleared only for the link's own key: another tag runs nothing
+    std::fs::write(tablet.dir.path().join("run/homecloud-link.guard"), "999999 gone 1\n").unwrap();
+    let before = tablet.listing();
+    let (code, _, tools) = tablet.run("not-the-link", "updates on");
+    assert_eq!((code, tools.as_str(), tablet.listing() == before), (Some(2), "", true), "another tag clears no guard");
+}
+
+#[test]
 fn the_dispatcher_refuses_every_hostile_word_before_anything_runs() {
     if std::process::Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
         eprintln!("no sh here: skipped");
