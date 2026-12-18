@@ -104,7 +104,8 @@ You need a machine with Docker that is always on, an HTTPS address for it, and S
    ```
 
 2. **Put HTTPS in front of it**, for example with Caddy: `reverse_proxy localhost:3000` for your host name.
-3. **Create your account** at your address. A server with no account asks for one, its administrator.
+3. **Create your account** at your address. A server with no account asks for one, its administrator, with the
+   one-time setup code from its log: `docker compose logs rmfakecloud | grep "setup code"`.
 4. **Set up the reMarkable** from **Devices**, **Add a tablet**: the server links the tablet, installs the cloud proxy
    ([rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy)) and its patches, and pairs it
    ([remarkable/tablet-link.md](docs/remarkable/tablet-link.md)). **Other ways to connect** has a setup script to run
@@ -125,7 +126,7 @@ sharing and integrations; administrators also see the accounts and the server lo
 | Download | **Download** in a document's menu, or tick several and **Download**; choose PDF or reMarkable file |
 | Delete | **Move to trash**; **Trash** puts it back or deletes it for good |
 | Keep a document off the reMarkables | **Archive**; **Archive** in the sidebar restores it |
-| Give someone a copy | **Share a copy** and choose the account |
+| Give someone a copy | **Share a copy** and choose the account (administrators; every account with `RM_SHARING=all`) |
 | Pair a reMarkable or an app | **Devices** shows a one-time code; rename or unpair devices there too |
 | Set up and look after a tablet | **Devices**, **Add a tablet**; then the tablet's page installs, updates and repairs |
 | Back up a tablet, or change its settings or files | The tablet's page, **Tools**: **Backups**, **Settings**, **Files** |
@@ -232,7 +233,11 @@ local check and the release steps. Changes per version are in [CHANGELOG.md](CHA
 The server holds your documents, the key that signs every login, and the way into each linked tablet.
 
 **What it protects.** Every request for an account's documents needs a login or a token of that account. Passwords
-are kept as Argon2id hashes. Each linked tablet has an SSH key of its own that runs only the link's fixed actions.
+are kept as Argon2id hashes. The first account, the administrator, can be made only with a one-time setup code
+from the server's log. The server does not start with a signing key shorter than 32 bytes or the example's
+placeholder; without one it makes a key and keeps it in the data folder. Only administrators share documents with
+other accounts, unless `RM_SHARING=all`, and an account's integrations reach this server's own network only when
+it is an administrator's or `RM_OUTBOUND_ALLOW` names the host. Each linked tablet has an SSH key of its own that runs only the link's fixed actions.
 What the server puts on a tablet (the cloud proxy, triple-tap, Send to vault, the rMPaprika app) is downloaded at a
 pinned version and checked against its sha256. The image is built by GitHub Actions with a provenance attestation
 ([SECURITY.md](SECURITY.md) has the command that checks it).
@@ -243,10 +248,10 @@ of integrations (Paprika, the vault's CouchDB, a NAS, WebDAV) are kept in the da
 them: whoever can read the data folder, or a backup of it, has them. The server does not check a reMarkable OS
 image itself; the tablet's own updater checks reMarkable's signature before it installs one.
 
-**What you do.** Set a long random `JWT_SECRET_KEY` and keep it. Keep the server on your home network or a
+**What you do.** Set a long random `JWT_SECRET_KEY` (`openssl rand -base64 48`) and keep it, or keep the
+`jwt.key` the server made with the data folder. Keep the server on your home network or a
 tailnet, behind an HTTPS reverse proxy. Keep `.env` and the data folder readable by their owner only, and back the
-data folder up. Create the administrator account as soon as the server first starts. Link a tablet over USB the
-first time.
+data folder up. Link a tablet over USB the first time.
 
 A way to reach another account's documents or a file outside the data folder is a security bug: please report it
 privately, as [SECURITY.md](SECURITY.md) describes, not in a public issue.
