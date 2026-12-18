@@ -240,7 +240,9 @@ class ApiServices {
   // reMarkable's images for the tablet's model, and one downloaded by the server and installed (confirmed)
   tabletImages(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/os/images`); }
   cancelTabletImageDownload(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/download/cancel`); }
-  downloadTabletImage(device, version, confirm) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/download`, { version, confirm, confirmed: "os-install" }); }
+  downloadTabletImage(device, version) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/download`, { version, confirmed: "os-download" }); }
+  installReadyImage(device, version, confirm) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/ready/install`, { version, confirm, confirmed: "os-install" }); }
+  removeReadyImage(device) { return this.tabletLink("DELETE", `/${encodeURIComponent(device)}/os/ready`); }
   installTabletImage(device, file, downgrade) {
     return fetch(`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/os/image?name=${encodeURIComponent(file.name)}&confirmed=os-install${downgrade ? "&downgrade=yes" : ""}`, { method: "PUT", body: file })
       .then(async (r) => {

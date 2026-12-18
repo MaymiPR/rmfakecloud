@@ -1142,6 +1142,14 @@ with sync_playwright() as p:
         elif url.endswith("/os/download/cancel"):
             slots["job"] = dict(slots["job"], ended="cancelled")
             body = {"cancelled": True}
+        elif url.endswith("/os/ready/install"):
+            os_calls.append(("BODY", r.request.post_data))
+            slots["ready"] = None
+            slots["install"] = "running"
+            body = {"version": json.loads(r.request.post_data)["version"]}
+        elif url.endswith("/os/ready"):
+            slots["ready"] = None
+            body = {"removed": True}
         elif "/os/image" in url:
             slots["install"] = "running"
             body = {"version": "3.30.0.1"}
@@ -1181,8 +1189,8 @@ with sync_playwright() as p:
     slots["next"] = 3
     page.reload()
     slotrow("Install OS image").get_by_role("button", name="From a file").wait_for(timeout=15000)
-    # Download: reMarkable's images for this model, listed by the server; an older one is confirmed a second time with
-    # its version, model and host, and those words are what the server gets
+    # From reMarkable: reMarkable's images for this model, listed by the server; a download is checked and kept ready,
+    # and sends nothing to the tablet
     slotrow("Install OS image").get_by_role("button", name="From reMarkable").click()
     listing = page.locator("dialog[open]")
     listing.get_by_role("button", name=re.compile("^3.29.0.9")).wait_for(timeout=15000)
@@ -1195,22 +1203,37 @@ with sync_playwright() as p:
           "Cancel sends nothing and keeps the list")
     page.locator("dialog[open]").get_by_role("button", name=re.compile("^3.29.0.9")).click()
     first = page.locator("dialog[open]").last.inner_text()
-    page.locator("dialog[open]").last.get_by_role("button", name="Install into slot 2").click()
-    second = page.locator("dialog[open]").last.inner_text()
-    page.locator("dialog[open]").last.get_by_role("button", name="Install the older version").click()
+    page.locator("dialog[open]").last.get_by_role("button", name="Download").click()
     page.wait_for_timeout(500)
     sent = [json.loads(u) for m, u in os_calls if m == "BODY"]
-    check("Downloads 3.29.0.9 (500 MB) from images.example.com" in first and "Install 3.29.0.9 for chiappa from images.example.com?" in second
-          and sent == [{"version": "3.29.0.9", "confirm": "3.29.0.9 chiappa images.example.com", "confirmed": "os-install"}],
-          "a downloaded image names its size and host, and an older one is confirmed again by version, model and host: %s" % sent)
-    check(page.locator("dialog[open]").count() == 0, "the list closes once the install starts")
+    check("Downloads 3.29.0.9 (500 MB) from images.example.com" in first and "Nothing is sent to the tablet" in first
+          and sent == [{"version": "3.29.0.9", "confirmed": "os-download"}] and page.locator("dialog[open]").count() == 0,
+          "a download names its size and host, says nothing is sent, and closes the list: %s" % sent)
     # the download says how far it is, and the owner can cancel it
     slotrow("Install OS image").get_by_text("Downloading the image: 50% of 500 MB").wait_for(timeout=15000)
     slotrow("Install OS image").get_by_role("button", name="Cancel download").click()
     slotrow("Install OS image").get_by_role("button", name="Cancel download").wait_for(state="detached", timeout=15000)
-    check(any(m == "POST" and u.endswith("/os/download/cancel") for m, u in os_calls) and "matches reMarkable's checksum" in first,
-          "Cancel download stops it, and the confirmation says the checksum is checked first: %s" % os_calls)
-    slots["job"] = None
+    check(any(m == "POST" and u.endswith("/os/download/cancel") for m, u in os_calls), "Cancel download stops it: %s" % os_calls)
+    # a ready image is installed by its own press, an older one confirmed again by the server's words; Remove drops it
+    slots["job"] = {"kind": "os-download", "done": 524288000, "total": 524288000, "ended": "ready", "error": ""}
+    slots["ready"] = {"version": "3.29.0.9", "size": 524288000, "older": True, "confirm": "3.29.0.9 chiappa images.example.com"}
+    page.reload()
+    slotrow("Install OS image").get_by_text("3.29.0.9 (500 MB) is downloaded from reMarkable and checked").wait_for(timeout=15000)
+    slotrow("Install OS image").get_by_role("button", name="Install 3.29.0.9").click()
+    first = page.locator("dialog[open]").last.inner_text()
+    page.locator("dialog[open]").last.get_by_role("button", name="Install into slot 2").click()
+    second = page.locator("dialog[open]").last.inner_text()
+    page.locator("dialog[open]").last.get_by_role("button", name="Install the older version").click()
+    page.wait_for_timeout(500)
+    sent = [json.loads(u) for m, u in os_calls if m == "BODY"][1:]
+    check("Writes the downloaded 3.29.0.9 (500 MB) into slot 2" in first and "an older version" in second
+          and sent == [{"version": "3.29.0.9", "confirm": "3.29.0.9 chiappa images.example.com", "confirmed": "os-install"}],
+          "Install of the ready image is its own press, confirmed again when older: %s" % sent)
+    slots.update({"install": "none", "job": None, "ready": {"version": "3.30.0.1", "size": 524288000, "older": False, "confirm": None}})
+    page.reload()
+    slotrow("Install OS image").get_by_role("button", name="Remove").click()
+    slotrow("Install OS image").get_by_role("button", name="Remove").wait_for(state="detached", timeout=15000)
+    check(any(m == "DELETE" and u.endswith("/os/ready") for m, u in os_calls), "Remove drops the ready image")
     osgroup.get_by_label("OS image").set_input_files({"name": "update.swu", "mimeType": "application/octet-stream", "buffer": b"x"})
     page.get_by_text("is not a reMarkable image").wait_for(timeout=15000)
     # an image older than the running one is asked for a second time, on its own, and sent only then

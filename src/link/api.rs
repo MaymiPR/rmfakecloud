@@ -41,6 +41,8 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/os/images", get(os_images))
         .route("/ui/api/tablets/{device}/os/download", post(os_download))
         .route("/ui/api/tablets/{device}/os/download/cancel", post(os_download_cancel))
+        .route("/ui/api/tablets/{device}/os/ready", delete(os_ready_remove))
+        .route("/ui/api/tablets/{device}/os/ready/install", post(os_ready_install))
         .route("/ui/api/tablets/{device}/os/image", put(os_install))
         .route("/ui/api/tablets/{device}/backups", get(backups).post(backup_make))
         .route("/ui/api/tablets/{device}/backups/upload", post(backup_upload))
@@ -821,19 +823,51 @@ struct OsDownload {
     confirmed: String,
 }
 
-/// POST {version, confirm, confirmed: "os-install"}: the image downloaded by the server from reMarkable, then sent and
-/// installed as an uploaded one; only as the owner's confirmed press, and an older one with its second confirmation.
+/// POST {version, confirmed: "os-download"}: the image downloaded by the server from reMarkable and checked, then kept
+/// ready; on the owner's confirmed press. Nothing is sent to the tablet.
 async fn os_download(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(req): Json<OsDownload>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    if req.confirmed != "os-download" {
+        return failed(&LinkError::Refused("downloading an OS image runs only once confirmed on the tablet's page".into()), None);
+    }
+    match app.links.os_download_start(&device, &req.version).await {
+        Ok(version) => {
+            audit(&admin, "os download", &device, &format!("{version} from {}", super::download::IMAGE_HOST));
+            (StatusCode::ACCEPTED, Json(json!({"version": version}))).into_response()
+        }
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// POST {version, confirm, confirmed: "os-install"}: the ready image sent and installed as an uploaded one; only as the
+/// owner's confirmed press, and an older one with its second confirmation.
+async fn os_ready_install(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(req): Json<OsDownload>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
     if req.confirmed != "os-install" {
         return failed(&LinkError::Refused("installing an OS image runs only once confirmed on the tablet's page".into()), None);
     }
-    match app.links.os_download_start(&device, &req.version, &req.confirm).await {
+    match app.links.os_ready_install(&device, &req.version, &req.confirm).await {
         Ok(version) => {
-            audit(&admin, "os download", &device, &format!("{version} from {}", super::download::IMAGE_HOST));
+            audit(&admin, "os install", &device, &format!("{version}, downloaded from {}", super::download::IMAGE_HOST));
             (StatusCode::ACCEPTED, Json(json!({"version": version}))).into_response()
+        }
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// DELETE: the ready image removed.
+async fn os_ready_remove(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.os_ready_remove(&device) {
+        Ok(()) => {
+            audit(&admin, "os ready remove", &device, "");
+            Json(json!({"removed": true})).into_response()
         }
         Err(e) => failed(&e, None),
     }

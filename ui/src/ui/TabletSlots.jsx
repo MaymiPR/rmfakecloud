@@ -97,8 +97,8 @@ export default function TabletSlots({ device, name, busy }) {
       .finally(() => setWorking(""));
   };
 
-  // an image reMarkable offers for this model, downloaded by the server: the same confirmations, an older one named
-  // with its version, model and the host it comes from
+  // an image reMarkable offers for this model, downloaded by the server and checked, then kept ready: installing it is
+  // a press of its own, with the same confirmations as a file, an older one named with its version, model and host
   const listImages = () => {
     setWorking("list");
     apiService.tabletImages(device)
@@ -106,27 +106,45 @@ export default function TabletSlots({ device, name, busy }) {
       .catch((e) => toast.error(reason(e)))
       .finally(() => setWorking(""));
   };
-  // the list stays open behind the confirmations, and closes once the install starts
+  // the list stays open behind the confirmation, and closes once the download starts
   const download = async (image) => {
-    const from = offer;
     if (!await confirm({
-      title: `Download and install ${image.version} into slot ${other}?`,
-      text: `Downloads ${image.version} (${mb(image.size)}) from ${from.host} and, as soon as it has arrived whole and matches reMarkable's checksum, writes slot ${other} with the tablet's own updater, which checks reMarkable's signature. The download can be cancelled; the writing cannot be stopped once it starts. Slot ${slots.running} stays as it is. The new one boots at the next restart, with no undo here. Keep the tablet charging. ${AFTER}`,
-      action: `Install into slot ${other}`,
-      danger: true,
-    })) return;
-    if (image.older && !await confirm({
-      title: `Install ${image.version} for ${from.model} from ${from.host}?`,
-      text: `${image.version} is older than what the tablet runs, or that version is not known. ${OLDER}`,
-      action: "Install the older version",
-      danger: true,
+      title: `Download ${image.version}?`,
+      text: `Downloads ${image.version} (${mb(image.size)}) from ${offer.host} to this server and checks it against reMarkable's checksum. Nothing is sent to the tablet: once it is ready, Install is a press of its own.`,
+      action: "Download",
     })) return;
     setOffer(null);
-    setWorking("install");
-    tabletWork(apiService.downloadTabletImage(device, image.version, image.older ? image.confirm : ""))
+    setWorking("download");
+    apiService.downloadTabletImage(device, image.version)
       .then(read)
       .catch((e) => toast.error(reason(e)))
       .finally(() => setWorking(""));
+  };
+  const ready = slots?.ready;
+  const installReady = async () => {
+    if (!await confirm({
+      title: `Install ${ready.version} into slot ${other}?`,
+      text: `Writes the downloaded ${ready.version} (${mb(ready.size)}) into slot ${other} of ${name} with the tablet's own updater, which checks reMarkable's signature. It takes about ten minutes and cannot be stopped once it writes. Keep the tablet charging and awake. Slot ${slots.running} stays as it is. Once installed, the new one boots at the next restart, whatever causes it, and that cannot be undone here. ${AFTER}`,
+      action: `Install into slot ${other}`,
+      danger: true,
+    })) return;
+    if (ready.older && !await confirm({
+      title: `Install ${ready.version}, an older version?`,
+      text: `${ready.version} is older than what the tablet runs, or that version is not known. ${OLDER}`,
+      action: "Install the older version",
+      danger: true,
+    })) return;
+    setWorking("install");
+    toast.info(`Sending ${ready.version} to ${name}`);
+    tabletWork(apiService.installReadyImage(device, ready.version, ready.older ? ready.confirm : ""))
+      .then(read)
+      .catch((e) => toast.error(reason(e)))
+      .finally(() => setWorking(""));
+  };
+  const removeReady = () => {
+    apiService.removeReadyImage(device)
+      .then(read)
+      .catch((e) => toast.error(reason(e)));
   };
 
   const cancelDownload = () => {
@@ -135,26 +153,30 @@ export default function TabletSlots({ device, name, busy }) {
       .catch((e) => toast.error(reason(e)));
   };
 
-  const ready = !busy && !working && !installing;
+  const free = !busy && !working && !installing;
   const slotsDesc = `Runs ${slots.os} from slot ${slots.running}. ${slots.next === slots.running ? "The next restart boots the same." : `The next restart boots slot ${slots.next}.`}`
     + (checked ? ` Slot ${other}: ${checked.version || "no version"}, ${checked.sound ? "sound" : `filesystem ${checked.fsck}`}.` : "");
   const installDesc = installing
     ? (slots.job && !slots.job.ended
       ? `${slots.job.kind === "os-download" ? "Downloading" : "Sending"} the image: ${Math.floor((100 * (slots.job.done || 0)) / (slots.job.total || 1))}% of ${mb(slots.job.total || 0)}`
       : `Installing into slot ${other}. Leave the tablet charging and awake.`)
-    : `reMarkable's image for this tablet, from reMarkable or a file, written into slot ${other} by the tablet's own updater.`;
+    : ready
+      ? `${ready.version} (${mb(ready.size)}) is downloaded from reMarkable and checked, ready to install into slot ${other}.`
+      : `reMarkable's image for this tablet, from reMarkable or a file, written into slot ${other} by the tablet's own updater.`;
   // the other slot only once it is checked, and only when it ran before or its last install ended well
   const canSwitch = slots.switch !== "unsupported" && (target === slots.running || (checked?.sound && checked.version && (slots.bootable || []).includes(target)));
   return (
     <>
       <StateRow name="Slots" desc={slotsDesc}>
-        {target === other && <button className="btn" disabled={!ready || slots.pending} onClick={check}>{working === "check" ? "Checking…" : `Check slot ${other}`}</button>}
-        {canSwitch && <button className="btn" disabled={!ready || slots.pending} onClick={switchTo}>{`Boot slot ${target} next`}</button>}
+        {target === other && <button className="btn" disabled={!free || slots.pending} onClick={check}>{working === "check" ? "Checking…" : `Check slot ${other}`}</button>}
+        {canSwitch && <button className="btn" disabled={!free || slots.pending} onClick={switchTo}>{`Boot slot ${target} next`}</button>}
         {slots.switch === "unsupported" && <small>Switching slots is not supported on this model</small>}
       </StateRow>
       <StateRow name="Install OS image" desc={installDesc}>
-        <button className="btn" disabled={!ready || slots.pending || slots.next !== slots.running} onClick={listImages}>{working === "list" ? "Reading…" : "From reMarkable"}</button>
-        <button className="btn" disabled={!ready || slots.pending || slots.next !== slots.running} onClick={() => chooser.current.click()}>From a file</button>
+        {ready && <button className="btn" disabled={!free || slots.pending || slots.next !== slots.running} onClick={installReady}>{`Install ${ready.version}`}</button>}
+        {ready && <button className="btn" disabled={!free} onClick={removeReady}>Remove</button>}
+        <button className="btn" disabled={!free || slots.pending || slots.next !== slots.running} onClick={listImages}>{working === "list" ? "Reading…" : "From reMarkable"}</button>
+        <button className="btn" disabled={!free || slots.pending || slots.next !== slots.running} onClick={() => chooser.current.click()}>From a file</button>
         {slots.job?.kind === "os-download" && !slots.job.ended && <button className="btn" onClick={cancelDownload}>Cancel download</button>}
         <input ref={chooser} type="file" accept=".swu" hidden aria-label="OS image" onChange={(e) => { install(e.target.files[0]); e.target.value = ""; }} />
       </StateRow>

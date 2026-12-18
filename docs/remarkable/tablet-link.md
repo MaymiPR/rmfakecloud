@@ -460,21 +460,23 @@ them only on the owner's own confirmed press. None of it restarts the tablet: wh
   which checks reMarkable's signature, as a unit of its own (`homecloud-swupdate`), so a dropped link does not stop
   it, and there is no cancel. Once installed, the image boots at the next restart, whatever causes it, and that
   cannot be undone from the page. `os-done` reads how it went once it ends, and removes the image.
-- **From reMarkable** lists the images reMarkable offers for the tablet's model, 3.22 or later, from its public storage
-  (`remarkable-software.s3.us-east-2.amazonaws.com`), and the server downloads the one chosen from
-  `dlqathbgqp3nv.cloudfront.net`, on the owner's press only. Only these two hosts are reached, over https, with their
-  addresses checked as public and no redirect followed. The image is kept in the tablet's folder on the server only
-  until it is sent, at most the size the list gives and 2 GiB, and removed after. The list gives each image's
-  checksum, its [ETag](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html): an
-  image without one is not offered, and a download whose checksum differs is removed before the install sees it.
-  One download runs at a time on a tablet, and an upload waits for it. It starts only with room for the image and
-  64 MB more on the server, after removing any download a restart cut off, and **Cancel download** stops it and
-  removes what arrived. One confirmed press downloads the image and, once it is whole and its checksum matches,
-  installs it at once, with no second press.
-  It then goes through every check
-  and the install below, as an uploaded image does. An image older than the running software, or any image while
-  the running version is not known, needs a second confirmation dialog that names its version, the model and the host; the page sends those words back,
-  and the server checks them word for word.
+- **From reMarkable** lists the images reMarkable offers for the tablet's model, 3.22 or later, from its public
+  storage (`remarkable-software.s3.us-east-2.amazonaws.com`), and on the owner's confirmed press the server downloads
+  the one chosen from `dlqathbgqp3nv.cloudfront.net`. Only these two hosts are reached, over https, with their
+  addresses checked as public, no redirect followed and no system proxy. The list is read up to 16 MB, and an image
+  up to the size the list gives and 2 GiB. The list gives each image's checksum, its
+  [ETag](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html): an image without one
+  is not offered, and a download whose checksum differs is removed. A download sends nothing to the tablet: a checked
+  image is kept in the tablet's folder on the server as its ready image, in place of an earlier one, with its sha256,
+  until it is installed or **Remove** drops it.
+- One download runs at a time on a tablet, and an upload, an install of the ready image or **Remove** waits for it.
+  It starts only with room for the image and 64 MB more on the server, after removing any download a restart cut
+  off, and **Cancel download** stops it and removes what arrived.
+- **Install** of the ready image is a press of its own, with the confirmation an uploaded image has. The server
+  installs it only while its sha256 is the one taken when it was checked, and it then goes through every check and
+  the install below, as an uploaded image does. An image older than the running software, or any image while the
+  running version is not known, needs a second confirmation dialog that names its version, the model and the host;
+  the page sends those words back, and the server checks them word for word.
 - Before it sends an image, the server reads the image's
   [sw-description](https://sbabic.github.io/swupdate/sw-description.html), the first member of its cpio archive,
   and requires `sw-description.sig` as the second, so an unsigned image is not sent. The description's `version`
