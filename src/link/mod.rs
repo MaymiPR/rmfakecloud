@@ -100,8 +100,9 @@ pub const DISPATCHER_VERSION: u32 = 71;
 /// emergency.target's own file is in /etc (masking rm-emergency.service, which it requires) and refuses to stop the
 /// interface when the masks cannot hold, and 70 takes back the Rust proxy's settings when its install fails midway,
 /// by its own install with the address it passed on to before, and 71 keeps the tablet awake with the pen's input
-/// events (see [`KEEP_AWAKE_DISPATCHER`]).
-pub const CURRENT_DISPATCHER: u32 = 71;
+/// events (see [`KEEP_AWAKE_DISPATCHER`]), and 72 restarts the tablet on the owner's press once a new slot waits for
+/// it (`os-reboot`), through the crash guard.
+pub const CURRENT_DISPATCHER: u32 = 72;
 
 /// From dispatcher 71 the link keeps a tablet awake (`keep-awake`): the pen comes into range and goes again.
 pub const KEEP_AWAKE_DISPATCHER: u32 = 71;

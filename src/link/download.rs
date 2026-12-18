@@ -134,7 +134,7 @@ fn tags<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
     out
 }
 
-/// The images one page of the listing offers for `board`: reMarkable's own names for this model, 3.22 or later, of a
+/// The images one page of the listing offers for `board`: reMarkable's own names for this model, newer than 3.22, of a
 /// size the server takes; newest first.
 pub fn offered(xml: &str, board: &str) -> Vec<Image> {
     let mut out: Vec<Image> = tags(xml, "Contents")
@@ -143,6 +143,8 @@ pub fn offered(xml: &str, board: &str) -> Vec<Image> {
             let key = tags(c, "Key").first()?.trim().to_string();
             let size: u64 = tags(c, "Size").first()?.trim().parse().ok()?;
             let version = image_version(&key, board)?;
+            // as reManager offers them: newer than 3.22 itself
+            super::os::older("3.22.0.0", &version).then_some(())?;
             // only with a checksum the download can be checked against
             let etag = tags(c, "ETag").first()?.replace("&quot;", "\"").trim().trim_matches('"').to_string();
             let (_, parts) = etag_form(&etag)?;
@@ -293,19 +295,27 @@ impl Links {
         }))
     }
 
-    /// The image of `version` downloaded now, checked against the listing's checksum and kept as the tablet's ready
-    /// image. It is never sent: installing it is the owner's own press ([`Links::os_ready_install`]).
-    pub async fn os_download_start(self: &Arc<Self>, device: &str, version: &str) -> Result<String, LinkError> {
+    /// reManager's one press: the image of `version` downloaded now (step 1 of 3), checked against the listing's
+    /// checksum, sent to the tablet (step 2), which checks it whole and has its own updater write the slot that is not
+    /// running (step 3). Nothing switches the next boot or restarts the tablet. `confirm` is the second confirmation's
+    /// words, needed for an older image or when the running version is not known. Cancel stops it during steps 1 and
+    /// 2, never once the tablet has the whole image. Only on the owner's confirmed press.
+    pub async fn os_get_install(self: &Arc<Self>, device: &str, version: &str, confirm: &str) -> Result<String, LinkError> {
         let info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
-        model_of(&info.board).ok_or_else(|| LinkError::Refused("this tablet's model is not known, so no image is downloaded".into()))?;
+        let model = model_of(&info.board).ok_or_else(|| LinkError::Refused("this tablet's model is not known, so no image is installed".into()))?;
         let image = list(&info.board).await?.into_iter().find(|i| i.version == version).ok_or_else(|| LinkError::Refused(format!("reMarkable offers no {version} for this tablet")))?;
+        let running = (!info.version.is_empty()).then_some(info.version.as_str());
+        let downgrade = super::os::needs_downgrade(version, running);
+        if downgrade && confirm != confirmation(&image, &model) {
+            return Err(LinkError::Refused(format!("{version} is older than what the tablet runs, or that is not known: confirm {version} for {model} from {IMAGE_HOST} first")));
+        }
         // the download does not hold the tablet, which it does not reach: the page reads the tablet meanwhile. One
-        // download or install at a time, and none while another action holds the tablet; an upload waits for it too.
+        // install at a time, and none while another action holds the tablet
         if self.busy.lock().unwrap().contains(device) {
             return Err(LinkError::Busy);
         }
         let mut downloads = self.downloads.lock().unwrap();
-        if downloads.contains_key(device) || self.jobs.lock().unwrap().get(device).is_some_and(|j| matches!(j.kind, "os-download" | "os-install") && j.ended.is_empty()) {
+        if downloads.contains_key(device) || self.jobs.lock().unwrap().get(device).is_some_and(|j| j.kind == "os-install" && j.ended.is_empty()) {
             return Err(LinkError::Busy);
         }
         // what an earlier download left, cut off by a restart, goes first; then the room this one needs is there
@@ -315,117 +325,37 @@ impl Links {
             return Err(LinkError::Refused(format!("the server has {} MB free and the image needs {} MB", free >> 20, (image.size >> 20) + 64)));
         }
         let to = self.download_path(device);
-        let mut job = super::backup::Job::new("os-download");
+        let mut job = super::backup::Job::new("os-install");
         job.total = image.size;
         job.cancellable = true;
+        (job.step, job.steps, job.step_name) = (1, 3, "download");
         let bytes = job.bytes.clone();
         self.jobs.lock().unwrap().insert(device.to_string(), job);
         let (links, device_owned, path) = (self.clone(), device.to_string(), to.clone());
         let task = tokio::spawn(async move {
             let device = device_owned;
             let got = fetch(&image, &to, &bytes).await;
-            let kept = match got {
-                Ok(()) => links.keep_ready(&device, &image, &to).await,
+            tracing::info!(target: "audit", "tablet link: os-install of device {device}: {} {} from {IMAGE_HOST}", image.version, if got.is_ok() { "downloaded and checked" } else { "not downloaded" });
+            let ended = match got {
+                Ok(()) => match links.os_install_hold(&device, &image.key, to.clone(), downgrade) {
+                    Ok((held, _)) => {
+                        if let Some(j) = links.jobs.lock().unwrap().get_mut(&device).filter(|j| Arc::ptr_eq(&j.bytes, &bytes)) {
+                            (j.step, j.step_name) = (2, "send");
+                        }
+                        let sent = links.os_send(&device, &to, &bytes, (!downgrade).then(|| image.version.clone())).await;
+                        drop(held);
+                        sent
+                    }
+                    Err(e) => Err(e),
+                },
                 Err(e) => Err(e),
             };
-            tracing::info!(target: "audit", "tablet link: os-download of device {device}: {} from {IMAGE_HOST}", if kept.is_ok() { "downloaded and checked" } else { "failed" });
             links.downloads.lock().unwrap().remove(&device);
             let _ = std::fs::remove_file(&to);
-            // only this download's own entry
-            if let Some(j) = links.jobs.lock().unwrap().get_mut(&device).filter(|j| Arc::ptr_eq(&j.bytes, &bytes)) {
-                match kept {
-                    Ok(()) => j.ended = "ready".into(),
-                    Err(e) => {
-                        j.ended = "failed".into();
-                        j.error = e.to_string();
-                    }
-                }
-            }
+            links.os_install_ended(&device, &bytes, ended);
         });
         downloads.insert(device.to_string(), (path, task.abort_handle()));
         Ok(version.to_string())
-    }
-
-    /// Where the tablet's ready image is kept, and what is known of it.
-    fn ready_paths(&self, device: &str) -> (PathBuf, PathBuf) {
-        let folder = self.folder(device);
-        (folder.join(".os-ready.swu"), folder.join("os-ready.json"))
-    }
-
-    /// The downloaded and checked image kept as the tablet's ready one, in place of an earlier one, with its sha256.
-    async fn keep_ready(&self, device: &str, image: &Image, from: &Path) -> Result<(), LinkError> {
-        let (_, sum) = super::file_sum(from).await.map_err(|e| LinkError::Failed(format!("the image could not be read: {e}")))?;
-        let (file, meta) = self.ready_paths(device);
-        let _ = std::fs::remove_file(&meta);
-        std::fs::rename(from, &file).map_err(|e| LinkError::Failed(e.to_string()))?;
-        let said = json!({"version": image.version, "key": image.key, "size": image.size, "sha256": sum});
-        std::fs::write(&meta, said.to_string()).map_err(|e| LinkError::Failed(e.to_string()))?;
-        super::restrict(&meta, 0o600);
-        Ok(())
-    }
-
-    /// The tablet's ready image: its version, key, size and sha256, when one is kept whole.
-    pub fn os_ready(&self, device: &str) -> Option<Value> {
-        let (file, meta) = self.ready_paths(device);
-        let said: Value = serde_json::from_slice(&std::fs::read(meta).ok()?).ok()?;
-        (std::fs::metadata(&file).ok()?.len() == said["size"].as_u64()?).then_some(said)
-    }
-
-    /// What the page shows of the ready image: its version and size, and whether installing it needs the second
-    /// confirmation and its words.
-    pub fn os_ready_shown(&self, device: &str) -> Value {
-        let (Some(ready), Some(info)) = (self.os_ready(device), self.info(device)) else { return Value::Null };
-        let version = ready["version"].as_str().unwrap_or_default().to_string();
-        let running = (!info.version.is_empty()).then_some(info.version.as_str());
-        let second = super::os::needs_downgrade(&version, running);
-        let image = Image { version: version.clone(), key: String::new(), size: 0, etag: String::new() };
-        let confirm = model_of(&info.board).filter(|_| second).map(|m| confirmation(&image, &m));
-        json!({"version": version, "size": ready["size"], "older": second, "confirm": confirm})
-    }
-
-    /// The ready image removed.
-    pub fn os_ready_remove(&self, device: &str) -> Result<(), LinkError> {
-        if self.downloading(device) {
-            return Err(LinkError::Busy);
-        }
-        let (file, meta) = self.ready_paths(device);
-        let _ = std::fs::remove_file(meta);
-        let _ = std::fs::remove_file(file);
-        Ok(())
-    }
-
-    /// The ready image of `version` sent and installed as an uploaded one is, on the owner's confirmed press; `confirm`
-    /// is the second confirmation's words, needed for an older image or when the running version is not known. The
-    /// image must still be what was checked when it was downloaded.
-    pub async fn os_ready_install(self: &Arc<Self>, device: &str, version: &str, confirm: &str) -> Result<String, LinkError> {
-        let info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
-        let model = model_of(&info.board).ok_or_else(|| LinkError::Refused("this tablet's model is not known, so no image is installed".into()))?;
-        if self.downloading(device) {
-            return Err(LinkError::Busy);
-        }
-        let ready = self.os_ready(device).filter(|r| r["version"] == version).ok_or_else(|| LinkError::Refused(format!("no downloaded {version} is ready for this tablet")))?;
-        let image = Image { version: version.to_string(), key: ready["key"].as_str().unwrap_or_default().to_string(), size: 0, etag: String::new() };
-        let running = (!info.version.is_empty()).then_some(info.version.as_str());
-        let downgrade = super::os::needs_downgrade(version, running);
-        if downgrade && confirm != confirmation(&image, &model) {
-            return Err(LinkError::Refused(format!("{version} is older than what the tablet runs, or that is not known: confirm {version} for {model} from {IMAGE_HOST} first")));
-        }
-        let (file, meta) = self.ready_paths(device);
-        let (_, sum) = super::file_sum(&file).await.map_err(|e| LinkError::Failed(format!("the image could not be read: {e}")))?;
-        if ready["sha256"] != sum.as_str() {
-            let _ = std::fs::remove_file(&meta);
-            let _ = std::fs::remove_file(&file);
-            return Err(LinkError::Refused("the downloaded image changed since it was checked, so it was removed; download it again".into()));
-        }
-        // the install removes what it is given when it ends; a second name for the same file keeps the ready image
-        // through a refusal, and it goes once the install has started. Its name is not a download's, so no sweep of
-        // cut off downloads removes it while the install reads it.
-        let given = self.folder(device).join(format!(".installing-{}", self.download_path(device).file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(".download-")).unwrap_or("0")));
-        std::fs::hard_link(&file, &given).map_err(|e| LinkError::Failed(e.to_string()))?;
-        let started = self.os_install_start(device, &image.key, given, downgrade)?;
-        let _ = std::fs::remove_file(&meta);
-        let _ = std::fs::remove_file(&file);
-        Ok(started)
     }
 
     /// Whether an OS image download runs for the tablet now.
@@ -433,17 +363,25 @@ impl Links {
         self.downloads.lock().unwrap().contains_key(device)
     }
 
-    /// The running download stopped, and what it had removed; nothing is sent to the tablet.
-    pub fn os_download_cancel(&self, device: &str) -> Result<(), LinkError> {
-        let Some((path, task)) = self.downloads.lock().unwrap().remove(device) else {
-            return Err(LinkError::Refused("no download runs".into()));
+    /// The install of an image from reMarkable stopped while it downloads or sends, and what it had removed. Once the
+    /// tablet has the whole image, its updater writes the slot and nothing stops it.
+    pub fn os_install_cancel(&self, device: &str) -> Result<(), LinkError> {
+        let mut jobs = self.jobs.lock().unwrap();
+        let Some(job) = jobs.get_mut(device).filter(|j| j.kind == "os-install" && j.ended.is_empty()) else {
+            return Err(LinkError::Refused("no install runs".into()));
         };
+        if !job.cancellable {
+            return Err(LinkError::Refused("the tablet has the whole image and its updater writes the slot: that is not stopped".into()));
+        }
+        let Some((path, task)) = self.downloads.lock().unwrap().remove(device) else {
+            return Err(LinkError::Refused("no install runs".into()));
+        };
+        // the task's hold of the tablet goes with it; the tablet removes what it had of the image when the link drops
         task.abort();
         let _ = std::fs::remove_file(&path);
-        if let Some(j) = self.jobs.lock().unwrap().get_mut(device).filter(|j| j.kind == "os-download" && j.ended.is_empty()) {
-            j.ended = "cancelled".into();
-        }
-        tracing::info!(target: "audit", "tablet link: os-download of device {device}: cancelled");
+        (job.ended, job.cancellable) = ("cancelled".into(), false);
+        drop(jobs);
+        tracing::info!(target: "audit", "tablet link: os-install of device {device}: cancelled");
         Ok(())
     }
 
@@ -481,6 +419,7 @@ mod tests {
         <Contents><Key>remarkable-production-image-3.90.0.1-chiappa-public.swu</Key><ETag>&quot;00000000000000000000000000000000-24&quot;</ETag><Size>400000000</Size></Contents>\
         <Contents><Key>remarkable-production-image-3.91.0.2-chiappa-public.swu</Key><ETag>&quot;MD5&quot;</ETag><Size>12</Size></Contents>\
         <Contents><Key>remarkable-production-image-3.91.0.2-ferrari-public.swu</Key><ETag>&quot;00000000000000000000000000000000-26&quot;</ETag><Size>420000000</Size></Contents>\
+        <Contents><Key>remarkable-production-image-3.22.0.0-chiappa-public.swu</Key><ETag>&quot;00000000000000000000000000000000&quot;</ETag><Size>300000000</Size></Contents>\
         <Contents><Key>remarkable-production-image-3.10.0.1-chiappa-public.swu</Key><ETag>&quot;00000000000000000000000000000000&quot;</ETag><Size>300000000</Size></Contents>\
         <Contents><Key>remarkable-production-image-3.92.0.1-chiappa-public.swu</Key><ETag>&quot;00000000000000000000000000000000&quot;</ETag><Size>99999999999</Size></Contents>\
         <Contents><Key>remarkable-production-image-3.93.0.1-chiappa-public.swu</Key><Size>400000000</Size></Contents>\
@@ -496,7 +435,7 @@ mod tests {
     #[test]
     fn the_list_offers_this_model_s_recent_images_only() {
         let images = offered(&listing(), "reMarkable Chiappa");
-        assert_eq!(images.iter().map(|i| i.version.as_str()).collect::<Vec<_>>(), ["3.91.0.2", "3.90.0.1"], "newest first; no other model, none before 3.22, none too large, none without a checksum it can be checked against");
+        assert_eq!(images.iter().map(|i| i.version.as_str()).collect::<Vec<_>>(), ["3.91.0.2", "3.90.0.1"], "newest first; no other model, none of 3.22 or before, none too large, none without a checksum it can be checked against");
         assert_eq!(images[0].key, "remarkable-production-image-3.91.0.2-chiappa-public.swu");
         assert_eq!(next_token(LISTING).as_deref(), Some("CHANGE_ME"));
         assert_eq!(next_token("<IsTruncated>false</IsTruncated><NextContinuationToken>x</NextContinuationToken>"), None);
@@ -508,8 +447,19 @@ mod tests {
     /// The tests that set the stand-in, one at a time.
     static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+    /// Waits for the tablet's install job to end, and gives how.
+    async fn ended(links: &Links, device: &str) -> (String, String) {
+        for _ in 0..100 {
+            if let Some(j) = links.jobs.lock().unwrap().get(device).filter(|j| !j.ended.is_empty()) {
+                return (j.ended.clone(), j.error.clone());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the job did not end");
+    }
+
     #[tokio::test]
-    async fn a_download_is_confirmed_when_older_and_removed_when_it_is_not_an_image() {
+    async fn one_press_downloads_checks_and_sends_and_an_older_image_is_confirmed() {
         let _one = SERIAL.lock().await;
         let data = tempfile::tempdir().unwrap();
         let links = Arc::new(Links::new(data.path()));
@@ -524,37 +474,23 @@ mod tests {
         assert_eq!(offered["images"][1]["confirm"], format!("3.90.0.1 chiappa {IMAGE_HOST}"));
         assert_eq!(offered["images"][0]["older"], false);
         // an older one needs its second confirmation, word for word; a version not offered is refused
-        assert!(matches!(links.os_download_start(device, "3.99.0.1").await, Err(LinkError::Refused(_))));
-        // downloaded and checked, and kept ready: nothing is sent, and nothing starts by itself
-        links.os_download_start(device, "3.91.0.2").await.unwrap();
-        for _ in 0..50 {
-            if links.jobs.lock().unwrap().get(device).is_some_and(|j| !j.ended.is_empty()) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert_eq!(links.jobs.lock().unwrap().get(device).unwrap().ended, "ready");
-        assert!(!links.busy.lock().unwrap().contains(device), "nothing holds the tablet");
-        let shown = links.os_ready_shown(device);
-        assert_eq!((shown["version"].as_str(), shown["size"].as_u64(), shown["older"].as_bool()), (Some("3.91.0.2"), Some(12), Some(false)));
-        // installing is its own press, of the version that is ready; then refused by the checks an upload gets: the
-        // ready image goes, and nothing is left here
-        assert!(matches!(links.os_ready_install(device, "3.90.0.1", "").await, Err(LinkError::Refused(_))));
-        links.os_ready_install(device, "3.91.0.2", "").await.unwrap_err();
-        assert!(links.os_ready(device).is_some(), "a refused install keeps the ready image");
-        // the name the install reads is not one the sweep of cut off downloads removes
-        let installing = links.folder(device).join(".installing-0011223344556677");
-        std::fs::write(&installing, b"being sent").unwrap();
-        links.os_images(device).await.unwrap();
-        assert!(installing.exists(), "reading the list leaves an install's image alone");
-        std::fs::remove_file(&installing).unwrap();
-        // an image changed after its check is not installed, and is removed
-        let (file, _) = links.ready_paths(device);
-        std::fs::write(&file, b"not an imagX").unwrap();
-        assert!(matches!(links.os_ready_install(device, "3.91.0.2", "").await, Err(LinkError::Refused(e)) if e.contains("changed")));
-        assert!(links.os_ready(device).is_none() && !file.exists());
+        assert!(matches!(links.os_get_install(device, "3.90.0.1", "").await, Err(LinkError::Refused(e)) if e.contains("older")));
+        assert!(matches!(links.os_get_install(device, "3.90.0.1", "3.90.0.1 chiappa").await, Err(LinkError::Refused(_))));
+        assert!(matches!(links.os_get_install(device, "3.99.0.1", "").await, Err(LinkError::Refused(_))));
+        // downloaded and checked against the listing's checksum, then refused by the checks every image gets before a
+        // byte of it is sent: the job says why, the tablet is not held, and nothing is left here
+        links.os_get_install(device, "3.91.0.2", "").await.unwrap();
+        let (how, why) = ended(&links, device).await;
+        assert_eq!(how, "failed");
+        assert!(why.contains("sw-description"), "{why}");
+        assert!(!links.busy.lock().unwrap().contains(device) && !links.downloading(device));
         let left: Vec<_> = std::fs::read_dir(links.folder(device)).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.starts_with(".download-")).collect();
         assert!(left.is_empty(), "{left:?}");
+        // a download whose bytes are not the listing's is not sent at all
+        *FAKE.lock().unwrap() = Some((listing(), b"not an imagX".to_vec()));
+        links.os_get_install(device, "3.91.0.2", "").await.unwrap();
+        let (how, why) = ended(&links, device).await;
+        assert!(how == "failed" && why.contains("checksum"), "{why}");
         *FAKE.lock().unwrap() = None;
     }
 
@@ -597,7 +533,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn one_download_at_a_time_with_room_for_it_and_cancelled_on_the_owner_s_press() {
+    async fn one_install_at_a_time_with_room_for_it_and_cancelled_only_before_the_tablet_has_it() {
         let _one = SERIAL.lock().await;
         let data = tempfile::tempdir().unwrap();
         let links = Arc::new(Links::new(data.path()));
@@ -613,14 +549,18 @@ mod tests {
         assert_eq!(left(&links), 0);
         // not without room for it
         *links.fake_free.lock().unwrap() = vec![12 + (64 << 20) - 1];
-        assert!(matches!(links.os_download_start(device, "3.91.0.2").await, Err(LinkError::Refused(e)) if e.contains("MB free")));
+        assert!(matches!(links.os_get_install(device, "3.91.0.2", "").await, Err(LinkError::Refused(e)) if e.contains("MB free")));
         *links.fake_free.lock().unwrap() = vec![u64::MAX];
-        links.os_download_start(device, "3.91.0.2").await.unwrap();
+        assert!(matches!(links.os_install_cancel(device), Err(LinkError::Refused(_))), "nothing to cancel");
+        links.os_get_install(device, "3.91.0.2", "").await.unwrap();
         assert!(links.downloading(device));
-        // a second download, an install of a ready image and removing it wait for it
-        assert!(matches!(links.os_download_start(device, "3.91.0.2").await, Err(LinkError::Busy)));
-        assert!(matches!(links.os_ready_install(device, "3.91.0.2", "").await, Err(LinkError::Busy)));
-        assert!(matches!(links.os_ready_remove(device), Err(LinkError::Busy)));
+        {
+            let jobs = links.jobs.lock().unwrap();
+            let j = jobs.get(device).unwrap();
+            assert_eq!((j.kind, j.step, j.steps, j.step_name, j.cancellable), ("os-install", 1, 3, "download", true));
+        }
+        // a second install waits for it
+        assert!(matches!(links.os_get_install(device, "3.91.0.2", "").await, Err(LinkError::Busy)));
         for _ in 0..50 {
             if left(&links) == 1 {
                 break;
@@ -628,12 +568,17 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(left(&links), 1);
-        // cancelled: stopped, removed, and said
-        links.os_download_cancel(device).unwrap();
+        // once the tablet has the whole image, nothing stops the updater
+        links.jobs.lock().unwrap().get_mut(device).unwrap().cancellable = false;
+        assert!(matches!(links.os_install_cancel(device), Err(LinkError::Refused(e)) if e.contains("not stopped")));
+        assert!(links.downloading(device));
+        // before that: stopped, removed, and said
+        links.jobs.lock().unwrap().get_mut(device).unwrap().cancellable = true;
+        links.os_install_cancel(device).unwrap();
         assert!(!links.downloading(device));
         assert_eq!(left(&links), 0);
         assert_eq!(links.jobs.lock().unwrap().get(device).unwrap().ended, "cancelled");
-        assert!(matches!(links.os_download_cancel(device), Err(LinkError::Refused(_))));
+        assert!(matches!(links.os_install_cancel(device), Err(LinkError::Refused(_))));
         *FAKE.lock().unwrap() = None;
     }
 

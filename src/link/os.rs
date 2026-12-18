@@ -18,6 +18,8 @@ pub const OS_DISPATCHER: u32 = 28;
 /// The dispatcher that switches the next boot only to a slot of 3.22 or later whose boot partition holds a
 /// bootloader: an older one is not asked to switch.
 pub const OS_SWITCH_DISPATCHER: u32 = 38;
+/// The dispatcher that restarts the tablet on the owner's press, once a new slot waits for it (`os-reboot`).
+pub const OS_REBOOT_DISPATCHER: u32 = 71;
 /// The largest image taken.
 pub const LARGEST_IMAGE: u64 = 2 << 30;
 const TRANSFER: Duration = Duration::from_secs(60 * 60);
@@ -267,8 +269,9 @@ impl Links {
             "other": f.get("other").and_then(|o| o.parse::<u32>().ok()),
             "pending": f.get("pending").map(String::as_str) == Some("1"),
             "install": f.get("install"),
-            "ready": self.os_ready_shown(device),
-            "job": self.jobs.lock().unwrap().get(device).filter(|j| matches!(j.kind, "os-install" | "os-download")).cloned().map(|mut j| {
+            // what each slot was last seen holding: the running one as it runs, the other as its check or install left it
+            "versions": known.iter().filter_map(|(s, how)| Some((s.clone(), how.split(' ').nth(1)?.to_string()))).collect::<std::collections::BTreeMap<_, _>>(),
+            "job": self.jobs.lock().unwrap().get(device).filter(|j| j.kind == "os-install").cloned().map(|mut j| {
                 j.done = j.bytes.load(Ordering::Relaxed);
                 j
             }),
@@ -298,10 +301,39 @@ impl Links {
         Ok(json!({"worked": f.get("result").map(String::as_str) == Some("done"), "pending": f.get("pending").map(String::as_str) == Some("1"), "log": log}))
     }
 
+    /// Whether an OS install runs for the tablet: downloading, sending, or not yet read as ended.
+    fn installing(&self, device: &str) -> bool {
+        self.jobs.lock().unwrap().get(device).is_some_and(|j| j.kind == "os-install" && j.ended.is_empty())
+    }
+
+    /// The tablet restarted to boot the slot an install or a switch made next, through the crash guard; refused while
+    /// an install runs and when nothing waits for a restart. Only on the owner's confirmed press.
+    pub async fn os_reboot(&self, device: &str) -> Result<Value, LinkError> {
+        if self.installing(device) {
+            return Err(LinkError::Refused("an OS install runs: the tablet restarts once it has ended".into()));
+        }
+        let _held = self.hold(device)?;
+        let mut conn = self.os_conn_at(device, OS_REBOOT_DISPATCHER).await?;
+        let out = conn.run_for("os-reboot", b"", CHECK).await;
+        conn.close().await;
+        // the restart may close the link before the answer arrives
+        let result = match out {
+            Ok(o) if o.code == Some(0) => Ok(json!({"restarting": true})),
+            Ok(o) => Err(Self::os_failed(&o, "the tablet did not restart")),
+            Err(LinkError::Dropped) => Ok(json!({"restarting": true})),
+            Err(e) => Err(e),
+        };
+        tracing::info!(target: "audit", "tablet link: os-reboot of device {device}: {}", if result.is_ok() { "restarting" } else { "failed" });
+        result
+    }
+
     /// The slot the next restart boots switched to `slot`; nothing restarts. Only on the owner's confirmed press.
     pub async fn os_switch(&self, device: &str, slot: u32) -> Result<Value, LinkError> {
         if slot != 2 && slot != 3 {
             return Err(LinkError::Refused("a slot is 2 or 3".into()));
+        }
+        if self.installing(device) {
+            return Err(LinkError::Refused("an OS install runs: the boot slot is not switched meanwhile".into()));
         }
         let info = self.info(device).ok_or(LinkError::NotLinked)?;
         if !switch_supported(&info.board) {
@@ -320,6 +352,37 @@ impl Links {
     /// An uploaded image checked by its name against the tablet, then sent and installed on its own, holding the
     /// tablet until the updater has started; `upload` is removed at the end. Only on the owner's confirmed press.
     pub fn os_install_start(self: &Arc<Self>, device: &str, name: &str, upload: PathBuf, downgrade: bool) -> Result<String, LinkError> {
+        let (held, version) = self.os_install_hold(device, name, upload.clone(), downgrade)?;
+        let job = Job::new("os-install");
+        let bytes = job.bytes.clone();
+        self.jobs.lock().unwrap().insert(device.to_string(), job);
+        let (links, device, version_sent) = (self.clone(), device.to_string(), version.clone());
+        tokio::spawn(async move {
+            let ended = links.os_send(&device, &upload, &bytes, (!downgrade).then_some(version_sent)).await;
+            drop(held);
+            links.os_install_ended(&device, &bytes, ended);
+        });
+        Ok(version)
+    }
+
+    /// How a send ended, noted in its job and the audit log: only that job's own entry.
+    pub(super) fn os_install_ended(&self, device: &str, bytes: &Arc<AtomicU64>, ended: Result<String, LinkError>) {
+        tracing::info!(target: "audit", "tablet link: os-install of device {device}: {}", if ended.is_ok() { "started" } else { "failed" });
+        if let Some(j) = self.jobs.lock().unwrap().get_mut(device).filter(|j| Arc::ptr_eq(&j.bytes, bytes)) {
+            j.cancellable = false;
+            match ended {
+                Ok(said) => j.ended = said,
+                Err(e) => {
+                    j.ended = "failed".into();
+                    j.error = e.to_string();
+                }
+            }
+        }
+    }
+
+    /// The checks an image gets before it is sent, by its name and what it says inside, and the tablet held for it:
+    /// the hold releases the tablet and removes `upload` when it is dropped. On a refusal `upload` is removed.
+    pub(super) fn os_install_hold(self: &Arc<Self>, device: &str, name: &str, upload: PathBuf, downgrade: bool) -> Result<(Held, String), LinkError> {
         let refuse = |e: LinkError| {
             let _ = std::fs::remove_file(&upload);
             Err(e)
@@ -341,37 +404,12 @@ impl Links {
         if !self.busy.lock().unwrap().insert(device.to_string()) {
             return refuse(LinkError::Busy);
         }
-        struct Owned(Arc<Links>, String, PathBuf);
-        impl Drop for Owned {
-            fn drop(&mut self) {
-                self.0.busy.lock().unwrap().remove(&self.1);
-                let _ = std::fs::remove_file(&self.2);
-            }
-        }
-        let held = Owned(self.clone(), device.to_string(), upload.clone());
-        let job = Job::new("os-install");
-        let bytes = job.bytes.clone();
-        self.jobs.lock().unwrap().insert(device.to_string(), job);
-        let (links, device, version_sent) = (self.clone(), device.to_string(), version.clone());
-        tokio::spawn(async move {
-            let ended = links.os_send(&device, &upload, &bytes, (!downgrade).then_some(version_sent)).await;
-            drop(held);
-            tracing::info!(target: "audit", "tablet link: os-install of device {device}: {}", if ended.is_ok() { "started" } else { "failed" });
-            if let Some(j) = links.jobs.lock().unwrap().get_mut(&device) {
-                match ended {
-                    Ok(said) => j.ended = said,
-                    Err(e) => {
-                        j.ended = "failed".into();
-                        j.error = e.to_string();
-                    }
-                }
-            }
-        });
-        Ok(version)
+        Ok((Held(self.clone(), device.to_string(), upload), version))
     }
 
-    /// `not_older`: the image's version, when it may not be older than what the tablet runs as it is sent.
-    async fn os_send(&self, device: &str, upload: &Path, bytes: &AtomicU64, not_older: Option<String>) -> Result<String, LinkError> {
+    /// `not_older`: the image's version, when it may not be older than what the tablet runs as it is sent. Once the
+    /// tablet has all of it, the send is no longer cancellable: the tablet checks it whole and starts its updater.
+    pub(super) async fn os_send(&self, device: &str, upload: &Path, bytes: &AtomicU64, not_older: Option<String>) -> Result<String, LinkError> {
         let (size, sum) = super::file_sum(upload).await.map_err(|e| LinkError::Failed(format!("the image could not be read: {e}")))?;
         if let Some(j) = self.jobs.lock().unwrap().get_mut(device) {
             j.total = size;
@@ -402,7 +440,13 @@ impl Links {
         }
         let out = async {
             let file = tokio::fs::File::open(upload).await.map_err(|e| LinkError::Failed(e.to_string()))?;
-            conn.run_from(&format!("os-install {size} {sum}"), file, TRANSFER).await
+            bytes.store(0, Ordering::Relaxed);
+            let sent = || {
+                if let Some(j) = self.jobs.lock().unwrap().get_mut(device) {
+                    j.cancellable = false;
+                }
+            };
+            conn.run_sending(&format!("os-install {size} {sum}"), file, bytes, sent, TRANSFER, TRANSFER).await
         }
         .await;
         conn.close().await;
@@ -416,5 +460,15 @@ impl Links {
             self.remember_slot(device, slot, "installing");
         }
         Ok("started".into())
+    }
+}
+
+/// The tablet held for an image being sent: dropped, it releases the tablet and removes the image here.
+pub(super) struct Held(Arc<Links>, String, PathBuf);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.busy.lock().unwrap().remove(&self.1);
+        let _ = std::fs::remove_file(&self.2);
     }
 }

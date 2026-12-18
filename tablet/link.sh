@@ -1091,10 +1091,10 @@ HOOK
         fi
         echo "homecloud-link tailnet-ssh hook=$hooked unit=$(systemctl is-active homecloud-ssh 2>/dev/null | tr -dc "[:lower:]") address=${address:+$address:2222} tssh=$tssh"
         ;;
-    os-state | os-check | os-install | os-done | os-switch)
+    os-state | os-check | os-install | os-done | os-switch | os-reboot)
         # the words first, before the slots are looked at
         case "$action $arg" in
-            "os-check 2" | "os-check 3" | "os-switch 2" | "os-switch 3" | "os-install "[0-9]* | "os-state " | "os-done ") ;;
+            "os-check 2" | "os-check 3" | "os-switch 2" | "os-switch 3" | "os-install "[0-9]* | "os-state " | "os-done " | "os-reboot ") ;;
             *) echo "homecloud-link: $action takes other words" >&2; exit 2 ;;
         esac
         case $arg in *[!0-9]*) echo "homecloud-link: $action takes other words" >&2; exit 2 ;; esac
@@ -1268,6 +1268,19 @@ HOOK
                 now=$(/usr/sbin/rootdev --next-boot 2>/dev/null | clean)
                 echo "homecloud-link os-switch code=$code next=${now:-none}"
                 [ "$now" = "/dev/mmcblk0p$arg" ] || exit 4
+                ;;
+            os-reboot)
+                # the restart that boots the slot an install or a switch made next, on the owner's own press; refused
+                # while an install writes the other slot, and when nothing waits for a restart. The crash guard holds
+                # through the shutdown, so the interface's stop on the way down starts nothing else: its masks are in
+                # /run, which the restart empties, and a restart that does not come leaves them to the next call's
+                # clearing of a run that is gone
+                [ "$install" = running ] && { echo "homecloud-link: an install is writing the other slot" >&2; exit 4; }
+                if [ "$pending" != 1 ] && [ "$active" = "$next" ]; then echo "homecloud-link: nothing waits for a restart" >&2; exit 4; fi
+                guard
+                systemctl reboot >/dev/null 2>&1 || { echo "homecloud-link: the tablet did not restart" >&2; exit 4; }
+                guarded=
+                echo "homecloud-link os-reboot yes"
                 ;;
         esac
         ;;

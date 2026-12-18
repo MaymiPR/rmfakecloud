@@ -239,12 +239,12 @@ class ApiServices {
   tabletSlotsDone(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/done`, undefined, true); }
   checkTabletSlot(device, slot) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/check/${slot}`); }
   switchTabletSlot(device, slot) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/switch/${slot}?confirmed=os-switch`); }
-  // reMarkable's images for the tablet's model, and one downloaded by the server and installed (confirmed)
+  // reMarkable's images for the tablet's model; one downloaded, checked, sent and written in one press (confirmed),
+  // cancelled before the tablet has it, and the restart that boots it (confirmed)
   tabletImages(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/os/images`); }
-  cancelTabletImageDownload(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/download/cancel`); }
-  downloadTabletImage(device, version) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/download`, { version, confirmed: "os-download" }); }
-  installReadyImage(device, version, confirm) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/ready/install`, { version, confirm, confirmed: "os-install" }); }
-  removeReadyImage(device) { return this.tabletLink("DELETE", `/${encodeURIComponent(device)}/os/ready`); }
+  installTabletVersion(device, version, confirm) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/install`, { version, confirm, confirmed: "os-install" }); }
+  cancelTabletInstall(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/install/cancel`); }
+  rebootTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/reboot?confirmed=os-reboot`); }
   installTabletImage(device, file, downgrade) {
     return fetch(`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/os/image?name=${encodeURIComponent(file.name)}&confirmed=os-install${downgrade ? "&downgrade=yes" : ""}`, { method: "PUT", body: file })
       .then(async (r) => {

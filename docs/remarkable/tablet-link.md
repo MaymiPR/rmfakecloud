@@ -482,7 +482,10 @@ Over Tailscale has not yet run on a real tablet, only on a stand-in.
 ## Slots
 
 On a Paper Pro on 3.22 or later, the **OS** folder (dispatcher 28) reads the tablet's two system slots and changes
-them only on the owner's own confirmed press. None of it restarts the tablet: what changes boots at the next restart.
+them only on the owner's own confirmed press. It follows reManager's OS Manager: two slot cards, A (partition 2) and
+B (partition 3), each with the version it holds and whether it runs, boots next or stands by; choosing the card that
+does not boot next asks to switch to it. Below them are reMarkable's versions for the tablet, each installed by one
+press, and once a new slot waits, **Reboot** restarts the tablet as a press of its own. Nothing else restarts it.
 
 - `os-state` reads the software, the running slot, the slot the next restart boots, whether an installed update
   waits (`swu_status`), and an install's state.
@@ -510,23 +513,32 @@ them only on the owner's own confirmed press. None of it restarts the tablet: wh
   which checks reMarkable's signature, as a unit of its own (`homecloud-swupdate`), so a dropped link does not stop
   it, and there is no cancel. Once installed, the image boots at the next restart, whatever causes it, and that
   cannot be undone from the page. `os-done` reads how it went once it ends, and removes the image.
-- **From reMarkable** lists the images reMarkable offers for the tablet's model, 3.22 or later, from its public
-  storage (`remarkable-software.s3.us-east-2.amazonaws.com`), and on the owner's confirmed press the server downloads
-  the one chosen from `dlqathbgqp3nv.cloudfront.net`. Only these two hosts are reached, over https, with their
-  addresses checked as public, no redirect followed and no system proxy. The list is read up to 16 MB, and an image
-  up to the size the list gives and 2 GiB. The list gives each image's checksum, its
-  [ETag](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html): an image without one
-  is not offered, and a download whose checksum differs is removed. A download sends nothing to the tablet: a checked
-  image is kept in the tablet's folder on the server as its ready image, in place of an earlier one, with its sha256,
-  until it is installed or **Remove** drops it.
-- One download runs at a time on a tablet, and an upload, an install of the ready image or **Remove** waits for it.
-  It starts only with room for the image and 64 MB more on the server, after removing any download a restart cut
-  off, and **Cancel download** stops it and removes what arrived.
-- **Install** of the ready image is a press of its own, with the confirmation an uploaded image has. The server
-  installs it only while its sha256 is the one taken when it was checked, and it then goes through every check and
-  the install below, as an uploaded image does. An image older than the running software, or any image while the
-  running version is not known, needs a second confirmation dialog that names its version, the model and the host;
-  the page sends those words back, and the server checks them word for word.
+- **OS versions** lists the images reMarkable offers for the tablet's model, newer than 3.22 as reManager offers
+  them, newest first, from its public storage (`remarkable-software.s3.us-east-2.amazonaws.com`). Only this host
+  and `dlqathbgqp3nv.cloudfront.net`, where the images are, are reached, over https, with their addresses checked as
+  public, no redirect followed and no system proxy. The list is read up to 16 MB. The list gives each image's
+  checksum, its [ETag](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html): an image
+  without one is not offered.
+- **Install** is one press, as in reManager, and its confirmation names every step it runs: the server downloads the
+  image (up to the size the list gives and 2 GiB), checks it against the checksum, sends it to the tablet, which
+  checks it whole, and the tablet's own updater writes the slot that is not running. A download whose checksum
+  differs is removed and nothing is sent. Unlike reManager, which checks no checksum on this path, the server checks
+  it before anything reaches the tablet. One install runs at a time on a tablet. It starts only with room for the
+  image and 64 MB more on the server, after removing any download a restart cut off. One bar shows it: the download
+  is its first half and the send its second.
+- **Cancel** stops it while it downloads or sends, and removes what arrived; the tablet removes what it had of the
+  image when the link drops. Unlike reManager, whose cancel stops the updater mid-write, nothing stops it once the
+  tablet has the whole image.
+- An image older than the running software, or any image while the running version is not known, needs a second
+  confirmation dialog that names its version, the model and the host; the page sends those words back, and the
+  server checks them word for word.
+- An install switches nothing and restarts nothing. Once it has ended, **Reboot to finish the install** offers
+  **Reboot**, a confirmed press of its own: `os-reboot` (dispatcher 71) restarts the tablet with `systemctl reboot`
+  only while a new slot waits (`swu_status` is 1, or the next boot is not the running slot) and no install writes.
+  It holds the crash guard (see [Actions](#actions)) through the shutdown, as its masks in `/run` go with the
+  restart. While a restart waits, the versions and the switch to the other slot are hidden; after a switch,
+  choosing the running slot undoes it, which reManager does not offer. The server refuses a switch and a restart
+  while an install runs.
 - Before it sends an image, the server reads the image's
   [sw-description](https://sbabic.github.io/swupdate/sw-description.html), the first member of its cpio archive,
   and requires `sw-description.sig` as the second, so an unsigned image is not sent. The description's `version`

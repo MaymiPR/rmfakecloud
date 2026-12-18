@@ -1,6 +1,6 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import apiService from "../services/api.service";
-import { confirm, Dialog } from "./Dialog";
+import { confirm } from "./Dialog";
 import { StateRow } from "./integration";
 import { tabletWork } from "./tabletBusy";
 import useWhileVisible from "./useWhileVisible";
@@ -18,23 +18,36 @@ const older = (a, b) => {
 const OLDER = "Documents written since may not open in it.";
 const mb = (bytes) => `${Math.round(bytes / 1048576)} MB`;
 const AFTER = "After that restart, link the tablet again and re-apply the cloud proxy, the mods and triple-tap.";
+// reManager's names for the two system slots: A is partition 2, B is partition 3
+const letter = (slot) => (slot === 2 ? "A" : slot === 3 ? "B" : String(slot));
+// how far an install is, from 0 to 1: the download is the first half, the send the second
+const share = (job) => {
+  if (!job) return 0;
+  const part = job.total ? Math.min(1, (job.done || 0) / job.total) : 0;
+  if (job.steps === 3) return job.step === 1 ? part / 2 : job.step === 2 ? 0.5 + part / 2 : 1;
+  return part;
+};
 
-// The OS rows for the tablet's two system slots: the other slot checked, the next boot switched, and an OS image
-// installed into the other slot by the tablet's own updater. Each change names what it does and asks first; none
-// restarts the tablet.
+// The OS tab as reManager has it: the two slot cards, reMarkable's versions for this tablet with one Install press
+// each (download, check, send, write the slot that is not running), one progress bar, then Reboot as a press of its
+// own. Each change names what it does and asks first; only Reboot restarts the tablet.
 export default function TabletSlots({ device, name, busy }) {
   const [slots, setSlots] = useState(null);
   const [checked, setChecked] = useState(null);
   const [working, setWorking] = useState("");
   const [offer, setOffer] = useState(null);
+  // whether the installed mods fit each version, from the tablet's last Vellum read (Mods): {fits, packages}; a
+  // version not answered for (Mods never opened, the index not read) has no mark
+  const [fits, setFits] = useState({});
   const chooser = useRef(null);
-  const installing = slots && (slots.install === "running" || (slots.job && !slots.job.ended));
+  const job = slots?.job;
+  const installing = !!slots && (slots.install === "running" || (job && !job.ended));
   const read = useCallback(() => apiService.tabletSlots(device).then((s) => {
     setSlots(s);
     // an install that ended is read once: how it went, and the image is removed from the tablet
     if (s.install === "done" || s.install === "failed") {
       apiService.tabletSlotsDone(device).then((d) => {
-        if (d.worked) toast.success(`Installed. Slot ${s.other} boots at the next restart.`);
+        if (d.worked) toast.success(`Installed into slot ${letter(s.other)}. Reboot to finish the install.`);
         else toast.error(`The install did not finish: ${d.log.slice(-1)[0] || "the updater failed"}. The running slot is untouched.`);
         read();
       }).catch(() => {});
@@ -42,43 +55,110 @@ export default function TabletSlots({ device, name, busy }) {
     // a read refused while another action holds the tablet keeps what the rows showed
   }).catch((e) => setSlots((before) => (before && !before.error ? before : { error: reason(e) }))), [device]);
   useWhileVisible(read, installing ? 3000 : 30000);
+  // a restart waits: the next boot is not the running slot, or an installed update waits for it
+  const waiting = !!slots?.running && (slots.pending || slots.next !== slots.running);
+  // reMarkable's versions, read once the slots are, while nothing waits for a restart
+  const shown = !!slots?.running && !waiting;
+  useEffect(() => {
+    if (!shown || offer) return;
+    apiService.tabletImages(device).then(setOffer).catch((e) => setOffer({ error: reason(e), images: [] }));
+  }, [device, shown, offer]);
+
+  const wanted = [...new Set([...(offer?.images || []).map((i) => i.version), slots?.os, slots?.versions?.[2], slots?.versions?.[3]].filter(Boolean))].join(" ");
+  useEffect(() => {
+    for (const version of wanted.split(" ").filter(Boolean)) {
+      if (version in fits) continue;
+      setFits((f) => ({ ...f, [version]: null }));
+      apiService.modsCheckOs(device, version)
+        .then((r) => {
+          const misfits = (r.rows || []).filter((row) => row.state === "none").map((row) => row.name);
+          setFits((f) => ({ ...f, [version]: { fits: misfits.length === 0, packages: misfits } }));
+        })
+        .catch(() => {});
+    }
+  }, [device, wanted, fits]);
+  const compat = (version) => fits[version] || null;
 
   // a tablet whose slots are not read (another model, a link to update, not reachable) has no rows here
   if (!slots || slots.error || !slots.running) return null;
   const other = slots.other;
-  const check = () => {
-    setWorking("check");
-    tabletWork(apiService.checkTabletSlot(device, other))
-      .then(setChecked)
-      .catch((e) => toast.error(reason(e)))
-      .finally(() => setWorking(""));
-  };
-  const target = slots.next === slots.running ? other : slots.running;
-  const switchTo = async () => {
+  const free = !busy && !working && !installing;
+  const versionOf = (slot) => (slot === slots.running ? slots.os : (checked?.slot === slot && checked.version) || slots.versions?.[slot] || "");
+
+  const switchTo = async (target, version) => {
     const back = target === slots.running;
-    const version = back ? slots.os : checked?.version;
     if (!await confirm({
-      title: `Boot slot ${target} at the next restart?`,
+      title: `Boot slot ${letter(target)} at the next restart?`,
       text: back
-        ? `The tablet keeps ${slots.os} from slot ${target}. Nothing restarts now.`
-        : `The tablet starts ${version} from slot ${target} the next time it restarts.${older(version, slots.os) ? ` That is older than ${slots.os}, which runs now. ${OLDER}` : ""} Nothing restarts now. Until then, Boot slot ${slots.running} next undoes it.`,
+        ? `The tablet keeps ${slots.os} from slot ${letter(target)}. Nothing restarts now.`
+        : `The tablet starts ${version} from slot ${letter(target)} the next time it restarts.${older(version, slots.os) ? ` That is older than ${slots.os}, which runs now. ${OLDER}` : ""} Nothing restarts now: Reboot is a press of its own. Until then, choosing slot ${letter(slots.running)} undoes it.`,
       action: "Switch boot slot",
       danger: !back,
     })) return;
     setWorking("switch");
     tabletWork(apiService.switchTabletSlot(device, target))
-      .then(() => { toast.success(`Slot ${target} boots at the next restart`); read(); })
+      .then(() => { toast.success(`Slot ${letter(target)} boots at the next restart`); read(); })
       .catch((e) => toast.error(reason(e)))
       .finally(() => setWorking(""));
   };
-  const install = async (file) => {
+  // the card that is not next boot asks to switch to it: the other slot only once it is checked sound, and only when
+  // it ran here before or its last install ended well
+  const chooseSlot = async (slot) => {
+    if (slot === slots.running) { switchTo(slot); return; }
+    setWorking("check");
+    let check;
+    try {
+      check = await tabletWork(apiService.checkTabletSlot(device, slot));
+      setChecked(check);
+    } catch (e) {
+      toast.error(reason(e));
+      return;
+    } finally {
+      setWorking("");
+    }
+    if (slots.switch === "unsupported") { toast.error("Switching slots is not supported on this model"); return; }
+    if (!check.sound || !check.version) { toast.error(`Slot ${letter(slot)} holds ${check.version || "no version"}, filesystem ${check.fsck}: it is not booted`); return; }
+    if (!(slots.bootable || []).includes(slot)) { toast.error(`Slot ${letter(slot)} holds ${check.version}, but it was not seen running here and no install into it ended well, so it is not booted from here`); return; }
+    switchTo(slot, check.version);
+  };
+
+  // reManager's one press: every step it runs is named before it starts, and an older version, or one that does not
+  // fit the installed mods, is said in the same confirmation; an older one is then confirmed on its own
+  const install = async (image) => {
+    const fit = compat(image.version);
+    const misfit = fit && !fit.fits;
+    if (!await confirm({
+      title: `Install ${image.version} into slot ${letter(other)}${misfit ? " anyway" : ""}?`,
+      text: `One press runs these steps. 1: this server downloads ${image.version} (${mb(image.size)}) from ${offer.host}. 2: it checks the download against reMarkable's checksum; a mismatch stops here. 3: it sends the image to ${name}, which checks it whole. 4: the tablet's own updater checks reMarkable's signature and writes slot ${letter(other)}. Cancel works during steps 1 to 3; once the tablet writes, nothing stops it. It takes about ten minutes: keep the tablet charging and awake. Slot ${letter(slots.running)} stays as it is. Nothing switches or restarts by itself: then Reboot to finish the install, a press of its own. ${AFTER}${misfit ? ` Not every installed mod fits ${image.version}: ${fit.packages.join(", ")}.` : ""}${image.older ? ` ${image.version} is older than what runs now. ${OLDER}` : ""}`,
+      action: misfit ? "Install anyway" : "Install",
+      danger: true,
+    })) return;
+    if (image.older && !await confirm({
+      title: `Install ${image.version}, an older version?`,
+      text: `${image.version} is older than what the tablet runs, or that version is not known. ${OLDER}`,
+      action: "Install the older version",
+      danger: true,
+    })) return;
+    setWorking("install");
+    apiService.installTabletVersion(device, image.version, image.older ? image.confirm : "")
+      .then(read)
+      .catch((e) => toast.error(reason(e)))
+      .finally(() => setWorking(""));
+  };
+  const cancel = () => {
+    apiService.cancelTabletInstall(device)
+      .then(read)
+      .catch((e) => toast.error(reason(e)));
+  };
+  // a file of reManager's image name: the same steps from the send on
+  const installFile = async (file) => {
     if (!file) return;
     const version = imageVersion(file.name);
     if (!version) { toast.error(`${file.name} is not a reMarkable image (remarkable-production-image-<version>-<model>-public.swu)`); return; }
     if (!await confirm({
-      title: `Install ${version} into slot ${other}?`,
-      text: `Writes slot ${other} of ${name} with the tablet's own updater, which checks reMarkable's signature. It takes about ten minutes and cannot be stopped once it writes. Keep the tablet charging and awake. Slot ${slots.running} stays as it is. Once installed, the new one boots at the next restart, whatever causes it, and that cannot be undone here. ${AFTER}`,
-      action: `Install into slot ${other}`,
+      title: `Install ${version} into slot ${letter(other)}?`,
+      text: `Sends ${file.name} to ${name}, which checks it whole; then the tablet's own updater checks reMarkable's signature and writes slot ${letter(other)}. It takes about ten minutes and cannot be stopped once it writes. Keep the tablet charging and awake. Slot ${letter(slots.running)} stays as it is. Nothing switches or restarts by itself: then Reboot to finish the install. ${AFTER}`,
+      action: `Install into slot ${letter(other)}`,
       danger: true,
     })) return;
     // an older version is asked for on its own
@@ -96,103 +176,80 @@ export default function TabletSlots({ device, name, busy }) {
       .catch((e) => toast.error(reason(e)))
       .finally(() => setWorking(""));
   };
-
-  // an image reMarkable offers for this model, downloaded by the server and checked, then kept ready: installing it is
-  // a press of its own, with the same confirmations as a file, an older one named with its version, model and host
-  const listImages = () => {
-    setWorking("list");
-    apiService.tabletImages(device)
-      .then(setOffer)
-      .catch((e) => toast.error(reason(e)))
-      .finally(() => setWorking(""));
-  };
-  // the list stays open behind the confirmation, and closes once the download starts
-  const download = async (image) => {
+  const reboot = async () => {
+    const version = versionOf(slots.next);
     if (!await confirm({
-      title: `Download ${image.version}?`,
-      text: `Downloads ${image.version} (${mb(image.size)}) from ${offer.host} to this server and checks it against reMarkable's checksum. Nothing is sent to the tablet: once it is ready, Install is a press of its own.`,
-      action: "Download",
-    })) return;
-    setOffer(null);
-    setWorking("download");
-    apiService.downloadTabletImage(device, image.version)
-      .then(read)
-      .catch((e) => toast.error(reason(e)))
-      .finally(() => setWorking(""));
-  };
-  const ready = slots?.ready;
-  const installReady = async () => {
-    if (!await confirm({
-      title: `Install ${ready.version} into slot ${other}?`,
-      text: `Writes the downloaded ${ready.version} (${mb(ready.size)}) into slot ${other} of ${name} with the tablet's own updater, which checks reMarkable's signature. It takes about ten minutes and cannot be stopped once it writes. Keep the tablet charging and awake. Slot ${slots.running} stays as it is. Once installed, the new one boots at the next restart, whatever causes it, and that cannot be undone here. ${AFTER}`,
-      action: `Install into slot ${other}`,
+      title: `Reboot ${name} now?`,
+      text: `The tablet restarts now and boots slot ${letter(slots.next)}${version ? `, ${version}` : ""}. Writing that is not saved yet in an open document may be lost. ${AFTER}`,
+      action: "Reboot",
       danger: true,
     })) return;
-    if (ready.older && !await confirm({
-      title: `Install ${ready.version}, an older version?`,
-      text: `${ready.version} is older than what the tablet runs, or that version is not known. ${OLDER}`,
-      action: "Install the older version",
-      danger: true,
-    })) return;
-    setWorking("install");
-    toast.info(`Sending ${ready.version} to ${name}`);
-    tabletWork(apiService.installReadyImage(device, ready.version, ready.older ? ready.confirm : ""))
-      .then(read)
+    setWorking("reboot");
+    tabletWork(apiService.rebootTablet(device))
+      .then(() => { toast.success(`${name} restarts`); setSlots(null); setOffer(null); })
       .catch((e) => toast.error(reason(e)))
       .finally(() => setWorking(""));
   };
-  const removeReady = () => {
-    apiService.removeReadyImage(device)
-      .then(read)
-      .catch((e) => toast.error(reason(e)));
-  };
 
-  const cancelDownload = () => {
-    apiService.cancelTabletImageDownload(device)
-      .then(read)
-      .catch((e) => toast.error(reason(e)));
-  };
-
-  const free = !busy && !working && !installing;
-  const slotsDesc = `Runs ${slots.os} from slot ${slots.running}. ${slots.next === slots.running ? "The next restart boots the same." : `The next restart boots slot ${slots.next}.`}`
-    + (checked ? ` Slot ${other}: ${checked.version || "no version"}, ${checked.sound ? "sound" : `filesystem ${checked.fsck}`}.` : "");
-  const installDesc = installing
-    ? (slots.job && !slots.job.ended
-      ? `${slots.job.kind === "os-download" ? "Downloading" : "Sending"} the image: ${Math.floor((100 * (slots.job.done || 0)) / (slots.job.total || 1))}% of ${mb(slots.job.total || 0)}`
-      : `Installing into slot ${other}. Leave the tablet charging and awake.`)
-    : ready
-      ? `${ready.version} (${mb(ready.size)}) is downloaded from reMarkable and checked, ready to install into slot ${other}.`
-      : `reMarkable's image for this tablet, from reMarkable or a file, written into slot ${other} by the tablet's own updater.`;
-  // the other slot only once it is checked, and only when it ran before or its last install ended well
-  const canSwitch = slots.switch !== "unsupported" && (target === slots.running || (checked?.sound && checked.version && (slots.bootable || []).includes(target)));
+  const progress = installing && (job && !job.ended
+    ? (job.steps === 3
+      ? [`Step ${job.step} of 3: ${job.step === 1 ? `downloading from reMarkable, ${Math.floor(100 * share(job) * 2)}%` : `sending to the tablet, ${Math.floor(100 * (share(job) - 0.5) * 2)}%`} of ${mb(job.total || 0)}`, share(job)]
+      : [`Sending the image: ${Math.floor(100 * share(job))}% of ${mb(job.total || 0)}`, share(job)])
+    : [`Step 3 of 3: the tablet's updater writes slot ${letter(other)}. Leave the tablet charging and awake.`, 1]);
+  const lastFailed = !installing && job && (job.ended === "failed" ? `The last install did not finish: ${job.error}` : job.ended === "cancelled" ? "The last install was cancelled before the tablet had the image." : "");
   return (
     <>
-      <StateRow name="Slots" desc={slotsDesc}>
-        {target === other && <button className="btn" disabled={!free || slots.pending} onClick={check}>{working === "check" ? "Checking…" : `Check slot ${other}`}</button>}
-        {canSwitch && <button className="btn" disabled={!free || slots.pending} onClick={switchTo}>{`Boot slot ${target} next`}</button>}
-        {slots.switch === "unsupported" && <small>Switching slots is not supported on this model</small>}
+      <StateRow name="Slots" desc={`Runs ${slots.os} from slot ${letter(slots.running)}.${slots.switch === "unsupported" ? " Switching slots is not supported on this model." : waiting || installing ? "" : " Choose the slot that is not next boot to boot it next."}`}>
+        <span className="slot-cards">
+          {[2, 3].map((slot) => {
+            const run = slot === slots.running, next = slot === slots.next;
+            const version = versionOf(slot);
+            // switching waits while an installed update waits for its restart and while an install runs; going back
+            // to the running slot after a switch stays possible
+            const can = !next && slots.switch !== "unsupported" && free && !slots.pending;
+            return (
+              <button type="button" key={slot} className={`slot-card${run ? " running" : ""}`} disabled={!can} onClick={() => chooseSlot(slot)}
+                aria-label={`Slot ${letter(slot)}: ${version || "version not read"}, ${run && next ? "running, next boot" : run ? "running" : next ? "next boot" : "standby"}`}>
+                <strong>Slot {letter(slot)} · {version || (working === "check" && slot === other ? "checking…" : "not read")}</strong>
+                <span>{run && next ? "Running · Next boot" : run ? "Running" : next ? "Next boot" : "Standby"}{version && compat(version) ? (compat(version).fits ? " · Mods fit" : " · Mods do not fit") : ""}</span>
+              </button>
+            );
+          })}
+        </span>
       </StateRow>
-      <StateRow name="Install OS image" desc={installDesc}>
-        {ready && <button className="btn" disabled={!free || slots.pending || slots.next !== slots.running} onClick={installReady}>{`Install ${ready.version}`}</button>}
-        {ready && <button className="btn" disabled={!free} onClick={removeReady}>Remove</button>}
-        <button className="btn" disabled={!free || slots.pending || slots.next !== slots.running} onClick={listImages}>{working === "list" ? "Reading…" : "From reMarkable"}</button>
-        <button className="btn" disabled={!free || slots.pending || slots.next !== slots.running} onClick={() => chooser.current.click()}>From a file</button>
-        {slots.job?.kind === "os-download" && !slots.job.ended && <button className="btn" onClick={cancelDownload}>Cancel download</button>}
-        <input ref={chooser} type="file" accept=".swu" hidden aria-label="OS image" onChange={(e) => { install(e.target.files[0]); e.target.value = ""; }} />
-      </StateRow>
-      {offer && (
-        <Dialog title={`reMarkable's images for ${offer.model}`} onClose={() => setOffer(null)} footer={<button type="button" className="btn" onClick={() => setOffer(null)}>Cancel</button>}>
-          {offer.images.length === 0 ? <p>reMarkable offers no image for this model that this server can install.</p> : (
-            <div className="choices">
-              {offer.images.map((i, n) => (
-                <button type="button" key={i.version} onClick={() => download(i)}>
-                  <strong>{i.version}{n === 0 ? " · Newest" : ""}{i.version === slots.os ? " · Runs now" : ""}</strong>
-                  <span>{mb(i.size)} from {offer.host}{i.older ? ". Older than what runs now" : ""}</span>
-                </button>
-              ))}
+      {installing && (
+        <StateRow name={`Installing into slot ${letter(other)}`} desc={progress[0]}>
+          <progress className="job-bar" max="1" value={progress[1]} aria-label="OS install progress" />
+          {job && !job.ended && job.cancellable && <button className="btn" onClick={cancel}>Cancel</button>}
+        </StateRow>
+      )}
+      {waiting && !installing && (
+        <StateRow name={slots.pending ? "Reboot to finish the install" : `Reboot to start slot ${letter(slots.next)}`} desc={`Slot ${letter(slots.next)}${versionOf(slots.next) ? `, ${versionOf(slots.next)},` : ""} boots at the next restart.`}>
+          <button className="btn" disabled={!!busy || !!working} onClick={reboot}>{working === "reboot" ? "Rebooting…" : "Reboot"}</button>
+        </StateRow>
+      )}
+      {shown && !installing && (
+        <>
+          <StateRow name="OS versions" desc={lastFailed || `reMarkable's versions for this tablet, newer than 3.22, newest first. Install writes slot ${letter(other)}; slot ${letter(slots.running)} stays.`}>
+            <button className="btn" disabled={!free} onClick={() => chooser.current.click()}>From a file</button>
+            <input ref={chooser} type="file" accept=".swu" hidden aria-label="OS image" onChange={(e) => { installFile(e.target.files[0]); e.target.value = ""; }} />
+          </StateRow>
+          {offer?.error && <p className="muted">reMarkable's list could not be read: {offer.error}</p>}
+          {offer && !offer.error && (offer.images.length === 0 ? <p className="muted">reMarkable offers no version for this model that this server can install.</p> : (
+            <div className="choices os-versions">
+              {offer.images.map((i, n) => {
+                const fit = compat(i.version);
+                const misfit = fit && !fit.fits;
+                return (
+                  <button type="button" key={i.version} disabled={!free} onClick={() => install(i)}>
+                    <strong>{misfit ? "Install anyway" : "Install"} {i.version}{n === 0 ? " · Newest" : ""}{i.version === slots.os ? " · Runs now" : ""}</strong>
+                    <span>{mb(i.size)} from {offer.host}{i.older ? ". Older than what runs now" : ""}{fit ? (fit.fits ? ". The installed mods fit it" : `. Mods that do not fit it: ${fit.packages.join(", ")}`) : ""}</span>
+                  </button>
+                );
+              })}
             </div>
-          )}
-        </Dialog>
+          ))}
+        </>
       )}
     </>
   );
