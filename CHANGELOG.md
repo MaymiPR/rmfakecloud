@@ -24,6 +24,12 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### New
 
+- **More of the tablet's own tools** (dispatcher 52): **Stop** starts the interface without the mods until its next
+  restart, **Rebuild** builds the hash table again (the tablet asks for its passcode), and **Choose** sets a PNG as
+  the sleep screen (**Reset** brings the tablet's own back). Under **Tools**, **Re-enable** sets up the system
+  partition mods again after an OS update, **Debug** shows 30 seconds of xovi's debug output, and **Uninstall**
+  takes Vellum off, its mods kept or removed as chosen. Turning on **Over Tailscale** says when Tailscale SSH is off
+  on the tablet.
 - **The tablet's page in folder pages**: each folder (Cloud, Interface, OS, Tools, Manage) is a row with its state
   that opens a page of its own, as the integrations' settings do. Fonts and templates are fetched under **Users and
   server** only. **Cloud** has **Sync now** and

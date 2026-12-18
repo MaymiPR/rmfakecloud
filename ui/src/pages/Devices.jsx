@@ -15,7 +15,7 @@ import { ago } from "../ui/time";
 import { NameDialog } from "./documents/dialogs";
 import { tabletWork, useTabletBusy } from "../ui/tabletBusy";
 import { copy, useTablet } from "../ui/clientFiles";
-import { Group, Mark, NavRow, Row, StateRow, StatusDot, summarize, TabletField, TABLET_HELP, TERMINAL_WHERE } from "../ui/integration";
+import { Group, Mark, NavRow, Options, Row, StateRow, StatusDot, summarize, TabletField, TABLET_HELP, TERMINAL_WHERE } from "../ui/integration";
 import useWhileVisible from "../ui/useWhileVisible";
 import PieceRow, { ANYWAY_TEXT, pieceMark, triedText, UpdateDot } from "../ui/PieceRow";
 
@@ -369,7 +369,7 @@ function interfaceRows(link) {
   const v = (name) => (sys[`${name}version`] || "").replace(/-r\d+$/, "");
   const ver = (name) => (v(name) ? `Version ${v(name)}.` : "");
   const table = () => {
-    if (sys.hashtab !== "yes") return ["bad", "Missing", "Rebuild it on the tablet."];
+    if (sys.hashtab !== "yes") return ["bad", "Missing", "Rebuild it."];
     if (!sys.hashtabos) return ["unknown", "Present", ""];
     if (sys.os && sys.hashtabos !== sys.os) return ["warn", "Rebuild", `Built for ${sys.hashtabos}; the tablet runs ${sys.os}.`];
     return ["good", "Matches", `Built for ${sys.hashtabos}.`];
@@ -541,6 +541,32 @@ function CheckOs({ device, now, onClose }) {
   );
 }
 
+// What a tool on the tablet printed: the hash table's build, xovi's debug start, Vellum's reenable.
+function OutputDialog({ title, result, onClose }) {
+  return (
+    <Dialog title={title} onClose={onClose} footer={<button type="button" className="btn primary" onClick={onClose}>Close</button>}>
+      <p className="sheet-text">{result.code === 0 ? "It finished." : `It ended with code ${result.code}.`}</p>
+      {result.output ? <pre className="tool-output" aria-label="Output">{result.output}</pre> : <p className="sheet-text">It printed nothing.</p>}
+    </Dialog>
+  );
+}
+
+// Uninstall Vellum: the mods it installed stay, or go with it; the button names what is removed.
+function UninstallVellum({ onClose, onUninstall }) {
+  const [all, setAll] = useState(false);
+  return (
+    <Dialog title="Uninstall Vellum?" onClose={onClose} onSubmit={() => onUninstall(all)}
+      footer={<><button type="button" className="btn" onClick={onClose}>Cancel</button>
+        <button type="submit" className="btn danger">{all ? "Remove Vellum and its mods" : "Remove Vellum"}</button></>}>
+      <Options label="What goes" stacked value={all ? "all" : "keep"} order={["keep", "all"]} onChange={(v) => setAll(v === "all")}
+        options={{
+          keep: <span><strong>Keep the mods</strong><small>Only Vellum goes. The mods stay and keep working.</small></span>,
+          all: <span><strong>Remove the mods too</strong><small>Vellum and every package it installed, xovi and AppLoad among them.</small></span>,
+        }} />
+    </Dialog>
+  );
+}
+
 // A device's own page: what it is, and its folders, each opening a page of its own; for an admin, the tablet link.
 function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
   const history = useHistory();
@@ -549,6 +575,9 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
   const [configuring, setConfiguring] = useState(false);
   const [browsing, setBrowsing] = useState(false);
   const [checkingOs, setCheckingOs] = useState(false);
+  const [output, setOutput] = useState(null);
+  const [uninstalling, setUninstalling] = useState(false);
+  const picker = useRef(null);
   const busy = useTabletBusy();
   const name = nameOf(device);
   const state = status(device);
@@ -575,7 +604,10 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
   const switchTailnet = async (on) => {
     if (on && !await confirm({ title: "Reach it over Tailscale?", text: "Starts a second SSH server on the tablet's Tailscale address, port 2222, that takes this server's key and no passwords. Tailscale must run on the tablet. Your own SSH to the tablet stays as it is.", action: "Turn on" })) return;
     tabletWork(apiService.switchTabletTailnet(device.id, on ? "on" : "off"))
-      .then((r) => toast.success(on ? `Reached at ${r.address}` : "Not reached over Tailscale any more"))
+      .then((r) => {
+        toast.success(on ? `Reached at ${r.address}` : "Not reached over Tailscale any more");
+        if (on && r.tssh === "no") toast.info("For your own SSH at its Tailscale address, turn Tailscale SSH on, on the tablet.");
+      })
       .catch((e) => toast.error(reason(e)))
       .finally(onLinks);
   };
@@ -626,6 +658,53 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
     if (!await confirm({ title: `Restart ${what}?`, text: "The screen goes blank for a moment. The mods load when they are installed.", action: "Restart" })) return;
     apiService.runTabletAction(device.id, "restart")
       .then(() => toast.success("The interface restarts"))
+      .catch((e) => toast.error(e.message))
+      .finally(onLinks);
+  };
+  // the interface without the mods, until it restarts
+  const stopMods = async () => {
+    if (!await confirm({ title: "Stop the mods?", text: "The interface starts without them until its next restart. The screen goes blank for a moment.", action: "Stop the mods" })) return;
+    tabletWork(apiService.runTabletAction(device.id, "stock-start"))
+      .then(() => toast.success("The interface runs without the mods"))
+      .catch((e) => toast.error(e.message))
+      .finally(onLinks);
+  };
+  // a tool on the tablet whose output is worth reading: the hash table's build, xovi's debug start, Vellum's reenable
+  const runTool = async (action, ask, title) => {
+    if (!await confirm(ask)) return;
+    toast.info(`${title}: this can take a few minutes`);
+    tabletWork(apiService.runTabletAction(device.id, action))
+      .then((r) => setOutput({ title, result: r }))
+      .catch((e) => toast.error(e.message))
+      .finally(onLinks);
+  };
+  const rebuildTable = () => runTool("rebuild-hashtable",
+    { title: "Rebuild the hash table?", text: "The tablet asks for its passcode: type it there. Then the interface restarts.", action: "Rebuild and restart" }, "Hash table");
+  const debugXovi = () => runTool("xovi-debug",
+    { title: "Start with xovi's debug output?", text: "The interface runs 30 seconds in debug mode, then restarts with the mods.", action: "Start debug" }, "xovi debug");
+  const reenable = () => runTool("vellum-reenable",
+    { title: "Re-enable the system partition mods?", text: "After an OS update: puts back what the mods keep on the system partition.", action: "Re-enable" }, "System partition mods");
+  // the sleep screen: a PNG the owner picks, or the tablet's own again
+  const setSleepScreen = async (file) => {
+    if (!file) return;
+    if (file.type !== "image/png") return toast.error("Choose a PNG picture.");
+    if (!await confirm({ title: "Use this sleep screen?", text: `${file.name} shows while the tablet sleeps. The interface restarts to read it.`, action: "Set and restart" })) return;
+    tabletWork(apiService.setSleepScreen(device.id, file))
+      .then(() => toast.success("Sleep screen set"))
+      .catch((e) => toast.error(e.message))
+      .finally(onLinks);
+  };
+  const resetSleepScreen = async () => {
+    if (!await confirm({ title: "Use the tablet's own sleep screen?", text: "The interface restarts to read it.", action: "Reset and restart" })) return;
+    tabletWork(apiService.runTabletAction(device.id, "sleep-screen-reset"))
+      .then(() => toast.success("The tablet's own sleep screen again"))
+      .catch((e) => toast.error(e.message))
+      .finally(onLinks);
+  };
+  const uninstallVellum = (all) => {
+    setUninstalling(false);
+    tabletWork(apiService.runConfirmedTabletAction(device.id, all ? "vellum-uninstall-all" : "vellum-uninstall"))
+      .then((r) => setOutput({ title: all ? "Vellum and its mods removed" : "Vellum removed", result: r }))
       .catch((e) => toast.error(e.message))
       .finally(onLinks);
   };
@@ -770,9 +849,19 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
         {iface.map((r) => (
           <StateRow key={r.name} name={r.name} desc={r.desc} tone={r.tone} word={r.word}>
             {link.current && r.name === "reMarkable UI" && <button className="btn" disabled={busy} onClick={() => restart("the reMarkable UI")}>Restart</button>}
+            {link.current && r.name === "Mods" && link.system?.mods === "yes" && <button className="btn quiet" disabled={busy} onClick={stopMods}>Stop</button>}
             {link.current && r.name === "Mods" && <button className="btn" disabled={busy} onClick={() => restart("with mods")}>Restart</button>}
+            {link.current && r.name === "Hash table" && <button className={`btn${r.tone === "good" ? " quiet" : ""}`} disabled={busy} onClick={rebuildTable}>Rebuild</button>}
           </StateRow>
         ))}
+        {link.current && (
+          <StateRow name="Sleep screen" desc="A PNG the tablet shows while it sleeps.">
+            <button className="btn quiet" disabled={busy} onClick={resetSleepScreen}>Reset</button>
+            <button className="btn" disabled={busy} onClick={() => picker.current?.click()}>Choose</button>
+            <input ref={picker} type="file" accept="image/png" hidden aria-label="Sleep screen picture"
+              onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; setSleepScreen(f); }} />
+          </StateRow>
+        )}
         {link.pieces?.converter && (
           <PieceRow name="Convert" piece={link.pieces.converter} desc="Turns a PDF into a notebook and back, on the tablet itself." button="Install"
             extra={link.system?.webui === "false" ? "Needs the USB web interface on, in the tablet's Storage settings." : ""} busy={busy}
@@ -812,6 +901,21 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
         {link.system?.vellum === "yes" && (
           <StateRow name="Check OS" desc="Before an update: which mods work on it.">
             <button className="btn" onClick={() => setCheckingOs(true)}>Check</button>
+          </StateRow>
+        )}
+        {link.current && link.system?.vellum === "yes" && (
+          <StateRow name="System partition mods" desc="After an OS update, sets them up again.">
+            <button className="btn" disabled={busy} onClick={reenable}>Re-enable</button>
+          </StateRow>
+        )}
+        {link.current && link.system?.xovi === "yes" && (
+          <StateRow name="xovi-extensions" desc="When a mod misbehaves: 30 seconds of xovi's debug output.">
+            <button className="btn" disabled={busy} onClick={debugXovi}>Debug</button>
+          </StateRow>
+        )}
+        {link.current && link.system?.vellum === "yes" && (
+          <StateRow name="Vellum" desc="The package manager the mods come from.">
+            <button className="btn danger" disabled={busy} onClick={() => setUninstalling(true)}>Uninstall</button>
           </StateRow>
         )}
       </Group>
@@ -890,6 +994,8 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
       {browsing && <TabletFiles device={device.id} name={name} onClose={() => setBrowsing(false)} />}
       {configuring && <TabletConfig device={device.id} name={name} onClose={() => setConfiguring(false)} onDone={onLinks} />}
       {checkingOs && <CheckOs device={device.id} now={link?.system?.os} onClose={() => setCheckingOs(false)} />}
+      {output && <OutputDialog title={output.title} result={output.result} onClose={() => setOutput(null)} />}
+      {uninstalling && <UninstallVellum onClose={() => setUninstalling(false)} onUninstall={uninstallVellum} />}
       {renaming && (
         <NameDialog title="Rename device" label="Name" action="Save name" allowEmpty initial={device.named ? device.description : ""}
           hint={`Leave empty to show "${device.product}".`} onClose={() => setRenaming(false)} onSave={rename} />

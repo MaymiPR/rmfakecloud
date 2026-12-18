@@ -60,9 +60,11 @@ A linked tablet's page in **Devices** is a header line (its name, model and soft
 folders, each a page of its own with its own address, as the integrations' settings are: **Cloud** (**Sync now**,
 the patches with **Reinstall patches**, the cloud proxy, then each integration's token on the tablet with
 **Repair**, grouped as **Cloud connection**, **Obsidian** and **Paprika**), **Interface** (the reMarkable UI and the
-mods, each with **Restart**, the hash table, AppLoad, Vellum, Convert, triple-tap), **OS**
+mods, each with **Restart**, the mods with **Stop**, the hash table with **Rebuild**, AppLoad, Vellum, the sleep
+screen with **Choose**, Convert, triple-tap), **OS**
 (the **Automatic updates** switch, the software, a waiting update, the boot slot), **Tools** (**Settings**,
-**Backups**, **Files**, **Check OS**) and **Manage** (name, model and id, **Over Tailscale**, **Unlink**,
+**Backups**, **Files**, **Check OS**, the system partition mods with **Re-enable**, xovi-extensions with **Debug**,
+Vellum with **Uninstall**) and **Manage** (name, model and id, **Over Tailscale**, **Unlink**,
 **Unpair**). Each folder's row says its worst row's state (red over yellow over green) in a few words. Every row is
 its name with at most one line, then its action, then its state in one column at the right, so the states line
 up. Each state is a word with its
@@ -98,6 +100,12 @@ Each action first says what it reads and writes, and runs only once that is conf
 | **Sync now** (Cloud) | Not a link action: the server sends the tablet the push it sends after any change made elsewhere, over the tablet's open notification socket, and the tablet syncs. An asleep tablet has no socket open, so it is told so and syncs as it wakes. Nothing is asked first, since nothing on the tablet changes |
 | **Restart** (Interface, the reMarkable UI or the mods) | Starts the interface again through xovi's start when the tablet has xovi, so the mods load, else through systemd. Refused while the interface fails by itself. Each start counts against the tablet's own limit, so it is asked first |
 | **Check OS** (Tools) | Not a link action: from what Vellum had at its last read and Vellum's package list, says for each installed package whether its version works on a software version typed in, another version does, or none does. Nothing on the tablet is read or changed |
+| **Stop** (Interface, the mods) | Starts the interface through xovi's stock start, without the mods, until its next restart; without xovi's stock start, through systemd. Under the guard, asked first, and refused while the interface fails by itself |
+| **Rebuild** (Interface, the hash table) | Runs qt-resource-rebuilder's `rebuild_hashtable` with the interface stopped and no input; the tablet asks for its passcode on its own screen. Its last 50 lines show in a dialog, then the interface starts with the mods |
+| **Choose** and **Reset** (Interface, the sleep screen) | Sends a PNG of at most 8 MiB with its sha256 to `/home/root/.homecloud/sleep-screen.png` and sets `SleepScreenPath` under `[General]` of xochitl.conf, a copy of the file kept first and the line changed while the interface is stopped; **Reset** takes the line and the picture away. Only that one line may differ, or nothing changes |
+| **Re-enable** (Tools, the system partition mods) | Runs `vellum reenable` under the guard after an OS update, then says `vellum reenable status` |
+| **Debug** (Tools, xovi-extensions) | Runs xovi's `debug` start for 30 seconds with the interface stopped, shows its last 200 lines, then starts the interface with the mods |
+| **Uninstall** (Tools, Vellum) | Runs `vellum self uninstall -y`, or with **Remove the mods too** `vellum self uninstall --all -y`. Runs only on the owner's confirmed press, whose button names what goes |
 | **Install patches** | Writes this server's two interface patches (the Home cloud page with **Archive to server**, and pairing) into `/home/root/xovi/exthome/qt-resource-rebuilder/` and their own settings into `/home/root/.config/homecloud/config.qml` (0600): this server's address and a new token for the tablet, then asks whether to restart the interface, which loads them. The token is good for the Home cloud page and **Archive to server** only; the server keeps only its sha256, the one before stops working, it stops working when the tablet is removed from the account, and **Unlink** deletes the file |
 | **Fetch fonts** (**Users and server**, **Fonts and templates**, **From a tablet**) | Reads the tablet's interface (`/usr/bin/xochitl`, about 25 MB) into memory, takes the fonts out of its Qt resources and keeps each one typed text uses in this server's fonts folder, as **Users and server**, **Fonts and templates** does; the program itself is never written or logged. A program whose resources are laid out otherwise is refused. Nothing on the tablet changes |
 | **Fetch templates** (the same place) | Reads the tablet's page templates (`/usr/share/remarkable/templates/*.template`) and keeps each valid one in this server's templates folder, as **Users and server**, **Fonts and templates** does. Nothing on the tablet changes |

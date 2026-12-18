@@ -10,6 +10,16 @@ pub const TAILNET_PORT: u16 = 2222;
 /// The dispatcher that starts it.
 pub const TAILNET_DISPATCHER: u32 = 29;
 
+/// Whether Tailscale SSH itself is on, as `tailnet-ssh` says from dispatcher 52: yes, no, or unknown.
+fn tssh_of(stdout: &str) -> &'static str {
+    let said = stdout.lines().last().and_then(|l| l.strip_prefix("homecloud-link tailnet-ssh ")).unwrap_or("");
+    match said.split_whitespace().find_map(|kv| kv.strip_prefix("tssh=")) {
+        Some("yes") => "yes",
+        Some("no") => "no",
+        _ => "unknown",
+    }
+}
+
 /// What `tailnet-ssh` says: whether its hook is there, whether its unit runs, and the address it serves.
 fn state_of(stdout: &str) -> Option<(bool, String, String)> {
     let said = stdout.lines().last()?.strip_prefix("homecloud-link tailnet-ssh ")?;
@@ -67,7 +77,7 @@ impl Links {
             info.tailnet = keep;
             self.save(device, &info)?;
         }
-        Ok(json!({"on": hooked, "running": unit == "active", "address": address, "reached": reached}))
+        Ok(json!({"on": hooked, "running": unit == "active", "address": address, "reached": reached, "tssh": tssh_of(&out.stdout)}))
     }
 }
 
