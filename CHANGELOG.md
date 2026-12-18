@@ -402,6 +402,11 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Fixed
 
+- **Obsidian** keeps a note's document when the note is renamed or moved in the vault: the document on the
+  reMarkable takes the new name or folder with everything written on it, instead of being deleted and sent anew. A
+  note deleted in the vault no longer deletes its document for good: a notebook or a document written on goes to
+  `Obsidian/Archive`, another to the reMarkable's trash (or is deleted when **Delete for good** is chosen), and
+  what the server kept of the note goes to **Archive**.
 - **Obsidian** waits for the vault's settings file after a start. A start that could not read the file took every
   folder for switched off, and took the sent notes off the reMarkable and the imported notebooks' notes out of the
   vault. Now nothing is sent, brought in or removed until the file is read, and switching a folder off with more
