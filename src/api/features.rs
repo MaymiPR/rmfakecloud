@@ -23,6 +23,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/emails", get(emails))
         .route("/ui/api/devices", get(devices))
         .route("/ui/api/devices/{id}", delete(remove_device).patch(rename_device))
+        .route("/ui/api/devices/{id}/sync", post(sync_device))
         .route("/ui/api/archive", get(archive_list))
         .route("/ui/api/archive/{id}/restore", post(archive_restore))
         .route("/ui/api/archive/{id}", delete(archive_delete))
@@ -125,6 +126,21 @@ async fn rename_device(State(app): State<S>, web: Web, Path(id): Path<String>, b
         }
         Ok(false) => status(StatusCode::NOT_FOUND),
         Err(e) => err500(e),
+    }
+}
+
+/// Sync now: the device is told to sync, as after a change made elsewhere. Only a device of the caller's, and only
+/// while its notification socket is open (an awake tablet keeps it); an asleep one syncs as it wakes.
+async fn sync_device(State(app): State<S>, web: Web, Path(id): Path<String>) -> Response {
+    match app.db.devices(&web.uid) {
+        Ok(list) if list.iter().any(|d| d["id"] == id.as_str()) => {}
+        Ok(_) => return status(StatusCode::NOT_FOUND),
+        Err(e) => return err500(e),
+    }
+    if app.hub.sync_now(&web.uid, &id) {
+        Json(json!({"sent": true})).into_response()
+    } else {
+        (StatusCode::CONFLICT, Json(json!({"error": "The tablet is not connected now. It syncs as it wakes."}))).into_response()
     }
 }
 
@@ -528,5 +544,25 @@ mod device_tests {
         assert_eq!(app.links.info("tablet1").unwrap().cloud_token, "CHANGE_ME", "another account's removal leaves the token");
         assert_eq!(remove_device(State(app.clone()), web("alice"), Path("tablet1".into())).await.status(), StatusCode::OK);
         assert!(app.links.info("tablet1").unwrap().cloud_token.is_empty(), "the owner's removal drops it");
+    }
+
+    /// Sync now reaches the caller's own connected device, and that device alone.
+    #[tokio::test]
+    async fn sync_now_tells_that_device_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        app.db.device_paired("alice", "tablet1", "reMarkable").unwrap();
+        app.db.device_paired("alice", "tablet2", "reMarkable").unwrap();
+        let web = |uid: &str| Web { uid: uid.into(), browser_id: "b".into(), admin: false, sync15: true };
+        let sync = |uid: &'static str, id: &'static str| sync_device(State(app.clone()), web(uid), Path(id.into()));
+        assert_eq!(sync("alice", "tablet1").await.status(), StatusCode::CONFLICT, "asleep: nothing to tell");
+        let (_, mut one) = app.hub.connect("alice", "tablet1");
+        let (_, mut two) = app.hub.connect("alice", "tablet2");
+        assert_eq!(sync("bob", "tablet1").await.status(), StatusCode::NOT_FOUND, "another account's device");
+        assert_eq!(sync("alice", "tablet1").await.status(), StatusCode::OK);
+        assert!(one.try_recv().unwrap().contains("SyncComplete"), "the device is told to sync");
+        assert!(two.try_recv().is_err(), "the other device is not");
     }
 }
