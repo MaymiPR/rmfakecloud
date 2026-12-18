@@ -36,8 +36,9 @@ A change to what the server does comes with a test. A change to the web ui comes
 2. Make the change, with its test.
 3. `scripts/check.sh` passes.
 4. A change to what a reMarkable sees or loses runs on a device: say in the pull request which model and software.
-5. Open a pull request into `main`; CI runs on it. Squash merge when it passes, with the CHANGELOG line under
-   `## Unreleased`. The merge publishes the image `latest`.
+5. Open a pull request into `main`; CI runs on it. Squash merge when it passes, with the CHANGELOG line in a new file
+   in `changelog.d/` ([its format](changelog.d/README.md)) rather than in `CHANGELOG.md` itself. The merge publishes
+   the image `latest`.
 6. [Dependabot](.github/dependabot.yml) opens pull requests for new versions of crates, web ui packages, Actions
    and base images every week. They pass the same CI; merge them like any other change.
 
@@ -59,13 +60,18 @@ Never describe an unfixed weakness in a public issue, pull request, commit messa
 
 ## Making a release
 
-1. `CHANGELOG.md` holds the version's entries under `## Unreleased`.
+1. `scripts/changelog.sh gather` moves the files of `changelog.d/` under `## Unreleased` (`--dry-run` shows what
+   first); then `CHANGELOG.md` holds the version's entries there. Gather before the section is renamed to the version.
 2. Open the checklist as an issue:
    `gh issue create --title "Release x.y.z checklist" --body-file .github/RELEASE_CHECKLIST.md`, and tick it.
 3. Set the version in `Cargo.toml` (and run `cargo build` so `Cargo.lock` follows), date the CHANGELOG section as
-   `## x.y.z (YYYY-MM-DD)`, commit and push `main`.
-4. On approval, tag the commit with the bare version (`0.2.0`, no `v`) and push the tag. Build and release publishes
-   `ghcr.io/maymipr/rmfakecloud-rs:x.y.z` for amd64 and arm64.
+   `## x.y.z (YYYY-MM-DD)`, set `appVersion` in `helm/Chart.yaml` to the tag, commit and push `main`.
+4. On approval, tag the commit with the version and a leading `v` (`v1.2.0`) and push the tag. Build and release
+   checks the tag against `Cargo.toml`, whose version has no `v`, and publishes `ghcr.io/maymipr/rmfakecloud-rs:vx.y.z`
+   for amd64 and arm64.
+
+The image's tags are `vx.y.z` for a release, `latest` and `sha-<commit>` for every change to `main` that passed CI.
+The releases `1.0.0` and `1.1.0` were tagged without the `v`; their tags and images stay as they are.
 
 ## Repository layout
 
@@ -123,5 +129,9 @@ and paired reMarkables depend on them.
 - The dependency check passes by two advisories, named in `deny.toml` with their reason and looked at again by
   2027-03-18: the notices that `chrono` and `chrono-tz` are unmaintained, which name no defect, because the calendar,
   PDF and FTP libraries need both and the move to `jiff` comes after the release.
+- Until release 1.2.0 is out, a pull request writes its CHANGELOG lines in a file of its own in `changelog.d/`
+  (gathered by `scripts/changelog.sh`, checked by `scripts/check.sh` and Lint, reverted as
+  [its README](changelog.d/README.md) says), because many pull requests open at once all edited the same lines of
+  `CHANGELOG.md` and each merge put the others in conflict.
 - CI also runs once a week, for the two dependency jobs and the fuzz job alone, because an advisory can be published
   against a dependency without any change here, and to fuzz each target for ten minutes instead of one.

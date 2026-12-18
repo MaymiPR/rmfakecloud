@@ -98,6 +98,80 @@ pub struct Storage {
     libraries: Mutex<HashMap<String, Arc<Mutex<rmapi::sync::Tree>>>>,
     /// Each user's blob crcs, read from `.crc32c` when first needed (see `crc`).
     crcs: Mutex<HashMap<String, crc::Crcs>>,
+    /// The free space tests pretend the data disk has.
+    #[cfg(test)]
+    pub fake_free: Mutex<Option<u64>>,
+    /// The upload cap tests set.
+    #[cfg(test)]
+    pub fake_cap: Mutex<Option<u64>>,
+}
+
+/// An upload that can not be taken: over the size cap, or the data disk is down to its floor.
+#[derive(Debug, PartialEq)]
+pub enum NoRoom {
+    TooLarge(u64),
+    /// below the floor, in bytes
+    DiskFull(u64),
+}
+
+impl std::fmt::Display for NoRoom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoRoom::TooLarge(cap) => write!(f, "the upload is larger than {} MB, the most this server takes", cap >> 20),
+            NoRoom::DiskFull(floor) => write!(f, "the server's disk has less than {} MB free", floor >> 20),
+        }
+    }
+}
+impl std::error::Error for NoRoom {}
+
+/// The free space uploads leave on the data disk: `RM_DISK_FLOOR_MB`, 1024 by default.
+pub fn disk_floor() -> u64 {
+    std::env::var("RM_DISK_FLOOR_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(1024) << 20
+}
+
+/// The largest single upload: `RM_MAX_UPLOAD_MB`, 4096 by default (far above any document a reMarkable holds).
+pub fn max_upload() -> u64 {
+    std::env::var("RM_MAX_UPLOAD_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|v| *v > 0).unwrap_or(4096) << 20
+}
+
+/// Free bytes on the disk of `dir`; as much as can be when it can not be read.
+fn free_bytes(dir: &Path) -> u64 {
+    unlimited_unless_read(fs4::available_space(dir))
+}
+
+/// A free space that could not be read counts as unlimited: a failed reading never refuses an upload.
+fn unlimited_unless_read(free: std::io::Result<u64>) -> u64 {
+    free.unwrap_or(u64::MAX)
+}
+
+/// How often, in bytes received, an upload looks at the free space again.
+const ROOM_CHECK_EVERY: u64 = 32 << 20;
+
+/// Counts an upload as it arrives: refuses it past the size cap, and when the data disk goes below its floor.
+pub struct Upload<'a> {
+    st: &'a Storage,
+    cap: u64,
+    floor: u64,
+    pub received: u64,
+    next_check: u64,
+}
+
+impl Upload<'_> {
+    /// Takes `n` more bytes.
+    pub fn take(&mut self, n: u64) -> std::result::Result<(), NoRoom> {
+        self.received += n;
+        if self.received > self.cap {
+            return Err(NoRoom::TooLarge(self.cap));
+        }
+        if self.received >= self.next_check {
+            self.next_check = self.received + ROOM_CHECK_EVERY;
+            if self.st.free_space() < self.floor {
+                tracing::warn!("an upload was stopped: {}", NoRoom::DiskFull(self.floor));
+                return Err(NoRoom::DiskFull(self.floor));
+            }
+        }
+        Ok(())
+    }
 }
 
 const RENAMED_FILE: &str = ".renamed.json";
@@ -193,13 +267,44 @@ fn mkdir_private(p: &Path) -> Result<()> {
 
 impl Storage {
     pub fn new(cfg: Arc<Config>) -> Result<Storage> {
-        let s = Storage { cfg, mirror: Default::default(), root_locks: Mutex::new(HashMap::new()), renamed: Default::default(), tree_locks: Default::default(), libraries: Default::default(), crcs: Default::default() };
+        let s = Storage { cfg, mirror: Default::default(), root_locks: Mutex::new(HashMap::new()), renamed: Default::default(), tree_locks: Default::default(), libraries: Default::default(), crcs: Default::default(),
+            #[cfg(test)]
+            fake_free: Default::default(),
+            #[cfg(test)]
+            fake_cap: Default::default(),
+        };
         let users = s.cfg.data_dir.join(USER_DIR);
         mkdir_private(&users).with_context(|| format!("cannot create the user path {}", users.display()))?;
         if let Ok(data) = std::fs::read(users.join(RENAMED_FILE)) {
             *s.renamed.write().unwrap() = serde_json::from_slice(&data).context("users/.renamed.json is damaged")?;
         }
         Ok(s)
+    }
+
+    /// Free bytes on the data disk; as much as can be when it can not be read (an unsupported filesystem), so that
+    /// uploads are never refused for a reading that failed.
+    pub fn free_space(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(v) = *self.fake_free.lock().unwrap() {
+            return v;
+        }
+        free_bytes(&self.cfg.data_dir)
+    }
+
+    /// Starts counting an upload: refused at once when the disk is already below its floor.
+    pub fn upload(&self) -> std::result::Result<Upload<'_>, NoRoom> {
+        let floor = disk_floor();
+        if self.free_space() < floor {
+            tracing::warn!("an upload was refused: {}", NoRoom::DiskFull(floor));
+            return Err(NoRoom::DiskFull(floor));
+        }
+        #[allow(unused_mut)]
+        let mut cap = max_upload();
+        #[cfg(test)]
+        if let Some(c) = *self.fake_cap.lock().unwrap() {
+            cap = c;
+        }
+        Ok(Upload { st: self, cap, floor, received: 0, next_check: ROOM_CHECK_EVERY })
     }
 
     /// The account a user name from a token stands for today.
@@ -535,6 +640,13 @@ pub(crate) mod testutil {
 mod tests {
     use super::testutil::storage;
     use super::*;
+
+    /// A free space that can not be read (an unsupported filesystem) refuses no upload.
+    #[test]
+    fn an_unreadable_free_space_refuses_nothing() {
+        assert_eq!(unlimited_unless_read(Err(std::io::Error::other("not supported"))), u64::MAX);
+        assert!(free_bytes(&std::env::temp_dir()) < u64::MAX);
+    }
 
     #[test]
     fn users_crud() {

@@ -622,8 +622,11 @@ async fn create_folder(State(app): State<S>, web: Web, body: Bytes) -> Response 
     }
 }
 
+/// POST multipart `parent`, `file`..., and `copy=yes` to import a reMarkable document as a copy under a new id
+/// (the web ui replaces one that way: the copy is uploaded first, then the old one goes to the trash).
 async fn create_document(State(app): State<S>, web: Web, mut form: Multipart) -> Response {
     let mut parent = String::new();
+    let mut copy = false;
     let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
     let cleanup = |files: &[(String, std::path::PathBuf)]| {
         for (_, p) in files {
@@ -646,6 +649,7 @@ async fn create_document(State(app): State<S>, web: Web, mut form: Multipart) ->
                     parent = p;
                 }
             }
+            "copy" => copy = field.text().await.unwrap_or_default() == "yes",
             "file" => {
                 let name = crate::util::base_name(field.file_name().unwrap_or(""));
                 let tmp = match app.st.temp_path(&web.uid) {
@@ -667,7 +671,11 @@ async fn create_document(State(app): State<S>, web: Web, mut form: Multipart) ->
         let st = app.st.clone();
         let (uid, n, par, path, sync15) = (web.uid.clone(), name.clone(), parent.clone(), tmp.clone(), web.sync15);
         let res = tokio::task::spawn_blocking(move || {
-            if sync15 {
+            if sync15 && copy && n.to_ascii_lowercase().ends_with(".rmdoc") {
+                let data = std::fs::read(&path);
+                let _ = std::fs::remove_file(&path);
+                st.create_from_rmdoc(&uid, &par, &data?, Some(&uuid::Uuid::new_v4().to_string()))
+            } else if sync15 {
                 st.create_blob_document(&uid, &n, &par, &path)
             } else {
                 let r = st.create_document(&uid, &n, &par, &path);
@@ -1125,6 +1133,65 @@ mod tests {
 
     fn doc(id: &str, name: &str, typ: &str, parent: &str) -> InternalDoc {
         InternalDoc { id: id.into(), last_modified: zero_time(), typ: typ.into(), file_type: "pdf".into(), name: name.into(), parent: parent.into(), size: 1 }
+    }
+
+    /// A reMarkable document uploaded again is refused with its id; with `copy=yes` it is imported beside it under a
+    /// new id, and the old one is untouched.
+    #[tokio::test]
+    async fn an_upload_as_a_copy_keeps_the_old_document() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = super::super::router(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        let token = http.post(format!("{base}/ui/api/login")).json(&json!({"email": "owner", "password": "a-test-password"})).send().await.unwrap().text().await.unwrap();
+        let id = "5e5e5e5e-0000-4000-8000-0000000c0b1e";
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file(format!("{id}.metadata"), opts).unwrap();
+        zip.write_all(br#"{"visibleName": "Notes", "type": "DocumentType", "parent": ""}"#).unwrap();
+        zip.start_file(format!("{id}.content"), opts).unwrap();
+        zip.write_all(br#"{"fileType": "notebook", "formatVersion": 2, "cPages": {"pages": []}}"#).unwrap();
+        let rmdoc = zip.finish().unwrap().into_inner();
+        let upload = |copy: bool| {
+            let mut form = reqwest::multipart::Form::new().text("parent", "root");
+            if copy {
+                form = form.text("copy", "yes");
+            }
+            let form = form.part("file", reqwest::multipart::Part::bytes(rmdoc.clone()).file_name("Notes.rmdoc"));
+            http.post(format!("{base}/ui/api/documents/upload")).bearer_auth(&token).multipart(form).send()
+        };
+        assert_eq!(upload(false).await.unwrap().status(), 200);
+        let again = upload(false).await.unwrap();
+        assert_eq!(again.status(), 409);
+        assert_eq!(again.json::<Value>().await.unwrap()["docId"], id);
+        let copied = upload(true).await.unwrap();
+        assert_eq!(copied.status(), 200);
+        let new_id = copied.json::<Value>().await.unwrap()[0]["ID"].as_str().unwrap().to_string();
+        assert_ne!(new_id, id);
+        let tree: Value = http.get(format!("{base}/ui/api/documents")).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
+        let mut ids: Vec<&str> = tree["Entries"].as_array().unwrap().iter().filter(|e| e["name"] == "Notes").map(|e| e["id"].as_str().unwrap()).collect();
+        ids.sort();
+        let mut want = vec![id, new_id.as_str()];
+        want.sort();
+        assert_eq!(ids, want, "the copy is beside the old document");
+        // each keeps its own files: the copy, with the same pages, does not take the place of the old one's index
+        let t = app.st.cached_tree("owner").unwrap();
+        for d in [id, new_id.as_str()] {
+            let doc = t.find_doc(d).unwrap();
+            assert!(doc.files.iter().all(|f| f.entry_name.starts_with(d)), "{d}: {:?}", doc.files.iter().map(|f| &f.entry_name).collect::<Vec<_>>());
+        }
+        // and the old one goes to the trash alone
+        let moved = http.patch(format!("{base}/ui/api/documents/{id}/parent")).bearer_auth(&token).json(&json!({"parent": "trash"})).send().await.unwrap();
+        assert_eq!(moved.status(), 200);
+        let tree: Value = http.get(format!("{base}/ui/api/documents")).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
+        let names = |k: &str| tree[k].as_array().map(|a| a.iter().map(|e| e["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()).unwrap_or_default();
+        assert_eq!((names("Entries"), names("Trash")), (vec![new_id.clone()], vec![id.to_string()]));
     }
 
     #[test]

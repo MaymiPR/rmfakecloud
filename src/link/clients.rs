@@ -65,8 +65,7 @@ fn rmobsidian_url() -> String {
 }
 
 fn rmpaprika_url() -> String {
-    let v = crate::tablet::RMPAPRIKA_VERSION;
-    format!("https://github.com/MaymiPR/rMPaprika/releases/download/{v}/rmpaprika-{v}-remarkable.zip")
+    crate::tablet::rmpaprika_asset(crate::tablet::RMPAPRIKA_TAG, crate::tablet::RMPAPRIKA_VERSION, "remarkable")
 }
 
 /// rMObsidian's menu entry at its pin.

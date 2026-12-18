@@ -15,7 +15,7 @@ A tablet is linked before it is paired, so a new tablet needs no setup by hand.
 
 In the web ui, open **Devices** and choose **Add a tablet**. Its dialog has three steps:
 
-1. **Link:** the tablet's address and root password, as below from step 2.
+1. **Link:** one of the ways under Link a tablet.
 2. **Pair:** the server writes its two interface patches (when xovi is there), a pairing code and the cloud proxy's
    installer, then runs the installer, which changes the system files below and restarts the tablet's interface.
 3. **On the tablet:** **Settings**, **Account**, then pair; the pairing page fills in the code by itself. A tablet
@@ -30,38 +30,94 @@ a new code and **Remove**.
 
 ## Link a tablet
 
-1. In the web ui, open **Devices**, choose the tablet, then **Link**.
-2. Type the tablet's address: `10.11.99.1` over USB, or its address on home Wi-Fi, and choose **Connect**. The server
-   keeps the host key that answered, but trusts it only once the tablet proves itself in the next step.
-3. When the tablet is cabled to this server over USB, type the tablet's root password (under **Settings**, **Help**,
-   **About**, **Copyrights and licenses**) and choose **Link**. The server uses it once to write the dispatcher and
-   its key, then checks the link with the key alone. The password is sent only when the server's own end of the
-   connection is in the USB network (10.11.99.0/29), so the tablet is the one at the end of the cable and the key
-   that answered is pinned.
+In the web ui, open **Devices**, choose the tablet, then **Link**. The dialog offers three ways side by side, and a
+fourth under **Other ways**:
+
+- **Home network:** the tablet and this server on the same Wi-Fi. Type the tablet's address (under **Settings**,
+  **Help**, **About**), choose **Connect**, then type its root password (under **Copyrights and licenses**) and choose
+  **Link**.
+- **Tailscale:** both on your tailnet, with [Tailscale SSH](https://tailscale.com/kb/1193/tailscale-ssh) on the
+  tablet. Type the tablet's Tailscale name or address and choose **Link**. No password is used.
+- **USB:** the tablet cabled to this server's machine. The address is `10.11.99.1`; then the root password, as on the
+  home network.
+- **Run a command on the tablet:** for any other case, below.
 
 **Check:** the tablet's page says **Linked** in green, with its software version. **Manage** shows the pinned key's
 SHA256 fingerprint, the one `ssh` shows on a computer the first time it connects to the tablet.
+
+### With the root password
+
+The server uses the password for one connection, writes the dispatcher and its key, then checks the link with the key
+alone. The password is never kept or logged, and only an admin can send it. Before it is sent:
+
+1. The address the connection reached must be private: RFC 1918 or link-local IPv4, or a unique local IPv6 address
+   (`fc00::/7`); never a public address, loopback, a Tailscale address or one of this server's own. Only port 22 is
+   tried.
+2. **Connect** sends nothing secret: it reads the SSH identification and the host key. The password is asked only
+   when the answer starts with `SSH-2.0-dropbear`, as the tablet's SSH server does. **Link** sends it only to that
+   same host key, and only after asking root's login methods with SSH's `none` method (nothing secret) and finding a
+   password login among them, as a reMarkable offers. This proves the device that answered at **Connect** is the one
+   that gets the password, and tells a reMarkable from a router or a computer typed by mistake. It does not prove the
+   device is a reMarkable: a Dropbear server with password logins, or a program that says it is one, passes.
+3. This server's own end of the connection must be in the USB network (10.11.99.0/29), or the tablet's address must be
+   on one of the networks this server reaches directly, read from its route table (`/proc/net/route` and
+   `/proc/net/ipv6_route`). A server in a container (the image under Docker, which marks it with `/.dockerenv`) sees
+   only the container's own network, not the home network, so there the tablet's address is checked as private
+   only. That is the image's usual setup.
+4. An account, and a tablet address, get five tries a minute, whatever came of them.
+
+Closed ports, devices that are not Dropbear and addresses where nothing answers all get one message, so the form does
+not map the network. A wrong password says so, as only a device that already answered as Dropbear gets one, and five
+tries a minute make guessing slow.
+
+**What remains:** at the one first link, a device already on the home network can answer in the tablet's place at its
+address, with a Dropbear greeting, and receive the root password. The fingerprint under **Manage** is the check: it
+must match the one `ssh root@<address>` shows on a computer cabled to the tablet. Over USB, or with the command, this
+does not apply.
+
+After the first link the host key is pinned. Every later connection uses the server's key alone and refuses a changed
+host key: the tablet's page says **Host key changed** and offers **Forget this tablet**, which forgets the link here
+after a confirmation, even when the tablet does not answer; link it again only once you know it was reset or
+replaced. Choosing **Connect** again for a linked tablet changes only its address when the same host key
+answers, and refuses another.
+
+### With Tailscale SSH
+
+The server logs in to Tailscale SSH as root with no credentials (SSH's `none` method), which Tailscale SSH accepts
+when the tailnet's SSH rules let this server's node in. It writes the dispatcher and its key as linking does and
+starts the link's own SSH port on the tailnet (see Over Tailscale below), then pins the host key that port answers
+with, over the tailnet, and uses only its key from then on. When the rules ask for a
+[check](https://tailscale.com/kb/1193/tailscale-ssh#configure-tailscale-ssh-with-check-mode), the dialog shows the link
+Tailscale gives, to approve once, and the server does not follow it. The link's own port needs xovi and developer
+mode on the tablet.
+
+### With the command
+
+**Run a command on the tablet** shows one command (with the password, **Use a command instead** shows it too): run it
+in an SSH session on the tablet, which writes what linking writes and a one-time code. The server's first connection
+must get that code back from the tablet before it pins the key or sends anything else; an answer without it links
+nothing, and **Connect** then makes a new command. When the password may not be sent from this server, the dialog
+says so in one line and shows the command.
 
 **Link again**, for a tablet linked before, needs no password: the server reaches it with the link's own key and the
 pinned host key and sends its newer dispatcher over that key (from dispatcher 45). A dispatcher older than 45 cannot
 take one, so the dialog shows the command once. A key the tablet no longer takes, or a host key that changed, links
 from the start.
 
-On a server that is not cabled to the tablet, such as one on the home network, the root password is never asked:
-someone else on the network could answer in the tablet's place. The dialog shows one command instead (over USB,
-**Use a command instead** shows it too): run it in an SSH session on the
-tablet, which writes what linking writes and a one-time code. The server's first connection must get that code back
-from the tablet before it pins the key or sends anything else; an answer without it links nothing, and **Connect**
-then makes a new command. The command also shows when the tablet refuses the password.
-
 ## Actions
 
 A linked tablet's page in **Devices** is a header line (its name, model and software, and the link's state) and five
-folders: **Cloud** (sync, patches, cloud proxy), **Interface** (the mods and what they run on), **Fonts and
-templates**, **OS** (the software, automatic updates, a waiting update, the boot slot) and **Manage** (name, model
-and id, **Unlink**, **Unpair**). A closed folder is one line with its worst row's state (red over yellow over
-green) in a few words; the browser remembers which folders are open. Every row is its name with at most one line,
-then its action, then its state in one column at the right, so the states line up. Each state is a word with its
+folders, each a page of its own with its own address, as the integrations' settings are: **Cloud** (**Sync now**,
+the patches with **Reinstall patches**, the cloud proxy, then each integration's token on the tablet with
+**Repair**, grouped as **Cloud connection**, **Obsidian** and **Paprika**), **Interface** (the reMarkable UI and the
+mods, each with **Restart**, the mods with **Stop**, the hash table with **Rebuild**, AppLoad, Vellum, the sleep
+screen with **Choose**, Convert, triple-tap), **OS**
+(the **Automatic updates** switch, the software, a waiting update, the boot slot), **Tools** (**Settings**,
+**Backups**, **Files**, **Check OS**, the system partition mods with **Re-enable**, xovi-extensions with **Debug**,
+Vellum with **Uninstall**) and **Manage** (name, model and id, **Over Tailscale**, **Unlink**,
+**Unpair**). Each folder's row says its worst row's state (red over yellow over green) in a few words. Every row is
+its name with at most one line, then its action, then its state in one column at the right, so the states line
+up. Each state is a word with its
 colour, the same on every page: green when it is there and right, yellow for an update or something to do, red
 when it is missing or broken, a grey ring when it is not known or the tablet does not answer. Rows show only what
 the tablet has, and a row that is done keeps at most a quiet button to do it again.
@@ -91,11 +147,20 @@ Each action first says what it reads and writes, and runs only once that is conf
 |---|---|
 | **Pair** | For a tablet added with **Add a tablet**: the patches and their `config.qml`, a pairing code into `/home/root/.config/homecloud/pair-code`, the cloud proxy's installer, then the installer run (below) |
 | **Re-apply** | Runs the cloud proxy's installer again, after a software update replaced the hosts file and the trust store |
+| **Sync now** (Cloud) | Not a link action: the server sends the tablet the push it sends after any change made elsewhere, over the tablet's open notification socket, and the tablet syncs. An asleep tablet has no socket open, so it is told so and syncs as it wakes. Nothing is asked first, since nothing on the tablet changes |
+| **Restart** (Interface, the reMarkable UI or the mods) | Starts the interface again through xovi's start when the tablet has xovi, so the mods load, else through systemd. Refused while the interface fails by itself. Each start counts against the tablet's own limit, so it is asked first |
+| **Check OS** (Tools) | Not a link action: from what Vellum had at its last read and Vellum's package list, says for each installed package whether its version works on a software version typed in, another version does, or none does. Nothing on the tablet is read or changed |
+| **Stop** (Interface, the mods) | Starts the interface through xovi's stock start, without the mods, until its next restart; without xovi's stock start, through systemd. Under the guard, asked first, and refused while the interface fails by itself |
+| **Rebuild** (Interface, the hash table) | Runs qt-resource-rebuilder's `rebuild_hashtable` with the interface stopped and no input; the tablet asks for its passcode on its own screen. Its last 50 lines show in a dialog, then the interface starts with the mods |
+| **Choose** and **Reset** (Interface, the sleep screen) | Sends a PNG of at most 8 MiB with its sha256 to `/home/root/.homecloud/sleep-screen.png` and sets `SleepScreenPath` under `[General]` of xochitl.conf, a copy of the file kept first and the line changed while the interface is stopped; **Reset** takes the line and the picture away. Only that one line may differ, or nothing changes |
+| **Re-enable** (Tools, the system partition mods) | Runs `vellum reenable` under the guard after an OS update, then says `vellum reenable status` |
+| **Debug** (Tools, xovi-extensions) | Runs xovi's `debug` start for 30 seconds with the interface stopped, shows its last 200 lines, then starts the interface with the mods |
+| **Uninstall** (Tools, Vellum) | Runs `vellum self uninstall -y`, or with **Remove the mods too** `vellum self uninstall --all -y`. Runs only on the owner's confirmed press, whose button names what goes |
 | **Install patches** | Writes this server's two interface patches (the Home cloud page with **Archive to server**, and pairing) into `/home/root/xovi/exthome/qt-resource-rebuilder/` and their own settings into `/home/root/.config/homecloud/config.qml` (0600): this server's address and a new token for the tablet, then asks whether to restart the interface, which loads them. The token is good for the Home cloud page and **Archive to server** only; the server keeps only its sha256, the one before stops working, it stops working when the tablet is removed from the account, and **Unlink** deletes the file |
-| **Fetch fonts** | Reads the tablet's interface (`/usr/bin/xochitl`, about 25 MB) into memory, takes the fonts out of its Qt resources and keeps each one typed text uses in this server's fonts folder, as **Users and server**, **Fonts and templates** does; the program itself is never written or logged. A program whose resources are laid out otherwise is refused. Nothing on the tablet changes |
-| **Fetch templates** | Reads the tablet's page templates (`/usr/share/remarkable/templates/*.template`) and keeps each valid one in this server's templates folder, as **Users and server**, **Fonts and templates** does. Nothing on the tablet changes |
+| **Fetch fonts** (**Users and server**, **Fonts and templates**, **From a tablet**) | Reads the tablet's interface (`/usr/bin/xochitl`, about 25 MB) into memory, takes the fonts out of its Qt resources and keeps each one typed text uses in this server's fonts folder, as **Users and server**, **Fonts and templates** does; the program itself is never written or logged. A program whose resources are laid out otherwise is refused. Nothing on the tablet changes |
+| **Fetch templates** (the same place) | Reads the tablet's page templates (`/usr/share/remarkable/templates/*.template`) and keeps each valid one in this server's templates folder, as **Users and server**, **Fonts and templates** does. Nothing on the tablet changes |
 | **Install triple-tap** | Installs [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) v1.1.1 (GPL-3.0): pressing the power button three times starts xovi again, so the mods come back. Its files are downloaded from the pinned commit, each checked against its sha256 by this server and again by the dispatcher, into `/home/root/xovi-tripletap/`; its own `enable.sh` then copies `/etc/systemd/system/xovi-tripletap.service` and enables it, Vellum's mount-restore makes the system partition read-only again, and xovi's start loads the mods. The tablet's page shows its version once installed |
-| **Turn off** / **Turn on** (OS, **Automatic updates**) | Keeps a copy of `/home/root/.config/remarkable/xochitl.conf` in `/home/root/.homecloud/backup/` (the five newest stay), then stops the interface under the guard, writes the file with only its `AutoUpdate=` line under `[General]` changed (beside it, then renamed over it, after what the interface wrote on its way out; refused before anything stops when the file has no `[General]`), stops or starts `update-engine.service`, reads both back, and starts the interface again through xovi's start. The interface keeps its settings in memory, so it shows the new value only once it starts again; a change the file did not keep puts the copy back. Refused while the interface fails by itself. Nothing is disabled or enabled, so `/etc` is not written: the line lasts, and the service runs again after the tablet restarts, as with the tablet's own switch. It runs only on the owner's press, once confirmed |
+| **Automatic updates** (OS, a switch) | Keeps a copy of `/home/root/.config/remarkable/xochitl.conf` in `/home/root/.homecloud/backup/` (the five newest stay), then stops the interface under the guard, writes the file with only its `AutoUpdate=` line under `[General]` changed (beside it, then renamed over it, after what the interface wrote on its way out; refused before anything stops when the file has no `[General]`), stops or starts `update-engine.service`, reads both back, and starts the interface again through xovi's start. The interface keeps its settings in memory, so it shows the new value only once it starts again; a change the file did not keep puts the copy back. Refused while the interface fails by itself. Nothing is disabled or enabled, so `/etc` is not written: the line lasts, and the service runs again after the tablet restarts, as with the tablet's own switch. It runs only on the owner's press, once confirmed. The switch moves as soon as it is confirmed and holds there until a read of the tablet says the same; when the action fails it moves back and says why |
 | **Unlink** | Takes the key off the tablet (see below) |
 
 The cloud proxy's installer is a release of [ddvk/rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy)
@@ -149,7 +214,7 @@ the tablet**; a page whose user has no linked tablet says to link one in **Devic
 | Action | What it does |
 |---|---|
 | **Send to vault** (Obsidian, **Switch notes on the reMarkable**) | Writes [rMObsidian](https://github.com/MaymiPR/rMObsidian)'s menu entry at its pinned commit into `/home/root/xovi/exthome/qt-resource-rebuilder/rmobsidian-3.29.qmd`, and its `config.qml` (this server's address and a new token) into `/home/root/.config/rmobsidian/`, removes the two icons its older version used there, then restarts the interface through xovi's start. It needs this server's Home cloud patch, whose **Archive to server** it leaves to it: without it the action asks for **Install patches** first |
-| **rMPaprika app** (Paprika, **The app on the reMarkable**) | Writes [rMPaprika](https://github.com/MaymiPR/rMPaprika)'s app from its pinned release into `/home/root/xovi/exthome/appload/rmpaprika/` where AppLoad is installed, its sidebar entry when the release has one, and its `config.qml` with a new token into `/home/root/.config/rmpaprika/`, then restarts the interface through xovi's start |
+| **rMPaprika app** (Paprika, **The app on the reMarkable**) | Writes [rMPaprika](https://github.com/MaymiPR/rMPaprika)'s sidebar entry when its release has one, its app from its pinned release into `/home/root/xovi/exthome/appload/rmpaprika/` where AppLoad is installed, and its `config.qml` with a new token into `/home/root/.config/rmpaprika/`, then restarts the interface through xovi's start. From software 3.29.1 on, where the sidebar entry opens the app, the AppLoad copy is not written, and one already there is moved into `/home/root/.homecloud/backup/appload-rmpaprika/` (dispatcher 58), so the tablet shows the app once |
 
 Their files are downloaded when they are installed, from the owner's own repositories at the pins in
 [`src/link/clients.rs`](../../src/link/clients.rs), and checked against their sha256; the dispatcher keeps each one
@@ -420,7 +485,8 @@ action does not take. A test runs every action with hostile words and checks tha
 
 - **Linked at home:** the tablet's address must be on a private network and not a Tailscale address
   (100.64.0.0/10) on port 22. There Tailscale SSH answers instead of Dropbear and does not read `authorized_keys`, so
-  the link's limits would not hold. Once linked, **Over Tailscale** reaches it away from home (see above). The web
+  the link's limits would not hold. Once linked, **Over Tailscale** reaches it at its Tailscale address too, at home or away (see above). Your own
+  SSH to the tablet's Tailscale address, through Tailscale SSH, is not changed by any of this. The web
   ui itself may be opened over Tailscale to link a tablet that is at home.
 - **Host key:** the key seen at first contact is pinned. A tablet that answers with another key is refused: unlink
   and link again, after making sure it is the same tablet.

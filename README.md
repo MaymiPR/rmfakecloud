@@ -61,7 +61,7 @@ original Go server stays in the repository as the reference: every change is che
   whether the tablet's software is **Tested** or **Not tested**. **Tools** has the tablet's own **Settings**,
   **Backups** kept on the server, and **Files**, which keeps keys, passwords and the link's own files back; a Paper
   Pro's **OS** folder checks the other system slot, picks the slot the next restart boots and installs a reMarkable
-  OS image; **Over Tailscale** reaches the tablet away from home
+  OS image; **Over Tailscale** reaches the tablet at its Tailscale address, at home or away
   ([remarkable/tablet-link.md](docs/remarkable/tablet-link.md)). Not yet run on a real tablet: the OS slot controls,
   putting a backup back and Over Tailscale. **Install anyway**, for software not tested, is built and stays off.
 - **Convert on the reMarkable.** `rm-convert` runs on the tablet itself and makes a notebook of a PDF or a PDF of a
@@ -111,7 +111,8 @@ You need a machine with Docker that is always on, an HTTPS address for it, and S
    ([remarkable/tablet-link.md](docs/remarkable/tablet-link.md)). **Other ways to connect** has a setup script to run
    from a computer instead, and a pairing code ([remarkable/setup.md](docs/remarkable/setup.md)).
 
-The image `ghcr.io/maymipr/rmfakecloud-rs` runs on amd64 and arm64, a Raspberry Pi included. Coming from the original
+The image `ghcr.io/maymipr/rmfakecloud-rs` runs on amd64 and arm64, a Raspberry Pi included. A release is its tag,
+for example `v1.2.0`; `latest` follows every change to the project. Coming from the original
 server: change the image name and keep your data folder and `JWT_SECRET_KEY`.
 
 ## Usage
@@ -251,7 +252,8 @@ image itself; the tablet's own updater checks reMarkable's signature before it i
 **What you do.** Set a long random `JWT_SECRET_KEY` (`openssl rand -base64 48`) and keep it, or keep the
 `jwt.key` the server made with the data folder. Keep the server on your home network or a
 tailnet, behind an HTTPS reverse proxy. Keep `.env` and the data folder readable by their owner only, and back the
-data folder up. Link a tablet over USB the first time.
+data folder up. Link a tablet over USB or Tailscale the first time; on the home network, compare the fingerprint under
+**Manage** with the one `ssh` shows over USB.
 
 A way to reach another account's documents or a file outside the data folder is a security bug: please report it
 privately, as [SECURITY.md](SECURITY.md) describes, not in a public issue.

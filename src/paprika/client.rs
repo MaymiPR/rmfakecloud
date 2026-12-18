@@ -234,6 +234,10 @@ impl Client {
         .await
     }
 
+    pub async fn save_grocery_lists(&self, records: &[Value]) -> Result<(), Error> {
+        self.upload("/v2/sync/grocerylists/", records).await
+    }
+
     pub async fn save_groceries(&self, records: &[Value]) -> Result<(), Error> {
         self.upload("/v2/sync/groceries/", records).await
     }

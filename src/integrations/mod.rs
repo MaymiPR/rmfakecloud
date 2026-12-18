@@ -356,9 +356,9 @@ impl StorageProvider {
             StorageProvider::LocalFs { root } => local_read_dir(&local_path(root, path)),
             StorageProvider::WebDav(w) => w.read_dir(path).await,
             StorageProvider::Ftp(cfg, reach) => {
-                ftp::check(cfg, *reach).await?;
+                let to = ftp::check(cfg, *reach).await?;
                 let (cfg, path) = (cfg.clone(), path.to_string());
-                tokio::task::spawn_blocking(move || ftp::read_dir(&cfg, &path)).await?
+                tokio::task::spawn_blocking(move || ftp::read_dir(&cfg, &to, &path)).await?
             }
             StorageProvider::Cloud(c) => c.read_dir(path).await,
             StorageProvider::Smb { source, id } => {
@@ -420,9 +420,9 @@ impl StorageProvider {
             }
             StorageProvider::WebDav(w) => w.download(&path).await,
             StorageProvider::Ftp(cfg, reach) => {
-                ftp::check(cfg, *reach).await?;
+                let to = ftp::check(cfg, *reach).await?;
                 let cfg = cfg.clone();
-                Ok(Download::Bytes(tokio::task::spawn_blocking(move || ftp::download(&cfg, &path)).await??))
+                Ok(Download::Bytes(tokio::task::spawn_blocking(move || ftp::download(&cfg, &to, &path)).await??))
             }
             StorageProvider::Cloud(c) => c.download(&path).await,
             StorageProvider::Vault { obsidian, uid } => Ok(Download::Bytes(obsidian.vault_read(uid, path.trim_start_matches('/')).await?)),
@@ -455,9 +455,9 @@ impl StorageProvider {
             StorageProvider::LocalFs { root } => crate::storage::write_atomic(&local_path(root, &target), &data)?,
             StorageProvider::WebDav(w) => w.upload(&target, data).await?,
             StorageProvider::Ftp(cfg, reach) => {
-                ftp::check(cfg, *reach).await?;
+                let to = ftp::check(cfg, *reach).await?;
                 let (cfg, t) = (cfg.clone(), target.clone());
-                tokio::task::spawn_blocking(move || ftp::upload(&cfg, &t, data)).await??
+                tokio::task::spawn_blocking(move || ftp::upload(&cfg, &to, &t, data)).await??
             }
             StorageProvider::Cloud(_) | StorageProvider::Vault { .. } | StorageProvider::Smb { .. } => unreachable!("handled above"),
         }
@@ -536,7 +536,7 @@ impl WebDav {
         if !resp.status().is_success() {
             bail!("webdav PROPFIND {}: {}", path, resp.status());
         }
-        let text = resp.text().await?;
+        let text = net::text_capped(resp, net::SMALL_REPLY).await?;
         let self_path = url_path_of(&self.url(&url_path));
         Ok(parse_multistatus(&text)?.into_iter().filter(|(href, _)| trim_slash(href) != trim_slash(&self_path)).map(|(_, e)| e).collect())
     }
@@ -638,6 +638,7 @@ mod ftp {
     use std::sync::Arc;
     use suppaftp::rustls::{ClientConfig, RootCertStore};
     use suppaftp::{FtpStream, RustlsConnector, RustlsFtpStream};
+    use std::io::Read;
 
     enum Mode {
         Plain,
@@ -645,11 +646,13 @@ mod ftp {
         Implicit,
     }
 
-    /// Refuses a server in this server's own network for an account that may not reach it.
-    pub async fn check(cfg: &IntegrationConfig, reach: super::net::Reach) -> Result<()> {
+    /// The server's addresses, each checked: one in this server's own network is refused for an account that may
+    /// not reach it. The session connects to these, never to the name again, so a name that answers differently
+    /// the second time can not lead it elsewhere.
+    pub async fn check(cfg: &IntegrationConfig, reach: super::net::Reach) -> Result<Vec<std::net::SocketAddr>> {
         let (_, addr, host) = target(cfg);
         let port = addr.rsplit_once(':').and_then(|(_, p)| p.parse().ok()).unwrap_or(21);
-        super::net::resolve(&host, port, reach).await.map(|_| ())
+        super::net::resolve(&host, port, reach).await
     }
 
     fn target(cfg: &IntegrationConfig) -> (Mode, String, String) {
@@ -714,15 +717,20 @@ mod ftp {
         RustlsConnector::from(Arc::new(config))
     }
 
-    /// Runs `$body` with a logged in session bound to `$ftp`, whatever the transport is.
+    /// Runs `$body` with a logged in session bound to `$ftp`, whatever the transport is, connected to the checked
+    /// addresses `$to` (the name is used only to check the server's certificate).
     macro_rules! session {
-        ($cfg:expr, $ftp:ident, $body:block) => {{
-            let (mode, addr, host) = target($cfg);
+        ($cfg:expr, $to:expr, $ftp:ident, $body:block) => {{
+            let (mode, _, host) = target($cfg);
             let (user, pass) = if $cfg.username.is_empty() { ("anonymous", "anonymous") } else { (plain(&$cfg.username, "user name")?, plain(&$cfg.password, "password")?) };
+            let addr: &[std::net::SocketAddr] = $to;
+            if addr.is_empty() {
+                bail!("the FTP server's address was not checked");
+            }
             let active = $cfg.active_transfers;
             match mode {
                 Mode::Plain => {
-                    let mut $ftp = FtpStream::connect(&addr)?;
+                    let mut $ftp = FtpStream::connect(addr)?;
                     $ftp.get_ref().set_read_timeout(Some(TIMEOUT))?;
                     $ftp.get_ref().set_write_timeout(Some(TIMEOUT))?;
                     // passive transfers go to the address the session is connected to, never one the server names
@@ -738,8 +746,8 @@ mod ftp {
                 }
                 secure => {
                     let mut $ftp = match secure {
-                        Mode::Implicit => RustlsFtpStream::connect_secure_implicit(&addr, tls($cfg.insecure), &host)?,
-                        _ => RustlsFtpStream::connect(&addr)?.into_secure(tls($cfg.insecure), &host)?,
+                        Mode::Implicit => RustlsFtpStream::connect_secure_implicit(addr, tls($cfg.insecure), &host)?,
+                        _ => RustlsFtpStream::connect(addr)?.into_secure(tls($cfg.insecure), &host)?,
                     };
                     $ftp.get_ref().set_read_timeout(Some(TIMEOUT))?;
                     $ftp.get_ref().set_write_timeout(Some(TIMEOUT))?;
@@ -777,9 +785,9 @@ mod ftp {
         Ok(s)
     }
 
-    pub fn read_dir(cfg: &IntegrationConfig, path: &str) -> Result<Vec<DirEntry>> {
+    pub fn read_dir(cfg: &IntegrationConfig, to: &[std::net::SocketAddr], path: &str) -> Result<Vec<DirEntry>> {
         let p = rel(path)?;
-        let lines: Vec<String> = session!(cfg, ftp, { ftp.list(if p.is_empty() { None } else { Some(p.as_str()) })? });
+        let lines: Vec<String> = session!(cfg, to, ftp, { ftp.list(if p.is_empty() { None } else { Some(p.as_str()) })? });
         Ok(lines
             .iter()
             .filter_map(|l| suppaftp::list::File::try_from(l.as_str()).ok())
@@ -788,14 +796,21 @@ mod ftp {
             .collect())
     }
 
-    pub fn download(cfg: &IntegrationConfig, path: &str) -> Result<Vec<u8>> {
+    pub fn download(cfg: &IntegrationConfig, to: &[std::net::SocketAddr], path: &str) -> Result<Vec<u8>> {
         let p = rel(path)?;
-        Ok(session!(cfg, ftp, { ftp.retr_as_buffer(&p)?.into_inner() }))
+        Ok(session!(cfg, to, ftp, {
+            ftp.retr(&p, |r| {
+                let mut data = Vec::new();
+                r.take(super::net::FILE_REPLY + 1).read_to_end(&mut data).map_err(suppaftp::FtpError::ConnectionError)?;
+                Ok(data)
+            })?
+        }))
+        .and_then(|d: Vec<u8>| if d.len() as u64 > super::net::FILE_REPLY { Err(super::net::TooLarge(super::net::FILE_REPLY).into()) } else { Ok(d) })
     }
 
-    pub fn upload(cfg: &IntegrationConfig, path: &str, data: Vec<u8>) -> Result<()> {
+    pub fn upload(cfg: &IntegrationConfig, to: &[std::net::SocketAddr], path: &str, data: Vec<u8>) -> Result<()> {
         let p = rel(path)?;
-        session!(cfg, ftp, { ftp.put_file(&p, &mut std::io::Cursor::new(data))? });
+        session!(cfg, to, ftp, { ftp.put_file(&p, &mut std::io::Cursor::new(data))? });
         Ok(())
     }
 }
@@ -829,7 +844,8 @@ pub mod slack {
     pub static TEST_API: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
     async fn ok(resp: reqwest::Response, what: &str) -> Result<Value> {
-        let v: Value = resp.json().await.map_err(|e| anyhow!("slack {what}: {e}"))?;
+        let body = net::read_capped(resp, net::SMALL_REPLY).await.map_err(|e| anyhow!("slack {what}: {e}"))?;
+        let v: Value = serde_json::from_slice(&body).map_err(|e| anyhow!("slack {what}: {e}"))?;
         if v["ok"].as_bool() != Some(true) {
             bail!("slack {what}: {}", v["error"].as_str().unwrap_or("refused"));
         }
@@ -871,7 +887,7 @@ pub async fn send_webhook(cfg: &IntegrationConfig, reach: net::Reach, data_json:
     let form = reqwest::multipart::Form::new().text("data", data_json).part("attachment", part);
     net::check_url(&cfg.endpoint, reach)?;
     let resp = net::client(false, reach, Duration::from_secs(60))?.post(&cfg.endpoint).multipart(form).send().await?;
-    Ok(resp.text().await?)
+    net::text_capped(resp, 1 << 20).await
 }
 
 #[cfg(test)]
@@ -926,6 +942,28 @@ mod tests {
         assert_eq!(ftp::rel("/../../etc/x").unwrap(), "etc/x");
     }
 
+    /// The session goes to the address that was checked, never to the name again: here a name that can not be
+    /// found, and a server on the checked address that refuses the login.
+    #[test]
+    fn ftp_connects_to_the_checked_address() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = [listener.local_addr().unwrap()];
+        let server = std::thread::spawn(move || {
+            use std::io::{BufRead, Write};
+            let (mut c, _) = listener.accept().unwrap();
+            c.write_all(b"220 ready\r\n").unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(c.try_clone().unwrap()).read_line(&mut line).unwrap();
+            c.write_all(b"530 no\r\n").unwrap();
+            line
+        });
+        let cfg = IntegrationConfig { provider: FTP.into(), address: "ftp://ftp.example.invalid:21".into(), username: "u".into(), password: "CHANGE_ME".into(), ..Default::default() };
+        assert!(ftp::read_dir(&cfg, &to, "/").is_err(), "the login is refused");
+        // the login reached the checked address, though the name can not be found
+        assert_eq!(server.join().unwrap().trim_end(), "USER u");
+        assert!(ftp::read_dir(&cfg, &[], "/").unwrap_err().to_string().contains("not checked"));
+    }
+
     /// A path, file name, user name or password with a line break or another control character is refused before
     /// anything is sent: it would end the FTP command and start another.
     #[test]
@@ -935,14 +973,15 @@ mod tests {
         }
         // an address nothing answers: the refusal comes before any connection
         let cfg = IntegrationConfig { provider: FTP.into(), address: "ftp://192.0.2.1:21".into(), username: "u".into(), password: "CHANGE_ME".into(), ..Default::default() };
+        let to: [std::net::SocketAddr; 1] = ["192.0.2.1:21".parse().unwrap()];
         let started = std::time::Instant::now();
-        let e = ftp::read_dir(&cfg, "/a\r\nRMD b").unwrap_err();
+        let e = ftp::read_dir(&cfg, &to, "/a\r\nRMD b").unwrap_err();
         assert!(e.to_string().contains("control character"), "{e}");
-        let e = ftp::upload(&cfg, "/Books/x\r\n.pdf", Vec::new()).unwrap_err();
+        let e = ftp::upload(&cfg, &to, "/Books/x\r\n.pdf", Vec::new()).unwrap_err();
         assert!(e.to_string().contains("control character"), "{e}");
-        let e = ftp::read_dir(&IntegrationConfig { username: "u\r\nSITE x".into(), ..cfg.clone() }, "/").unwrap_err();
+        let e = ftp::read_dir(&IntegrationConfig { username: "u\r\nSITE x".into(), ..cfg.clone() }, &to, "/").unwrap_err();
         assert!(e.to_string().contains("user name"), "{e}");
-        let e = ftp::read_dir(&IntegrationConfig { password: "p\nQUIT".into(), ..cfg }, "/").unwrap_err();
+        let e = ftp::read_dir(&IntegrationConfig { password: "p\nQUIT".into(), ..cfg }, &to, "/").unwrap_err();
         assert!(e.to_string().contains("password"), "{e}");
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
