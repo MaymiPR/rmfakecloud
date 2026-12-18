@@ -6,6 +6,8 @@ use sha2::Sha256;
 use std::path::PathBuf;
 
 pub const DEFAULT_PORT: &str = "3000";
+/// Connections open at once on the HTTP listener unless `RM_MAX_CONNECTIONS` says otherwise.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
 pub const DEFAULT_DATA_DIR: &str = "data";
 pub const STORAGE_EXPIRATION_MINUTES: i64 = 5;
 pub const DEFAULT_HOST: &str = "local.appspot.com";
@@ -54,6 +56,8 @@ pub struct Config {
     /// The addresses (and networks) a forwarded client address is taken from when `trust_proxy` is on.
     pub trusted_proxies: Vec<(std::net::IpAddr, u8)>,
     pub mqtt_port: String,
+    /// `RM_MAX_CONNECTIONS`: connections open at once on the HTTP listener.
+    pub max_connections: usize,
     pub ice_servers: Vec<Value>,
     pub hash_schema_version: String,
     /// The recipient that "Send by email" on the reMarkable writes into the user's Obsidian vault instead of mailing.
@@ -224,6 +228,14 @@ fn listen_address(v: &str) -> Result<std::net::IpAddr> {
     }
 }
 
+/// `RM_MAX_CONNECTIONS`: a positive number, or the default when it is empty.
+fn max_connections(v: &str) -> Result<usize> {
+    match v.trim() {
+        "" => Ok(DEFAULT_MAX_CONNECTIONS),
+        n => n.parse::<usize>().ok().filter(|n| *n > 0).with_context(|| format!("RM_MAX_CONNECTIONS must be a number above 0, got: {n}")),
+    }
+}
+
 impl Config {
     pub fn from_env() -> Result<Config> {
         let data_dir = match env("DATADIR") {
@@ -348,6 +360,7 @@ impl Config {
             trust_proxy: env_bool("RM_TRUST_PROXY"),
             trusted_proxies: proxies(&env("RM_TRUSTED_PROXIES"))?,
             mqtt_port,
+            max_connections: max_connections(&env("RM_MAX_CONNECTIONS"))?,
             listen_address,
             ice_servers,
             hash_schema_version,
@@ -444,6 +457,7 @@ General:
 	TLS_KEY		Path to the server certificate key.
 	RM_LOGFILE	Write logs to file
 	RM_HTTPS_COOKIE Send auth cookie only via https
+	RM_MAX_CONNECTIONS	Connections open at once on the HTTP listener (default: {DEFAULT_MAX_CONNECTIONS})
 	RM_TRUST_PROXY	Take the client's address from X-Forwarded-For/X-Real-IP set by a trusted proxy
 	RM_TRUSTED_PROXIES	The proxies' addresses or networks, comma separated (default: this machine only)
 	HASH_SCHEMA_VERSION	Hash tree schema version: "3" or "4" (default: 3)
@@ -511,6 +525,7 @@ impl Config {
             trust_proxy: false,
             trusted_proxies: Vec::new(),
             mqtt_port: String::new(),
+            max_connections: DEFAULT_MAX_CONNECTIONS,
             listen_address: std::net::Ipv4Addr::LOCALHOST.into(),
             ice_servers: Vec::new(),
             hash_schema_version: "3".into(),
@@ -634,6 +649,13 @@ mod tests {
         assert_eq!(listen_address(" 127.0.0.1 ").unwrap().to_string(), "127.0.0.1");
         assert_eq!(listen_address("::").unwrap().to_string(), "::");
         assert!(listen_address("localhost").is_err());
+    }
+
+    #[test]
+    fn max_connections_is_a_positive_number() {
+        assert_eq!(max_connections("").unwrap(), DEFAULT_MAX_CONNECTIONS);
+        assert_eq!(max_connections(" 64 ").unwrap(), 64);
+        assert!(max_connections("0").is_err() && max_connections("many").is_err());
     }
 
     #[test]
