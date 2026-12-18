@@ -34,12 +34,12 @@ In the web ui, open **Devices**, choose the tablet, then **Link**. The dialog of
 fourth under **Other ways**:
 
 - **Home network:** the tablet and this server on the same Wi-Fi. Type the tablet's address (under **Settings**,
-  **Help**, **About**), choose **Connect**, then type its root password (under **Copyrights and licenses**) and choose
-  **Link**.
+  **Help**, **About**) and choose **Connect**. Compare the fingerprint the dialog shows (below), tick **This is my
+  tablet**, then type its root password (under **Copyrights and licenses**) and choose **Link**.
 - **Tailscale:** both on your tailnet, with [Tailscale SSH](https://tailscale.com/kb/1193/tailscale-ssh) on the
   tablet. Type the tablet's Tailscale name or address and choose **Link**. No password is used.
-- **USB:** the tablet cabled to this server's machine. The address is `10.11.99.1`; then the root password, as on the
-  home network.
+- **USB:** the tablet cabled to this server's machine. The address is `10.11.99.1`; then the fingerprint and the root
+  password, as on the home network.
 - **Run a command on the tablet:** for any other case, below.
 
 **Check:** the tablet's page says **Linked** in green, with its software version. **Manage** shows the pinned key's
@@ -53,27 +53,41 @@ alone. The password is never kept or logged, and only an admin can send it. Befo
 1. The address the connection reached must be private: RFC 1918 or link-local IPv4, or a unique local IPv6 address
    (`fc00::/7`); never a public address, loopback, a Tailscale address or one of this server's own. Only port 22 is
    tried.
-2. **Connect** sends nothing secret: it reads the SSH identification and the host key. The password is asked only
-   when the answer starts with `SSH-2.0-dropbear`, as the tablet's SSH server does. **Link** sends it only to that
-   same host key, and only after asking root's login methods with SSH's `none` method (nothing secret) and finding a
-   password login among them, as a reMarkable offers. This proves the device that answered at **Connect** is the one
-   that gets the password, and tells a reMarkable from a router or a computer typed by mistake. It does not prove the
-   device is a reMarkable: a Dropbear server with password logins, or a program that says it is one, passes.
-3. This server's own end of the connection must be in the USB network (10.11.99.0/29), or the tablet's address must be
-   on one of the networks this server reaches directly, read from its route table (`/proc/net/route` and
+2. This server's own end of the connection must be in the USB network (10.11.99.0/29), or the tablet's address must be
+   on the home network: one of `RM_HOME_NETWORKS` when it is set ([CONFIGURATION.md](../CONFIGURATION.md)), else one
+   of the networks this server reaches directly, read from its route table (`/proc/net/route` and
    `/proc/net/ipv6_route`). A server in a container (the image under Docker, which marks it with `/.dockerenv`) sees
-   only the container's own network, not the home network, so there the tablet's address is checked as private
-   only. That is the image's usual setup.
-4. An account, and a tablet address, get five tries a minute, whatever came of them.
+   only the container's own network, not the home network: without `RM_HOME_NETWORKS` it cannot tell the home
+   network, takes any private address, and the dialog says so above the fingerprint and names the setting. Set it to
+   the home network (as `192.168.1.0/24`) where the image runs.
+3. **Connect** sends nothing secret: it reads the SSH identification and the host key. The password is asked only
+   when the answer starts with `SSH-2.0-dropbear`, as the tablet's SSH server does, and the address passed the rule
+   above; only then does the dialog show the host key's SHA256 fingerprint.
+4. The owner confirms that fingerprint: **This is my tablet** must be ticked before the password field opens, and
+   the server takes the password only with the fingerprint that was ticked, for that same key. A device in the
+   tablet's place on the Wi-Fi shows its own fingerprint, so compare it where the Wi-Fi cannot reach: cable the tablet
+   to this server, choose **USB** and **Connect**; Dropbear answers with the same host key on every network, so the
+   same tablet shows the same fingerprint there. Then **Back**, or link over USB at once.
+5. **Link** sends the password only to the confirmed host key, after asking root's login methods with SSH's `none`
+   method (nothing secret) and finding a password login among them. This turns away a computer, a printer or a phone
+   typed by mistake. It does not tell a reMarkable from a router or another device that runs Dropbear with password
+   logins, or from a program that says it is one: the fingerprint is the check against those.
+6. An account, a tablet address as typed and the address a name is looked up to get five tries a minute each,
+   whatever came of them.
 
-Closed ports, devices that are not Dropbear and addresses where nothing answers all get one message, so the form does
-not map the network. A wrong password says so, as only a device that already answered as Dropbear gets one, and five
-tries a minute make guessing slow.
+A failed lookup, a closed port, silence, another SSH server and a device that is not Dropbear all get one message,
+after the same wait (10 seconds), so the form does not map the network by its words or its time. A typed public or
+Tailscale address is refused at once, before anything is sent. A device that answers at **Link** but does not offer
+root a password login gets that same message. A wrong password says so, as only a key the owner confirmed gets one,
+and the tries make guessing slow.
+
+A tablet not linked yet keeps the host key its first **Connect** saw for 10 minutes: a new **Connect** that meets
+another key keeps nothing and says so, with both fingerprints. If the tablet was reset meanwhile, connect again once
+the 10 minutes are over.
 
 **What remains:** at the one first link, a device already on the home network can answer in the tablet's place at its
-address, with a Dropbear greeting, and receive the root password. The fingerprint under **Manage** is the check: it
-must match the one `ssh root@<address>` shows on a computer cabled to the tablet. Over USB, or with the command, this
-does not apply.
+address and show its own fingerprint. If the owner ticks **This is my tablet** without comparing it, that device gets
+the root password. Over USB, with the command, or once the fingerprint is compared over USB, this does not apply.
 
 After the first link the host key is pinned. Every later connection uses the server's key alone and refuses a changed
 host key: the tablet's page says **Host key changed** and offers **Forget this tablet**, which forgets the link here
@@ -86,10 +100,20 @@ answers, and refuses another.
 The server logs in to Tailscale SSH as root with no credentials (SSH's `none` method), which Tailscale SSH accepts
 when the tailnet's SSH rules let this server's node in. It writes the dispatcher and its key as linking does and
 starts the link's own SSH port on the tailnet (see Over Tailscale below), then pins the host key that port answers
-with, over the tailnet, and uses only its key from then on. When the rules ask for a
+with, over the tailnet, and uses only its key from then on. Before it writes anything, it reads three things over
+that login, without changing any: the model in `/proc/device-tree/model` starts with `reMarkable`, `/usr/bin/xochitl`
+is there and `/home/root` is a folder. Another node, such as a computer or this server's own machine typed by
+mistake, gets nothing written. A node made to answer like a reMarkable passes; the tailnet's SSH rules decide which
+nodes may be reached at all. When the rules ask for a
 [check](https://tailscale.com/kb/1193/tailscale-ssh#configure-tailscale-ssh-with-check-mode), the dialog shows the link
 Tailscale gives, to approve once, and the server does not follow it. The link's own port needs xovi and developer
 mode on the tablet.
+
+`100.64.0.0/10` is also the shared address space carriers use, so a Tailscale address is taken only when this
+server is on a tailnet itself (it reaches the node from a `100.64.0.0/10` address of its own, on a machine with a
+Tailscale interface, which holds an address in `fd7a:115c:a1e0::/48`), or when the tablet is typed by its full
+[MagicDNS](https://tailscale.com/kb/1081/magicdns) name (ending in `.ts.net`), which only the tailnet answers. A
+server in a container on Docker's own network has no tailnet address: type the full MagicDNS name there.
 
 ### With the command
 

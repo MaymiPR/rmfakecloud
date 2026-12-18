@@ -826,8 +826,11 @@ pub enum LinkError {
     Dropped,
     Refused(String),
     Failed(String),
-    /// the device at a home address does not answer like a reMarkable: why
+    /// the address is not one the root password may go to: why
     NotHome(String),
+    /// a tablet not linked yet answered a new Connect with another host key than the first Connect, a few minutes
+    /// ago: the two fingerprints, when the address passed the network rule (else empty)
+    CandidateChanged { first: String, now: String },
 }
 
 impl std::fmt::Display for LinkError {
@@ -855,6 +858,8 @@ impl std::fmt::Display for LinkError {
             Self::Refused(why) => write!(f, "refused: {why}"),
             Self::Failed(why) => write!(f, "{why}"),
             Self::NotHome(why) => write!(f, "{why}: link over Tailscale, USB or the command"),
+            Self::CandidateChanged { first, now } if !first.is_empty() && !now.is_empty() => write!(f, "another device answered than at the first Connect a few minutes ago (first {first}, now {now}), so nothing was kept: if the tablet was reset, connect again in 10 minutes; if not, something else answers at that address: link over USB or the command"),
+            Self::CandidateChanged { .. } => write!(f, "another device answered than at the first Connect a few minutes ago, so nothing was kept: if the tablet was reset, connect again in 10 minutes; if not, something else answers at that address: link over USB or the command"),
         }
     }
 }
@@ -954,6 +959,30 @@ async fn resolve(address: &str) -> Result<SocketAddr, LinkError> {
         return Err(LinkError::NotPrivate);
     }
     Ok(found[0])
+}
+
+/// How long a Connect that finds no tablet takes, whatever the reason: longer than a lookup and a connection take to
+/// fail, so a closed port, silence, a failed lookup and another device answer alike.
+const PROBE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 10 });
+/// How long a tablet not linked yet keeps the host key its first Connect saw against another answering.
+const CANDIDATE_KEPT: Duration = Duration::from_secs(600);
+
+/// A first contact's network part: the name looked up, the address counted against the tries, the host key read, and
+/// whether the root password may go there (with how far the home check went). Every failure but a locked tablet and
+/// too many tries is [`LinkError::NoTablet`].
+async fn first_contact(address: &str) -> Result<(String, bool, String), LinkError> {
+    let addr = resolve(address).await.map_err(|_| LinkError::NoTablet)?;
+    address_tries_left(addr.ip())?;
+    let conn = Conn::open(addr, None).await.map_err(|e| match e {
+        LinkError::Locked => e,
+        _ => LinkError::NoTablet,
+    })?;
+    let host_key = conn.host_key.to_openssh().map_err(|_| LinkError::NoTablet);
+    let password = conn.password_here();
+    let usb = conn.local.is_some_and(|l| usb_local(l.ip()));
+    conn.close().await;
+    let home = if password && !usb { home::home_check(addr.ip()).map(|c| c.name().to_string()).unwrap_or_default() } else { String::new() };
+    Ok((host_key?, password, home))
 }
 
 // ---------------------------------------------------------------- the SSH connection
@@ -1388,6 +1417,10 @@ pub struct LinkInfo {
     /// network); never kept.
     #[serde(skip)]
     pub password: bool,
+    /// At a probe on the home network: how far the address check went ("same", "listed" or "unknown", from
+    /// `home::Checked::name`); empty over USB or off the home network. Never kept.
+    #[serde(skip)]
+    pub home: String,
     /// How each system slot ("2", "3") was last seen: "booted", "installing", "done" or "failed"; the next boot is
     /// switched only to one that booted or whose last install was done.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1691,21 +1724,32 @@ impl Links {
         if port != 22 && !(cfg!(test) && host.starts_with("127.")) {
             return Err(LinkError::Refused("the tablet's SSH port is 22: type its address without another port".into()));
         }
-        let addr = resolve(address).await?;
-        // nothing, a closed port and another device's SSH are one answer: the form does not map the network
-        let conn = Conn::open(addr, None).await.map_err(|e| match e {
-            LinkError::Unreachable | LinkError::NotDropbear(_) => LinkError::NoTablet,
-            e => e,
-        })?;
-        let host_key = conn.host_key.to_openssh().map_err(|e| LinkError::Failed(e.to_string()))?;
-        let password = conn.password_here();
-        conn.close().await;
+        // a typed address is judged before anything is sent; a name only once it is looked up, below
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            if tailscale(ip) {
+                return Err(LinkError::Tailscale);
+            }
+            if !private(ip) {
+                return Err(LinkError::NotPrivate);
+            }
+        }
+        // a failed lookup, a closed port, silence and another device's SSH are one answer, given after one fixed wait:
+        // the form says nothing, by its words or its time, about what else is on the network
+        let began = tokio::time::Instant::now();
+        let reached = tokio::time::timeout(PROBE_WAIT, first_contact(address)).await.unwrap_or(Err(LinkError::NoTablet));
+        let (host_key, password, home) = match reached {
+            Ok(r) => r,
+            Err(e) => {
+                tokio::time::sleep_until(began + PROBE_WAIT).await;
+                return Err(e);
+            }
+        };
         self.key(device)?;
         let old = self.info(device).unwrap_or_default();
+        let same = old.host_key.split_whitespace().take(2).eq(host_key.split_whitespace().take(2));
         // a linked tablet stays linked: the same host key answering changes only its address, and another one is not
-        // taken (Unlink first, on purpose)
+        // taken (Forget this tablet first, on purpose)
         if old.linked && !old.host_key.is_empty() {
-            let same = old.host_key.split_whitespace().take(2).eq(host_key.split_whitespace().take(2));
             if !same {
                 return Err(LinkError::HostKeyChanged);
             }
@@ -1713,17 +1757,25 @@ impl Links {
             info.address = address.trim().to_string();
             self.save(device, &info)?;
             info.password = password;
+            info.home = home;
             return Ok(info);
+        }
+        // a tablet not linked yet keeps the key its first Connect saw for a while: another key answering then is said,
+        // with both fingerprints where the address passed the network rule, and replaces nothing
+        if !old.host_key.is_empty() && !same && self.age(device).is_some_and(|a| a < CANDIDATE_KEPT) {
+            let shown = |k: &str| if password { fingerprint(k) } else { String::new() };
+            tracing::info!(target: "audit", "tablet link: device {device}: a new Connect answered with another host key than the first");
+            return Err(LinkError::CandidateChanged { first: shown(&old.host_key), now: shown(&host_key) });
         }
         // a link made before pairing keeps who made it and its tag; the key that answered is only a candidate until
         // the tablet proves it with the paste command's secret, or the root password is given over USB or at home
-
         let mut secret = [0u8; 32];
         rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut secret);
         let proof = secret.iter().map(|b| format!("{b:02x}")).collect();
         let mut info = LinkInfo { address: address.trim().to_string(), host_key, owner: old.owner, tag_id: old.tag_id, proof, ..LinkInfo::default() };
         self.save(device, &info)?;
         info.password = password;
+        info.home = home;
         Ok(info)
     }
 
@@ -1745,6 +1797,13 @@ impl Links {
         if found.is_empty() || !found.iter().all(|a| tailscale(a.ip()) || cfg!(test) && a.ip().is_loopback()) {
             return Err(LinkError::Refused("that is not a Tailscale address (100.64.0.0/10) or a tailnet name".into()));
         }
+        // 100.64.0.0/10 is also a carrier's shared address space: a node there is taken only from a server on a tailnet
+        // itself, or by a MagicDNS name, which only the tailnet answers
+        let on_tailnet = found.iter().all(|a| cfg!(test) && a.ip().is_loopback() || tailnet_node(&host, a.ip(), tailnet::route_from(a.ip()), tailnet::has_tailnet_address()));
+        if !on_tailnet {
+            return Err(LinkError::Refused("this server is not on a tailnet itself, so a 100.64.0.0/10 address may be a carrier's, not Tailscale's: type the tablet's full MagicDNS name (as remarkable.example.ts.net), or link over the home network, USB or the command".into()));
+        }
+        address_tries_left(found[0].ip())?;
         let _held = self.hold(device)?;
         // a linked tablet's record is never replaced here: Link again, or Unlink first
         if self.info(device).is_some_and(|i| i.linked) {
@@ -1758,6 +1817,12 @@ impl Links {
         })?;
         let ran = async {
             conn.none().await?;
+            // read-only, before anything is written as root: the node is a reMarkable
+            let looked = conn.run(NODE_CHECK, b"").await?;
+            if !remarkable_node(&looked.stdout) {
+                tracing::info!(target: "audit", "tablet link: device {device}: the Tailscale node is not a reMarkable; nothing written");
+                return Err(LinkError::Refused("the Tailscale node at that address is not a reMarkable (no reMarkable model, xochitl or /home/root), so nothing was written: check the name in the Tailscale admin console".into()));
+            }
             for (command, input) in install_commands(&tag_id, &line) {
                 let out = conn.run(&command, input.as_bytes()).await?;
                 if out.code != Some(0) {
@@ -1809,14 +1874,27 @@ impl Links {
     /// key alone. The password is used for this one connection, only over this server's USB network or the home
     /// network it shares with the tablet (see [`home_network`]), and only to the host key the probe saw, from an SSH
     /// server that says it is Dropbear, as the tablet's is.
-    pub async fn link(&self, device: &str, password: Secret) -> Result<LinkInfo, LinkError> {
-        let mut info = self.info(device).ok_or(LinkError::NotLinked)?;
+    pub async fn link(&self, device: &str, password: Secret, confirmed: &str) -> Result<LinkInfo, LinkError> {
         let line = self.key_line(device)?;
         let _held = self.hold(device)?;
+        let mut info = self.info(device).ok_or(LinkError::NotLinked)?;
+        // the owner said this key is their tablet's ("This is my tablet"), before anything is sent
+        if !key_confirmed(&info, confirmed) {
+            return Err(LinkError::Refused("confirm the tablet's key first: tick This is my tablet once its fingerprint matches, then link".into()));
+        }
         {
             let plan = link_plan();
             plan.check().map_err(LinkError::Refused)?;
-            let mut conn = Self::reach(&info).await?;
+            // what answers is not passed on before the password: its identification and errors are one answer
+            let mut conn = Self::reach(&info).await.map_err(|e| match e {
+                LinkError::NotDropbear(_) | LinkError::Failed(_) => LinkError::NoTablet,
+                e => e,
+            })?;
+            // the address's tries, however it was typed
+            if let Err(e) = address_tries_left(conn.peer.ip()) {
+                conn.close().await;
+                return Err(e);
+            }
             // nothing secret first: root's login methods, asked with "none"
             if let Err(e) = conn.looks_like_a_remarkable().await {
                 conn.close().await;
@@ -2596,12 +2674,18 @@ pub(crate) async fn pieces(conn: &mut Conn) -> Result<std::collections::BTreeMap
 
 /// What the dispatcher's `system` says, by name; values the tablet could not read are left out.
 /// The hash table's head is read here into `hashtabos`, the software it was built for.
+/// The words of `system` the server keeps, each at most 64 characters (the hash table's head is read and dropped):
+/// what a tablet says beyond them is not kept in its link.
+const SYSTEM_KEYS: &[&str] = &[
+    "os", "active", "next", "pending", "autoupdate", "engine", "engineboot", "mods", "xovi", "xoviversion", "qrr", "qrrversion", "appload", "apploadversion", "hashtab", "vellum", "vellumversion", "vellumos", "hashtabhead", "converter", "webui",
+];
+
 pub(crate) fn system_of(said: &str) -> Option<std::collections::BTreeMap<String, String>> {
     let said = said.trim().strip_prefix("homecloud-link system")?;
     let mut sys: std::collections::BTreeMap<String, String> = said
         .split_whitespace()
         .filter_map(|kv| kv.split_once('='))
-        .filter(|(_, v)| !v.is_empty() && *v != "none")
+        .filter(|(k, v)| SYSTEM_KEYS.contains(k) && !v.is_empty() && *v != "none" && (*k == "hashtabhead" || v.len() <= 64))
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     if let Some(os) = sys.remove("hashtabhead").and_then(|h| hashtab_software(&h)) {
@@ -2821,14 +2905,15 @@ pub fn keep_templates(dir: &Path, tar: &[u8]) -> serde_json::Value {
 /// The fonts in a program's Qt resources, each checked as an upload in the Fonts tab is and kept in `dir` when it is
 /// one typed text uses. Only names and counts are returned; the program is never written or logged.
 pub fn keep_fonts(dir: &Path, program: &[u8]) -> Result<serde_json::Value, String> {
-    let fonts = qrc::files(program, |path| crate::pages::font_file_name(path.rsplit('/').next().unwrap_or("")))?;
-    let (mut saved, mut other) = (Vec::new(), 0usize);
+    // each font name once, before anything is unpacked
     let mut seen = std::collections::HashSet::new();
+    let fonts = qrc::files(program, |path| {
+        let file = path.rsplit('/').next().unwrap_or("");
+        crate::pages::font_file_name(file) && seen.insert(file.to_string())
+    })?;
+    let (mut saved, mut other) = (Vec::new(), 0usize);
     for (path, data) in fonts {
         let file = path.rsplit('/').next().unwrap_or("").to_string();
-        if !seen.insert(file.clone()) {
-            continue;
-        }
         match crate::pages::add_font_in(dir, &file, &data) {
             Ok(faces) => saved.push(serde_json::json!({"file": file, "faces": faces.into_iter().map(crate::pages::face_name).collect::<Vec<_>>()})),
             Err(_) => other += 1,
@@ -2902,6 +2987,22 @@ pub fn usb_network() -> bool {
 pub const PASSWORD_NOT_HERE: &str = "this server is not on the tablet's home network or cabled to it, so the root password is not sent: link over Tailscale, cable the tablet to this server's machine, or run the command";
 /// How Tailscale SSH says who it is.
 const TAILSCALE_SSH: &str = "SSH-2.0-Tailscale";
+/// What a Tailscale node is asked before the link writes anything there: its model, and that xochitl and root's home
+/// are there. Read only.
+pub(crate) const NODE_CHECK: &str = "tr -d '\\000' < /proc/device-tree/model 2>/dev/null; echo; test -x /usr/bin/xochitl && test -d /home/root && echo homecloud-xochitl";
+
+/// Whether a node's answer to [`NODE_CHECK`] is a reMarkable's: a reMarkable model, xochitl and root's home.
+pub fn remarkable_node(said: &str) -> bool {
+    let mut lines = said.lines().map(str::trim);
+    lines.next().is_some_and(|model| model.starts_with("reMarkable")) && lines.any(|l| l == "homecloud-xochitl")
+}
+
+/// Whether `ip`, found for `typed`, is a tailnet node: a Tailscale address, and this server sends to it from a tailnet
+/// address of its own on a machine with a Tailscale interface, or the name is a MagicDNS one (`.ts.net`).
+pub fn tailnet_node(typed: &str, ip: IpAddr, from: Option<IpAddr>, tailnet_interface: bool) -> bool {
+    let magic = typed.trim_end_matches('.').to_ascii_lowercase().ends_with(".ts.net") && typed.parse::<IpAddr>().is_err();
+    tailscale(ip) && (magic || tailnet_interface && from.is_some_and(tailscale))
+}
 /// Why Tailscale SSH did not let this server in.
 pub const TAILSCALE_NOT_ALLOWED: &str = "Tailscale SSH did not let this server in as root: allow this server's node in the tailnet's SSH rules, or link over the home network, USB or the command";
 /// How long a login over Tailscale SSH may wait, as one waiting for an approval does.
@@ -2918,29 +3019,48 @@ pub fn tailscale_approval(banner: &str) -> Option<String> {
 
 /// Whether the root password may go to `peer` on the home network from `local`, this server's own end of the
 /// connection: `home::home_address` on the address the connection reached, with what this server sees of its own
-/// networks (its route table; in a container, which cannot see the home network, the address as private only).
+/// networks (`RM_HOME_NETWORKS`, else its route table; in a container without the setting, which cannot see the home
+/// network, the address as private only, and the page says so).
 pub fn home_network(local: SocketAddr, peer: SocketAddr) -> bool {
     // the tests' stand-in tablets listen on the loopback address
     if cfg!(test) && local.ip().is_loopback() && peer.ip().is_loopback() {
         return true;
     }
-    home::home_address(peer.ip(), &home::net_view(), home::own_address).is_ok()
+    home::home_check(peer.ip()).is_ok()
 }
 
-/// A few tries a minute: per account and per tablet address, so the link's forms cannot scan a network or guess a
-/// password. Each try counts, whatever came of it.
-pub fn tries_left(account: &str, target: &str) -> Result<(), LinkError> {
-    const PER_MINUTE: usize = 5;
-    static TRIES: Mutex<Vec<(std::time::Instant, String, String)>> = Mutex::new(Vec::new());
+/// The tries of the last minute: when, by which account ("" for one counted by address alone), at which tablet.
+static TRIES: Mutex<Vec<(std::time::Instant, String, String)>> = Mutex::new(Vec::new());
+const TRIES_PER_MINUTE: usize = 5;
+
+/// Counts a try, or refuses it when the account or the target had their tries this minute.
+fn tried(account: &str, target: String) -> Result<(), LinkError> {
     let now = std::time::Instant::now();
     let mut tries = TRIES.lock().unwrap();
     tries.retain(|(at, _, _)| now.duration_since(*at) < Duration::from_secs(60));
-    let target = parse_address(target).map(|(h, _)| h.to_ascii_lowercase()).unwrap_or_else(|_| target.trim().to_ascii_lowercase());
-    if tries.iter().filter(|(_, a, _)| a == account).count() >= PER_MINUTE || tries.iter().filter(|(_, _, t)| *t == target).count() >= PER_MINUTE {
+    let by_account = !account.is_empty() && tries.iter().filter(|(_, a, _)| a == account).count() >= TRIES_PER_MINUTE;
+    if by_account || tries.iter().filter(|(_, _, t)| *t == target).count() >= TRIES_PER_MINUTE {
         return Err(LinkError::Refused("too many tries in a minute: wait a minute, then try again".into()));
     }
     tries.push((now, account.to_string(), target));
     Ok(())
+}
+
+/// A few tries a minute: per account and per tablet as typed, so the link's forms cannot scan a network or guess a
+/// password. Each try counts, whatever came of it.
+pub fn tries_left(account: &str, target: &str) -> Result<(), LinkError> {
+    let target = parse_address(target).map(|(h, _)| h.to_ascii_lowercase()).unwrap_or_else(|_| target.trim().to_ascii_lowercase());
+    tried(account, target)
+}
+
+/// The same per address a name was looked up to, so other spellings of one tablet (its name, its address, the
+/// address in another form) share their tries.
+pub fn address_tries_left(ip: IpAddr) -> Result<(), LinkError> {
+    // the tests' stand-in tablets all listen on the loopback address
+    if cfg!(test) && ip.is_loopback() {
+        return Ok(());
+    }
+    tried("", format!("address {}", ip.to_canonical()))
 }
 
 /// Whether an address is the tablet's over USB (with or without the SSH port).
@@ -2948,6 +3068,12 @@ pub fn over_usb(address: &str) -> bool {
     let a = address.trim();
     // the tests' stand-in tablets listen on the loopback address
     a == USB_ADDRESS || a == format!("{USB_ADDRESS}:22") || (cfg!(test) && a.starts_with("127.0.0.1:"))
+}
+
+/// Whether the owner confirmed the host key the password would go to: the fingerprint they ticked is this record's
+/// candidate key's.
+pub fn key_confirmed(info: &LinkInfo, ticked: &str) -> bool {
+    !info.host_key.is_empty() && !ticked.is_empty() && fingerprint(&info.host_key) == ticked
 }
 
 /// The host key as people compare it: `SHA256:...`.
