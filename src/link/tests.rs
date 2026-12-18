@@ -10,6 +10,12 @@ const PASSWORD: &str = "correct-horse-battery";
 
 #[derive(Default)]
 struct State {
+    /// Tailscale SSH: lets root in with no credentials
+    none: bool,
+    /// what the SSH server says before a login (Tailscale's approval link)
+    banner: Option<String>,
+    /// what `tailnet-ssh on` says when run from a root shell
+    tailnet_on: String,
     /// the input of a write is lost on the way, as BusyBox's head without -c lost it
     lose_input: bool,
     /// what the dispatcher says of xovi after a start: "" for yes, or "no", or "none"
@@ -343,6 +349,9 @@ impl Tablet {
         if command == "cat /etc/os-release" {
             return (0, "ID=remarkable\nIMG_VERSION=\"3.29.1.0\"\n".into(), String::new());
         }
+        if command.contains("tailnet-ssh on") {
+            return (0, st.tailnet_on.clone(), String::new());
+        }
         if command.contains(KEYS_PATH) {
             for line in input.lines() {
                 let key: Vec<&str> = line.split_whitespace().skip_while(|w| *w != "ssh-ed25519").take(2).collect();
@@ -357,6 +366,14 @@ impl Tablet {
 
 impl server::Handler for Tablet {
     type Error = russh::Error;
+
+    async fn auth_none(&mut self, user: &str) -> Result<Auth, Self::Error> {
+        Ok(if user == "root" && self.state.lock().unwrap().none { Auth::Accept } else { Auth::reject() })
+    }
+
+    async fn authentication_banner(&mut self) -> Result<Option<String>, Self::Error> {
+        Ok(self.state.lock().unwrap().banner.clone())
+    }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         self.state.lock().unwrap().passwords += 1;
@@ -413,7 +430,12 @@ async fn tablet(host: PrivateKey, greeting: &'static str, unforced: bool) -> (St
 }
 
 async fn tablet_with(host: PrivateKey, greeting: &'static str, unforced: bool, dispatcher: u32) -> (String, Arc<Mutex<State>>) {
-    let state = Arc::new(Mutex::new(State::default()));
+    tablet_on(host, greeting, unforced, dispatcher, Arc::new(Mutex::new(State::default()))).await
+}
+
+/// A tablet on a port of this machine that shares what it keeps with another: Tailscale SSH and the tablet's own
+/// SSH server on the same tablet.
+async fn tablet_on(host: PrivateKey, greeting: &'static str, unforced: bool, dispatcher: u32, state: Arc<Mutex<State>>) -> (String, Arc<Mutex<State>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let config = Arc::new(server::Config {
@@ -500,9 +522,12 @@ async fn another_ssh_server_is_refused() {
     let data = tempfile::tempdir().unwrap();
     let links = Links::new(data.path());
     let (address, _) = tablet(host_key(1), "SSH-2.0-Tailscale", false).await;
+    // one answer for another SSH server, a closed port or nothing: the form does not map the network
     let e = links.probe(DEVICE, &address).await.unwrap_err();
-    assert_eq!(e, LinkError::NotDropbear("SSH-2.0-Tailscale".into()));
-    assert!(e.to_string().contains("Wi-Fi or USB address"));
+    assert_eq!(e, LinkError::NoTablet);
+    assert!(e.to_string().contains("Tailscale, USB or the command"));
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    assert_eq!(links.probe(DEVICE, &closed).await.unwrap_err(), LinkError::NoTablet);
     assert!(links.info(DEVICE).is_none());
 }
 
@@ -584,12 +609,12 @@ async fn a_tablet_proves_itself_before_its_key_is_trusted() {
     let data = tempfile::tempdir().unwrap();
     let links = Links::new(data.path());
     let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
-    // the root password is used over USB only: at a Wi-Fi address it is refused before anything is sent
+    // the root password goes only to a private address: a public one is refused before anything is sent
     links.probe(DEVICE, &address).await.unwrap();
     let mut info = links.info(DEVICE).unwrap();
     info.address = "192.0.2.10".into();
     links.save(DEVICE, &info).unwrap();
-    assert!(matches!(links.link(DEVICE, Secret::new(PASSWORD)).await, Err(LinkError::Refused(e)) if e.contains("USB")));
+    assert_eq!(links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::NotPrivate);
     assert!(state.lock().unwrap().ran.is_empty(), "nothing reached the tablet");
     assert!(super::over_usb("10.11.99.1") && super::over_usb(" 10.11.99.1:22 ") && !super::over_usb("192.168.1.2") && !super::over_usb("10.11.99.10"));
     // the paste command's way: an answer without the command's secret (another machine at the address) links
@@ -739,7 +764,7 @@ async fn a_tailscale_address_is_refused_before_anything_is_sent() {
     let links = Links::new(data.path());
     let e = links.probe(DEVICE, "100.64.0.1").await.unwrap_err();
     assert_eq!(e, LinkError::Tailscale);
-    assert!(e.to_string().contains("home over Wi-Fi or USB"));
+    assert!(e.to_string().contains("choose Tailscale"));
     assert!(links.info(DEVICE).is_none());
 }
 
@@ -3157,4 +3182,110 @@ fn the_dispatcher_refuses_every_hostile_word_before_anything_runs() {
         threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
     });
     assert!(failures.is_empty(), "{} hostile commands were not refused cleanly:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn the_root_password_goes_only_to_the_home_network_this_server_is_on() {
+    let at = |l: &str, p: &str| super::home_network(l.parse().unwrap(), p.parse().unwrap());
+    // the same home network
+    assert!(at("192.168.1.20:5000", "192.168.1.10:22"));
+    assert!(at("10.0.0.2:5000", "10.0.0.9:22"));
+    assert!(at("169.254.3.1:5000", "169.254.3.7:22"));
+    assert!(at("[fd00:1:2:3::5]:5000", "[fd00:1:2:3::9]:22"));
+    // a server in a container sees only its own network: the tablet's address alone is checked
+    assert!(at("172.17.0.2:5000", "192.168.1.10:22"));
+    // another network, a public address, Tailscale, loopback, this server itself
+    assert!(!at("192.168.1.20:5000", "10.0.1.2:22"));
+    assert!(!at("192.168.1.20:5000", "192.0.2.10:22"));
+    assert!(!at("192.168.1.20:5000", "100.100.1.2:22"));
+    assert!(!at("172.17.0.2:5000", "100.100.1.2:22"));
+    assert!(!at("192.168.1.20:5000", "192.168.1.20:22"));
+    assert!(!at("[fd00:1:2:3::5]:5000", "[fd00:1:2:4::9]:22"));
+    assert!(!at("[fd00:1:2:3::5]:5000", "[2001:db8::9]:22"));
+    assert!(!at("[fd00:1:2:3::5]:5000", "192.168.1.10:22"));
+}
+
+#[test]
+fn a_few_tries_a_minute_per_account_and_per_tablet() {
+    for _ in 0..5 {
+        super::tries_left("account-a", "192.168.1.10").unwrap();
+    }
+    assert!(matches!(super::tries_left("account-a", "192.168.1.2"), Err(LinkError::Refused(e)) if e.contains("too many")));
+    // the same tablet from another account, with or without its port
+    for _ in 0..5 {
+        super::tries_left("account-b", "192.168.1.100").unwrap();
+    }
+    assert!(super::tries_left("account-c", "192.168.1.100:22").is_err());
+    super::tries_left("account-c", "192.168.1.1").unwrap();
+}
+
+#[tokio::test]
+async fn a_probe_never_unlinks_a_linked_tablet() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    // at the same host key, a probe changes only the address the link uses
+    let again = links.probe(DEVICE, &address).await.unwrap();
+    assert!(again.linked && again.password);
+    assert!(links.info(DEVICE).unwrap().linked);
+    // another host key at the address takes nothing: the link stays as it was until Unlink
+    let (other, state) = tablet(host_key(2), "SSH-2.0-dropbear_2025.89", false).await;
+    assert_eq!(links.probe(DEVICE, &other).await.unwrap_err(), LinkError::HostKeyChanged);
+    let kept = links.info(DEVICE).unwrap();
+    assert!(kept.linked && kept.address == address);
+    assert!(state.lock().unwrap().ran.is_empty() && state.lock().unwrap().passwords == 0);
+    // Unlink forgets it here even when the tablet that answers is another
+    let mut moved = kept.clone();
+    moved.address = other;
+    links.save(DEVICE, &moved).unwrap();
+    assert!(!links.unlink(DEVICE).await.unwrap());
+    assert!(links.info(DEVICE).is_none());
+}
+
+#[tokio::test]
+async fn a_tablet_links_over_tailscale_with_no_password() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let state = Arc::new(Mutex::new(State::default()));
+    // the tablet's own SSH server, as the link's port on the tailnet starts it, and Tailscale SSH beside it
+    let (own, _) = tablet_on(host_key(1), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION, state.clone()).await;
+    let (tailscale, _) = tablet_on(host_key(9), "SSH-2.0-Tailscale", false, DISPATCHER_VERSION, state.clone()).await;
+    let name = tailscale.split(':').next().unwrap().to_string();
+    let port_of = |a: &str| a.rsplit(':').next().unwrap().to_string();
+    // the stand-in answers on another port than 22: the tests reach it through its own port
+    let typed = format!("{name}:{}", port_of(&tailscale));
+    // the tailnet's rules let this server in: no password, the key and the dispatcher are written
+    state.lock().unwrap().none = true;
+    state.lock().unwrap().tailnet_on = format!("homecloud-link tailnet-ssh hook=yes unit=active address={own}\n");
+    let linked = links.link_tailscale(DEVICE, &typed).await.unwrap();
+    assert!(linked.linked && linked.proven);
+    {
+        let st = state.lock().unwrap();
+        assert_eq!(st.passwords, 0, "no password is ever sent");
+        assert!(st.ran.iter().any(|(c, i)| c.contains(DISPATCHER_PATH) && i == DISPATCHER));
+    }
+    let info = links.info(DEVICE).unwrap();
+    assert_eq!((info.address.as_str(), info.tailnet.as_str()), (own.as_str(), own.as_str()));
+    assert_eq!(info.host_key.split_whitespace().nth(1), host_key(1).public_key().to_openssh().unwrap().split_whitespace().nth(1), "the tablet's own host key is pinned, not Tailscale's");
+    // later connections use the key alone
+    assert!(links.check(DEVICE).await.unwrap().linked);
+    // the rules ask for an approval: its link is said, not followed, and nothing is written
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let before = state.lock().unwrap().ran.len();
+    state.lock().unwrap().none = false;
+    state.lock().unwrap().banner = Some("# Tailscale SSH requires an additional check.\n# To authenticate, visit: https://login.tailscale.com/a/CHANGE_ME\n".into());
+    let e = links.link_tailscale(DEVICE, &typed).await.unwrap_err();
+    assert_eq!(e, LinkError::TailscaleApproval("https://login.tailscale.com/a/CHANGE_ME".into()));
+    assert!(e.to_string().starts_with("Tailscale wants you to approve this once"));
+    // not allowed at all: what to do next
+    state.lock().unwrap().banner = None;
+    assert!(matches!(links.link_tailscale(DEVICE, &typed).await, Err(LinkError::Refused(e)) if e.contains("SSH rules")));
+    assert_eq!(state.lock().unwrap().ran.len(), before);
+    // a home address is not a Tailscale one, and the tablet's own SSH server is not Tailscale SSH
+    assert!(matches!(links.link_tailscale(DEVICE, "192.168.1.10").await, Err(LinkError::Refused(e)) if e.contains("not a Tailscale address")));
+    assert_eq!(links.link_tailscale(DEVICE, &format!("{name}:{}", port_of(&own))).await.unwrap_err(), LinkError::NoTablet);
+    assert!(super::tailscale_approval("visit https://example.com/a/1").is_none());
 }

@@ -15,7 +15,7 @@ A tablet is linked before it is paired, so a new tablet needs no setup by hand.
 
 In the web ui, open **Devices** and choose **Add a tablet**. Its dialog has three steps:
 
-1. **Link:** the tablet's address and root password, as below from step 2.
+1. **Link:** one of the ways under Link a tablet.
 2. **Pair:** the server writes its two interface patches (when xovi is there), a pairing code and the cloud proxy's
    installer, then runs the installer, which changes the system files below and restarts the tablet's interface.
 3. **On the tablet:** **Settings**, **Account**, then pair; the pairing page fills in the code by itself. A tablet
@@ -30,29 +30,76 @@ a new code and **Remove**.
 
 ## Link a tablet
 
-1. In the web ui, open **Devices**, choose the tablet, then **Link**.
-2. Type the tablet's address: `10.11.99.1` over USB, or its address on home Wi-Fi, and choose **Connect**. The server
-   keeps the host key that answered, but trusts it only once the tablet proves itself in the next step.
-3. When the tablet is cabled to this server over USB, type the tablet's root password (under **Settings**, **Help**,
-   **About**, **Copyrights and licenses**) and choose **Link**. The server uses it once to write the dispatcher and
-   its key, then checks the link with the key alone. The password is sent only when the server's own end of the
-   connection is in the USB network (10.11.99.0/29), so the tablet is the one at the end of the cable and the key
-   that answered is pinned.
+In the web ui, open **Devices**, choose the tablet, then **Link**. The dialog offers three ways side by side, and a
+fourth under **Other ways**:
+
+- **Home network:** the tablet and this server on the same Wi-Fi. Type the tablet's address (under **Settings**,
+  **Help**, **About**), choose **Connect**, then type its root password (under **Copyrights and licenses**) and choose
+  **Link**.
+- **Tailscale:** both on your tailnet, with [Tailscale SSH](https://tailscale.com/kb/1193/tailscale-ssh) on the
+  tablet. Type the tablet's Tailscale name or address and choose **Link**. No password is used.
+- **USB:** the tablet cabled to this server's machine. The address is `10.11.99.1`; then the root password, as on the
+  home network.
+- **Run a command on the tablet:** for any other case, below.
 
 **Check:** the tablet's page says **Linked** in green, with its software version. **Manage** shows the pinned key's
 SHA256 fingerprint, the one `ssh` shows on a computer the first time it connects to the tablet.
+
+### With the root password
+
+The server uses the password for one connection, writes the dispatcher and its key, then checks the link with the key
+alone. The password is never kept or logged, and only an admin can send it. Before it is sent:
+
+1. The address must be private: RFC 1918 or link-local IPv4, or a unique local or link-local IPv6 address; never a
+   public address, loopback, a Tailscale address or this server's own. A name is resolved once and the server
+   connects to the checked address.
+2. **Connect** sends nothing secret: it reads the SSH identification and the host key. The password is asked only
+   when the answer starts with `SSH-2.0-dropbear`, as the tablet's SSH server does, and **Link** sends it only to that
+   same host key. This proves the device runs Dropbear and that the device that answered at **Connect** is the one
+   that gets the password. It does not prove the device is a reMarkable: any Dropbear server, or a program that says
+   it is one, passes.
+3. This server's own end of the connection must be in the USB network (10.11.99.0/29), or in the same network as the
+   tablet: the same /24 for IPv4, the same /64 for IPv6. A server in a container, whose own address is in
+   172.16.0.0/12 behind the host's address translation, cannot see the home network, so there only the tablet's
+   address is checked.
+4. An account, and a tablet address, get five tries a minute, whatever came of them.
+
+Closed ports, devices that are not Dropbear and addresses where nothing answers all get one message, so the form does
+not map the network. A wrong password says so, as only a device that already answered as Dropbear gets one, and five
+tries a minute make guessing slow.
+
+**What remains:** at the one first link, a device already on the home network can answer in the tablet's place at its
+address, with a Dropbear greeting, and receive the root password. The fingerprint under **Manage** is the check: it
+must match the one `ssh root@<address>` shows on a computer cabled to the tablet. Over USB, or with the command, this
+does not apply.
+
+After the first link the host key is pinned. Every later connection uses the server's key alone and refuses a changed
+host key, with a message to choose **Unlink**, then link again; **Unlink** forgets the link here even when the tablet
+does not answer. Choosing **Connect** again for a linked tablet changes only its address when the same host key
+answers, and refuses another.
+
+### With Tailscale SSH
+
+The server logs in to Tailscale SSH as root with no credentials (SSH's `none` method), which Tailscale SSH accepts
+when the tailnet's SSH rules let this server's node in. It writes the dispatcher and its key as linking does and
+starts the link's own SSH port on the tailnet (see Over Tailscale below), then pins the host key that port answers
+with, over the tailnet, and uses only its key from then on. When the rules ask for a
+[check](https://tailscale.com/kb/1193/tailscale-ssh#configure-tailscale-ssh-with-check-mode), the dialog shows the link
+Tailscale gives, to approve once, and the server does not follow it. The link's own port needs xovi and developer
+mode on the tablet.
+
+### With the command
+
+**Run a command on the tablet** shows one command (with the password, **Use a command instead** shows it too): run it
+in an SSH session on the tablet, which writes what linking writes and a one-time code. The server's first connection
+must get that code back from the tablet before it pins the key or sends anything else; an answer without it links
+nothing, and **Connect** then makes a new command. When the password may not be sent from this server, the dialog
+says so in one line and shows the command.
 
 **Link again**, for a tablet linked before, needs no password: the server reaches it with the link's own key and the
 pinned host key and sends its newer dispatcher over that key (from dispatcher 45). A dispatcher older than 45 cannot
 take one, so the dialog shows the command once. A key the tablet no longer takes, or a host key that changed, links
 from the start.
-
-On a server that is not cabled to the tablet, such as one on the home network, the root password is never asked:
-someone else on the network could answer in the tablet's place. The dialog shows one command instead (over USB,
-**Use a command instead** shows it too): run it in an SSH session on the
-tablet, which writes what linking writes and a one-time code. The server's first connection must get that code back
-from the tablet before it pins the key or sends anything else; an answer without it links nothing, and **Connect**
-then makes a new command. The command also shows when the tablet refuses the password.
 
 ## Actions
 

@@ -24,6 +24,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### New
 
+- **Link a tablet** offers three ways side by side: **Home network** and **USB** with the root password, sent once
+  and only from a server on the tablet's own network, and **Tailscale** with no password. The command stays under
+  **Other ways**.
 - **Settings** on a tablet's page, under **Tools**: the tablet's own settings, changed one at a time, or all put
   back from one of the copies kept before each change. Tokens, passwords and e-mail addresses stay hidden.
 - **Backups** on a tablet's page, under **Tools**: its documents and settings kept on this server with one press,

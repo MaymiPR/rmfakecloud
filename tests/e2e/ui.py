@@ -455,37 +455,60 @@ with sync_playwright() as p:
     # before anything is sent, and an address where nothing answers says so
     page.get_by_role("button", name="Link").click()
     dialog = page.locator("dialog")
+    ways = [t.split("\n")[0].strip() for t in dialog.locator(".link-ways button").all_inner_texts()]
+    check(ways == ["Home network", "Tailscale", "USB"] and dialog.get_by_role("button", name="Run a command on the tablet").count() == 1,
+          "the link offers three ways side by side, and the command under Other ways: %s" % ways)
+    tops = dialog.locator(".link-ways button").evaluate_all("(b) => b.map((e) => Math.round(e.getBoundingClientRect().top))")
+    check(len(set(tops)) == 1, "the three ways stand side by side: %s" % tops)
+    dialog.get_by_role("button", name="USB").click()
+    check(dialog.get_by_label("Tablet address").input_value() == "10.11.99.1", "USB fills in the tablet's address over the cable")
+    dialog.get_by_role("button", name="Back").click()
+    dialog.get_by_role("button", name="Home network").click()
     dialog.get_by_label("Tablet address").fill("198.51.100.1")
     dialog.get_by_role("button", name="Connect").click()
     dialog.get_by_role("alert").wait_for(timeout=15000)
     check("not on a private network" in dialog.get_by_role("alert").inner_text(), "the link refuses an address outside the private networks")
     dialog.get_by_label("Tablet address").fill("127.0.0.1:1")
     dialog.get_by_role("button", name="Connect").click()
-    page.wait_for_function("() => /not reachable/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=15000)
-    check(True, "the link says when the tablet is not reachable")
+    page.wait_for_function("() => /no reMarkable answered/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=15000)
+    check("Tailscale, USB or the command" in dialog.get_by_role("alert").inner_text(), "the link says no tablet answered, and what to do next")
     check(dialog.locator("input[type=password]").count() == 0, "the password is asked only once the tablet answered")
     check(dialog.get_by_text("Use a command instead").count() == 0 and dialog.get_by_label("Command that links the tablet").count() == 0, "the paste command is not shown before it is needed")
     check(dialog.locator("button.primary").count() == 1, "the link dialog has one primary action")
     dialog.get_by_role("button", name="Cancel").click()
-    # the root password over USB only: a tablet that answered on Wi-Fi is linked with the command, which proves it
+    # the root password only where this server shares the tablet's network: elsewhere the command, which proves it
     def answered(usb):
-        body = {"device": "x", "address": "10.11.99.1" if usb else "192.0.2.10", "usb": usb, "linked": False, "fingerprint": "SHA256:CHANGE_ME", "pasteCommand": "echo CHANGE_ME", "plan": []}
+        body = {"device": "x", "address": "10.11.99.1" if usb else "192.0.2.10", "password": usb, "linked": False, "fingerprint": "SHA256:CHANGE_ME", "pasteCommand": "echo CHANGE_ME", "plan": []}
         page.route("**/probe", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(body)))
         page.get_by_role("button", name="Link").click()
+        dialog.get_by_role("button", name="Home network").click()
         dialog.get_by_label("Tablet address").fill(body["address"])
         dialog.get_by_role("button", name="Connect").click()
-        dialog.get_by_role("button", name="Back").or_(dialog.locator("input[type=password]")).first.wait_for(timeout=5000)
+        dialog.get_by_label("Command that links the tablet").or_(dialog.locator("input[type=password]")).first.wait_for(timeout=5000)
     answered(False)
-    check(dialog.locator("input[type=password]").count() == 0 and "This server is not cabled to the tablet" in dialog.inner_text()
-          and dialog.get_by_label("Command that links the tablet").inner_text().strip() == "echo CHANGE_ME", "over Wi-Fi the link asks for no password and offers the command")
+    check(dialog.locator("input[type=password]").count() == 0 and "not on the tablet's home network or cabled to it" in dialog.inner_text() and "Link over Tailscale" in dialog.inner_text()
+          and dialog.get_by_label("Command that links the tablet").inner_text().strip() == "echo CHANGE_ME", "off the tablet's network the link asks for no password, says what to do next and offers the command")
     dialog.get_by_role("button", name="Back").click()
     check(dialog.get_by_label("Tablet address").count() == 1, "Back from the command goes to the address over Wi-Fi")
     dialog.get_by_role("button", name="Cancel").click()
     page.unroute("**/probe")
     answered(True)
-    check(dialog.locator("input[type=password]").count() == 1 and "SHA256:CHANGE_ME" in dialog.inner_text(), "over USB the password is asked, with the tablet's key shown")
+    check(dialog.locator("input[type=password]").count() == 1 and "SHA256:CHANGE_ME" in dialog.inner_text(), "on the tablet's network the password is asked, with the tablet's key shown")
     dialog.get_by_role("button", name="Cancel").click()
     page.unroute("**/probe")
+    # Tailscale: no password; an approval its rules ask for is shown as a link to open, not followed
+    approval = {"error": "Tailscale wants you to approve this once", "approve": "https://login.tailscale.com/a/CHANGE_ME", "reach": "error"}
+    page.route("**/tailscale", lambda route: route.fulfill(status=400, content_type="application/json", body=json.dumps(approval)))
+    page.get_by_role("button", name="Link").click()
+    dialog.get_by_role("button", name="Tailscale").click()
+    dialog.get_by_label("Tailscale name or address").fill("remarkable")
+    dialog.get_by_role("button", name="Link", exact=True).click()
+    dialog.get_by_role("alert").wait_for(timeout=5000)
+    shown = dialog.get_by_role("alert").locator("a")
+    check(dialog.locator("input[type=password]").count() == 0 and shown.get_attribute("href") == approval["approve"] and shown.get_attribute("target") == "_blank"
+          and "approve this once" in dialog.get_by_role("alert").inner_text(), "Tailscale asks for no password and shows its approval as a link")
+    dialog.get_by_role("button", name="Cancel").click()
+    page.unroute("**/tailscale")
     links = page.evaluate("async () => (await (await fetch('/ui/api/tablets')).json()).links")
     check(links == [], "no tablet is linked: %s" % links)
     device = page.evaluate("async () => (await (await fetch('/ui/api/devices')).json())[0].id")
@@ -965,8 +988,8 @@ with sync_playwright() as p:
     check(gap is not None and gap >= 16, "Add a tablet stands apart from the device list: %s px" % gap)
     page.get_by_role("button", name="Add a tablet").click()
     dialog = page.locator("dialog[open]")
-    dialog.get_by_text("Tablet address").wait_for(timeout=15000)
-    check(dialog.locator("button.primary").inner_text() == "Connect" and dialog.locator(".stepper li.now").inner_text().endswith("Link"), "Add a tablet begins with the tablet's address, its first step")
+    dialog.locator(".link-ways").wait_for(timeout=15000)
+    check(dialog.locator(".link-ways button").count() == 3 and dialog.locator(".stepper li.now").inner_text().endswith("Link"), "Add a tablet begins with the ways to link, its first step")
     bodies = dialog.locator(".step-body").evaluate_all("(b) => b.filter((e) => e.offsetParent !== null).map((e) => e.dataset.step)")
     check(bodies == ["link"] and dialog.locator(".stepper li.done").count() == 0, "Add a tablet shows the one step's content, Link's: %s" % bodies)
     # the page renders again on a live event while the dialog is open: the dialog keeps its one link
@@ -1644,7 +1667,7 @@ with sync_playwright() as p:
     # linked and an action the link does not have
     linked = "/ui/api/tablets/"
     unexpected = [b for b in bad if "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b and "400 " + base + "/ui/api/obsidian/connect" not in b and "400 " + base + "/ui/api/paprika/connect" not in b
-                  and not (b.startswith(("400 ", "502 ")) and linked in b and b.endswith(("/probe", "/relink")))
+                  and not (b.startswith(("400 ", "502 ")) and linked in b and b.endswith(("/probe", "/relink", "/tailscale")))
                   and not (b.startswith("404 ") and linked in b and "/actions/" in b)]
     check(not unexpected, "no failed requests: %s" % unexpected[:5])
     errors = [e for e in errors if "status of 403" not in e and "status of 401" not in e and "status of 400" not in e and "status of 502" not in e and "status of 404" not in e]
