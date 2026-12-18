@@ -128,7 +128,9 @@ tailnet's names, link over the home network instead.
 **Run a command on the tablet** shows one command (with the password, **Use a command instead** shows it too): run it
 in an SSH session on the tablet, which writes what linking writes and a one-time code. The server's first connection
 must get that code back from the tablet before it pins the key it answered with, or sends anything else; an answer
-without it links nothing, and **Connect** then makes a new command. When the password may not be sent from this server, the dialog
+without it links nothing, and **Connect** then makes a new command. That first connection is made only when you
+choose **Check link**, never by the page's own reads, and like **Connect** it counts against the tries, answers after
+the same wait and says one thing whatever went wrong. When the password may not be sent from this server, the dialog
 says so in one line and shows the command.
 
 **Link again**, for a tablet linked before, needs no password: the server reaches it with the link's own key and the
