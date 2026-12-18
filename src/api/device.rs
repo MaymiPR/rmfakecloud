@@ -1632,6 +1632,48 @@ mod tests {
         drop(dir);
     }
 
+    /// Blobs shaped as a tablet uploads them (pages, metadata, a PDF, schema 3 document and root indexes named by
+    /// their rows' hashes, a schema 4 index named by its bytes, an empty library) are taken; a changed one is not.
+    #[tokio::test]
+    async fn blobs_shaped_as_a_tablet_sends_them_are_taken() {
+        use crate::storage::blob::content_matches;
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/blobs");
+        let (dir, st) = crate::storage::testutil::storage();
+        let app = super::super::App::new(st.cfg.clone()).unwrap();
+        let (mut by_rows, mut by_bytes) = (0, 0);
+        for f in std::fs::read_dir(&fixtures).unwrap() {
+            let path = f.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_string();
+            let data = std::fs::read(&path).unwrap();
+            assert_eq!(content_matches(&name, &path).unwrap(), Some(true), "{name}");
+            if rmapi::sync::index::sha256_hex(&data) == name { by_bytes += 1 } else { by_rows += 1 }
+            // through the upload, with the crc the tablet sends beside it
+            let mut h = HeaderMap::new();
+            h.insert(GCP_HASH_HEADER, HeaderValue::from_str(&format!("crc32c={}", crc32c_b64(&data))).unwrap());
+            store_upload(&app, "u", &name, &h, Body::from(data.clone()), 0).await.unwrap();
+            assert_eq!(app.st.read_blob("u", &name).unwrap(), data);
+            // the same name over other bytes is refused, and the stored blob stays
+            let other = match rmapi::sync::Index::parse(&data) {
+                // an index: the first character of its last row's hash changes
+                Ok(ix) if !ix.entries.is_empty() => {
+                    let mut o = data.clone();
+                    let i = o[..o.len() - 1].iter().rposition(|b| *b == b'\n').unwrap() + 1;
+                    o[i] = if o[i] == b'0' { b'1' } else { b'0' };
+                    o
+                }
+                // an empty index gains a row
+                Ok(_) => [data.as_slice(), format!("{name}:0:x:0:1\n").as_bytes()].concat(),
+                Err(_) => [data.as_slice(), b"\n"].concat(),
+            };
+            let tmp = dir.path().join("changed");
+            std::fs::write(&tmp, &other).unwrap();
+            assert_eq!(content_matches(&name, &tmp).unwrap(), Some(false), "{name} changed");
+            assert_eq!(store_upload(&app, "u", &name, &HeaderMap::new(), Body::from(other), 0).await.unwrap_err().status(), StatusCode::BAD_REQUEST);
+            assert_eq!(app.st.read_blob("u", &name).unwrap(), data);
+        }
+        assert!(by_rows >= 4 && by_bytes >= 10, "{by_rows} named by rows, {by_bytes} by bytes");
+    }
+
     #[test]
     fn the_crc_is_read_from_the_hash_header() {
         let h = |v: &str| {
