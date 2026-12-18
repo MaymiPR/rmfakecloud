@@ -20,6 +20,7 @@ run() { # name, tool that must exist, command...
 }
 run secrets git scripts/check_secrets.sh
 run tablet-shell git scripts/check_tablet_shell.sh
+run examples bash sh -c 'scripts/check_examples.sh && scripts/check_examples.sh self-test'
 # the CHANGELOG entry files until after 1.2.0 (CONTRIBUTING.md, Deviations): their format, and the gather script's own test
 run changelog bash sh -c 'scripts/changelog.sh check && scripts/changelog.sh self-test'
 run markdown npx npx --yes markdownlint-cli2@0.24.1
