@@ -1137,7 +1137,11 @@ with sync_playwright() as p:
                 {"version": "3.29.0.9", "size": 524288000, "older": True, "confirm": "3.29.0.9 chiappa images.example.com"}]}
         elif url.endswith("/os/download"):
             os_calls.append(("BODY", r.request.post_data))
+            slots["job"] = {"kind": "os-download", "done": 262144000, "total": 524288000, "ended": "", "error": ""}
             body = {"version": json.loads(r.request.post_data)["version"]}
+        elif url.endswith("/os/download/cancel"):
+            slots["job"] = dict(slots["job"], ended="cancelled")
+            body = {"cancelled": True}
         elif "/os/image" in url:
             slots["install"] = "running"
             body = {"version": "3.30.0.1"}
@@ -1200,6 +1204,13 @@ with sync_playwright() as p:
           and sent == [{"version": "3.29.0.9", "confirm": "3.29.0.9 chiappa images.example.com", "confirmed": "os-install"}],
           "a downloaded image names its size and host, and an older one is confirmed again by version, model and host: %s" % sent)
     check(page.locator("dialog[open]").count() == 0, "the list closes once the install starts")
+    # the download says how far it is, and the owner can cancel it
+    slotrow("Install OS image").get_by_text("Downloading the image: 50% of 500 MB").wait_for(timeout=15000)
+    slotrow("Install OS image").get_by_role("button", name="Cancel download").click()
+    slotrow("Install OS image").get_by_role("button", name="Cancel download").wait_for(state="detached", timeout=15000)
+    check(any(m == "POST" and u.endswith("/os/download/cancel") for m, u in os_calls) and "matches reMarkable's checksum" in first,
+          "Cancel download stops it, and the confirmation says the checksum is checked first: %s" % os_calls)
+    slots["job"] = None
     osgroup.get_by_label("OS image").set_input_files({"name": "update.swu", "mimeType": "application/octet-stream", "buffer": b"x"})
     page.get_by_text("is not a reMarkable image").wait_for(timeout=15000)
     # an image older than the running one is asked for a second time, on its own, and sent only then

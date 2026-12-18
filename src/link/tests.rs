@@ -2994,13 +2994,24 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     // the updater's arguments must name the key that checks an image's signature
     let args = at("usr/lib/swupdate/conf.d/09-swupdate-args");
     std::fs::create_dir_all(args.parent().unwrap()).unwrap();
-    for without in ["", "SWUPDATE_ARGS=\"-v -H chiappa:1.0\"\n", "# -k /etc/key.pem\nSWUPDATE_ARGS=\"-v -kx\"\n"] {
-        std::fs::write(&args, without).unwrap();
+    let key = at("usr/share/swupdate/key.pem");
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, "-----BEGIN PUBLIC KEY-----\n").unwrap();
+    let k = format!("{root}/usr/share/swupdate/key.pem");
+    for without in [
+        String::new(),
+        "SWUPDATE_ARGS=\"-v -H chiappa:1.0\"\n".into(),
+        "# -k /etc/key.pem\nSWUPDATE_ARGS=\"-v -kx\"\n".into(),
+        format!("SWUPDATE_ARGS=\"-v\" # -k {k}\n"),
+        "SWUPDATE_ARGS=\"-v -k $KEY\"\n".into(),
+        format!("SWUPDATE_ARGS=\" -k {k}.gone\"\n"),
+    ] {
+        std::fs::write(&args, &without).unwrap();
         let (code, _, log) = run_with(&format!("os-install {} {sum}", image.len()), &image);
         assert_eq!(code, Some(4), "no -k: {without}");
         assert!(!log.contains("systemd-run") && !at("home/root/.homecloud/os/image.swu").exists(), "{log}");
     }
-    std::fs::write(&args, "SWUPDATE_ARGS=\"-v -H chiappa:1.0 -k /usr/share/swupdate/key.pem\"\n").unwrap();
+    std::fs::write(&args, format!("SWUPDATE_ARGS=\" -k {k}\"\nSWUPDATE_ARGS+=\" -H chiappa:1.0 ${{selection}}\"\n")).unwrap();
     let (code, said, log) = run_with(&format!("os-install {} {sum}", image.len()), &image);
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link os-install started slot=2"));
     assert!(log.contains("--no-block --remain-after-exit --unit=homecloud-swupdate --service-type=oneshot") && log.contains("home/root/.homecloud/os/image.swu"), "{log}");

@@ -600,7 +600,7 @@ impl Links {
     }
 
     /// Free bytes on the server's data disk.
-    fn server_free(&self) -> u64 {
+    pub(crate) fn server_free(&self) -> u64 {
         #[cfg(test)]
         {
             let mut fake = self.fake_free.lock().unwrap();

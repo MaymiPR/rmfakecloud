@@ -111,7 +111,7 @@ export default function TabletSlots({ device, name, busy }) {
     const from = offer;
     if (!await confirm({
       title: `Download and install ${image.version} into slot ${other}?`,
-      text: `Downloads ${image.version} (${mb(image.size)}) from ${from.host} and writes slot ${other} with the tablet's own updater, which checks reMarkable's signature. It cannot be stopped once it writes. Slot ${slots.running} stays as it is. The new one boots at the next restart, with no undo here. Keep the tablet charging. ${AFTER}`,
+      text: `Downloads ${image.version} (${mb(image.size)}) from ${from.host} and, as soon as it has arrived whole and matches reMarkable's checksum, writes slot ${other} with the tablet's own updater, which checks reMarkable's signature. The download can be cancelled; the writing cannot be stopped once it starts. Slot ${slots.running} stays as it is. The new one boots at the next restart, with no undo here. Keep the tablet charging. ${AFTER}`,
       action: `Install into slot ${other}`,
       danger: true,
     })) return;
@@ -127,6 +127,12 @@ export default function TabletSlots({ device, name, busy }) {
       .then(read)
       .catch((e) => toast.error(reason(e)))
       .finally(() => setWorking(""));
+  };
+
+  const cancelDownload = () => {
+    apiService.cancelTabletImageDownload(device)
+      .then(read)
+      .catch((e) => toast.error(reason(e)));
   };
 
   const ready = !busy && !working && !installing;
@@ -149,6 +155,7 @@ export default function TabletSlots({ device, name, busy }) {
       <StateRow name="Install OS image" desc={installDesc}>
         <button className="btn" disabled={!ready || slots.pending || slots.next !== slots.running} onClick={listImages}>{working === "list" ? "Reading…" : "From reMarkable"}</button>
         <button className="btn" disabled={!ready || slots.pending || slots.next !== slots.running} onClick={() => chooser.current.click()}>From a file</button>
+        {slots.job?.kind === "os-download" && !slots.job.ended && <button className="btn" onClick={cancelDownload}>Cancel download</button>}
         <input ref={chooser} type="file" accept=".swu" hidden aria-label="OS image" onChange={(e) => { install(e.target.files[0]); e.target.value = ""; }} />
       </StateRow>
       {offer && (

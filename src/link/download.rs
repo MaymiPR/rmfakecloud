@@ -216,8 +216,13 @@ pub async fn fetch(image: &Image, to: &Path, bytes: &AtomicU64) -> Result<(), Li
     let parts = etag_form(&image.etag).map(|(_, n)| n).ok_or_else(|| LinkError::Failed("the image has no checksum to check".into()))?;
     let mut sum = Etag::new(image.size, parts).ok_or_else(|| LinkError::Failed("the image's checksum cannot be checked".into()))?;
     #[cfg(test)]
-    if let Some((_, data)) = FAKE.lock().unwrap().clone() {
+    let fake = FAKE.lock().unwrap().clone();
+    #[cfg(test)]
+    if let Some((_, data)) = fake {
         std::fs::write(to, &data).map_err(|e| LinkError::Failed(e.to_string()))?;
+        if data == b"slow" {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        }
         bytes.store(data.len() as u64, Ordering::Relaxed);
         sum.update(&data);
         return checked(image, sum, to);
@@ -271,6 +276,10 @@ impl Links {
     pub async fn os_images(&self, device: &str) -> Result<Value, LinkError> {
         let info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
         let model = model_of(&info.board).ok_or_else(|| LinkError::Refused("this tablet's model is not known, so no image is offered".into()))?;
+        {
+            let downloads = self.downloads.lock().unwrap();
+            self.remove_downloads(device, downloads.get(device).map(|(p, _)| p.as_path()));
+        }
         let images = list(&info.board).await?;
         let running = (!info.version.is_empty()).then_some(info.version.as_str());
         Ok(json!({
@@ -295,36 +304,74 @@ impl Links {
             return Err(LinkError::Refused(format!("{} is older than what the tablet runs, or that is not known: confirm {} for {model} from {IMAGE_HOST} first", image.version, image.version)));
         }
         // the download does not hold the tablet, which it does not reach: the page reads the tablet meanwhile. One
-        // download or install at a time, and none while another action holds the tablet.
+        // download or install at a time, and none while another action holds the tablet; an upload waits for it too.
         if self.busy.lock().unwrap().contains(device) {
             return Err(LinkError::Busy);
+        }
+        let mut downloads = self.downloads.lock().unwrap();
+        if downloads.contains_key(device) || self.jobs.lock().unwrap().get(device).is_some_and(|j| matches!(j.kind, "os-download" | "os-install") && j.ended.is_empty()) {
+            return Err(LinkError::Busy);
+        }
+        // what an earlier download left, cut off by a restart, goes first; then the room this one needs is there
+        self.remove_downloads(device, None);
+        let free = self.server_free();
+        if free < image.size + (64 << 20) {
+            return Err(LinkError::Refused(format!("the server has {} MB free and the image needs {} MB", free >> 20, (image.size >> 20) + 64)));
         }
         let to = self.download_path(device);
         let mut job = super::backup::Job::new("os-download");
         job.total = image.size;
+        job.cancellable = true;
         let bytes = job.bytes.clone();
-        {
-            let mut jobs = self.jobs.lock().unwrap();
-            if jobs.get(device).is_some_and(|j| matches!(j.kind, "os-download" | "os-install") && j.ended.is_empty()) {
-                return Err(LinkError::Busy);
-            }
-            jobs.insert(device.to_string(), job);
-        }
-        let (links, device) = (self.clone(), device.to_string());
-        tokio::spawn(async move {
+        self.jobs.lock().unwrap().insert(device.to_string(), job);
+        let (links, device_owned, path) = (self.clone(), device.to_string(), to.clone());
+        let task = tokio::spawn(async move {
+            let device = device_owned;
             let got = fetch(&image, &to, &bytes).await;
             tracing::info!(target: "audit", "tablet link: os-download of device {device}: {} from {IMAGE_HOST}", if got.is_ok() { "downloaded" } else { "failed" });
-            // the downloaded image takes the uploaded one's way from here, which removes it when it ends
+            // no longer cancelled from here: the downloaded image takes the uploaded one's way, which removes it when
+            // it ends
+            links.downloads.lock().unwrap().remove(&device);
             let started = got.and_then(|()| links.os_install_start(&device, &image.key, to.clone(), downgrade).map(|_| ()));
             if let Err(e) = started {
                 let _ = std::fs::remove_file(&to);
-                if let Some(j) = links.jobs.lock().unwrap().get_mut(&device) {
+                // only this download's own entry: an install started meanwhile keeps its own
+                if let Some(j) = links.jobs.lock().unwrap().get_mut(&device).filter(|j| Arc::ptr_eq(&j.bytes, &bytes)) {
                     j.ended = "failed".into();
                     j.error = e.to_string();
                 }
             }
         });
+        downloads.insert(device.to_string(), (path, task.abort_handle()));
         Ok(version.to_string())
+    }
+
+    /// Whether an OS image download runs for the tablet now.
+    pub fn downloading(&self, device: &str) -> bool {
+        self.downloads.lock().unwrap().contains_key(device)
+    }
+
+    /// The running download stopped, and what it had removed; nothing is sent to the tablet.
+    pub fn os_download_cancel(&self, device: &str) -> Result<(), LinkError> {
+        let Some((path, task)) = self.downloads.lock().unwrap().remove(device) else {
+            return Err(LinkError::Refused("no download runs".into()));
+        };
+        task.abort();
+        let _ = std::fs::remove_file(&path);
+        if let Some(j) = self.jobs.lock().unwrap().get_mut(device).filter(|j| j.kind == "os-download" && j.ended.is_empty()) {
+            j.ended = "cancelled".into();
+        }
+        tracing::info!(target: "audit", "tablet link: os-download of device {device}: cancelled");
+        Ok(())
+    }
+
+    /// Removes the downloads kept in the tablet's folder but `keep`, the one running: those a restart cut off.
+    fn remove_downloads(&self, device: &str, keep: Option<&Path>) {
+        for e in std::fs::read_dir(self.folder(device)).into_iter().flatten().flatten() {
+            if e.file_name().to_string_lossy().starts_with(".download-") && keep != Some(e.path().as_path()) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
     }
 
     /// Where a download is kept until the install has it: in the tablet's folder, under a name of its own.
@@ -376,8 +423,12 @@ mod tests {
         assert_eq!(model_of(""), None);
     }
 
+    /// The tests that set the stand-in, one at a time.
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn a_download_is_confirmed_when_older_and_removed_when_it_is_not_an_image() {
+        let _one = SERIAL.lock().await;
         let data = tempfile::tempdir().unwrap();
         let links = Arc::new(Links::new(data.path()));
         let device = "00000000-0000-4000-8000-0000000000d1";
@@ -439,6 +490,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_download_whose_checksum_differs_is_removed() {
+        let _one = SERIAL.lock().await;
         let data = tempfile::tempdir().unwrap();
         let to = data.path().join(".download-x");
         let image = Image { version: "3.91.0.2".into(), key: "k".into(), size: 12, etag: "00000000000000000000000000000000".into() };
@@ -446,6 +498,45 @@ mod tests {
         let e = fetch(&image, &to, &AtomicU64::new(0)).await.unwrap_err().to_string();
         *FAKE.lock().unwrap() = None;
         assert!(e.contains("checksum") && !to.exists(), "{e}");
+    }
+
+    #[tokio::test]
+    async fn one_download_at_a_time_with_room_for_it_and_cancelled_on_the_owner_s_press() {
+        let _one = SERIAL.lock().await;
+        let data = tempfile::tempdir().unwrap();
+        let links = Arc::new(Links::new(data.path()));
+        let device = "00000000-0000-4000-8000-0000000000d2";
+        let info = super::super::LinkInfo { linked: true, version: "3.91.0.2".into(), board: "reMarkable Chiappa".into(), ..Default::default() };
+        std::fs::create_dir_all(links.folder(device)).unwrap();
+        links.save(device, &info).unwrap();
+        let left = |links: &Links| std::fs::read_dir(links.folder(device)).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".download-")).count();
+        // what a restart cut off goes when the list is read
+        std::fs::write(links.folder(device).join(".download-0011223344556677"), b"cut off").unwrap();
+        *FAKE.lock().unwrap() = Some((listing(), b"slow".to_vec()));
+        links.os_images(device).await.unwrap();
+        assert_eq!(left(&links), 0);
+        // not without room for it
+        *links.fake_free.lock().unwrap() = vec![12 + (64 << 20) - 1];
+        assert!(matches!(links.os_download_start(device, "3.91.0.2", "").await, Err(LinkError::Refused(e)) if e.contains("MB free")));
+        *links.fake_free.lock().unwrap() = vec![u64::MAX];
+        links.os_download_start(device, "3.91.0.2", "").await.unwrap();
+        assert!(links.downloading(device));
+        // a second download waits for it
+        assert!(matches!(links.os_download_start(device, "3.91.0.2", "").await, Err(LinkError::Busy)));
+        for _ in 0..50 {
+            if left(&links) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(left(&links), 1);
+        // cancelled: stopped, removed, and said
+        links.os_download_cancel(device).unwrap();
+        assert!(!links.downloading(device));
+        assert_eq!(left(&links), 0);
+        assert_eq!(links.jobs.lock().unwrap().get(device).unwrap().ended, "cancelled");
+        assert!(matches!(links.os_download_cancel(device), Err(LinkError::Refused(_))));
+        *FAKE.lock().unwrap() = None;
     }
 
     #[test]

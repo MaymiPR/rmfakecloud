@@ -1557,6 +1557,8 @@ pub struct Links {
     pub(crate) jobs: Mutex<std::collections::HashMap<String, backup::Job>>,
     /// the tablets an action runs on now: one action at a time on each, a second one is refused at once
     busy: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// the OS image downloads running, by device: their file and how to stop them; one at a time on each
+    pub(crate) downloads: Mutex<std::collections::HashMap<String, (PathBuf, tokio::task::AbortHandle)>>,
     /// The free space tests pretend the data disk has, one reading after another; the last stays.
     #[cfg(test)]
     pub fake_free: std::sync::Mutex<Vec<u64>>,
@@ -1598,6 +1600,7 @@ impl Links {
             anyway: false,
             jobs: Mutex::default(),
             busy: std::sync::Mutex::new(std::collections::HashSet::new()),
+            downloads: Mutex::default(),
             #[cfg(test)]
             fake_free: std::sync::Mutex::new(Vec::new()),
         }

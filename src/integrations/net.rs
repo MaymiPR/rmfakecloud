@@ -208,6 +208,7 @@ pub fn fixed_client(total: Duration) -> Result<reqwest::Client> {
         .timeout(total)
         .dns_resolver(Arc::new(Guard(Reach::PUBLIC)))
         .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .build()?)
 }
 

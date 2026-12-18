@@ -40,6 +40,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/os/switch/{slot}", post(os_switch))
         .route("/ui/api/tablets/{device}/os/images", get(os_images))
         .route("/ui/api/tablets/{device}/os/download", post(os_download))
+        .route("/ui/api/tablets/{device}/os/download/cancel", post(os_download_cancel))
         .route("/ui/api/tablets/{device}/os/image", put(os_install))
         .route("/ui/api/tablets/{device}/backups", get(backups).post(backup_make))
         .route("/ui/api/tablets/{device}/backups/upload", post(backup_upload))
@@ -769,6 +770,9 @@ async fn os_install(State(app): State<S>, admin: Admin, Path(device): Path<Strin
     if q.confirmed != "os-install" {
         return failed(&LinkError::Refused("installing an OS image runs only once confirmed on the tablet's page".into()), None);
     }
+    if app.links.downloading(&device) {
+        return failed(&LinkError::Busy, None);
+    }
     let (board, running) = app.links.info(&device).map(|i| (i.board, i.version)).unwrap_or_default();
     let Some(version) = super::os::image_version(&q.name, &board) else {
         return failed(&LinkError::Refused(format!("{} is not a reMarkable image for this tablet, of 3.22 or later", q.name)), None);
@@ -830,6 +834,20 @@ async fn os_download(State(app): State<S>, admin: Admin, Path(device): Path<Stri
         Ok(version) => {
             audit(&admin, "os download", &device, &format!("{version} from {}", super::download::IMAGE_HOST));
             (StatusCode::ACCEPTED, Json(json!({"version": version}))).into_response()
+        }
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// POST: the running OS image download stopped and removed; nothing is sent to the tablet.
+async fn os_download_cancel(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.os_download_cancel(&device) {
+        Ok(()) => {
+            audit(&admin, "os download cancel", &device, "");
+            Json(json!({"cancelled": true})).into_response()
         }
         Err(e) => failed(&e, None),
     }

@@ -467,9 +467,14 @@ them only on the owner's own confirmed press. None of it restarts the tablet: wh
   until it is sent, at most the size the list gives and 2 GiB, and removed after. The list gives each image's
   checksum, its [ETag](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html): an
   image without one is not offered, and a download whose checksum differs is removed before the install sees it.
+  One download runs at a time on a tablet, and an upload waits for it. It starts only with room for the image and
+  64 MB more on the server, after removing any download a restart cut off, and **Cancel download** stops it and
+  removes what arrived. One confirmed press downloads the image and, once it is whole and its checksum matches,
+  installs it at once, with no second press.
   It then goes through every check
   and the install below, as an uploaded image does. An image older than the running software, or any image while
-  the running version is not known, needs a second confirmation that names its version, the model and the host.
+  the running version is not known, needs a second confirmation dialog that names its version, the model and the host; the page sends those words back,
+  and the server checks them word for word.
 - Before it sends an image, the server reads the image's
   [sw-description](https://sbabic.github.io/swupdate/sw-description.html), the first member of its cpio archive,
   and requires `sw-description.sig` as the second, so an unsigned image is not sent. The description's `version`
