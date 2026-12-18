@@ -33,6 +33,56 @@ pub struct State {
     /// packages with a file that differs from what Vellum installed, or is gone
     pub changed: BTreeSet<String>,
     pub read_at: String,
+    /// when the tablet's start guard lets a Vellum action through again, when it said at the read that it would not
+    /// (a dispatcher that says so); empty when it would, or did not say
+    #[serde(default)]
+    pub starts_clear_at: String,
+}
+
+/// The seconds a start guard of the given time could be past: every start it counts is within the last 10 minutes.
+pub const GUARD_WINDOW: u64 = 600;
+
+/// The tablet's start guard held a Vellum action back: the interface was started `count` times in the last 10
+/// minutes, and Vellum may start it again. `clear_in` is how long until it lets the action through, when the
+/// dispatcher says (`homecloud-link starts count=N clear-in=S`); else at most [`GUARD_WINDOW`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wait {
+    pub count: u32,
+    pub clear_in: Option<u64>,
+}
+
+impl Wait {
+    /// The seconds to wait, at least one.
+    pub fn seconds(&self) -> u64 {
+        self.clear_in.unwrap_or(GUARD_WINDOW).max(1)
+    }
+
+    /// "Try again in N minutes", rounded up; "in up to 10 minutes" when the tablet did not say.
+    pub fn when(&self) -> String {
+        match self.clear_in {
+            None => "in up to 10 minutes".into(),
+            Some(s) if s <= 60 => "in a minute".into(),
+            Some(s) => format!("in {} minutes", s.div_ceil(60)),
+        }
+    }
+}
+
+/// The dispatcher's `homecloud-link starts count=N clear-in=S` line, when it has one.
+fn starts_line(said: &str) -> Option<(u32, u64)> {
+    let line = said.lines().rev().find_map(|l| l.strip_prefix("homecloud-link starts "))?;
+    let kv: BTreeMap<&str, &str> = line.split_whitespace().filter_map(|w| w.split_once('=')).collect();
+    Some((kv.get("count")?.parse().ok()?, kv.get("clear-in")?.parse().ok()?))
+}
+
+/// Whether a Vellum action was refused by the tablet's start guard, and for how long.
+pub fn held_back(out: &Output) -> Option<Wait> {
+    let said = out.stderr.split("the interface was started ").nth(1)?;
+    if out.code != Some(4) || !said.contains(" times in the last 10 minutes") {
+        return None;
+    }
+    let count = said.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(2);
+    let clear_in = starts_line(&out.stdout).map(|(_, s)| s).filter(|s| *s <= GUARD_WINDOW);
+    Some(Wait { count, clear_in })
 }
 
 /// apk's checksum of a file, `Q1` and the base64 of its sha1, against the sha1 the tablet read, in hex.
@@ -61,6 +111,9 @@ pub fn parse(said: &str) -> Option<State> {
         read_at: crate::util::now_rfc3339nano(),
         ..State::default()
     };
+    if let Some((_, wait)) = starts_line(said).filter(|(_, w)| (1..=GUARD_WINDOW).contains(w)) {
+        s.starts_clear_at = (chrono::Utc::now() + chrono::Duration::seconds(wait as i64)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    }
     for line in lines {
         let w: Vec<&str> = line.split_whitespace().collect();
         match w.as_slice() {

@@ -2456,7 +2456,7 @@ h1 .ig-dot {
   border: 1.5px solid var(--ink-soft);
 }
 
-/* the package manager: its search box, Upgrade all, and an action's plan */
+/* the package manager: its search box, Update all, and an action's plan */
 .mods-search {
   width: 100%;
   max-width: 360px;
@@ -2492,6 +2492,33 @@ h1 .ig-dot {
 .mods-filters .chip.on .muted {
   color: inherit;
   opacity: 0.8;
+}
+.mods-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 0 0 12px;
+  font-size: 0.875rem;
+}
+.mods-tools select {
+  margin-left: 6px;
+}
+.mods-tools .check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mods-pick.remove {
+  accent-color: var(--danger);
+}
+.mods-queued {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.mods-queued span {
+  flex: 1;
 }
 .mods-star {
   font: inherit;
