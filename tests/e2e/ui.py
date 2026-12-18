@@ -76,7 +76,9 @@ with sync_playwright() as p:
     page.locator("input[type=password]").fill("testpass")
     page.locator("button[type=submit]").click()
     page.wait_for_selector("text=My files", timeout=15000)
-    check(page.evaluate("() => !!localStorage.getItem('authToken')"), "sign-in stores the session")
+    stored = page.evaluate("() => JSON.stringify(Object.assign({}, localStorage))")
+    check(page.evaluate("() => !!localStorage.getItem('currentUser')") and "eyJ" not in stored and "authToken" not in stored,
+          "sign-in keeps who signed in but no token in the page: %s" % stored[:200])
     check("/documents" in page.url, "sign-in lands on the documents")
     page.wait_for_selector(".side .brand svg.logo", timeout=15000)
     check(page.locator(".side .brand svg.logo").is_visible(), "the logo is next to the name at the top left")

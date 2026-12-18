@@ -3,6 +3,9 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./styles.css";
 
+// versions before kept the sign-in token in the page; it lives in the HttpOnly cookie only
+localStorage.removeItem("authToken");
+
 // the theme is applied before the first paint so the page does not flash
 const saved = localStorage.getItem("theme");
 if (saved === "light" || saved === "dark") document.documentElement.dataset.theme = saved;

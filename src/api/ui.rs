@@ -186,6 +186,12 @@ async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
     };
     let secure = if app.cfg.https_cookie { "; Secure" } else { "" };
     let cookie = format!("{COOKIE_NAME}={token}; Path=/; Max-Age={}; HttpOnly{secure}; SameSite=Strict", lifetime.num_seconds());
+    // the web ui asks for JSON and gets the claims only: the token stays in the HttpOnly cookie, out of the page's
+    // reach; other clients get the token, as from the Go server
+    let wants_json = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("application/json"));
+    if wants_json {
+        return ([(header::SET_COOKIE, cookie)], Json(claims)).into_response();
+    }
     ([(header::SET_COOKIE, cookie)], token).into_response()
 }
 
@@ -1050,6 +1056,33 @@ mod tests {
 
     fn doc(id: &str, name: &str, typ: &str, parent: &str) -> InternalDoc {
         InternalDoc { id: id.into(), last_modified: zero_time(), typ: typ.into(), file_type: "pdf".into(), name: name.into(), parent: parent.into(), size: 1 }
+    }
+
+    /// The web ui's sign-in answer is the claims, never the token; other clients still get the token.
+    #[tokio::test]
+    async fn the_page_gets_no_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = super::super::router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        let form = json!({"email": "owner", "password": "a-test-password"});
+        let tool = http.post(format!("{base}/ui/api/login")).json(&form).send().await.unwrap().text().await.unwrap();
+        assert_eq!(tool.split('.').count(), 3, "a script still gets the token: {tool}");
+        let page = http.post(format!("{base}/ui/api/login")).header("accept", "application/json").json(&form).send().await.unwrap();
+        let cookie = page.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+        let body = page.text().await.unwrap();
+        assert!(!body.contains("eyJ") && !cookie.ends_with('='), "{body}");
+        let claims: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(claims["UserID"], "owner");
+        assert_eq!(claims["Roles"][0], "Admin");
+        // the cookie alone signs the page's requests in
+        let docs = http.get(format!("{base}/ui/api/documents")).header(header::COOKIE, cookie).send().await.unwrap();
+        assert_eq!(docs.status(), 200);
     }
 
     #[test]
