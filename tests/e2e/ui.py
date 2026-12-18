@@ -1437,7 +1437,7 @@ with sync_playwright() as p:
     other = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/anything')).status", device)
     check(other == 404, "only the link's named actions exist: %s" % other)
     # a tablet Pair waits for: its page shows the step left on the tablet and no Pair to press, after a reload too
-    waiting = {"device": "new-0123456789ab", "linked": True, "unpaired": True, "current": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "pairing": {"left": 250, "token": True, "code": ""}, "pairExpired": False}
+    waiting = {"device": "new-0123456789ab", "linked": True, "unpaired": True, "current": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "pairing": {"left": 250, "token": True, "code": ""}, "pairExpired": False, "fingerprint": "SHA256:CHANGE_ME"}
     listed = [waiting]
     page.route("**/ui/api/tablets", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"links": listed})))
     page.goto(base + "/devices/new-0123456789ab")
@@ -1445,6 +1445,8 @@ with sync_playwright() as p:
     held.wait_for(timeout=15000)
     step = held.inner_text()
     check(held.get_by_role("button", name="Pair").count() == 0 and "disconnect, then pair" in step, "while Pair waits for the tablet, its page says the one step left and Pair waits: %s" % step)
+    kept = page.locator(".ob-row", has_text="Tablet's key").inner_text()
+    check("SHA256:CHANGE_ME" in kept and "pinned" in kept, "the tablet's key stays to read on its page after the link: %s" % kept)
     # its steps: linked and paired, now on the tablet
     held.get_by_role("button", name="Steps").click()
     sheet = page.locator("dialog[open]")
@@ -1452,6 +1454,8 @@ with sync_playwright() as p:
     now = sheet.locator(".stepper li.now").inner_text()
     done = sheet.locator(".stepper li.done svg").count()
     bodies = sheet.locator(".step-body").evaluate_all("(b) => b.filter((e) => e.offsetParent !== null).map((e) => e.dataset.step)")
+    pinned = sheet.locator(".pinned-key").inner_text()
+    check(pinned == "Tablet key SHA256:CHANGE_ME, pinned", "Pair's steps keep the tablet's key in one line: %s" % pinned)
     check(now.endswith("On the tablet") and done == 2 and "disconnect, then pair" in sheet.inner_text(), "Pair's steps wait on the tablet's step, the two before it ticked: %s, %s done" % (now, done))
     check(bodies == ["tablet"] and sheet.locator(".step-body .spinner").count() == 1 and sheet.locator("button.primary").count() == 0, "while it waits, the dialog shows only the tablet's step: a spinner and one line: %s" % bodies)
     # the tablet pairs: its link becomes the device's, and the dialog says so with all three steps ticked

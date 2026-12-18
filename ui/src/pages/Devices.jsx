@@ -158,7 +158,7 @@ function LinkDialog({ device, title, steps, onClose, onLinked }) {
   };
   const done = (info) => {
     // in Add a tablet the next step says it
-    if (!steps) toast.success(`Linked, software ${info.version}`);
+    if (!steps) toast.success(info.fingerprint ? `Linked, software ${info.version}. Tablet key ${info.fingerprint}, pinned` : `Linked, software ${info.version}`);
     onLinked(info);
   };
   // the key first, then the password once; a wrong password keeps the form
@@ -267,6 +267,12 @@ function nextStep(pairing) {
 
 // Pair through the link (the patches, a pairing code and the cloud proxy), then wait for the tablet to pair while its
 // code works. Opened again while it waits, it shows the wait.
+// The tablet's key, pinned at Link: it stays to read after the link, where the page goes on to Pair.
+function PinnedKey({ fingerprint }) {
+  if (!fingerprint) return null;
+  return <p className="pinned-key">Tablet key <code aria-label="The tablet's key">{fingerprint}</code>, pinned</p>;
+}
+
 function PairDialog({ link, onClose, onLinks }) {
   const id = link.device;
   const [phase, setPhase] = useState(link.pairing ? "waiting" : "ready");
@@ -308,6 +314,7 @@ function PairDialog({ link, onClose, onLinks }) {
   return (
     <Dialog title="Add a tablet" onClose={onClose} onSubmit={phase === "paired" ? onClose : pair} footer={footer}>
       <Steps at={at} />
+      <PinnedKey fingerprint={link.fingerprint} />
       <div className="step-body" data-step={at === 1 ? "pair" : "tablet"} aria-live="polite">
         {phase === "ready" && <p>{SYSTEM}</p>}
         {phase === "pairing" && <p><span className="spinner" /> Pairing, this takes a minute.</p>}
@@ -383,6 +390,7 @@ function UnpairedPage({ link, onLinks, onPair }) {
         )}
         <Row name="Model" desc={link.product} />
         <Row name="Linked" desc={`Software ${link.version}`} />
+        {link.fingerprint && <Row name="Tablet's key" desc={<><code aria-label="The tablet's key">{link.fingerprint}</code>, pinned</>} />}
         <Row name="Remove" desc="Takes this server's key off the tablet.">
           <button className="btn danger" disabled={busy} onClick={forget}>Remove</button>
         </Row>
