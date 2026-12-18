@@ -41,6 +41,9 @@ const MIGRATIONS: &[&str] = &[
      CREATE TABLE search_gen (uid TEXT PRIMARY KEY, gen INTEGER NOT NULL)",
     // the typed text of a page for the tablet's search (json)
     "ALTER TABLE page_text ADD COLUMN digital TEXT",
+    // each account's own key, which stays through a rename and goes with the account: what a tablet's backups are
+    // kept for
+    "CREATE TABLE accounts (uid TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE)",
 ];
 
 /// A page for the tablet's search: handwritten words json, typed words json, authors json.
@@ -179,10 +182,18 @@ impl Db {
         })
     }
 
-    /// The accounts that have paired the device `device_id`.
-    pub fn device_owners(&self, device_id: &str) -> Result<Vec<String>> {
-        let rows = self.rows("SELECT uid FROM devices WHERE device_id = ?1 ORDER BY uid", &[&device_id], |r| Ok(Value::String(r.get(0)?)))?;
-        Ok(rows.into_iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+    /// The account's own key: made the first time it is asked for, kept through a rename, gone with the account, so
+    /// that a new account under a name used before has another.
+    pub fn account_key(&self, uid: &str) -> Result<String> {
+        if uid.is_empty() {
+            anyhow::bail!("no account");
+        }
+        let conn = self.conn.lock().unwrap();
+        let mut bytes = [0u8; 16];
+        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
+        let fresh: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        conn.execute("INSERT OR IGNORE INTO accounts (uid, key) VALUES (?1, ?2)", params![uid, fresh])?;
+        Ok(conn.query_row("SELECT key FROM accounts WHERE uid = ?1", params![uid], |r| r.get(0))?)
     }
 
     /// Gives a device a name; an empty name returns to the device's own.
@@ -345,7 +356,7 @@ impl Db {
     /// History and paired devices follow an account to its new name.
     pub fn rename_user(&self, old: &str, new: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        for table in ["events", "emails", "archive", "devices", "page_text", "doc_index", "search_gen"] {
+        for table in ["events", "emails", "archive", "devices", "page_text", "doc_index", "search_gen", "accounts"] {
             conn.execute(&format!("UPDATE {table} SET uid = ?2 WHERE uid = ?1"), params![old, new])?;
         }
         conn.execute("UPDATE shares SET owner = ?2 WHERE owner = ?1", params![old, new])?;
@@ -356,7 +367,7 @@ impl Db {
     /// Everything stored about a user goes with the user.
     pub fn remove_user(&self, uid: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        for table in ["events", "emails", "devices", "archive", "page_text", "doc_index", "search_gen"] {
+        for table in ["events", "emails", "devices", "archive", "page_text", "doc_index", "search_gen", "accounts"] {
             conn.execute(&format!("DELETE FROM {table} WHERE uid = ?1"), params![uid])?;
         }
         Ok(())
@@ -402,6 +413,23 @@ mod tests {
         assert_eq!(ev.len(), 1000);
         assert_eq!(ev[0]["data"]["n"], 1004);
         assert_eq!(db.events("other", 10).unwrap().len(), 1);
+    }
+
+    /// An account's key stays through a rename and goes with the account: a new account under a name used before
+    /// gets another.
+    #[test]
+    fn an_accounts_key_follows_it_and_is_never_handed_on() {
+        let db = Db::memory();
+        let key = db.account_key("alice").unwrap();
+        assert_eq!(key.len(), 32);
+        assert_eq!(db.account_key("alice").unwrap(), key, "asked again: the same");
+        assert_ne!(db.account_key("bob").unwrap(), key);
+        db.rename_user("alice", "carol").unwrap();
+        assert_eq!(db.account_key("carol").unwrap(), key, "renamed: the same key");
+        assert_ne!(db.account_key("alice").unwrap(), key, "the old name, taken anew, has another");
+        db.remove_user("carol").unwrap();
+        assert_ne!(db.account_key("carol").unwrap(), key, "a new account under a deleted name has another");
+        assert!(db.account_key("").is_err());
     }
 
     #[test]

@@ -29,7 +29,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/sleep-screen", put(sleep_screen).layer(axum::extract::DefaultBodyLimit::max(super::SLEEP_SCREEN_LARGEST + 4096)))
         .route("/ui/api/tablets/{device}/config", get(conf_read).put(conf_set))
         .route("/ui/api/tablets/{device}/config/restore", post(conf_restore))
-        .route("/ui/api/tablets/{device}/files", get(files_list).put(files_put).delete(files_delete).layer(axum::extract::DefaultBodyLimit::max(super::files::LARGEST_FILE as usize + 4096)))
+        .route("/ui/api/tablets/{device}/files", get(files_list).put(files_put).delete(files_delete))
         .route("/ui/api/tablets/{device}/files/download", get(files_get))
         .route("/ui/api/tablets/{device}/files/folder", post(files_mkdir))
         .route("/ui/api/tablets/{device}/files/rename", post(files_rename))
@@ -38,9 +38,9 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/os/check/{slot}", post(os_check))
         .route("/ui/api/tablets/{device}/os/done", post(os_done))
         .route("/ui/api/tablets/{device}/os/switch/{slot}", post(os_switch))
-        .route("/ui/api/tablets/{device}/os/image", put(os_install).layer(axum::extract::DefaultBodyLimit::max(super::os::LARGEST_IMAGE as usize)))
+        .route("/ui/api/tablets/{device}/os/image", put(os_install))
         .route("/ui/api/tablets/{device}/backups", get(backups).post(backup_make))
-        .route("/ui/api/tablets/{device}/backups/upload", crate::api::big(post(backup_upload)))
+        .route("/ui/api/tablets/{device}/backups/upload", post(backup_upload))
         .route("/ui/api/tablets/{device}/backups/cancel", post(backup_cancel))
         .route("/ui/api/tablets/{device}/backups/{name}", get(backup_download).delete(backup_delete))
         .route("/ui/api/tablets/{device}/backups/{name}/restore", post(backup_restore))
@@ -215,6 +215,11 @@ fn failed(e: &LinkError, paste: Option<String>) -> Response {
         body["pasteCommand"] = json!(p);
     }
     (code, Json(body)).into_response()
+}
+
+/// The key the administrator's account keeps its tablets' backups by (`Db::account_key`).
+fn account_key(app: &S, admin: &Admin) -> Result<String, Response> {
+    app.db.account_key(&admin.0.uid).map_err(|e| failed(&LinkError::Failed(format!("cannot read the account: {e}")), None))
 }
 
 /// The device is one of the admin's own paired devices, or a link the admin made for a tablet not paired yet.
@@ -538,8 +543,10 @@ fn transfer_file(app: &S, device: &str) -> std::path::PathBuf {
 }
 
 /// Streams an upload's body into `file` within `cap` bytes and the server's floor of free disk space: over the cap is
-/// 413 with `too_large` as its reason, below the floor 507.
+/// 413 with `too_large` as its reason, at once when its stated length is, and below the floor 507. These caps are the
+/// limits of the tablet's upload routes: a handler that takes the raw body is not held by a route's body limit.
 async fn receive_capped(app: &S, body: axum::body::Body, file: &mut tokio::fs::File, cap: u64, too_large: &str) -> Result<(), Response> {
+    use axum::body::HttpBody;
     use futures::StreamExt;
     use tokio::io::AsyncWriteExt;
     let refused = |e: crate::storage::NoRoom| {
@@ -550,6 +557,9 @@ async fn receive_capped(app: &S, body: axum::body::Body, file: &mut tokio::fs::F
         (code, Json(json!({"error": error}))).into_response()
     };
     let cut = |e: std::io::Error| failed(&LinkError::Failed(format!("the upload did not arrive whole: {e}")), None);
+    if body.size_hint().lower() > cap {
+        return Err(refused(crate::storage::NoRoom::TooLarge(cap)));
+    }
     let mut upload = app.st.upload_up_to(cap).map_err(refused)?;
     let mut stream = body.into_data_stream();
     while let Some(chunk) = stream.next().await {
@@ -613,7 +623,8 @@ async fn files_put(State(app): State<S>, admin: Admin, Path(device): Path<String
         super::restrict(&upload, 0o600);
         file.write_all(format!("{}\n", q.path).as_bytes()).await.map_err(|e| failed(&LinkError::Failed(e.to_string()), None))?;
         // the tablet checks its own free space; the server keeps its floor while the file passes through
-        receive_capped(&app, body, &mut file, u64::MAX, "").await
+        let most = format!("a file sent to the tablet is at most {} MB", super::files::LARGEST_FILE >> 20);
+        receive_capped(&app, body, &mut file, super::files::LARGEST_FILE, &most).await
     }
     .await;
     if let Err(r) = kept {
@@ -769,8 +780,8 @@ async fn os_install(State(app): State<S>, admin: Admin, Path(device): Path<Strin
     let kept = async {
         let mut file = tokio::fs::File::create(&upload).await.map_err(|e| failed(&LinkError::Failed(e.to_string()), None))?;
         super::restrict(&upload, 0o600);
-        let most = format!("an OS image is at most {} MB here", crate::storage::max_upload() >> 20);
-        receive_capped(&app, body, &mut file, crate::storage::max_upload(), &most).await
+        let most = format!("an OS image is at most {} MB", super::os::LARGEST_IMAGE >> 20);
+        receive_capped(&app, body, &mut file, super::os::LARGEST_IMAGE, &most).await
     }
     .await;
     if let Err(r) = kept {
@@ -789,7 +800,11 @@ async fn backups(State(app): State<S>, admin: Admin, Path(device): Path<String>)
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
-    Json(app.links.backup_list(&device, &admin.0.uid)).into_response()
+    let key = match account_key(&app, &admin) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    Json(app.links.backup_list(&device, &key)).into_response()
 }
 
 /// POST: a backup made now, on its own; the page follows it in the list.
@@ -797,8 +812,12 @@ async fn backup_make(State(app): State<S>, admin: Admin, Path(device): Path<Stri
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
-    match app.links.backup_start(&device, None, &admin.0.uid) {
-        Ok(()) => (StatusCode::ACCEPTED, Json(app.links.backup_list(&device, &admin.0.uid))).into_response(),
+    let key = match account_key(&app, &admin) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    match app.links.backup_start(&device, None, &key) {
+        Ok(()) => (StatusCode::ACCEPTED, Json(app.links.backup_list(&device, &key))).into_response(),
         Err(e) => failed(&e, None),
     }
 }
@@ -808,8 +827,12 @@ async fn backup_cancel(State(app): State<S>, admin: Admin, Path(device): Path<St
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
-    match app.links.backup_cancel(&device) {
-        Ok(()) => Json(app.links.backup_list(&device, &admin.0.uid)).into_response(),
+    let key = match account_key(&app, &admin) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    match app.links.backup_cancel(&device, &key) {
+        Ok(()) => Json(app.links.backup_list(&device, &key)).into_response(),
         Err(e) => failed(&e, None),
     }
 }
@@ -826,6 +849,10 @@ async fn backup_upload(State(app): State<S>, admin: Admin, Path(device): Path<St
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
+    let key = match account_key(&app, &admin) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
     if app.links.info(&device).filter(|i| i.linked).is_none() {
         return failed(&LinkError::NotLinked, None);
     }
@@ -841,10 +868,10 @@ async fn backup_upload(State(app): State<S>, admin: Admin, Path(device): Path<St
     if let Err(r) = kept {
         return r;
     }
-    let done = app.links.backup_import(&device, &q.file, &part.0, &admin.0.uid).await;
+    let done = app.links.backup_import(&device, &q.file, &part.0, &key).await;
     audit(&admin, "backup-upload", &device, if done.is_ok() { "ok" } else { "refused" });
     match done {
-        Ok(_) => Json(app.links.backup_list(&device, &admin.0.uid)).into_response(),
+        Ok(_) => Json(app.links.backup_list(&device, &key)).into_response(),
         Err(e) => failed(&e, None),
     }
 }
@@ -890,11 +917,15 @@ async fn backup_restore(State(app): State<S>, admin: Admin, Path((device, name))
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
+    let key = match account_key(&app, &admin) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
     if q.confirmed != "restore" {
         return failed(&LinkError::Refused("a restore writes over the tablet's documents and runs only once confirmed on its page".into()), None);
     }
-    match app.links.backup_start_confirmed(&device, Some(name), &admin.0.uid, q.tablet == "other") {
-        Ok(()) => (StatusCode::ACCEPTED, Json(app.links.backup_list(&device, &admin.0.uid))).into_response(),
+    match app.links.backup_start_confirmed(&device, Some(name), &key, q.tablet == "other") {
+        Ok(()) => (StatusCode::ACCEPTED, Json(app.links.backup_list(&device, &key))).into_response(),
         Err(e) => failed(&e, None),
     }
 }
@@ -910,10 +941,14 @@ async fn backup_download(State(app): State<S>, admin: Admin, Path((device, name)
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
+    let key = match account_key(&app, &admin) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
     if q.confirmed.as_deref() != Some("token") {
         return failed(&LinkError::Refused("it holds the tablet's cloud token: confirm to download it".into()), None);
     }
-    let Some(path) = app.links.backup_path(&device, &name, &admin.0.uid) else {
+    let Some(path) = app.links.backup_path(&device, &name, &key) else {
         return (StatusCode::NOT_FOUND, Json(json!({"error": "no such backup"}))).into_response();
     };
     let size = std::fs::metadata(&path).map(|m| m.len()).ok();
@@ -929,8 +964,12 @@ async fn backup_delete(State(app): State<S>, admin: Admin, Path((device, name)):
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
-    match app.links.backup_delete(&device, &name, &admin.0.uid) {
-        Ok(()) => Json(app.links.backup_list(&device, &admin.0.uid)).into_response(),
+    let key = match account_key(&app, &admin) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    match app.links.backup_delete(&device, &name, &key) {
+        Ok(()) => Json(app.links.backup_list(&device, &key)).into_response(),
         Err(e) => failed(&e, None),
     }
 }
@@ -1109,6 +1148,64 @@ async fn unlink(State(app): State<S>, admin: Admin, Path(device): Path<String>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each upload route to a tablet holds its own cap, and refuses at once a body whose stated length is over it: a
+    /// route's body limit would not hold a handler that streams the raw body.
+    #[tokio::test]
+    async fn each_upload_route_to_a_tablet_holds_its_cap() {
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+        use tower::ServiceExt;
+        /// A body that states a length and holds one byte.
+        struct Stated(u64, bool);
+        impl http_body::Body for Stated {
+            type Data = axum::body::Bytes;
+            type Error = std::convert::Infallible;
+            fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+                if self.1 {
+                    return Poll::Ready(None);
+                }
+                self.1 = true;
+                Poll::Ready(Some(Ok(http_body::Frame::data(axum::body::Bytes::from_static(b"x")))))
+            }
+            fn size_hint(&self) -> http_body::SizeHint {
+                http_body::SizeHint::with_exact(self.0)
+            }
+        }
+        let (_dir, st) = crate::storage::testutil::storage();
+        let app = crate::api::App::new(st.cfg.clone()).unwrap();
+        let device = "00000000-0000-4000-8000-000000000001";
+        app.db.device_paired("admin", device, "reMarkable").unwrap();
+        std::fs::create_dir_all(app.links.folder(device)).unwrap();
+        app.links.save(device, &LinkInfo { linked: true, board: "reMarkable Chiappa".into(), version: "3.20.0.1".into(), ..LinkInfo::default() }).unwrap();
+        let claims = crate::auth::WebUserClaims {
+            user_id: "admin".into(),
+            roles: vec![crate::auth::ADMIN_ROLE.into()],
+            aud: crate::auth::Audience::Many(vec![crate::auth::WEB_USAGE.into()]),
+            exp: chrono::Utc::now().timestamp() + 3600,
+            ..Default::default()
+        };
+        let token = crate::auth::sign(&claims, &app.cfg.jwt_secret_key).unwrap();
+        let send = |method: &str, uri: &str, length: u64| {
+            let request = axum::http::Request::builder().method(method).uri(uri).header("authorization", format!("Bearer {token}")).body(axum::body::Body::new(Stated(length, false))).unwrap();
+            routes().with_state(app.clone()).oneshot(request)
+        };
+        let routes_and_caps = [
+            ("PUT", format!("/ui/api/tablets/{device}/files?path=/home/root/x.pdf"), super::super::files::LARGEST_FILE, "a file sent to the tablet is at most 512 MB"),
+            ("PUT", format!("/ui/api/tablets/{device}/os/image?name=remarkable-production-image-3.30.0.1-chiappa-public.swu&confirmed=os-install"), super::super::os::LARGEST_IMAGE, "an OS image is at most 2048 MB"),
+            ("POST", format!("/ui/api/tablets/{device}/backups/upload?file=tablet-x.tar"), super::super::backup::BACKUP_UPLOAD_MAX, "a backup is at most 64 GB, more than a reMarkable holds"),
+        ];
+        for (method, uri, cap, said) in &routes_and_caps {
+            let r = send(method, uri, cap + 1).await.unwrap();
+            assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE, "{uri}");
+            let body = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["error"], *said, "{uri}");
+        }
+        // at its cap a file and a backup are taken in, and refused afterwards for what they are
+        for (method, uri, cap, _) in [&routes_and_caps[0], &routes_and_caps[2]] {
+            assert_ne!(send(method, uri, *cap).await.unwrap().status(), StatusCode::PAYLOAD_TOO_LARGE, "{uri}");
+        }
+    }
 
     /// The administrator's uploads to a tablet (a backup, a file, an OS image) stop at their cap and at the floor of
     /// free disk space, with a reason the page shows.

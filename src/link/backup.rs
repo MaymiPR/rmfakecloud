@@ -94,11 +94,14 @@ pub struct Job {
     pub cancellable: bool,
     #[serde(skip)]
     pub abort: Option<tokio::task::AbortHandle>,
+    /// The key of the account that started it: only that account sees it, its state and its error, and cancels it.
+    #[serde(skip)]
+    pub account: String,
 }
 
 impl Job {
     pub fn new(kind: &'static str) -> Job {
-        Job { kind, bytes: Arc::default(), done: 0, total: 0, started: chrono::Utc::now().to_rfc3339(), ended: String::new(), error: String::new(), step: 0, steps: 0, step_name: "", cancellable: false, abort: None }
+        Job { kind, bytes: Arc::default(), done: 0, total: 0, started: chrono::Utc::now().to_rfc3339(), ended: String::new(), error: String::new(), step: 0, steps: 0, step_name: "", cancellable: false, abort: None, account: String::new() }
     }
 }
 
@@ -133,6 +136,11 @@ pub fn uploaded_name(file: &str) -> Option<String> {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupOwner {
+    /// The account's own key (`Db::account_key`), which a rename keeps and a deleted account takes with it.
+    #[serde(default)]
+    pub account_key: String,
+    /// The account's name, as records before keys held it; read once to find its key, then dropped.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub account: String,
     #[serde(default)]
     pub host_key: String,
@@ -315,19 +323,22 @@ impl Links {
         serde_json::from_slice(&std::fs::read(self.owner_file(device, name)).ok()?).ok()
     }
 
-    /// Records the backup `name` as `account`'s, from the tablet linked now (its pinned host key).
+    /// Records the backup `name` as the account's whose key is `account`, from the tablet linked now (its pinned host
+    /// key), or with the host key it was recorded with before.
     fn record_owner(&self, device: &str, name: &str, account: &str) -> Result<(), LinkError> {
-        let host_key = self.info(device).filter(|i| i.linked).map(|i| i.host_key).unwrap_or_default();
-        let record = BackupOwner { account: account.to_string(), host_key };
+        let pinned = self.info(device).filter(|i| i.linked).map(|i| i.host_key).unwrap_or_default();
+        let host_key = self.backup_owner(device, name).map(|r| r.host_key).filter(|k| !k.is_empty()).unwrap_or(pinned);
+        let record = BackupOwner { account_key: account.to_string(), account: String::new(), host_key };
         let path = self.owner_file(device, name);
         std::fs::write(&path, serde_json::to_vec(&record).unwrap_or_default()).map_err(|e| LinkError::Failed(format!("cannot keep the backup: {e}")))?;
         restrict(&path, 0o600);
         Ok(())
     }
 
-    /// The backup `name` is `account`'s: its record names the account. A backup with no record is no one's.
+    /// The backup `name` is the account's whose key is `account`: its record holds the key. A backup with no record,
+    /// or a record without a key, is no one's.
     pub fn backup_owned(&self, device: &str, name: &str, account: &str) -> bool {
-        !account.is_empty() && self.backup_owner(device, name).is_some_and(|r| r.account == account)
+        !account.is_empty() && self.backup_owner(device, name).is_some_and(|r| r.account_key == account)
     }
 
     /// The backup `name` came from another tablet than the one linked now under this id: the one before a reset or
@@ -337,30 +348,56 @@ impl Links {
         self.backup_owner(device, name).is_some_and(|r| !pinned.is_empty() && !r.host_key.is_empty() && r.host_key != pinned)
     }
 
-    /// Records the backups kept before records as the account that owns their tablet today: the one account that
-    /// paired it, or for a link not paired yet the account that made it. Backups whose tablet has no single owner
-    /// stay without a record, which no account can reach.
-    pub fn adopt_backups(&self, owners: impl Fn(&str) -> Vec<String>) {
+    /// The backups no account owns: kept before records, or recorded by an account's name before keys. Each as its
+    /// device, its name and the account name its record held, if any.
+    pub fn unowned_backups(&self) -> Vec<(String, String, String)> {
+        let mut out = Vec::new();
         let devices: Vec<String> = std::fs::read_dir(&self.dir).map(|d| d.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default();
         for device in devices.into_iter().filter(|d| valid_device(d)) {
-            let names: Vec<String> = std::fs::read_dir(self.backups(&device))
+            let mut names: Vec<String> = std::fs::read_dir(self.backups(&device))
                 .map(|d| d.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| backup_name(n)).collect())
                 .unwrap_or_default();
-            let unrecorded: Vec<String> = names.into_iter().filter(|n| !self.owner_file(&device, n).exists()).collect();
-            if unrecorded.is_empty() {
-                continue;
-            }
-            let accounts = if device.starts_with("new-") { self.info(&device).map(|i| vec![i.owner]).unwrap_or_default() } else { owners(&device) };
-            match accounts.as_slice() {
-                [account] if !account.is_empty() => {
-                    for n in &unrecorded {
-                        match self.record_owner(&device, n, account) {
-                            Ok(()) => tracing::info!(target: "audit", "tablet link: backup {n} of device {device} recorded as {account}'s"),
-                            Err(e) => tracing::error!("tablet link: backup {n} of device {device}: {e}"),
-                        }
-                    }
+            names.sort();
+            for n in names {
+                let record = self.backup_owner(&device, &n).unwrap_or_default();
+                if record.account_key.is_empty() {
+                    out.push((device.clone(), n, record.account));
                 }
-                _ => tracing::warn!("tablet link: {} backups of device {device} have no single owner today and stay unreachable", unrecorded.len()),
+            }
+        }
+        out
+    }
+
+    /// Gives the backups of `device` that no account owns to the account whose key is `account`, as the server's
+    /// administrator assigns them on the host. Returns their names.
+    pub fn assign_backups(&self, device: &str, account: &str) -> Result<Vec<String>, LinkError> {
+        if account.is_empty() || !valid_device(device) {
+            return Err(LinkError::Refused("no such account or device".into()));
+        }
+        let mut given = Vec::new();
+        for (_, name, _) in self.unowned_backups().into_iter().filter(|(d, _, _)| d == device) {
+            self.record_owner(device, &name, account)?;
+            tracing::info!(target: "audit", "tablet link: backup {name} of device {device} assigned to an account by the administrator");
+            given.push(name);
+        }
+        Ok(given)
+    }
+
+    /// At start: the backups no account owns get one where that is certain, and stay unreachable where it is not.
+    /// A record that held an account's name gets that account's key (`key_of`, which follows a rename and finds
+    /// nothing for an account deleted since). The rest go to the server's one account when it has only one (`sole`);
+    /// with more, they wait for the administrator's `backups assign`, and the log says which.
+    pub fn settle_backups(&self, sole: Option<&str>, key_of: impl Fn(&str) -> Option<String>) {
+        for (device, name, was) in self.unowned_backups() {
+            let key = Some(was.as_str()).filter(|w| !w.is_empty()).and_then(&key_of).or_else(|| sole.map(str::to_string)).filter(|k| !k.is_empty());
+            match key {
+                Some(key) => match self.record_owner(&device, &name, &key) {
+                    Ok(()) => tracing::info!(target: "audit", "tablet link: backup {name} of device {device} recorded for its account"),
+                    Err(e) => tracing::error!("tablet link: backup {name} of device {device}: {e}"),
+                },
+                None => tracing::warn!(
+                    "tablet link: backup {name} of device {device} has no owner and no page shows it; the administrator gives it to an account with: rmfakecloud-rs backups assign {device} <account>"
+                ),
             }
         }
     }
@@ -376,7 +413,7 @@ impl Links {
             .unwrap_or_default();
         list.sort();
         list.reverse();
-        let job = self.jobs.lock().unwrap().get(device).filter(|j| j.kind != "os-install").cloned().map(|mut j| {
+        let job = self.jobs.lock().unwrap().get(device).filter(|j| j.kind != "os-install" && !account.is_empty() && j.account == account).cloned().map(|mut j| {
             j.done = j.bytes.load(Ordering::Relaxed);
             j
         });
@@ -402,9 +439,10 @@ impl Links {
 
     /// The running backup, or put back still being sent, cancelled: its task is stopped, which lets the tablet go
     /// and removes what it left here; a put back the tablet has whole runs to its end.
-    pub fn backup_cancel(&self, device: &str) -> Result<(), LinkError> {
+    /// Only the account that started it (its key, `account`) cancels it.
+    pub fn backup_cancel(&self, device: &str, account: &str) -> Result<(), LinkError> {
         let mut jobs = self.jobs.lock().unwrap();
-        let Some(j) = jobs.get_mut(device).filter(|j| j.kind != "os-install" && j.ended.is_empty()) else {
+        let Some(j) = jobs.get_mut(device).filter(|j| j.kind != "os-install" && j.ended.is_empty() && !account.is_empty() && j.account == account) else {
             return Err(LinkError::Refused("no backup or put back runs".into()));
         };
         if !j.cancellable {
@@ -515,6 +553,7 @@ impl Links {
         }
         let kind = if restore.is_some() { "restore" } else { "backup" };
         let mut job = Job::new(kind);
+        job.account = account.to_string();
         job.steps = (if restore.is_some() { RESTORE_STEPS.len() } else { BACKUP_STEPS.len() }) as u32;
         job.cancellable = true;
         let bytes = job.bytes.clone();
