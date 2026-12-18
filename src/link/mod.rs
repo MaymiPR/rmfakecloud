@@ -41,7 +41,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 60;
+pub const DISPATCHER_VERSION: u32 = 62;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -82,8 +82,11 @@ pub const DISPATCHER_VERSION: u32 = 60;
 /// folder where its sidebar entry opens it, and 59 starts the interface without the mods, builds the hash table again,
 /// runs xovi's debug start, sets the sleep screen, runs Vellum's reenable and uninstall, and says whether Tailscale
 /// SSH is on, and 60 names the sleep screen's copy of the settings as the other copies are, keeps the five newest,
-/// and puts the old picture back when the settings are not written.
-pub const CURRENT_DISPATCHER: u32 = 60;
+/// and puts the old picture back when the settings are not written, and 61 runs Vellum in its own unit, keeps what it
+/// had and takes an action back that installed another version than planned or left the interface unsettled, and
+/// says Vellum's sources and keys, and 62 checks its key's tag first and every action's words in their exact form
+/// before the lock, so a word it does not take starts no recovery.
+pub const CURRENT_DISPATCHER: u32 = 62;
 
 /// From dispatcher 58 the link moves rMPaprika's AppLoad copy aside (`client-remove rmpaprika/appload`).
 pub const SIDEBAR_ONLY_DISPATCHER: u32 = 58;
@@ -96,6 +99,10 @@ const HASHTAB_LIMIT: Duration = Duration::from_secs(960);
 /// The picture the tablet shows asleep, and the most it may be.
 pub const SLEEP_SCREEN: &str = "/home/root/.homecloud/sleep-screen.png";
 pub const SLEEP_SCREEN_LARGEST: usize = 8 * 1024 * 1024;
+
+/// From dispatcher 61 Vellum's actions take a planned version, are taken back when they fail it, and run in their
+/// own unit, whose output `vellum-log` reads; `vellum-state` says the sources, the keys' sums, `stale=` and the snapshot.
+pub const VELLUM_TRIAL_DISPATCHER: u32 = 61;
 
 /// From dispatcher 45 the dispatcher replaces itself with a newer one sent over the link's key (`dispatcher-put`).
 pub const DISPATCHER_PUT: u32 = 45;
@@ -963,26 +970,49 @@ async fn resolve(address: &str) -> Result<SocketAddr, LinkError> {
 
 /// How long a Connect that finds no tablet takes, whatever the reason: longer than a lookup and a connection take to
 /// fail, so a closed port, silence, a failed lookup and another device answer alike.
-const PROBE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 10 });
+const PROBE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
 /// How long a tablet not linked yet keeps the host key its first Connect saw against another answering.
 const CANDIDATE_KEPT: Duration = Duration::from_secs(600);
 
-/// A first contact's network part: the name looked up, the address counted against the tries, the host key read, and
-/// whether the root password may go there (with how far the home check went). Every failure but a locked tablet and
-/// too many tries is [`LinkError::NoTablet`].
-async fn first_contact(address: &str) -> Result<(String, bool, String), LinkError> {
+#[cfg(test)]
+thread_local! {
+    /// The tests' stand-ins all listen on the loopback address, which the rules take as USB: this makes it off the
+    /// home network instead.
+    pub(crate) static OFF_HOME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the root password may go to `ip`, judged before any connection: this server would reach it from its own
+/// USB network, or it is on the home network (`home::home_check`).
+fn password_may_go(ip: IpAddr) -> bool {
+    #[cfg(test)]
+    if OFF_HOME.with(|o| o.get()) {
+        return false;
+    }
+    tailnet::route_from(ip).is_some_and(usb_local) || home::home_check(ip).is_ok()
+}
+
+/// A first contact's network part: the name looked up, the address counted against the tries and judged by the
+/// network rule, then, only where the password may go or a linked tablet's pinned key is checked, a connection for
+/// the host key. Off the home network nothing is connected to and no key is read: the command's secret proves the
+/// tablet later. Returns the host key read (if any), whether the password may go there, and how far the home check
+/// went. Every failure but a locked tablet on the home network and too many tries is [`LinkError::NoTablet`].
+async fn first_contact(address: &str, pinned: Option<&PublicKey>) -> Result<(Option<String>, bool, String), LinkError> {
     let addr = resolve(address).await.map_err(|_| LinkError::NoTablet)?;
     address_tries_left(addr.ip())?;
-    let conn = Conn::open(addr, None).await.map_err(|e| match e {
-        LinkError::Locked => e,
+    let may = password_may_go(addr.ip());
+    if !may && pinned.is_none() {
+        return Ok((None, false, String::new()));
+    }
+    let conn = Conn::open(addr, pinned).await.map_err(|e| match e {
+        LinkError::Locked | LinkError::HostKeyChanged if may => e,
         _ => LinkError::NoTablet,
     })?;
     let host_key = conn.host_key.to_openssh().map_err(|_| LinkError::NoTablet);
-    let password = conn.password_here();
+    let password = may && conn.password_here();
     let usb = conn.local.is_some_and(|l| usb_local(l.ip()));
     conn.close().await;
     let home = if password && !usb { home::home_check(addr.ip()).map(|c| c.name().to_string()).unwrap_or_default() } else { String::new() };
-    Ok((host_key?, password, home))
+    Ok((Some(host_key?), password, home))
 }
 
 // ---------------------------------------------------------------- the SSH connection
@@ -1521,6 +1551,9 @@ pub struct Links {
     pub(crate) jobs: Mutex<std::collections::HashMap<String, backup::Job>>,
     /// the tablets an action runs on now: one action at a time on each, a second one is refused at once
     busy: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The free space tests pretend the data disk has, one reading after another; the last stays.
+    #[cfg(test)]
+    pub fake_free: std::sync::Mutex<Vec<u64>>,
 }
 
 /// A tablet held for one action; let go when it is dropped, whatever way the action ends.
@@ -1554,7 +1587,14 @@ fn restrict(_: &Path, _: u32) {}
 
 impl Links {
     pub fn new(data_dir: &Path) -> Links {
-        Links { dir: data_dir.join("tablets"), anyway: false, jobs: Mutex::default(), busy: std::sync::Mutex::new(std::collections::HashSet::new()) }
+        Links {
+            dir: data_dir.join("tablets"),
+            anyway: false,
+            jobs: Mutex::default(),
+            busy: std::sync::Mutex::new(std::collections::HashSet::new()),
+            #[cfg(test)]
+            fake_free: std::sync::Mutex::new(Vec::new()),
+        }
     }
 
     /// Holds the tablet for one action, or refuses at once when another runs on it.
@@ -1732,27 +1772,23 @@ impl Links {
             if !private(ip) {
                 return Err(LinkError::NotPrivate);
             }
+            // the tests' stand-in tablets listen on the loopback address
+            if (ip.is_loopback() || ip.is_unspecified()) && !cfg!(test) {
+                return Err(LinkError::Refused("that is this server's own address: type the tablet's address".into()));
+            }
         }
-        // a failed lookup, a closed port, silence and another device's SSH are one answer, given after one fixed wait:
-        // the form says nothing, by its words or its time, about what else is on the network
-        let began = tokio::time::Instant::now();
-        let reached = tokio::time::timeout(PROBE_WAIT, first_contact(address)).await.unwrap_or(Err(LinkError::NoTablet));
-        let (host_key, password, home) = match reached {
-            Ok(r) => r,
-            Err(e) => {
-                tokio::time::sleep_until(began + PROBE_WAIT).await;
-                return Err(e);
-            }
-        };
-        self.key(device)?;
+        // a failed lookup, a closed port, silence, another device's SSH and a tablet that answers are all answered after
+        // one fixed wait: the form says nothing by its time about what is on the network
         let old = self.info(device).unwrap_or_default();
-        let same = old.host_key.split_whitespace().take(2).eq(host_key.split_whitespace().take(2));
-        // a linked tablet stays linked: the same host key answering changes only its address, and another one is not
+        let pin = if old.linked && !old.host_key.is_empty() { Some(Self::pinned(&old)?) } else { None };
+        let began = tokio::time::Instant::now();
+        let reached = tokio::time::timeout(PROBE_WAIT, first_contact(address, pin.as_ref())).await.unwrap_or(Err(LinkError::NoTablet));
+        tokio::time::sleep_until(began + PROBE_WAIT).await;
+        let (host_key, password, home) = reached?;
+        self.key(device)?;
+        // a linked tablet stays linked: its pinned key answering changes only its address, and another one is not
         // taken (Forget this tablet first, on purpose)
-        if old.linked && !old.host_key.is_empty() {
-            if !same {
-                return Err(LinkError::HostKeyChanged);
-            }
+        if pin.is_some() {
             let mut info = old;
             info.address = address.trim().to_string();
             self.save(device, &info)?;
@@ -1760,12 +1796,23 @@ impl Links {
             info.home = home;
             return Ok(info);
         }
+        // off the home network no key was read: the command's secret proves the tablet at its first answer. A key a
+        // Connect on the home network kept a few minutes ago stays, with its secret: the proof is then checked
+        // against it
+        let window = !old.host_key.is_empty() && self.age(device).is_some_and(|a| a < CANDIDATE_KEPT);
+        if host_key.is_none() && window {
+            let mut info = old;
+            info.address = address.trim().to_string();
+            self.save(device, &info)?;
+            return Ok(info);
+        }
+        let host_key = host_key.unwrap_or_default();
         // a tablet not linked yet keeps the key its first Connect saw for a while: another key answering then is said,
-        // with both fingerprints where the address passed the network rule, and replaces nothing
-        if !old.host_key.is_empty() && !same && self.age(device).is_some_and(|a| a < CANDIDATE_KEPT) {
-            let shown = |k: &str| if password { fingerprint(k) } else { String::new() };
+        // with both fingerprints, and replaces nothing
+        let same = old.host_key.split_whitespace().take(2).eq(host_key.split_whitespace().take(2));
+        if window && !host_key.is_empty() && !same {
             tracing::info!(target: "audit", "tablet link: device {device}: a new Connect answered with another host key than the first");
-            return Err(LinkError::CandidateChanged { first: shown(&old.host_key), now: shown(&host_key) });
+            return Err(LinkError::CandidateChanged { first: fingerprint(&old.host_key), now: fingerprint(&host_key) });
         }
         // a link made before pairing keeps who made it and its tag; the key that answered is only a candidate until
         // the tablet proves it with the paste command's secret, or the root password is given over USB or at home
@@ -1789,12 +1836,15 @@ impl Links {
         if port != 22 && !cfg!(test) {
             return Err(LinkError::Refused("type the tablet's Tailscale name or address, without a port".into()));
         }
-        let found: Vec<SocketAddr> = tokio::time::timeout(CONNECT, tokio::net::lookup_host((host.as_str(), port)))
-            .await
-            .map_err(|_| LinkError::NoTablet)?
-            .map_err(|_| LinkError::NoTablet)?
-            .collect();
-        if found.is_empty() || !found.iter().all(|a| tailscale(a.ip()) || cfg!(test) && a.ip().is_loopback()) {
+        // the name is the owner's own input: one that does not resolve here is said as such, apart from nothing answering
+        let found: Vec<SocketAddr> = match tokio::time::timeout(CONNECT, tokio::net::lookup_host((host.as_str(), port))).await {
+            Ok(Ok(found)) => found.collect(),
+            _ => Vec::new(),
+        };
+        if found.is_empty() {
+            return Err(LinkError::Refused(not_resolved(&host)));
+        }
+        if !found.iter().all(|a| tailscale(a.ip()) || cfg!(test) && a.ip().is_loopback()) {
             return Err(LinkError::Refused("that is not a Tailscale address (100.64.0.0/10) or a tailnet name".into()));
         }
         // 100.64.0.0/10 is also a carrier's shared address space: a node there is taken only from a server on a tailnet
@@ -1895,6 +1945,11 @@ impl Links {
                 conn.close().await;
                 return Err(e);
             }
+            // the network rule before anything is asked: off the home network nothing tells what answered
+            if !conn.password_here() {
+                conn.close().await;
+                return Err(LinkError::Refused(PASSWORD_NOT_HERE.into()));
+            }
             // nothing secret first: root's login methods, asked with "none"
             if let Err(e) = conn.looks_like_a_remarkable().await {
                 conn.close().await;
@@ -1957,6 +2012,53 @@ impl Links {
         self.check_held(device).await
     }
 
+    /// A tablet not proven yet, at the first Check after the command: counted against the tries of its address,
+    /// answered after the same fixed wait as Connect, and every failure is one answer, so a Check says no more about
+    /// the network than a Connect does.
+    async fn first_answer(&self, device: &str, info: &mut LinkInfo, key: &PrivateKey) -> Result<Conn, LinkError> {
+        let began = tokio::time::Instant::now();
+        let tried = tokio::time::timeout(PROBE_WAIT, self.prove(device, info, key)).await.unwrap_or(Err(LinkError::NoTablet));
+        tokio::time::sleep_until(began + PROBE_WAIT).await;
+        tried.map_err(|e| match e {
+            LinkError::Refused(w) if w.starts_with("too many tries") => LinkError::Refused(w),
+            _ => LinkError::Refused(NOT_PROVEN.into()),
+        })
+    }
+
+    /// The tablet that answers gives back the sha256 of the secret the paste command left: then, and only then, the
+    /// key it answered with is trusted. Without a secret to prove nothing is connected to; a wrong answer pins nothing
+    /// and forgets the secret.
+    async fn prove(&self, device: &str, info: &mut LinkInfo, key: &PrivateKey) -> Result<Conn, LinkError> {
+        if info.proof.is_empty() {
+            return Err(LinkError::NoTablet);
+        }
+        let addr = resolve(&info.address).await?;
+        address_tries_left(addr.ip())?;
+        // a Connect on the home network kept the key that answered; off it, none, and the proof decides
+        let pin = if info.host_key.is_empty() { None } else { Some(Self::pinned(info)?) };
+        let mut conn = Conn::open(addr, pin.as_ref()).await?;
+        if let Err(e) = conn.key(key).await {
+            conn.close().await;
+            return Err(e);
+        }
+        let said = conn.run("proof", b"").await;
+        let want = format!("homecloud-link proof {}", proxy::sha256(format!("{}\n", info.proof).as_bytes()));
+        if !said.as_ref().is_ok_and(|o| o.code == Some(0) && o.stdout.trim() == want) {
+            conn.close().await;
+            info.host_key.clear();
+            info.proof.clear();
+            self.save(device, info)?;
+            tracing::info!(target: "audit", "tablet link: device {device}: the first answer did not prove the tablet; nothing pinned");
+            return Err(LinkError::Refused(NOT_PROVEN.into()));
+        }
+        info.proven = true;
+        info.proof.clear();
+        if info.host_key.is_empty() {
+            info.host_key = conn.host_key.to_openssh().map_err(|e| LinkError::Failed(e.to_string()))?;
+        }
+        Ok(conn)
+    }
+
     /// Checks the link with the key alone: the dispatcher answers, and the key runs nothing else.
     pub async fn check(&self, device: &str) -> Result<LinkInfo, LinkError> {
         let _held = self.hold(device)?;
@@ -1966,25 +2068,14 @@ impl Links {
     async fn check_held(&self, device: &str) -> Result<LinkInfo, LinkError> {
         let mut info = self.info(device).ok_or(LinkError::NotLinked)?;
         let key = self.key(device)?;
-        let mut conn = Self::reach(&info).await?;
-        conn.key(&key).await?;
-        // a key not proven yet is proven first, before anything else is asked or sent: the tablet gives back the
-        // sha256 of the secret the paste command left; another answer pins nothing
-        if !info.linked && !info.proven {
-            let said = conn.run("proof", b"").await;
-            let want = format!("homecloud-link proof {}", proxy::sha256(format!("{}\n", info.proof).as_bytes()));
-            let proven = !info.proof.is_empty() && said.as_ref().is_ok_and(|o| o.code == Some(0) && o.stdout.trim() == want);
-            if !proven {
-                conn.close().await;
-                info.host_key.clear();
-                info.proof.clear();
-                self.save(device, &info)?;
-                tracing::info!(target: "audit", "tablet link: device {device}: the first answer did not prove the tablet; nothing pinned");
-                return Err(LinkError::Refused("the tablet did not answer with the command's secret, so nothing was linked: connect again and run the new command on the tablet".into()));
-            }
-            info.proven = true;
-            info.proof.clear();
-        }
+        // a key not proven yet is proven first, before anything else is asked or sent
+        let mut conn = if !info.linked && !info.proven {
+            self.first_answer(device, &mut info, &key).await?
+        } else {
+            let mut conn = Self::reach(&info).await?;
+            conn.key(&key).await?;
+            conn
+        };
         let (version, dispatcher, board) = match status(&mut conn).await {
             Ok(v) => v,
             Err(e) => {
@@ -2054,14 +2145,21 @@ impl Links {
     // the package manager (src/mods/) calls it; until it lands, only the tests do
     #[allow(dead_code)]
     pub async fn vellum(&self, device: &str, action: &str, arg: &str) -> Result<Output, LinkError> {
-        let named = !arg.is_empty()
-            && arg.len() <= 64
-            && arg.as_bytes()[0].is_ascii_alphanumeric()
-            && arg.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b));
+        self.vellum_planned(device, action, arg, "").await
+    }
+
+    /// [`Links::vellum`] with the version the server planned for vellum-add or vellum-upgrade of one package (from
+    /// dispatcher 61): another version installed is taken back on the tablet (`code=7`). vellum-log reads the last
+    /// run's output and whether it still goes.
+    #[allow(dead_code)]
+    pub async fn vellum_planned(&self, device: &str, action: &str, arg: &str, version: &str) -> Result<Output, LinkError> {
+        let word = |w: &str| !w.is_empty() && w.len() <= 64 && w.as_bytes()[0].is_ascii_alphanumeric() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b));
+        let named = word(arg);
+        let planned = version.is_empty() || (word(version) && matches!(action, "vellum-add" | "vellum-upgrade") && arg != "all");
         let writes = match action {
-            "vellum-state" if arg.is_empty() => false,
-            "vellum-add" | "vellum-del" if named && arg != "all" => true,
-            "vellum-upgrade" if named => true,
+            "vellum-state" | "vellum-log" if arg.is_empty() && version.is_empty() => false,
+            "vellum-add" | "vellum-del" if named && arg != "all" && planned => true,
+            "vellum-upgrade" if named && planned => true,
             _ => return Err(LinkError::Refused("not a Vellum action of the link".into())),
         };
         let _held = self.hold(device)?;
@@ -2070,19 +2168,23 @@ impl Links {
         let mut conn = Self::reach(&info).await?;
         conn.key(&key).await?;
         let result = async {
-            let (version, dispatcher, _) = status(&mut conn).await?;
+            let (software, dispatcher, _) = status(&mut conn).await?;
             if dispatcher < VELLUM_DISPATCHER {
                 return Err(LinkError::Outdated);
             }
-            if !tested(&version) {
-                return Err(LinkError::Untested(version));
+            if !tested(&software) {
+                return Err(LinkError::Untested(software));
+            }
+            if (!version.is_empty() || action == "vellum-log") && dispatcher < VELLUM_TRIAL_DISPATCHER {
+                return Err(LinkError::Outdated);
             }
             if !writes {
-                return conn.run_for("vellum-state", b"", VELLUM_READ).await;
+                return conn.run_for(action, b"", VELLUM_READ).await;
             }
             // a recipe's hooks may stop and start the interface: not while it fails by itself
             steady(&mut conn).await?;
-            let out = conn.run_for(&format!("{action} {arg}"), b"", VELLUM_WRITE).await?;
+            let command = if version.is_empty() { format!("{action} {arg}") } else { format!("{action} {arg} {version}") };
+            let out = conn.run_for(&command, b"", VELLUM_WRITE).await?;
             let last = out.stdout.lines().rev().find(|l| l.starts_with("homecloud-link vellum ")).unwrap_or("");
             let ok = out.code == Some(0) && last.split_whitespace().any(|w| w == "code=0");
             tracing::info!(target: "audit", "tablet link: {action} {arg} of device {device}: {}", if ok { "ok" } else { "failed" });
@@ -2983,6 +3085,9 @@ pub fn usb_network() -> bool {
     socket.connect((USB_ADDRESS, 22)).is_ok() && socket.local_addr().is_ok_and(|l| usb_local(l.ip()) && !l.ip().is_loopback())
 }
 
+/// The one answer of a Check before the tablet proved itself, whatever went wrong.
+pub const NOT_PROVEN: &str = "the tablet did not give back the command's secret, so nothing was linked: run the command on the tablet, then choose Check link; if it ran and this repeats, choose Back and Connect for a new command";
+
 /// Why the root password is not sent, and what to do instead.
 pub const PASSWORD_NOT_HERE: &str = "this server is not on the tablet's home network or cabled to it, so the root password is not sent: link over Tailscale, cable the tablet to this server's machine, or run the command";
 /// How Tailscale SSH says who it is.
@@ -2990,6 +3095,11 @@ const TAILSCALE_SSH: &str = "SSH-2.0-Tailscale";
 /// What a Tailscale node is asked before the link writes anything there: its model, and that xochitl and root's home
 /// are there. Read only.
 pub(crate) const NODE_CHECK: &str = "tr -d '\\000' < /proc/device-tree/model 2>/dev/null; echo; test -x /usr/bin/xochitl && test -d /home/root && echo homecloud-xochitl";
+
+/// Why a Tailscale name was not linked when it does not resolve on this server.
+pub fn not_resolved(host: &str) -> String {
+    format!("{host} does not resolve on this server: check the full name in the Tailscale admin console (it ends in .ts.net); if it is right, this server (in a container, say) does not use your tailnet's names, so link over the home network, USB or the command")
+}
 
 /// Whether a node's answer to [`NODE_CHECK`] is a reMarkable's: a reMarkable model, xochitl and root's home.
 pub fn remarkable_node(said: &str) -> bool {

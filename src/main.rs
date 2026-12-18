@@ -91,6 +91,7 @@ async fn run(cfg: Arc<config::Config>) -> Result<()> {
         _ => None,
     };
     let app = api::App::new(cfg.clone())?;
+    api::sweep_temp_files(&app.st);
     search::start(app.st.clone(), app.db.clone(), cfg.clone(), &app.events, app.hub.clone());
     app.obsidian.start(&app.events);
     app.paprika.start();
@@ -103,7 +104,11 @@ async fn run(cfg: Arc<config::Config>) -> Result<()> {
         m.alpn_protocols.clear();
         Arc::new(m)
     });
-    if let Err(e) = app.mqtt.clone().listen(cfg.mqtt_address(mqtt_tls.is_some()), &cfg.mqtt_port, mqtt_tls).await {
+    let mqtt_address = cfg.mqtt_address(mqtt_tls.is_some());
+    if let Some(w) = mqtt::loopback_warning(mqtt_tls.is_some(), mqtt_address) {
+        tracing::warn!("{w}");
+    }
+    if let Err(e) = app.mqtt.clone().listen(mqtt_address, &cfg.mqtt_port, mqtt_tls).await {
         tracing::error!("Failed to start MQTT broker: {e}");
     }
 
@@ -117,28 +122,133 @@ async fn run(cfg: Arc<config::Config>) -> Result<()> {
         shutdown_signal().await;
         h.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
     });
-    serve(api::router(app), addr, tls, handle, HEADER_READ_TIMEOUT).await.with_context(|| format!("cannot serve on {addr}"))?;
+    let limits = Limits { max_connections: cfg.max_connections, ..Limits::default() };
+    serve(api::router(app), addr, tls, handle, limits).await.with_context(|| format!("cannot serve on {addr}"))?;
     tracing::info!("Stopped");
     Ok(())
 }
 
-/// How long a client has to send a request's headers. A connection that sends them slower is closed; a request's
-/// body, a download and a websocket have no limit here.
-const HEADER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// What one connection may hold the server to. A request's body, a download and a websocket have no time limit:
+/// an upload over a slow link takes as long as it takes.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    /// How long a client has to send a request's headers over HTTP/1; a slower one is closed.
+    header_read: std::time::Duration,
+    /// How often HTTP/2 asks a quiet connection for a ping, and how long it waits for the answer before it closes it.
+    ping_every: std::time::Duration,
+    ping_answer: std::time::Duration,
+    /// Requests at once on one HTTP/2 connection.
+    streams: u32,
+    /// The most header bytes of one HTTP/2 request.
+    header_list: u32,
+    /// Connections open at once on the listener; one past it is closed at once.
+    max_connections: usize,
+}
 
-/// Serves the router on `addr`, with TLS when given, until `handle` shuts it down. hyper applies its header read
-/// timeout only with a timer, which neither `axum::serve` nor axum-server gives it.
-async fn serve(router: axum::Router, addr: SocketAddr, tls: Option<Arc<rustls::ServerConfig>>, handle: axum_server::Handle, header_read: std::time::Duration) -> std::io::Result<()> {
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            header_read: std::time::Duration::from_secs(30),
+            ping_every: std::time::Duration::from_secs(60),
+            ping_answer: std::time::Duration::from_secs(20),
+            streams: 128,
+            header_list: 64 << 10,
+            max_connections: config::DEFAULT_MAX_CONNECTIONS,
+        }
+    }
+}
+
+/// Holds one of the listener's connection slots for as long as the connection is open.
+struct Held<T> {
+    inner: T,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl<T: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Held<T> {
+    fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<T: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Held<T> {
+    fn poll_write(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+    fn poll_write_vectored(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, bufs: &[std::io::IoSlice<'_>]) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+    }
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+}
+
+/// Takes a connection only while a slot is free, before anything else (TLS) is done with it.
+#[derive(Clone)]
+struct Capped {
+    slots: Arc<tokio::sync::Semaphore>,
+    /// when the last refusal was logged, in seconds since the start, so a flood logs once a minute
+    logged: Arc<std::sync::atomic::AtomicU64>,
+    started: std::time::Instant,
+}
+
+impl Capped {
+    fn new(max: usize) -> Self {
+        Capped { slots: Arc::new(tokio::sync::Semaphore::new(max)), logged: Arc::new(std::sync::atomic::AtomicU64::new(0)), started: std::time::Instant::now() }
+    }
+}
+
+impl<I, S> axum_server::accept::Accept<I, S> for Capped {
+    type Stream = Held<I>;
+    type Service = S;
+    type Future = std::future::Ready<std::io::Result<(Held<I>, S)>>;
+
+    fn accept(&self, stream: I, service: S) -> Self::Future {
+        match self.slots.clone().try_acquire_owned() {
+            Ok(slot) => std::future::ready(Ok((Held { inner: stream, _slot: slot }, service))),
+            Err(_) => {
+                let now = self.started.elapsed().as_secs() + 60;
+                let last = self.logged.load(std::sync::atomic::Ordering::Relaxed);
+                if now >= last + 60 && self.logged.compare_exchange(last, now, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed).is_ok() {
+                    tracing::warn!("a connection was closed: RM_MAX_CONNECTIONS are open");
+                }
+                std::future::ready(Err(std::io::Error::other("too many connections")))
+            }
+        }
+    }
+}
+
+/// Serves the router on `addr`, with TLS when given, until `handle` shuts it down. hyper applies its timeouts only with
+/// a timer, which neither `axum::serve` nor axum-server gives it. HTTP/2 (over TLS, or a client that starts it on
+/// plain HTTP) has no header read timeout: it pings a quiet connection and caps its streams and header bytes instead.
+async fn serve(router: axum::Router, addr: SocketAddr, tls: Option<Arc<rustls::ServerConfig>>, handle: axum_server::Handle, limits: Limits) -> std::io::Result<()> {
+    use hyper_util::rt::TokioTimer;
     let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    let capped = Capped::new(limits.max_connections);
+    let set = |b: &mut hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>| {
+        b.http1().timer(TokioTimer::new()).header_read_timeout(limits.header_read);
+        b.http2()
+            .timer(TokioTimer::new())
+            .keep_alive_interval(limits.ping_every)
+            .keep_alive_timeout(limits.ping_answer)
+            .max_concurrent_streams(limits.streams)
+            .max_header_list_size(limits.header_list);
+    };
     match tls {
         Some(tls) => {
-            let mut server = axum_server::bind_rustls(addr, axum_server::tls_rustls::RustlsConfig::from_config(tls)).handle(handle);
-            server.http_builder().http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(header_read);
+            let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(axum_server::tls_rustls::RustlsConfig::from_config(tls)).acceptor(capped);
+            let mut server = axum_server::bind(addr).acceptor(acceptor).handle(handle);
+            set(server.http_builder());
             server.serve(service).await
         }
         None => {
-            let mut server = axum_server::bind(addr).handle(handle);
-            server.http_builder().http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(header_read);
+            let mut server = axum_server::bind(addr).acceptor(capped).handle(handle);
+            set(server.http_builder());
             server.serve(service).await
         }
     }
@@ -260,12 +370,21 @@ mod tests {
         }
     }
 
-    /// Starts `serve` on a free port with a one-second header timeout.
+    /// Short limits, so that the tests see them act.
+    fn quick() -> Limits {
+        Limits { header_read: Duration::from_secs(1), ping_every: Duration::from_secs(1), ping_answer: Duration::from_secs(1), streams: 7, header_list: 9000, max_connections: 16 }
+    }
+
+    /// Starts `serve` on a free port with the quick limits.
     async fn start(tls: Option<Arc<rustls::ServerConfig>>) -> (SocketAddr, axum_server::Handle) {
+        start_with(tls, quick()).await
+    }
+
+    async fn start_with(tls: Option<Arc<rustls::ServerConfig>>, limits: Limits) -> (SocketAddr, axum_server::Handle) {
         let router = axum::Router::new().route("/", axum::routing::get(|| async { "hello" }));
         let handle = axum_server::Handle::new();
         let h = handle.clone();
-        tokio::spawn(async move { serve(router, "127.0.0.1:0".parse().unwrap(), tls, h, Duration::from_secs(1)).await.unwrap() });
+        tokio::spawn(async move { serve(router, "127.0.0.1:0".parse().unwrap(), tls, h, limits).await.unwrap() });
         let addr = handle.listening().await.expect("the server listens");
         (addr, handle)
     }
@@ -297,17 +416,99 @@ mod tests {
         handle.shutdown();
     }
 
+    /// A TLS client of the throwaway certificate that offers `alpn`.
+    fn tls_client(alpn: &[u8]) -> tokio_rustls::TlsConnector {
+        let mut client = rustls::ClientConfig::builder_with_provider(provider()).with_safe_default_protocol_versions().unwrap().dangerous().with_custom_certificate_verifier(Arc::new(AnyCert)).with_no_client_auth();
+        client.alpn_protocols = vec![alpn.to_vec()];
+        tokio_rustls::TlsConnector::from(Arc::new(client))
+    }
+
+    async fn tls_connect(connector: &tokio_rustls::TlsConnector, addr: SocketAddr) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        connector.connect(rustls::pki_types::ServerName::try_from("localhost").unwrap(), tcp).await.unwrap()
+    }
+
     #[tokio::test]
     async fn a_half_sent_request_is_closed_on_https() {
         let (addr, handle) = start(Some(self_signed())).await;
-        let mut client = rustls::ClientConfig::builder_with_provider(provider()).with_safe_default_protocol_versions().unwrap().dangerous().with_custom_certificate_verifier(Arc::new(AnyCert)).with_no_client_auth();
-        client.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
-        let connect = || async {
-            let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
-            connector.connect(rustls::pki_types::ServerName::try_from("localhost").unwrap(), tcp).await.unwrap()
-        };
-        answers_and_closes(connect().await, connect().await).await;
+        let connector = tls_client(b"http/1.1");
+        answers_and_closes(tls_connect(&connector, addr).await, tls_connect(&connector, addr).await).await;
+        handle.shutdown();
+    }
+
+    /// The client preface of HTTP/2 and an empty SETTINGS frame.
+    const H2_START: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00";
+
+    /// Reads one HTTP/2 frame: its type, its flags and its payload; none at the end of the connection.
+    async fn frame<S: AsyncRead + Unpin>(s: &mut S) -> Option<(u8, u8, Vec<u8>)> {
+        let mut head = [0u8; 9];
+        s.read_exact(&mut head).await.ok()?;
+        let len = u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize;
+        let mut payload = vec![0u8; len];
+        s.read_exact(&mut payload).await.ok()?;
+        Some((head[3], head[4], payload))
+    }
+
+    /// HTTP/2 states its caps, pings a quiet connection and closes it when the ping is not answered.
+    async fn caps_and_closes<S: AsyncRead + AsyncWrite + Unpin>(mut c: S) {
+        c.write_all(H2_START).await.unwrap();
+        let (kind, _, settings) = frame(&mut c).await.expect("the server's settings");
+        assert_eq!(kind, 4);
+        let settings: std::collections::HashMap<u16, u32> = settings.chunks(6).map(|e| (u16::from_be_bytes([e[0], e[1]]), u32::from_be_bytes([e[2], e[3], e[4], e[5]]))).collect();
+        assert_eq!(settings.get(&3), Some(&7), "max concurrent streams: {settings:?}");
+        assert_eq!(settings.get(&6), Some(&9000), "max header list size: {settings:?}");
+        // the settings are acknowledged, and nothing else is sent: the server's ping goes unanswered
+        c.write_all(b"\x00\x00\x00\x04\x01\x00\x00\x00\x00").await.unwrap();
+        let started = Instant::now();
+        let mut pinged = false;
+        let ended = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some((kind, flags, _)) = frame(&mut c).await {
+                pinged |= kind == 6 && flags & 1 == 0;
+            }
+        })
+        .await;
+        assert!(ended.is_ok(), "the silent connection is still open after 10 s");
+        assert!(pinged, "the server asked for a ping");
+        assert!(started.elapsed() >= Duration::from_millis(900), "closed after {:?}", started.elapsed());
+    }
+
+    #[tokio::test]
+    async fn http2_states_its_caps_and_closes_a_silent_connection_over_tls() {
+        let mut tls = (*self_signed()).clone();
+        tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        let (addr, handle) = start(Some(Arc::new(tls))).await;
+        let c = tls_connect(&tls_client(b"h2"), addr).await;
+        assert_eq!(c.get_ref().1.alpn_protocol(), Some(&b"h2"[..]));
+        caps_and_closes(c).await;
+        handle.shutdown();
+    }
+
+    /// A client that starts HTTP/2 on plain HTTP gets the same caps.
+    #[tokio::test]
+    async fn http2_on_plain_http_has_the_same_caps() {
+        let (addr, handle) = start(None).await;
+        caps_and_closes(tokio::net::TcpStream::connect(addr).await.unwrap()).await;
+        handle.shutdown();
+    }
+
+    /// Past the cap a new connection is closed at once; a slot freed is taken again.
+    #[tokio::test]
+    async fn connections_past_the_cap_are_closed() {
+        let (addr, handle) = start_with(None, Limits { header_read: Duration::from_secs(30), max_connections: 2, ..quick() }).await;
+        let connect = || tokio::net::TcpStream::connect(addr);
+        let first = connect().await.unwrap();
+        let _second = connect().await.unwrap();
+        let mut third = connect().await.unwrap();
+        let mut rest = Vec::new();
+        let closed = tokio::time::timeout(Duration::from_secs(5), third.read_to_end(&mut rest)).await;
+        assert!(matches!(closed, Ok(Ok(0)) | Ok(Err(_))), "the third connection is closed at once: {closed:?}");
+        drop(first);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut again = connect().await.unwrap();
+        again.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut answer = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(10), again.read_to_end(&mut answer)).await.expect("an answer");
+        assert!(String::from_utf8_lossy(&answer).starts_with("HTTP/1.1 200"), "{}", String::from_utf8_lossy(&answer));
         handle.shutdown();
     }
 }

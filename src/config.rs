@@ -6,6 +6,8 @@ use sha2::Sha256;
 use std::path::PathBuf;
 
 pub const DEFAULT_PORT: &str = "3000";
+/// Connections open at once on the HTTP listener unless `RM_MAX_CONNECTIONS` says otherwise.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
 pub const DEFAULT_DATA_DIR: &str = "data";
 pub const STORAGE_EXPIRATION_MINUTES: i64 = 5;
 pub const DEFAULT_HOST: &str = "local.appspot.com";
@@ -57,6 +59,8 @@ pub struct Config {
     /// see them itself (in a container); empty when not set.
     pub home_networks: Vec<(std::net::IpAddr, u8)>,
     pub mqtt_port: String,
+    /// `RM_MAX_CONNECTIONS`: connections open at once on the HTTP listener.
+    pub max_connections: usize,
     /// `MQTT_LISTEN_ADDRESS`: where MQTT listens when it is set; see [`Config::mqtt_address`].
     pub mqtt_listen_address: Option<std::net::IpAddr>,
     pub ice_servers: Vec<Value>,
@@ -248,6 +252,14 @@ fn listen_address(v: &str) -> Result<std::net::IpAddr> {
     }
 }
 
+/// `RM_MAX_CONNECTIONS`: a positive number, or the default when it is empty.
+fn max_connections(v: &str) -> Result<usize> {
+    match v.trim() {
+        "" => Ok(DEFAULT_MAX_CONNECTIONS),
+        n => n.parse::<usize>().ok().filter(|n| *n > 0).with_context(|| format!("RM_MAX_CONNECTIONS must be a number above 0, got: {n}")),
+    }
+}
+
 /// `MQTT_LISTEN_ADDRESS`: none when it is empty.
 fn mqtt_listen_address(v: &str) -> Result<Option<std::net::IpAddr>> {
     match v.trim() {
@@ -392,6 +404,7 @@ impl Config {
             trusted_proxies: proxies(&env("RM_TRUSTED_PROXIES"))?,
             home_networks: home_networks(&env("RM_HOME_NETWORKS"))?,
             mqtt_port,
+            max_connections: max_connections(&env("RM_MAX_CONNECTIONS"))?,
             mqtt_listen_address: mqtt_listen_address(&env("MQTT_LISTEN_ADDRESS"))?,
             listen_address,
             ice_servers,
@@ -490,6 +503,7 @@ General:
 	TLS_KEY		Path to the server certificate key.
 	RM_LOGFILE	Write logs to file
 	RM_HTTPS_COOKIE Send auth cookie only via https
+	RM_MAX_CONNECTIONS	Connections open at once on the HTTP listener (default: {DEFAULT_MAX_CONNECTIONS})
 	RM_TRUST_PROXY	Take the client's address from X-Forwarded-For/X-Real-IP set by a trusted proxy
 	RM_TRUSTED_PROXIES	The proxies' addresses or networks, comma separated (default: this machine only)
 	RM_HOME_NETWORKS	The home networks a tablet is linked on with its root password, comma separated (as 192.168.1.0/24)
@@ -561,6 +575,7 @@ impl Config {
             trusted_proxies: Vec::new(),
             home_networks: Vec::new(),
             mqtt_port: String::new(),
+            max_connections: DEFAULT_MAX_CONNECTIONS,
             mqtt_listen_address: None,
             listen_address: std::net::Ipv4Addr::LOCALHOST.into(),
             ice_servers: Vec::new(),
@@ -712,6 +727,13 @@ mod tests {
         assert_eq!(cfg.mqtt_address(false).to_string(), "0.0.0.0");
         assert_eq!(mqtt_listen_address("").unwrap(), None);
         assert!(mqtt_listen_address("everywhere").is_err());
+    }
+
+    #[test]
+    fn max_connections_is_a_positive_number() {
+        assert_eq!(max_connections("").unwrap(), DEFAULT_MAX_CONNECTIONS);
+        assert_eq!(max_connections(" 64 ").unwrap(), 64);
+        assert!(max_connections("0").is_err() && max_connections("many").is_err());
     }
 
     #[test]
