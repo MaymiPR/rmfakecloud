@@ -11,9 +11,12 @@
 # the bootloader, the partitions, the slots, the update mechanism or the firmware.
 
 tag=$1
-# the key's tag first, before anything else runs or is cleared
+# the key's tag first, before anything else runs or is cleared; --vellum-unit is this script run by systemd as the
+# unit that carries a Vellum action (below), which the forced command, whose first word is always the tag, never runs
+worker=
 case $tag in
     rmfakecloud-link-*) ;;
+    --vellum-unit) worker=1 ;;
     *) echo "homecloud-link: no key tag" >&2; exit 2 ;;
 esac
 keys=/home/root/.ssh/authorized_keys
@@ -31,21 +34,31 @@ proxy_rs=/home/root/rmfakecloud/rmfakecloud-proxy
 proxy_yml=/home/root/rmfakecloud/proxy.yml
 tripletap_rs=/home/root/xovi-tripletap/xovi-tripletap
 appload=/home/root/xovi/exthome/appload
-# Vellum, the package manager: its program, its apk database and the lock of a Vellum action of the link
+# Vellum, the package manager: its program and its apk database
 vellum=/home/root/.vellum
-vlock=/run/homecloud-vellum.lock
-# Vellum runs as its own transient unit, so a dropped link does not stop it mid-way: its output and exit code are
-# kept for vellum-log, and what Vellum had before an action is kept for taking it back
+# a Vellum action runs whole in its own transient unit, this script in it: Vellum's runs, the check, the take back
+# and the last start of the interface, under the guard and the tablet's lock, which the unit holds, so a dropped link
+# stops none of it and no other action runs meanwhile. Its output and exit code are kept for vellum-log, and what
+# Vellum had before an action is kept for taking it back. Each run of Vellum has a unit of its own, with a time and a
+# memory limit: one that hangs or grows past them is ended and the action taken back. The whole unit has a time
+# limit too.
 vunit=homecloud-vellum
 vlog=$vellum/state/homecloud-vellum.log
 vcode=$vellum/state/homecloud-vellum.code
+vstep=$vellum/state/homecloud-vellum.step
 snap=$vellum/state/homecloud-before
+vtime=600
+vmem=256M
+vtotal=7200
+# the starts of the interface since the link last reset its start counter, one time in seconds a line: the
+# interface's unit allows 4 starts in 10 minutes
+starts=/run/homecloud-link.starts
 # the units the interface's OnFailure= starts, which reboot the tablet
 onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=62
+dispatcher=63
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -59,8 +72,25 @@ size_word() {
 }
 
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
-# reset before each start the link causes, so the link's own starts never reach that limit
-reset() { systemctl reset-failed xochitl.service 2>/dev/null || true; }
+# reset before each start the link causes, so the link's own starts never reach that limit, and that one start is
+# noted. A Vellum unit does not reset it while it runs: it counts the starts of the last 10 minutes (its own notes and
+# the journal's), read again before each start, makes none that would be the 4th (one stays for a crash restart),
+# and resets the counter once, at its end, when the interface runs.
+reset() {
+    [ -n "$worker" ] && return 0
+    systemctl reset-failed xochitl.service 2>/dev/null || true
+    date +%s >"$starts" 2>/dev/null || true
+}
+# the starts in the last 10 minutes: the more of those noted here and of those the journal has (systemd's "Started"
+# message for the interface's unit, every start it made, a restart after a crash and the boot's own included)
+recent() {
+    a=$(awk -v t=$(($(date +%s) - 600)) '$1 > t' "$starts" 2>/dev/null | wc -l)
+    b=$(journalctl -q -o cat MESSAGE_ID=39f53479d3a045ac8e11786248231fbf UNIT=xochitl.service --since=-600s 2>/dev/null | wc -l)
+    if [ "$a" -gt "$b" ]; then echo "$a"; else echo "$b"; fi
+}
+noted() { date +%s >>"$starts"; }
+# whether one more start stays within 3 in 10 minutes: of the 4 the unit allows, one is kept for a crash restart
+room() { [ "$(recent)" -lt 3 ]; }
 # an interface that fails by itself right now (its unit failed, or systemd restarted it after a crash since it was
 # last started) is left alone, and its counter too: the link starts nothing
 steady() {
@@ -131,11 +161,17 @@ finish() {
         [ -n "${locked:-}" ] && [ -f "$journal" ] && resume_swap
         stopped=
         reset
-        if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service >/dev/null 2>&1; fi
+        if [ -z "$worker" ] || room; then
+            [ -n "$worker" ] && noted
+            if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service >/dev/null 2>&1; fi
+        fi
     fi
+    # a Vellum unit ended at its own limit stops Vellum's run first: nothing writes once the lock is let go
+    [ -n "$worker" ] && systemctl stop "$vunit-run.service" >/dev/null 2>&1 && rm -f "$vstep.running"
     unguard
     [ -n "${upload_part:-}" ] && rm -f "$upload_part"
-    [ -n "${locked:-}" ] && rm -f "$lock"
+    # the lock only while it is this run's: a Vellum unit takes it over from the run that started it
+    [ -n "${locked:-}" ] && [ "$(cat "$lock" 2>/dev/null)" = "$(me)" ] && rm -f "$lock"
     locked=
 }
 trap finish EXIT
@@ -148,6 +184,12 @@ started_ui() { stopped=; }
 # one step, and read back: of two runs that take it over at once, the one whose lock is not there gives way
 lock=/run/homecloud-link.lock
 take_lock() {
+    # a run of Vellum still going holds every other write back too: one is noted while it runs, and a note left by a
+    # unit that was killed is checked with systemd
+    if [ -f "$vstep.running" ] && systemctl is-active --quiet "$vunit-run.service" 2>/dev/null; then
+        echo "homecloud-link: another action runs on the tablet" >&2
+        exit 5
+    fi
     if ! (set -C && me >"$lock") 2>/dev/null; then
         if alive "$lock"; then
             echo "homecloud-link: another action runs on the tablet" >&2
@@ -159,6 +201,21 @@ take_lock() {
             echo "homecloud-link: another action runs on the tablet" >&2
             exit 5
         fi
+    fi
+    locked=1
+}
+# the Vellum unit takes the lock over from the run that started it ($1 says it), which waits for the unit; a lock
+# another run holds is left alone. Once the unit has it, a dropped link that ends that run leaves it to the unit.
+take_over() {
+    if [ "$(cat "$lock" 2>/dev/null)" != "$1" ] && alive "$lock"; then
+        echo "homecloud-link: another action runs on the tablet" >&2
+        exit 5
+    fi
+    mine=$(me)
+    if ! { echo "$mine" >"$lock.$$" && mv -f "$lock.$$" "$lock"; } || [ "$(cat "$lock" 2>/dev/null)" != "$mine" ]; then
+        rm -f "$lock.$$"
+        echo "homecloud-link: another action runs on the tablet" >&2
+        exit 5
     fi
     locked=1
 }
@@ -437,7 +494,21 @@ case $action in
     vellum-uninstall)
         case $arg in keep | all) ;; *) echo "homecloud-link: vellum-uninstall takes keep or all" >&2; exit 2 ;; esac
         ;;
+    vellum-add | vellum-del | vellum-upgrade)
+        # a package name and a version: all is for vellum-upgrade only, with no version
+        if [ "$arg" = all ] && { [ "$action" != vellum-upgrade ] || [ -n "$want" ]; }; then
+            echo "homecloud-link: all is for vellum-upgrade only, with no version" >&2
+            exit 2
+        fi
+        ;;
 esac
+# the Vellum unit runs Vellum's actions only
+if [ -n "$worker" ]; then
+    case $action in
+        vellum-add | vellum-del | vellum-upgrade | vellum-reenable | vellum-uninstall) ;;
+        *) echo "homecloud-link: not an action of the Vellum unit" >&2; exit 2 ;;
+    esac
+fi
 
 # each action's words in their exact form, here, before the lock and before any recovery that holds it: a word the
 # action does not take is refused without anything run. The actions check them again where they use them.
@@ -454,11 +525,30 @@ case $action in
             *) nope ;;
         esac
         ;;
-    proxy) case $arg in http://?* | https://?*) ;; *) nope ;; esac ;;
+    proxy)
+        # an address, and none the proxy itself answers for
+        case $arg in http://?* | https://?*) ;; *) nope ;; esac
+        case $arg in *[!A-Za-z0-9.:/_-]*) nope ;; esac
+        host=${arg#*://}
+        host=${host%%[:/]*}
+        case $host in
+            localhost | *.localhost | 127.* | appspot.com | *.appspot.com | remarkable.com | *.remarkable.com | \
+                remarkable.engineering | *.remarkable.engineering) nope ;;
+        esac
+        ;;
     tripletap) [ "$arg" = v1.1.1 ] || nope ;;
     tripletap-file)
-        case $arg in main.sh | config.default | enable.sh | uninstall.sh | xovi-tripletap.service | evtest) ;; *) nope ;; esac
-        sum_word "$want" || nope
+        # a pinned file of triple-tap, with its own sum
+        case "$arg $want" in
+            "main.sh 7d48bef7eaa29c47fdd2052b5c8feb6512b967d7026b532e0d2a111fc7331d0a" | \
+                "config.default 82a3e184943d73b210d1b5cb8cb95a3c7049ec0bb4db4e6394f77cedde292cc5" | \
+                "enable.sh 8cce83b9199f47c9b8cf2d4bb3ff90866e971f3f07d1313a9971d6bf3843a87d" | \
+                "uninstall.sh c8c1d8505306a2a7d9a4efdcc2402c1e4354d6dd45818a7f394ba60ca004c8c5" | \
+                "xovi-tripletap.service a2f8350dc66ec0b72d16ea3546dea4a2e9e7b0c86c25f5abc2d66e10f8e5260c" | \
+                "evtest bb2d491c93e3c7069f546c4f4545cee2beb87b85ef8b7883670716846c59591a" | \
+                "evtest be47f54ae1ba33875d1c7007cb18e8cd4a450ec48c2dd607f3abd154e2ddacee") ;;
+            *) nope ;;
+        esac
         ;;
     client-file)
         case $arg in
@@ -490,7 +580,10 @@ case $action in
         [ ${#arg} -le 40 ] || nope
         ;;
     conf-set)
-        case "$arg$want" in *[!A-Za-z0-9_]*) nope ;; esac
+        # a section and a key, neither of them one that holds a secret
+        case "$arg$want" in *[!A-Za-z0-9_]* | "$arg" | "$want") nope ;; esac
+        case $(echo "$want" | tr '[:upper:]' '[:lower:]') in *token* | *password* | *passphrase* | *secret* | *email* | *key*) nope ;; esac
+        [ "$(echo "$arg" | tr '[:upper:]' '[:lower:]')" != wifinetworks ] || nope
         ;;
     conf-restore)
         case $arg in xochitl.conf.[0-9]*T[0-9]*Z.[0-9]*) ;; *) nope ;; esac
@@ -510,7 +603,7 @@ case "$action $arg" in
         "files-list "* | "files-get "* | "backup-size "* | "conf-read "* | "system "* | "pieces "* | "configs "* | \
         "vellum-state "* | "vellum-log "* | "clients "* | "guard "* | "steady "* | "tailnet-ssh state" | "replaced-list "*) ;;
     *)
-        take_lock
+        if [ -n "$worker" ]; then take_over "${HOMECLOUD_PARENT:-}"; else take_lock; fi
         # a trial the tablet's restart cut off (a patch can power the tablet off) is put back by the first action
         # that holds the lock after it: the trial notes the boot it was opened in, and that one is over
         if [ -f "$trial/open" ] && [ "$(cat "$trial/open")" != "$boot" ]; then
@@ -1610,70 +1703,145 @@ HOOK
         ;;
     vellum-add | vellum-del | vellum-upgrade | vellum-reenable | vellum-uninstall)
         # one Vellum action on one package, or upgrade all; Vellum's own output passes through, and the last line
-        # says its exit code. A recipe's hooks may stop and start the interface, so it runs under the guard, and the
-        # interface is started again when it is down at the end. From dispatcher 59 also: the system partition's mods
-        # set up again after an OS update (vellum-reenable, then its status), and Vellum taken off, with its packages
-        # (vellum-uninstall all) or keeping them (keep); their words were checked before the lock. Add and upgrade may
-        # name the version the server planned: another one installed, or an interface that does not settle after, takes
-        # the action back.
-        case $action in
-            vellum-reenable | vellum-uninstall) ;;
-            *)
-                case $arg in
-                    "" | -* | *[!A-Za-z0-9._+-]*) echo "homecloud-link: not a package name" >&2; exit 2 ;;
-                esac
-                [ ${#arg} -le 64 ] || { echo "homecloud-link: not a package name" >&2; exit 2; }
-                case $want in
-                    -* | *[!A-Za-z0-9._+-]*) echo "homecloud-link: not a version" >&2; exit 2 ;;
-                esac
-                [ ${#want} -le 64 ] || { echo "homecloud-link: not a version" >&2; exit 2; }
-                if [ "$arg" = all ] && { [ "$action" != vellum-upgrade ] || [ -n "$want" ]; }; then
-                    echo "homecloud-link: all is for vellum-upgrade only, with no version" >&2
-                    exit 2
-                fi
-                ;;
-        esac
+        # says its exit code, the interface after it and whether it was taken back. From dispatcher 59 also: the
+        # system partition's mods set up again after an OS update (vellum-reenable, then its status), and Vellum taken
+        # off, with its packages (vellum-uninstall all) or keeping them (keep). Add and upgrade may name the version
+        # the server planned. Every word was checked before the lock.
         v=$vellum/bin/vellum
         [ -x "$v" ] || { echo "homecloud-link: Vellum is not installed" >&2; exit 6; }
-        steady
-        # one Vellum action at a time: the lock holds the run's pid, and a lock whose run is gone is taken over
-        if ! (set -C && me >"$vlock") 2>/dev/null; then
-            if alive "$vlock"; then
+        installed() { awk '/^P:/ { p = substr($0, 3) } /^V:/ { print p " " substr($0, 3) }' "$vellum/lib/apk/db/installed" 2>/dev/null; }
+        if [ -z "$worker" ]; then
+            steady
+            # a run a dropped link left going is still Vellum's
+            if systemctl is-active --quiet "$vunit.service" 2>/dev/null || systemctl is-active --quiet "$vunit-run.service" 2>/dev/null; then
                 echo "homecloud-link: another Vellum action runs" >&2
                 exit 5
             fi
-            rm -f "$vlock"
-            (set -C && me >"$vlock") 2>/dev/null || { echo "homecloud-link: another Vellum action runs" >&2; exit 5; }
-        fi
-        trap 'rm -f "$vlock"; finish' EXIT
-        # a run a dropped link left going is still Vellum's
-        if systemctl is-active --quiet "$vunit.service" 2>/dev/null; then
-            echo "homecloud-link: another Vellum action runs" >&2
-            exit 5
-        fi
-        guard
-        reset
-        # what Vellum has now, kept to take the action back
-        mkdir -p "$vellum/state"
-        installed() { awk '/^P:/ { p = substr($0, 3) } /^V:/ { print p " " substr($0, 3) }' "$vellum/lib/apk/db/installed" 2>/dev/null; }
-        if cp "$vellum/etc/apk/world" "$snap.world" 2>/dev/null && installed >"$snap.installed"; then
-            echo kept >"$snap.state"
-        else
-            echo "homecloud-link: what Vellum has could not be kept, so nothing changes" >&2
-            exit 4
-        fi
-        : >"$vlog"
-        rm -f "$vcode"
-        # Vellum in its own unit, with its own folder first on its PATH and no input; what it says is passed on
-        vel() {
-            n=$(wc -l <"$vlog")
+            # an action may start the interface twice (after Vellum, and after taking it back), and one start stays for a
+            # crash restart; without a journal to read, the link's own notes count alone, and it says so
+            journalctl -q -n 0 >/dev/null 2>&1 || echo "homecloud-link: the journal cannot be read; the interface's starts are counted from the link's notes alone" >&2
+            if [ "$(recent)" -ge 2 ]; then
+                echo "homecloud-link: the interface was started $(recent) times in the last 10 minutes; try again later" >&2
+                exit 4
+            fi
+            mkdir -p "$vellum/state"
+            : >"$vlog"
+            rm -f "$vcode"
+            # the whole action in its own unit, this script in it, which takes the lock over from this run: this run
+            # only waits for it and passes on what it said
             systemd-run --unit="$vunit" --collect --wait --quiet -p StandardInput=null -p "StandardOutput=append:$vlog" \
-                -p "StandardError=append:$vlog" --setenv=PATH="$vellum/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
-                /bin/sh -c '"$0" "$@"; echo $? >"'"$vcode"'"' "$v" "$@" >/dev/null 2>&1
-            tail -n +$((n + 1)) "$vlog"
-            c=$(tr -dc 0-9 <"$vcode" 2>/dev/null)
+                -p "StandardError=append:$vlog" -p "RuntimeMaxSec=$vtotal" --setenv=PATH="/usr/sbin:/usr/bin:/sbin:/bin" \
+                --setenv=SSH_ORIGINAL_COMMAND="$action $arg $want" --setenv=HOMECLOUD_PARENT="$(me)" \
+                /bin/sh "$0" --vellum-unit >/dev/null 2>&1
+            cat "$vlog"
+            if ! grep -q '^homecloud-link vellum ' "$vlog"; then
+                echo "homecloud-link: the Vellum unit ended without saying how" >&2
+                exit 4
+            fi
+            exit 0
+        fi
+        # from here on this is the unit: it holds the lock and the guard until it ends, whatever becomes of the link
+        guard
+        # each start of the interface: none that would be the 5th in 10 minutes
+        ui_on() {
+            room || { echo "homecloud-link: the interface was started $(recent) times in the last 10 minutes; it is not started again now, so a crash restart stays possible: start it from the tablet's page in 10 minutes" >&2; return 1; }
+            noted
+            if [ "${1:-}" = plain ] || ! xovi; then systemctl start xochitl.service; else "$mods" >/dev/null 2>&1; fi
+        }
+        # the starts systemd or a recipe's hook made while Vellum ran: its restarts, or another start time
+        when() { systemctl show -p ActiveEnterTimestampMonotonic --value xochitl.service 2>/dev/null; }
+        restarts() { n=$(systemctl show -p NRestarts --value xochitl.service 2>/dev/null); echo "${n:-0}"; }
+        seen=$(when)
+        crashes=$(restarts)
+        look() {
+            now=$(when)
+            c=$(restarts)
+            if [ "$c" -gt "$crashes" ] 2>/dev/null; then
+                while [ "$crashes" -lt "$c" ]; do noted; crashes=$((crashes + 1)); done
+            elif [ "$now" != "$seen" ]; then
+                noted
+            fi
+            seen=$now
+            crashes=$c
+        }
+        # Vellum in a unit of its own, with its limits, its own folder first on its PATH and no input
+        vel() {
+            rm -f "$vstep"
+            : >"$vstep.running"
+            systemd-run --unit="$vunit-run" --collect --wait --quiet -p StandardInput=null -p "StandardOutput=append:$vlog" \
+                -p "StandardError=append:$vlog" -p "RuntimeMaxSec=$vtime" -p "MemoryMax=$vmem" \
+                --setenv=PATH="$vellum/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+                /bin/sh -c '"$0" "$@"; echo $? >"'"$vstep"'"' "$v" "$@" >/dev/null 2>&1
+            rm -f "$vstep.running"
+            look
+            c=$(tr -dc 0-9 <"$vstep" 2>/dev/null)
+            [ -n "$c" ] || echo "homecloud-link: vellum $1 was ended at its time or memory limit"
             return "${c:-1}"
         }
+        # what Vellum had, back: the world as it was and every package at the version it had, then checked against
+        # what was kept; it fails when any of that fails
+        take_back() {
+            ok=1
+            cp "$snap.world" "$vellum/etc/apk/world" || ok=
+            vel fix || ok=
+            pins=
+            while read -r name was; do
+                [ "$(installed | awk -v n="$name" '$1 == n { print $2; exit }')" = "$was" ] || pins="$pins $name=$was"
+            done <"$snap.installed"
+            # the pins are names and versions as Vellum's database has them, split on purpose into one word each
+            # shellcheck disable=SC2086
+            if [ -n "$pins" ]; then vel add $pins || ok=; fi
+            cp "$snap.world" "$vellum/etc/apk/world" || ok=
+            [ "$(installed | sort)" = "$(sort "$snap.installed")" ] || ok=
+            [ "$(cat "$vellum/etc/apk/world" 2>/dev/null)" = "$(cat "$snap.world")" ] || ok=
+            if [ -n "$ok" ]; then echo restored >"$snap.state"; else echo failed >"$snap.state"; fi
+            sync
+            [ -n "$ok" ]
+        }
+        # the interface without the mods after a take back, judged alone
+        plain_ui() {
+            stop_ui
+            if ui_on plain; then
+                started_ui
+                if settle ui; then ui=restored; else ui=down; fi
+            else
+                started_ui
+                ui=held
+            fi
+        }
+        ui=running
+        back=none
+        code=0
+        # an earlier action that did not finish (a power cut, a unit ended at its limit), or whose take back failed,
+        # is taken back first, from what it kept, before anything overwrites that
+        case $(cat "$snap.state" 2>/dev/null) in
+            kept | failed)
+                if [ "$action" != vellum-uninstall ]; then
+                    echo "homecloud-link: an earlier Vellum action did not finish; it is taken back first"
+                    if take_back; then
+                        back=earlier
+                    else
+                        echo "homecloud-link: the earlier action could not be taken back; nothing else runs" >&2
+                        # an interface that runs is left as it is; one that does not is started without the mods
+                        if systemctl is-active --quiet xochitl.service 2>/dev/null; then ui=running; else plain_ui; fi
+                        echo 4 >"$vcode"
+                        echo "homecloud-link vellum $action $arg code=4 ui=$ui back=failed"
+                        exit 0
+                    fi
+                fi
+                ;;
+        esac
+        # what Vellum has now, kept to take the action back, and noted as kept until the action ends
+        if cp "$vellum/etc/apk/world" "$snap.world.new" 2>/dev/null && installed >"$snap.installed.new" &&
+            mv -f "$snap.world.new" "$snap.world" && mv -f "$snap.installed.new" "$snap.installed"; then
+            echo kept >"$snap.state"
+            sync
+        else
+            echo "homecloud-link: what Vellum has could not be kept, so nothing changes" >&2
+            echo 4 >"$vcode"
+            echo "homecloud-link vellum $action $arg code=4 ui=$ui back=$back"
+            exit 0
+        fi
         case $action in
             vellum-add)
                 vel update || echo "homecloud-link: vellum update failed; adding from the index it has"
@@ -1692,57 +1860,67 @@ HOOK
             vellum-reenable)
                 vel reenable
                 code=$?
-                # only the status says how it went: reenable itself always ends with 0
-                echo "homecloud-link reenable $(vel reenable status | tail -n 1 | tr -dc '[:lower:]')"
+                # only the status says how it went: reenable itself always ends with 0; its last line is in the log
+                vel reenable status
+                echo "homecloud-link reenable $(tail -n 1 "$vlog" | tr -dc '[:lower:]')"
                 ;;
             vellum-uninstall)
                 if [ "$arg" = all ]; then vel self uninstall --all -y; else vel self uninstall -y; fi
                 code=$?
                 ;;
         esac
-        # the interface runs again before the guard is lifted: a hook that stopped it does not leave it down
-        ui=running
-        # starting counts as running: a hook that restarted the interface is not started a second time
+        # the interface runs again: a hook that stopped it does not leave it down; starting counts as running
         now=$(systemctl is-active xochitl.service 2>/dev/null)
         if [ "$now" != active ] && [ "$now" != activating ] && [ "$now" != reloading ]; then
-            reset
-            if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
-            ui=started
-            systemctl is-active --quiet xochitl.service 2>/dev/null || ui=down
-        fi
-        back=
-        if [ "$code" = 0 ] && [ -n "$want" ]; then
-            got=$(installed | awk -v n="$arg" '$1 == n { print $2; exit }')
-            if [ "$got" != "$want" ]; then
-                echo "homecloud-link: Vellum installed $arg ${got:-nothing}, not $want" >&2
-                code=7
-                back=1
+            if ui_on; then
+                ui=started
+                systemctl is-active --quiet xochitl.service 2>/dev/null || ui=down
+            else
+                ui=held
             fi
         fi
-        if [ "$code" = 0 ] && [ "$action" != vellum-del ] && ! settle; then
-            echo "homecloud-link: the interface did not settle after $action $arg; it is taken back" >&2
-            back=1
-        fi
-        if [ -n "$back" ]; then
-            # the world as it was, and every package back at the version it had
-            cp "$snap.world" "$vellum/etc/apk/world"
-            vel fix
-            pins=
-            while read -r name was; do
-                [ "$(installed | awk -v n="$name" '$1 == n { print $2; exit }')" = "$was" ] || pins="$pins $name=$was"
-            done <"$snap.installed"
-            # the pins are names and versions as Vellum's database has them, split on purpose into one word each
-            # shellcheck disable=SC2086
-            [ -n "$pins" ] && vel add $pins
-            cp "$snap.world" "$vellum/etc/apk/world"
-            # the interface without the mods, and judged alone; the guard holds until it has settled
-            stop_ui
-            reset
-            systemctl start xochitl.service
-            started_ui
-            if settle ui; then ui=restored; echo restored >"$snap.state"; else ui=down; echo failed >"$snap.state"; fi
-        fi
-        echo "homecloud-link vellum $action $arg code=$code ui=$ui"
+        # add, upgrade and del are taken back when Vellum failed, installed another version than planned, or left an
+        # interface that does not settle
+        case $action in
+            vellum-add | vellum-del | vellum-upgrade)
+                undo=
+                if [ "$code" != 0 ]; then
+                    echo "homecloud-link: vellum ended with $code; $action $arg is taken back" >&2
+                    undo=1
+                elif [ -n "$want" ]; then
+                    got=$(installed | awk -v n="$arg" '$1 == n { print $2; exit }')
+                    if [ "$got" != "$want" ]; then
+                        echo "homecloud-link: Vellum installed $arg ${got:-nothing}, not $want" >&2
+                        code=7
+                        undo=1
+                    fi
+                fi
+                if [ -z "$undo" ] && { [ "$ui" = held ] || ! settle; }; then
+                    echo "homecloud-link: the interface did not settle after $action $arg; it is taken back" >&2
+                    code=7
+                    undo=1
+                fi
+                if [ -n "$undo" ]; then
+                    if take_back; then back=taken; else back=failed; [ "$code" = 0 ] && code=7; fi
+                    plain_ui
+                else
+                    echo ended >"$snap.state"
+                fi
+                ;;
+            vellum-reenable)
+                echo ended >"$snap.state"
+                ;;
+            vellum-uninstall)
+                # what was kept stays until Vellum is gone
+                if [ "$code" = 0 ]; then rm -f "$snap.state" "$snap.world" "$snap.installed"; else echo ended >"$snap.state"; fi
+                ;;
+        esac
+        # the one reset of the interface's start counter, once the action is over and the interface runs and has
+        # settled, still under the guard: a later crash of the interface then finds the counter as the link leaves it
+        case $ui in running | started | restored) systemctl reset-failed xochitl.service 2>/dev/null; : >"$starts" ;; esac
+        sync
+        echo "$code" >"$vcode"
+        echo "homecloud-link vellum $action $arg code=$code ui=$ui back=$back"
         ;;
     vellum-log)
         # the last Vellum run's output and whether it still goes, for a server whose reading ended before it did

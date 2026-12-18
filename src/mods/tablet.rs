@@ -86,16 +86,20 @@ pub fn apk_arch(uname: &str) -> &'static str {
     }
 }
 
-/// What a writing action said, from the dispatcher's last line (`homecloud-link vellum ACTION ARG code=N ui=STATE`):
-/// Vellum's own exit code, the interface's state after it (running, started again, or down), and Vellum's lines.
-pub fn outcome(out: &Output) -> Result<(i32, String, Vec<String>), String> {
+/// What a writing action said, from the dispatcher's last line (`homecloud-link vellum ACTION ARG code=N ui=STATE
+/// back=B`): the action's exit code (7 when it was taken back for another version or an interface that did not
+/// settle), the interface's state after it (running, started, restored without the mods, down, or held: not started
+/// again because that would be its 5th start in 10 minutes), whether it was taken back (none, taken, failed, or earlier:
+/// an earlier action that did not finish was taken back first), and Vellum's lines.
+pub fn outcome(out: &Output) -> Result<(i32, String, String, Vec<String>), String> {
     let lines: Vec<String> = out.stdout.lines().map(str::to_string).collect();
     let last = lines.iter().rev().find_map(|l| l.strip_prefix("homecloud-link vellum "));
     let word = |k: &str| last.and_then(|l| l.split_whitespace().find_map(|w| w.strip_prefix(k)).map(str::to_string));
     let code = word("code=").and_then(|c| c.parse().ok());
     let ui = word("ui=").unwrap_or_default();
+    let back = word("back=").unwrap_or_default();
     match (out.code, code) {
-        (Some(0), Some(c)) => Ok((c, ui, lines.into_iter().filter(|l| !l.starts_with("homecloud-link ")).collect())),
+        (Some(0), Some(c)) => Ok((c, ui, back, lines.into_iter().filter(|l| !l.starts_with("homecloud-link ")).collect())),
         (Some(3), _) => Err(LinkError::Failing.to_string()),
         (Some(5), _) => Err("another Vellum action runs on the tablet: wait for it, then try again".into()),
         (Some(6), _) => Err("Vellum is not installed on the tablet".into()),
