@@ -264,11 +264,22 @@ impl Storage {
                 && self.cached_tree(uid).is_ok_and(|t| t.find_doc(own).is_ok_and(|d| d.meta.collection_type == tree::COLLECTION_TYPE));
             if known { own.to_string() } else { String::new() }
         };
-        if parent != metadata.parent {
-            metadata.parent = parent.clone();
-            // the stored metadata carries the new parent, so the tablet files it where the user dropped it
+        let moved = parent != metadata.parent;
+        if moved || new_id.is_some() {
             let mut v: serde_json::Value = serde_json::from_slice(&meta_bytes)?;
-            v["parent"] = serde_json::Value::String(parent);
+            if moved {
+                // the stored metadata carries the new parent, so the tablet files it where the user dropped it
+                metadata.parent = parent.clone();
+                v["parent"] = serde_json::Value::String(parent);
+            }
+            if new_id.is_some() {
+                // a copy is a document of its own from now: its metadata differs from the original's, and so does
+                // the hash of its index, which is made of the hashes of its files only (with the same files the
+                // copy's index would be stored under the original's hash and replace it)
+                let now = chrono::Utc::now().timestamp_millis().to_string();
+                v["createdTime"] = serde_json::Value::String(now.clone());
+                v["lastModified"] = serde_json::Value::String(now);
+            }
             let out = serde_json::to_vec(&v)?;
             parsed.iter_mut().find(|(n, _)| *n == meta_name).expect("the metadata is one of the files").1 = out;
         }

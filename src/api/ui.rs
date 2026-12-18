@@ -1146,7 +1146,7 @@ mod tests {
         let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let router = super::super::router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        let router = super::super::router(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let http = reqwest::Client::new();
         let token = http.post(format!("{base}/ui/api/login")).json(&json!({"email": "owner", "password": "a-test-password"})).send().await.unwrap().text().await.unwrap();
@@ -1180,6 +1180,18 @@ mod tests {
         let mut want = vec![id, new_id.as_str()];
         want.sort();
         assert_eq!(ids, want, "the copy is beside the old document");
+        // each keeps its own files: the copy, with the same pages, does not take the place of the old one's index
+        let t = app.st.cached_tree("owner").unwrap();
+        for d in [id, new_id.as_str()] {
+            let doc = t.find_doc(d).unwrap();
+            assert!(doc.files.iter().all(|f| f.entry_name.starts_with(d)), "{d}: {:?}", doc.files.iter().map(|f| &f.entry_name).collect::<Vec<_>>());
+        }
+        // and the old one goes to the trash alone
+        let moved = http.patch(format!("{base}/ui/api/documents/{id}/parent")).bearer_auth(&token).json(&json!({"parent": "trash"})).send().await.unwrap();
+        assert_eq!(moved.status(), 200);
+        let tree: Value = http.get(format!("{base}/ui/api/documents")).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
+        let names = |k: &str| tree[k].as_array().map(|a| a.iter().map(|e| e["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()).unwrap_or_default();
+        assert_eq!((names("Entries"), names("Trash")), (vec![new_id.clone()], vec![id.to_string()]));
     }
 
     #[test]
