@@ -73,8 +73,9 @@ fn env_bool(name: &str) -> bool {
     matches!(env(name).as_str(), "1" | "t" | "T" | "TRUE" | "true" | "True")
 }
 
-/// Where a reverse proxy runs when `RM_TRUSTED_PROXIES` does not say: this machine only. A proxy in another container,
-/// or on the host of a container, reaches the server from a network's gateway, which has to be listed.
+/// Where a reverse proxy runs when `RM_TRUSTED_PROXIES` does not say: this machine only. A proxy in another container
+/// reaches the server from that container's address, and one on the host of a container from the network's gateway;
+/// either has to be listed.
 const LOOPBACK: &str = "127.0.0.0/8, ::1";
 
 /// `RM_TRUSTED_PROXIES`: addresses and networks (`192.0.2.7`, `198.51.100.0/24`, `2001:db8::/32`), separated by
@@ -365,8 +366,9 @@ impl Config {
         if self.trust_proxy && env("RM_TRUSTED_PROXIES").trim().is_empty() {
             tracing::warn!(
                 "RM_TRUST_PROXY is on without RM_TRUSTED_PROXIES: a forwarded client address is taken only from a proxy on \
-                 this machine (127.0.0.1, ::1). A proxy that reaches the server in a container comes from the network's \
-                 gateway: add RM_TRUSTED_PROXIES with that address; the log names it at the first forwarded request"
+                 this machine (127.0.0.1, ::1). A proxy in another container comes from that container's address, and one on \
+                 the host from the network's gateway: add RM_TRUSTED_PROXIES with that address; the log names it at the \
+                 first sign-in through the proxy"
             );
         }
         if self.smtp.is_none() {
