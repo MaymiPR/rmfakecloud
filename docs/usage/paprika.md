@@ -148,7 +148,7 @@ under their aisles and marked with the recipe, and reach Paprika like any other 
 Small edits on the reMarkable change one thing of a recipe at a time:
 
 - its notes, rating, favourite, pin, categories, or prep, cook or total time;
-- one line of its ingredients or one step, where an empty line removes it. The app sends the line as it showed it,
+- one line of its ingredients or one step, where an empty line removes it. The app names the line as the server gave it,
   and a line that has changed in Paprika since is left alone: the app shows the recipe as it is now.
 
 Pinned recipes form a view of their own, so the reMarkable keeps them at hand while cooking.
