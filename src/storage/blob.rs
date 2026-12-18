@@ -45,32 +45,49 @@ pub struct LoadedBlob {
     pub hash: String,
 }
 
-/// HMAC over the url parameters, hex encoded.
-pub fn sign_url_params(parts: &[&str], key: &[u8]) -> Result<String> {
+/// What a blob url's signature covers, so it is told from every other use of the key.
+const URL_MAC_LABEL: &[u8] = b"rmfakecloud-rs signed blob url v2\0";
+
+/// The HMAC over the label and the url parameters, each preceded by its length, so no two lists of parameters give
+/// the same input.
+fn url_mac(parts: &[&str], key: &[u8]) -> Result<Hmac<Sha256>> {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).map_err(|e| anyhow!("{e}"))?;
+    mac.update(URL_MAC_LABEL);
+    mac.update(&(parts.len() as u64).to_be_bytes());
     for (i, s) in parts.iter().enumerate() {
         if s.is_empty() {
             bail!("index {i} is empty");
         }
+        mac.update(&(s.len() as u64).to_be_bytes());
         mac.update(s.as_bytes());
     }
-    Ok(hex::encode(mac.finalize().into_bytes()))
+    Ok(mac)
+}
+
+/// HMAC over the url parameters, hex encoded.
+pub fn sign_url_params(parts: &[&str], key: &[u8]) -> Result<String> {
+    Ok(hex::encode(url_mac(parts, key)?.finalize().into_bytes()))
 }
 
 pub fn verify_url_params(parts: &[&str], exp: &str, signature: &str, key: &[u8]) -> Result<()> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(key).map_err(|e| anyhow!("{e}"))?;
-    for (i, s) in parts.iter().enumerate() {
-        if s.is_empty() {
-            bail!("index {i} is empty");
-        }
-        mac.update(s.as_bytes());
-    }
+    let mac = url_mac(parts, key)?;
     let expiration: i64 = exp.parse()?;
     if expiration < Utc::now().timestamp() {
         bail!("expired");
     }
     let sig = hex::decode(signature).map_err(|_| anyhow!("wrong signature"))?;
     mac.verify_slice(&sig).map_err(|_| anyhow!("wrong signature"))
+}
+
+/// A user id that a signed url may carry: one path component that cleaning leaves as it is (dots stay, as in an
+/// e-mail address).
+pub fn is_url_uid(uid: &str) -> bool {
+    crate::util::is_safe_component(uid) && crate::util::sanitize_uid(uid) == uid
+}
+
+/// A blob id that a signed url may carry: not empty, and with nothing that cleaning removes.
+pub fn is_url_blob_id(id: &str) -> bool {
+    !id.is_empty() && crate::util::sanitize(id) == id && !id.contains('\0')
 }
 
 pub fn file_crc32c(path: &Path) -> Result<u32> {
@@ -100,6 +117,9 @@ impl Storage {
         let exp = Utc::now() + chrono::Duration::minutes(STORAGE_EXPIRATION_MINUTES);
         let str_exp = exp.timestamp().to_string();
         let scope = if write { WRITE_SCOPE } else { READ_SCOPE };
+        if !is_url_uid(uid) || !is_url_blob_id(blob_id) {
+            bail!("invalid id");
+        }
         let signature = sign_url_params(&[uid, blob_id, &str_exp, scope], &self.cfg.jwt_secret_key)?;
         let e = urlencoding::encode;
         // parameter order is the Go url.Values order (sorted by key)
@@ -353,8 +373,10 @@ mod tests {
         assert!(verify_url_params(&["u", "b", &exp, "write"], &exp, &sig, key).is_err());
         assert!(verify_url_params(&["u", "b", "1", "read"], "1", &sig, key).is_err());
         assert!(sign_url_params(&["u", "", &exp, "read"], key).is_err());
-        // same value the Go implementation produces: HMAC-SHA256("key", "ub100read")
         assert_eq!(sign_url_params(&["u", "b", "100", "read"], key).unwrap().len(), 64);
+        // the fields are told apart: moving a character from one field to the next changes the signature
+        assert_ne!(sign_url_params(&["ab", "c", "100", "read"], key).unwrap(), sign_url_params(&["a", "bc", "100", "read"], key).unwrap());
+        assert!(verify_url_params(&["a", "bc", &exp, "read"], &exp, &sign_url_params(&["ab", "c", &exp, "read"], key).unwrap(), key).is_err());
     }
 }
 
