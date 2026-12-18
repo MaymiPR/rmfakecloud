@@ -213,8 +213,8 @@ class ApiServices {
   tabletSlotsDone(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/done`, undefined, true); }
   checkTabletSlot(device, slot) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/check/${slot}`); }
   switchTabletSlot(device, slot) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/switch/${slot}?confirmed=os-switch`); }
-  installTabletImage(device, file) {
-    return fetch(`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/os/image?name=${encodeURIComponent(file.name)}&confirmed=os-install`, { method: "PUT", body: file })
+  installTabletImage(device, file, downgrade) {
+    return fetch(`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/os/image?name=${encodeURIComponent(file.name)}&confirmed=os-install${downgrade ? "&downgrade=yes" : ""}`, { method: "PUT", body: file })
       .then(async (r) => {
         const data = await r.json().catch(() => ({}));
         if (r.status === 401) await handleError(r);
