@@ -631,13 +631,8 @@ impl Engine {
                     e.on = true;
                     e.name = Some(format!("{}/{}", if nb.2.is_empty() { TOP_LEVEL } else { &nb.2 }, nb.1));
                 }
-                Some(_) if k.on => match self.remove_vault_path(&dir).await {
-                    Ok(w) => {
-                        self.say(format!("{dir}: its folder is no longer imported; the notes: {w}"));
-                        self.notes.notebooks.remove(&nid);
-                    }
-                    Err(e) => self.say(format!("{dir}: ERROR {e}")),
-                },
+                // planned like every removal, so many at once wait for an OK
+                Some(_) if k.on => self.plan_removal(format!("unimport:{nid}"), format!("{dir} in the vault"), Removal::Unimport { id: nid.clone(), dir }),
                 Some(_) => {}
             }
         }
