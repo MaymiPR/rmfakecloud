@@ -19,6 +19,7 @@ run() { # name, tool that must exist, command...
     if "$@"; then results+=("$name=ok"); else results+=("$name=fail"); fi
 }
 run secrets git scripts/check_secrets.sh
+run tablet-shell git scripts/check_tablet_shell.sh
 run markdown npx npx --yes markdownlint-cli2@0.24.1
 run yaml yamllint yamllint --strict -c .yamllint.yaml .
 run workflows actionlint actionlint
