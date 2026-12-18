@@ -23,6 +23,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/probe", post(probe))
         .route("/ui/api/tablets/{device}/link", post(link))
         .route("/ui/api/tablets/{device}/relink", post(relink))
+        .route("/ui/api/tablets/{device}/tailscale", post(tailscale))
         .route("/ui/api/tablets/{device}/check", post(check))
         .route("/ui/api/tablets/{device}/actions/{action}", get(plan).post(act))
         .route("/ui/api/tablets/{device}/sleep-screen", put(sleep_screen).layer(axum::extract::DefaultBodyLimit::max(super::SLEEP_SCREEN_LARGEST + 4096)))
@@ -76,7 +77,9 @@ fn reach(e: &LinkError) -> &'static str {
     match e {
         LinkError::Unreachable | LinkError::Dropped => "unreachable",
         LinkError::Busy => "busy",
-        LinkError::NotLinked | LinkError::KeyRefused | LinkError::HostKeyChanged | LinkError::NotForced | LinkError::Outdated => "relink",
+        LinkError::NotLinked | LinkError::KeyRefused | LinkError::NotForced | LinkError::Outdated => "relink",
+        // another key answers: only a deliberate Forget this tablet links it from the start
+        LinkError::HostKeyChanged => "changed",
         _ => "error",
     }
 }
@@ -269,12 +272,16 @@ async fn probe(State(app): State<S>, admin: Admin, Path(device): Path<String>, J
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
+    if let Err(e) = super::tries_left(&admin.0.uid, &req.address) {
+        return failed(&e, None);
+    }
     match app.links.probe(&device, &req.address).await {
         Ok(info) => {
             audit(&admin, "first contact", &device, "host key kept until the tablet proves itself");
             let mut body = info_of(&app, &device, &info);
             body["plan"] = json!(link_plan());
             body["pasteCommand"] = json!(paste(&app, &device));
+            body["password"] = json!(info.password);
             Json(body).into_response()
         }
         Err(e) => {
@@ -298,6 +305,30 @@ async fn relink(State(app): State<S>, admin: Admin, Path(device): Path<String>) 
         Err(e) => {
             audit(&admin, "link again", &device, &e.to_string());
             failed(&e, if matches!(e, LinkError::Outdated) { paste(&app, &device) } else { None })
+        }
+    }
+}
+
+/// Link over Tailscale: Tailscale SSH lets this server in with no password, when the tailnet's rules allow it.
+async fn tailscale(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(req): Json<Probe>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    if let Err(e) = super::tries_left(&admin.0.uid, &req.address) {
+        return failed(&e, None);
+    }
+    match app.links.link_tailscale(&device, &req.address).await {
+        Ok(info) => {
+            audit(&admin, "link over Tailscale", &device, &format!("linked, software {}", info.version));
+            Json(info_of(&app, &device, &info)).into_response()
+        }
+        Err(e) => {
+            audit(&admin, "link over Tailscale", &device, if matches!(e, LinkError::TailscaleApproval(_)) { "Tailscale asks for an approval" } else { "not linked" });
+            let mut r = failed(&e, None);
+            if let LinkError::TailscaleApproval(url) = &e {
+                r = (StatusCode::BAD_REQUEST, Json(json!({"error": "Tailscale wants you to approve this once", "approve": url, "reach": reach(&e)}))).into_response();
+            }
+            r
         }
     }
 }
@@ -338,6 +369,10 @@ async fn link(State(app): State<S>, admin: Admin, ConnectInfo(addr): ConnectInfo
         return (StatusCode::BAD_REQUEST, Json(json!({"error": "the request is not a password form"}))).into_response();
     };
     drop(body);
+    let target = app.links.info(&device).map(|i| i.address).unwrap_or_default();
+    if let Err(e) = super::tries_left(&admin.0.uid, &target) {
+        return failed(&e, None);
+    }
     match app.links.link(&device, form.password).await {
         Ok(info) => {
             audit(&admin, "link", &device, &format!("linked, software {}", info.version));
@@ -345,7 +380,7 @@ async fn link(State(app): State<S>, admin: Admin, ConnectInfo(addr): ConnectInfo
         }
         Err(e) => {
             audit(&admin, "link", &device, &e.to_string());
-            let offer = matches!(e, LinkError::PasswordRefused | LinkError::Unreachable | LinkError::Failed(_));
+            let offer = matches!(e, LinkError::PasswordRefused | LinkError::Unreachable | LinkError::Failed(_) | LinkError::NotHome(_));
             failed(&e, if offer { paste(&app, &device) } else { None })
         }
     }
@@ -1097,7 +1132,7 @@ mod tests {
     fn the_pages_reads_leave_a_quiet_tablet_alone_for_longer() {
         let gaps: Vec<u64> = (0..7).map(|n| quiet_gap(n).as_secs()).collect();
         assert_eq!(gaps, [20, 40, 80, 160, 300, 300, 300]);
-        assert_eq!((reach(&LinkError::Unreachable), reach(&LinkError::KeyRefused), reach(&LinkError::HostKeyChanged), reach(&LinkError::Busy)), ("unreachable", "relink", "relink", "busy"));
+        assert_eq!((reach(&LinkError::Unreachable), reach(&LinkError::KeyRefused), reach(&LinkError::HostKeyChanged), reach(&LinkError::Busy)), ("unreachable", "relink", "changed", "busy"));
         let d = "RM03B0000000001";
         assert_eq!(last_reach(d), Value::Null, "before any read the state is not known");
         assert!(remember(d, Ok(())), "the first read is a change");

@@ -16,6 +16,7 @@ pub mod config;
 pub mod files;
 pub mod os;
 pub mod tailnet;
+pub mod home;
 pub mod converter;
 pub mod tripletap;
 pub mod pieces;
@@ -786,6 +787,11 @@ pub enum LinkError {
     Tailscale,
     Unreachable,
     NotDropbear(String),
+    /// nothing at the address answered as a tablet's SSH server: one message for a closed port, another device or
+    /// no answer, so the form says nothing about what else is on the network
+    NoTablet,
+    /// Tailscale SSH holds the login until someone approves it at this address (its "check" mode)
+    TailscaleApproval(String),
     HostKeyChanged,
     PasswordRefused,
     KeyRefused,
@@ -804,6 +810,8 @@ pub enum LinkError {
     Dropped,
     Refused(String),
     Failed(String),
+    /// the device at a home address does not answer like a reMarkable: why
+    NotHome(String),
 }
 
 impl std::fmt::Display for LinkError {
@@ -811,10 +819,12 @@ impl std::fmt::Display for LinkError {
         match self {
             Self::BadAddress(a) => write!(f, "{a:?} is not an address: type the tablet's address, as 192.0.2.10 or 192.0.2.10:22"),
             Self::NotPrivate => write!(f, "the address is not on a private network: the link reaches tablets on home Wi-Fi or over USB only"),
-            Self::Tailscale => write!(f, "a Tailscale address reaches Tailscale's SSH on the tablet, not the tablet's own, so the link's limits would not hold: link at home over Wi-Fi or USB. Away from home, use the commands under Add a tablet from a computer"),
+            Self::Tailscale => write!(f, "that is a Tailscale address: choose Tailscale to link over it"),
             Self::Unreachable => write!(f, "the tablet is not reachable (asleep or off the network): wake it, or use the command below"),
             Self::NotDropbear(s) => write!(f, "the address answers with {s}, not the tablet's own SSH server (Tailscale SSH answers on a Tailscale address): use the tablet's Wi-Fi or USB address"),
-            Self::HostKeyChanged => write!(f, "the tablet's host key changed: unlink and link again"),
+            Self::HostKeyChanged => write!(f, "the tablet answered with another host key than the one pinned at its first link, so nothing was sent: if it was reset or replaced, choose Forget this tablet, then link it again"),
+            Self::NoTablet => write!(f, "no reMarkable answered at that address: check the address and that the tablet is awake, or link over Tailscale, USB or the command"),
+            Self::TailscaleApproval(url) => write!(f, "Tailscale wants you to approve this once: open {url}, approve, then choose Link over Tailscale again"),
             Self::PasswordRefused => write!(f, "the tablet did not accept the password: check it in the tablet's settings, or install the key with the command below"),
             Self::KeyRefused => write!(f, "the tablet did not accept this server's key: link it again"),
             Self::NotForced => write!(f, "the tablet runs any command with this server's key, not only the link's actions: unlink"),
@@ -828,6 +838,7 @@ impl std::fmt::Display for LinkError {
             Self::Dropped => write!(f, "the tablet restarted during this step: it is checked again once it is back"),
             Self::Refused(why) => write!(f, "refused: {why}"),
             Self::Failed(why) => write!(f, "{why}"),
+            Self::NotHome(why) => write!(f, "{why}: link over Tailscale, USB or the command"),
         }
     }
 }
@@ -935,6 +946,8 @@ async fn resolve(address: &str) -> Result<SocketAddr, LinkError> {
 struct Pin {
     expected: Option<PublicKey>,
     seen: Arc<Mutex<Option<PublicKey>>>,
+    /// what the server said before a login (Tailscale SSH puts its approval link there)
+    banner: Arc<Mutex<String>>,
 }
 
 impl client::Handler for Pin {
@@ -946,6 +959,14 @@ impl client::Handler for Pin {
         *self.seen.lock().unwrap() = Some(key);
         Ok(ok)
     }
+
+    async fn auth_banner(&mut self, banner: &str, _session: &mut client::Session) -> Result<(), Self::Error> {
+        let mut kept = self.banner.lock().unwrap();
+        if kept.len() < 4096 {
+            kept.push_str(&banner.chars().take(4096).collect::<String>());
+        }
+        Ok(())
+    }
 }
 
 pub struct Conn {
@@ -955,8 +976,10 @@ pub struct Conn {
     locked: bool,
     /// a start of the interface said it crashed on its way out (and was started again)
     crashed: bool,
-    /// this server's own end of the connection
+    /// this server's own end of the connection, and the tablet's
     local: Option<SocketAddr>,
+    peer: SocketAddr,
+    banner: Arc<Mutex<String>>,
 }
 
 /// What a command printed and how it ended.
@@ -1053,6 +1076,11 @@ impl tokio::io::AsyncWrite for Replayed {
 impl Conn {
     /// Connects and checks the host key against `pinned`; with none, any key is taken and returned to be pinned.
     pub async fn open(addr: SocketAddr, pinned: Option<&PublicKey>) -> Result<Conn, LinkError> {
+        Self::open_as(addr, pinned, SSH_SERVER).await
+    }
+
+    /// [`Conn::open`] to an SSH server whose identification starts with `server` (Tailscale SSH says "Tailscale").
+    async fn open_as(addr: SocketAddr, pinned: Option<&PublicKey>, server: &str) -> Result<Conn, LinkError> {
         let mut socket = tokio::time::timeout(CONNECT, tokio::net::TcpStream::connect(addr))
             .await
             .map_err(|_| LinkError::Unreachable)?
@@ -1060,7 +1088,7 @@ impl Conn {
         let local = socket.local_addr().ok();
         let (said, head) = tokio::time::timeout(CONNECT, greeting(&mut socket)).await.unwrap_or((Greeting::Missing, Vec::new()));
         let locked = match said {
-            Greeting::Id(id, locked) if id.starts_with(SSH_SERVER) => locked,
+            Greeting::Id(id, locked) if id.starts_with(server) => locked,
             Greeting::Id(id, _) => return Err(LinkError::NotDropbear(id)),
             Greeting::Closed(lines) if lines.iter().any(|l| l.eq_ignore_ascii_case("locked")) => return Err(LinkError::Locked),
             Greeting::Closed(lines) => return Err(LinkError::NotDropbear(lines.first().cloned().unwrap_or_else(|| "nothing".into()))),
@@ -1070,7 +1098,8 @@ impl Conn {
         // a tablet that reboots mid-action closes no connection: keepalives notice it within half a minute
         let config = Arc::new(client::Config { inactivity_timeout: Some(ACTION), keepalive_interval: Some(Duration::from_secs(10)), keepalive_max: 3, ..Default::default() });
         let seen = Arc::new(Mutex::new(None));
-        let pin = Pin { expected: pinned.cloned(), seen: seen.clone() };
+        let banner = Arc::new(Mutex::new(String::new()));
+        let pin = Pin { expected: pinned.cloned(), seen: seen.clone(), banner: banner.clone() };
         let connected = tokio::time::timeout(CONNECT * 2, client::connect_stream(config, socket, pin)).await;
         let host_key = seen.lock().unwrap().clone();
         let changed = matches!((pinned, &host_key), (Some(p), Some(k)) if p.key_data() != k.key_data());
@@ -1079,14 +1108,14 @@ impl Conn {
         }
         let handle = connected.map_err(|_| LinkError::Unreachable)?.map_err(|e| LinkError::Failed(format!("SSH: {e}")))?;
         let host_key = host_key.ok_or_else(|| LinkError::Failed("SSH: the tablet sent no host key".into()))?;
-        Ok(Conn { handle, host_key, locked, crashed: false, local })
+        Ok(Conn { handle, host_key, locked, crashed: false, local, peer: addr, banner })
     }
 
     pub async fn password(&mut self, password: &Secret) -> Result<(), LinkError> {
-        // only over this server's own USB network: an address alone can lead anywhere (on a server with no cable
-        // to the tablet, 10.11.99.1 goes to the default gateway)
-        if !self.local.is_some_and(|l| usb_local(l.ip())) {
-            return Err(LinkError::Refused(format!("the root password is used only over a USB cable from this server ({USB_ADDRESS}): link with the command")));
+        // only over this server's own USB network, or the home network it shares with the tablet: an address
+        // alone can lead anywhere (on a server with no cable to the tablet, 10.11.99.1 goes to the default gateway)
+        if !self.local.is_some_and(|l| usb_local(l.ip()) || home_network(l, self.peer)) {
+            return Err(LinkError::Refused(PASSWORD_NOT_HERE.into()));
         }
         let res = self.handle.authenticate_password("root", password.0.as_str()).await;
         match res {
@@ -1094,6 +1123,24 @@ impl Conn {
             Ok(_) if self.locked => Err(LinkError::Locked),
             Ok(_) => Err(LinkError::PasswordRefused),
             Err(e) => Err(LinkError::Failed(format!("SSH: {e}"))),
+        }
+    }
+
+    /// Whether the root password may be sent on this connection: over USB, or on the home network.
+    pub fn password_here(&self) -> bool {
+        self.local.is_some_and(|l| usb_local(l.ip()) || home_network(l, self.peer))
+    }
+
+    /// Logs in as root with no credentials: Tailscale SSH lets a node in when the tailnet's SSH rules allow it. When
+    /// its rules ask for an approval first ("check"), it says so with a link and waits: the link is given back, not
+    /// followed.
+    pub async fn none(&mut self) -> Result<(), LinkError> {
+        let res = tokio::time::timeout(TAILSCALE_WAIT, self.handle.authenticate_none("root")).await;
+        let approval = || tailscale_approval(&self.banner.lock().unwrap());
+        match res {
+            Ok(Ok(r)) if r.success() => Ok(()),
+            Ok(Ok(_)) | Ok(Err(_)) => Err(approval().map_or(LinkError::Refused(TAILSCALE_NOT_ALLOWED.into()), LinkError::TailscaleApproval)),
+            Err(_) => Err(approval().map_or(LinkError::Refused(TAILSCALE_NOT_ALLOWED.into()), LinkError::TailscaleApproval)),
         }
     }
 
@@ -1321,6 +1368,10 @@ pub struct LinkInfo {
     /// the address above does not answer.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tailnet: String,
+    /// At a probe: whether the root password may be sent to the tablet that answered (over USB, or on the home
+    /// network); never kept.
+    #[serde(skip)]
+    pub password: bool,
     /// How each system slot ("2", "3") was last seen: "booted", "installing", "done" or "failed"; the next boot is
     /// switched only to one that booted or whose last install was done.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1581,20 +1632,108 @@ impl Links {
     /// Nothing is written on the tablet.
     pub async fn probe(&self, device: &str, address: &str) -> Result<LinkInfo, LinkError> {
         let _held = self.hold(device)?;
+        // the tablet's SSH port only, so the form cannot time other ports
+        let (host, port) = parse_address(address)?;
+        if port != 22 && !(cfg!(test) && host.starts_with("127.")) {
+            return Err(LinkError::Refused("the tablet's SSH port is 22: type its address without another port".into()));
+        }
         let addr = resolve(address).await?;
-        let conn = Conn::open(addr, None).await?;
+        // nothing, a closed port and another device's SSH are one answer: the form does not map the network
+        let conn = Conn::open(addr, None).await.map_err(|e| match e {
+            LinkError::Unreachable | LinkError::NotDropbear(_) => LinkError::NoTablet,
+            e => e,
+        })?;
         let host_key = conn.host_key.to_openssh().map_err(|e| LinkError::Failed(e.to_string()))?;
+        let password = conn.password_here();
         conn.close().await;
         self.key(device)?;
-        // a link made before pairing keeps who made it and its tag; the key that answered is only a candidate until
-        // the tablet proves it with the paste command's secret, or the root password is given over USB
         let old = self.info(device).unwrap_or_default();
+        // a linked tablet stays linked: the same host key answering changes only its address, and another one is not
+        // taken (Unlink first, on purpose)
+        if old.linked && !old.host_key.is_empty() {
+            let same = old.host_key.split_whitespace().take(2).eq(host_key.split_whitespace().take(2));
+            if !same {
+                return Err(LinkError::HostKeyChanged);
+            }
+            let mut info = old;
+            info.address = address.trim().to_string();
+            self.save(device, &info)?;
+            info.password = password;
+            return Ok(info);
+        }
+        // a link made before pairing keeps who made it and its tag; the key that answered is only a candidate until
+        // the tablet proves it with the paste command's secret, or the root password is given over USB or at home
+
         let mut secret = [0u8; 32];
         rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut secret);
         let proof = secret.iter().map(|b| format!("{b:02x}")).collect();
-        let info = LinkInfo { address: address.trim().to_string(), host_key, owner: old.owner, tag_id: old.tag_id, proof, ..LinkInfo::default() };
+        let mut info = LinkInfo { address: address.trim().to_string(), host_key, owner: old.owner, tag_id: old.tag_id, proof, ..LinkInfo::default() };
         self.save(device, &info)?;
+        info.password = password;
         Ok(info)
+    }
+
+    /// Links over Tailscale with no password: Tailscale SSH lets this server in as root when the tailnet's SSH rules
+    /// allow it (none auth), the dispatcher and the key are written as linking writes them, and the link's own SSH
+    /// port on the tailnet (2222) is started; its host key is pinned there, over the tailnet, which only that node
+    /// answers, and every later connection uses the key alone.
+    pub async fn link_tailscale(&self, device: &str, address: &str) -> Result<LinkInfo, LinkError> {
+        let (host, port) = parse_address(address)?;
+        // the tests' stand-ins answer on ports of their own
+        if port != 22 && !cfg!(test) {
+            return Err(LinkError::Refused("type the tablet's Tailscale name or address, without a port".into()));
+        }
+        let found: Vec<SocketAddr> = tokio::time::timeout(CONNECT, tokio::net::lookup_host((host.as_str(), port)))
+            .await
+            .map_err(|_| LinkError::NoTablet)?
+            .map_err(|_| LinkError::NoTablet)?
+            .collect();
+        if found.is_empty() || !found.iter().all(|a| tailscale(a.ip()) || cfg!(test) && a.ip().is_loopback()) {
+            return Err(LinkError::Refused("that is not a Tailscale address (100.64.0.0/10) or a tailnet name".into()));
+        }
+        let _held = self.hold(device)?;
+        // a linked tablet's record is never replaced here: Link again, or Unlink first
+        if self.info(device).is_some_and(|i| i.linked) {
+            return Err(LinkError::Refused("this tablet is linked already: choose Link again".into()));
+        }
+        let line = self.key_line(device)?;
+        let tag_id = self.tag_id(device);
+        let mut conn = Conn::open_as(found[0], None, TAILSCALE_SSH).await.map_err(|e| match e {
+            LinkError::Unreachable | LinkError::NotDropbear(_) => LinkError::NoTablet,
+            e => e,
+        })?;
+        let ran = async {
+            conn.none().await?;
+            for (command, input) in install_commands(&tag_id, &line) {
+                let out = conn.run(&command, input.as_bytes()).await?;
+                if out.code != Some(0) {
+                    return Err(LinkError::Failed(format!("the tablet could not write the link's files: {}", out.stderr.trim())));
+                }
+            }
+            // the link's own port on the tailnet, by the dispatcher just written
+            conn.run(&format!("SSH_ORIGINAL_COMMAND='tailnet-ssh on' {DISPATCHER_PATH} {}", tag(&tag_id)), b"").await
+        }
+        .await;
+        conn.close().await;
+        let out = ran?;
+        // the link's port on the very address Tailscale SSH answered at, not one the answer names
+        let own = tailnet::state_of(&out.stdout).map(|(_, _, a)| a).filter(|a| a.rsplit_once(':').is_some_and(|(ip, _)| ip.parse::<IpAddr>().is_ok_and(|ip| ip == found[0].ip())));
+        let started = async {
+            let own = own.ok_or(LinkError::Unreachable)?;
+            let c = Conn::open(resolve(&own).await?, None).await?;
+            let key = c.host_key.to_openssh().map_err(|e| LinkError::Failed(e.to_string()));
+            c.close().await;
+            Ok::<_, LinkError>((own, key?))
+        }
+        .await;
+        let Ok((own, host_key)) = started else {
+            return Err(LinkError::Refused("the tablet's own SSH did not start on Tailscale (it needs xovi and developer mode): link over the home network, USB or the command".into()));
+        };
+        let old = self.info(device).unwrap_or_default();
+        let info = LinkInfo { address: own.clone(), tailnet: own, host_key, owner: old.owner, tag_id: old.tag_id, proven: true, ..LinkInfo::default() };
+        self.save(device, &info)?;
+        tracing::info!(target: "audit", "tablet link: device {device}: linked over Tailscale SSH, no password");
+        self.check_held(device).await
     }
 
     /// A connection to a linked tablet, its host key checked against the pinned one: at its address, or, when that
@@ -1613,23 +1752,28 @@ impl Links {
     }
 
     /// Links with the root password: puts the dispatcher and the key on the tablet, then checks the link with the
-    /// key alone. The password is used for this one connection, and only over USB, where the tablet is the one at the
-    /// end of the cable; over Wi-Fi the paste command links it.
+    /// key alone. The password is used for this one connection, only over this server's USB network or the home
+    /// network it shares with the tablet (see [`home_network`]), and only to the host key the probe saw, from an SSH
+    /// server that says it is Dropbear, as the tablet's is.
     pub async fn link(&self, device: &str, password: Secret) -> Result<LinkInfo, LinkError> {
         let mut info = self.info(device).ok_or(LinkError::NotLinked)?;
-        if !over_usb(&info.address) {
-            return Err(LinkError::Refused(format!("the root password is used only over USB ({USB_ADDRESS}): plug in the cable, or link with the command")));
-        }
         let line = self.key_line(device)?;
         let _held = self.hold(device)?;
         {
             let plan = link_plan();
             plan.check().map_err(LinkError::Refused)?;
             let mut conn = Self::reach(&info).await?;
+            // nothing secret first: root's login methods, asked with "none"
+            if let Err(e) = conn.looks_like_a_remarkable().await {
+                conn.close().await;
+                return Err(e);
+            }
             let authed = conn.password(&password).await;
             drop(password);
             authed?;
+            // the password proved the tablet: the command's secret is not needed any more
             info.proven = true;
+            info.proof.clear();
             self.save(device, &info)?;
             // any software: the link's own files depend on none
             for (command, input) in install_commands(&self.tag_id(device), &line) {
@@ -2685,6 +2829,51 @@ pub fn usb_local(ip: std::net::IpAddr) -> bool {
 pub fn usb_network() -> bool {
     let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") else { return false };
     socket.connect((USB_ADDRESS, 22)).is_ok() && socket.local_addr().is_ok_and(|l| usb_local(l.ip()) && !l.ip().is_loopback())
+}
+
+/// Why the root password is not sent, and what to do instead.
+pub const PASSWORD_NOT_HERE: &str = "this server is not on the tablet's home network or cabled to it, so the root password is not sent: link over Tailscale, cable the tablet to this server's machine, or run the command";
+/// How Tailscale SSH says who it is.
+const TAILSCALE_SSH: &str = "SSH-2.0-Tailscale";
+/// Why Tailscale SSH did not let this server in.
+pub const TAILSCALE_NOT_ALLOWED: &str = "Tailscale SSH did not let this server in as root: allow this server's node in the tailnet's SSH rules, or link over the home network, USB or the command";
+/// How long a login over Tailscale SSH may wait, as one waiting for an approval does.
+const TAILSCALE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
+
+/// Tailscale's approval link in what its SSH server said before the login: only an https link to Tailscale's own
+/// login host.
+pub fn tailscale_approval(banner: &str) -> Option<String> {
+    banner
+        .split_whitespace()
+        .find(|w| w.starts_with("https://login.tailscale.com/"))
+        .map(|w| w.trim_end_matches(['.', ',', ')']).chars().filter(|c| c.is_ascii_graphic()).take(300).collect())
+}
+
+/// Whether the root password may go to `peer` on the home network from `local`, this server's own end of the
+/// connection: `home::home_address` on the address the connection reached, with what this server sees of its own
+/// networks (its route table; in a container, which cannot see the home network, the address as private only).
+pub fn home_network(local: SocketAddr, peer: SocketAddr) -> bool {
+    // the tests' stand-in tablets listen on the loopback address
+    if cfg!(test) && local.ip().is_loopback() && peer.ip().is_loopback() {
+        return true;
+    }
+    home::home_address(peer.ip(), &home::net_view(), home::own_address).is_ok()
+}
+
+/// A few tries a minute: per account and per tablet address, so the link's forms cannot scan a network or guess a
+/// password. Each try counts, whatever came of it.
+pub fn tries_left(account: &str, target: &str) -> Result<(), LinkError> {
+    const PER_MINUTE: usize = 5;
+    static TRIES: Mutex<Vec<(std::time::Instant, String, String)>> = Mutex::new(Vec::new());
+    let now = std::time::Instant::now();
+    let mut tries = TRIES.lock().unwrap();
+    tries.retain(|(at, _, _)| now.duration_since(*at) < Duration::from_secs(60));
+    let target = parse_address(target).map(|(h, _)| h.to_ascii_lowercase()).unwrap_or_else(|_| target.trim().to_ascii_lowercase());
+    if tries.iter().filter(|(_, a, _)| a == account).count() >= PER_MINUTE || tries.iter().filter(|(_, _, t)| *t == target).count() >= PER_MINUTE {
+        return Err(LinkError::Refused("too many tries in a minute: wait a minute, then try again".into()));
+    }
+    tries.push((now, account.to_string(), target));
+    Ok(())
 }
 
 /// Whether an address is the tablet's over USB (with or without the SSH port).

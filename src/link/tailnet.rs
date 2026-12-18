@@ -21,11 +21,13 @@ fn tssh_of(stdout: &str) -> &'static str {
 }
 
 /// What `tailnet-ssh` says: whether its hook is there, whether its unit runs, and the address it serves.
-fn state_of(stdout: &str) -> Option<(bool, String, String)> {
+pub(super) fn state_of(stdout: &str) -> Option<(bool, String, String)> {
     let said = stdout.lines().last()?.strip_prefix("homecloud-link tailnet-ssh ")?;
     let f: std::collections::BTreeMap<&str, &str> = said.split_whitespace().filter_map(|kv| kv.split_once('=')).collect();
     let address = f.get("address").copied().unwrap_or("");
-    let valid = address.rsplit_once(':').is_some_and(|(ip, port)| port == TAILNET_PORT.to_string() && ip.parse::<std::net::Ipv4Addr>().is_ok_and(|v| super::tailscale(v.into())));
+    let valid = address.rsplit_once(':').is_some_and(|(ip, port)| port == TAILNET_PORT.to_string() && ip.parse::<std::net::Ipv4Addr>().is_ok_and(|v| super::tailscale(v.into()))
+        // the tests' stand-in tablets listen on the loopback address
+        || cfg!(test) && ip == "127.0.0.1");
     Some((f.get("hook") == Some(&"yes"), f.get("unit").copied().unwrap_or("").to_string(), if valid { address.to_string() } else { String::new() }))
 }
 

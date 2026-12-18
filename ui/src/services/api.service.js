@@ -181,7 +181,7 @@ class ApiServices {
     }).then(async (r) => {
       const data = await r.json().catch(() => ({}));
       if (r.status === 401) await handleError(r);
-      if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { pasteCommand: data.pasteCommand });
+      if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { pasteCommand: data.pasteCommand, approve: data.approve, reach: data.reach });
       if (data.crashedOnExit) toast.info("The tablet's interface crashed on its way out and was started again.");
       return data;
     });
@@ -190,6 +190,7 @@ class ApiServices {
   listTabletLinks() { return this.tabletLink("GET", ""); }
   addTablet() { return this.tabletLink("POST", ""); }
   probeTablet(device, address) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/probe`, { address }); }
+  linkTabletOverTailscale(device, address) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/tailscale`, { address }); }
   relinkTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/relink`); }
   linkTablet(device, password) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/link`, { password }); }
   checkTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/check`); }
