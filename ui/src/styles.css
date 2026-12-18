@@ -360,6 +360,18 @@ pre.paste-command {
   white-space: pre-wrap;
 }
 
+.tool-output {
+  max-height: 22rem;
+  margin: 0;
+  padding: 0.45rem 0.6rem;
+  overflow: auto;
+  border-radius: var(--radius);
+  background: var(--paper);
+  font: 0.8rem/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .notice.error {
   background: var(--danger-soft);
   color: var(--danger);
