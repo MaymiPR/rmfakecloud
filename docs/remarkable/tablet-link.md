@@ -533,7 +533,7 @@ press, and once a new slot waits, **Reboot** restarts the tablet as a press of i
   confirmation dialog that names its version, the model and the host; the page sends those words back, and the
   server checks them word for word.
 - An install switches nothing and restarts nothing. Once it has ended, **Reboot to finish the install** offers
-  **Reboot**, a confirmed press of its own: `os-reboot N VERSION/SHA256` (dispatcher 71) restarts the tablet with
+  **Reboot**, a confirmed press of its own: `os-reboot N VERSION/SHA256` (dispatcher 72) restarts the tablet with
   `systemctl reboot` only into a slot `os-switch` would boot. The slot must be the one that is not running, and a
   new slot must wait (`swu_status` is 1, or the next boot is not the running slot). Its last install must not have
   failed, and its filesystem must pass the check. It must hold 3.22 or later, and still hold the version and boot

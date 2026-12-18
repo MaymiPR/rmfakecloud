@@ -44,7 +44,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 71;
+pub const DISPATCHER_VERSION: u32 = 72;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12

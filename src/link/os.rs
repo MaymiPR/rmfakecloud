@@ -19,7 +19,7 @@ pub const OS_DISPATCHER: u32 = 28;
 /// bootloader: an older one is not asked to switch.
 pub const OS_SWITCH_DISPATCHER: u32 = 38;
 /// The dispatcher that restarts the tablet on the owner's press, once a new slot waits for it (`os-reboot`).
-pub const OS_REBOOT_DISPATCHER: u32 = 71;
+pub const OS_REBOOT_DISPATCHER: u32 = 72;
 /// The largest image taken.
 pub const LARGEST_IMAGE: u64 = 2 << 30;
 const TRANSFER: Duration = Duration::from_secs(60 * 60);
