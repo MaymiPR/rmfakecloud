@@ -160,6 +160,45 @@ pub fn client(insecure: bool, reach: Reach, total: Duration) -> Result<reqwest::
         .build()?)
 }
 
+/// Most bytes of a reply held as text or JSON (a listing, an error, a webhook's answer).
+pub const SMALL_REPLY: u64 = 16 << 20;
+/// Most bytes of a file fetched from a storage integration into memory.
+pub const FILE_REPLY: u64 = 1 << 30;
+
+/// A reply larger than its cap.
+#[derive(Debug)]
+pub struct TooLarge(pub u64);
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the reply is larger than {} MB", self.0 >> 20)
+    }
+}
+impl std::error::Error for TooLarge {}
+
+/// The body of `resp`, read as it arrives and given up as soon as it passes `cap` bytes.
+pub async fn read_capped(resp: reqwest::Response, cap: u64) -> Result<Vec<u8>> {
+    use futures::StreamExt;
+    if resp.content_length().is_some_and(|n| n > cap) {
+        return Err(TooLarge(cap).into());
+    }
+    let mut out = Vec::new();
+    let mut body = resp.bytes_stream();
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk?;
+        if out.len() as u64 + chunk.len() as u64 > cap {
+            return Err(TooLarge(cap).into());
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// The body of `resp` as text (invalid UTF-8 replaced), at most `cap` bytes.
+pub async fn text_capped(resp: reqwest::Response, cap: u64) -> Result<String> {
+    Ok(String::from_utf8_lossy(&read_capped(resp, cap).await?).into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,5 +268,25 @@ mod tests {
         assert_eq!(nas.read_dir("/").await.unwrap_err(), crate::smb::Failure::Internal("127.0.0.1".into()));
         user.is_admin = true;
         assert!(super::super::WebDav::new(&dav, Reach::of(&user)).is_ok());
+    }
+
+    /// A reply that never ends stops at its cap.
+    #[tokio::test]
+    async fn an_endless_reply_stops_at_its_cap() {
+        use axum::routing::get;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let endless = || async {
+            let s = futures::stream::repeat_with(|| Ok::<_, std::io::Error>(bytes::Bytes::from(vec![b'x'; 64 << 10])));
+            axum::body::Body::from_stream(s)
+        };
+        let app = axum::Router::new().route("/endless", get(endless)).route("/big", get(|| async { vec![b'x'; 3 << 20] }));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let http = client(false, Reach::ANY, Duration::from_secs(20)).unwrap();
+        let get = |p: &str| http.get(format!("http://127.0.0.1:{port}{p}")).send();
+        let e = read_capped(get("/endless").await.unwrap(), 1 << 20).await.unwrap_err();
+        assert!(e.downcast_ref::<TooLarge>().is_some(), "{e}");
+        assert!(read_capped(get("/big").await.unwrap(), 1 << 20).await.unwrap_err().downcast_ref::<TooLarge>().is_some());
+        assert_eq!(read_capped(get("/big").await.unwrap(), 4 << 20).await.unwrap().len(), 3 << 20);
     }
 }
