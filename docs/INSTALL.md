@@ -33,8 +33,8 @@ openssl rand -base64 48
 
 Open `.env` and set:
 
-- `JWT_SECRET_KEY` to the key `openssl rand` printed. Keep it: a new key signs everybody out and every reMarkable has
-  to be paired again.
+- `JWT_SECRET_KEY` to the key `openssl rand` printed. The server does not start while it says `CHANGE_ME` or has
+  fewer than 32 characters. Keep it: a new key signs everybody out and every reMarkable has to be paired again.
 - `STORAGE_URL` to your HTTPS address, without a port, for example `https://rmfakecloud.example.com`.
 
 **Check:** `grep -c CHANGE_ME .env` prints `0`.
