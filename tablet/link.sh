@@ -19,6 +19,12 @@ restore=/home/root/.vellum/bin/mount-restore
 mods=/home/root/xovi/start
 conf=/home/root/.config/remarkable/xochitl.conf
 tripletap=/home/root/xovi-tripletap
+# the Rust tools that take the place of the two above (rmfakecloud-proxy-rs, xovi-tripletap-rs): each is one program
+# that is its own installer, with a status line for scripts (docs/INTERFACE.md in each repository). The proxy's
+# proxy.yml is its own (the Go installer never writes one); the shell triple-tap has no file named xovi-tripletap.
+proxy_rs=/home/root/rmfakecloud/rmfakecloud-proxy
+proxy_yml=/home/root/rmfakecloud/proxy.yml
+tripletap_rs=/home/root/xovi-tripletap/xovi-tripletap
 appload=/home/root/xovi/exthome/appload
 # Vellum, the package manager: its program, its apk database and the lock of a Vellum action of the link
 vellum=/home/root/.vellum
@@ -28,9 +34,18 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=46
+dispatcher=51
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
+
+# the room left on the file system of a path, in KiB: the POSIX form, which BusyBox does not wrap, read from the
+# right of the last line, so a device name on a line of its own still gives the number; empty when df cannot say
+free_kb() { df -kP "$1" 2>/dev/null | awk 'NR > 1 && NF >= 4 && $(NF - 2) ~ /^[0-9]+$/ { f = $(NF - 2) } END { print f }'; }
+# a size word: digits only and at most 12 of them (under a terabyte), so arithmetic on it cannot overflow
+size_word() {
+    case $1 in "" | *[!0-9]*) return 1 ;; esac
+    [ ${#1} -le 12 ]
+}
 
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
 # reset before each start the link causes, so the link's own starts never reach that limit
@@ -292,6 +307,28 @@ replaced_folder() {
     replaced=/home/root/.homecloud/replaced/$(date -u +%Y%m%dT%H%M%SZ).$$
     mkdir "$replaced"
 }
+# whether a Rust tool is on the tablet, by its own files
+rs_proxy() { [ -x "$proxy_rs" ] && [ -f "$proxy_yml" ]; }
+rs_tripletap() { [ -x "$tripletap_rs" ]; }
+# a Rust tool's version, from its status line (which only reads), with "+repair" when the line says repair=needed;
+# "unknown" when it says no version, none when the tool is not there. $1 is the program, $2 its name.
+rs_said() {
+    if command -v timeout >/dev/null 2>&1; then
+        line=$(timeout 10 "$1" status </dev/null 2>/dev/null | grep "^$2 status " | tail -n 1)
+    else
+        line=$("$1" status </dev/null 2>/dev/null | grep "^$2 status " | tail -n 1)
+    fi
+    v=$(printf '%s\n' "$line" | sed -n 's/.* version=\([0-9A-Za-z.-]*\).*/\1/p')
+    case " $line " in *" repair=needed "*) v="${v:-unknown}+repair" ;; esac
+    echo "${v:-unknown}"
+}
+# refuses an action of the Go proxy or the shell triple-tap where the Rust tool is: neither replaces it
+not_over_rs() {
+    case $1 in
+        proxy) if rs_proxy; then echo "homecloud-link: rmfakecloud-proxy-rs is on the tablet: the Go proxy does not replace it" >&2; exit 5; fi ;;
+        tripletap) if rs_tripletap; then echo "homecloud-link: xovi-tripletap-rs is on the tablet: the shell triple-tap does not replace it" >&2; exit 5; fi ;;
+    esac
+}
 # whether the tablet has xovi, whose start loads the mods
 xovi() { [ -x "$mods" ]; }
 # starts the interface again: stopped first, under the guard; a crash on its way out leaves the unit failed, which
@@ -453,6 +490,7 @@ case $action in
                 aefa10e7c9924f8157bac899bb92173f916f842b6b5e830303adce2204afb227) ;;
             *) echo "homecloud-link: not a pinned release of the proxy's installer" >&2; exit 2 ;;
         esac
+        not_over_rs proxy
         mkdir -p "${proxy%/*}"
         receive "$proxy" 8388608 "$arg"
         chmod 755 "$proxy.homecloud"
@@ -493,6 +531,7 @@ case $action in
                 remarkable.engineering | *.remarkable.engineering)
                 echo "homecloud-link: the proxy answers for $host itself" >&2; exit 2 ;;
         esac
+        not_over_rs proxy
         [ -x "$proxy" ] || { echo "homecloud-link: the cloud proxy's installer is not on the tablet" >&2; exit 1; }
         # the installer starts the interface once without xovi (it unmounts /etc, which holds xovi's drop-in), and
         # xovi's start once more to load the mods
@@ -522,6 +561,7 @@ case $action in
                 "evtest be47f54ae1ba33875d1c7007cb18e8cd4a450ec48c2dd607f3abd154e2ddacee") ;;
             *) echo "homecloud-link: not a pinned file of triple-tap" >&2; exit 2 ;;
         esac
+        not_over_rs tripletap
         mkdir -p "$tripletap"
         receive "$tripletap/$arg" 1048576 "$want"
         case $arg in
@@ -535,6 +575,7 @@ case $action in
         # holds xovi's drop-in), copies its service into /etc/systemd/system and enables it; Vellum's mount-restore
         # then makes the partition read-only again, and xovi's start loads the mods again
         [ "$arg" = v1.1.1 ] || { echo "homecloud-link: not the pinned triple-tap" >&2; exit 2; }
+        not_over_rs tripletap
         xovi || { echo "homecloud-link: xovi is not installed" >&2; exit 1; }
         for f in main.sh config.default enable.sh xovi-tripletap.service evtest; do
             [ -f "$tripletap/$f" ] || { echo "homecloud-link: triple-tap's $f is not on the tablet" >&2; exit 1; }
@@ -827,7 +868,7 @@ HOOK
             os-install)
                 # the image on the input, of the size and sha256 the server says; written to /home (not /tmp, which is
                 # memory), checked, then the stock updater runs it as its own unit, so a dropped link does not stop it
-                case "$arg" in "" | *[!0-9]*) echo "homecloud-link: os-install takes the image's size and sha256" >&2; exit 2 ;; esac
+                size_word "$arg" || { echo "homecloud-link: os-install takes the image's size and sha256" >&2; exit 2; }
                 case "$want" in *[!0-9a-f]*) want=x ;; esac
                 [ ${#want} -eq 64 ] || { echo "homecloud-link: os-install takes the image's size and sha256" >&2; exit 2; }
                 recent "$os" || { echo "homecloud-link: an image is installed here only on 3.22 or later" >&2; exit 4; }
@@ -839,7 +880,7 @@ HOOK
                 battery=$(cat /sys/class/power_supply/*/capacity 2>/dev/null | head -n 1 | tr -dc 0-9)
                 set -f
                 if [ -n "$battery" ] && [ "$battery" -lt 50 ]; then echo "homecloud-link: the battery is at $battery%; charge it to 50% first" >&2; exit 4; fi
-                free=$(df -k /home/root/ | awk 'NR == 2 { print $4 }')
+                free=$(free_kb /home/root/)
                 if [ "${free:-0}" -lt $((arg / 1024 + 65536)) ]; then echo "homecloud-link: the tablet has $((${free:-0} / 1024)) MB free and the image needs $((arg / 1048576 + 64)) MB" >&2; exit 4; fi
                 mkdir -p "${image%/*}"
                 chmod 700 "${image%/*}"
@@ -1003,7 +1044,7 @@ HOOK
             files-put)
                 # files-put SIZE [replace]: the file's size first, and "replace" when the owner said yes to
                 # replacing a file of that name
-                case "$arg" in "" | *[!0-9]*) echo "homecloud-link: files-put takes the file's size" >&2; exit 2 ;; esac
+                size_word "$arg" || { echo "homecloud-link: files-put takes the file's size" >&2; exit 2; }
                 case "$want" in "" | replace) ;; *) echo "homecloud-link: files-put takes the file's size" >&2; exit 2 ;; esac
                 writable "$one" || { echo "homecloud-link: only files under /home/root are written" >&2; exit 2; }
                 [ -d "$one" ] && { echo "homecloud-link: a folder has that name" >&2; exit 4; }
@@ -1016,7 +1057,7 @@ HOOK
                 for old in "${one%/*}"/.homecloud-upload.*; do [ -f "$old" ] && rm -f "$old"; done
                 set -f
                 # room for it and 16 MiB to spare
-                room=$(df -kP "${one%/*}/" 2>/dev/null | awk 'NR == 2 { print $4 }')
+                room=$(free_kb "${one%/*}/")
                 if [ -z "$room" ] || [ "$room" -lt $((arg / 1024 + 16384)) ]; then
                     echo "homecloud-link: there is not room for it on the tablet" >&2
                     exit 4
@@ -1066,7 +1107,7 @@ HOOK
     backup-size)
         # how much a backup holds, and the room left, in KiB, read only
         used=$(du -sk /home/root/.local/share/remarkable/xochitl 2>/dev/null | awk '{ print $1 }')
-        free=$(df -k /home/root/ | awk 'NR == 2 { print $4 }')
+        free=$(free_kb /home/root/)
         echo "homecloud-link backup-size used=${used:-0} free=${free:-0}"
         ;;
     backup)
@@ -1095,9 +1136,7 @@ HOOK
         # each document of the backup swapped in: its current files are moved aside into
         # .homecloud/replaced/<time>/ first (kept until the next put back), so a document is either the one from
         # before or the one from the backup, and the one from before can be taken back. A document made since stays.
-        case $arg in
-            "" | *[!0-9]*) echo "homecloud-link: restore takes the size of what it is sent" >&2; exit 2 ;;
-        esac
+        size_word "$arg" || { echo "homecloud-link: restore takes the size of what it is sent" >&2; exit 2; }
         case $want in
             "" | *[!0-9a-f]*) echo "homecloud-link: restore takes the sha256 of what it is sent" >&2; exit 2 ;;
         esac
@@ -1109,7 +1148,7 @@ HOOK
         finish_swap
         rm -rf "$work"
         # the received file and the unpacked copy are both on /home at once
-        free=$(df -k /home/root/ | awk 'NR == 2 { print $4 }')
+        free=$(free_kb /home/root/)
         need=$((arg * 2 / 1024 + 65536))
         if [ "${free:-0}" -lt "$need" ]; then
             echo "homecloud-link: the tablet has $((${free:-0} / 1024)) MB free and the backup needs $((need / 1024)) MB, so nothing was changed" >&2
@@ -1393,14 +1432,16 @@ HOOK
         ;;
     pieces)
         # what is installed of each piece the link puts on the tablet, as name=value: the sha256 of its main file,
-        # triple-tap's version while its service is enabled, or none
+        # triple-tap's version while its service is enabled, each Rust tool's version from its status line, or none
         sum() { if [ -f "$1" ]; then sha256sum "$1" | cut -d' ' -f1; else echo none; fi; }
         v=$(tr -dc 'A-Za-z0-9.-' < "$tripletap/version.txt" 2>/dev/null)
         systemctl is-enabled --quiet xovi-tripletap.service 2>/dev/null || v=
         echo "homecloud-link pieces homecloud=$(sum "$xovi/homecloud-3.29.qmd") pairing=$(sum "$xovi/pairing-3.29.qmd")" \
             "rmobsidian=$(sum "$xovi/rmobsidian-3.29.qmd") rmpaprika=$(sum "$appload/rmpaprika/manifest.json")" \
             "sidebar=$(sum "$xovi/rmpaprika-sidebar-3.29.qmd") installer=$(sum "$proxy") tripletap=${v:-none}" \
-            "converter=$(sum /home/root/rm-convert/rm-convert)"
+            "converter=$(sum /home/root/rm-convert/rm-convert)" \
+            "proxyrs=$(if rs_proxy; then rs_said "$proxy_rs" rmfakecloud-proxy; else echo none; fi)" \
+            "tripletaprs=$(if rs_tripletap; then rs_said "$tripletap_rs" xovi-tripletap; else echo none; fi)"
         ;;
     configs)
         # each client's config.qml as the tablet has it, for the server to check against what it accepts: the address
