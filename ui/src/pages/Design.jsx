@@ -1,0 +1,105 @@
+// Every component of the kit with its states, on one page for admins: what a page is built from (docs/design/spec.html,
+// Components). Nothing here reaches the server.
+import { useState } from "react";
+import {
+  Away, Button, Check, Chips, Empty, ErrorBox, Fold, Group, Label, Loading, Notice, PageHead, Progress, Result, Row,
+  Select, Star, Status, Switch, Tag, Tile, Tiles,
+} from "../ui/kit";
+import { Action } from "../ui/action";
+import { toast } from "../ui/toast";
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export default function Design() {
+  const [on, setOn] = useState(true);
+  const [checked, setChecked] = useState(false);
+  const [star, setStar] = useState(true);
+  const [chips, setChips] = useState(["all"]);
+  const [keep, setKeep] = useState("10");
+  const [away, setAway] = useState(false);
+  const backup = {
+    title: "Back up Paper Pro Move now?",
+    does: "Copies its documents and settings to this server.",
+    tablet: "No restart · about 2 minutes",
+    go: "Back up",
+    steps: ["Reading the tablet", "Copying documents", "Checking"],
+    blocked: away ? { why: "Paper Pro Move is away. This runs by itself when it is back.", go: "Run when it is back", when: "when it is back", queue: async () => ({ when: "when it is back" }) } : undefined,
+    run: async (report) => {
+      report(0); await wait(600);
+      report(1, 40); await wait(600);
+      report(2, 90); await wait(400);
+      return { done: "Backed up", sub: "1,280 documents · 1.1 GB" };
+    },
+  };
+  return (
+    <div className="page">
+      <PageHead title="Components" lead="Each part pages are built from, with its states. The rules for when to use each are in docs/design/spec.html." />
+
+      <Label>Buttons</Label>
+      <div className="k-chips" style={{ gap: 8 }}>
+        <Button variant="primary">Back up now</Button>
+        <Button>Download</Button>
+        <Button variant="quiet">Rename</Button>
+        <Button variant="danger">Delete</Button>
+        <Button variant="danger" solid>Delete forever</Button>
+        <Button small>Sync now</Button>
+        <Button disabled>Off</Button>
+        <Button variant="quiet" icon="more" label="More" />
+      </div>
+
+      <Label>Rows, folder rows and folds</Label>
+      <Group>
+        <Row title="Every night" sub="At 21:00 · keeps the last 10"><Switch checked={on} onChange={setOn} label="Every night" /></Row>
+        <Row icon="tablet" title="Paper Pro Move" sub="Synced 2 min ago" meta={<Status mood="ok">Connected</Status>} to="/design" />
+        <Row icon="archive" title="Old journal 2024" sub="Archived 3 Nov · 28 MB"><Button small>Restore</Button></Row>
+        <Row title="Keep" sub="Older backups go first."><Select value={keep} label="Keep" onChange={setKeep} options={[{ value: "5", label: "The last 5" }, { value: "10", label: "The last 10" }, { value: "30", label: "The last 30" }]} /></Row>
+        <Fold title="Other versions" sub="3 you can install"><p className="muted">Inside the fold.</p></Fold>
+      </Group>
+
+      <Label>Tiles</Label>
+      <Tiles>
+        <Tile name="Sync" icon="cloud" mood="ok" value="Synced" sub="2 min ago · 1,280 documents"><Button small>Sync now</Button></Tile>
+        <Tile name="Backup" icon="archive" mood="busy" value="Backing up" sub="Copying documents"><Progress step="Copying" /></Tile>
+        <Tile name="Software" icon="disk" mood="warn" state="need" value="Changed" sub="Reconnect to sync again."><Button small variant="primary">Reconnect</Button></Tile>
+        <Tile name="Mods" icon="box" value="16 installed" state="away" sub="Changes wait until it is back." />
+      </Tiles>
+
+      <Label>Choosing</Label>
+      <Group>
+        <Row title="Chips"><Chips multi label="Kinds" value={chips} onChange={setChips} options={[{ value: "all", label: "All" }, { value: "templates", label: "Templates", count: 12 }, { value: "tools", label: "Tools" }]} /></Row>
+        <Row title="Check and star"><Check checked={checked} onChange={setChecked} label="Choose Bookmarks" /><Star on={star} onChange={setStar} label="Star Bookmarks" /></Row>
+        <Row title="Status and tags" meta={<><Status mood="ok">Connected</Status><Status mood="busy">Syncing</Status><Status mood="warn">Check it</Status><Status mood="bad">Not syncing</Status><Status>Away</Status><Tag kind="new">New</Tag><Tag kind="accent">Update</Tag><Tag kind="warn">Needs you</Tag></>} />
+      </Group>
+
+      <Label>The action pattern</Label>
+      <Group>
+        <Row title="Back up now" sub="Ask, progress in place, a result that stays." keep>
+          <Switch checked={away} onChange={setAway} label="Pretend the tablet is away" />
+        </Row>
+        <div data-action><Action key={away ? "away" : "here"} label="Back up now" spec={backup} small /></div>
+      </Group>
+
+      <Label>Progress and results</Label>
+      <Group>
+        <Progress step="Copying 1,280 documents" pct={42} steps={["Reading the tablet", "Copying documents", "Checking"]} at={1} detail="512 of 1,280" time="About 1 min left" />
+        <Result title="Backed up" sub="1,280 documents · 1.1 GB" />
+        <Result failed title="Could not back up: the tablet stopped answering"><Button small>Try again</Button></Result>
+      </Group>
+
+      <Label>Notices and toasts</Label>
+      <Notice kind="warn" action={<Button small>Reconnect</Button>}><b>The tablet&apos;s software changed.</b> Reconnect to sync again.</Notice>
+      <Away name="reMarkable 2" seen="3 days ago" />
+      <div className="k-chips" style={{ gap: 8, marginTop: 12 }}>
+        <Button onClick={() => toast.success("Backed up")}>Show a toast</Button>
+        <Button onClick={() => toast.error("Could not reach the tablet")}>Show a failure</Button>
+      </div>
+
+      <Label>Empty, loading and error</Label>
+      <Group><Empty icon="archive" title="Nothing is archived">Archive a document from its menu to free space on the tablet.</Empty></Group>
+      <div style={{ height: 12 }} />
+      <Loading rows={2} />
+      <div style={{ height: 12 }} />
+      <ErrorBox what="your documents" onRetry={() => toast.info("Read again")} />
+    </div>
+  );
+}
