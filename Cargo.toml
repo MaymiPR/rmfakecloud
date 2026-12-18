@@ -79,6 +79,8 @@ russh = { version = "0.66", default-features = false, features = ["ring"] }
 zeroize = "1"
 ruzstd = "0.9"
 fs4 = "1.1.1"
+# S3's checksum (ETag) of a downloaded OS image
+md5 = { package = "md-5", version = "0.10" }
 
 [dev-dependencies]
 tempfile = "3"
@@ -86,7 +88,6 @@ tempfile = "3"
 h2 = "0.4"
 # the fake NAS of the SMB source's tests: NTLMv2 and SMB 2.1 signing
 md4 = "0.10"
-md5 = { package = "md-5", version = "0.10" }
 # a request body that states a length without holding it, for the upload caps' route tests (http-body is a
 # dependency of the server too)
 tower = { version = "0.5", features = ["util"] }
