@@ -282,6 +282,13 @@ async fn probe(State(app): State<S>, admin: Admin, Path(device): Path<String>, J
             body["plan"] = json!(link_plan());
             body["pasteCommand"] = json!(paste(&app, &device));
             body["password"] = json!(info.password);
+            // the key's fingerprint only where the password may go, for the owner to confirm: elsewhere the form would
+            // name the host key of whatever answers at a private address
+            if !info.password {
+                body["fingerprint"] = json!("");
+            }
+            // how far the home check went: "same", "listed", or "unknown" where this server cannot tell the home network
+            body["home"] = json!(info.home);
             Json(body).into_response()
         }
         Err(e) => {
@@ -337,7 +344,11 @@ async fn tailscale(State(app): State<S>, admin: Admin, Path(device): Path<String
 struct LinkForm {
     #[serde(default)]
     password: Secret,
+    /// The fingerprint the owner confirmed as their tablet's ("This is my tablet"): the password goes only to that key.
+    #[serde(default)]
+    confirmed: String,
 }
+
 
 /// Whether the password reaches the server privately: over HTTPS, or from a private network (the LAN, or a VPN
 /// such as Tailscale).
@@ -373,14 +384,14 @@ async fn link(State(app): State<S>, admin: Admin, ConnectInfo(addr): ConnectInfo
     if let Err(e) = super::tries_left(&admin.0.uid, &target) {
         return failed(&e, None);
     }
-    match app.links.link(&device, form.password).await {
+    match app.links.link(&device, form.password, &form.confirmed).await {
         Ok(info) => {
             audit(&admin, "link", &device, &format!("linked, software {}", info.version));
             Json(info_of(&app, &device, &info)).into_response()
         }
         Err(e) => {
             audit(&admin, "link", &device, &e.to_string());
-            let offer = matches!(e, LinkError::PasswordRefused | LinkError::Unreachable | LinkError::Failed(_) | LinkError::NotHome(_));
+            let offer = matches!(e, LinkError::PasswordRefused | LinkError::Unreachable | LinkError::Failed(_) | LinkError::NotHome(_) | LinkError::NoTablet);
             failed(&e, if offer { paste(&app, &device) } else { None })
         }
     }

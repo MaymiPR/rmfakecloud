@@ -20,6 +20,9 @@ const COMPRESSED_ZSTD: u16 = 4;
 /// The most nodes a tree is read for, and the largest file unpacked.
 const MOST_NODES: usize = 200_000;
 const LARGEST_FILE: usize = 64 << 20;
+/// Most files taken from one program, and most bytes of them unpacked in all.
+const MOST_FILES: usize = 256;
+const MOST_UNPACKED: usize = 256 << 20;
 
 fn u16_at(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(b.get(at..at + 2)?.try_into().ok()?))
@@ -181,16 +184,18 @@ fn unpack(raw: &[u8], flags: u16) -> Result<Vec<u8>, String> {
 
 /// The files compiled into `program` whose path `want` takes, unpacked: (path, bytes). An error when no resource tree
 /// is found, so a program laid out otherwise is refused rather than read wrongly.
-pub fn files(program: &[u8], want: impl Fn(&str) -> bool) -> Result<Vec<(String, Vec<u8>)>, String> {
+pub fn files(program: &[u8], mut want: impl FnMut(&str) -> bool) -> Result<Vec<(String, Vec<u8>)>, String> {
     let (names, valid) = name_arrays(program);
-    let mut out = Vec::new();
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut unpacked = 0usize;
+    let mut taken = std::collections::HashSet::new();
     let mut found = false;
     for t in trees(program) {
         let Some((files, _)) = names.iter().find_map(|&n| walk(program, t, n, &valid).filter(|f| !f.is_empty()).map(|f| (f, n))) else {
             continue;
         };
         found = true;
-        let wanted: Vec<&File> = files.iter().filter(|f| want(&f.path)).collect();
+        let wanted: Vec<&File> = files.iter().filter(|f| !taken.contains(&f.path) && want(&f.path)).collect();
         if wanted.is_empty() {
             continue;
         }
@@ -199,7 +204,16 @@ pub fn files(program: &[u8], want: impl Fn(&str) -> bool) -> Result<Vec<(String,
             let at = base + f.data as usize;
             let len = u32_at(program, at).ok_or("a resource runs past the program's end")? as usize;
             let raw = program.get(at + 4..at + 4 + len).ok_or("a resource runs past the program's end")?;
-            out.push((f.path.clone(), unpack(raw, f.flags)?));
+            if out.len() == MOST_FILES {
+                return Err(format!("the program holds more than {MOST_FILES} of the files asked for"));
+            }
+            let data = unpack(raw, f.flags)?;
+            unpacked += data.len();
+            if unpacked > MOST_UNPACKED {
+                return Err("the files asked for are larger in all than a program's fonts are".into());
+            }
+            taken.insert(f.path.clone());
+            out.push((f.path.clone(), data));
         }
     }
     if !found {
@@ -274,6 +288,23 @@ pub mod tests {
         assert_eq!(got[0].0, "/fonts/Made Up Sans.ttf");
         assert_eq!(got[0].1, font);
         assert_eq!((got[1].0.as_str(), got[1].1.as_slice()), ("/fonts/Other.otf", b"plain".as_slice()));
+    }
+
+    #[test]
+    fn a_program_s_files_are_taken_once_and_up_to_a_limit() {
+        // a name asked for twice is unpacked once
+        let mut asked = 0;
+        let prog = program(&[("A.ttf", b"one", 0), ("B.ttf", b"two", 0)]);
+        let got = files(&prog, |_| {
+            asked += 1;
+            true
+        })
+        .unwrap();
+        assert_eq!((got.len(), asked), (2, 2));
+        let names: Vec<String> = (0..=MOST_FILES).map(|i| format!("F{i}.ttf")).collect();
+        let entries: Vec<(&str, &[u8], u16)> = names.iter().map(|n| (n.as_str(), &b"x"[..], 0)).collect();
+        assert!(files(&program(&entries), |_| true).unwrap_err().contains("more than"));
+        assert_eq!(files(&program(&entries[..MOST_FILES]), |_| true).unwrap().len(), MOST_FILES);
     }
 
     #[test]
