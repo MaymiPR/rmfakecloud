@@ -216,10 +216,9 @@ fn validate_mqtt_token(token: &str, key: &[u8], st: &Storage) -> Option<(String,
     if token.is_empty() {
         return None;
     }
-    if let Ok(c) = auth::parse::<UserClaims>(token, key) {
-        if c.profile.user_id.is_empty() || c.version != auth::TOKEN_VERSION {
-            return None;
-        }
+    // a web ui token parses as UserClaims too, with no profile: only a device token with its profile is one here,
+    // anything else goes on to the web ui's check
+    if let Some(c) = auth::parse::<UserClaims>(token, key).ok().filter(|c| !c.profile.user_id.is_empty() && c.version == auth::TOKEN_VERSION) {
         let uid = st.current_uid(&sanitize_uid(c.profile.user_id.trim_start_matches("auth0|")));
         let user = st.get_user(&uid).ok()?;
         if user.is_device_token_revoked(&c.device_id, c.iat) {

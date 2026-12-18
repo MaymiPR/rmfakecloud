@@ -632,11 +632,32 @@ mod device_tests {
         let answer = remove_device(State(app.clone()), web, Path("tablet2".into())).await;
         let said: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(answer.into_body(), 1 << 16).await.unwrap()).unwrap();
         assert_eq!(said["tablet"], "next-sync");
+        // the web ui's session token, as the browser's MQTT client sends it: it parses as a device token's claims too,
+        // with no profile, and must still get in as the web ui; one from before a password change does not
+        let alice = app.st.get_user("alice").unwrap();
+        let web_token = |iat: i64| {
+            let c = crate::auth::WebUserClaims {
+                user_id: "alice".into(),
+                aud: crate::auth::Audience::Many(vec![crate::auth::WEB_USAGE.into()]),
+                exp: chrono::Utc::now().timestamp() + 3600,
+                iat,
+                ..Default::default()
+            };
+            crate::auth::sign(&c, &app.cfg.jwt_secret_key).unwrap()
+        };
+        let session = web_token(alice.session_iat());
+        assert_eq!(mqtt(&session), Some(("alice".into(), String::new())), "the web ui's session gets in");
+        let mut cut = alice.clone();
+        cut.sessions_valid_after = Some((chrono::Utc::now() + chrono::Duration::seconds(5)).fixed_offset());
+        app.st.update_user(&cut).unwrap();
+        assert_eq!(mqtt(&session), None, "a session from before a password change does not");
+        app.st.update_user(&alice).unwrap();
         // an account that is gone lets no token of it into MQTT, as into the http api
         let fresh = token(app.st.get_user("alice").unwrap().device_token_iat("tablet1"));
         assert!(mqtt(&fresh).is_some());
         app.st.remove_user("alice").unwrap();
         assert_eq!(mqtt(&fresh), None);
+        assert_eq!(mqtt(&session), None, "nor its web ui session");
         assert_eq!(sync(fresh).await.unwrap().status(), StatusCode::UNAUTHORIZED);
     }
 
