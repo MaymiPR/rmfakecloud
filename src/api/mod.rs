@@ -124,10 +124,8 @@ impl App {
             [only] => db.account_key(only).ok(),
             _ => None,
         };
-        links.settle_backups(sole.as_deref(), |name| {
-            let now = st.current_uid(name);
-            st.user_exists(&now).then(|| db.account_key(&now).ok()).flatten()
-        });
+        links.sweep_transfers();
+        links.settle_backups(sole.as_deref(), |name, written| name_record_key(&st, &db, name, written));
         let mods = crate::mods::Manager::new(&cfg.data_dir, crate::mods::Manager::link_runner(links.clone()));
         Ok(Arc::new(App {
             cfg,
@@ -150,6 +148,14 @@ impl App {
             logins: ui::LoginLimits::default(),
         }))
     }
+}
+
+/// The key a backup record that held an account's name (written at `written`) belongs to: the account of that name
+/// today, following a rename, only when it was made before the record. An account deleted and made again under the
+/// name since gets nothing of it.
+fn name_record_key(st: &Storage, db: &crate::db::Db, name: &str, written: std::time::SystemTime) -> Option<String> {
+    let user = st.get_user(&st.current_uid(name)).ok()?;
+    (std::time::SystemTime::from(user.created_at) < written).then(|| db.account_key(&user.id).ok()).flatten()
 }
 
 /// Whether the server has no account at all: no folder in `users/`, whether its profile parses or not. A folder that
@@ -687,6 +693,33 @@ pub fn router(app: S) -> axum::Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A backup record by name belongs to the account of that name only when it was made before the record: a
+    /// renamed account keeps it, an account deleted and made again under the name since gets nothing.
+    #[test]
+    fn a_name_record_goes_only_to_an_account_older_than_it() {
+        let (_d, st) = crate::storage::testutil::storage();
+        let db = crate::db::Db::memory();
+        let at = |s: &str| std::time::SystemTime::from(chrono::DateTime::parse_from_rfc3339(s).unwrap());
+        let mut alice = crate::user::User::new("alice", "pw").unwrap();
+        alice.created_at = chrono::DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z").unwrap();
+        st.update_user(&alice).unwrap();
+        let key = db.account_key("alice").unwrap();
+        assert_eq!(name_record_key(&st, &db, "alice", at("2026-12-18T10:00:00Z")), Some(key.clone()));
+        assert_eq!(name_record_key(&st, &db, "alice", at("2026-11-30T00:00:00Z")), None, "a record older than the account");
+        // renamed since: the record follows it
+        st.rename_user("alice", "carol").unwrap();
+        db.rename_user("alice", "carol").unwrap();
+        assert_eq!(name_record_key(&st, &db, "alice", at("2026-12-18T10:00:00Z")), Some(key.clone()));
+        // deleted, and made again under the name after the record
+        st.remove_user("carol").unwrap();
+        db.remove_user("carol").unwrap();
+        assert_eq!(name_record_key(&st, &db, "dave", at("2026-12-18T10:00:00Z")), None, "no such account");
+        let mut again = crate::user::User::new("bob", "pw").unwrap();
+        again.created_at = chrono::DateTime::parse_from_rfc3339("2026-12-18T11:00:00Z").unwrap();
+        st.update_user(&again).unwrap();
+        assert_eq!(name_record_key(&st, &db, "bob", at("2026-12-18T10:00:00Z")), None, "made after the record");
+    }
 
     fn hm(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut h = HeaderMap::new();

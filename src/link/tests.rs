@@ -4158,8 +4158,9 @@ async fn a_backup_is_its_accounts_and_survives_a_reset() {
 }
 
 /// Backups no account owns (kept before records, or recorded by an account's name before keys) get an owner only
-/// where it is certain: a name record gets that account's key when the account is still there; the rest go to the
-/// server's one account when it has only one, and otherwise wait, unreachable, for the administrator to assign them.
+/// where it is certain: a name record gets that account's key when `key_of` finds it older than the record, and
+/// otherwise waits, even on a server of one account; a backup with no record goes to the server's one account when
+/// it has only one, and otherwise waits, unreachable, for the administrator to assign it.
 #[tokio::test]
 async fn backups_with_no_owner_get_one_only_where_it_is_certain() {
     let data = tempfile::tempdir().unwrap();
@@ -4169,23 +4170,25 @@ async fn backups_with_no_owner_get_one_only_where_it_is_certain() {
     let reachable = |key: &str| links.backup_path(DEVICE, &name, key).is_some();
     // kept before records, on a server of several accounts: no one's, listed for the administrator
     std::fs::remove_file(&record).unwrap();
-    links.settle_backups(None, |_| Some("never".into()));
+    links.settle_backups(None, |_, _| Some("never".into()));
     assert!(!record.exists() && !reachable(ACCOUNT));
     assert_eq!(links.unowned_backups(), [(DEVICE.to_string(), name.clone(), String::new())]);
     assert!(links.backup_list(DEVICE, ACCOUNT)["backups"].as_array().unwrap().is_empty());
     // on a server with one account: that account's
-    links.settle_backups(Some("sole"), |_| None);
+    links.settle_backups(Some("sole"), |_, _| None);
     assert!(reachable("sole") && links.unowned_backups().is_empty());
-    // a record by name: the key of the account of that name today, when it is still there
+    // a record by name: the key of the account of that name, asked with the time the record was written
     let by_name = |was: &str| std::fs::write(&record, serde_json::json!({"account": was, "hostKey": pinned}).to_string()).unwrap();
     by_name("alice");
+    let written = std::fs::metadata(&record).unwrap().modified().unwrap();
     assert!(!reachable("sole"), "a name record is no one's until it has a key");
-    links.settle_backups(Some("sole"), |n| (n == "alice").then(|| "alice-key".to_string()));
+    links.settle_backups(Some("sole"), |n, at| (n == "alice" && at == written).then(|| "alice-key".to_string()));
     assert!(reachable("alice-key"));
     assert_eq!(links.backup_owner(DEVICE, &name).unwrap(), super::backup::BackupOwner { account_key: "alice-key".into(), account: String::new(), host_key: pinned.clone() });
-    // its account deleted since, on a server of several: it waits
+    // its account gone, or made again after the record: it waits, on a server of one account too
     by_name("gone");
-    links.settle_backups(None, |_| None);
+    links.settle_backups(Some("sole"), |_, _| None);
+    assert!(!reachable("sole"));
     assert_eq!(links.unowned_backups(), [(DEVICE.to_string(), name.clone(), "gone".to_string())]);
     // the administrator assigns the device's backups, and is told which
     assert_eq!(links.assign_backups(DEVICE, "bob-key").unwrap(), std::slice::from_ref(&name));
@@ -4489,6 +4492,35 @@ async fn an_off_home_connect_keeps_the_key_a_home_connect_kept() {
     state.lock().unwrap().keys.push(key);
     state.lock().unwrap().proof = Some(kept.proof);
     assert!(links.check(DEVICE).await.unwrap().linked);
+}
+
+/// At start, the link's work files a stopped server left are removed, in every tablet's folder: transfers, a
+/// backup's part and check, a put back's stream. Backups, their records and the link itself stay.
+#[test]
+fn the_links_work_files_are_swept_at_start() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let tablets = data.path().join("tablets");
+    let mut work = Vec::new();
+    let mut kept = Vec::new();
+    for device in [DEVICE, "new-0123456789abcdef"] {
+        let backups = tablets.join(device).join("backups");
+        std::fs::create_dir_all(&backups).unwrap();
+        for n in [".transfer-00aa", ".transfer-11bb"] {
+            work.push(tablets.join(device).join(n));
+        }
+        for n in ["20261201T000000Z.tar.part", "20261201T000000Z.tar.check", "20261130T000000Z.tar.restore"] {
+            work.push(backups.join(n));
+        }
+        kept.extend([tablets.join(device).join("link.json"), backups.join("20261130T000000Z.tar"), backups.join("20261130T000000Z.tar.owner")]);
+    }
+    for f in work.iter().chain(&kept) {
+        std::fs::write(f, b"x").unwrap();
+    }
+    assert_eq!(links.sweep_transfers(), work.len());
+    assert!(work.iter().all(|f| !f.exists()), "every work file is gone");
+    assert!(kept.iter().all(|f| f.exists()), "backups, records and links stay");
+    assert_eq!(links.sweep_transfers(), 0);
 }
 
 /// A tablet with Vellum for the Vellum unit's tests: the interface's unit, the masks and a start counter in files,

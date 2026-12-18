@@ -381,13 +381,16 @@ time:
   host key is not the one pinned now (the tablet was reset or replaced) is listed with a note, downloads as usual,
   and **Put back** asks a second time, naming that.
 - Backups no account owns are on disk and no page shows them. When the server starts, a record that holds an
-  account's name gets that account's key if it is still there, and on a server with one account the rest become
-  its own. On a server with more, the log names each one, and the server's administrator gives a device's to an
+  account's name gets that account's key only when the account of that name today (after any rename) was made
+  before the record; a record whose account is gone, or was made again since, waits. On a server with one account
+  a backup with no record becomes its own. On a server with more, the log names each one, and the server's administrator gives a device's to an
   account on the host, saying which: `docker exec rmfakecloud /rmfakecloud-rs backups` lists them, and
   `docker exec rmfakecloud /rmfakecloud-rs backups assign DEVICE ACCOUNT` assigns them.
 - **Load a backup** takes a file up to 64 GB, a file sent to the tablet is at most 512 MB, and an OS image at most
   2 GB. Each route holds its own limit as the body arrives, and refuses at once a body whose stated length is over
-  it (413); each stops when the server's disk falls below `RM_DISK_FLOOR_MB` free (507).
+  it (413); each stops when the server's disk falls below `RM_DISK_FLOOR_MB` free (507). A transfer file goes however
+  its request ends, a closed page or a reset stream included, and the server removes at start the work files a stop
+  left: `.transfer-*` in a tablet's folder, and `.part`, `.check` and `.restore` beside its backups.
 - **Put back** asks first, saying that documents changed since the backup go back to how they were then. It runs
   `restore SIZE SHA256` (dispatcher 31) with a tar the server makes from the backup: only its folders and files
   under the documents folder, and its settings as a copy for **Settings**
