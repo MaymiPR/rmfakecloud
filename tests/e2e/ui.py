@@ -1974,14 +1974,15 @@ with sync_playwright() as p:
     check(page.locator("button.device-row", has_text="Work laptop").count() == 1, "paired devices follow the renamed account")
 
     # refused on purpose above: a local folder from the web ui, a wrong Obsidian setup URI, a wrong Paprika password,
-    # a tablet link to a public address and to an address where nothing answers, an action on a tablet that is not
+    # a tablet link to a public address and to an address where nothing answers, the stand-in answer to the confirmed
+    # password (a 400, so nothing links), an action on a tablet that is not
     # linked and an action the link does not have, Sync now on a tablet that is asleep, the updates switch on a
     # tablet that does not answer, an upload over a document of that name (409) and the replace whose copy is made to
     # fail (500)
     linked = "/ui/api/tablets/"
     upload = base + "/ui/api/documents/upload"
     unexpected = [b for b in bad if b not in ("409 " + upload, "500 " + upload) and "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b and "400 " + base + "/ui/api/obsidian/connect" not in b and "400 " + base + "/ui/api/paprika/connect" not in b
-                  and not (b.startswith(("400 ", "502 ")) and linked in b and b.endswith(("/probe", "/relink", "/tailscale")))
+                  and not (b.startswith(("400 ", "502 ")) and linked in b and b.endswith(("/probe", "/relink", "/tailscale", "/link")))
                   and not (b.startswith("404 ") and linked in b and "/actions/" in b)
                   and not (b.startswith("409 ") and "/ui/api/devices/" in b and b.endswith("/sync"))
                   and not (b.startswith("502 ") and linked in b and "/actions/updates-" in b)]
