@@ -73,14 +73,14 @@ fn env_bool(name: &str) -> bool {
     matches!(env(name).as_str(), "1" | "t" | "T" | "TRUE" | "true" | "True")
 }
 
-/// Where a reverse proxy runs when `RM_TRUSTED_PROXIES` does not say: this machine and the private networks (a proxy in
-/// another container reaches the server from one of those).
-const LOCAL_NETWORKS: &str = "127.0.0.0/8, ::1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7, fe80::/10";
+/// Where a reverse proxy runs when `RM_TRUSTED_PROXIES` does not say: this machine only. A proxy in another container,
+/// or on the host of a container, reaches the server from a network's gateway, which has to be listed.
+const LOOPBACK: &str = "127.0.0.0/8, ::1";
 
 /// `RM_TRUSTED_PROXIES`: addresses and networks (`192.0.2.7`, `198.51.100.0/24`, `2001:db8::/32`), separated by
-/// commas or spaces; empty means the local networks.
+/// commas or spaces; empty means this machine only.
 fn proxies(list: &str) -> Result<Vec<(std::net::IpAddr, u8)>> {
-    let list = if list.trim().is_empty() { LOCAL_NETWORKS } else { list };
+    let list = if list.trim().is_empty() { LOOPBACK } else { list };
     list.split([',', ' ']).map(str::trim).filter(|s| !s.is_empty()).map(|item| {
         let (ip, bits) = item.split_once('/').unwrap_or((item, ""));
         let ip: std::net::IpAddr = ip.parse().with_context(|| format!("RM_TRUSTED_PROXIES: {item:?} is not an address"))?;
@@ -128,6 +128,34 @@ pub fn check_secret(secret: &str) -> Result<()> {
 
 /// The key the server signs with when `JWT_SECRET_KEY` is not set: the one kept in `DATADIR/jwt.key`, or a new random
 /// one written there once (mode 0600), so a restart keeps every login and paired device.
+/// The data folder exists, is the server's alone (0700) and can be written; a folder another user owns (made before
+/// the image ran as its own user) is named with the one command that fixes it.
+fn prepare_data_dir(dir: &std::path::Path) -> Result<()> {
+    let fix = |e: std::io::Error| {
+        anyhow::anyhow!(
+            "the data folder {} can not be written ({e}). The server runs as user 65532: give it the folder once on the \
+             host, in the folder of compose.yml: sudo chown -R 65532:65532 ./data (with another layout, the host folder \
+             mounted at {} instead of ./data)",
+            dir.display(),
+            dir.display()
+        )
+    };
+    std::fs::create_dir_all(dir).map_err(fix)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // only its owner can change it: a folder that is not ours is left as it is
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    // a name of its own each time: two checks at once never write or remove the same file
+    static PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let probe = dir.join(format!(".write-check.{}.{n}", std::process::id()));
+    std::fs::write(&probe, b"").map_err(fix)?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
 pub fn stored_secret(data_dir: &std::path::Path) -> Result<(String, PathBuf)> {
     let path = data_dir.join(KEY_FILE);
     let read = |path: &std::path::Path| -> Result<String> {
@@ -208,6 +236,10 @@ impl Config {
         };
 
         let secret = env("JWT_SECRET_KEY");
+        if !secret.is_empty() {
+            check_secret(&secret)?;
+        }
+        prepare_data_dir(&data_dir)?;
         let (secret, jwt_key_file) = if secret.is_empty() {
             let (kept, path) = stored_secret(&data_dir)?;
             (kept, Some(path))
@@ -329,6 +361,13 @@ impl Config {
         }
         if !self.https_cookie {
             tracing::warn!("RM_HTTPS_COOKIE is not set, use only when not using https!");
+        }
+        if self.trust_proxy && env("RM_TRUSTED_PROXIES").trim().is_empty() {
+            tracing::warn!(
+                "RM_TRUST_PROXY is on without RM_TRUSTED_PROXIES: a forwarded client address is taken only from a proxy on \
+                 this machine (127.0.0.1, ::1). A proxy that reaches the server in a container comes from the network's \
+                 gateway: add RM_TRUSTED_PROXIES with that address; the log names it at the first forwarded request"
+            );
         }
         if self.smtp.is_none() {
             tracing::warn!("smtp not configured, no emails will be sent");
@@ -484,6 +523,33 @@ impl Config {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn the_data_folder_is_kept_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        prepare_data_dir(&data).unwrap();
+        assert_eq!(std::fs::metadata(&data).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::read_dir(&data).unwrap().count(), 0, "the write check leaves nothing behind");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_data_folder_that_can_not_be_written_names_the_fix() {
+        use std::os::unix::fs::PermissionsExt;
+        // root writes anywhere: the refusal can only be seen as another user
+        if std::fs::metadata("/proc/self").map(|m| std::os::unix::fs::MetadataExt::uid(&m)).unwrap_or(0) == 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let err = format!("{:#}", prepare_data_dir(&locked.join("data")).unwrap_err());
+        assert!(err.contains("sudo chown -R 65532:65532 ./data"), "{err}");
+    }
+
     #[test]
     fn only_listed_proxies_are_trusted() {
         let mut cfg = Config::for_tests();
@@ -491,8 +557,12 @@ mod tests {
         let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
         assert!(!cfg.is_trusted_proxy(ip("127.0.0.1")), "nothing is trusted while RM_TRUST_PROXY is off");
         cfg.trust_proxy = true;
-        for local in ["127.0.0.1", "::1", "::ffff:127.0.0.1", "172.18.0.2", "192.168.1.20", "10.1.2.3", "fd00::1"] {
+        for local in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
             assert!(cfg.is_trusted_proxy(ip(local)), "{local}");
+        }
+        // with no list, a private network is no proxy: its gateway has to be listed
+        for other in ["172.18.0.1", "192.168.1.20", "10.1.2.3", "fd00::1", "203.0.113.9", "198.51.100.1", "2001:db8::1"] {
+            assert!(!cfg.is_trusted_proxy(ip(other)), "{other}");
         }
         for public in ["203.0.113.9", "198.51.100.1", "2001:db8::1", "172.32.0.1"] {
             assert!(!cfg.is_trusted_proxy(ip(public)), "{public}");

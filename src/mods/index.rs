@@ -6,6 +6,7 @@
 //! b8b9ba1c2b38a4d81f8d3cd59b182bdb57a82e43, sha256 below); an index it does not verify is never used. The request
 //! carries nothing of this server or its tablets: no cookie, no user agent of ours, no device.
 
+use std::collections::BTreeMap;
 use super::version::{deps, Dep};
 use flate2::bufread::GzDecoder;
 use std::io::Read;
@@ -52,6 +53,26 @@ pub struct Package {
     pub provides: Vec<Dep>,
     /// installed by itself when all of these are (`i:`)
     pub install_if: Vec<Dep>,
+    /// when it was built (`t:`, seconds since 1970)
+    pub built: u64,
+}
+
+/// Whether `new` is an older index than `kept`: built before it, or with an older newest version of a package that
+/// `kept` has. A signed index that is older is a replay of one Vellum published before, and is not taken.
+pub fn older_than(new: &[Package], kept: &[Package]) -> Option<String> {
+    let newest_build = |ps: &[Package]| ps.iter().map(|p| p.built).max().unwrap_or(0);
+    if newest_build(new) < newest_build(kept) {
+        return Some("the index Vellum served is older than the one read before".into());
+    }
+    let newest = |ps: &[Package], name: &str| ps.iter().filter(|p| p.name == name).map(|p| p.version.as_str()).max_by(|a, b| super::version::compare(a, b)).map(str::to_string);
+    for p in kept {
+        if let Some(n) = newest(new, &p.name) {
+            if super::version::compare(&n, &p.version) == std::cmp::Ordering::Less {
+                return Some(format!("the index Vellum served has {} {n}, older than the {} read before", p.name, p.version));
+            }
+        }
+    }
+    None
 }
 
 /// Reads the text of `APKINDEX`: records separated by an empty line, one `X:value` per line.
@@ -70,6 +91,7 @@ pub fn parse(text: &str) -> Vec<Package> {
             depends: Vec::new(),
             provides: Vec::new(),
             install_if: Vec::new(),
+            built: 0,
         };
         for line in record.lines() {
             let Some((k, v)) = line.split_once(':') else { continue };
@@ -85,6 +107,7 @@ pub fn parse(text: &str) -> Vec<Package> {
                 "D" => p.depends = deps(v),
                 "p" => p.provides = deps(v),
                 "i" => p.install_if = deps(v),
+                "t" => p.built = v.parse().unwrap_or(0),
                 _ => {}
             }
         }
@@ -194,25 +217,70 @@ pub fn verify(file: &[u8], key_name: &str, key_pem: &str) -> Result<Vec<Package>
     Ok(parse(&text))
 }
 
+/// A download read as it arrives, at most `cap` bytes and one minute in all: a larger answer is refused before it
+/// is held whole.
+pub(crate) async fn read_capped(url: &str, cap: usize) -> anyhow::Result<Vec<u8>> {
+    let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(60)).build()?;
+    let mut resp = http.get(url).send().await?.error_for_status()?;
+    if resp.content_length().is_some_and(|n| n > cap as u64) {
+        anyhow::bail!("the answer is larger than {cap} bytes");
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if body.len() + chunk.len() > cap {
+            anyhow::bail!("the answer is larger than {cap} bytes");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// The largest metadata file read: Vellum's is about 1 MB.
+const LARGEST_METADATA: usize = 8 << 20;
+
+/// Each package's categories from Vellum's `packages-metadata.json` (the union over its versions), for the list's
+/// filters. The file is not signed, so it only sorts the list: what installs is decided by the verified index alone.
+pub fn categories(data: &[u8]) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let v: serde_json::Value = serde_json::from_slice(data).map_err(|e| format!("Vellum's package metadata is not JSON: {e}"))?;
+    let slug = |c: &str| c.len() <= 32 && !c.is_empty() && c.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let mut out = BTreeMap::new();
+    for (name, versions) in v["packages"].as_object().ok_or("Vellum's package metadata has no packages")? {
+        if !super::valid_name(name) {
+            continue;
+        }
+        let mut cats: Vec<String> = versions.as_object().into_iter().flat_map(|o| o.values()).filter_map(|i| i["categories"].as_array()).flatten().filter_map(|c| c.as_str()).filter(|c| slug(c)).map(str::to_string).collect();
+        cats.sort();
+        cats.dedup();
+        if !cats.is_empty() {
+            out.insert(name.clone(), cats);
+        }
+    }
+    Ok(out)
+}
+
+/// Vellum's package metadata, read as it arrives with a cap, and its categories.
+pub async fn fetch_categories(base: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let url = format!("{}/packages-metadata.json", base.trim_end_matches('/'));
+    let data = read_capped(&url, LARGEST_METADATA).await.map_err(|e| {
+        tracing::warn!("package manager: Vellum's package metadata: {e:#}");
+        "Vellum's package metadata could not be read".to_string()
+    })?;
+    categories(&data)
+}
+
 /// The architecture's index from Vellum, verified; the bytes are answered too, to be kept as they came.
 pub async fn fetch(base: &str, arch: &str, key: (&str, &str)) -> Result<(Vec<u8>, Vec<Package>), String> {
     if !matches!(arch, "aarch64" | "armv7") {
         return Err(format!("Vellum has no packages for {arch}"));
     }
     let url = format!("{}/{arch}/APKINDEX.tar.gz", base.trim_end_matches('/'));
-    let body = async {
-        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(60)).build()?;
-        let resp = http.get(&url).send().await?.error_for_status()?;
-        resp.bytes().await
-    }
-    .await
-    .map_err(|e| {
-        tracing::warn!("package manager: the index of {arch}: {e}");
+    let body = read_capped(&url, LARGEST).await.map_err(|e| {
+        tracing::warn!("package manager: the index of {arch}: {e:#}");
         "this server could not download Vellum's package index: try again later".to_string()
     })?;
     let packages = verify(&body, key.0, key.1)?;
     if packages.is_empty() {
         return Err("Vellum's package index is empty".into());
     }
-    Ok((body.to_vec(), packages))
+    Ok((body, packages))
 }

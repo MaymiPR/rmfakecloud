@@ -40,7 +40,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 45;
+pub const DISPATCHER_VERSION: u32 = 46;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -73,8 +73,9 @@ pub const DISPATCHER_VERSION: u32 = 45;
 /// step and keeps a process's open files back, and 42 finishes a put back that was cut off before any other action,
 /// and 43 gives back the paste command's one-time secret, which proves the tablet before its key is trusted, and 44
 /// unlinks only when the other keys were written whole, and 45 takes a newer dispatcher over the link's own key, so
-/// Link again needs no password.
-pub const CURRENT_DISPATCHER: u32 = 45;
+/// Link again needs no password, and 46 refuses a word of the command that is not plain or an extra word before
+/// anything runs.
+pub const CURRENT_DISPATCHER: u32 = 46;
 
 /// From dispatcher 45 the dispatcher replaces itself with a newer one sent over the link's key (`dispatcher-put`).
 pub const DISPATCHER_PUT: u32 = 45;
