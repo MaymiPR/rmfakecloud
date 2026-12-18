@@ -465,3 +465,31 @@ fn an_older_index_is_not_taken() {
     newer.retain(|p| p.name != name);
     assert_eq!(index::older_than(&newer, &kept), None);
 }
+
+/// An endless answer is cut at the cap and refused; one within it is read whole.
+#[tokio::test]
+async fn the_index_download_stops_at_its_cap() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut req = [0u8; 1024];
+                let n = sock.read(&mut req).await.unwrap_or(0);
+                let endless = String::from_utf8_lossy(&req[..n]).contains("endless");
+                if endless {
+                    // no length: chunks for as long as the reader takes them
+                    let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n").await;
+                    let block = vec![0u8; 64 * 1024];
+                    while sock.write_all(&block).await.is_ok() {}
+                } else {
+                    let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close\r\n\r\nhello").await;
+                }
+            });
+        }
+    });
+    let err = index::read_capped(&format!("http://{addr}/endless"), 1 << 20).await.unwrap_err();
+    assert!(err.to_string().contains("larger than"), "{err}");
+    assert_eq!(index::read_capped(&format!("http://{addr}/small"), 1 << 20).await.unwrap(), b"hello");
+}
