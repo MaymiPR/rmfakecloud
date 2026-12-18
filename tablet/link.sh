@@ -58,7 +58,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=65
+dispatcher=66
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -89,6 +89,24 @@ recent() {
     if [ "$a" -gt "$b" ]; then echo "$a"; else echo "$b"; fi
 }
 noted() { date +%s >>"$starts"; }
+# the seconds until fewer than 2 starts are in the last 10 minutes, by the notes and by the journal, the later of the
+# two (0 when there are fewer already): the second newest start leaves the window then
+clear_in() {
+    now=$(date +%s)
+    second() { sort -n | awk -v now="$now" '{ p = q; q = $1; n++ } END { s = n >= 2 ? p + 600 - now : 0; if (s < 0) s = 0; print s }'; }
+    a=$(awk -v t=$((now - 600)) '$1 > t { print int($1) }' "$starts" 2>/dev/null | second)
+    b=$(journalctl -q -o short-unix MESSAGE_ID=39f53479d3a045ac8e11786248231fbf UNIT=xochitl.service --since=-600s 2>/dev/null |
+        awk '{ print int($1) }' | second)
+    if [ "${a:-0}" -gt "${b:-0}" ]; then echo "${a:-0}"; else echo "${b:-0}"; fi
+}
+# the starts line: how many starts the last 10 minutes hold, and in how many seconds a Vellum action is let through
+starts_line() {
+    n=$(recent)
+    c=0
+    [ "$n" -lt 2 ] || c=$(clear_in)
+    [ "$n" -lt 2 ] || [ "$c" -ge 1 ] || c=1
+    echo "homecloud-link starts count=$n clear-in=$c"
+}
 # whether one more start stays within 3 in 10 minutes: of the 4 the unit allows, one is kept for a crash restart
 room() { [ "$(recent)" -lt 3 ]; }
 # an interface that fails by itself right now (its unit failed, or systemd restarted it after a crash since it was
@@ -478,7 +496,11 @@ want=${3:-}
 # every word: plain characters only, never read as an option, at most 256 bytes
 for word in "$@"; do
     case $word in
-        -* | *[!A-Za-z0-9._/:+-]*) echo "homecloud-link: not a word of the link" >&2; exit 2 ;;
+        -* | *[!A-Za-z0-9._/:+,-]*) echo "homecloud-link: not a word of the link" >&2; exit 2 ;;
+    esac
+    # a comma only in the names of vellum-del
+    case $word in
+        *,*) [ "$action" = vellum-del ] && [ "$word" = "$arg" ] || { echo "homecloud-link: not a word of the link" >&2; exit 2; } ;;
     esac
     [ ${#word} -le 256 ] || { echo "homecloud-link: not a word of the link" >&2; exit 2; }
 done
@@ -620,10 +642,17 @@ case $action in
         case $arg in *[!A-Za-z0-9.]*) nope ;; esac
         [ ${#arg} -le 60 ] || nope
         ;;
-    vellum-add | vellum-del | vellum-upgrade)
+    vellum-add | vellum-upgrade)
         case $arg in *[!A-Za-z0-9._+-]*) nope ;; esac
         case $want in *[!A-Za-z0-9._+-]*) nope ;; esac
         [ ${#arg} -le 64 ] && [ ${#want} -le 64 ] || nope
+        ;;
+    vellum-del)
+        # one name, or up to 16 joined by commas: no empty one, each of at most 64 characters, all not among them
+        case $arg in "" | ,* | *, | *,,*) nope ;; esac
+        case $arg in *[!A-Za-z0-9._+,-]*) nope ;; esac
+        [ -z "$want" ] || nope
+        [ "$(echo "$arg" | tr ',' '\n' | awk 'length($0) > 64 || $0 == "all" { bad = 1 } END { print (bad || NR > 16) ? "no" : "ok" }')" = ok ] || nope
         ;;
 esac
 
@@ -1737,6 +1766,7 @@ HOOK
             echo "key $(basename "$k" | tr -dc 'A-Za-z0-9._-') $(sed '/^-----/d' "$k" | tr -d '\r\n ' | sha256sum | cut -d' ' -f1)"
         done
         echo "snapshot $(tr -dc '[:lower:]' <"$snap.state" 2>/dev/null || echo none)"
+        starts_line
         db=$vellum/lib/apk/db/installed
         awk '/^P:/ { p = substr($0, 3) } /^V:/ { print "installed " p " " substr($0, 3) }' "$db" 2>/dev/null
         sed -n 's/^\(..*\)$/world \1/p' "$vellum/etc/apk/world" 2>/dev/null
@@ -1771,6 +1801,7 @@ HOOK
             journalctl -q -n 0 >/dev/null 2>&1 || echo "homecloud-link: the journal cannot be read; the interface's starts are counted from the link's notes alone" >&2
             if [ "$(recent)" -ge 2 ]; then
                 echo "homecloud-link: the interface was started $(recent) times in the last 10 minutes; try again later" >&2
+                starts_line
                 exit 4
             fi
             mkdir -p "$vellum/state"
@@ -1898,7 +1929,9 @@ HOOK
                 code=$?
                 ;;
             vellum-del)
-                vel del "$arg"
+                # one or more names, given apart (word splitting with globbing off, each name checked before the lock)
+                # shellcheck disable=SC2046
+                vel del $(echo "$arg" | tr ',' ' ')
                 code=$?
                 ;;
             vellum-upgrade)

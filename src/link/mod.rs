@@ -43,7 +43,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 65;
+pub const DISPATCHER_VERSION: u32 = 66;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -90,8 +90,11 @@ pub const DISPATCHER_VERSION: u32 = 65;
 /// before the lock, so a word it does not take starts no recovery, and 63 runs a whole Vellum action in its own unit
 /// (see [`VELLUM_UNIT_DISPATCHER`]), and 64 installs an OS image only when the tablet's updater names the key it
 /// checks the image's signature with (`-k` in `09-swupdate-args`), and 65 keeps rmfakecloud-proxy-rs where it is and
-/// points it at this server (see [`RS_PROXY_DISPATCHER`]).
-pub const CURRENT_DISPATCHER: u32 = 65;
+/// points it at this server (see [`RS_PROXY_DISPATCHER`]), and 66 removes several packages
+/// in one Vellum action (`vellum-del` with up to 16 names joined by commas), and says when the start guard clears: a
+/// refusal by it, and `vellum-state`, say `homecloud-link starts count=N clear-in=SECONDS`, the seconds until a
+/// Vellum action is let through again (0 when it is now).
+pub const CURRENT_DISPATCHER: u32 = 66;
 
 /// From dispatcher 58 the link moves rMPaprika's AppLoad copy aside (`client-remove rmpaprika/appload`).
 pub const SIDEBAR_ONLY_DISPATCHER: u32 = 58;
@@ -113,6 +116,10 @@ pub const VELLUM_TRIAL_DISPATCHER: u32 = 61;
 /// an earlier action that did not finish is taken back first; a failed take back is said (`back=failed`); and the
 /// interface keeps one of its 4 starts in 10 minutes for a crash restart. The server runs Vellum's writing actions only from it.
 pub const VELLUM_UNIT_DISPATCHER: u32 = 63;
+/// From dispatcher 66 `vellum-del` takes up to 16 names joined by commas as one action.
+pub const VELLUM_MANY_DISPATCHER: u32 = 66;
+/// The most names one `vellum-del` takes.
+pub const VELLUM_MANY_NAMES: usize = 16;
 
 /// From dispatcher 45 the dispatcher replaces itself with a newer one sent over the link's key (`dispatcher-put`).
 pub const DISPATCHER_PUT: u32 = 45;
@@ -2165,7 +2172,10 @@ impl Links {
     #[allow(dead_code)]
     pub async fn vellum_planned(&self, device: &str, action: &str, arg: &str, version: &str) -> Result<Output, LinkError> {
         let word = |w: &str| !w.is_empty() && w.len() <= 64 && w.as_bytes()[0].is_ascii_alphanumeric() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b));
-        let named = word(arg);
+        // vellum-del takes one name, or several joined by commas (none empty, none all)
+        let names: Vec<&str> = arg.split(',').collect();
+        let many = names.len() > 1;
+        let named = if action == "vellum-del" { names.len() <= VELLUM_MANY_NAMES && arg.len() <= 256 && names.iter().all(|n| word(n) && *n != "all") } else { word(arg) };
         let planned = version.is_empty() || (word(version) && matches!(action, "vellum-add" | "vellum-upgrade") && arg != "all");
         let writes = match action {
             "vellum-state" | "vellum-log" if arg.is_empty() && version.is_empty() => false,
@@ -2192,7 +2202,7 @@ impl Links {
             if !writes {
                 return conn.run_for(action, b"", VELLUM_READ).await;
             }
-            if dispatcher < VELLUM_UNIT_DISPATCHER {
+            if dispatcher < VELLUM_UNIT_DISPATCHER || (many && dispatcher < VELLUM_MANY_DISPATCHER) {
                 return Err(LinkError::Outdated);
             }
             // a recipe's hooks may stop and start the interface: not while it fails by itself

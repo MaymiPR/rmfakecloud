@@ -522,9 +522,11 @@ of the web ui:
   file, and each file a package owns with the sha1 it has on the tablet now, so a file changed by hand shows. Its
   head line says `stale=yes` when Vellum was set up on another OS than the one that runs. It also gives each source
   in Vellum's `repositories` file, in order, each key in its keys folder by the sha256 of the key's body alone (the
-  bytes of a private key never leave the tablet), and the state of the last action's snapshot.
-- `vellum-add NAME [VERSION]`, `vellum-del NAME` and `vellum-upgrade NAME [VERSION]` (or `all`) run `vellum update`
-  first where it applies, then the one Vellum command. Their words are checked before the lock. They run one at a
+  bytes of a private key never leave the tablet), the state of the last action's snapshot, and the starts line below.
+- `vellum-add NAME [VERSION]`, `vellum-del NAMES` and `vellum-upgrade NAME [VERSION]` (or `all`) run `vellum update`
+  first where it applies, then the one Vellum command. From dispatcher 66 `vellum-del` takes up to 16 names joined
+  by commas (`vellum-del a,b,c`) as one action: one snapshot, one `vellum del a b c`, and one take back for all of
+  them; its last line names them joined the same way. Their words are checked before the lock. They run one at a
   time, not while the interface fails by itself, and write only what the package's own recipe writes.
 - From dispatcher 63 the whole action runs in its own transient unit,
   [`systemd-run --unit=homecloud-vellum --collect --wait`](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html):
@@ -555,6 +557,11 @@ of the web ui:
   start that would be the 4th, so one stays for a crash restart: the interface then stays stopped (`ui=held`) and
   the answer says to start it from the tablet's page later. When the action is over and the interface runs, the unit resets the
   counter once, under the guard, so a later crash finds it as the link's other actions leave it.
+- From dispatcher 66 a refusal by that count, and `vellum-state`, also say on stdout
+  `homecloud-link starts count=N clear-in=SECONDS`: the seconds until fewer than 2 starts are in the last 10
+  minutes, when the second newest start leaves them, by the notes and by the journal (read with
+  [`-o short-unix`](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)), the later of the two.
+  It is 0 when an action is let through now.
 - Each Vellum run's own unit is stopped when the action's unit ends, at its limit too, before the guard and the lock
   are let go, and no other writing action runs while a Vellum run goes.
 
