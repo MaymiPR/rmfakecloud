@@ -511,11 +511,30 @@ case $action in
             *) nope ;;
         esac
         ;;
-    proxy) case $arg in http://?* | https://?*) ;; *) nope ;; esac ;;
+    proxy)
+        # an address, and none the proxy itself answers for
+        case $arg in http://?* | https://?*) ;; *) nope ;; esac
+        case $arg in *[!A-Za-z0-9.:/_-]*) nope ;; esac
+        host=${arg#*://}
+        host=${host%%[:/]*}
+        case $host in
+            localhost | *.localhost | 127.* | appspot.com | *.appspot.com | remarkable.com | *.remarkable.com | \
+                remarkable.engineering | *.remarkable.engineering) nope ;;
+        esac
+        ;;
     tripletap) [ "$arg" = v1.1.1 ] || nope ;;
     tripletap-file)
-        case $arg in main.sh | config.default | enable.sh | uninstall.sh | xovi-tripletap.service | evtest) ;; *) nope ;; esac
-        sum_word "$want" || nope
+        # a pinned file of triple-tap, with its own sum
+        case "$arg $want" in
+            "main.sh 7d48bef7eaa29c47fdd2052b5c8feb6512b967d7026b532e0d2a111fc7331d0a" | \
+                "config.default 82a3e184943d73b210d1b5cb8cb95a3c7049ec0bb4db4e6394f77cedde292cc5" | \
+                "enable.sh 8cce83b9199f47c9b8cf2d4bb3ff90866e971f3f07d1313a9971d6bf3843a87d" | \
+                "uninstall.sh c8c1d8505306a2a7d9a4efdcc2402c1e4354d6dd45818a7f394ba60ca004c8c5" | \
+                "xovi-tripletap.service a2f8350dc66ec0b72d16ea3546dea4a2e9e7b0c86c25f5abc2d66e10f8e5260c" | \
+                "evtest bb2d491c93e3c7069f546c4f4545cee2beb87b85ef8b7883670716846c59591a" | \
+                "evtest be47f54ae1ba33875d1c7007cb18e8cd4a450ec48c2dd607f3abd154e2ddacee") ;;
+            *) nope ;;
+        esac
         ;;
     client-file)
         case $arg in
@@ -547,7 +566,10 @@ case $action in
         [ ${#arg} -le 40 ] || nope
         ;;
     conf-set)
-        case "$arg$want" in *[!A-Za-z0-9_]*) nope ;; esac
+        # a section and a key, neither of them one that holds a secret
+        case "$arg$want" in *[!A-Za-z0-9_]* | "$arg" | "$want") nope ;; esac
+        case $(echo "$want" | tr '[:upper:]' '[:lower:]') in *token* | *password* | *passphrase* | *secret* | *email* | *key*) nope ;; esac
+        [ "$(echo "$arg" | tr '[:upper:]' '[:lower:]')" != wifinetworks ] || nope
         ;;
     conf-restore)
         case $arg in xochitl.conf.[0-9]*T[0-9]*Z.[0-9]*) ;; *) nope ;; esac

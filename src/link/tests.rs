@@ -3476,6 +3476,25 @@ fn a_wrong_word_starts_no_recovery_of_an_open_trial_or_a_cut_off_swap() {
             }
         }
     }
+    // words of the right form whose meaning the action refuses: a host the proxy answers for itself, a setting that
+    // holds a secret, all for anything but an upgrade, a triple-tap file with another file's sum
+    for command in [
+        "proxy https://remarkable.com",
+        "proxy http://localhost:3000",
+        "proxy https://x.appspot.com",
+        "conf-set General DeviceToken",
+        "conf-set wifinetworks Name",
+        "conf-set General",
+        "vellum-add all",
+        "vellum-del all",
+        "vellum-upgrade all 1.0-r0",
+        "tripletap-file main.sh 82a3e184943d73b210d1b5cb8cb95a3c7049ec0bb4db4e6394f77cedde292cc5",
+    ] {
+        let (code, said, tools) = tablet.run("rmfakecloud-link-test", command);
+        if code != Some(2) || !tools.is_empty() || tablet.listing() != before {
+            failures.push(format!("{command:?}: exit {code:?}, output {said:?}, tools {tools:?}"));
+        }
+    }
     assert!(failures.is_empty(), "a wrong word reached the lock's recovery:\n{}", failures.join("\n"));
     // a guard a killed run left (its owner gone) is cleared only for the link's own key: another tag runs nothing
     std::fs::write(tablet.dir.path().join("run/homecloud-link.guard"), "999999 gone 1\n").unwrap();
