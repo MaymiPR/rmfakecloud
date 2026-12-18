@@ -1266,6 +1266,7 @@ mod tests {
         }
         let (_dir, st) = crate::storage::testutil::storage();
         let app = crate::api::App::new(st.cfg.clone()).unwrap();
+        app.st.update_user(&crate::user::User { is_admin: true, ..crate::user::User::new("admin", "CHANGE_ME").unwrap() }).unwrap();
         let device = "00000000-0000-4000-8000-000000000001";
         app.db.device_paired("admin", device, "reMarkable").unwrap();
         std::fs::create_dir_all(app.links.folder(device)).unwrap();

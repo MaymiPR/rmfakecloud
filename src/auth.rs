@@ -168,6 +168,9 @@ pub struct WebUserClaims {
     pub aud: Audience,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub exp: i64,
+    /// When it was issued; a token without it counts as issued before any of the account's session cut-offs.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub iat: i64,
 }
 
 /// Token inside the sync 1.0 storage urls.

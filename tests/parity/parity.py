@@ -232,7 +232,8 @@ def scenario(base, log):
     st, h, data = s.req("login", "POST", "/ui/api/login", body={"email": "test", "password": "testpass"})
     web = data.decode()
     claims = jwt_payload(web)
-    s.note("web claims", {k: norm(json.dumps(v)) for k, v in sorted(claims.items()) if k != "exp"})
+    s.note("web claims", {k: norm(json.dumps(v)) for k, v in sorted(claims.items()) if k not in ("exp", "iat")})
+    s.note("web token has iat", "iat" in claims)
     s.note("web token lifetime h", round((claims["exp"] - time.time()) / 3600))
     cookie = h.get("set-cookie", "")
     s.note("cookie attrs", sorted(a.strip().split("=")[0].lower() for a in cookie.split(";")[1:]))
@@ -274,6 +275,12 @@ def scenario(base, log):
     st, h, data = s.req("pair 2", "POST", "/token/json/2/device/new", body={"code": json.loads(data), "deviceDesc": "desktop-windows", "deviceID": "dev2"}, mode="status")
     st, h, data = s.req("user token 2", "POST", "/token/json/2/user/new", headers={"Authorization": "Bearer " + data.decode()}, mode="status")
     A2 = {"Authorization": "Bearer " + data.decode()}
+    s.req("user token of an unpaired device", "GET", "/sync/v3/root", headers=A, mode="status")
+    # the first device is unpaired: the tablet steps go on as a third device, so the socket above sees its changes
+    st, h, data = s.req("newcode 3", "GET", "/ui/api/newcode", headers=W, mode="status")
+    st, h, data = s.req("pair 3", "POST", "/token/json/2/device/new", body={"code": json.loads(data), "deviceDesc": "remarkable", "deviceID": "dev3"}, mode="status")
+    st, h, data = s.req("user token 3", "POST", "/token/json/2/user/new", headers={"Authorization": "Bearer " + data.decode()}, mode="status")
+    A = {"Authorization": "Bearer " + data.decode()}
     ws = Ws(s.host, s.port, "/notifications/ws/json/1", A2)
     s.note("ws status", ws.status)
     s.note("ws without token", Ws(s.host, s.port, "/notifications/ws/json/1", {}).status)
@@ -457,7 +464,8 @@ def scenario(base, log):
     s.req("integration create localfs refused", "POST", "/ui/api/integrations", body={"provider": "localfs", "name": "Local", "path": "/"}, headers=W, mode="shape")
     s.req("integration get", "GET", "/ui/api/integrations/" + int_id, headers=W)
     s.req("integration get unknown", "GET", "/ui/api/integrations/nope", headers=W)
-    s.req("integration update", "PUT", "/ui/api/integrations/" + int_id, body={"provider": "webdav", "name": "Renamed Dav", "address": "http://127.0.0.1:9/dav", "insecure": True}, headers=W)
+    # the whole integration, as the web ui sends it: a password left empty is kept only for the same address and user
+    s.req("integration update", "PUT", "/ui/api/integrations/" + int_id, body={"provider": "webdav", "name": "Renamed Dav", "address": "http://127.0.0.1:9/dav", "username": "u", "insecure": True}, headers=W)
     s.req("integration list (ui)", "GET", "/ui/api/integrations", headers=W)
     s.req("integration list (tablet 3.29)", "GET", "/integrations/v2/instances", headers=dict(A, **{"User-Agent": "xochitl/3.29.1.0"}))
     s.req("integration list (tablet 3.20)", "GET", "/integrations/v1/", headers=dict(A, **{"User-Agent": "xochitl/3.20.0.92"}))
@@ -497,8 +505,8 @@ def scenario(base, log):
     s.req("screenshare direct", "POST", "/screenshare/v1/rooms/%s/messages/direct" % room, body={"targetClientId": "dev2", "payload": {"type": "webtrc", "payload": {"type": "offer", "sdp": "x"}}}, headers=A)
     ws_event("direct")
     s.req("screenshare broadcast unknown room", "POST", "/screenshare/v1/rooms/nope/messages/broadcast", body={}, headers=A)
-    s.req("screenshare answer", "POST", "/ui/api/screenshare/room/%s/answer" % room, body={"targetClientId": "dev1", "payload": {"type": "answer", "sdp": "y"}}, headers=W)
-    s.req("screenshare answer bad payload", "POST", "/ui/api/screenshare/room/%s/answer" % room, body={"targetClientId": "dev1", "payload": "nope"}, headers=W, mode="status")
+    s.req("screenshare answer", "POST", "/ui/api/screenshare/room/%s/answer" % room, body={"targetClientId": "dev3", "payload": {"type": "answer", "sdp": "y"}}, headers=W)
+    s.req("screenshare answer bad payload", "POST", "/ui/api/screenshare/room/%s/answer" % room, body={"targetClientId": "dev3", "payload": "nope"}, headers=W, mode="status")
     s.req("screenshare delete", "DELETE", "/screenshare/v1/rooms/" + room, headers=A)
     s.req("screenshare get deleted", "GET", "/screenshare/v1/rooms/" + room, headers=A)
     ws.close()
@@ -579,8 +587,10 @@ KNOWN = {
     "tree after edits": "Go reports the file name as the document type of ui uploads",
     "tree after extension": "Go reports the file name as the document type of ui uploads",
     "account after edits": "Go leaves a stale .metadata size in the index after a rename",
+    "web token has iat": "the web ui's token carries an issue time, so a password change or a demotion ends the sessions issued before it",
     "device token has iat": "device tokens carry an issue time, needed to revoke them (upstream PR #517)",
     "user token after unpair": "unpairing revokes the device token (upstream PR #517, issue #502)",
+    "user token of an unpaired device": "the user tokens of an unpaired device end with it",
     "root v4 new account": "a new account gets a real empty root (upstream PR #512)",
     "doc v2 options": "the CORS preflight is answered without a token (upstream issue #384)",
     "email unconfigured": "an email without email set up is refused (400): the tablet retries a 500 for ever",
@@ -589,6 +599,11 @@ KNOWN = {
     "put root gen 1": "same as above",
     "root v3": "same as above",
     "root after edits": "same as above",
+    "integration create": "passwords and tokens are not sent back to the web ui, only whether one is set",
+    "integration create ics": "same as above",
+    "integration get": "same as above",
+    "integration update": "same as above; a password left empty keeps the saved one",
+    "integration list (ui)": "same as above",
     "integration unknown": "a storage integration the account does not have is a 404, not a 500: the tablet asks for one it still lists after it was removed",
     "tree after delete": "a root the server writes gives every document the sum of its files as its size, which the reMarkable checks; the scenario's tablet wrote the PDF's size",
 }
