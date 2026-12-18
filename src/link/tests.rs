@@ -4842,7 +4842,7 @@ fn several_packages_go_in_one_vellum_del_and_a_refusal_says_when_it_clears() {
     // the names' form, before the lock: none empty, at most 16, none all, commas for vellum-del only
     let seventeen = (0..17).map(|i| format!("p{i}")).collect::<Vec<_>>().join(",");
     let long = "x".repeat(65);
-    for wrong in ["vellum-del ,demo", "vellum-del demo,", "vellum-del demo,,other", "vellum-del demo,all", &format!("vellum-del {seventeen}"), &format!("vellum-del demo,{long}"), "vellum-del demo 1.0", "vellum-add demo,other", "vellum-upgrade a,b"] {
+    for wrong in ["vellum-del ,demo", "vellum-del demo,", "vellum-del demo,,other", "vellum-del demo,all", "vellum-del demo,-r", "vellum-del demo,--force", "vellum-del demo,.x", "vellum-del demo,+x", "vellum-del demo,_x", &format!("vellum-del {seventeen}"), &format!("vellum-del demo,{long}"), "vellum-del demo 1.0", "vellum-add demo,other", "vellum-upgrade a,b"] {
         let out = t.command(wrong).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{wrong}: {}", String::from_utf8_lossy(&out.stderr));
     }

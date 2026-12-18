@@ -43,7 +43,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 67;
+pub const DISPATCHER_VERSION: u32 = 68;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -94,8 +94,9 @@ pub const DISPATCHER_VERSION: u32 = 67;
 /// in one Vellum action (`vellum-del` with up to 16 names joined by commas), and says when the start guard clears: a
 /// refusal by it, and `vellum-state`, say `homecloud-link starts count=N clear-in=SECONDS`, the seconds until a
 /// Vellum action is let through again (0 when it is now), and 67 takes the interface's device and user tokens away
-/// when the tablet is unpaired here, so it shows itself as not paired (see [`UNPAIR_DISPATCHER`]).
-pub const CURRENT_DISPATCHER: u32 = 67;
+/// when the tablet is unpaired here, so it shows itself as not paired (see [`UNPAIR_DISPATCHER`]), and 68 checks each
+/// name of a `vellum-del` list as it checks one name.
+pub const CURRENT_DISPATCHER: u32 = 68;
 
 /// From dispatcher 67 Unpair tells a linked tablet (`unpair`): it takes its tokens out of xochitl.conf.
 pub const UNPAIR_DISPATCHER: u32 = 67;
