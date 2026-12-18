@@ -7,9 +7,11 @@ use chrono::{DateTime, FixedOffset, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-const ARGON_TIME: u32 = 5;
-const ARGON_MEMORY: u32 = 3 * 1024;
-const ARGON_THREADS: u32 = 4;
+// Argon2id with 19 MiB and two passes (OWASP's first choice); the Go server's 3 MiB and five passes are still read,
+// and a password stored with them is stored again with these at its next sign-in.
+const ARGON_TIME: u32 = 2;
+const ARGON_MEMORY: u32 = 19 * 1024;
+const ARGON_THREADS: u32 = 1;
 const ARGON_KEYLEN: usize = 32;
 
 fn zero_time() -> DateTime<FixedOffset> {
@@ -137,6 +139,15 @@ fn argon(raw: &str, salt: &[u8], memory: u32, time: u32, threads: u32, keylen: u
     Ok(out)
 }
 
+/// A password stored as the Go server stores it (3 MiB, five passes, four lanes): for the tests of the rehash.
+#[cfg(test)]
+pub fn go_hash(raw: &str) -> String {
+    let salt: [u8; 16] = rand::random();
+    let hash = argon(raw, &salt, 3 * 1024, 5, 4, ARGON_KEYLEN).unwrap();
+    let e = base64::engine::general_purpose::STANDARD_NO_PAD;
+    format!("$argon2id$v=19$m=3072,t=5,p=4${}${}", e.encode(salt), e.encode(hash))
+}
+
 pub fn hash_password(raw: &str) -> Result<String> {
     let salt: [u8; 16] = rand::random();
     let hash = argon(raw, &salt, ARGON_MEMORY, ARGON_TIME, ARGON_THREADS, ARGON_KEYLEN)?;
@@ -177,6 +188,20 @@ impl User {
         Ok(())
     }
 
+    /// Whether the password is stored with other parameters than new ones get (to store it again at sign-in).
+    pub fn needs_rehash(&self) -> bool {
+        self.password.split('$').nth(3) != Some(&format!("m={ARGON_MEMORY},t={ARGON_TIME},p={ARGON_THREADS}"))
+    }
+
+    /// Takes as long as checking a real account's password, for a name with no account: the answer's time does not
+    /// tell which names exist.
+    pub fn check_no_account(raw: &str) {
+        static DUMMY: std::sync::LazyLock<Option<User>> = std::sync::LazyLock::new(|| User::new("no-account", &gen_password()).ok());
+        if let Some(u) = DUMMY.as_ref() {
+            let _ = u.check_password(raw);
+        }
+    }
+
     pub fn check_password(&self, raw: &str) -> Result<bool> {
         let parts: Vec<&str> = self.password.split('$').collect();
         if parts.len() < 6 {
@@ -190,6 +215,10 @@ impl User {
                 Some(("p", v)) => threads = v.parse()?,
                 _ => bail!("invalid password parameters"),
             }
+        }
+        // a stored hash is read from the profile: parameters past what a sign-in may cost are refused
+        if memory > 256 * 1024 || time > 16 || threads == 0 || threads > 16 {
+            bail!("password parameters out of range");
         }
         let e = base64::engine::general_purpose::STANDARD_NO_PAD;
         let salt = e.decode(parts[4])?;
