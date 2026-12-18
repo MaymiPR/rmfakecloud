@@ -39,6 +39,36 @@ pub fn content_matches(id: &str, path: &Path) -> Result<Option<bool>> {
 }
 use std::path::{Path, PathBuf};
 
+/// Blobs refused since the server started because another blob is stored under their name.
+static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many blobs were refused since the server started because another blob is stored under their name.
+#[cfg(test)]
+pub fn taken_count() -> u64 {
+    TAKEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether two indexes list the same rows (id, hash and type) in the same schema. Under schema 3 an index is named
+/// by its rows' hashes only, so a root or a document index whose sizes are corrected keeps its name, and one of them
+/// may replace the other. Rows with other ids under the same name are another document's index.
+pub fn same_rows(a: &[u8], b: &[u8]) -> bool {
+    let rows = |d: &[u8]| {
+        rmapi::sync::Index::parse(d).ok().map(|ix| {
+            let mut v: Vec<(String, String, String)> = ix.entries.into_iter().map(|e| (e.id, e.hash, e.kind)).collect();
+            v.sort();
+            (ix.schema, v)
+        })
+    };
+    matches!((rows(a), rows(b)), (Some(x), Some(y)) if x == y)
+}
+
+/// A blob about to be stored: its bytes, or a file that holds them.
+#[derive(Clone, Copy)]
+pub enum NewBlob<'a> {
+    Bytes(&'a [u8]),
+    File(&'a Path),
+}
+
 pub const ROOT_BLOB: &str = "root";
 const HISTORY_FILE: &str = ".root.history";
 const CACHED_TREE: &str = ".tree";
@@ -79,6 +109,8 @@ pub enum BlobError {
     WrongGeneration(i64),
     /// A device's root that would take away every document, or nearly every one, waits for the owner.
     Held { before: usize, after: usize },
+    /// Another blob, which is what the name says, is stored under this name.
+    Taken,
 }
 impl std::fmt::Display for BlobError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -86,6 +118,7 @@ impl std::fmt::Display for BlobError {
             BlobError::NotFound => write!(f, "not found"),
             BlobError::WrongGeneration(g) => write!(f, "wrong generation, current is {g}"),
             BlobError::Held { before, after } => write!(f, "a root that keeps {after} of {before} documents waits for the owner's OK"),
+            BlobError::Taken => write!(f, "another blob is stored under this name"),
         }
     }
 }
@@ -385,11 +418,46 @@ impl Storage {
         }
     }
 
+    /// Refuses to store `new` under `id` where another blob is stored that is what the name says: a blob is never
+    /// replaced by other bytes, except an index whose rows stay the same and whose sizes change. A stored blob that
+    /// is not what its name says (damaged, or under a name that is no hash) gives way. Each refusal is counted and
+    /// logged.
+    pub fn check_name_free(&self, uid: &str, id: &str, new: NewBlob) -> Result<()> {
+        let p = self.blob_path(uid, id)?;
+        if !p.is_file() || content_matches(id, &p)? != Some(true) {
+            return Ok(());
+        }
+        let old_len = std::fs::metadata(&p)?.len();
+        let new_bytes: Option<std::borrow::Cow<[u8]>> = match new {
+            NewBlob::Bytes(b) => Some(b.into()),
+            NewBlob::File(f) if std::fs::metadata(f)?.len() <= MAX_INDEX_CHECK => Some(std::fs::read(f)?.into()),
+            NewBlob::File(_) => None,
+        };
+        let same = match (&new_bytes, new) {
+            // what the name says: the bytes of the stored blob, which is what its name says too
+            (Some(b), _) if rmapi::sync::index::sha256_hex(b) == id => true,
+            (Some(b), _) if old_len <= MAX_INDEX_CHECK => {
+                let old = std::fs::read(&p)?;
+                old == **b || same_rows(&old, b)
+            }
+            (Some(_), _) => false,
+            (None, NewBlob::File(f)) => content_matches(id, f)? == Some(true),
+            (None, NewBlob::Bytes(_)) => unreachable!("bytes are always at hand"),
+        };
+        if same {
+            return Ok(());
+        }
+        let n = TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        tracing::warn!("blob {id} of {uid}: another blob is stored under this name; refused ({n} refused since the start)");
+        Err(BlobError::Taken.into())
+    }
+
     /// Stores a (non root) blob from memory.
     pub fn store_blob(&self, uid: &str, id: &str, data: &[u8]) -> Result<()> {
         if id == ROOT_BLOB {
             bail!("the root needs a generation");
         }
+        self.check_name_free(uid, id, NewBlob::Bytes(data))?;
         std::fs::create_dir_all(self.blob_dir(uid)?)?;
         let p = self.blob_path(uid, id)?;
         write_atomic(&p, data)?;
@@ -414,6 +482,7 @@ impl Storage {
         if id == ROOT_BLOB {
             bail!("the root needs a generation");
         }
+        self.check_name_free(uid, id, NewBlob::File(tmp))?;
         let p = self.blob_path(uid, id)?;
         // on disk before it has its name: a root names it only after this, so a power cut cannot leave a root that
         // names a short blob (the server's own blobs are written the same way, by write_atomic)
@@ -469,6 +538,55 @@ impl Storage {
         Ok(generation)
     }
 
+    /// What a blob collector would find, without removing anything: the blobs that none of the last `keep` roots of
+    /// the history (and the current root) reaches. A root or index that can not be read keeps everything (the
+    /// report then says so), so a damaged history never makes blobs look unused.
+    pub fn unreachable_blobs(&self, uid: &str, keep: usize) -> Result<BlobReport> {
+        use rmapi::sync::index::{Index, DOC_TYPE};
+        let mut roots: Vec<String> = self.root_history(uid)?.into_iter().rev().take(keep).map(|l| l.hash).collect();
+        roots.push(self.read_root(uid)?.0);
+        let mut reached: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut unreadable = 0usize;
+        for root in roots.iter().filter(|r| !r.is_empty()) {
+            if !reached.insert(root.clone()) {
+                continue;
+            }
+            let Ok(index) = self.read_blob(uid, root).map_err(|e| e.to_string()).and_then(|d| Index::parse(&d).map_err(|e| e.to_string())) else {
+                unreadable += 1;
+                continue;
+            };
+            for doc in index.entries {
+                if !reached.insert(doc.hash.clone()) || doc.kind != DOC_TYPE {
+                    continue;
+                }
+                match self.read_blob(uid, &doc.hash).map_err(|e| e.to_string()).and_then(|d| Index::parse(&d).map_err(|e| e.to_string())) {
+                    Ok(files) => reached.extend(files.entries.into_iter().map(|f| f.hash)),
+                    Err(_) => unreadable += 1,
+                }
+            }
+        }
+        let mut report = BlobReport { roots: roots.iter().filter(|r| !r.is_empty()).count(), unreadable, ..Default::default() };
+        for e in std::fs::read_dir(self.blob_dir(uid)?)? {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().to_string();
+            if !is_root_hash(name.as_bytes()) {
+                continue;
+            }
+            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+            report.blobs += 1;
+            report.bytes += size;
+            if !reached.contains(&name) {
+                report.unreachable += 1;
+                report.unreachable_bytes += size;
+            }
+        }
+        if report.unreadable > 0 {
+            report.unreachable = 0;
+            report.unreachable_bytes = 0;
+        }
+        Ok(report)
+    }
+
     pub fn blobs<'a>(&'a self, uid: &'a str) -> UserBlobs<'a> {
         UserBlobs { st: self, uid }
     }
@@ -502,6 +620,19 @@ impl Storage {
         Ok(t)
     }
 
+}
+
+/// What [`Storage::unreachable_blobs`] found.
+#[derive(Debug, Default, PartialEq)]
+pub struct BlobReport {
+    /// roots looked at
+    pub roots: usize,
+    /// roots and document indexes that could not be read (then nothing counts as unreachable)
+    pub unreadable: usize,
+    pub blobs: usize,
+    pub bytes: u64,
+    pub unreachable: usize,
+    pub unreachable_bytes: u64,
 }
 
 /// One user's view of the blob store.

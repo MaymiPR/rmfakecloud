@@ -360,6 +360,18 @@ pre.paste-command {
   white-space: pre-wrap;
 }
 
+.tool-output {
+  max-height: 22rem;
+  margin: 0;
+  padding: 0.45rem 0.6rem;
+  overflow: auto;
+  border-radius: var(--radius);
+  background: var(--paper);
+  font: 0.8rem/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .notice.error {
   background: var(--danger-soft);
   color: var(--danger);
@@ -2543,22 +2555,9 @@ h1 .ig-dot {
   align-items: center;
 }
 
-/* the tablet's page as folders (Folder): each closed folder is one row with its state */
-.folder-row strong {
-  font-weight: 600;
-}
-
-.folder-rows {
-  padding-left: 1.6rem;
-}
-
-.folder-rows > .ob-row {
-  border-top-style: dashed;
-}
-
 @media (max-width: 40rem) {
   .state-row,
-  .folder-row {
+  button.ob-nav.nav-state {
     flex-direction: row;
     align-items: center;
     flex-wrap: wrap;
@@ -2566,7 +2565,7 @@ h1 .ig-dot {
   .state-row .ob-row-text {
     flex-basis: 100%;
   }
-  .folder-row .ob-row-text {
+  button.ob-nav.nav-state .ob-row-text {
     flex-basis: auto;
   }
   .state-act {
@@ -2576,8 +2575,12 @@ h1 .ig-dot {
   .state-st {
     width: 8rem;
   }
-  .folder-rows {
-    padding-left: 0.6rem;
+  button.ob-nav.nav-state {
+    flex-wrap: nowrap;
+  }
+  button.ob-nav.nav-state .state-st {
+    width: auto;
+    max-width: 45%;
   }
 }
 
@@ -2607,6 +2610,16 @@ h1 .ig-dot {
   color: var(--ink-soft);
 }
 
+.file-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-bottom: 0.5rem;
+  padding: 0.25rem;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
+
 /* a backup's or a put back's progress: what is done, never an animation */
 .job-bar {
   display: block;
@@ -2619,9 +2632,82 @@ h1 .ig-dot {
 
 .file-path {
   display: flex;
+  flex: 1;
   flex-wrap: wrap;
   gap: 0.1rem;
+  min-width: 0;
+}
+
+.file-crumb {
+  display: inline-flex;
+  align-items: center;
+}
+
+.file-crumb i {
+  font-style: normal;
+  color: var(--ink-soft);
+}
+
+.file-path button[aria-current] {
+  font-weight: 600;
+}
+
+.file-list li > .icon-svg {
+  flex: none;
+  width: 1.1rem;
+  height: 1.1rem;
+  color: var(--ink-soft);
+}
+
+/* the tablet's settings: a search, then each section's settings with their values */
+.conf-find {
+  width: 100%;
   margin-bottom: 0.5rem;
+}
+
+.conf-list {
+  max-height: 55vh;
+  overflow-y: auto;
+}
+
+.conf-list h3 {
+  margin: 0.75rem 0 0.25rem;
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+}
+
+.conf-list .backup-list {
+  max-height: none;
+  overflow: visible;
+}
+
+.conf-list small {
+  overflow-wrap: anywhere;
+}
+
+.conf-edit {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.conf-edit input {
+  flex: 1;
+  min-width: 0;
+}
+
+.conf-copies {
+  margin-top: 0.75rem;
+}
+
+/* a nav row that says its state, in a column of its own, wide enough for a folder's worst row */
+button.ob-nav.nav-state .ob-row-text {
+  min-width: 0;
+}
+
+button.ob-nav.nav-state .state-st {
+  width: 15rem;
 }
 
 .file-tools {

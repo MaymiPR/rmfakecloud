@@ -44,9 +44,11 @@ class ApiServices {
     fetch(`${constants.ROOT_URL}/logout`);
   }
 
-  upload(parent, files) {
+  // `copy`: a reMarkable document is imported under a new id, beside the one it was exported from
+  upload(parent, files, copy = false) {
     const formData = new FormData();
     formData.append("parent", parent);
+    if (copy) formData.append("copy", "yes");
     files.forEach((f) => {
       // file extensions which are not lowecase break the upload
 
@@ -218,6 +220,16 @@ class ApiServices {
   tabletConfig(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/config`); }
   setTabletConfig(device, section, key, value) { return this.tabletLink("PUT", `/${encodeURIComponent(device)}/config`, { section, key, value }); }
   restoreTabletConfig(device, copy) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/config/restore`, { copy }); }
+  // the tablet's sleep screen: a PNG, sent as it is
+  setSleepScreen(device, file) {
+    return fetch(`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/sleep-screen`, { method: "PUT", body: file })
+      .then(async (r) => {
+        const data = await r.json().catch(() => ({}));
+        if (r.status === 401) await handleError(r);
+        if (!r.ok) throw new Error(data.error || r.statusText);
+        return data;
+      });
+  }
   // the link's own SSH port on the tablet's tailnet: on, off or state
   switchTabletTailnet(device, what) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/tailnet/${what}`); }
   // the tablet's two system slots: read, the other checked, the next boot switched, an image installed (confirmed)
@@ -302,6 +314,8 @@ class ApiServices {
   }
   renameDevice(id, name) { return this.send("PATCH", `devices/${encodeURIComponent(id)}`, { name }); }
   removeDevice(id) { return this.send("DELETE", `devices/${encodeURIComponent(id)}`); }
+  // Sync now: the server tells that device to sync; an asleep one is refused with words that say so
+  syncDevice(id) { return this.send("POST", `devices/${encodeURIComponent(id)}/sync`); }
   serverLog() { return this.getJson("admin/logs"); }
   listTemplates() { return this.getJson("templates"); }
   oauthProviders() { return this.getJson("integrations/oauth"); }
@@ -343,6 +357,8 @@ class ApiServices {
   modsRemove() { return this.modsSend("DELETE", ""); }
   modsSettings(patch) { return this.modsSend("PUT", "/settings", patch); }
   modsCheck() { return this.modsSend("POST", "/check"); }
+  // Check OS: which of a tablet's mods work on another software, from its last read
+  modsCheckOs(device, os) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}/check-os/${encodeURIComponent(os)}`); }
   modsTablet(device, read) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}${read ? "?read=true" : ""}`); }
   modsPlan(device, verb, name) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}/${verb}/${encodeURIComponent(name)}`); }
   // what installing several names does (Vellum's packages and Home cloud items), and the triple-tap answer
