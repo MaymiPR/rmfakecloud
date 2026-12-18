@@ -298,7 +298,7 @@ def shoot(page):
 def main():
     os.makedirs(OUT, exist_ok=True)
     with tempfile.TemporaryDirectory() as work:
-        env = dict(os.environ, JWT_SECRET_KEY="screenshots", LISTEN_ADDRESS="127.0.0.1", DATADIR=os.path.join(work, "data"), PORT=str(PORT),
+        env = dict(os.environ, JWT_SECRET_KEY="screenshots-only-key-of-at-least-32-bytes", LISTEN_ADDRESS="127.0.0.1", DATADIR=os.path.join(work, "data"), PORT=str(PORT),
                    MQTT_PORT=str(PORT + 1000), STORAGE_URL=BASE)
         server = subprocess.Popen([BIN], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
