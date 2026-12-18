@@ -246,6 +246,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   32 bytes, and says how to make one; the Helm chart needs a key too. Without `JWT_SECRET_KEY`, the server makes a key
   once and keeps it in `jwt.key` in the data folder, and never writes it to the log. A server that ran without the
   key signs everybody out once more after this update, then keeps its logins across restarts.
+- **The first account** is created with a one-time setup code that the server writes to its log at the start, and
+  the Compose example publishes port 3000 on the machine itself only, for a reverse proxy beside it.
 
 - **Device page:** Status first, then Model and Device id side by side; the Paired row is gone.
 - **Page templates:** one line points to **Fetch templates** on a linked tablet's page instead of a command; the
@@ -416,6 +418,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   folder for switched off, and took the sent notes off the reMarkable and the imported notebooks' notes out of the
   vault. Now nothing is sent, brought in or removed until the file is read, and switching a folder off with more
   than five notes or notebooks waits for **Allow these removals** like any other removal.
+- A put back that was cut off is finished before the interface starts again, and the Backups row says so with
+  **Finish it** until it is. Dispatcher 42: Link again.
 - A change of settings is judged by the interface alone, a stale lock is taken over in one step, a cut-off trial is
   put back only under the lock, and Files keeps a process's open files back. Dispatcher 41: Link again.
 - Wi-Fi passwords stay on the tablet: a backup leaves its Wi-Fi networks out, and Files keeps `xochitl.conf` back.

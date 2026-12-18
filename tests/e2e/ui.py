@@ -59,6 +59,7 @@ with sync_playwright() as p:
     page.locator("#username").fill("Admin Test")
     check(page.locator("text=Your account name will be").is_visible() and page.locator(".field-hint strong").inner_text() == "AdminTest", "the page shows the account name as it is saved")
     check(page.locator("#address[type=email]").count() == 1, "the page asks for an email address too")
+    check(page.locator("#setup-code").count() == 1 and "setup code" in page.locator(".login").inner_text(), "the page asks for the setup code from the log")
     page.locator("#password").fill("one")
     page.locator("#password-again").fill("two")
     check(page.locator("text=The passwords are not the same.").is_visible() and page.locator("button[type=submit]").is_disabled(), "different passwords can't create the account")
@@ -678,6 +679,20 @@ with sync_playwright() as p:
             backups["backups"] = []
         r.fulfill(status=200, content_type="application/json", body=json.dumps(backups))
     page.route("**/ui/api/tablets/*/backups**", answer_backups)
+    # what a put back replaced, listed from the tablet and taken back only once confirmed
+    replaced_calls = []
+    swap_pending = [True]
+    def answer_replaced(r):
+        replaced_calls.append((r.request.method, r.request.url))
+        if r.request.url.endswith("/replaced/finish"):
+            swap_pending[0] = False
+            body = {"finished": True}
+        elif r.request.method == "GET":
+            body = {"replaced": [{"name": "20261217T170000Z.42", "documents": 3, "size": 2097152}], "pending": swap_pending[0]}
+        else:
+            body = {"complete": True, "mods": "yes", "replaced": "20261217T190000Z.43"}
+        r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+    page.route("**/ui/api/tablets/*/replaced**", answer_replaced)
     page.reload()
     tools = folder("Tools")
     toolrow("Backups").get_by_text("Documents and settings, kept on this server.").wait_for(timeout=15000)
@@ -687,13 +702,13 @@ with sync_playwright() as p:
     check(toolrow("Backups").get_by_role("button", name="Back up now").is_disabled(), "a running backup shows how far it is, and Back up now waits")
     backups.update({"backups": [{"name": "20261217T180000Z.tar", "size": 104857600}], "job": dict(backups["job"], done=104857600, ended="20261217T180000Z.tar")})
     page.get_by_text("Backup kept").wait_for(timeout=15000)
-    # what a put back replaced, listed from the tablet and taken back only once confirmed
-    replaced_calls = []
-    def answer_replaced(r):
-        replaced_calls.append((r.request.method, r.request.url))
-        body = {"replaced": [{"name": "20261217T170000Z.42", "documents": 3, "size": 2097152}]} if r.request.method == "GET" else {"complete": True, "mods": "yes", "replaced": "20261217T190000Z.43"}
-        r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
-    page.route("**/ui/api/tablets/*/replaced**", answer_replaced)
+    # a put back cut off (a battery gone flat) is said on the row, with a button that finishes it
+    page.reload()
+    toolrow("Backups").get_by_text("A put back was cut off before it finished.").wait_for(timeout=15000)
+    toolrow("Backups").get_by_role("button", name="Finish it").click()
+    page.get_by_text("Put back finished").wait_for(timeout=15000)
+    toolrow("Backups").get_by_role("button", name="Finish it").wait_for(state="detached", timeout=15000)
+    check(any(m == "POST" and u.endswith("/replaced/finish") for m, u in replaced_calls), "a put back that was cut off is said, and finished on a press: %s" % replaced_calls)
     toolrow("Backups").get_by_role("button", name="Open").click()
     page.locator("dialog[open]").get_by_text("3 documents, 2 MB").wait_for(timeout=15000)
     page.locator("dialog[open]").get_by_role("button", name="Take back").click()
@@ -721,6 +736,8 @@ with sync_playwright() as p:
     check(any(m == "POST" and u.endswith("/backups/20261217T180000Z.tar/restore?confirmed=restore") for m, u in backup_calls), "confirmed, the restore names itself again: %s" % backup_calls)
     backups["job"] = dict(backups["job"], ended="restored")
     page.get_by_text("Backup put back").wait_for(timeout=15000)
+    # the row reads the list again once a put back ends, before the stand-ins go
+    page.wait_for_timeout(1000)
     page.locator("dialog[open]").get_by_role("button", name="Close").click()
     page.unroute("**/ui/api/tablets/*/backups**")
     page.unroute("**/ui/api/tablets/*/replaced**")
