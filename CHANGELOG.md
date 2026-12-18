@@ -245,6 +245,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - **Client addresses behind a proxy:** a forwarded address is taken only from a trusted proxy (`RM_TRUSTED_PROXIES`,
   by default this machine and the private networks), as the rightmost address that is not a proxy. The example
   settings leave `RM_TRUST_PROXY` off, and `OPEN_REGISTRATION` is judged by the connection.
+- **Web ui requests:** a change sent with the sign-in cookie is taken only from the web ui's own page, every answer
+  says not to be framed or sniffed, and the page carries a content security policy. Package actions on a tablet run
+  only as the press confirmed on its page.
 
 - **The signing key:** the server does not start when `JWT_SECRET_KEY` is the example's `CHANGE_ME` or shorter than
   32 bytes, and says how to make one; the Helm chart needs a key too. Without `JWT_SECRET_KEY`, the server makes a key
