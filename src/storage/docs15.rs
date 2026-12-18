@@ -4,7 +4,7 @@ use super::remote::StoreRemote;
 use super::tree::{self, MetadataFile};
 use super::{create_content, ext_of, Document, Storage, EPUB_EXT, PDF_EXT, RMDOC_EXT};
 use rmapi::sync::index::FILE_TYPE;
-use rmapi::sync::{Doc, Entry};
+use rmapi::sync::{Doc, Entry, Remote};
 use anyhow::{anyhow, bail, Result};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -71,6 +71,48 @@ fn new_metadata(name: &str, typ: &str, parent: &str) -> MetadataFile {
     }
 }
 
+/// A remote that keeps every blob but a document index: a document is built with it, and its index is then stored
+/// by [`store_own_index`] under a name of its own.
+struct NoIndex<'a>(&'a dyn Remote);
+
+impl Remote for NoIndex<'_> {
+    fn get_root(&self) -> rmapi::Result<rmapi::sync::RootInfo> {
+        self.0.get_root()
+    }
+    fn put_root(&self, hash: &str, generation: i64, broadcast: bool) -> rmapi::Result<i64> {
+        self.0.put_root(hash, generation, broadcast)
+    }
+    fn get_blob(&self, hash: &str, filename: &str) -> rmapi::Result<Vec<u8>> {
+        self.0.get_blob(hash, filename)
+    }
+    fn put_blob(&self, hash: &str, filename: &str, data: &[u8]) -> rmapi::Result<()> {
+        if filename.ends_with(".docSchema") { Ok(()) } else { self.0.put_blob(hash, filename, data) }
+    }
+}
+
+/// Most times a document's `lastModified` moves on to find a free index name.
+const OWN_INDEX_TRIES: u32 = 1000;
+
+/// Stores the index of `doc` under a name no other document's index has. A schema 3 index is named by its files'
+/// hashes only, so a document whose files are byte for byte another's (a copy, the same file imported twice in one
+/// millisecond) would take the other one's index, and the first would then list the copy's files. Such a document's
+/// `.metadata` gets a `lastModified` one millisecond later until the name is free, or holds this index's rows.
+pub(crate) fn store_own_index(doc: &mut Doc, r: &dyn Remote) -> rmapi::Result<()> {
+    for _ in 0..OWN_INDEX_TRIES {
+        let mut files = doc.files.clone();
+        let (bytes, hash) = rmapi::sync::Index::serialize(rmapi::sync::Schema::V3, &mut files)?;
+        let taken = r.get_blob(&hash, &format!("{}.docSchema", doc.id())).is_ok_and(|old| old != bytes && !super::blob::same_rows(&old, &bytes));
+        if !taken {
+            return doc.store_index(r);
+        }
+        let next = doc.metadata.last_modified_ms().unwrap_or_else(|| chrono::Utc::now().timestamp_millis()) + 1;
+        let mut m = doc.metadata.0.clone();
+        m.set("lastModified", next.to_string());
+        doc.put_file(r, &format!("{}{}", doc.id(), tree::METADATA_EXT), &m.to_bytes())?;
+    }
+    Err(rmapi::Error::Invalid(format!("document {}: no free index name", doc.id())))
+}
+
 impl Storage {
     /// Gives a new account an empty but valid root index, in the configured schema. A root created concurrently is
     /// kept.
@@ -128,7 +170,7 @@ impl Storage {
         let metadata = serde_json::to_vec(&new_metadata(doc_name, tree::DOCUMENT_TYPE, parent))?;
         let content = create_content(&ext).into_bytes();
         let mut doc = Doc::from_files(
-            &r,
+            &NoIndex(&r),
             &doc_id,
             vec![(format!("{doc_id}{}", tree::METADATA_EXT), metadata), (format!("{doc_id}{}", tree::CONTENT_EXT), content)],
         )?;
@@ -136,7 +178,7 @@ impl Storage {
         let (payload_hash, size) = hash_file(payload)?;
         self.store_blob_file(uid, &payload_hash, payload)?;
         doc.add_stored(Entry { hash: payload_hash, kind: FILE_TYPE.into(), id: format!("{doc_id}{ext}"), subfiles: 0, size: size as u64 })?;
-        doc.store_index(&r)?;
+        store_own_index(&mut doc, &r)?;
         self.insert_doc(uid, doc)?;
         Ok(Document { id: doc_id, typ: tree::DOCUMENT_TYPE.into(), parent: parent.into(), name: doc_name.into(), version: 1 })
     }
@@ -273,11 +315,11 @@ impl Storage {
             parsed.iter_mut().find(|(n, _)| *n == meta_name).expect("the metadata is one of the files").1 = out;
         }
         let r = StoreRemote::new(self, uid, None);
-        let mut doc = Doc::from_files(&r, &doc_id, parsed)?;
+        let mut doc = Doc::from_files(&NoIndex(&r), &doc_id, parsed)?;
         for e in stored {
             doc.add_stored(e)?;
         }
-        doc.store_index(&r)?;
+        store_own_index(&mut doc, &r)?;
         self.insert_doc(uid, doc)?;
         Ok(Document { id: doc_id, typ: metadata.collection_type, parent: metadata.parent, name: metadata.document_name, version: 1 })
     }
@@ -285,7 +327,9 @@ impl Storage {
     pub fn create_blob_folder(&self, uid: &str, name: &str, parent: &str) -> Result<Document> {
         let doc_id = uuid::Uuid::new_v4().to_string();
         let metadata = serde_json::to_vec(&new_metadata(name, tree::COLLECTION_TYPE, parent))?;
-        let doc = Doc::from_files(&StoreRemote::new(self, uid, None), &doc_id, vec![(format!("{doc_id}{}", tree::METADATA_EXT), metadata)])?;
+        let r = StoreRemote::new(self, uid, None);
+        let mut doc = Doc::from_files(&NoIndex(&r), &doc_id, vec![(format!("{doc_id}{}", tree::METADATA_EXT), metadata)])?;
+        store_own_index(&mut doc, &r)?;
         self.insert_doc(uid, doc)?;
         Ok(Document { id: doc_id, typ: tree::COLLECTION_TYPE.into(), parent: parent.into(), name: name.into(), version: 0 })
     }
@@ -299,7 +343,7 @@ impl Storage {
             m.set("parent", parent);
             m.set("version", doc.metadata.version() + 1);
             doc.put_file(r, &format!("{doc_id}{}", tree::METADATA_EXT), &serde_json::to_vec(&m.0)?)?;
-            doc.store_index(r)
+            store_own_index(doc, r)
         })
     }
 
@@ -694,6 +738,71 @@ mod tests {
         // the same account still has it: a copy goes into it
         let copy = s.create_from_rmdoc("u", "", &rmdoc, Some("0f0e0d0c-0b0a-0908-0706-050403020100")).unwrap();
         assert_eq!(copy.parent, folder.id);
+    }
+
+    /// Every document's index in the root lists its own files only, and is named by them.
+    fn assert_own_indexes(s: &Storage) -> usize {
+        let (root, _) = s.read_root("u").unwrap();
+        let ix = Index::parse(&s.read_blob("u", &root).unwrap()).unwrap();
+        for e in &ix.entries {
+            let mut d = Index::parse(&s.read_blob("u", &e.hash).unwrap()).unwrap();
+            assert!(d.entries.iter().all(|f| f.id.starts_with(e.id.as_str())), "{} lists another document's files: {:?}", e.id, d.entries);
+            assert_eq!(hash_of_hashes(&mut d.entries).unwrap(), e.hash);
+        }
+        ix.entries.iter().map(|e| e.hash.as_str()).collect::<std::collections::HashSet<_>>().len()
+    }
+
+    /// Two documents whose files are byte for byte the same (an archive imported twice as a copy, or a copy renamed
+    /// to its original's name) each keep an index of their own; the first is never made to list the copy's files.
+    #[test]
+    fn documents_with_the_same_files_keep_their_own_index() {
+        let (_d, s) = storage();
+        let doc = upload(&s, "Paper.pdf", b"%PDF-1.4 the same");
+        let rmdoc = s.export_rmdoc("u", &doc.id).unwrap();
+        let a = s.create_from_rmdoc("u", "", &rmdoc, Some("0a0a0a0a-0000-4000-8000-00000000000a")).unwrap();
+        let b = s.create_from_rmdoc("u", "", &rmdoc, Some("0b0b0b0b-0000-4000-8000-00000000000b")).unwrap();
+        assert_eq!(assert_own_indexes(&s), 3, "three documents, three indexes");
+        // a copy renamed and moved to be its original's twin keeps its own as well
+        s.update_blob_document("u", &a.id, "Paper", "").unwrap();
+        s.update_blob_document("u", &b.id, "Paper", "").unwrap();
+        assert_eq!(assert_own_indexes(&s), 3);
+        let tree = s.cached_tree("u").unwrap();
+        for id in [&doc.id, &a.id, &b.id] {
+            assert_eq!(tree.find_doc(id).unwrap().meta.document_name, "Paper", "{id}");
+        }
+    }
+
+    /// A blob is never replaced by other bytes under its name: another document's index is refused, counted and
+    /// logged; an index whose sizes change, the same bytes, and a damaged blob give way.
+    #[test]
+    fn a_stored_blob_keeps_its_name() {
+        use super::super::blob::{taken_count, BlobError};
+        let (_d, s) = storage();
+        let f = sha256_hex(b"page");
+        let first = format!("3\n{f}:0:a.content:0:4\n");
+        let name = hash_of_hashes(&mut Index::parse(first.as_bytes()).unwrap().entries).unwrap();
+        s.store_blob("u", &name, first.as_bytes()).unwrap();
+        let before = taken_count();
+        let other = format!("3\n{f}:0:b.content:0:4\n");
+        let e = s.store_blob("u", &name, other.as_bytes()).unwrap_err();
+        assert_eq!(e.downcast_ref::<BlobError>(), Some(&BlobError::Taken), "{e}");
+        let tmp = s.temp_path("u").unwrap();
+        std::fs::write(&tmp, &other).unwrap();
+        assert!(s.store_blob_file("u", &name, &tmp).is_err(), "from a file as well");
+        assert!(taken_count() >= before + 2, "each refusal is counted");
+        assert_eq!(s.read_blob("u", &name).unwrap(), first.as_bytes());
+        // the same rows with a corrected size, and the same bytes again
+        let sized = format!("3\n{f}:0:a.content:0:9\n");
+        s.store_blob("u", &name, sized.as_bytes()).unwrap();
+        s.store_blob("u", &name, sized.as_bytes()).unwrap();
+        assert_eq!(s.read_blob("u", &name).unwrap(), sized.as_bytes());
+        // a file blob: other bytes are refused; a damaged one gives way to what its name says
+        s.store_blob("u", &f, b"page").unwrap();
+        assert!(s.store_blob("u", &f, b"else").is_err());
+        let fix = sha256_hex(b"fix");
+        s.store_blob("u", &fix, b"broken").unwrap();
+        s.store_blob("u", &fix, b"fix").unwrap();
+        assert_eq!(s.read_blob("u", &fix).unwrap(), b"fix");
     }
 
     #[test]
