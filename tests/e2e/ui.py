@@ -1250,7 +1250,8 @@ with sync_playwright() as p:
             slots["install"] = "running"
             body = {"version": "3.30.0.1"}
         elif url.endswith("/os/done"):
-            slots.update({"install": "none", "pending": True, "next": 2})
+            # as the server does: the slot the install wrote, with the version it holds, is remembered
+            slots.update({"install": "none", "pending": True, "next": 2, "versions": {"2": "3.28.0.2", "3": "3.29.1.0"}})
             body = {"worked": True, "pending": True, "log": ["Software updated"]}
         else:
             body = slots
@@ -1349,6 +1350,8 @@ with sync_playwright() as p:
     page.get_by_text("Installed into slot A. Reboot to finish the install.").wait_for(timeout=15000)
     slots["job"] = None
     slotrow("Reboot to finish the install").get_by_role("button", name="Reboot").click()
+    # the confirmation's text, once its dialog shows it whole
+    page.locator("dialog[open] .sheet-text").last.wait_for(timeout=15000)
     reboot_text = page.locator("dialog[open]").last.inner_text()
     page.locator("dialog[open]").last.get_by_role("button", name="Reboot").click()
     page.wait_for_timeout(500)
