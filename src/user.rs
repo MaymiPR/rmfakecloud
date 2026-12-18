@@ -94,14 +94,17 @@ pub struct IntegrationConfig {
 impl IntegrationConfig {
     /// JSON as the web ui expects it (the Go struct has no json tags, so the field names are capitalized).
     pub fn to_ui_json(&self) -> Value {
-        // the tokens of a connected account stay on the server
+        // passwords and tokens stay on the server: the web ui only learns whether one is set
         let cloud = crate::integrations::cloud::Kind::of(&self.provider).is_some();
         let mut v = json!({
             "ID": self.id, "Provider": self.provider, "Name": self.name, "Username": self.username,
-            "Password": self.password, "Address": self.address, "ActiveTransfers": self.active_transfers,
-            "Insecure": self.insecure, "Accesstoken": if cloud { "" } else { self.accesstoken.as_str() }, "Path": self.path,
+            "Password": "", "PasswordSet": !self.password.is_empty(), "Address": self.address,
+            "ActiveTransfers": self.active_transfers, "Insecure": self.insecure, "Accesstoken": "", "Path": self.path,
             "Endpoint": self.endpoint,
         });
+        if !cloud {
+            v["AccesstokenSet"] = (!self.accesstoken.is_empty()).into();
+        }
         // the fields of the kinds the Go server does not have, only for them (its answers stay the same for the others)
         if cloud {
             v["Connected"] = (!self.refreshtoken.is_empty() || !self.accesstoken.is_empty()).into();
@@ -109,14 +112,40 @@ impl IntegrationConfig {
         if self.provider == crate::integrations::SLACK {
             v["Channel"] = self.channel.clone().into();
         }
-        // a NAS's password stays on the server: the web ui only learns whether one is set
         if self.provider == crate::smb::PROVIDER {
-            v["Password"] = "".into();
-            v["PasswordSet"] = (!self.password.is_empty()).into();
             v["Share"] = self.share.clone().into();
             v["Check"] = serde_json::to_value(crate::smb::last_check(&self.id)).unwrap_or_default();
         }
         v
+    }
+
+    /// What the web ui saves over this one: a password or token it leaves empty is the saved one, since the page
+    /// never has it (only for the same kind of integration).
+    /// An empty password or token keeps the saved one, but only for the same place: a NAS's host, share and user, or
+    /// another kind's address, user and endpoint. With one of them changed an empty secret is refused, so a saved one
+    /// never goes to a server it was not typed for.
+    pub fn keep_secrets_of(&mut self, saved: &IntegrationConfig) -> std::result::Result<(), &'static str> {
+        const AGAIN: &str = "the address, share or user changed: type the password or token again";
+        let needs = (self.password.is_empty() && !saved.password.is_empty()) || (self.accesstoken.is_empty() && !saved.accesstoken.is_empty());
+        if !needs {
+            return Ok(());
+        }
+        let same = self.provider == saved.provider
+            && if self.provider == crate::integrations::SMB {
+                crate::smb::saved_password(&self.address, &self.share, &self.username, saved).is_ok()
+            } else {
+                self.address.trim() == saved.address.trim() && self.username.trim() == saved.username.trim() && self.endpoint.trim() == saved.endpoint.trim()
+            };
+        if !same {
+            return Err(AGAIN);
+        }
+        if self.password.is_empty() {
+            self.password = saved.password.clone();
+        }
+        if self.accesstoken.is_empty() {
+            self.accesstoken = saved.accesstoken.clone();
+        }
+        Ok(())
     }
 
     /// The ui posts lower case keys, Go matched them case-insensitively.

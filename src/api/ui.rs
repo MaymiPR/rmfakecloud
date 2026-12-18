@@ -963,11 +963,13 @@ async fn update_integration(State(app): State<S>, web: Web, Path(intid): Path<St
         int.accesstoken = std::mem::take(&mut slot.accesstoken);
         integrations::cloud::forget(&web.uid, &int.id);
     }
-    if int.provider == integrations::SMB {
-        // the web ui never has the password: an empty one keeps the saved one
-        if int.password.is_empty() && slot.provider == integrations::SMB {
-            int.password = std::mem::take(&mut slot.password);
+    // the web ui never has a password or token: an empty one keeps the saved one
+    if integrations::cloud::Kind::of(&slot.provider).is_none() {
+        if let Err(e) = int.keep_secrets_of(slot) {
+            return bad_req(e);
         }
+    }
+    if int.provider == integrations::SMB {
         if let Err(e) = crate::smb::validate(&int) {
             return bad_req(e);
         }
@@ -1326,6 +1328,83 @@ mod tests {
             assert_eq!(login(State(app.clone()), ConnectInfo("192.0.2.12:5000".parse().unwrap()), HeaderMap::new(), body).await.status(), StatusCode::UNAUTHORIZED);
         }
         assert_eq!(try_login("a-test-password", "192.0.2.12").await.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    /// No integration answer carries a password or token, and saving one left empty keeps the stored one.
+    #[tokio::test]
+    async fn integration_secrets_stay_on_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = super::super::router(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        let token = http.post(format!("{base}/ui/api/login")).json(&json!({"email": "owner", "password": "a-test-password"})).send().await.unwrap().text().await.unwrap();
+        let url = format!("{base}/ui/api/integrations");
+        let dav = json!({"provider": "webdav", "name": "Dav", "address": "https://dav.example.com", "username": "u", "password": "dav-secret-CHANGE_ME"});
+        let slack = json!({"provider": "slack", "name": "Team", "accesstoken": "xoxb-secret-CHANGE_ME", "channel": "C1"});
+        let mut answers = Vec::new();
+        for body in [&dav, &slack] {
+            let r = http.post(&url).bearer_auth(&token).json(body).send().await.unwrap();
+            assert_eq!(r.status(), 200);
+            answers.push(r.text().await.unwrap());
+        }
+        let ids: Vec<String> = answers.iter().map(|a| serde_json::from_str::<Value>(a).unwrap()["ID"].as_str().unwrap().to_string()).collect();
+        // saved again from the page, which has neither: the stored ones stay
+        let mut dav2 = dav.clone();
+        dav2["password"] = "".into();
+        dav2["name"] = "Dav renamed".into();
+        let mut slack2 = slack.clone();
+        slack2["accesstoken"] = "".into();
+        for (id, body) in ids.iter().zip([&dav2, &slack2]) {
+            let r = http.put(format!("{url}/{id}")).bearer_auth(&token).json(body).send().await.unwrap();
+            assert_eq!(r.status(), 200);
+            answers.push(r.text().await.unwrap());
+        }
+        answers.push(http.get(&url).bearer_auth(&token).send().await.unwrap().text().await.unwrap());
+        answers.push(http.get(format!("{url}/{}", ids[0])).bearer_auth(&token).send().await.unwrap().text().await.unwrap());
+        for a in &answers {
+            assert!(!a.contains("secret-CHANGE_ME"), "{a}");
+        }
+        let listed: Value = serde_json::from_str(&answers[4]).unwrap();
+        assert_eq!(listed[0]["PasswordSet"], true);
+        assert_eq!(listed[1]["AccesstokenSet"], true);
+        let user = app.st.get_user("owner").unwrap();
+        assert_eq!(user.integrations[0].name, "Dav renamed");
+        assert_eq!(user.integrations[0].password, "dav-secret-CHANGE_ME");
+        assert_eq!(user.integrations[1].accesstoken, "xoxb-secret-CHANGE_ME");
+        // a new one replaces it
+        let mut dav3 = dav.clone();
+        dav3["password"] = "another-CHANGE_ME".into();
+        assert_eq!(http.put(format!("{url}/{}", ids[0])).bearer_auth(&token).json(&dav3).send().await.unwrap().status(), 200);
+        assert_eq!(app.st.get_user("owner").unwrap().integrations[0].password, "another-CHANGE_ME");
+        // another server with an empty password: refused, so the saved one never goes there
+        let mut moved = dav.clone();
+        moved["password"] = "".into();
+        moved["address"] = "https://other.example.com".into();
+        assert_eq!(http.put(format!("{url}/{}", ids[0])).bearer_auth(&token).json(&moved).send().await.unwrap().status(), 400);
+        let kept = app.st.get_user("owner").unwrap();
+        assert_eq!((kept.integrations[0].address.as_str(), kept.integrations[0].password.as_str()), ("https://dav.example.com", "another-CHANGE_ME"));
+        // a NAS: the same host, share and user keep it; another host or share asks again
+        let nas = json!({"provider": "smb", "name": "NAS", "address": "192.0.2.10", "share": "docs", "username": "u", "password": "nas-secret-CHANGE_ME"});
+        let r = http.post(&url).bearer_auth(&token).json(&nas).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        let nas_id = r.json::<Value>().await.unwrap()["ID"].as_str().unwrap().to_string();
+        let put = |body: Value| http.put(format!("{url}/{nas_id}")).bearer_auth(&token).json(&body).send();
+        let mut same = nas.clone();
+        same["password"] = "".into();
+        same["name"] = "NAS at home".into();
+        assert_eq!(put(same.clone()).await.unwrap().status(), 200);
+        for (field, value) in [("address", "198.51.100.20"), ("share", "other"), ("username", "someone")] {
+            let mut changed = same.clone();
+            changed[field] = value.into();
+            assert_eq!(put(changed).await.unwrap().status(), 400, "{field}");
+        }
+        let saved = app.st.get_user("owner").unwrap().integrations.into_iter().find(|i| i.id == nas_id).unwrap();
+        assert_eq!((saved.address.as_str(), saved.share.as_str(), saved.password.as_str()), ("192.0.2.10", "docs", "nas-secret-CHANGE_ME"));
     }
 
     #[test]

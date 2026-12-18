@@ -1184,6 +1184,13 @@ with sync_playwright() as p:
     check(page.locator("dialog input[name=password]").input_value() == "" and "Saved" in (page.locator("dialog input[name=password]").get_attribute("placeholder") or ""),
           "the edit dialog says the password is saved without showing it")
     page.locator("dialog").get_by_role("button", name="Cancel").click()
+    # saved for another share with the password left empty: refused, so the saved one never goes to another place
+    import json as _json
+    books = [i for i in _json.loads(nas_listed) if i.get("Name") == "Books"][0]
+    moved = {k.lower(): v for k, v in books.items() if isinstance(v, (str, bool))}
+    moved.update({"share": "elsewhere", "password": ""})
+    r = page.request.put(base + "/ui/api/integrations/" + books["ID"], data=_json.dumps(moved), headers={"Content-Type": "application/json", "X-RM-Request": "test"})
+    check(r.status == 400 and "type the password" in r.text(), "a NAS saved for another share with an empty password is refused: %s %s" % (r.status, r.text()[:200]))
     row("Books").get_by_role("button", name="Remove").click()
     page.locator("dialog").get_by_role("button", name="Remove").click()
     page.wait_for_selector("text=No integrations yet", timeout=15000)

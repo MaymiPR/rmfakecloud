@@ -242,6 +242,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Improved
 
+- **Integrations:** answers to the web app carry no password or token, only whether one is saved. A saved one is
+  kept when the field is left empty only for the same address, share and user; with another one it is asked again.
 - **First start:** the setup code for the first account goes to the server's standard error whatever `LOG_LEVEL` is,
   and never into the log file.
 - **Signing in to the web ui:** the page keeps who signed in, never the session token, which stays in the HttpOnly
