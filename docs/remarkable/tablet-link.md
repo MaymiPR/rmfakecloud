@@ -510,19 +510,35 @@ of the web ui:
   in Vellum's `repositories` file, in order, each key in its keys folder by the sha256 of the key's body alone (the
   bytes of a private key never leave the tablet), and the state of the last action's snapshot.
 - `vellum-add NAME [VERSION]`, `vellum-del NAME` and `vellum-upgrade NAME [VERSION]` (or `all`) run `vellum update`
-  first where it applies, then the one Vellum command. They run under the guard, one at a time (a lock in `/run`
-  holds the run's pid), and not while the interface fails by itself. The interface runs again at the end when a
-  package's hook left it stopped. They write only what the package's own recipe writes.
-- From dispatcher 61 Vellum runs as its own transient unit,
-  [`systemd-run --unit=homecloud-vellum --collect --wait`](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html),
-  with its output in `/home/root/.vellum/state/homecloud-vellum.log`, so a dropped link does not stop it mid-way;
-  `vellum-log` gives that output's last 200 lines and whether the run still goes. What Vellum has (its world file and
-  each package's version) is kept first. When the installed version is not the `VERSION` the server planned
-  (`code=7`), or the interface does not keep running for 15 seconds after an add or an upgrade, the world file and
-  every package's version are put back, and the interface starts without the mods (`ui=restored`, or `ui=down` when
-  it does not settle either).
+  first where it applies, then the one Vellum command. Their words are checked before the lock. They run one at a
+  time, not while the interface fails by itself, and write only what the package's own recipe writes.
+- From dispatcher 63 the whole action runs in its own transient unit,
+  [`systemd-run --unit=homecloud-vellum --collect --wait`](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html):
+  the dispatcher itself, started again by systemd with `--vellum-unit` in place of the key's tag. The unit takes the
+  tablet's lock over from the run that started it, and holds the lock and the guard to its end, so every other action
+  that writes waits, and a dropped link stops none of it: Vellum's runs, the check, the take back and the last start
+  of the interface. The run that started it waits for it and passes its output on. The unit ends after 70 minutes
+  ([`RuntimeMaxSec=`](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#RuntimeMaxSec=)).
+- Each run of Vellum has a unit of its own, `homecloud-vellum-run`, which ends it after 10 minutes or at 256 MiB of
+  memory ([`MemoryMax=`](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html#MemoryMax=bytes)).
+  A run ended there counts as failed. The output of every run goes to
+  `/home/root/.vellum/state/homecloud-vellum.log`; `vellum-log` gives its last 200 lines, whether the action still
+  runs and its exit code.
+- What Vellum has (its world file and each package's version) is kept first, and noted as kept until the action
+  ends. The next action that finds it still kept (a power cut, a unit ended at its limit) takes that earlier action
+  back first, from what it kept, before it keeps anything new (`back=earlier`).
+- An add, a del or an upgrade is taken back when Vellum fails, when the installed version is not the `VERSION` the
+  server planned, or when the interface does not keep running for 15 seconds after (`code=7`): the world file and
+  every package's version are put back, checked against what was kept, and the interface starts without the mods
+  (`ui=restored`, or `ui=down` when it does not settle either). A take back that fails says `back=failed`, and every
+  next Vellum action tries it again first and runs nothing else while it fails.
+- The unit never resets the interface's start counter. It notes each start it makes, each restart systemd makes
+  while Vellum runs and each start a recipe's hook makes, in `/run/homecloud-link.starts`, with the start the
+  link's other actions make after they reset the counter. An action is refused while 3 starts are noted in the last
+  10 minutes, and the unit makes no start that would be the 5th: the interface then stays stopped (`ui=held`).
 
-Vellum's output comes back as it is, and its last line says Vellum's exit code and whether the interface runs.
+Vellum's output comes back as it is, and its last line says the action's exit code, the interface after it and
+whether it was taken back.
 
 ## What is kept, and where
 

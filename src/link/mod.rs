@@ -41,7 +41,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 62;
+pub const DISPATCHER_VERSION: u32 = 63;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -85,8 +85,9 @@ pub const DISPATCHER_VERSION: u32 = 62;
 /// and puts the old picture back when the settings are not written, and 61 runs Vellum in its own unit, keeps what it
 /// had and takes an action back that installed another version than planned or left the interface unsettled, and
 /// says Vellum's sources and keys, and 62 checks its key's tag first and every action's words in their exact form
-/// before the lock, so a word it does not take starts no recovery.
-pub const CURRENT_DISPATCHER: u32 = 62;
+/// before the lock, so a word it does not take starts no recovery, and 63 runs a whole Vellum action in its own unit
+/// (see [`VELLUM_UNIT_DISPATCHER`]).
+pub const CURRENT_DISPATCHER: u32 = 63;
 
 /// From dispatcher 58 the link moves rMPaprika's AppLoad copy aside (`client-remove rmpaprika/appload`).
 pub const SIDEBAR_ONLY_DISPATCHER: u32 = 58;
@@ -103,6 +104,11 @@ pub const SLEEP_SCREEN_LARGEST: usize = 8 * 1024 * 1024;
 /// From dispatcher 61 Vellum's actions take a planned version, are taken back when they fail it, and run in their
 /// own unit, whose output `vellum-log` reads; `vellum-state` says the sources, the keys' sums, `stale=` and the snapshot.
 pub const VELLUM_TRIAL_DISPATCHER: u32 = 61;
+/// From dispatcher 63 a Vellum action runs whole in its own unit, which holds the guard and the tablet's lock to its
+/// end: a dropped link stops neither the check nor the take back; each run of Vellum has a time and a memory limit;
+/// an earlier action that did not finish is taken back first; a failed take back is said (`back=failed`); and the
+/// interface is never started a 5th time in 10 minutes. The server runs Vellum's writing actions only from it.
+pub const VELLUM_UNIT_DISPATCHER: u32 = 63;
 
 /// From dispatcher 45 the dispatcher replaces itself with a newer one sent over the link's key (`dispatcher-put`).
 pub const DISPATCHER_PUT: u32 = 45;
@@ -2181,13 +2187,27 @@ impl Links {
             if !writes {
                 return conn.run_for(action, b"", VELLUM_READ).await;
             }
+            if dispatcher < VELLUM_UNIT_DISPATCHER {
+                return Err(LinkError::Outdated);
+            }
             // a recipe's hooks may stop and start the interface: not while it fails by itself
             steady(&mut conn).await?;
             let command = if version.is_empty() { format!("{action} {arg}") } else { format!("{action} {arg} {version}") };
             let out = conn.run_for(&command, b"", VELLUM_WRITE).await?;
             let last = out.stdout.lines().rev().find(|l| l.starts_with("homecloud-link vellum ")).unwrap_or("");
-            let ok = out.code == Some(0) && last.split_whitespace().any(|w| w == "code=0");
-            tracing::info!(target: "audit", "tablet link: {action} {arg} of device {device}: {}", if ok { "ok" } else { "failed" });
+            let words: Vec<&str> = last.split_whitespace().collect();
+            let said = if out.code != Some(0) || !words.contains(&"code=0") || words.contains(&"back=failed") {
+                if words.contains(&"back=failed") {
+                    "failed, and taking it back failed"
+                } else if words.contains(&"back=taken") {
+                    "failed, taken back"
+                } else {
+                    "failed"
+                }
+            } else {
+                "ok"
+            };
+            tracing::info!(target: "audit", "tablet link: {action} {arg} of device {device}: {said}");
             if out.code == Some(3) {
                 return Err(LinkError::Failing);
             }

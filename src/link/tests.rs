@@ -1348,7 +1348,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
              [ \"$2\" = xochitl.service ] && [ -f \"{root}/onstop\" ] && sh \"{root}/onstop\" ;; \
              mask) [ -f \"{root}/nomask\" ] && exit 1; echo \"systemctl $*\" >> \"{log}\"; : > \"{masked}\" ;; unmask) echo \"systemctl $*\" >> \"{log}\"; rm -f \"{masked}\" ;; \
              reset-failed) echo \"systemctl $*\" >> \"{log}\"; : > \"{unit}\" ;; \
-             is-active) echo \"systemctl $*\" >> \"{log}\"; [ \"$3\" = homecloud-vellum.service ] && {{ [ -f \"{root}/vrunning\" ]; exit; }}; [ \"$2\" = --quiet ] && {{ [ ! -f \"{root}/down\" ]; exit; }}; [ -f \"{root}/state\" ] && cat \"{root}/state\"; exit 0 ;; *) echo \"systemctl $*\" >> \"{log}\" ;; esac"
+             is-active) echo \"systemctl $*\" >> \"{log}\"; case \"$3\" in homecloud-vellum*) [ -f \"{root}/vrunning\" ]; exit ;; esac; [ \"$2\" = --quiet ] && {{ [ ! -f \"{root}/down\" ]; exit; }}; [ -f \"{root}/state\" ] && cat \"{root}/state\"; exit 0 ;; *) echo \"systemctl $*\" >> \"{log}\" ;; esac"
         ),
     );
     script("bin/pidof", "echo 123");
@@ -1382,6 +1382,8 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         use std::io::Write;
         std::fs::write(at("unit"), unit).unwrap();
         let _ = std::fs::remove_file(at("log"));
+        // each run here starts with no starts of the interface noted: the limit has a test of its own
+        let _ = std::fs::remove_file(at("run/homecloud-link.starts"));
         let mut child = Command::new("sh")
             .arg(unix(&at("link.sh")))
             .arg("rmfakecloud-link-test")
@@ -1757,12 +1759,13 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     std::fs::write(v("etc/apk/repositories"), "# made up\n/home/root/.vellum/local-repo\n\n  https://packages.vellum.delivery  extra\n").unwrap();
     std::fs::write(v("etc/apk/keys/local.rsa"), "-----BEGIN MADE UP KEY-----\nPRIVATEmadeup\n-----END MADE UP KEY-----\n").unwrap();
     std::fs::write(v("etc/apk/keys/packages.rsa.pub"), "-----BEGIN PUBLIC KEY-----\r\nMIIB madeup\nkeybody\n-----END PUBLIC KEY-----\n").unwrap();
-    // Vellum's stand-in: an add puts the name in the world file, and breaks the interface when asked; a fix mends it
+    // Vellum's stand-in: an add puts the name in the world file, and breaks the interface when asked; a fix mends it,
+    // and fails when asked; anything else ends with the code asked for
     script(
         "home/root/.vellum/bin/vellum",
         &format!(
             "{guarded}\necho \"vellum $*$(guarded)\" >> \"{root}/log\"\necho \"vellum says $*\"\necho \"vellum warns\" >&2\n\
-             case \"$1\" in add) echo \"$2\" >> \"{root}/home/root/.vellum/etc/apk/world\"; [ -f \"{root}/breaks\" ] && : > \"{root}/down\" ;; fix) rm -f \"{root}/down\" ;; esac\n\
+             case \"$1\" in add) echo \"$2\" >> \"{root}/home/root/.vellum/etc/apk/world\"; [ -f \"{root}/breaks\" ] && : > \"{root}/down\" ;; fix) rm -f \"{root}/down\"; [ -f \"{root}/fixfails\" ] && exit 1; exit 0 ;; esac\n\
              exit $(cat \"{root}/vcode\" 2>/dev/null || echo 0)"
         ),
     );
@@ -1784,7 +1787,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     };
     assert!(lines[5].starts_with(&format!("file demo Q1made= {} /", sha1(b"made up\n"))) && lines[5].ends_with("/licenses/demo/LICENSE"), "{}", lines[5]);
     assert!(lines[6].starts_with("file demo Q1gone= missing /"), "{}", lines[6]);
-    assert!(!log.contains("vellum ") && !at("run/homecloud-vellum.lock").exists(), "Vellum is never run to read its state: {log}");
+    assert!(!log.contains("vellum ") && !at("run/homecloud-link.lock").exists(), "Vellum is never run to read its state: {log}");
     std::fs::write(v("hooks/post-os-upgrade/tun"), "").unwrap();
     assert!(run("vellum-state", "").1.lines().next().unwrap().ends_with(" reenable=needed stale=no"), "a hook to run again after an OS update, not yet run");
     // add: the index updated, then the package, under the guard, Vellum's output passed through with its code
@@ -1792,34 +1795,39 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let (code, said, log) = run("vellum-add demo", "");
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("vellum says update") && said.contains("vellum says add demo") && said.contains("vellum warns"), "{said}");
-    assert!(said.ends_with("homecloud-link vellum vellum-add demo code=0 ui=running"), "{said}");
-    assert!(log.contains("systemd-run --unit=homecloud-vellum\nvellum update guarded\nsystemd-run --unit=homecloud-vellum\nvellum add demo guarded") && log.contains("systemctl unmask"), "Vellum runs in its own unit: {log}");
+    assert!(said.ends_with("homecloud-link vellum vellum-add demo code=0 ui=running back=none"), "{said}");
+    // the whole action in its unit, each Vellum run in one of its own, under the guard the unit holds
+    assert!(log.contains("homecloud-vellum-run.service\nsystemd-run --unit=homecloud-vellum\nsystemctl mask"), "{log}");
+    assert!(log.contains("systemd-run --unit=homecloud-vellum-run\nvellum update guarded\nsystemd-run --unit=homecloud-vellum-run\nvellum add demo guarded") && log.contains("systemctl unmask"), "Vellum runs in its own unit: {log}");
+    assert!(!log.contains("reset-failed"), "the start counter is never cleared: {log}");
     // what it said and how it ended are kept for a server whose reading ended first
     let (code, said, _) = run("vellum-log", "");
     assert_eq!(code, Some(0));
     assert!(said.contains("vellum says add demo") && said.ends_with("homecloud-link vellum-log running=no code=0"), "{said}");
-    assert_eq!(run("vellum-state", "").1.lines().find(|l| l.starts_with("snapshot ")), Some("snapshot kept"));
-    assert!(!at("run/homecloud-vellum.lock").exists() && !at("masked").exists(), "the lock and the masks are gone after");
-    // Vellum's own failure is said in code=, and the interface a hook left stopped is started again
+    assert_eq!(run("vellum-state", "").1.lines().find(|l| l.starts_with("snapshot ")), Some("snapshot ended"));
+    assert!(!at("run/homecloud-link.lock").exists() && !at("masked").exists(), "the lock and the masks are gone after");
+    // Vellum's own failure is said in code=, the interface a hook left stopped is started again, and the action is
+    // taken back, the interface then started without the mods
     std::fs::write(at("vcode"), "1").unwrap();
     std::fs::write(at("state"), "inactive").unwrap();
     let (code, said, log) = run("vellum-del demo", "");
     assert_eq!(code, Some(0));
-    assert!(said.ends_with("code=1 ui=started") && log.contains("vellum del demo guarded") && log.contains("xovi-start guarded"), "{said}\n{log}");
+    assert!(said.ends_with("code=1 ui=restored back=taken") && log.contains("vellum del demo guarded") && log.contains("xovi-start guarded"), "{said}\n{log}");
+    assert!(log.contains("vellum fix guarded") && log.contains("systemctl stop xochitl.service guarded\nsystemctl start xochitl.service\n"), "{log}");
     std::fs::write(at("vcode"), "0").unwrap();
     std::fs::write(at("state"), "active").unwrap();
     let (_, said, log) = run("vellum-upgrade all", "");
-    assert!(said.ends_with("code=0 ui=running") && log.contains("vellum upgrade -y guarded") && !log.contains("upgrade -y all"), "{log}");
+    assert!(said.ends_with("code=0 ui=running back=none") && log.contains("vellum upgrade -y guarded") && !log.contains("upgrade -y all"), "{said}\n{log}");
     assert!(run("vellum-upgrade demo", "").2.contains("vellum upgrade -y demo guarded"));
     // the system partition's mods set up again after an OS update, its status said after; Vellum taken off
     let vellum_stand_in = std::fs::read(at("home/root/.vellum/bin/vellum")).unwrap();
     script("home/root/.vellum/bin/vellum", &format!("{guarded}\necho \"vellum $*$(guarded)\" >> \"{root}/log\"\nif [ \"$1 $2\" = \"reenable status\" ]; then echo ok; else echo \"vellum says $*\"; fi"));
     let (code, said, log) = run("vellum-reenable", "");
     assert_eq!(code, Some(0), "{said}");
-    assert!(said.contains("vellum says reenable\nhomecloud-link reenable ok\n") && said.ends_with("homecloud-link vellum vellum-reenable  code=0 ui=running"), "{said}");
+    assert!(said.contains("vellum says reenable\nok\nhomecloud-link reenable ok\n") && said.ends_with("homecloud-link vellum vellum-reenable  code=0 ui=running back=none"), "{said}");
     // each Vellum run in its own unit, the status after the reenable
     let (first, second) = (log.find("vellum reenable guarded\n"), log.find("vellum reenable status guarded"));
-    assert!(first.is_some_and(|f| second.is_some_and(|s| f < s)) && log.matches("systemd-run --unit=homecloud-vellum").count() == 2, "{log}");
+    assert!(first.is_some_and(|f| second.is_some_and(|s| f < s)) && log.matches("systemd-run --unit=homecloud-vellum-run").count() == 2, "{log}");
     assert!(run("vellum-uninstall all", "").2.contains("vellum self uninstall --all -y guarded"));
     assert!(run("vellum-uninstall keep", "").2.contains("vellum self uninstall -y guarded"));
     for bad in ["vellum-uninstall some", "vellum-uninstall", "vellum-uninstall all extra", "vellum-reenable now", "vellum-uninstall ALL"] {
@@ -1833,17 +1841,17 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         assert_eq!((code, log.contains("vellum ")), (Some(2), false), "{bad}");
     }
     // a live run holds the lock: a shell's own pid, as sh sees it, with the boot and its start time
-    let lock = format!("{root}/run/homecloud-vellum.lock");
+    let lock = format!("{root}/run/homecloud-link.lock");
     let mut holder = Command::new("sh").arg("-c").arg(format!("echo \"$$ $(cat \"{root}/proc/sys/kernel/random/boot_id\") $(sed 's/.*) //' /proc/$$/stat | cut -d' ' -f20)\" > \"{lock}\"; sleep 30; true")).spawn().unwrap();
-    while std::fs::read_to_string(at("run/homecloud-vellum.lock")).map_or(true, |s| s.trim().is_empty()) {
+    while std::fs::read_to_string(at("run/homecloud-link.lock")).map_or(true, |s| s.trim().is_empty()) {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     let (code, _, log) = run("vellum-add demo", "");
     let _ = holder.kill();
     let _ = holder.wait();
     assert_eq!((code, log.contains("vellum ")), (Some(5), false), "a live run's lock holds");
-    assert!(at("run/homecloud-vellum.lock").exists(), "and stays its");
-    std::fs::write(at("run/homecloud-vellum.lock"), "999999").unwrap();
+    assert!(at("run/homecloud-link.lock").exists(), "and stays its");
+    std::fs::write(at("run/homecloud-link.lock"), "999999").unwrap();
     assert_eq!(run("vellum-add demo", "").0, Some(0), "a lock whose run is gone is taken over");
     // a run a dropped link left going in its unit is still Vellum's
     std::fs::write(at("vrunning"), "").unwrap();
@@ -1855,11 +1863,11 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let world = std::fs::read_to_string(v("etc/apk/world")).unwrap();
     let (code, said, _) = run("vellum-add demo 1.0.0-r1", "");
     assert_eq!(code, Some(0));
-    assert!(said.ends_with("code=0 ui=running"), "{said}");
+    assert!(said.ends_with("code=0 ui=running back=none"), "{said}");
     std::fs::write(v("etc/apk/world"), &world).unwrap();
     let (code, said, log) = run("vellum-add demo 2.0-r0", "");
     assert_eq!(code, Some(0));
-    assert!(said.ends_with("homecloud-link vellum vellum-add demo code=7 ui=restored"), "{said}");
+    assert!(said.ends_with("homecloud-link vellum vellum-add demo code=7 ui=restored back=taken"), "{said}");
     assert!(log.contains("vellum fix guarded") && log.contains("systemctl start xochitl.service\n"), "taken back, the interface started without mods: {log}");
     assert_eq!(std::fs::read_to_string(v("etc/apk/world")).unwrap(), world, "the world as it was");
     assert_eq!(run("vellum-state", "").1.lines().find(|l| l.starts_with("snapshot ")), Some("snapshot restored"));
@@ -1868,7 +1876,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let (code, said, log) = run("vellum-add demo", "");
     std::fs::remove_file(at("breaks")).unwrap();
     assert_eq!(code, Some(0));
-    assert!(said.ends_with("code=0 ui=restored") && log.contains("vellum fix guarded"), "{said}\n{log}");
+    assert!(said.ends_with("code=7 ui=restored back=taken") && log.contains("vellum fix guarded"), "{said}\n{log}");
     assert!(!at("down").exists(), "the interface runs");
     assert_eq!(std::fs::read_to_string(v("etc/apk/world")).unwrap(), world);
     assert_eq!(run("vellum-add demo", "failed").0, Some(3), "not while the interface fails by itself");
@@ -2545,6 +2553,13 @@ async fn vellum_actions_run_through_the_link_with_their_names_checked_first() {
     assert_eq!(other.vellum_planned("RM02B0000000003", "vellum-add", "demo", "1.0.0-r1").await.unwrap_err(), LinkError::Outdated);
     assert_eq!(other.vellum_planned("RM02B0000000003", "vellum-log", "", "").await.unwrap_err(), LinkError::Outdated);
     assert!(before_state.lock().unwrap().vellum.is_empty(), "nothing ran");
+    // a writing action needs the dispatcher whose unit carries it whole; reading does not
+    let (unitless, unitless_state) = tablet_with(host_key(6), "SSH-2.0-dropbear_2025.89", false, VELLUM_UNIT_DISPATCHER - 1).await;
+    other.probe("RM02B0000000004", &unitless).await.unwrap();
+    confirm_link(&other, "RM02B0000000004", Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(other.vellum("RM02B0000000004", "vellum-add", "demo").await.unwrap_err(), LinkError::Outdated);
+    assert!(other.vellum("RM02B0000000004", "vellum-state", "").await.is_ok());
+    assert!(unitless_state.lock().unwrap().vellum.is_empty(), "nothing ran");
 }
 
 #[tokio::test]
@@ -4335,4 +4350,270 @@ async fn an_off_home_connect_keeps_the_key_a_home_connect_kept() {
     state.lock().unwrap().keys.push(key);
     state.lock().unwrap().proof = Some(kept.proof);
     assert!(links.check(DEVICE).await.unwrap().linked);
+}
+
+/// A tablet with Vellum for the Vellum unit's tests: the interface's unit, the masks and a start counter in files,
+/// systemd-run running the whole action's unit apart from the dispatcher (so killing the dispatcher leaves it going),
+/// and Vellum's runs in their own unit, which a hang ends at its limit.
+struct VellumTablet {
+    dir: tempfile::TempDir,
+    root: String,
+}
+
+impl VellumTablet {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let unix = dir.path().to_string_lossy().replace('\\', "/");
+        let root = match unix.split_once(":/") {
+            Some((drive, rest)) if drive.len() == 1 => format!("/{}/{rest}", drive.to_lowercase()),
+            _ => unix,
+        };
+        let t = VellumTablet { dir, root };
+        for d in ["bin", "run", "proc/123", "proc/sys/kernel/random", "home/root/xovi", "home/root/.vellum/bin", "home/root/.vellum/lib/apk/db", "home/root/.vellum/etc/apk", "home/root/.vellum/state"] {
+            std::fs::create_dir_all(t.at(d)).unwrap();
+        }
+        let r = &t.root;
+        std::fs::write(t.at("proc/sys/kernel/random/boot_id"), "boot-1\n").unwrap();
+        std::fs::write(t.at("proc/123/maps"), "0000-1000 r-xp 0 00:00 1 /home/root/xovi/xovi.so\n").unwrap();
+        std::fs::write(t.at("home/root/.vellum/lib/apk/db/installed"), "P:demo\nV:1.0-r0\n\nP:other\nV:2.0-r0\n").unwrap();
+        std::fs::write(t.at("home/root/.vellum/etc/apk/world"), "demo\n").unwrap();
+        let guarded = format!("guarded() {{ [ -f \"{r}/masked\" ] && echo ' guarded'; }}");
+        t.script(
+            "bin/systemctl",
+            &format!(
+                "{guarded}\necho \"systemctl $*$(guarded)\" >> \"{r}/log\"\ncase \"$1\" in\n\
+                 is-failed) exit 1 ;;\n\
+                 show) case \"$3\" in NRestarts) cat \"{r}/restarts\" 2>/dev/null || echo 0 ;; ActiveEnterTimestampMonotonic) cat \"{r}/entered\" 2>/dev/null || echo 1 ;; *) echo 0 ;; esac ;;\n\
+                 mask) : > \"{r}/masked\" ;;\n unmask) rm -f \"{r}/masked\" ;;\n\
+                 is-active) case \"$2 $3\" in *homecloud-vellum*) [ -f \"{r}/vrunning\" ]; exit ;; esac\n\
+                   if [ \"$2\" = --quiet ]; then [ ! -f \"{r}/down\" ]; exit; fi\n\
+                   if [ -f \"{r}/down\" ]; then echo inactive; exit 3; fi; echo active ;;\n\
+                 stop) [ \"$2\" = xochitl.service ] && : > \"{r}/down\" ;;\n\
+                 start) [ \"$2\" = xochitl.service ] && rm -f \"{r}/down\" ;;\n\
+                 esac\nexit 0"
+            ),
+        );
+        // xovi's start loads the mods; a package that breaks them leaves the interface down
+        t.script("home/root/xovi/start", &format!("{guarded}\necho \"xovi-start$(guarded)\" >> \"{r}/log\"\n[ -f \"{r}/breaks\" ] || rm -f \"{r}/down\""));
+        t.script("bin/pidof", "echo 123");
+        // systemd-run: the action's unit runs apart and is waited for; a Vellum run whose add hangs is ended at its limit
+        t.script(
+            "bin/systemd-run",
+            &format!(
+                "echo \"systemd-run $*\" >> \"{r}/log\"\nunit=\nout=/dev/null\n\
+                 while [ $# -gt 0 ]; do case \"$1\" in --unit=*) unit=${{1#--unit=}}; shift ;; -p) case \"$2\" in StandardOutput=append:*) out=${{2#StandardOutput=append:}} ;; esac; shift 2 ;; --setenv=*) export \"${{1#--setenv=}}\"; shift ;; -*) shift ;; *) break ;; esac; done\n\
+                 if [ \"$unit\" = homecloud-vellum-run ]; then\n\
+                   [ -f \"{r}/hangs\" ] && [ \"$5\" = add ] && {{ echo \"ended at the limit\" >> \"{r}/log\"; exit 1; }}\n\
+                   \"$@\" >> \"$out\" 2>&1 </dev/null; exit\nfi\n\
+                 : > \"{r}/vrunning\"\n(\"$@\" >> \"$out\" 2>&1 </dev/null; rm -f \"{r}/vrunning\") &\nwait $!"
+            ),
+        );
+        // Vellum: an add puts the names in the world file and may break the mods or crash the interface; a fix mends
+        // them, or fails when asked; an add waits while blocked; anything else ends with the code asked for
+        t.script(
+            "home/root/.vellum/bin/vellum",
+            &format!(
+                "{guarded}\necho \"vellum $*$(guarded)\" >> \"{r}/log\"\necho \"vellum says $*\"\n\
+                 case \"$1\" in\n\
+                 add) while [ -f \"{r}/block\" ]; do sleep 0.1; done; shift; for p; do echo \"${{p%%=*}}\" >> \"{r}/home/root/.vellum/etc/apk/world\"; done\n\
+                   [ -f \"{r}/breaks-on-add\" ] && {{ : > \"{r}/breaks\"; : > \"{r}/down\"; }}\n\
+                   [ -f \"{r}/crash-on-add\" ] && echo 1 > \"{r}/restarts\" ;;\n\
+                 fix) [ -f \"{r}/fixfails\" ] && exit 1; rm -f \"{r}/breaks\"; exit 0 ;;\n\
+                 esac\nexit $(cat \"{r}/vcode\" 2>/dev/null || echo 0)"
+            ),
+        );
+        let dispatcher = DISPATCHER
+            .replacen("\n", &format!("\nPATH=\"{r}/bin:$PATH\"\n"), 1)
+            .replace("/home/root/", &format!("{r}/home/root/"))
+            .replace("/run/homecloud-", &format!("{r}/run/homecloud-"))
+            .replace("\"/proc/", &format!("\"{r}/proc/"))
+            .replace("settle_for=15", "settle_for=1");
+        std::fs::write(t.at("link.sh"), dispatcher).unwrap();
+        t
+    }
+
+    fn at(&self, p: &str) -> std::path::PathBuf {
+        self.dir.path().join(p)
+    }
+
+    fn script(&self, name: &str, body: &str) {
+        std::fs::write(self.at(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(self.at(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    fn read(&self, p: &str) -> String {
+        std::fs::read_to_string(self.at(p)).unwrap_or_default()
+    }
+
+    fn command(&self, action: &str) -> std::process::Command {
+        let _ = std::fs::remove_file(self.at("log"));
+        let mut c = std::process::Command::new("sh");
+        c.arg(format!("{}/link.sh", self.root)).arg("rmfakecloud-link-test").env("SSH_ORIGINAL_COMMAND", action).stdin(std::process::Stdio::null());
+        c
+    }
+
+    /// The dispatcher's exit status, its output and what the stand-ins noted.
+    fn run(&self, action: &str) -> (Option<i32>, String, String) {
+        let out = self.command(action).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_string(), self.read("log"))
+    }
+
+    /// The last line the dispatcher said for a Vellum action.
+    fn said(out: &str) -> &str {
+        out.lines().rev().find(|l| l.starts_with("homecloud-link vellum ")).unwrap_or("")
+    }
+
+    fn wait_for(&self, what: &str, done: impl Fn() -> bool) {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(60), "waited too long for {what}: {}", self.read("log"));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
+    /// Starts noted at now.
+    fn noted(&self, n: usize) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        std::fs::write(self.at("run/homecloud-link.starts"), format!("{now}\n").repeat(n)).unwrap();
+    }
+}
+
+fn no_sh() -> bool {
+    if std::process::Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
+        eprintln!("no sh here: skipped");
+        return true;
+    }
+    false
+}
+
+#[test]
+fn a_vellum_action_finishes_in_its_unit_when_the_link_drops() {
+    if no_sh() {
+        return;
+    }
+    let t = VellumTablet::new();
+    // an add that breaks the mods, held in Vellum's run until the link has dropped
+    std::fs::write(t.at("breaks-on-add"), "").unwrap();
+    std::fs::write(t.at("block"), "").unwrap();
+    let mut dispatcher = t.command("vellum-add demo").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    t.wait_for("Vellum's add", || t.read("log").contains("vellum add demo"));
+    let _ = dispatcher.kill();
+    let _ = dispatcher.wait();
+    // the unit goes on: it holds the guard and the lock, so no other action runs and the masks stay
+    assert!(t.at("masked").exists() && t.at("run/homecloud-link.lock").exists(), "the unit holds the guard and the lock");
+    let mut other = t.command("restart");
+    let out = other.output().unwrap();
+    assert_eq!(out.status.code(), Some(5), "another write action waits for the unit: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(t.at("masked").exists(), "and the masks stay the unit's");
+    // let Vellum go on: the unit checks, takes back and starts the interface without the dispatcher
+    std::fs::remove_file(t.at("block")).unwrap();
+    t.wait_for("the unit's end", || !t.at("vrunning").exists());
+    let log = t.read("home/root/.vellum/state/homecloud-vellum.log");
+    assert!(log.ends_with("homecloud-link vellum vellum-add demo code=7 ui=restored back=taken\n"), "{log}");
+    assert_eq!(t.read("home/root/.vellum/etc/apk/world"), "demo\n", "the world as it was");
+    assert_eq!(t.read("home/root/.vellum/state/homecloud-before.state").trim(), "restored");
+    assert!(!t.at("masked").exists() && !t.at("run/homecloud-link.lock").exists() && !t.at("down").exists(), "the unit let go of all, the interface runs");
+    assert_eq!(t.run("vellum-log").1.lines().last(), Some("homecloud-link vellum-log running=no code=7"));
+}
+
+#[test]
+fn a_vellum_action_cut_off_is_taken_back_by_the_next_one_first() {
+    if no_sh() {
+        return;
+    }
+    let t = VellumTablet::new();
+    // a power cut in an earlier action: its kept copy says what it had, and the world has something since
+    std::fs::write(t.at("home/root/.vellum/state/homecloud-before.world"), "demo\n").unwrap();
+    std::fs::write(t.at("home/root/.vellum/state/homecloud-before.installed"), "demo 1.0-r0\nother 2.0-r0\n").unwrap();
+    std::fs::write(t.at("home/root/.vellum/state/homecloud-before.state"), "kept\n").unwrap();
+    std::fs::write(t.at("home/root/.vellum/etc/apk/world"), "demo\nhalf-added\n").unwrap();
+    let (code, said, log) = t.run("vellum-add other");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("an earlier Vellum action did not finish; it is taken back first"), "{said}");
+    let (fix, update) = (log.find("vellum fix").unwrap(), log.find("vellum update").unwrap());
+    assert!(fix < update, "taken back before the new action runs: {log}");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add other code=0 ui=running back=earlier");
+    assert_eq!(t.read("home/root/.vellum/etc/apk/world"), "demo\nother\n", "the earlier action's change gone, the new one there");
+    assert_eq!(t.read("home/root/.vellum/state/homecloud-before.state").trim(), "ended");
+    assert_eq!(t.read("home/root/.vellum/state/homecloud-before.world"), "demo\n", "the kept copy is the new action's");
+}
+
+#[test]
+fn a_failed_take_back_is_said_and_stops_the_next_action() {
+    if no_sh() {
+        return;
+    }
+    let t = VellumTablet::new();
+    // another version installed than planned: taken back, and the fix fails
+    std::fs::write(t.at("fixfails"), "").unwrap();
+    let (code, said, _) = t.run("vellum-add demo 9.9-r0");
+    assert_eq!(code, Some(0));
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add demo code=7 ui=restored back=failed", "never back as if all were well");
+    assert_eq!(t.read("home/root/.vellum/state/homecloud-before.state").trim(), "failed");
+    // the next action tries the take back first, and runs nothing while it fails
+    let (_, said, log) = t.run("vellum-add other");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add other code=4 ui=restored back=failed");
+    assert!(!log.contains("vellum update") && !log.contains("vellum add other"), "{log}");
+    // once it can, the earlier action is taken back and the new one runs
+    std::fs::remove_file(t.at("fixfails")).unwrap();
+    let (_, said, log) = t.run("vellum-add other");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add other code=0 ui=running back=earlier");
+    assert!(log.contains("vellum add other"), "{log}");
+    // a del is taken back too, and the server reads what happened
+    std::fs::write(t.at("vcode"), "1").unwrap();
+    let (_, said, log) = t.run("vellum-del other");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-del other code=1 ui=restored back=taken");
+    assert!(log.contains("vellum fix"), "{log}");
+    let out = Output { code: Some(0), data: Vec::new(), stdout: said, stderr: String::new() };
+    assert_eq!(crate::mods::tablet::outcome(&out).unwrap().2, "taken");
+}
+
+#[test]
+fn a_hung_vellum_run_ends_at_its_limit_and_is_taken_back() {
+    if no_sh() {
+        return;
+    }
+    let t = VellumTablet::new();
+    std::fs::write(t.at("hangs"), "").unwrap();
+    let (code, said, log) = t.run("vellum-add demo");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("vellum add was ended at its time or memory limit"), "{said}");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add demo code=1 ui=restored back=taken");
+    // the whole action's unit and each Vellum run have their limits
+    assert!(log.contains("systemd-run --unit=homecloud-vellum --collect --wait --quiet -p StandardInput=null") && log.contains("-p RuntimeMaxSec=4200"), "{log}");
+    assert!(log.contains("--unit=homecloud-vellum-run") && log.contains("-p RuntimeMaxSec=600 -p MemoryMax=256M"), "{log}");
+    // and nothing is left that holds a later action back
+    std::fs::remove_file(t.at("hangs")).unwrap();
+    let (code, said, _) = t.run("vellum-add demo");
+    assert_eq!((code, VellumTablet::said(&said)), (Some(0), "homecloud-link vellum vellum-add demo code=0 ui=running back=none"));
+}
+
+#[test]
+fn a_vellum_action_never_starts_the_interface_a_fifth_time_in_ten_minutes() {
+    if no_sh() {
+        return;
+    }
+    let t = VellumTablet::new();
+    // three starts noted: an action that may need two more is refused, and runs nothing
+    t.noted(3);
+    let out = t.command("vellum-add demo").output().unwrap();
+    assert_eq!(out.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("started 3 times in the last 10 minutes"));
+    assert!(!t.read("log").contains("systemd-run"));
+    // two noted; the add crashes the interface once (systemd restarts it: a third) and breaks the mods: the start
+    // after Vellum is the fourth, and the start after the take back would be the fifth, so it is not made
+    t.noted(2);
+    std::fs::write(t.at("crash-on-add"), "").unwrap();
+    std::fs::write(t.at("breaks-on-add"), "").unwrap();
+    let (code, said, log) = t.run("vellum-add demo");
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add demo code=7 ui=held back=taken", "{said}");
+    assert!(said.contains("it is not started again now"), "{said}");
+    assert_eq!(t.read("run/homecloud-link.starts").lines().count(), 4);
+    assert!(!log.contains("reset-failed"), "the start counter is never cleared: {log}");
+    assert!(!t.at("masked").exists(), "the guard is lifted at the end");
 }

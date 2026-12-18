@@ -463,13 +463,19 @@ impl Manager {
         let mut ui = String::new();
         for (action, arg) in calls {
             let out = (self.runner)(device.to_string(), action, arg.clone()).await.map_err(|e| e.to_string())?;
-            let (code, state, said) = tablet::outcome(&out)?;
+            let (code, state, back, said) = tablet::outcome(&out)?;
             lines.extend(said);
             if !state.is_empty() {
                 ui = state;
             }
-            if code != 0 {
-                failure = Some(format!("Vellum could not {} {arg} (exit {code})", if action == tablet::DEL { "remove" } else if action == tablet::ADD { "install" } else { "upgrade" }));
+            let held = if ui == "held" { " The tablet's interface was not started again, as that would be its 5th start in 10 minutes: start it from the tablet's page later." } else { "" };
+            if code != 0 || back == "failed" {
+                let verb = if action == tablet::DEL { "remove" } else if action == tablet::ADD { "install" } else { "upgrade" };
+                failure = Some(match back.as_str() {
+                    "failed" => format!("Vellum could not {verb} {arg} (exit {code}), and taking it back failed: the tablet's packages are not as they were.{held}"),
+                    "taken" => format!("Vellum could not {verb} {arg} (exit {code}); the tablet's packages were put back as they were.{held}"),
+                    _ => format!("Vellum could not {verb} {arg} (exit {code}).{held}"),
+                });
                 break;
             }
         }
