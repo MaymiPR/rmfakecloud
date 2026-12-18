@@ -104,6 +104,40 @@ async fn test_connection_says_what_it_found() {
     assert_eq!(bad.message, "The NAS did not accept the user name or password.");
 }
 
+/// A saved NAS is checked with its saved settings by its id: the row's dot turns green without a press on Test
+/// connection, says why when it cannot connect, and only for the user's own NAS.
+#[tokio::test]
+async fn a_saved_nas_is_checked_by_its_id() {
+    let d = share();
+    let fake = nas(Mode::Smb2, d.path()).await;
+    let mut user = crate::user::User::new("owner", "CHANGE_ME").unwrap();
+    user.is_admin = true; // the fake NAS listens on this machine, in the server's own network
+    let saved = |id: &str, password: &str| crate::user::IntegrationConfig {
+        id: id.into(),
+        provider: PROVIDER.into(),
+        name: "NAS".into(),
+        address: fake.addr.to_string(),
+        share: "books".into(),
+        path: "docs".into(),
+        username: USER.into(),
+        password: password.into(),
+        ..Default::default()
+    };
+    user.integrations = vec![saved("nas-saved-ok", PASSWORD), saved("nas-saved-bad", "wrong")];
+    assert!(last_check("nas-saved-ok").is_none(), "nothing known before the first check");
+    let ok = check_saved(&user, "nas-saved-ok").await.unwrap();
+    assert!(ok.ok, "{ok:?}");
+    assert_eq!(ok.message, "Connected. 1 folder and 2 files to import here.");
+    assert_eq!(last_check("nas-saved-ok"), Some(ok), "the row's dot reads it");
+    let bad = check_saved(&user, "nas-saved-bad").await.unwrap();
+    assert_eq!((bad.ok, bad.message.as_str()), (false, "The NAS did not accept the user name or password."));
+    assert!(check_saved(&user, "someone-else-s").await.is_none());
+    // an account that is not an administrator does not reach a NAS in the server's own network, and is told so
+    user.is_admin = false;
+    let inside = check_saved(&user, "nas-saved-ok").await.unwrap();
+    assert!(!inside.ok, "{inside:?}");
+}
+
 #[tokio::test]
 async fn a_nas_with_only_smb1_is_refused() {
     let d = share();
