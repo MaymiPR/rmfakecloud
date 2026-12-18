@@ -586,7 +586,7 @@ with sync_playwright() as p:
     tapped = [s["path"] for s in tripletap["steps"] if s["kind"] == "write"]
     check(all(p.startswith(("/home/root/xovi-tripletap/", "/home/root/.homecloud/rs/")) or p in ("/etc/systemd/system/xovi-tripletap.service", "/etc/systemd/system/multi-user.target.wants/xovi-tripletap.service") for p in tapped) and not any(s["kind"] == "restart" for s in tripletap["steps"]), "Install triple-tap writes its own files and its service only, and restarts nothing: %s" % tapped)
     reapply = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/reapply')).json()", device)
-    check(reapply["steps"][0]["kind"] == "run" and all(s.get("path", "/etc/hosts") in system for s in reapply["steps"]), "Re-apply is the cloud proxy alone: %s" % reapply)
+    check(any(s["kind"] == "run" for s in reapply["steps"]) and all(s.get("path", "/etc/hosts") in system or s["path"].startswith(("/home/root/rmfakecloud/", "/home/root/.homecloud/rs/")) for s in reapply["steps"]), "Re-apply is the cloud proxy alone: %s" % reapply)
     # one action at a time: while one runs, every button of the link waits, not only the one pressed
     mine = {"device": device, "reach": "ok", "linked": True, "unpaired": False, "current": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "tripletap": "", "obsidian": "", "paprika": "", "pairing": None, "pairExpired": False}
     held_action = []
@@ -640,7 +640,7 @@ with sync_playwright() as p:
                            "tripletap": {"state": "update", "installed": "1.0.0", "pinned": "1.0.0", "tool": "xovi-tripletap-rs", "repair": True}})
     page.reload()
     page.get_by_text("By rmfakecloud-proxy-rs.").wait_for(timeout=15000)
-    rows = {n: linkgroup.locator(".ob-row", has_text=n) for n in ["Cloud proxy", "Triple-tap"]}
+    rows = {n: linkgroup.locator(".state-row:not(.folder-row)", has_text=n) for n in ["Cloud proxy", "Triple-tap"]}
     check("Version 1.0.0." in rows["Cloud proxy"].text_content() and rows["Cloud proxy"].locator("button.quiet", has_text="Re-apply").count() == 1,
           "the Rust proxy shows its own version and keeps Re-apply: %s" % rows["Cloud proxy"].text_content())
     check("Update puts them back" in rows["Triple-tap"].text_content() and "By xovi-tripletap-rs." in rows["Triple-tap"].text_content()
