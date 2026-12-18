@@ -2136,7 +2136,15 @@ with sync_playwright() as p:
     dialog = page.locator("dialog").inner_text()
     check("Installs xovi-extensions" in dialog and "appload needs it" in dialog and page.get_by_label("Also install triple-tap").is_checked() and mods_ran == [] and link_ran == [],
           "an install shows the dependencies it brings and offers triple-tap, ticked, and nothing runs before it is confirmed")
+    # the line says whether the interface restarts: triple-tap does; a package that needs no xovi leaves it running
+    check("The tablet's interface restarts to load them." in dialog, "with triple-tap, the interface restarts")
+    page.get_by_label("Also install triple-tap").uncheck()
+    check("The interface keeps running." in page.locator("dialog").inner_text(), "a plan whose packages do not load into the interface keeps it running")
+    page.get_by_label("Also install triple-tap").check()
     page.locator("dialog").get_by_role("button", name="Install").click()
+    page.wait_for_selector("dialog >> text=Installed appload, Triple-tap.", timeout=15000)
+    check("The tablet's interface was started again." in page.locator("dialog").inner_text(), "the dialog says what was installed and what became of the interface")
+    page.locator("dialog").get_by_role("button", name="Close").click()
     page.wait_for_selector("dialog", state="detached", timeout=15000)
     check(mods_ran == ["/tablets/RM03B0000000000/add/appload?confirmed=add"] and link_ran == ["install-tripletap"] and mods_offers == [True],
           "confirmed, Vellum's package installs first, then triple-tap: %s %s %s" % (mods_ran, link_ran, mods_offers))

@@ -719,6 +719,7 @@ pub fn router(app: S) -> axum::Router {
         .merge(crate::tablet::routes())
         .merge(crate::link::api::routes())
         .merge(crate::updates::routes())
+        .merge(crate::needs::routes())
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(SMALL_BODY))
         // gzip for pages, scripts and json; document and blob downloads (octet-stream) and event streams are left alone
