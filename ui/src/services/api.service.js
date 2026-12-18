@@ -44,9 +44,11 @@ class ApiServices {
     fetch(`${constants.ROOT_URL}/logout`);
   }
 
-  upload(parent, files) {
+  // `copy`: a reMarkable document is imported under a new id, beside the one it was exported from
+  upload(parent, files, copy = false) {
     const formData = new FormData();
     formData.append("parent", parent);
+    if (copy) formData.append("copy", "yes");
     files.forEach((f) => {
       // file extensions which are not lowecase break the upload
 
