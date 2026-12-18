@@ -51,6 +51,83 @@ pub(super) fn tailnet_in_if_inet6(table: &str) -> bool {
     table.lines().filter_map(|l| u128::from_str_radix(l.split_whitespace().next()?, 16).ok()).any(|a| a >> 80 == TAILSCALE_V6 >> 80)
 }
 
+/// Tailscale's own resolver, which every node reaches at this address (MagicDNS).
+pub const RESOLVER: std::net::SocketAddr = std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::new(100, 100, 100, 100)), 53);
+
+/// The name `resolver` gives an IPv4 address (a PTR lookup), or None when it gives none within 2 seconds. A node's
+/// 100.x address is named by the tailnet's resolver with its MagicDNS name.
+pub async fn reverse_name(ip: std::net::IpAddr, resolver: std::net::SocketAddr) -> Option<String> {
+    let std::net::IpAddr::V4(v4) = ip else { return None };
+    let [a, b, c, d] = v4.octets();
+    let id: u16 = rand::random();
+    let mut q = Vec::with_capacity(64);
+    q.extend_from_slice(&id.to_be_bytes());
+    q.extend_from_slice(&[0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]);
+    for label in [d.to_string(), c.to_string(), b.to_string(), a.to_string(), "in-addr".into(), "arpa".into()] {
+        q.push(label.len() as u8);
+        q.extend_from_slice(label.as_bytes());
+    }
+    q.extend_from_slice(&[0, 0, 12, 0, 1]);
+    let socket = tokio::net::UdpSocket::bind(if resolver.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).await.ok()?;
+    socket.connect(resolver).await.ok()?;
+    socket.send(&q).await.ok()?;
+    let mut buf = [0u8; 1500];
+    let n = tokio::time::timeout(std::time::Duration::from_secs(2), socket.recv(&mut buf)).await.ok()?.ok()?;
+    ptr_answer(&buf[..n], id)
+}
+
+/// The first PTR name in a DNS answer to the query `id`.
+pub(super) fn ptr_answer(m: &[u8], id: u16) -> Option<String> {
+    if m.len() < 12 || u16::from_be_bytes([m[0], m[1]]) != id || m[2] & 0x80 == 0 || m[3] & 0x0f != 0 {
+        return None;
+    }
+    let questions = u16::from_be_bytes([m[4], m[5]]);
+    let answers = u16::from_be_bytes([m[6], m[7]]);
+    let mut at = 12;
+    for _ in 0..questions {
+        at = dns_name(m, at)?.1 + 4;
+    }
+    for _ in 0..answers {
+        let (_, end) = dns_name(m, at)?;
+        let head = m.get(end..end + 10)?;
+        let kind = u16::from_be_bytes([head[0], head[1]]);
+        let len = u16::from_be_bytes([head[8], head[9]]) as usize;
+        let data = end + 10;
+        m.get(data..data + len)?;
+        if kind == 12 {
+            return dns_name(m, data).map(|(name, _)| name);
+        }
+        at = data + len;
+    }
+    None
+}
+
+/// A name in a DNS message at `at`, with its compression pointers followed, and where the name's own bytes end.
+fn dns_name(m: &[u8], mut at: usize) -> Option<(String, usize)> {
+    let mut labels: Vec<String> = Vec::new();
+    let mut end = None;
+    for _ in 0..64 {
+        let len = *m.get(at)? as usize;
+        match len {
+            0 => return Some((labels.join("."), end.unwrap_or(at + 1))),
+            l if l & 0xc0 == 0xc0 => {
+                end.get_or_insert(at + 2);
+                at = ((l & 0x3f) << 8) | *m.get(at + 1)? as usize;
+            }
+            l if l < 64 => {
+                let label = m.get(at + 1..at + 1 + l)?;
+                if !label.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-' || *c == b'_') {
+                    return None;
+                }
+                labels.push(String::from_utf8_lossy(label).into_owned());
+                at += 1 + l;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 impl Links {
     /// Switches the link's own port on the tailnet on or off, or reads it (`on`, `off`, `state`). Switched on, the
     /// server reaches the tablet there with its own key and the pinned host key before it keeps the address.
