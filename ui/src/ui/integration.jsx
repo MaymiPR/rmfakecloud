@@ -299,7 +299,7 @@ export function TabletField({ value, onChange }) {
   );
 }
 
-export const TABLET_HELP = "10.11.99.1 over USB. On Wi-Fi, the address and the SSH password are under Settings, Help, About, Copyrights and licenses. Its Tailscale address works too, with Tailscale SSH on the tablet.";
+export const TABLET_HELP = "10.11.99.1 over USB. On Wi-Fi, the address and the SSH password are under Settings, Help, About, Copyrights and licenses. Its Tailscale address works too, once Tailscale SSH is switched on there.";
 // Said once above the commands: where to run them.
 export const TERMINAL_WHERE = "In a terminal (PowerShell on Windows), in the folder of the downloaded files, run:";
 

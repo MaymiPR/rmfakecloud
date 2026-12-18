@@ -14,4 +14,4 @@
 ### Improved
 
 - **Over Tailscale** says what it does: the link reaches the tablet at its Tailscale address, at home or away. Your
-  own SSH works at that address too, with Tailscale SSH on the tablet.
+  own SSH works at that address too, once Tailscale SSH is switched on there.
