@@ -1321,7 +1321,14 @@ with sync_playwright() as p:
     page.wait_for_selector("tr:has-text('Books')", timeout=15000)
     nas_listed = page.evaluate("async () => await (await fetch('/ui/api/integrations')).text()")
     check("CHANGE_ME" not in nas_listed and '"PasswordSet":true' in nas_listed, "a NAS's password is kept on the server and only said to be set")
-    check("NAS (SMB share), not checked yet" in row("Books").inner_text(), "the NAS row says in a word how it is doing")
+    # the saved NAS is checked by itself after the save and again when the page opens: the row says why it cannot connect
+    page.wait_for_selector("tr:has-text('Books') .nas-reason", timeout=30000)
+    check("NAS (SMB share), cannot connect" in row("Books").inner_text() and "refuses the connection" in row("Books").inner_text(),
+          "the saved NAS is checked after the save and its row says why it cannot connect: " + row("Books").inner_text())
+    page.reload()
+    page.wait_for_selector("tr:has-text('Books') .nas-reason", timeout=30000)
+    check("not checked yet" not in row("Books").inner_text() and "refuses the connection" in row("Books").inner_text(),
+          "the saved NAS is checked again when the page opens, without a press on Test connection")
     row("Books").click()
     check(page.locator("dialog input[name=password]").input_value() == "" and "Saved" in (page.locator("dialog input[name=password]").get_attribute("placeholder") or ""),
           "the edit dialog says the password is saved without showing it")
