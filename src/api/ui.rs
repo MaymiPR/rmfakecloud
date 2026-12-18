@@ -71,14 +71,31 @@ fn err_json(code: StatusCode, msg: impl std::fmt::Display) -> Response {
     (code, Json(json!({ "error": msg.to_string() }))).into_response()
 }
 
+/// The client's address: the connection's, or behind a trusted proxy the rightmost forwarded address that is not
+/// itself a trusted proxy (what a client writes into the header itself is further left and is not taken).
 pub(crate) fn client_ip(app: &S, addr: &SocketAddr, headers: &HeaderMap) -> String {
-    if app.cfg.trust_proxy {
-        let h = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).map(|v| v.split(',').next().unwrap_or("").trim().to_string()).filter(|v| !v.is_empty());
-        if let Some(ip) = h("x-forwarded-for").or_else(|| h("x-real-ip")) {
-            return ip;
+    forwarded_client(&app.cfg, addr.ip(), headers).to_string()
+}
+
+fn forwarded_client(cfg: &crate::config::Config, peer: std::net::IpAddr, headers: &HeaderMap) -> std::net::IpAddr {
+    let peer = peer.to_canonical();
+    if !cfg.is_trusted_proxy(peer) {
+        return peer;
+    }
+    let hops: Vec<&str> = headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).map(str::trim).collect();
+    if hops.is_empty() {
+        return headers.get("x-real-ip").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<std::net::IpAddr>().ok()).map_or(peer, |ip| ip.to_canonical());
+    }
+    let mut client = peer;
+    for hop in hops.iter().rev() {
+        // a hop that is no address ends the chain: what is left of it can not be told apart from what a client wrote
+        let Ok(ip) = hop.parse::<std::net::IpAddr>() else { break };
+        client = ip.to_canonical();
+        if !cfg.is_trusted_proxy(client) {
+            break;
         }
     }
-    addr.ip().to_canonical().to_string()
+    client
 }
 
 // ---- accounts
@@ -101,8 +118,9 @@ async fn register(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAdd
     if !app.cfg.registration_open {
         return status(StatusCode::BAD_REQUEST);
     }
-    let ip = client_ip(&app, &addr, &headers);
-    if ip != "::1" && ip != "127.0.0.1" {
+    // this machine only: the connection comes from it, and behind a proxy on it the client is this machine too (a
+    // forwarded address alone never opens it)
+    if !addr.ip().to_canonical().is_loopback() || !forwarded_client(&app.cfg, addr.ip(), &headers).is_loopback() {
         return err_json(StatusCode::FORBIDDEN, "Registrations are closed");
     }
     let Ok(form) = serde_json::from_slice::<LoginForm>(&body) else { return status(StatusCode::BAD_REQUEST) };
@@ -1092,6 +1110,63 @@ mod tests {
 
     fn doc(id: &str, name: &str, typ: &str, parent: &str) -> InternalDoc {
         InternalDoc { id: id.into(), last_modified: zero_time(), typ: typ.into(), file_type: "pdf".into(), name: name.into(), parent: parent.into(), size: 1 }
+    }
+
+    #[test]
+    fn the_client_is_the_rightmost_untrusted_address() {
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        let headers = |pairs: &[(&'static str, &str)]| {
+            let mut h = HeaderMap::new();
+            for (k, v) in pairs {
+                h.append(*k, v.parse().unwrap());
+            }
+            h
+        };
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.trusted_proxies = vec![(ip("127.0.0.1"), 32), (ip("10.0.0.0"), 8)];
+        let spoofed = headers(&[("x-forwarded-for", "192.0.2.66, 203.0.113.9")]);
+        // RM_TRUST_PROXY off: the connection's address
+        assert_eq!(forwarded_client(&cfg, ip("127.0.0.1"), &spoofed), ip("127.0.0.1"));
+        cfg.trust_proxy = true;
+        // a peer that is not a listed proxy: its header is ignored
+        assert_eq!(forwarded_client(&cfg, ip("198.51.100.4"), &spoofed), ip("198.51.100.4"));
+        // nginx appended the real client to what the client sent: the rightmost is taken, not the client's own
+        assert_eq!(forwarded_client(&cfg, ip("127.0.0.1"), &spoofed), ip("203.0.113.9"));
+        // two trusted proxies in a row are skipped
+        assert_eq!(forwarded_client(&cfg, ip("127.0.0.1"), &headers(&[("x-forwarded-for", "192.0.2.66"), ("x-forwarded-for", "203.0.113.9, 10.0.0.5")])), ip("203.0.113.9"));
+        // junk ends the chain at the last address before it
+        assert_eq!(forwarded_client(&cfg, ip("127.0.0.1"), &headers(&[("x-forwarded-for", "192.0.2.66, not-an-ip, 10.0.0.5")])), ip("10.0.0.5"));
+        // X-Real-IP only without X-Forwarded-For, and only from a proxy
+        assert_eq!(forwarded_client(&cfg, ip("127.0.0.1"), &headers(&[("x-real-ip", "203.0.113.7")])), ip("203.0.113.7"));
+        assert_eq!(forwarded_client(&cfg, ip("198.51.100.4"), &headers(&[("x-real-ip", "127.0.0.1")])), ip("198.51.100.4"));
+        assert_eq!(forwarded_client(&cfg, ip("::ffff:127.0.0.1"), &headers(&[])), ip("127.0.0.1"));
+    }
+
+    /// The register gate is this machine only: a forwarded "127.0.0.1" from a client does not open it, and neither
+    /// does a proxy on this machine passing on a client from elsewhere.
+    #[tokio::test]
+    async fn registration_ignores_forwarded_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        cfg.registration_open = true;
+        cfg.trust_proxy = true;
+        cfg.trusted_proxies = vec![("127.0.0.1".parse().unwrap(), 32)];
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        let headers = |v: &str| {
+            let mut h = HeaderMap::new();
+            h.insert("x-forwarded-for", v.parse().unwrap());
+            h
+        };
+        let body = Bytes::from_static(br#"{"email": "someone", "password": "a-test-password"}"#);
+        let far: SocketAddr = "198.51.100.4:5000".parse().unwrap();
+        let r = register(State(app.clone()), ConnectInfo(far), headers("127.0.0.1"), body.clone()).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "a forwarded address from a client");
+        let proxy: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        let r = register(State(app.clone()), ConnectInfo(proxy), headers("203.0.113.9"), body.clone()).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "a client from elsewhere through the proxy on this machine");
+        let r = register(State(app.clone()), ConnectInfo(proxy), HeaderMap::new(), body.clone()).await;
+        assert_eq!(r.status(), StatusCode::OK, "this machine");
     }
 
     #[test]

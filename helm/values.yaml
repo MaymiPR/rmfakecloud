@@ -21,6 +21,7 @@ rmfakecloud:
   rm_smtp_server:
   rm_smtp_username:
   rm_trust_proxy:
+  rm_trusted_proxies:
   rm_smtp_helo:
   rm_smtp_notls:
   rm_smtp_starttls:
