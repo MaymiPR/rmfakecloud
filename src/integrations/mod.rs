@@ -573,35 +573,53 @@ fn url_path_of(u: &str) -> String {
     urlencoding::decode(p).map(|c| c.into_owned()).unwrap_or_else(|_| p.to_string())
 }
 
+/// The text an XML event adds to its element: text, CDATA, or an entity or character reference, resolved.
+pub(crate) fn xml_text(e: &quick_xml::events::Event) -> Option<String> {
+    use quick_xml::events::Event;
+    match e {
+        Event::Text(t) => Some(t.xml10_content().into_owned()),
+        Event::CData(c) => Some(c.to_string()),
+        Event::GeneralRef(r) => match r.resolve_char_ref() {
+            Ok(Some(c)) => Some(c.to_string()),
+            _ => quick_xml::escape::resolve_predefined_entity(r).map(str::to_string),
+        },
+        _ => None,
+    }
+}
+
 /// Parses a PROPFIND multistatus into (href path, entry).
 pub fn parse_multistatus(xml: &str) -> Result<Vec<(String, DirEntry)>> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(xml);
     let mut out = Vec::new();
-    let mut tag = String::new();
+    let (mut tag, mut text) = (String::new(), String::new());
     let (mut href, mut is_dir, mut size, mut modified) = (String::new(), false, 0i64, zero_time());
     loop {
-        match reader.read_event()? {
+        let event = reader.read_event()?;
+        if let Some(t) = xml_text(&event) {
+            text.push_str(&t);
+            continue;
+        }
+        match event {
             Event::Start(e) | Event::Empty(e) => {
-                tag = String::from_utf8_lossy(e.local_name().as_ref()).to_lowercase();
+                tag = e.local_name().as_ref().to_lowercase();
+                text.clear();
                 match tag.as_str() {
                     "response" => (href, is_dir, size, modified) = (String::new(), false, 0, zero_time()),
                     "collection" => is_dir = true,
                     _ => {}
                 }
             }
-            Event::Text(t) => {
-                let text = t.unescape().map(|c| c.into_owned()).unwrap_or_default();
-                let text = text.trim();
+            Event::End(e) => {
+                let t = text.trim();
                 match tag.as_str() {
-                    "href" if href.is_empty() => href = url_path_of(text),
-                    "getcontentlength" => size = text.parse().unwrap_or(0),
-                    "getlastmodified" => modified = DateTime::parse_from_rfc2822(text).map(|d| d.to_utc()).unwrap_or(modified),
+                    "href" if href.is_empty() => href = url_path_of(t),
+                    "getcontentlength" => size = t.parse().unwrap_or(0),
+                    "getlastmodified" => modified = DateTime::parse_from_rfc2822(t).map(|d| d.to_utc()).unwrap_or(modified),
                     _ => {}
                 }
-            }
-            Event::End(e) => {
-                if e.local_name().as_ref().eq_ignore_ascii_case(b"response") && !href.is_empty() {
+                text.clear();
+                if e.local_name().as_ref().eq_ignore_ascii_case("response") && !href.is_empty() {
                     out.push((href.clone(), DirEntry { name: base(trim_slash(&href)), is_dir, size, modified, key: None }));
                 }
                 tag.clear();
@@ -700,7 +718,7 @@ mod ftp {
     macro_rules! session {
         ($cfg:expr, $ftp:ident, $body:block) => {{
             let (mode, addr, host) = target($cfg);
-            let (user, pass) = if $cfg.username.is_empty() { ("anonymous", "anonymous") } else { ($cfg.username.as_str(), $cfg.password.as_str()) };
+            let (user, pass) = if $cfg.username.is_empty() { ("anonymous", "anonymous") } else { (plain(&$cfg.username, "user name")?, plain(&$cfg.password, "password")?) };
             let active = $cfg.active_transfers;
             match mode {
                 Mode::Plain => {
@@ -746,12 +764,21 @@ mod ftp {
     /// The path as the server takes it: relative to the folder the login starts in. A server that locks the user
     /// into their folder takes `/` as that folder, but one that does not (vsftpd's default) would read an absolute
     /// path from the root of its disk.
-    pub(super) fn rel(path: &str) -> String {
-        super::clean_rooted(path).trim_start_matches('/').to_string()
+    pub(super) fn rel(path: &str) -> Result<String> {
+        plain(super::clean_rooted(path).trim_start_matches('/'), "path").map(str::to_string)
+    }
+
+    /// Refuses a path, name or login with a control character (CR and LF end an FTP command): none goes to the
+    /// server.
+    pub(super) fn plain<'a>(s: &'a str, what: &str) -> Result<&'a str> {
+        if s.chars().any(char::is_control) {
+            bail!("the FTP {what} has a control character");
+        }
+        Ok(s)
     }
 
     pub fn read_dir(cfg: &IntegrationConfig, path: &str) -> Result<Vec<DirEntry>> {
-        let p = rel(path);
+        let p = rel(path)?;
         let lines: Vec<String> = session!(cfg, ftp, { ftp.list(if p.is_empty() { None } else { Some(p.as_str()) })? });
         Ok(lines
             .iter()
@@ -762,11 +789,13 @@ mod ftp {
     }
 
     pub fn download(cfg: &IntegrationConfig, path: &str) -> Result<Vec<u8>> {
-        Ok(session!(cfg, ftp, { ftp.retr_as_buffer(&rel(path))?.into_inner() }))
+        let p = rel(path)?;
+        Ok(session!(cfg, ftp, { ftp.retr_as_buffer(&p)?.into_inner() }))
     }
 
     pub fn upload(cfg: &IntegrationConfig, path: &str, data: Vec<u8>) -> Result<()> {
-        session!(cfg, ftp, { ftp.put_file(rel(path), &mut std::io::Cursor::new(data))? });
+        let p = rel(path)?;
+        session!(cfg, ftp, { ftp.put_file(&p, &mut std::io::Cursor::new(data))? });
         Ok(())
     }
 }
@@ -892,9 +921,30 @@ mod tests {
 
     #[test]
     fn ftp_paths_are_relative_to_the_login_folder() {
-        assert_eq!(ftp::rel("/"), "");
-        assert_eq!(ftp::rel("/Books/a b.pdf"), "Books/a b.pdf");
-        assert_eq!(ftp::rel("/../../etc/x"), "etc/x");
+        assert_eq!(ftp::rel("/").unwrap(), "");
+        assert_eq!(ftp::rel("/Books/a b.pdf").unwrap(), "Books/a b.pdf");
+        assert_eq!(ftp::rel("/../../etc/x").unwrap(), "etc/x");
+    }
+
+    /// A path, file name, user name or password with a line break or another control character is refused before
+    /// anything is sent: it would end the FTP command and start another.
+    #[test]
+    fn ftp_refuses_control_characters() {
+        for p in ["/Books/a.pdf\r\nDELE x", "/a\nb", "/a\rb", "/a\u{0}b", "/a\tb"] {
+            assert!(ftp::rel(p).is_err(), "{p:?}");
+        }
+        // an address nothing answers: the refusal comes before any connection
+        let cfg = IntegrationConfig { provider: FTP.into(), address: "ftp://192.0.2.1:21".into(), username: "u".into(), password: "CHANGE_ME".into(), ..Default::default() };
+        let started = std::time::Instant::now();
+        let e = ftp::read_dir(&cfg, "/a\r\nRMD b").unwrap_err();
+        assert!(e.to_string().contains("control character"), "{e}");
+        let e = ftp::upload(&cfg, "/Books/x\r\n.pdf", Vec::new()).unwrap_err();
+        assert!(e.to_string().contains("control character"), "{e}");
+        let e = ftp::read_dir(&IntegrationConfig { username: "u\r\nSITE x".into(), ..cfg.clone() }, "/").unwrap_err();
+        assert!(e.to_string().contains("user name"), "{e}");
+        let e = ftp::read_dir(&IntegrationConfig { password: "p\nQUIT".into(), ..cfg }, "/").unwrap_err();
+        assert!(e.to_string().contains("password"), "{e}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]
@@ -950,6 +1000,16 @@ mod tests {
         assert_eq!((e[1].1.name.as_str(), e[1].1.is_dir, e[1].1.size), ("My Book.pdf", false, 1234));
         assert_eq!(e[1].1.modified.to_rfc3339(), "2026-01-12T10:00:00+00:00");
         assert!(e[2].1.is_dir && e[2].1.name == "sub");
+    }
+
+    /// Entity and character references and CDATA in a listing come out as the text they stand for.
+    #[test]
+    fn multistatus_text_is_unescaped() {
+        let xml = r#"<D:multistatus xmlns:D="DAV:"><D:response><D:href>/dav/Tom &amp; Jerry&#32;&#x41;.pdf</D:href><D:propstat><D:prop><D:getcontentlength><![CDATA[42]]></D:getcontentlength></D:prop></D:propstat></D:response></D:multistatus>"#;
+        let e = parse_multistatus(xml).unwrap();
+        assert_eq!((e[0].0.as_str(), e[0].1.size), ("/dav/Tom & Jerry A.pdf", 42));
+        let (keys, next) = crate::s3::parse_list("<ListBucketResult><Key>a&amp;b&lt;c</Key><NextContinuationToken>t&#61;1</NextContinuationToken></ListBucketResult>").unwrap();
+        assert_eq!((keys, next.as_deref()), (vec!["a&b<c".to_string()], Some("t=1")));
     }
 
     #[test]

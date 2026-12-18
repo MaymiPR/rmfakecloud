@@ -40,7 +40,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 43;
+pub const DISPATCHER_VERSION: u32 = 44;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -71,8 +71,9 @@ pub const DISPATCHER_VERSION: u32 = 43;
 /// image's size and no more and removes one a cut-off run leaves, and 40 keeps the Wi-Fi networks out of a backup and
 /// xochitl.conf out of Files downloads, and 41 judges settings by the interface alone, takes over a stale lock in one
 /// step and keeps a process's open files back, and 42 finishes a put back that was cut off before any other action,
-/// and 43 gives back the paste command's one-time secret, which proves the tablet before its key is trusted.
-pub const CURRENT_DISPATCHER: u32 = 43;
+/// and 43 gives back the paste command's one-time secret, which proves the tablet before its key is trusted, and 44
+/// unlinks only when the other keys were written whole.
+pub const CURRENT_DISPATCHER: u32 = 44;
 /// The dispatcher that runs Vellum.
 pub const VELLUM_DISPATCHER: u32 = 22;
 /// How long a Vellum action that writes may take: a package of some MB over the tablet's Wi-Fi.
@@ -2331,7 +2332,7 @@ fn install_commands(device: &str, line: &str) -> Vec<(String, String)> {
             DISPATCHER.to_string(),
         ),
         (
-            format!("umask 077; mkdir -p /home/root/.ssh && touch {KEYS_PATH} && {{ grep -v ' {tag}$' {KEYS_PATH} || true; cat; }} > {KEYS_PATH}.homecloud && chmod 600 {KEYS_PATH}.homecloud && mv {KEYS_PATH}.homecloud {KEYS_PATH}"),
+            format!("umask 077; mkdir -p /home/root/.ssh && touch {KEYS_PATH} && {{ grep -v ' {tag}$' {KEYS_PATH}; [ $? -le 1 ] && cat; }} > {KEYS_PATH}.homecloud && chmod 600 {KEYS_PATH}.homecloud && mv {KEYS_PATH}.homecloud {KEYS_PATH}"),
             format!("{line}\n"),
         ),
     ]
@@ -2343,7 +2344,7 @@ pub fn paste_command(device: &str, line: &str, proof: &str) -> String {
     // the proof is hex digits only, so it needs no quoting beyond this
     let proof: String = proof.chars().filter(char::is_ascii_hexdigit).collect();
     format!(
-        "umask 077; mkdir -p /home/root/.homecloud /home/root/.ssh && cat > {DISPATCHER_PATH} <<'HOMECLOUD_LINK'\n{}HOMECLOUD_LINK\nchmod 700 {DISPATCHER_PATH} && echo '{proof}' > /home/root/.homecloud/link-proof && touch {KEYS_PATH} && {{ grep -v ' {tag}$' {KEYS_PATH} || true; echo '{line}'; }} > {KEYS_PATH}.homecloud && chmod 600 {KEYS_PATH}.homecloud && mv {KEYS_PATH}.homecloud {KEYS_PATH}\n",
+        "umask 077; mkdir -p /home/root/.homecloud /home/root/.ssh && cat > {DISPATCHER_PATH} <<'HOMECLOUD_LINK'\n{}HOMECLOUD_LINK\nchmod 700 {DISPATCHER_PATH} && echo '{proof}' > /home/root/.homecloud/link-proof && touch {KEYS_PATH} && {{ grep -v ' {tag}$' {KEYS_PATH}; [ $? -le 1 ] && echo '{line}'; }} > {KEYS_PATH}.homecloud && chmod 600 {KEYS_PATH}.homecloud && mv {KEYS_PATH}.homecloud {KEYS_PATH}\n",
         DISPATCHER
     )
 }

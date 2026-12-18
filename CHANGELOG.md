@@ -417,6 +417,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Fixed
 
+- **Unlink** and linking leave the tablet's `authorized_keys` as it was when the other keys cannot be written whole,
+  for example on a full `/home`, instead of replacing it with a shorter file.
+
 - **Obsidian** keeps a note's document when the note is renamed or moved in the vault: the document on the
   reMarkable takes the new name or folder with everything written on it, instead of being deleted and sent anew. A
   note deleted in the vault no longer deletes its document for good: a notebook or a document written on goes to
@@ -701,6 +704,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - A root must be a stored root index. A missing root comes back from its history instead of an empty one, and a
   device's root that takes away every document outside the trash, or nearly all, waits for the owner, who takes it
   or keeps the library (`/ui/api/root/held`, or the `root` commands, which also list the roots and bring one back).
+- `quick-xml` 0.42 and `suppaftp` 13; a path, name or login sent to an FTP server may not hold a control character.
 - An uploaded blob must hold what its name says, and a stored blob that does is kept.
 
 ## 1.1.0 (2026-12-12)
