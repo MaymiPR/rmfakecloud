@@ -35,13 +35,11 @@ In the web ui, open **Devices**, choose the tablet, then **Link**. The dialog of
 fourth under **Other ways**:
 
 - **Home network:** the tablet and this server on the same Wi-Fi. Type the tablet's address (under **Settings**,
-  **Help**, **About**) and choose **Connect**. Compare the fingerprint the dialog shows (below), tick **This is my
-  tablet**, then type its root password (under **Copyrights and licenses**) and choose **Link**.
+  **Help**, **About**) and its root password (under **Copyrights and licenses**), and choose **Link**.
 - **Tailscale:** both on your tailnet, with [Tailscale SSH](https://tailscale.com/kb/1193/tailscale-ssh) on the
   tablet. Type the tablet's Tailscale name or address and choose **Link**. No password is used.
-- **USB:** the tablet cabled to this server's machine. The address is `10.11.99.1`; then the fingerprint and the root
-  password, as on the home network.
-- **Run a command on the tablet:** for any other case, below.
+- **USB:** the tablet cabled to this server's machine. The address is `10.11.99.1`; then the root password, as on
+  the home network.
 
 **Check:** the tablet's page says **Linked** in green, with its software version. **Manage** shows the pinned key's
 SHA256 fingerprint, the one `ssh` shows on a computer the first time it connects to the tablet.
@@ -59,47 +57,42 @@ alone. The password is never kept or logged, and only an admin can send it. Befo
    of the networks this server reaches directly, read from its route table (`/proc/net/route` and
    `/proc/net/ipv6_route`). A server in a container (the image under Docker, which marks it with `/.dockerenv`) sees
    only the container's own network, not the home network: without `RM_HOME_NETWORKS` it cannot tell the home
-   network, takes any private address, and the dialog says so above the fingerprint and names the setting. Set it to
-   the home network (as `192.168.1.0/24`) where the image runs.
-3. **Connect** judges the address by the rule above first. Off the home network it connects to nothing, reads and
-   keeps no host key, and the dialog shows the command (below). On it, **Connect** sends nothing secret: it reads the
-   SSH identification and the host key. The password is asked only when the answer starts with `SSH-2.0-dropbear`,
-   as the tablet's SSH server does; only then does the dialog show the host key's SHA256 fingerprint.
-4. The owner confirms that fingerprint: **This is my tablet** must be ticked before the password field opens, and
-   the server takes the password only with the fingerprint that was ticked, for that same key. A device in the
-   tablet's place on the Wi-Fi shows its own fingerprint, so compare it where the Wi-Fi cannot reach. **How to
-   compare**, under the fingerprint, says how: cable the tablet to your own computer with USB, run
+   network and takes any private address. Set it to the home network (as `192.168.1.0/24`) where the image runs to
+   keep the password to that network.
+3. **Link** judges the address by the rule above first. Off the home network it connects to nothing and the form says
+   to link over Tailscale or USB. On it, the server reads the SSH identification and the host key (nothing secret)
+   and pins that key: the password is sent only when the answer starts with `SSH-2.0-dropbear`, as the tablet's SSH
+   server does, and only to that key.
+4. The form then shows the key in one line, **Tablet key** and its SHA256 fingerprint, with **Check it (optional)**
+   folded under it. Checking is the owner's choice: a device in the tablet's place on the Wi-Fi shows its own
+   fingerprint, so compare it where the Wi-Fi cannot reach. Cable the tablet to your own computer with USB, run
    [`ssh-keyscan`](https://man.openbsd.org/ssh-keyscan) `10.11.99.1 > tablet-keys.txt`, then
-   [`ssh-keygen`](https://man.openbsd.org/ssh-keygen) `-lf tablet-keys.txt`; one line must show the same `SHA256:`
-   fingerprint, as Dropbear answers with the same host key on every network. This works whatever runs the server,
-   a container included. Linking over Tailscale needs no comparison.
-5. **Link** sends the password only to the confirmed host key, after asking root's login methods with SSH's `none`
-   method (nothing secret) and finding a password login among them. This turns away a computer, a printer or a phone
-   typed by mistake. It does not tell a reMarkable from a router or another device that runs Dropbear with password
-   logins, or from a program that says it is one: the fingerprint is the check against those.
+   [`ssh-keygen`](https://man.openbsd.org/ssh-keygen) `-lf tablet-keys.txt`; one line must show the same `SHA256:`,
+   as Dropbear answers with the same host key on every network.
+5. The password goes after asking root's login methods with SSH's `none` method (nothing secret) and finding a
+   password login among them. This turns away a computer, a printer or a phone typed by mistake. A wrong password
+   says **Wrong password. Try again.** and the form stays, with the key it read; a second try does not read it again.
 6. An account, a tablet address as typed and the address a name is looked up to get five tries a minute each,
    whatever came of them.
 
 A failed lookup, a closed port, silence, another SSH server and a device that is not Dropbear all get one message,
-and every **Connect**, a tablet found included, answers after the same wait (10 seconds), so the form does not map the
-network by its words or its time. A typed public, Tailscale or loopback address is refused at once, before anything is
+and every first read of the key, a tablet found included, answers after the same wait (10 seconds), so the form does
+not map the network by its words or its time. A typed public, Tailscale or loopback address is refused at once, before anything is
 sent. At **Link** the network rule comes first; then a device that does not offer root a password login, or whose SSH
-fails, gets that same message, and nothing it said is passed on. A wrong password says so, as only a key the owner confirmed gets one,
-and the tries make guessing slow.
+fails, gets that same message, and nothing it said is passed on. The tries make guessing a password slow.
 
-A tablet not linked yet keeps the host key its first **Connect** saw for 10 minutes: a new **Connect** that meets
-another key keeps nothing and says so, with both fingerprints. If the tablet was reset meanwhile, connect again once
-the 10 minutes are over.
+A tablet not linked yet keeps the host key its first read saw for 10 minutes: a new read that meets another key keeps
+nothing and says so, with both fingerprints. If the tablet was reset meanwhile, link again once the 10 minutes are
+over.
 
 **What remains:** at the one first link, a device already on the home network can answer in the tablet's place at its
-address and show its own fingerprint. If the owner ticks **This is my tablet** without comparing it, that device gets
-the root password. Over USB, with the command, over Tailscale, or once the fingerprint is compared over USB, this does
-not apply.
+address. The owner accepts that risk on the home network: that device gets the root password unless the fingerprint
+was checked first. Over USB, over Tailscale, or once the fingerprint is checked over USB, this does not apply.
 
 After the first link the host key is pinned. Every later connection uses the server's key alone and refuses a changed
 host key: the tablet's page says **Host key changed** and offers **Forget this tablet**, which forgets the link here
 after a confirmation, even when the tablet does not answer; link it again only once you know it was reset or
-replaced. Choosing **Connect** again for a linked tablet changes only its address when the same host key
+replaced. Linking again at another address for a linked tablet changes only its address when the same host key
 answers, and refuses another.
 
 ### With Tailscale SSH
@@ -124,20 +117,12 @@ server in a container on Docker's own network has no tailnet address: type the f
 does not resolve on this server says so, apart from a node that does not answer: in a container that does not use the
 tailnet's names, link over the home network instead.
 
-### With the command
-
-**Run a command on the tablet** shows one command (with the password, **Use a command instead** shows it too): run it
-in an SSH session on the tablet, which writes what linking writes and a one-time code. The server's first connection
-must get that code back from the tablet before it pins the key it answered with, or sends anything else; an answer
-without it links nothing, and **Connect** then makes a new command. That first connection is made only when you
-choose **Check link**, never by the page's own reads, and like **Connect** it counts against the tries, answers after
-the same wait and says one thing whatever went wrong. When the password may not be sent from this server, the dialog
-says so in one line and shows the command.
+### Link again
 
 **Link again**, for a tablet linked before, needs no password: the server reaches it with the link's own key and the
 pinned host key and sends its newer dispatcher over that key (from dispatcher 45). A dispatcher older than 45 cannot
-take one, so the dialog shows the command once. A key the tablet no longer takes, or a host key that changed, links
-from the start.
+take one, so the link dialog opens to link it with the password. A key the tablet no longer takes, or a host key
+that changed, links from the start.
 
 ## Actions
 
@@ -281,9 +266,12 @@ The owner's Rust tools take the place of the Go proxy and the shell triple-tap w
 [xovi-tripletap-rs](https://github.com/MaymiPR/xovi-tripletap-rs). The dispatcher knows each by its own files (the
 proxy's `/home/root/rmfakecloud/proxy.yml` beside its program, which the Go installer never writes; triple-tap's
 program `/home/root/xovi-tripletap/xovi-tripletap`, which the shell version does not have) and reads its version from
-its `status` line. Its row says **Installed** at that version with no button, and **Re-apply**, **Pair** and
-**Install triple-tap** are refused there, by the server and again by the dispatcher, so the Go installer and the shell
-triple-tap never replace them. When its status line says `repair=needed` after a software update, the row (for
+its `status` line. Its row says **Installed** at that version with no button, and the Go installer and the shell
+triple-tap never replace them. **Pair** and **Re-apply** keep the Rust proxy and only point it at this server, by its
+own `install` with this server's address: it writes `/etc/hosts`, its service and its certificate, and restarts the
+interface within the start limit. Only a build this server pins (rmfakecloud-proxy-rs 1.0.0) is run that way; another
+build is refused untouched, and the page says to run its `uninstall` on the tablet and Pair again. **Install
+triple-tap** is refused where xovi-tripletap-rs is, by the server and again by the dispatcher. When its status line says `repair=needed` after a software update, the row (for
 triple-tap, **Optional pieces**) says to run the tool's own `repair` on the tablet.
 
 While an update waits, a small dot marks the tablet's row in **Devices** and the integration's entry under
@@ -378,13 +366,16 @@ time:
   host key is not the one pinned now (the tablet was reset or replaced) is listed with a note, downloads as usual,
   and **Put back** asks a second time, naming that.
 - Backups no account owns are on disk and no page shows them. When the server starts, a record that holds an
-  account's name gets that account's key if it is still there, and on a server with one account the rest become
-  its own. On a server with more, the log names each one, and the server's administrator gives a device's to an
+  account's name gets that account's key only when the account of that name today (after any rename) was made
+  before the record; a record whose account is gone, or was made again since, waits. On a server with one account
+  a backup with no record becomes its own. On a server with more, the log names each one, and the server's administrator gives a device's to an
   account on the host, saying which: `docker exec rmfakecloud /rmfakecloud-rs backups` lists them, and
   `docker exec rmfakecloud /rmfakecloud-rs backups assign DEVICE ACCOUNT` assigns them.
 - **Load a backup** takes a file up to 64 GB, a file sent to the tablet is at most 512 MB, and an OS image at most
   2 GB. Each route holds its own limit as the body arrives, and refuses at once a body whose stated length is over
-  it (413); each stops when the server's disk falls below `RM_DISK_FLOOR_MB` free (507).
+  it (413); each stops when the server's disk falls below `RM_DISK_FLOOR_MB` free (507). A transfer file goes however
+  its request ends, a closed page or a reset stream included, and the server removes at start the work files a stop
+  left: `.transfer-*` in a tablet's folder, and `.part`, `.check` and `.restore` beside its backups.
 - **Put back** asks first, saying that documents changed since the backup go back to how they were then. It runs
   `restore SIZE SHA256` (dispatcher 31) with a tar the server makes from the backup: only its folders and files
   under the documents folder, and its settings as a copy for **Settings**
@@ -531,9 +522,11 @@ of the web ui:
   file, and each file a package owns with the sha1 it has on the tablet now, so a file changed by hand shows. Its
   head line says `stale=yes` when Vellum was set up on another OS than the one that runs. It also gives each source
   in Vellum's `repositories` file, in order, each key in its keys folder by the sha256 of the key's body alone (the
-  bytes of a private key never leave the tablet), and the state of the last action's snapshot.
-- `vellum-add NAME [VERSION]`, `vellum-del NAME` and `vellum-upgrade NAME [VERSION]` (or `all`) run `vellum update`
-  first where it applies, then the one Vellum command. Their words are checked before the lock. They run one at a
+  bytes of a private key never leave the tablet), the state of the last action's snapshot, and the starts line below.
+- `vellum-add NAME [VERSION]`, `vellum-del NAMES` and `vellum-upgrade NAME [VERSION]` (or `all`) run `vellum update`
+  first where it applies, then the one Vellum command. From dispatcher 66 `vellum-del` takes up to 16 names joined
+  by commas (`vellum-del a,b,c`) as one action: one snapshot, one `vellum del a b c`, and one take back for all of
+  them; its last line names them joined the same way. Their words are checked before the lock. They run one at a
   time, not while the interface fails by itself, and write only what the package's own recipe writes.
 - From dispatcher 63 the whole action runs in its own transient unit,
   [`systemd-run --unit=homecloud-vellum --collect --wait`](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html):
@@ -564,6 +557,11 @@ of the web ui:
   start that would be the 4th, so one stays for a crash restart: the interface then stays stopped (`ui=held`) and
   the answer says to start it from the tablet's page later. When the action is over and the interface runs, the unit resets the
   counter once, under the guard, so a later crash finds it as the link's other actions leave it.
+- From dispatcher 66 a refusal by that count, and `vellum-state`, also say on stdout
+  `homecloud-link starts count=N clear-in=SECONDS`: the seconds until fewer than 2 starts are in the last 10
+  minutes, when the second newest start leaves them, by the notes and by the journal (read with
+  [`-o short-unix`](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)), the later of the two.
+  It is 0 when an action is let through now.
 - Each Vellum run's own unit is stopped when the action's unit ends, at its limit too, before the guard and the lock
   are let go, and no other writing action runs while a Vellum run goes.
 

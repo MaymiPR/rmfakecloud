@@ -21,6 +21,7 @@ pub mod home;
 pub mod converter;
 pub mod tripletap;
 pub mod pieces;
+pub mod rstools;
 pub mod qrc;
 mod tar;
 #[cfg(test)]
@@ -42,7 +43,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 64;
+pub const DISPATCHER_VERSION: u32 = 66;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -88,8 +89,12 @@ pub const DISPATCHER_VERSION: u32 = 64;
 /// says Vellum's sources and keys, and 62 checks its key's tag first and every action's words in their exact form
 /// before the lock, so a word it does not take starts no recovery, and 63 runs a whole Vellum action in its own unit
 /// (see [`VELLUM_UNIT_DISPATCHER`]), and 64 installs an OS image only when the tablet's updater names the key it
-/// checks the image's signature with (`-k` in `09-swupdate-args`).
-pub const CURRENT_DISPATCHER: u32 = 64;
+/// checks the image's signature with (`-k` in `09-swupdate-args`), and 65 keeps rmfakecloud-proxy-rs where it is and
+/// points it at this server (see [`RS_PROXY_DISPATCHER`]), and 66 removes several packages
+/// in one Vellum action (`vellum-del` with up to 16 names joined by commas), and says when the start guard clears: a
+/// refusal by it, and `vellum-state`, say `homecloud-link starts count=N clear-in=SECONDS`, the seconds until a
+/// Vellum action is let through again (0 when it is now).
+pub const CURRENT_DISPATCHER: u32 = 66;
 
 /// From dispatcher 58 the link moves rMPaprika's AppLoad copy aside (`client-remove rmpaprika/appload`).
 pub const SIDEBAR_ONLY_DISPATCHER: u32 = 58;
@@ -111,6 +116,10 @@ pub const VELLUM_TRIAL_DISPATCHER: u32 = 61;
 /// an earlier action that did not finish is taken back first; a failed take back is said (`back=failed`); and the
 /// interface keeps one of its 4 starts in 10 minutes for a crash restart. The server runs Vellum's writing actions only from it.
 pub const VELLUM_UNIT_DISPATCHER: u32 = 63;
+/// From dispatcher 66 `vellum-del` takes up to 16 names joined by commas as one action.
+pub const VELLUM_MANY_DISPATCHER: u32 = 66;
+/// The most names one `vellum-del` takes.
+pub const VELLUM_MANY_NAMES: usize = 16;
 
 /// From dispatcher 45 the dispatcher replaces itself with a newer one sent over the link's key (`dispatcher-put`).
 pub const DISPATCHER_PUT: u32 = 45;
@@ -852,12 +861,12 @@ impl std::fmt::Display for LinkError {
             Self::BadAddress(a) => write!(f, "{a:?} is not an address: type the tablet's address, as 192.0.2.10 or 192.0.2.10:22"),
             Self::NotPrivate => write!(f, "the address is not on a private network: the link reaches tablets on home Wi-Fi or over USB only"),
             Self::Tailscale => write!(f, "that is a Tailscale address: choose Tailscale to link over it"),
-            Self::Unreachable => write!(f, "the tablet is not reachable (asleep or off the network): wake it, or use the command below"),
+            Self::Unreachable => write!(f, "the tablet is not reachable: wake it, then try again"),
             Self::NotDropbear(s) => write!(f, "the address answers with {s}, not the tablet's own SSH server (Tailscale SSH answers on a Tailscale address): use the tablet's Wi-Fi or USB address"),
             Self::HostKeyChanged => write!(f, "the tablet answered with another host key than the one pinned at its first link, so nothing was sent: if it was reset or replaced, choose Forget this tablet, then link it again"),
-            Self::NoTablet => write!(f, "no reMarkable answered at that address: check the address and that the tablet is awake, or link over Tailscale, USB or the command"),
+            Self::NoTablet => write!(f, "no reMarkable answered at that address: check the address and that the tablet is awake, or link over Tailscale or USB"),
             Self::TailscaleApproval(url) => write!(f, "Tailscale wants you to approve this once: open {url}, approve, then choose Link over Tailscale again"),
-            Self::PasswordRefused => write!(f, "the tablet did not accept the password: check it in the tablet's settings, or install the key with the command below"),
+            Self::PasswordRefused => write!(f, "Wrong password. Try again."),
             Self::KeyRefused => write!(f, "the tablet did not accept this server's key: link it again"),
             Self::NotForced => write!(f, "the tablet runs any command with this server's key, not only the link's actions: unlink"),
             Self::Unsupported(v) => write!(f, "this was not tested on software {v}: Install anyway tries it, and puts the tablet's files back if the interface does not run with it"),
@@ -870,9 +879,9 @@ impl std::fmt::Display for LinkError {
             Self::Dropped => write!(f, "the tablet restarted during this step: it is checked again once it is back"),
             Self::Refused(why) => write!(f, "refused: {why}"),
             Self::Failed(why) => write!(f, "{why}"),
-            Self::NotHome(why) => write!(f, "{why}: link over Tailscale, USB or the command"),
-            Self::CandidateChanged { first, now } if !first.is_empty() && !now.is_empty() => write!(f, "another device answered than at the first Connect a few minutes ago (first {first}, now {now}), so nothing was kept: if the tablet was reset, connect again in 10 minutes; if not, something else answers at that address: link over USB or the command"),
-            Self::CandidateChanged { .. } => write!(f, "another device answered than at the first Connect a few minutes ago, so nothing was kept: if the tablet was reset, connect again in 10 minutes; if not, something else answers at that address: link over USB or the command"),
+            Self::NotHome(why) => write!(f, "{why}: link over Tailscale or USB"),
+            Self::CandidateChanged { first, now } if !first.is_empty() && !now.is_empty() => write!(f, "another device answered than at the first Connect a few minutes ago (first {first}, now {now}), so nothing was kept: if the tablet was reset, connect again in 10 minutes; if not, something else answers at that address: link over USB"),
+            Self::CandidateChanged { .. } => write!(f, "another device answered than at the first Connect a few minutes ago, so nothing was kept: if the tablet was reset, connect again in 10 minutes; if not, something else answers at that address: link over USB"),
         }
     }
 }
@@ -1860,7 +1869,7 @@ impl Links {
         // itself, or by a MagicDNS name, which only the tailnet answers
         let on_tailnet = found.iter().all(|a| cfg!(test) && a.ip().is_loopback() || tailnet_node(&host, a.ip(), tailnet::route_from(a.ip()), tailnet::has_tailnet_address()));
         if !on_tailnet {
-            return Err(LinkError::Refused("this server is not on a tailnet itself, so a 100.64.0.0/10 address may be a carrier's, not Tailscale's: type the tablet's full MagicDNS name (as remarkable.example.ts.net), or link over the home network, USB or the command".into()));
+            return Err(LinkError::Refused("this server is not on a tailnet itself, so a 100.64.0.0/10 address may be a carrier's, not Tailscale's: type the tablet's full MagicDNS name (as remarkable.example.ts.net), or link over the home network or USB".into()));
         }
         address_tries_left(found[0].ip())?;
         let _held = self.hold(device)?;
@@ -1905,7 +1914,7 @@ impl Links {
         }
         .await;
         let Ok((own, host_key)) = started else {
-            return Err(LinkError::Refused("the tablet's own SSH did not start on Tailscale (it needs xovi and developer mode): link over the home network, USB or the command".into()));
+            return Err(LinkError::Refused("the tablet's own SSH did not start on Tailscale (it needs xovi and developer mode): link over the home network or USB".into()));
         };
         let old = self.info(device).unwrap_or_default();
         let info = LinkInfo { address: own.clone(), tailnet: own, host_key, owner: old.owner, tag_id: old.tag_id, proven: true, ..LinkInfo::default() };
@@ -1937,9 +1946,9 @@ impl Links {
         let line = self.key_line(device)?;
         let _held = self.hold(device)?;
         let mut info = self.info(device).ok_or(LinkError::NotLinked)?;
-        // the owner said this key is their tablet's ("This is my tablet"), before anything is sent
+        // the password goes only with the key the page read at this address, before anything is sent
         if !key_confirmed(&info, confirmed) {
-            return Err(LinkError::Refused("confirm the tablet's key first: tick This is my tablet once its fingerprint matches, then link".into()));
+            return Err(LinkError::Refused("the tablet's key was not read first: choose Link again".into()));
         }
         {
             let plan = link_plan();
@@ -2163,7 +2172,10 @@ impl Links {
     #[allow(dead_code)]
     pub async fn vellum_planned(&self, device: &str, action: &str, arg: &str, version: &str) -> Result<Output, LinkError> {
         let word = |w: &str| !w.is_empty() && w.len() <= 64 && w.as_bytes()[0].is_ascii_alphanumeric() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b));
-        let named = word(arg);
+        // vellum-del takes one name, or several joined by commas (none empty, none all)
+        let names: Vec<&str> = arg.split(',').collect();
+        let many = names.len() > 1;
+        let named = if action == "vellum-del" { names.len() <= VELLUM_MANY_NAMES && arg.len() <= 256 && names.iter().all(|n| word(n) && *n != "all") } else { word(arg) };
         let planned = version.is_empty() || (word(version) && matches!(action, "vellum-add" | "vellum-upgrade") && arg != "all");
         let writes = match action {
             "vellum-state" | "vellum-log" if arg.is_empty() && version.is_empty() => false,
@@ -2190,7 +2202,7 @@ impl Links {
             if !writes {
                 return conn.run_for(action, b"", VELLUM_READ).await;
             }
-            if dispatcher < VELLUM_UNIT_DISPATCHER {
+            if dispatcher < VELLUM_UNIT_DISPATCHER || (many && dispatcher < VELLUM_MANY_DISPATCHER) {
                 return Err(LinkError::Outdated);
             }
             // a recipe's hooks may stop and start the interface: not while it fails by itself
@@ -2306,11 +2318,16 @@ impl Links {
                     return Err(LinkError::Refused("it was changed on the tablet: Reinstall replaces it".into()));
                 }
             }
-            // the Go proxy's installer and the shell triple-tap never go over the Rust tool that took their place
+            // the Go proxy's installer and the shell triple-tap never go over the Rust tool that took their place: the
+            // Rust proxy is kept and only pointed at this server, by its own install
+            let mut rust_proxy = false;
             if let (Some(piece), true) = (action.over_rust(), dispatcher >= PIECES_DISPATCHER) {
                 let had = pieces(&mut conn).await?;
-                if let Some(tool) = pieces::rust_tool(&had, piece) {
-                    return Err(LinkError::Refused(format!("the tablet runs {tool}, which this server does not replace with the original")));
+                match pieces::rust_tool(&had, piece) {
+                    Some(pieces::RUST_PROXY) if dispatcher < RS_PROXY_DISPATCHER => return Err(LinkError::Outdated),
+                    Some(pieces::RUST_PROXY) => rust_proxy = true,
+                    Some(tool) => return Err(LinkError::Refused(format!("the tablet runs {tool}, which this server does not replace with the original"))),
+                    None => {}
                 }
             }
             match action {
@@ -2375,7 +2392,7 @@ impl Links {
                     // refused while the interface fails by itself: checked first, so nothing is written for nothing
                     steady(&mut conn).await?;
                     // the installer first: without it the tablet cannot reach this server, so nothing else is written
-                    let delivered = deliver_installer(&mut conn, &info.board).await?;
+                    let delivered = if rust_proxy { false } else { deliver_installer(&mut conn, &info.board).await? };
                     if trying.is_some() {
                         trial_begin(&mut conn).await?;
                     }
@@ -2393,7 +2410,7 @@ impl Links {
                     write_code(&mut conn, &input.code).await?;
                     // a tablet that still holds a device token thinks it is paired: it is disconnected on the tablet first
                     let token = has_token(&mut conn).await;
-                    let mods = proxy(&mut conn, &input.upstream).await?;
+                    let mods = if rust_proxy { rs_proxy(&mut conn, &input.upstream, true).await? } else { proxy(&mut conn, &input.upstream).await? };
                     // tried: the proxy's installer started the interface; it must run with the patches
                     if trying.is_some() {
                         let end = trial_end(&mut conn, "verify").await?;
@@ -2530,7 +2547,7 @@ impl Links {
                 }
                 Action::Reapply => {
                     steady(&mut conn).await?;
-                    let mods = proxy(&mut conn, &input.upstream).await?;
+                    let mods = if rust_proxy { rs_proxy(&mut conn, &input.upstream, false).await? } else { proxy(&mut conn, &input.upstream).await? };
                     Ok(serde_json::json!({ "proxy": true, "mods": mods }))
                 }
                 Action::UpdatesOff | Action::UpdatesOn => {
@@ -2943,6 +2960,35 @@ async fn proxy(conn: &mut Conn, upstream: &str) -> Result<bool, LinkError> {
     }
 }
 
+/// The cloud proxy by rmfakecloud-proxy-rs where it is installed: kept, and pointed at `upstream` by its own install.
+/// It restarts the interface only when the names it resolves or the authorities it trusts changed; `restart_anyway`
+/// starts it again otherwise (Pair, whose patches load at a start). Whether the mods loaded. A build this server does
+/// not pin is refused untouched.
+async fn rs_proxy(conn: &mut Conn, upstream: &str, restart_anyway: bool) -> Result<bool, LinkError> {
+    let out = conn.run(&format!("rs-proxy install {upstream}"), b"").await?;
+    let said = match out.code {
+        Some(0) => out.stdout.trim().strip_prefix("homecloud-link rs-proxy ").map(str::to_string),
+        Some(3) => return Err(LinkError::Failing),
+        Some(5) => return Err(LinkError::Refused(UNKNOWN_RUST_PROXY.into())),
+        _ => None,
+    }
+    .ok_or_else(|| LinkError::Failed(format!("{} did not point at this server: {}", rstools::PROXY.repository, said_err(&out))))?;
+    let Some((_, restarted)) = rstools::result_line(rstools::PROXY.name, said.split(" mods=").next().unwrap_or("")) else {
+        return Err(LinkError::Failed(format!("{} did not say how it went", rstools::PROXY.repository)));
+    };
+    if restarted == "no" && restart_anyway {
+        return restart(conn, "the cloud proxy is set up").await;
+    }
+    let mods = said.split_once(" mods=").map_or("", |(_, m)| m);
+    mods_loaded(mods).map_err(|_| LinkError::Failed("the cloud proxy is set up, but the tablet's mods did not load: restart the interface from this page".into()))
+}
+
+/// The one sentence for a Rust proxy on the tablet that is not a build this server knows.
+pub const UNKNOWN_RUST_PROXY: &str = "the tablet has an rmfakecloud-proxy this server does not know: run `/home/root/rmfakecloud/rmfakecloud-proxy uninstall` on the tablet, then Pair again";
+
+/// The dispatcher that keeps the Rust proxy and points it at this server (`rs-proxy install`).
+pub const RS_PROXY_DISPATCHER: u32 = 65;
+
 /// Whether the tablet's interface still holds a device token; None from a dispatcher older than 5. The token itself
 /// never leaves the tablet.
 async fn has_token(conn: &mut Conn) -> Option<bool> {
@@ -3098,17 +3144,6 @@ fn install_commands(device: &str, line: &str) -> Vec<(String, String)> {
     ]
 }
 
-/// Without the password: one command to paste in a root shell on the tablet, which writes what linking writes.
-pub fn paste_command(device: &str, line: &str, proof: &str) -> String {
-    let tag = tag(device);
-    // the proof is hex digits only, so it needs no quoting beyond this
-    let proof: String = proof.chars().filter(char::is_ascii_hexdigit).collect();
-    format!(
-        "umask 077; mkdir -p /home/root/.homecloud /home/root/.ssh && cat > {DISPATCHER_PATH} <<'HOMECLOUD_LINK'\n{}HOMECLOUD_LINK\nchmod 700 {DISPATCHER_PATH} && echo '{proof}' > /home/root/.homecloud/link-proof && touch {KEYS_PATH} && {{ grep -v ' {tag}$' {KEYS_PATH}; [ $? -le 1 ] && echo '{line}'; }} > {KEYS_PATH}.homecloud && chmod 600 {KEYS_PATH}.homecloud && mv {KEYS_PATH}.homecloud {KEYS_PATH}\n",
-        DISPATCHER
-    )
-}
-
 /// The tablet's address over USB, where the root password may be used.
 pub const USB_ADDRESS: &str = "10.11.99.1";
 
@@ -3136,7 +3171,7 @@ pub fn usb_network() -> bool {
 pub const NOT_PROVEN: &str = "the tablet did not give back the command's secret, so nothing was linked: run the command on the tablet, then choose Check link; if it ran and this repeats, choose Back and Connect for a new command";
 
 /// Why the root password is not sent, and what to do instead.
-pub const PASSWORD_NOT_HERE: &str = "this server is not on the tablet's home network or cabled to it, so the root password is not sent: link over Tailscale, cable the tablet to this server's machine, or run the command";
+pub const PASSWORD_NOT_HERE: &str = "this address is not on your home network, so the password is not sent: link over Tailscale, or cable the tablet to this server's machine";
 /// How Tailscale SSH says who it is.
 const TAILSCALE_SSH: &str = "SSH-2.0-Tailscale";
 /// What a Tailscale node is asked before the link writes anything there: its model, and that xochitl and root's home
@@ -3145,7 +3180,7 @@ pub(crate) const NODE_CHECK: &str = "tr -d '\\000' < /proc/device-tree/model 2>/
 
 /// Why a Tailscale name was not linked when it does not resolve on this server.
 pub fn not_resolved(host: &str) -> String {
-    format!("{host} does not resolve on this server: check the full name in the Tailscale admin console (it ends in .ts.net); if it is right, this server (in a container, say) does not use your tailnet's names, so link over the home network, USB or the command")
+    format!("{host} does not resolve on this server: check the full name in the Tailscale admin console (it ends in .ts.net); if it is right, this server (in a container, say) does not use your tailnet's names, so link over the home network or USB")
 }
 
 /// Whether a node's answer to [`NODE_CHECK`] is a reMarkable's: a reMarkable model, xochitl and root's home.
@@ -3227,10 +3262,10 @@ pub fn over_usb(address: &str) -> bool {
     a == USB_ADDRESS || a == format!("{USB_ADDRESS}:22") || (cfg!(test) && a.starts_with("127.0.0.1:"))
 }
 
-/// Whether the owner confirmed the host key the password would go to: the fingerprint they ticked is this record's
-/// candidate key's.
-pub fn key_confirmed(info: &LinkInfo, ticked: &str) -> bool {
-    !info.host_key.is_empty() && !ticked.is_empty() && fingerprint(&info.host_key) == ticked
+/// Whether the page sent the host key the password would go to: the fingerprint it read is this record's candidate
+/// key's.
+pub fn key_confirmed(info: &LinkInfo, read: &str) -> bool {
+    !info.host_key.is_empty() && !read.is_empty() && fingerprint(&info.host_key) == read
 }
 
 /// The host key as people compare it: `SHA256:...`.
