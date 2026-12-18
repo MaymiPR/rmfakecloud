@@ -980,7 +980,7 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
           <div className="ob-group tablet-page">
             <div className="ob-group-rows">
               {shown.map((s) => (
-                <NavRow key={s} icon={SECTIONS[s].icon} name={SECTIONS[s].name} desc={SECTIONS[s].desc}
+                <NavRow key={s} icon={SECTIONS[s].icon} name={SECTIONS[s].name} desc={s === "manage" && !(admin && link) ? "Rename, unpair" : SECTIONS[s].desc}
                   tone={marks[s]?.[0]} word={marks[s]?.[1] || ""} onOpen={() => go(s)} />
               ))}
             </div>

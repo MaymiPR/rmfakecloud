@@ -4,6 +4,8 @@ Open as an issue with `gh issue create --title "Release x.y.z checklist" --body-
 
 ## Before the version
 
+- [ ] `scripts/changelog.sh gather` has moved the files of `changelog.d/` under `## Unreleased`, before the section
+      is renamed to the version (until after 1.2.0)
 - [ ] `CHANGELOG.md` has the release's entries under `## Unreleased`
 - [ ] `scripts/check.sh --e2e /path/to/rmapi` passes; CI and Lint are green on `main`
 - [ ] `tests/parity/run.sh` against the Go server shows no unexpected difference
