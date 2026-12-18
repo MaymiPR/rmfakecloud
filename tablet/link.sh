@@ -1718,7 +1718,8 @@ HOOK
                 exit 5
             fi
             # an action may start the interface twice (after Vellum, and after taking it back), and one start stays for a
-            # crash restart
+            # crash restart; without a journal to read, the link's own notes count alone, and it says so
+            journalctl -q -n 0 >/dev/null 2>&1 || echo "homecloud-link: the journal cannot be read; the interface's starts are counted from the link's notes alone" >&2
             if [ "$(recent)" -ge 2 ]; then
                 echo "homecloud-link: the interface was started $(recent) times in the last 10 minutes; try again later" >&2
                 exit 4
