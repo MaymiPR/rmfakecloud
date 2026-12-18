@@ -204,6 +204,24 @@ impl Tablet {
                     self.state.lock().unwrap().keys.clear();
                     (0, "homecloud-link unlinked\n".into(), String::new())
                 }
+                "stock" | "hashtab-rebuild" | "xovi-debug" | "vellum-reenable" | "vellum-uninstall keep" | "vellum-uninstall all" => {
+                    self.state.lock().unwrap().ran.push((command.to_string(), String::new()));
+                    match command {
+                        "stock" => (0, "homecloud-link stock running\n".into(), String::new()),
+                        "hashtab-rebuild" => (0, "[qtrb] hashtab saved\nhomecloud-link hashtab-rebuild code=0 yes\n".into(), String::new()),
+                        "xovi-debug" => (0, "xovi: loaded\nhomecloud-link xovi-debug code=124 yes\n".into(), String::new()),
+                        "vellum-reenable" => (0, "reenabled\nhomecloud-link reenable ok\nhomecloud-link vellum vellum-reenable  code=0 ui=running\n".into(), String::new()),
+                        _ => (0, format!("removed\nhomecloud-link vellum vellum-uninstall {} code=0 ui=running\n", &command[17..]), String::new()),
+                    }
+                }
+                c if c.starts_with("sleep-screen ") => {
+                    let word = &c[13..];
+                    self.state.lock().unwrap().ran.push((c.to_string(), super::proxy::sha256(input)));
+                    if word != "reset" && word != super::proxy::sha256(input) {
+                        return (4, String::new(), "homecloud-link: the file did not arrive whole\n".into());
+                    }
+                    (0, format!("homecloud-link sleep-screen {} yes\n", if word == "reset" { "reset" } else { super::SLEEP_SCREEN }), String::new())
+                }
                 "steady" => match self.state.lock().unwrap().failing {
                     true => (3, String::new(), "homecloud-link: the interface is failing by itself\n".into()),
                     false => (0, "homecloud-link steady\n".into(), String::new()),
@@ -326,7 +344,7 @@ impl Tablet {
                 }
                 c if c.starts_with("client-remove ") => {
                     let name = c.split(' ').nth(1).unwrap_or("").to_string();
-                    if !["rmobsidian/archive-cloud.svg", "rmobsidian/archive-server.svg"].contains(&name.as_str()) {
+                    if !["rmobsidian/archive-cloud.svg", "rmobsidian/archive-server.svg", "rmpaprika/appload"].contains(&name.as_str()) {
                         return (2, String::new(), "homecloud-link: not a file the link removes\n".into());
                     }
                     self.state.lock().unwrap().removed.push(name.clone());
@@ -1211,15 +1229,33 @@ async fn the_integrations_clients_are_installed_with_a_new_token_kept_once_the_t
     let reinstall = Input { replace: true, ..input.clone() };
     links.run(DEVICE, Action::InstallObsidian, &reinstall).await.unwrap();
     state.lock().unwrap().hand.clear();
-    // rMPaprika: the app for AppLoad, the sidebar entry and config.qml
+    // rMPaprika before 3.29.1: the app for AppLoad, the sidebar entry and config.qml
+    state.lock().unwrap().version = Some("3.29.0.85".into());
     let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
     assert_eq!((done["appload"].as_bool(), done["sidebar"].as_bool(), done["paprika"].as_str()), (Some(true), Some(true), Some(crate::tablet::RMPAPRIKA_VERSION)));
     assert_eq!(state.lock().unwrap().clients.len(), 2 + 6);
+    assert!(!state.lock().unwrap().removed.iter().any(|r| r == "rmpaprika/appload"), "the AppLoad copy stays before 3.29.1");
+    // from 3.29.1 on the sidebar entry alone: no AppLoad file is written, and the copy there is moved aside before
+    // the restart, on an install and on a repair alike
+    state.lock().unwrap().version = Some("3.29.1.0".into());
+    for _ in 0..2 {
+        let before = state.lock().unwrap().clients.len();
+        let restarted = state.lock().unwrap().restarted;
+        let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
+        assert_eq!((done["appload"].as_bool(), done["sidebar"].as_bool()), (Some(false), Some(true)));
+        let st = state.lock().unwrap();
+        let written: Vec<_> = st.clients[before..].iter().map(|(n, _)| n.as_str()).collect();
+        assert!(written.iter().all(|n| !["rmpaprika/manifest.json", "rmpaprika/icon.png", "rmpaprika/resources.rcc"].contains(n)), "{written:?}");
+        assert_eq!(st.removed.last().map(String::as_str), Some("rmpaprika/appload"));
+        assert_eq!(st.restarted, restarted + 1);
+    }
+    assert_eq!(state.lock().unwrap().removed.iter().filter(|r| *r == "rmpaprika/appload").count(), 2);
     // without AppLoad the sidebar entry alone opens the app
+    state.lock().unwrap().version = Some("3.29.0.85".into());
     state.lock().unwrap().no_appload = true;
     let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
     assert_eq!((done["appload"].as_bool(), done["sidebar"].as_bool()), (Some(false), Some(true)));
-    assert_eq!(*kept.lock().unwrap(), 4, "once more for the Reinstall");
+    assert_eq!(*kept.lock().unwrap(), 6, "once more for the Reinstall");
     // Check link reads what is on the tablet: a menu entry of another commit, and the app
     let check = links.check(DEVICE).await.unwrap();
     assert_eq!((check.obsidian.as_str(), check.paprika.as_str()), ("another version", "another version"));
@@ -1633,7 +1669,18 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!(run("client-remove rmobsidian/archive-cloud.svg", "").1, "homecloud-link removed rmobsidian/archive-cloud.svg");
     assert!(!at("home/root/.config/rmobsidian/archive-cloud.svg").exists());
     assert_eq!(run("client-remove rmobsidian/archive-server.svg", "").0, Some(0), "one that is not there is no error");
-    for name in ["rmobsidian/config.qml", "rmobsidian/../../.ssh/authorized_keys", "../link.sh"] {
+    // rMPaprika's AppLoad copy is moved aside into the backup folder, the one before it replaced; none is no error
+    std::fs::create_dir_all(at("home/root/xovi/exthome/appload/rmpaprika")).unwrap();
+    std::fs::write(at("home/root/xovi/exthome/appload/rmpaprika/manifest.json"), "new").unwrap();
+    std::fs::create_dir_all(at("home/root/.homecloud/backup/appload-rmpaprika")).unwrap();
+    std::fs::write(at("home/root/.homecloud/backup/appload-rmpaprika/manifest.json"), "older").unwrap();
+    assert_eq!(run("client-remove rmpaprika/appload", "").1, "homecloud-link removed rmpaprika/appload");
+    assert!(!at("home/root/xovi/exthome/appload/rmpaprika").exists());
+    assert_eq!(std::fs::read_to_string(at("home/root/.homecloud/backup/appload-rmpaprika/manifest.json")).unwrap(), "new");
+    assert_eq!(run("client-remove rmpaprika/appload", "").0, Some(0), "none there is no error");
+    assert!(at("home/root/.homecloud/backup/appload-rmpaprika/manifest.json").exists(), "and keeps the copy set aside");
+    std::fs::remove_dir_all(at("home/root/.homecloud/backup")).unwrap();
+    for name in ["rmobsidian/config.qml", "rmobsidian/../../.ssh/authorized_keys", "../link.sh", "rmpaprika/appload/../../..", "rmpaprika/", "rmpaprika"] {
         assert_eq!(run(&format!("client-remove {name}"), "").0, Some(2), "{name}");
     }
     assert!(at("home/root/.config/rmpaprika/config.qml").exists());
@@ -1710,6 +1757,18 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let (_, said, log) = run("vellum-upgrade all", "");
     assert!(said.ends_with("code=0 ui=running") && log.contains("vellum upgrade -y guarded") && !log.contains("upgrade -y all"), "{log}");
     assert!(run("vellum-upgrade demo", "").2.contains("vellum upgrade -y demo guarded"));
+    // the system partition's mods set up again after an OS update, its status said after; Vellum taken off
+    script("home/root/.vellum/bin/vellum", &format!("{guarded}\necho \"vellum $*$(guarded)\" >> \"{root}/log\"\nif [ \"$1 $2\" = \"reenable status\" ]; then echo ok; else echo \"vellum says $*\"; fi"));
+    let (code, said, log) = run("vellum-reenable", "");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("vellum says reenable\nhomecloud-link reenable ok\n") && said.ends_with("homecloud-link vellum vellum-reenable  code=0 ui=running"), "{said}");
+    assert!(log.contains("vellum reenable guarded\nvellum reenable status guarded"), "{log}");
+    assert!(run("vellum-uninstall all", "").2.contains("vellum self uninstall --all -y guarded"));
+    assert!(run("vellum-uninstall keep", "").2.contains("vellum self uninstall -y guarded"));
+    for bad in ["vellum-uninstall some", "vellum-uninstall", "vellum-uninstall all extra", "vellum-reenable now", "vellum-uninstall ALL"] {
+        let (code, _, log) = run(bad, "");
+        assert_eq!((code, log.contains("vellum ")), (Some(2), false), "{bad}");
+    }
     // names checked again; all is for upgrade only; another run holding the lock; a failing interface; no Vellum
     for bad in ["vellum-add -x", "vellum-add a/b", "vellum-del all", "vellum-add", "vellum-add demo extra", "vellum-add $(reboot)"] {
         let (code, _, log) = run(bad, "");
@@ -1733,6 +1792,58 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     std::fs::remove_file(v("bin/vellum")).unwrap();
     assert_eq!(run("vellum-add demo", "").0, Some(6));
     assert_eq!(run("vellum-state", "").1, "homecloud-link vellum-state present=no");
+    assert_eq!(run("vellum-reenable", "").0, Some(6), "not without Vellum");
+    // the interface without the mods: xovi's stock start under the guard, its start limit reset first
+    std::fs::write(at("state"), "active").unwrap();
+    script("home/root/xovi/stock", &format!("{guarded}\necho \"xovi-stock$(guarded)\" >> \"{root}/log\""));
+    let (code, said, log) = run("stock", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link stock running"));
+    assert!(log.contains(&format!("systemctl stop xochitl.service guarded\n{reset}xovi-stock guarded")) && log.ends_with(unmask), "{log}");
+    std::fs::remove_file(at("home/root/xovi/stock")).unwrap();
+    assert!(run("stock", "").2.contains("systemctl start xochitl.service"), "without xovi's stock, the plain start");
+    assert_eq!(run("stock", "failed").0, Some(3), "not while the interface fails by itself");
+    // the hash table built again, and xovi's debug start: their output with no input, then the interface with the mods
+    assert_eq!(run("hashtab-rebuild", "").0, Some(6), "not without qt-resource-rebuilder's script");
+    script("home/root/xovi/rebuild_hashtable", &format!("{guarded}\necho \"rebuild$(guarded)\" >> \"{root}/log\"\nread -r x && echo \"read $x\"\necho \"hash table written\""));
+    let (code, said, log) = run_with("hashtab-rebuild", "", b"typed\n");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("hash table written") && !said.contains("read ") && said.ends_with("homecloud-link hashtab-rebuild code=0 yes"), "no input: {said}");
+    assert!(log.contains("rebuild guarded") && log.contains("xovi-start guarded") && log.ends_with(unmask), "{log}");
+    assert!(!at("home/root/.homecloud/hashtab-rebuild.log").exists());
+    script("home/root/xovi/debug", &format!("{guarded}\necho \"debug$(guarded)\" >> \"{root}/log\"\necho \"xovi: loaded\"\nexit 1"));
+    let (code, said, log) = run("xovi-debug", "");
+    assert!(code == Some(0) && said.contains("xovi: loaded") && said.ends_with("code=1 yes") && log.contains("debug guarded"), "{said}");
+    // the sleep screen: a PNG with its sum, named under [General] while the interface is stopped; reset takes it away
+    // BusyBox's hexdump, as the tablet has it, from od here
+    script("bin/hexdump", "od -An -v -tx1 | tr -d ' \\n'");
+    let conf = at("home/root/.config/remarkable/xochitl.conf");
+    std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
+    std::fs::write(&conf, "[General]\nAirplaneMode=false\n[Wifi]\nx=1\n").unwrap();
+    let png = [&b"\x89PNG\r\n\x1a\n"[..], b"made up picture"].concat();
+    let (code, said, log) = run_with(&format!("sleep-screen {}", super::proxy::sha256(&png)), "", &png);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.starts_with("homecloud-link sleep-screen ") && said.ends_with("/home/root/.homecloud/sleep-screen.png yes"), "{said}");
+    let set_conf = std::fs::read_to_string(&conf).unwrap();
+    assert!(set_conf.starts_with("[General]\nAirplaneMode=false\nSleepScreenPath=") && set_conf.ends_with("/home/root/.homecloud/sleep-screen.png\n[Wifi]\nx=1\n"), "{set_conf}");
+    assert_eq!(std::fs::read(at("home/root/.homecloud/sleep-screen.png")).unwrap(), png);
+    assert!(log.contains("systemctl stop xochitl.service guarded") && log.contains("xovi-start guarded") && log.ends_with(unmask), "{log}");
+    let again = [&png[..], b" again"].concat();
+    assert_eq!(run_with(&format!("sleep-screen {}", super::proxy::sha256(&again)), "", &again).0, Some(0));
+    assert_eq!(std::fs::read_to_string(&conf).unwrap().matches("SleepScreenPath=").count(), 1, "the line is replaced, not added twice");
+    let text = b"not a picture".to_vec();
+    assert_eq!(run_with(&format!("sleep-screen {}", super::proxy::sha256(&text)), "", &text).0, Some(4));
+    assert_eq!(std::fs::read(at("home/root/.homecloud/sleep-screen.png")).unwrap(), again, "nothing changes for a file that is not a PNG");
+    assert_eq!(run_with(&format!("sleep-screen {}", "0".repeat(64)), "", &png).0, Some(4), "a picture that did not arrive whole");
+    assert_eq!(run("sleep-screen reset", "").0, Some(0));
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), "[General]\nAirplaneMode=false\n[Wifi]\nx=1\n");
+    assert!(!at("home/root/.homecloud/sleep-screen.png").exists());
+    for bad in ["sleep-screen picture", "sleep-screen RESET", &format!("sleep-screen {}", "A".repeat(64)), &format!("sleep-screen {}", "0".repeat(63))] {
+        assert_eq!(run(bad, "").0, Some(2), "{bad}");
+    }
+    std::fs::write(&conf, "[Wifi]\nx=1\n").unwrap();
+    assert_eq!(run_with(&format!("sleep-screen {}", super::proxy::sha256(&png)), "", &png).0, Some(4), "not without [General]");
+    let _ = std::fs::remove_dir_all(at("home/root/.homecloud/backup"));
+    std::fs::remove_file(&conf).unwrap();
     // automatic updates: one line of xochitl.conf, a copy kept first, the service stopped or started, and read back
     let conf = at("home/root/.config/remarkable/xochitl.conf");
     std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
@@ -2789,12 +2900,14 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     // the tailnet address with keys only, and gone again with off
     std::fs::create_dir_all(at("home/root/xovi/scripts/post-start")).unwrap();
     script("bin/ip", &format!("[ -f \"{root}/ts\" ] && echo '5: tailscale0    inet 100.100.1.2/32 scope global tailscale0'"));
+    // never the machine's own Tailscale
+    script("bin/tailscale", "exit 1");
     assert_eq!(run("tailnet-ssh on").0, Some(4), "not without Tailscale");
     set("ts", "");
     set("sys/devices/platform/lpgpr/secboot", "unlocked");
     let (code, said, log) = run("tailnet-ssh on");
     assert_eq!(code, Some(0), "{said}");
-    assert!(said.starts_with("homecloud-link tailnet-ssh hook=yes unit=") && said.ends_with(" address=100.100.1.2:2222"), "{said}");
+    assert!(said.starts_with("homecloud-link tailnet-ssh hook=yes unit=") && said.ends_with(" address=100.100.1.2:2222 tssh=unknown"), "{said}");
     let hook = get("home/root/xovi/scripts/post-start/homecloud-ssh.sh");
     assert!(hook.contains("dropbear -F -E -s -G root -p \"$ip:2222\"") && hook.contains("--unit=homecloud-ssh"), "keys only, on the tailnet address: {hook}");
     assert!(log.contains("systemd-run --unit=homecloud-ssh"), "started now: {log}");
@@ -2805,6 +2918,13 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     assert_eq!((code, said.contains("hook=no")), (Some(0), true));
     assert!(!at("home/root/xovi/scripts/post-start/homecloud-ssh.sh").exists());
     assert_eq!(run("tailnet-ssh maybe").0, Some(2));
+    // whether Tailscale SSH answers port 22 itself, from Tailscale's own settings
+    script("bin/tailscale", &format!("[ \"$1 $2\" = \"debug prefs\" ] && cat \"{root}/prefs\""));
+    set("prefs", "{\n  \"RunSSH\": true,\n  \"WantRunning\": true\n}\n");
+    assert!(run("tailnet-ssh state").1.ends_with(" tssh=yes"));
+    set("prefs", "{\n  \"RunSSH\": false\n}\n");
+    assert!(run("tailnet-ssh state").1.ends_with(" tssh=no"));
+    script("bin/tailscale", "exit 1");
     // a tablet without the slot tools
     std::fs::remove_file(at("usr/sbin/rootdev")).unwrap();
     assert_eq!(run("os-state").0, Some(6));
@@ -3022,6 +3142,8 @@ const ACTION_WORDS: &[(&str, u8, u8, &str)] = &[
     ("pieces", 0, 0, ""), ("configs", 0, 0, ""), ("vellum-state", 0, 0, ""), ("vellum-add", 1, 1, "demo"),
     ("vellum-del", 1, 1, "demo"), ("vellum-upgrade", 1, 1, "demo"), ("clients", 0, 0, ""), ("guard", 0, 0, ""),
     ("steady", 0, 0, ""), ("trial", 1, 1, "begin"), ("restart", 0, 0, ""), ("unlink", 0, 0, ""),
+    ("stock", 0, 0, ""), ("hashtab-rebuild", 0, 0, ""), ("xovi-debug", 0, 0, ""), ("vellum-reenable", 0, 0, ""),
+    ("vellum-uninstall", 1, 1, "keep"), ("sleep-screen", 1, 1, "reset"),
 ];
 
 /// Words no action takes: each must be refused before anything runs or changes.
@@ -3580,4 +3702,89 @@ fn an_uploaded_backup_is_named_by_the_time_in_its_file_name() {
     for none in ["", "x.tar", "tablet-2026121xT180000Z.tar", "tablet-20261217T180000Z.tar.gz", "tablet-20261217T180000Z (1).tar"] {
         assert_eq!(uploaded_name(none), None, "{none}");
     }
+}
+
+#[tokio::test]
+async fn the_tablet_page_s_own_actions_run_from_dispatcher_59() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet_with(host_key(5), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let none = Input::default();
+    assert_eq!(links.run(DEVICE, Action::StockStart, &none).await.unwrap()["running"], true);
+    let built = links.run(DEVICE, Action::RebuildHashtable, &none).await.unwrap();
+    assert_eq!((built["code"].as_i64(), built["output"].as_str(), built["mods"].as_bool()), (Some(0), Some("[qtrb] hashtab saved"), Some(true)));
+    let debug = links.run(DEVICE, Action::XoviDebug, &none).await.unwrap();
+    assert_eq!((debug["code"].as_i64(), debug["output"].as_str()), (Some(124), Some("xovi: loaded")), "the debug start's output, ended by its time limit");
+    let again = links.run(DEVICE, Action::VellumReenable, &none).await.unwrap();
+    assert_eq!((again["code"].as_i64(), again["reenable"].as_str()), (Some(0), Some("ok")));
+    links.run(DEVICE, Action::VellumUninstall, &none).await.unwrap();
+    links.run(DEVICE, Action::VellumUninstallAll, &none).await.unwrap();
+    // the sleep screen: only a PNG of at most 8 MiB, sent with its sum; reset takes it away
+    let png = [&b"\x89PNG\r\n\x1a\n"[..], b"made up picture"].concat();
+    let picture = |p: &[u8]| Input { picture: p.to_vec(), ..Input::default() };
+    assert!(matches!(links.run(DEVICE, Action::SleepScreen, &picture(b"GIF89a")).await.unwrap_err(), LinkError::Refused(_)));
+    let large = [&png[..], &vec![0u8; super::SLEEP_SCREEN_LARGEST]].concat();
+    assert!(matches!(links.run(DEVICE, Action::SleepScreen, &picture(&large)).await.unwrap_err(), LinkError::Refused(_)));
+    assert_eq!(links.run(DEVICE, Action::SleepScreen, &picture(&png)).await.unwrap()["set"], true);
+    assert_eq!(links.run(DEVICE, Action::SleepScreenReset, &none).await.unwrap()["set"], false);
+    let ran: Vec<String> = state.lock().unwrap().ran.iter().map(|(c, _)| c.clone()).filter(|c| !matches!(c.as_str(), "steady" | "status" | "configs")).collect();
+    let sum = super::proxy::sha256(&png);
+    assert!(ran.ends_with(&["stock", "hashtab-rebuild", "xovi-debug", "vellum-reenable", "vellum-uninstall keep", "vellum-uninstall all", &format!("sleep-screen {sum}"), "sleep-screen reset"].map(String::from)), "{ran:?}");
+    for a in [Action::StockStart, Action::RebuildHashtable, Action::XoviDebug, Action::SleepScreen, Action::SleepScreenReset, Action::VellumReenable, Action::VellumUninstall, Action::VellumUninstallAll] {
+        assert_eq!(Action::from_name(a.name()), Some(a));
+        assert!(a.plan().check().is_ok(), "{a:?}: everything it writes is allowed");
+        assert_eq!(a.needs(), super::TOOLS_DISPATCHER);
+    }
+    // an older dispatcher has none of them
+    let (older, _) = tablet_with(host_key(6), "SSH-2.0-dropbear_2025.89", false, super::TOOLS_DISPATCHER - 1).await;
+    let other = Links::new(data.path());
+    other.probe("RM02B0000000002", &older).await.unwrap();
+    other.link("RM02B0000000002", Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(other.run("RM02B0000000002", Action::StockStart, &none).await.unwrap_err(), LinkError::Outdated);
+}
+
+#[tokio::test]
+async fn a_tablets_backups_stay_through_unlink_and_a_new_link() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Arc::new(Links::new(data.path()));
+    let (address, _state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    links.backup_start(DEVICE, None).unwrap();
+    let name = job_end(&links, Duration::from_secs(20)).await["job"]["ended"].as_str().unwrap().to_string();
+    let kept = std::fs::read(links.backup_path(DEVICE, &name).unwrap()).unwrap();
+    // unlinked: the link is gone, its backup is listed and can be downloaded
+    assert_eq!(links.unlink(DEVICE).await, Ok(true));
+    assert!(links.info(DEVICE).is_none() && links.all().is_empty());
+    assert_eq!(links.backup_list(DEVICE)["backups"][0]["name"], name.as_str());
+    assert_eq!(std::fs::read(links.backup_path(DEVICE, &name).unwrap()).unwrap(), kept);
+    let folder = data.path().join("tablets").join(DEVICE);
+    let left: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(left, ["backups"], "nothing of the link is left");
+    // linked again: the backup is there, puts back, and a downloaded one loads at once
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(links.backup_list(DEVICE)["backups"][0]["name"], name.as_str());
+    links.backup_start(DEVICE, Some(name.clone())).unwrap();
+    assert_eq!(job_end(&links, Duration::from_secs(20)).await["job"]["ended"], "restored");
+    links.backup_delete(DEVICE, &name).unwrap();
+    let upload = folder.join(".transfer-test");
+    std::fs::write(&upload, &kept).unwrap();
+    assert_eq!(links.backup_import(DEVICE, &format!("tablet-{name}"), &upload).await.unwrap(), name);
+    // added again with a pairing code: the new link takes the place of the old one, and the backup stays
+    let id = links.create("admin").unwrap();
+    links.probe(&id, &address).await.unwrap();
+    links.link(&id, Secret::new(PASSWORD)).await.unwrap();
+    let mut info = links.info(&id).unwrap();
+    info.pair_code = "abcdefgh".into();
+    links.save(&id, &info).unwrap();
+    assert!(links.paired("abcdefgh", DEVICE));
+    assert!(links.info(&id).is_none() && links.check(DEVICE).await.unwrap().linked, "the new link works");
+    assert_eq!(links.backup_list(DEVICE)["backups"][0]["name"], name.as_str());
+    // only Delete removes it; then nothing is left of a tablet that is not linked
+    assert_eq!(links.unlink(DEVICE).await, Ok(true));
+    links.backup_delete(DEVICE, &name).unwrap();
+    assert!(links.backup_list(DEVICE)["backups"].as_array().unwrap().is_empty());
 }

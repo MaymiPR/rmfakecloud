@@ -61,7 +61,7 @@ original Go server stays in the repository as the reference: every change is che
   whether the tablet's software is **Tested** or **Not tested**. **Tools** has the tablet's own **Settings**,
   **Backups** kept on the server, and **Files**, which keeps keys, passwords and the link's own files back; a Paper
   Pro's **OS** folder checks the other system slot, picks the slot the next restart boots and installs a reMarkable
-  OS image; **Over Tailscale** reaches the tablet away from home
+  OS image; **Over Tailscale** reaches the tablet at its Tailscale address, at home or away
   ([remarkable/tablet-link.md](docs/remarkable/tablet-link.md)). Not yet run on a real tablet: the OS slot controls,
   putting a backup back and Over Tailscale. **Install anyway**, for software not tested, is built and stays off.
 - **Convert on the reMarkable.** `rm-convert` runs on the tablet itself and makes a notebook of a PDF or a PDF of a
