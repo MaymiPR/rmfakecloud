@@ -2612,6 +2612,20 @@ async fn vellum_actions_run_through_the_link_with_their_names_checked_first() {
     assert_eq!(other.vellum("RM02B0000000004", "vellum-add", "demo").await.unwrap_err(), LinkError::Outdated);
     assert!(other.vellum("RM02B0000000004", "vellum-state", "").await.is_ok());
     assert!(unitless_state.lock().unwrap().vellum.is_empty(), "nothing ran");
+    // several names in one vellum-del: their form is checked first, and they need dispatcher 65
+    let seventeen = (0..17).map(|i| format!("p{i}")).collect::<Vec<_>>().join(",");
+    for arg in [",demo", "demo,", "demo,,other", "demo,all", "demo,-x", "demo other", seventeen.as_str()] {
+        assert!(matches!(links.vellum_planned(DEVICE, "vellum-del", arg, "").await, Err(LinkError::Refused(_))), "{arg}");
+    }
+    assert!(matches!(links.vellum_planned(DEVICE, "vellum-add", "demo,other", "").await, Err(LinkError::Refused(_))));
+    let ran = state.lock().unwrap().vellum.len();
+    let _ = links.vellum(DEVICE, "vellum-del", "demo,other").await;
+    assert_eq!(state.lock().unwrap().vellum.get(ran).map(String::as_str), Some("vellum-del demo,other"), "one action for both");
+    let (single, single_state) = tablet_with(host_key(7), "SSH-2.0-dropbear_2025.89", false, super::VELLUM_MANY_DISPATCHER - 1).await;
+    other.probe("RM02B0000000005", &single).await.unwrap();
+    confirm_link(&other, "RM02B0000000005", Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(other.vellum("RM02B0000000005", "vellum-del", "demo,other").await.unwrap_err(), LinkError::Outdated);
+    assert!(single_state.lock().unwrap().vellum.is_empty(), "nothing ran");
 }
 
 #[tokio::test]

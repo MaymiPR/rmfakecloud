@@ -116,6 +116,10 @@ pub const VELLUM_TRIAL_DISPATCHER: u32 = 61;
 /// an earlier action that did not finish is taken back first; a failed take back is said (`back=failed`); and the
 /// interface keeps one of its 4 starts in 10 minutes for a crash restart. The server runs Vellum's writing actions only from it.
 pub const VELLUM_UNIT_DISPATCHER: u32 = 63;
+/// From dispatcher 65 `vellum-del` takes up to 16 names joined by commas as one action.
+pub const VELLUM_MANY_DISPATCHER: u32 = 65;
+/// The most names one `vellum-del` takes.
+pub const VELLUM_MANY_NAMES: usize = 16;
 
 /// From dispatcher 45 the dispatcher replaces itself with a newer one sent over the link's key (`dispatcher-put`).
 pub const DISPATCHER_PUT: u32 = 45;
@@ -2168,7 +2172,10 @@ impl Links {
     #[allow(dead_code)]
     pub async fn vellum_planned(&self, device: &str, action: &str, arg: &str, version: &str) -> Result<Output, LinkError> {
         let word = |w: &str| !w.is_empty() && w.len() <= 64 && w.as_bytes()[0].is_ascii_alphanumeric() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b));
-        let named = word(arg);
+        // vellum-del takes one name, or several joined by commas (none empty, none all)
+        let names: Vec<&str> = arg.split(',').collect();
+        let many = names.len() > 1;
+        let named = if action == "vellum-del" { names.len() <= VELLUM_MANY_NAMES && arg.len() <= 256 && names.iter().all(|n| word(n) && *n != "all") } else { word(arg) };
         let planned = version.is_empty() || (word(version) && matches!(action, "vellum-add" | "vellum-upgrade") && arg != "all");
         let writes = match action {
             "vellum-state" | "vellum-log" if arg.is_empty() && version.is_empty() => false,
@@ -2195,7 +2202,7 @@ impl Links {
             if !writes {
                 return conn.run_for(action, b"", VELLUM_READ).await;
             }
-            if dispatcher < VELLUM_UNIT_DISPATCHER {
+            if dispatcher < VELLUM_UNIT_DISPATCHER || (many && dispatcher < VELLUM_MANY_DISPATCHER) {
                 return Err(LinkError::Outdated);
             }
             // a recipe's hooks may stop and start the interface: not while it fails by itself
