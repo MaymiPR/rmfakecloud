@@ -932,6 +932,14 @@ with sync_playwright() as p:
     page.get_by_text("Not awake now: The tablet is not reachable").wait_for(timeout=20000)
     check(awake_switch.is_checked() and awake_switch.is_enabled(), "on but not awake: the line says why, and the switch can turn it off")
     del mine["keepAwake"]
+    # Manage, Unpair of a linked tablet: its confirmation says the tablet is told and its interface restarts once
+    unpairs = []
+    page.route("**/ui/api/devices/*", lambda r: (unpairs.append(r.request.url), r.fulfill(status=500, body="{}")) if r.request.method == "DELETE" else r.fallback())
+    folder("Manage").locator(".state-row", has_text="Unpair").get_by_role("button", name="Unpair").click()
+    asked = page.locator("dialog[open]").inner_text()
+    page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
+    check("The tablet is told now" in asked and "Its interface restarts once." in asked and unpairs == [], "a linked tablet's Unpair says its interface restarts once, and Cancel unpairs nothing: %s" % asked)
+    page.unroute("**/ui/api/devices/*")
     # Tools: the system partition mods' Re-enable, xovi's Debug, and Uninstall Vellum, whose button names what goes
     tools = folder("Tools")
     check(all(tools.locator(".ob-row", has_text=n).count() == 1 for n in ["System partition mods", "xovi-extensions", "Vellum"]), "Tools has Re-enable, Debug and Uninstall where the tablet has Vellum and xovi")
