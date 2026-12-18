@@ -3721,7 +3721,7 @@ async fn the_tablet_page_s_own_actions_run_from_dispatcher_59() {
     let links = Links::new(data.path());
     let (address, state) = tablet_with(host_key(5), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let none = Input::default();
     assert_eq!(links.run(DEVICE, Action::StockStart, &none).await.unwrap()["running"], true);
     let built = links.run(DEVICE, Action::RebuildHashtable, &none).await.unwrap();
@@ -3752,7 +3752,7 @@ async fn the_tablet_page_s_own_actions_run_from_dispatcher_59() {
     let (older, _) = tablet_with(host_key(6), "SSH-2.0-dropbear_2025.89", false, super::TOOLS_DISPATCHER - 1).await;
     let other = Links::new(data.path());
     other.probe("RM02B0000000002", &older).await.unwrap();
-    other.link("RM02B0000000002", Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&other, "RM02B0000000002", Secret::new(PASSWORD)).await.unwrap();
     assert_eq!(other.run("RM02B0000000002", Action::StockStart, &none).await.unwrap_err(), LinkError::Outdated);
 }
 
