@@ -65,11 +65,47 @@ pub struct Job {
     /// how it ended: empty while it runs
     pub ended: String,
     pub error: String,
+    /// the step it is at (from 1), of `steps`, named in a few words; `done` and `total` count the bytes of the
+    /// step that moves them
+    pub step: u32,
+    pub steps: u32,
+    pub step_name: &'static str,
+    /// it may be cancelled now: a put back no longer once the tablet has all of it
+    pub cancellable: bool,
+    #[serde(skip)]
+    pub abort: Option<tokio::task::AbortHandle>,
+}
+
+impl Job {
+    pub fn new(kind: &'static str) -> Job {
+        Job { kind, bytes: Arc::default(), done: 0, total: 0, started: chrono::Utc::now().to_rfc3339(), ended: String::new(), error: String::new(), step: 0, steps: 0, step_name: "", cancellable: false, abort: None }
+    }
+}
+
+/// The steps of a backup and of a put back, as the page names them.
+const BACKUP_STEPS: [&str; 3] = ["Reaching the tablet", "Receiving the documents", "Checking the backup"];
+const RESTORE_STEPS: [&str; 4] = ["Checking the backup", "Reaching the tablet", "Sending the backup", "Swapping the documents in"];
+/// The step of a put back from which it runs to its end on the tablet.
+const RESTORE_ON_TABLET: u32 = 4;
+
+/// A file of the server's own work, removed when it is dropped, whatever way the work ends.
+struct Leftover(PathBuf);
+impl Drop for Leftover {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// A backup's name, as the server makes them: `<time>Z.tar`.
 pub fn backup_name(n: &str) -> bool {
     n.len() == 20 && n.ends_with("Z.tar") && n[..15].bytes().enumerate().all(|(i, b)| if i == 8 { b == b'T' } else { b.is_ascii_digit() })
+}
+
+/// The time in an uploaded backup's file name, as the server names its downloads (`tablet-<time>Z.tar`).
+pub fn uploaded_name(file: &str) -> Option<String> {
+    let base = file.rsplit(['/', '\\']).next()?.trim_start_matches("tablet-");
+    let base = base.get(base.len().checked_sub(20)?..)?;
+    backup_name(base).then(|| base.to_string())
 }
 
 fn now_name() -> String {
@@ -254,6 +290,54 @@ impl Links {
         Ok(())
     }
 
+    /// The running backup, or put back still being sent, cancelled: its task is stopped, which lets the tablet go
+    /// and removes what it left here; a put back the tablet has whole runs to its end.
+    pub fn backup_cancel(&self, device: &str) -> Result<(), LinkError> {
+        let mut jobs = self.jobs.lock().unwrap();
+        let Some(j) = jobs.get_mut(device).filter(|j| j.kind != "os-install" && j.ended.is_empty()) else {
+            return Err(LinkError::Refused("no backup or put back runs".into()));
+        };
+        if !j.cancellable {
+            return Err(LinkError::Refused("the tablet has the whole backup and is swapping the documents in; it finishes on its own".into()));
+        }
+        if let Some(a) = j.abort.take() {
+            a.abort();
+        }
+        j.ended = "failed".into();
+        j.error = "cancelled".into();
+        tracing::info!(target: "audit", "tablet link: {} of device {device} cancelled", j.kind);
+        Ok(())
+    }
+
+    /// A backup downloaded before, uploaded from `upload` (a file of the server's) and checked by the rules a
+    /// backup the server makes is kept by: it reads back whole as a tar the server makes, with its documents.
+    /// It is named after the time in its file name, or now. Returns its name.
+    pub async fn backup_import(&self, device: &str, file: &str, upload: &Path) -> Result<String, LinkError> {
+        let _gone = Leftover(upload.to_path_buf());
+        if self.info(device).filter(|i| i.linked).is_none() {
+            return Err(LinkError::NotLinked);
+        }
+        let dir = self.backups(device);
+        std::fs::create_dir_all(&dir).map_err(|e| LinkError::Failed(format!("cannot keep the backup: {e}")))?;
+        restrict(&dir, 0o700);
+        let check = Leftover(upload.with_extension("check"));
+        let (from, to) = (upload.to_path_buf(), check.0.clone());
+        tokio::task::spawn_blocking(move || restore_stream(&from, &to, "00000000T000000Z"))
+            .await
+            .map_err(|e| LinkError::Failed(e.to_string()))?
+            .map_err(|e| LinkError::Refused(format!("this is not a backup the server can put back: {e}")))?;
+        drop(check);
+        let name = uploaded_name(file).unwrap_or_else(|| format!("{}.tar", now_name()));
+        let kept = dir.join(&name);
+        if kept.exists() {
+            return Err(LinkError::Refused(format!("a backup from that time is already here ({name})")));
+        }
+        restrict(upload, 0o600);
+        std::fs::rename(upload, &kept).map_err(|e| LinkError::Failed(format!("cannot keep the backup: {e}")))?;
+        tracing::info!(target: "audit", "tablet link: backup {name} of device {device} uploaded");
+        Ok(name)
+    }
+
     /// The path of a kept backup, for a download.
     pub fn backup_path(&self, device: &str, name: &str) -> Option<PathBuf> {
         let path = self.backups(device).join(name);
@@ -297,20 +381,41 @@ impl Links {
             }
         }
         let held = Owned(self.clone(), device.to_string());
+        // what a job cut off before left here (a server stopped mid-way): no job runs now to own it
+        if let Ok(d) = std::fs::read_dir(self.backups(device)) {
+            for e in d.filter_map(Result::ok) {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if [".part", ".check", ".restore"].iter().any(|x| n.ends_with(x)) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
         let kind = if restore.is_some() { "restore" } else { "backup" };
-        let job = Job { kind, bytes: Arc::default(), done: 0, total: 0, started: chrono::Utc::now().to_rfc3339(), ended: String::new(), error: String::new() };
+        let mut job = Job::new(kind);
+        job.steps = (if restore.is_some() { RESTORE_STEPS.len() } else { BACKUP_STEPS.len() }) as u32;
+        job.cancellable = true;
         let bytes = job.bytes.clone();
-        self.jobs.lock().unwrap().insert(device.to_string(), job);
+        // the job is in the list before its task can set a step
+        let mut jobs = self.jobs.lock().unwrap();
+        jobs.insert(device.to_string(), job);
         let (links, device) = (self.clone(), device.to_string());
-        tokio::spawn(async move {
-            let ended = match &restore {
-                Some(name) => links.restore(&device, name, &bytes).await,
-                None => links.backup(&device, &bytes).await,
-            };
-            drop(held);
+        let key = device.clone();
+        let task = tokio::spawn(async move {
+            let _held = held;
+            // a last limit over every step's own
+            let ended = tokio::time::timeout(TRANSFER + TAKE_BACK, async {
+                match &restore {
+                    Some(name) => links.restore(&device, name, &bytes).await,
+                    None => links.backup(&device, &bytes).await,
+                }
+            })
+            .await
+            .unwrap_or_else(|_| Err(LinkError::Failed("it did not end in time".into())));
+            drop(_held);
             tracing::info!(target: "audit", "tablet link: {kind} of device {device}: {}", if ended.is_ok() { "ok" } else { "failed" });
             if let Some(j) = links.jobs.lock().unwrap().get_mut(&device) {
                 j.done = bytes.load(Ordering::Relaxed);
+                (j.cancellable, j.abort) = (false, None);
                 match ended {
                     Ok(said) => j.ended = said,
                     Err(e) => {
@@ -320,6 +425,9 @@ impl Links {
                 }
             }
         });
+        if let Some(j) = jobs.get_mut(&key) {
+            j.abort = Some(task.abort_handle());
+        }
         Ok(())
     }
 
@@ -329,37 +437,51 @@ impl Links {
         }
     }
 
+    /// The job's step, from 1, named from its kind's list; from `RESTORE_ON_TABLET` a put back is not cancelled.
+    fn set_step(&self, device: &str, step: u32) {
+        if let Some(j) = self.jobs.lock().unwrap().get_mut(device) {
+            let names: &[&'static str] = if j.kind == "restore" { &RESTORE_STEPS } else { &BACKUP_STEPS };
+            j.step = step;
+            j.step_name = names.get(step as usize - 1).copied().unwrap_or("");
+            if j.kind == "restore" && step >= RESTORE_ON_TABLET {
+                j.cancellable = false;
+            }
+        }
+    }
+
     async fn backup(&self, device: &str, bytes: &AtomicU64) -> Result<String, LinkError> {
         let dir = self.backups(device);
         std::fs::create_dir_all(&dir).map_err(|e| LinkError::Failed(format!("cannot keep the backup: {e}")))?;
         restrict(&dir, 0o700);
         let name = format!("{}.tar", now_name());
         let part = dir.join(format!("{name}.part"));
+        let _part = Leftover(part.clone());
+        self.set_step(device, 1);
         let mut conn = self.backup_conn(device).await?;
         let result = async {
             let size = conn.run("backup-size", b"").await?;
             let used: u64 = size.stdout.split_whitespace().find_map(|kv| kv.strip_prefix("used=")).and_then(|v| v.parse().ok()).unwrap_or(0);
             self.set_total(device, used * 1024);
+            self.set_step(device, 2);
             let mut file = tokio::fs::File::create(&part).await.map_err(|e| LinkError::Failed(format!("cannot keep the backup: {e}")))?;
             restrict(&part, 0o600);
             let out = conn.run_into("backup", b"", &mut file, bytes, u64::MAX, TRANSFER).await?;
             drop(file);
             if out.code != Some(0) {
-                return Err(LinkError::Failed(format!("the tablet did not send its documents: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))));
+                return Err(LinkError::Failed(format!("the tablet did not send its documents: {}", one_line(&out.stderr))));
             }
             // a backup is kept only when it reads back whole, with its documents
-            let check = dir.join(format!("{name}.check"));
-            let read = restore_stream(&part, &check, "00000000T000000Z");
-            let _ = std::fs::remove_file(&check);
+            self.set_step(device, 3);
+            let check = Leftover(dir.join(format!("{name}.check")));
+            let (from, to) = (part.clone(), check.0.clone());
+            let read = tokio::task::spawn_blocking(move || restore_stream(&from, &to, "00000000T000000Z")).await.map_err(|e| LinkError::Failed(e.to_string()))?;
+            drop(check);
             read.map_err(|e| LinkError::Failed(format!("the tablet's backup is not whole: {e}")))?;
             std::fs::rename(&part, dir.join(&name)).map_err(|e| LinkError::Failed(format!("cannot keep the backup: {e}")))?;
             Ok(name.clone())
         }
         .await;
         conn.close().await;
-        if result.is_err() {
-            let _ = std::fs::remove_file(&part);
-        }
         result
     }
 
@@ -446,8 +568,10 @@ impl Links {
     async fn restore(&self, device: &str, name: &str, bytes: &AtomicU64) -> Result<String, LinkError> {
         let backup = self.backup_path(device, name).ok_or_else(|| LinkError::Refused("no such backup".into()))?;
         let stream = self.backups(device).join(format!("{name}.restore"));
+        let _stream = Leftover(stream.clone());
         let time = name.trim_end_matches(".tar").to_string();
         let result = async {
+            self.set_step(device, 1);
             let (from, to) = (backup.clone(), stream.clone());
             let size = tokio::task::spawn_blocking(move || restore_stream(&from, &to, &time))
                 .await
@@ -455,6 +579,7 @@ impl Links {
                 .map_err(|e| LinkError::Failed(format!("this backup cannot be put back: {e}")))?;
             self.set_total(device, size);
             let (_, sum) = super::file_sum(&stream).await.map_err(|e| LinkError::Failed(e.to_string()))?;
+            self.set_step(device, 2);
             let mut conn = self.backup_conn(device).await?;
             let out = async {
                 let info = self.info(device).ok_or(LinkError::NotLinked)?;
@@ -466,17 +591,17 @@ impl Links {
                 }
                 steady(&mut conn).await?;
                 let file = tokio::fs::File::open(&stream).await.map_err(|e| LinkError::Failed(e.to_string()))?;
-                conn.run_from(&format!("restore {size} {sum}"), file, TRANSFER).await
+                self.set_step(device, 3);
+                conn.run_sending(&format!("restore {size} {sum}"), file, bytes, || self.set_step(device, RESTORE_ON_TABLET), TAKE_BACK, TRANSFER).await
             }
             .await;
             conn.close().await;
             let out = out?;
-            bytes.store(size, Ordering::Relaxed);
             if out.code == Some(3) {
                 return Err(LinkError::Failing);
             }
             let said = out.stdout.trim().strip_prefix("homecloud-link restore ").filter(|_| out.code == Some(0)).map(str::to_string);
-            let said = said.ok_or_else(|| LinkError::Failed(format!("the tablet did not put the backup back: {}", out.stderr.trim().trim_start_matches("homecloud-link: "))))?;
+            let said = said.ok_or_else(|| LinkError::Failed(format!("the tablet did not put the backup back: {}", one_line(&out.stderr))))?;
             let read: std::collections::BTreeMap<&str, &str> = said.split_whitespace().filter_map(|kv| kv.split_once('=')).collect();
             if read.get("code") != Some(&"0") {
                 return Err(LinkError::Failed("some documents could not be swapped in and stay as they were; the interface runs again".into()));
@@ -484,7 +609,12 @@ impl Links {
             Ok(if matches!(read.get("mods"), Some(&"yes") | Some(&"none")) { "restored".to_string() } else { "restored, mods not loaded".to_string() })
         }
         .await;
-        let _ = std::fs::remove_file(&stream);
         result
     }
+}
+
+/// What the dispatcher said on its standard error, as one line for the page.
+fn one_line(said: &str) -> String {
+    let line = said.lines().map(|l| l.trim().trim_start_matches("homecloud-link: ")).rfind(|l| !l.is_empty()).unwrap_or("it gave no reason");
+    line.chars().filter(|c| !c.is_control()).take(300).collect()
 }

@@ -257,6 +257,17 @@ class ApiServices {
   finishPutBack(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/replaced/finish`); }
   takeBackReplaced(device, name) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/replaced/${name}/restore?confirmed=restore`); }
   restoreTabletBackup(device, name) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/backups/${name}/restore?confirmed=restore`); }
+  cancelTabletBackup(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/backups/cancel`, undefined, true); }
+  // a backup downloaded before, sent back to be checked and listed; its file name keeps its time
+  uploadTabletBackup(device, file) {
+    return fetch(`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/backups/upload?file=${encodeURIComponent(file.name)}`, { method: "POST", body: file })
+      .then(async (r) => {
+        const data = await r.json().catch(() => ({}));
+        if (r.status === 401) await handleError(r);
+        if (!r.ok) throw new Error(data.error || r.statusText);
+        return data;
+      });
+  }
   deleteTabletBackup(device, name) { return this.tabletLink("DELETE", `/${encodeURIComponent(device)}/backups/${name}`); }
   repairTabletConfig(device, client) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/repair-config?client=${encodeURIComponent(client)}`); }
   // an action that changes the tablet's own system, named again as the owner's confirmation of this press

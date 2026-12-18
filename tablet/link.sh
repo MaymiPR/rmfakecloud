@@ -38,6 +38,15 @@ dispatcher=52
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
+# the room left on the file system of a path, in KiB: the POSIX form, which BusyBox does not wrap, read from the
+# right of the last line, so a device name on a line of its own still gives the number; empty when df cannot say
+free_kb() { df -kP "$1" 2>/dev/null | awk 'NR > 1 && NF >= 4 && $(NF - 2) ~ /^[0-9]+$/ { f = $(NF - 2) } END { print f }'; }
+# a size word: digits only and at most 12 of them (under a terabyte), so arithmetic on it cannot overflow
+size_word() {
+    case $1 in "" | *[!0-9]*) return 1 ;; esac
+    [ ${#1} -le 12 ]
+}
+
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
 # reset before each start the link causes, so the link's own starts never reach that limit
 reset() { systemctl reset-failed xochitl.service 2>/dev/null || true; }
@@ -874,7 +883,7 @@ HOOK
             os-install)
                 # the image on the input, of the size and sha256 the server says; written to /home (not /tmp, which is
                 # memory), checked, then the stock updater runs it as its own unit, so a dropped link does not stop it
-                case "$arg" in "" | *[!0-9]*) echo "homecloud-link: os-install takes the image's size and sha256" >&2; exit 2 ;; esac
+                size_word "$arg" || { echo "homecloud-link: os-install takes the image's size and sha256" >&2; exit 2; }
                 case "$want" in *[!0-9a-f]*) want=x ;; esac
                 [ ${#want} -eq 64 ] || { echo "homecloud-link: os-install takes the image's size and sha256" >&2; exit 2; }
                 recent "$os" || { echo "homecloud-link: an image is installed here only on 3.22 or later" >&2; exit 4; }
@@ -886,7 +895,7 @@ HOOK
                 battery=$(cat /sys/class/power_supply/*/capacity 2>/dev/null | head -n 1 | tr -dc 0-9)
                 set -f
                 if [ -n "$battery" ] && [ "$battery" -lt 50 ]; then echo "homecloud-link: the battery is at $battery%; charge it to 50% first" >&2; exit 4; fi
-                free=$(df -k /home/root/ | awk 'NR == 2 { print $4 }')
+                free=$(free_kb /home/root/)
                 if [ "${free:-0}" -lt $((arg / 1024 + 65536)) ]; then echo "homecloud-link: the tablet has $((${free:-0} / 1024)) MB free and the image needs $((arg / 1048576 + 64)) MB" >&2; exit 4; fi
                 mkdir -p "${image%/*}"
                 chmod 700 "${image%/*}"
@@ -1050,7 +1059,7 @@ HOOK
             files-put)
                 # files-put SIZE [replace]: the file's size first, and "replace" when the owner said yes to
                 # replacing a file of that name
-                case "$arg" in "" | *[!0-9]*) echo "homecloud-link: files-put takes the file's size" >&2; exit 2 ;; esac
+                size_word "$arg" || { echo "homecloud-link: files-put takes the file's size" >&2; exit 2; }
                 case "$want" in "" | replace) ;; *) echo "homecloud-link: files-put takes the file's size" >&2; exit 2 ;; esac
                 writable "$one" || { echo "homecloud-link: only files under /home/root are written" >&2; exit 2; }
                 [ -d "$one" ] && { echo "homecloud-link: a folder has that name" >&2; exit 4; }
@@ -1063,7 +1072,7 @@ HOOK
                 for old in "${one%/*}"/.homecloud-upload.*; do [ -f "$old" ] && rm -f "$old"; done
                 set -f
                 # room for it and 16 MiB to spare
-                room=$(df -kP "${one%/*}/" 2>/dev/null | awk 'NR == 2 { print $4 }')
+                room=$(free_kb "${one%/*}/")
                 if [ -z "$room" ] || [ "$room" -lt $((arg / 1024 + 16384)) ]; then
                     echo "homecloud-link: there is not room for it on the tablet" >&2
                     exit 4
@@ -1113,7 +1122,7 @@ HOOK
     backup-size)
         # how much a backup holds, and the room left, in KiB, read only
         used=$(du -sk /home/root/.local/share/remarkable/xochitl 2>/dev/null | awk '{ print $1 }')
-        free=$(df -k /home/root/ | awk 'NR == 2 { print $4 }')
+        free=$(free_kb /home/root/)
         echo "homecloud-link backup-size used=${used:-0} free=${free:-0}"
         ;;
     backup)
@@ -1142,9 +1151,7 @@ HOOK
         # each document of the backup swapped in: its current files are moved aside into
         # .homecloud/replaced/<time>/ first (kept until the next put back), so a document is either the one from
         # before or the one from the backup, and the one from before can be taken back. A document made since stays.
-        case $arg in
-            "" | *[!0-9]*) echo "homecloud-link: restore takes the size of what it is sent" >&2; exit 2 ;;
-        esac
+        size_word "$arg" || { echo "homecloud-link: restore takes the size of what it is sent" >&2; exit 2; }
         case $want in
             "" | *[!0-9a-f]*) echo "homecloud-link: restore takes the sha256 of what it is sent" >&2; exit 2 ;;
         esac
@@ -1156,7 +1163,7 @@ HOOK
         finish_swap
         rm -rf "$work"
         # the received file and the unpacked copy are both on /home at once
-        free=$(df -k /home/root/ | awk 'NR == 2 { print $4 }')
+        free=$(free_kb /home/root/)
         need=$((arg * 2 / 1024 + 65536))
         if [ "${free:-0}" -lt "$need" ]; then
             echo "homecloud-link: the tablet has $((${free:-0} / 1024)) MB free and the backup needs $((need / 1024)) MB, so nothing was changed" >&2

@@ -852,9 +852,16 @@ with sync_playwright() as p:
     def answer_backups(r):
         backup_calls.append((r.request.method, r.request.url))
         if r.request.method == "POST" and r.request.url.endswith("/backups"):
-            backups["job"] = {"kind": "backup", "done": 52428800, "total": 104857600, "started": "2026-12-17T18:00:00Z", "ended": "", "error": ""}
+            backups["job"] = {"kind": "backup", "done": 52428800, "total": 104857600, "started": "2026-12-17T18:00:00Z", "ended": "", "error": "",
+                              "step": 2, "steps": 3, "stepName": "Receiving the documents", "cancellable": True}
+        elif r.request.method == "POST" and r.request.url.endswith("/backups/cancel"):
+            backups["job"] = dict(backups["job"], ended="failed", error="cancelled", cancellable=False)
+        elif r.request.method == "POST" and "/backups/upload?" in r.request.url:
+            backups["backups"] = [{"name": "20261217T180000Z.tar", "size": 104857600}, {"name": "20261201T000000Z.tar", "size": 1048576}]
         elif r.request.method == "POST":
-            backups["job"] = {"kind": "restore", "done": 0, "total": 104857600, "started": "2026-12-17T18:10:00Z", "ended": "", "error": ""}
+            restores = sum(1 for m, u in backup_calls if m == "POST" and u.endswith("/restore?confirmed=restore"))
+            backups["job"] = {"kind": "restore", "done": 52428800, "total": 104857600, "started": "2026-12-17T18:1%d:00Z" % restores, "ended": "", "error": "",
+                              "step": 3, "steps": 4, "stepName": "Sending the backup", "cancellable": True}
         elif r.request.method == "DELETE":
             backups["backups"] = []
         r.fulfill(status=200, content_type="application/json", body=json.dumps(backups))
@@ -878,8 +885,10 @@ with sync_playwright() as p:
     toolrow("Backups").get_by_text("Documents and settings, kept on this server.").wait_for(timeout=15000)
     check(toolrow("Backups").get_by_role("button", name="Open").count() == 0, "with no backup kept, Backups has only Back up now")
     toolrow("Backups").get_by_role("button", name="Back up now").click()
-    toolrow("Backups").get_by_text("Backing up… 50 MB of about 100 MB").wait_for(timeout=15000)
-    check(toolrow("Backups").get_by_role("button", name="Back up now").is_disabled(), "a running backup shows how far it is, and Back up now waits")
+    toolrow("Backups").get_by_text("Backing up: Receiving the documents (step 2 of 3), 50 MB of about 100 MB").wait_for(timeout=15000)
+    bar = toolrow("Backups").get_by_role("progressbar")
+    check(toolrow("Backups").get_by_role("button", name="Back up now").is_disabled() and abs(float(bar.get_attribute("value")) - 0.5) < 0.01,
+          "a running backup names its step and shows how far it is on a bar, and Back up now waits")
     backups.update({"backups": [{"name": "20261217T180000Z.tar", "size": 104857600}], "job": dict(backups["job"], done=104857600, ended="20261217T180000Z.tar")})
     page.get_by_text("Backup kept").wait_for(timeout=15000)
     # a put back cut off (a battery gone flat) is said on the row, with a button that finishes it
@@ -914,11 +923,31 @@ with sync_playwright() as p:
     page.locator("dialog[open]").last.get_by_role("button", name="Put back and restart").click()
     page.wait_for_timeout(500)
     check(any(m == "POST" and u.endswith("/backups/20261217T180000Z.tar/restore?confirmed=restore") for m, u in backup_calls), "confirmed, the restore names itself again: %s" % backup_calls)
+    page.locator("dialog[open]").get_by_role("button", name="Close").click()
+    # a put back being sent names its step, shows the bytes sent on a bar, and can be cancelled until the tablet has it all
+    toolrow("Backups").get_by_text("Putting back: Sending the backup (step 3 of 4), 50 MB of 100 MB").wait_for(timeout=15000)
+    check(abs(float(toolrow("Backups").get_by_role("progressbar").get_attribute("value")) - 0.625) < 0.01, "the bar counts the steps done and the bytes sent")
+    toolrow("Backups").get_by_role("button", name="Cancel").click()
+    page.get_by_text("did not finish: cancelled").wait_for(timeout=15000)
+    check(any(m == "POST" and u.endswith("/backups/cancel") for m, u in backup_calls), "Cancel stops a put back still being sent: %s" % backup_calls)
+    toolrow("Backups").get_by_role("button", name="Open").click()
+    page.locator("dialog[open]").get_by_role("button", name="Put back").click()
+    page.locator("dialog[open]").last.get_by_role("button", name="Put back and restart").click()
+    page.locator("dialog[open]").get_by_role("button", name="Close").click()
+    toolrow("Backups").get_by_text("Putting back: Sending the backup").wait_for(timeout=15000)
+    # once the tablet has it all, it swaps the documents in to the end: no Cancel
+    backups["job"] = dict(backups["job"], done=104857600, step=4, stepName="Swapping the documents in", cancellable=False)
+    toolrow("Backups").get_by_text("Putting back: Swapping the documents in (step 4 of 4)").wait_for(timeout=15000)
+    check(toolrow("Backups").get_by_role("button", name="Cancel").count() == 0, "a put back the tablet has whole is not cancelled")
     backups["job"] = dict(backups["job"], ended="restored")
     page.get_by_text("Backup put back").wait_for(timeout=15000)
     # the row reads the list again once a put back ends, before the stand-ins go
     page.wait_for_timeout(1000)
-    page.locator("dialog[open]").get_by_role("button", name="Close").click()
+    # a backup downloaded before is loaded back, named by its file, and listed once the server checked it
+    page.locator('input[type=file][aria-label="Backup file"]').set_input_files({"name": "tablet-20261201T000000Z.tar", "mimeType": "application/x-tar", "buffer": b"x" * 1024})
+    page.get_by_text("Backup loaded").wait_for(timeout=15000)
+    check(any(m == "POST" and u.endswith("/backups/upload?file=tablet-20261201T000000Z.tar") for m, u in backup_calls) and "2 kept" in toolrow("Backups").inner_text(),
+          "Load a backup sends the file with its name and lists it: %s" % backup_calls)
     page.unroute("**/ui/api/tablets/*/backups**")
     page.unroute("**/ui/api/tablets/*/replaced**")
     # Files: any folder listed, any file downloaded; changes only under /home/root, deletes asked first
@@ -1329,11 +1358,15 @@ with sync_playwright() as p:
     page.wait_for_selector("tr:has-text('Shelf')", timeout=15000)
     check("Messaging webhook" in row("Shelf").inner_text(), "an integration is added and listed")
     shot("integrations")
-    row("Shelf").get_by_role("button", name="Edit").click()
-    check(page.locator("dialog input[name=endpoint]").input_value() == "https://hooks.example.com/abc", "the edit dialog shows the saved settings")
+    # a row opens like Obsidian's and Paprika's: a click on it shows its settings, with Remove inside
+    check(row("Shelf").get_by_role("button", name="Edit").count() == 0 and row("Shelf").get_by_role("button", name="Remove").count() == 0, "a row has no buttons of its own")
+    row("Shelf").click()
+    check(page.locator("dialog input[name=endpoint]").input_value() == "https://hooks.example.com/abc", "a click on the row opens its settings as saved")
     page.locator("dialog").get_by_role("button", name="Cancel").click()
-    row("Shelf").get_by_role("button", name="Remove").click()
+    row("Shelf").get_by_role("button", name="Shelf").click()
     page.locator("dialog").get_by_role("button", name="Remove").click()
+    page.get_by_text('Remove "Shelf"?').wait_for(timeout=15000)
+    page.locator("dialog").get_by_role("button", name="Remove").last.click()
     page.wait_for_selector("text=No integrations yet", timeout=15000)
     check(True, "an integration is removed")
     # a NAS share: Test connection says plainly why it cannot connect, and the password never comes back
@@ -1353,12 +1386,12 @@ with sync_playwright() as p:
     nas_listed = page.evaluate("async () => await (await fetch('/ui/api/integrations')).text()")
     check("CHANGE_ME" not in nas_listed and '"PasswordSet":true' in nas_listed, "a NAS's password is kept on the server and only said to be set")
     check("NAS (SMB share), not checked yet" in row("Books").inner_text(), "the NAS row says in a word how it is doing")
-    row("Books").get_by_role("button", name="Edit").click()
+    row("Books").click()
     check(page.locator("dialog input[name=password]").input_value() == "" and "Saved" in (page.locator("dialog input[name=password]").get_attribute("placeholder") or ""),
           "the edit dialog says the password is saved without showing it")
-    page.locator("dialog").get_by_role("button", name="Cancel").click()
-    row("Books").get_by_role("button", name="Remove").click()
     page.locator("dialog").get_by_role("button", name="Remove").click()
+    page.get_by_text('Remove "Books"?').wait_for(timeout=15000)
+    page.locator("dialog").get_by_role("button", name="Remove").last.click()
     page.wait_for_selector("text=No integrations yet", timeout=15000)
     page.get_by_role("button", name="Add integration").click()
     page.locator("dialog button[name=provider]").click()
