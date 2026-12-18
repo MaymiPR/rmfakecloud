@@ -688,6 +688,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   time limit.
 - **Share a copy** is for administrators, and for every account when `RM_SHARING` is `all`; the list of accounts to
   share with is shown only to those who may share.
+- **Test connection** for a NAS uses the saved password only with the address, share and user it was saved for.
 - A root must be a stored root index. A missing root comes back from its history instead of an empty one, and a
   device's root that takes away every document outside the trash, or nearly all, waits for the owner, who takes it
   or keeps the library (`/ui/api/root/held`, or the `root` commands, which also list the roots and bring one back).
