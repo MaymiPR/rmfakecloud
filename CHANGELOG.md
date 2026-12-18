@@ -682,6 +682,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - Integrations with an address (WebDAV, FTP, a NAS, a webhook, a calendar) reach this server's own network only for
   an administrator's account or a host `RM_OUTBOUND_ALLOW` names; each redirect is checked and a request has a total
   time limit.
+- **Share a copy** is for administrators, and for every account when `RM_SHARING` is `all`; the list of accounts to
+  share with is shown only to those who may share.
 - Replies from integrations, calendars and the S3 mirror are read with a size cap as they arrive, and an email, an
   export to an integration and a shared page from the tablet have caps of their own (128 MB, 512 MB, 32 MB).
 

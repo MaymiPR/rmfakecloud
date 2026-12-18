@@ -461,11 +461,19 @@ async fn health(State(app): State<S>) -> String {
     format!("Working, {} clients", app.hub.client_count())
 }
 
+/// A request's path as the log shows it: a sync 1.0 storage path carries its token, which is left out.
+fn logged_path(path: &str) -> String {
+    match path.strip_prefix("/storage/") {
+        Some(rest) if !rest.is_empty() => "/storage/<redacted>".to_string(),
+        _ => path.to_string(),
+    }
+}
+
 /// One log line per request: failures always, everything with LOGLEVEL=debug.
-/// Only the path is logged; query strings carry signatures.
+/// Only the path is logged; query strings carry signatures, and a storage path its token.
 async fn access_log(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let method = req.method().clone();
-    let path = req.uri().path().to_string();
+    let path = logged_path(req.uri().path());
     let agent = req.headers().get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("-").chars().take(60).collect::<String>();
     let started = std::time::Instant::now();
     let resp = next.run(req).await;
@@ -510,6 +518,14 @@ pub fn router(app: S) -> axum::Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_storage_token_is_not_logged() {
+        assert_eq!(logged_path("/storage/eyJhbGciOi.secret.part"), "/storage/<redacted>");
+        assert_eq!(logged_path("/storage/"), "/storage/");
+        assert_eq!(logged_path("/sync/v3/root"), "/sync/v3/root");
+        assert_eq!(logged_path("/ui/api/screenshare/room"), "/ui/api/screenshare/room");
+    }
 
     #[test]
     fn an_old_tablet_token_is_renewed_for_search() {
