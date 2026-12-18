@@ -161,7 +161,11 @@ impl Conn {
     /// Check 2, before the password: the identification was Dropbear's (`Conn::open`) and the host key the pinned
     /// one; here root's login methods are asked with "none", which sends nothing secret.
     pub async fn looks_like_a_remarkable(&mut self) -> Result<(), LinkError> {
-        let said = self.handle.authenticate_none("root").await.map_err(|e| LinkError::Failed(format!("SSH: {e}")))?;
+        // what the device's SSH said is not passed on: one answer, as for no tablet at all
+        let said = self.handle.authenticate_none("root").await.map_err(|e| {
+            tracing::info!("tablet link: the device at the address failed the none login: {e}");
+            LinkError::NoTablet
+        })?;
         let methods = match &said {
             russh::client::AuthResult::Success => Err(()),
             russh::client::AuthResult::Failure { remaining_methods, .. } => Ok(&**remaining_methods),
