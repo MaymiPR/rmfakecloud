@@ -11,6 +11,32 @@ use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use std::io::{Read, Write};
+
+/// The largest blob read as an index to check its schema 3 name; a real index is far smaller.
+const MAX_INDEX_CHECK: u64 = 64 << 20;
+
+/// Whether the file at `path` holds what the blob name `id` says: its SHA-256, or for a schema 3 index the hash of
+/// its rows' hashes. `None` when the name is not a hash (64 lowercase hex), so there is nothing to compare.
+pub fn content_matches(id: &str, path: &Path) -> Result<Option<bool>> {
+    use sha2::Digest;
+    if id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Ok(None);
+    }
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    std::io::copy(&mut f, &mut h)?;
+    if hex::encode(h.finalize()) == id {
+        return Ok(Some(true));
+    }
+    if std::fs::metadata(path)?.len() > MAX_INDEX_CHECK {
+        return Ok(Some(false));
+    }
+    let data = std::fs::read(path)?;
+    Ok(Some(match rmapi::sync::Index::parse(&data) {
+        Ok(mut ix) if ix.schema == rmapi::sync::Schema::V3 => rmapi::sync::index::hash_of_hashes(&mut ix.entries).is_ok_and(|x| x == id),
+        _ => false,
+    }))
+}
 use std::path::{Path, PathBuf};
 
 pub const ROOT_BLOB: &str = "root";
@@ -337,6 +363,12 @@ impl Storage {
         self.remember_crc(uid, id, &p, crc32c::crc32c(data));
         self.mirrored(&p);
         Ok(())
+    }
+
+    /// Whether the blob named `id` is already stored with the content its name says; such a blob is kept, never
+    /// replaced by an upload.
+    pub fn blob_verifies(&self, uid: &str, id: &str) -> bool {
+        self.blob_path(uid, id).is_ok_and(|p| p.is_file() && content_matches(id, &p).unwrap_or(None) == Some(true))
     }
 
     /// Stores a (non root) blob by moving an uploaded temp file in place.

@@ -329,11 +329,12 @@ impl Library {
         let ingredients: Vec<Value> = lines(&plain(s(r, "ingredients")))
             .into_iter()
             .map(|l| match heading(&l) {
-                Some(h) => json!({"heading": true, "qty": "", "text": h}),
+                // "line": the line as Paprika has it, which an edit of it names
+                Some(h) => json!({"heading": true, "qty": "", "text": h, "line": l}),
                 None => {
                     let (qty, rest) = quantity(&l);
                     let (qty, rest) = super::scale::apply(&qty, &rest, factor, units);
-                    json!({"heading": false, "qty": qty, "text": rest})
+                    json!({"heading": false, "qty": qty, "text": rest, "line": l})
                 }
             })
             .collect();
@@ -546,9 +547,24 @@ fn host(url: &str) -> Option<String> {
     (!h.is_empty()).then_some(h)
 }
 
+/// The largest side of a recipe photo that is decoded; a camera's photo is under it.
+const PHOTO_SIDE: u32 = 8192;
+
+/// A photo decoded within limits: one that says it is larger than [`PHOTO_SIDE`] on a side, or needs more memory
+/// than an image of that size, is refused with [`image::ImageError::Limits`] before anything is allocated for it.
+fn decode_photo(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(PHOTO_SIDE);
+    limits.max_image_height = Some(PHOTO_SIDE);
+    limits.max_alloc = Some(PHOTO_SIDE as u64 * PHOTO_SIDE as u64 * 4);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    reader.limits(limits);
+    reader.decode()
+}
+
 /// A photo as greyscale PNGs, one per size in `SIZES`, the longer side at most that many pixels.
 pub fn grey_pngs(bytes: &[u8]) -> anyhow::Result<Vec<(&'static str, Vec<u8>)>> {
-    let img = image::load_from_memory(bytes)?;
+    let img = decode_photo(bytes)?;
     let mut out = Vec::new();
     for (name, side) in SIZES {
         let small = if img.width() > side || img.height() > side { img.resize(side, side, image::imageops::FilterType::Triangle) } else { img.clone() };
@@ -560,9 +576,44 @@ pub fn grey_pngs(bytes: &[u8]) -> anyhow::Result<Vec<(&'static str, Vec<u8>)>> {
     Ok(out)
 }
 
+/// A PNG whose header says it is `side` pixels a side, its checksum right: what a photo that is too large looks
+/// like before it is decoded.
+#[cfg(test)]
+pub(crate) fn png_claiming(side: u32) -> Vec<u8> {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &b in data {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    }
+    let mut png = Vec::new();
+    image::DynamicImage::new_luma8(64, 48).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    png[16..20].copy_from_slice(&side.to_be_bytes());
+    png[20..24].copy_from_slice(&side.to_be_bytes());
+    let crc = crc32(&png[12..29]);
+    png[29..33].copy_from_slice(&crc.to_be_bytes());
+    png
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_photo_that_says_it_is_huge_is_refused_before_it_is_decoded() {
+        for side in [9_000u32, 100_000] {
+            let e = grey_pngs(&png_claiming(side)).unwrap_err();
+            assert!(matches!(e.downcast_ref::<image::ImageError>(), Some(image::ImageError::Limits(_))), "{side}: {e}");
+        }
+        let mut fine = Vec::new();
+        image::DynamicImage::new_luma8(64, 48).write_to(&mut std::io::Cursor::new(&mut fine), image::ImageFormat::Png).unwrap();
+        assert!(grey_pngs(&fine).is_ok(), "a photo within the limit decodes");
+        assert!(grey_pngs(b"not an image").is_err());
+    }
 
     #[test]
     fn markup_is_stripped_for_the_reader() {
@@ -635,7 +686,7 @@ mod tests {
         assert_eq!(d["source"], "example.com");
         assert_eq!(d["cookbook"], "My Cookbook");
         assert_eq!(d["categories"], json!(["Pies"]));
-        assert_eq!(d["ingredients"], json!([{"heading": true, "qty": "", "text": "For the crust"}, {"heading": false, "qty": "1 1/4", "text": "cup flour"}, {"heading": false, "qty": "2", "text": "eggs, beaten"}]));
+        assert_eq!(d["ingredients"], json!([{"heading": true, "qty": "", "text": "For the crust", "line": "For the crust:"}, {"heading": false, "qty": "1 1/4", "text": "cup flour", "line": "1 1/4 cup flour"}, {"heading": false, "qty": "2", "text": "eggs, beaten", "line": "2 eggs, beaten"}]));
         assert_eq!(d["steps"][0], json!({"heading": false, "text": "Mix.", "pieces": [{"text": "Mix."}], "uses": []}));
         assert_eq!(d["steps"][1]["pieces"], json!([{"text": "Bake "}, {"text": "30 minutes", "seconds": 1800, "upto": 0}, {"text": "."}]));
         assert_eq!(lib.mark("R1", Some(1), None).unwrap(), json!({"crossed": [1], "step": null}));

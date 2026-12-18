@@ -758,6 +758,24 @@ async fn store_upload(app: &S, uid: &str, blob_id: &str, headers: &HeaderMap, bo
             return Err((StatusCode::BAD_REQUEST, format!("Provided CRC32C \"{e}\" doesn't match calculated CRC32C \"{a}\".")).into_response());
         }
     }
+    // a blob is what its name says; one already stored that is keeps its place
+    match crate::storage::blob::content_matches(blob_id, &tmp) {
+        Ok(Some(false)) => {
+            let _ = std::fs::remove_file(&tmp);
+            tracing::warn!("blob {blob_id}: the upload's content does not match its name; refused");
+            return Err((StatusCode::BAD_REQUEST, "the content does not match the blob's name").into_response());
+        }
+        Ok(None) => tracing::debug!("blob {blob_id}: the name is not a content hash, stored as it is"),
+        Ok(Some(true)) => {}
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err500(e));
+        }
+    }
+    if app.st.blob_verifies(uid, blob_id) {
+        let _ = std::fs::remove_file(&tmp);
+        return Ok(1);
+    }
     app.st.store_blob_file_crc(uid, blob_id, &tmp, Some(crc)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         err500(e)
@@ -1656,7 +1674,7 @@ mod tests {
     async fn an_upload_is_checked_against_its_crc() {
         let (dir, st) = crate::storage::testutil::storage();
         let app = super::super::App::new(st.cfg.clone()).unwrap();
-        let id = "ab".repeat(32);
+        let id = rmapi::sync::index::sha256_hex(b"data");
         let with = |crc: &str| {
             let mut h = HeaderMap::new();
             h.insert(GCP_HASH_HEADER, HeaderValue::from_str(crc).unwrap());
@@ -1672,8 +1690,80 @@ mod tests {
         store_upload(&app, "u", &id, &right, Body::from("data"), 0).await.unwrap();
         assert_eq!(app.st.read_blob("u", &id).unwrap(), b"data");
         assert!(std::fs::read_to_string(app.st.user_path("u").unwrap().join(".crc32c")).unwrap().contains(&id));
-        store_upload(&app, "u", &"cd".repeat(32), &HeaderMap::new(), Body::from("more"), 0).await.unwrap();
+        store_upload(&app, "u", &rmapi::sync::index::sha256_hex(b"more"), &HeaderMap::new(), Body::from("more"), 0).await.unwrap();
         drop(dir);
+    }
+
+    /// A blob is what its name says: its SHA-256, or a schema 3 index's hash of hashes. Other content is refused,
+    /// and a blob that is what its name says is never replaced.
+    #[tokio::test]
+    async fn a_blob_is_what_its_name_says() {
+        use rmapi::sync::index::{hash_of_hashes, sha256_hex};
+        let (dir, st) = crate::storage::testutil::storage();
+        let app = super::super::App::new(st.cfg.clone()).unwrap();
+        let none = HeaderMap::new();
+        let id = sha256_hex(b"page");
+        let resp = store_upload(&app, "u", &id, &none, Body::from("other"), 0).await.unwrap_err();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert!(!app.st.blob_exists("u", &id));
+        store_upload(&app, "u", &id, &none, Body::from("page"), 0).await.unwrap();
+        // a schema 3 index is named by its rows' hashes; another index with the same hashes keeps the first
+        let index = format!("3\n{id}:0:doc.content:0:4\n");
+        let mut rows = rmapi::sync::Index::parse(index.as_bytes()).unwrap().entries;
+        let named = hash_of_hashes(&mut rows).unwrap();
+        store_upload(&app, "u", &named, &none, Body::from(index.clone()), 0).await.unwrap();
+        let same_hashes = format!("3\n{id}:0:doc.pdf:0:4\n");
+        store_upload(&app, "u", &named, &none, Body::from(same_hashes), 0).await.unwrap();
+        assert_eq!(app.st.read_blob("u", &named).unwrap(), index.as_bytes());
+        // a blob stored before this check, damaged, gives way to the right content
+        app.st.store_blob("u", &sha256_hex(b"fix"), b"broken").unwrap();
+        store_upload(&app, "u", &sha256_hex(b"fix"), &none, Body::from("fix"), 0).await.unwrap();
+        assert_eq!(app.st.read_blob("u", &sha256_hex(b"fix")).unwrap(), b"fix");
+        // a name that is not a hash has nothing to compare
+        store_upload(&app, "u", "doc", &none, Body::from("anything"), 0).await.unwrap();
+        drop(dir);
+    }
+
+    /// Blobs shaped as a tablet uploads them (pages, metadata, a PDF, schema 3 document and root indexes named by
+    /// their rows' hashes, a schema 4 index named by its bytes, an empty library) are taken; a changed one is not.
+    #[tokio::test]
+    async fn blobs_shaped_as_a_tablet_sends_them_are_taken() {
+        use crate::storage::blob::content_matches;
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/blobs");
+        let (dir, st) = crate::storage::testutil::storage();
+        let app = super::super::App::new(st.cfg.clone()).unwrap();
+        let (mut by_rows, mut by_bytes) = (0, 0);
+        for f in std::fs::read_dir(&fixtures).unwrap() {
+            let path = f.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_string();
+            let data = std::fs::read(&path).unwrap();
+            assert_eq!(content_matches(&name, &path).unwrap(), Some(true), "{name}");
+            if rmapi::sync::index::sha256_hex(&data) == name { by_bytes += 1 } else { by_rows += 1 }
+            // through the upload, with the crc the tablet sends beside it
+            let mut h = HeaderMap::new();
+            h.insert(GCP_HASH_HEADER, HeaderValue::from_str(&format!("crc32c={}", crc32c_b64(&data))).unwrap());
+            store_upload(&app, "u", &name, &h, Body::from(data.clone()), 0).await.unwrap();
+            assert_eq!(app.st.read_blob("u", &name).unwrap(), data);
+            // the same name over other bytes is refused, and the stored blob stays
+            let other = match rmapi::sync::Index::parse(&data) {
+                // an index: the first character of its last row's hash changes
+                Ok(ix) if !ix.entries.is_empty() => {
+                    let mut o = data.clone();
+                    let i = o[..o.len() - 1].iter().rposition(|b| *b == b'\n').unwrap() + 1;
+                    o[i] = if o[i] == b'0' { b'1' } else { b'0' };
+                    o
+                }
+                // an empty index gains a row
+                Ok(_) => [data.as_slice(), format!("{name}:0:x:0:1\n").as_bytes()].concat(),
+                Err(_) => [data.as_slice(), b"\n"].concat(),
+            };
+            let tmp = dir.path().join("changed");
+            std::fs::write(&tmp, &other).unwrap();
+            assert_eq!(content_matches(&name, &tmp).unwrap(), Some(false), "{name} changed");
+            assert_eq!(store_upload(&app, "u", &name, &HeaderMap::new(), Body::from(other), 0).await.unwrap_err().status(), StatusCode::BAD_REQUEST);
+            assert_eq!(app.st.read_blob("u", &name).unwrap(), data);
+        }
+        assert!(by_rows >= 4 && by_bytes >= 10, "{by_rows} named by rows, {by_bytes} by bytes");
     }
 
     #[test]

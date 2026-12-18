@@ -22,6 +22,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}", delete(unlink))
         .route("/ui/api/tablets/{device}/probe", post(probe))
         .route("/ui/api/tablets/{device}/link", post(link))
+        .route("/ui/api/tablets/{device}/relink", post(relink))
         .route("/ui/api/tablets/{device}/check", post(check))
         .route("/ui/api/tablets/{device}/actions/{action}", get(plan).post(act))
         .route("/ui/api/tablets/{device}/config", get(conf_read).put(conf_set))
@@ -157,8 +158,8 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
         "fontsFetched": !i.fonts_software.is_empty(),
         "device": device, "address": i.address, "linked": i.linked, "linkedAt": i.linked_at, "version": i.version,
         "fingerprint": fingerprint(&i.host_key),
-        // the root password is offered over USB only
-        "usb": super::over_usb(&i.address),
+        // the root password is offered over USB only, from a server cabled to the tablet
+        "usb": super::over_usb(&i.address) && super::usb_network(),
         "product": crate::product::name("remarkable", device, &i.board),
         // made before pairing: it waits for Pair
         "unpaired": unpaired(device),
@@ -223,9 +224,11 @@ fn own_device(app: &S, admin: &Admin, device: &str) -> Result<(), Response> {
     }
 }
 
-/// The command to paste, when the key cannot be put on the tablet with the password.
+/// The command to paste, when the key cannot be put on the tablet with the password: with the one-time code a new
+/// link proves itself with, or, for a tablet linked before whose host key is pinned, without one.
 fn paste(app: &S, device: &str) -> Option<String> {
-    let proof = app.links.info(device).map(|i| i.proof).filter(|p| !p.is_empty())?;
+    let info = app.links.info(device)?;
+    let proof = if info.linked && !info.host_key.is_empty() { info.proof } else { Some(info.proof).filter(|p| !p.is_empty())? };
     app.links.key_line(device).ok().map(|line| paste_command(&app.links.tag_id(device), &line, &proof))
 }
 
@@ -278,6 +281,24 @@ async fn probe(State(app): State<S>, admin: Admin, Path(device): Path<String>, J
     }
 }
 
+/// Link again for a linked tablet: the link's own key, no password. An older dispatcher that cannot take a new one
+/// gets the command to paste once.
+async fn relink(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.relink(&device).await {
+        Ok(info) => {
+            audit(&admin, "link again", &device, &format!("with the link's key, software {}", info.version));
+            Json(info_of(&app, &device, &info)).into_response()
+        }
+        Err(e) => {
+            audit(&admin, "link again", &device, &e.to_string());
+            failed(&e, if matches!(e, LinkError::Outdated) { paste(&app, &device) } else { None })
+        }
+    }
+}
+
 #[derive(Deserialize, Default)]
 struct LinkForm {
     #[serde(default)]
@@ -287,12 +308,17 @@ struct LinkForm {
 /// Whether the password reaches the server privately: over HTTPS, or from a private network (the LAN, or a VPN
 /// such as Tailscale).
 fn private_origin(app: &S, addr: &SocketAddr, headers: &HeaderMap) -> bool {
-    let forwarded_https = app.cfg.trust_proxy
-        && headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).is_some_and(|p| p.split(',').next().map(str::trim) == Some("https"));
-    if app.cfg.tls_cert.is_some() || forwarded_https {
+    if app.cfg.tls_cert.is_some() || forwarded_https(&app.cfg, addr, headers) {
         return true;
     }
     crate::api::ui::client_ip(app, addr, headers).parse::<IpAddr>().is_ok_and(private)
+}
+
+/// Whether a proxy in front says the page came over HTTPS: only a proxy this server trusts (`RM_TRUSTED_PROXIES`)
+/// is believed, as anyone else can send the header.
+fn forwarded_https(cfg: &crate::config::Config, addr: &SocketAddr, headers: &HeaderMap) -> bool {
+    cfg.is_trusted_proxy(addr.ip())
+        && headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).is_some_and(|p| p.split(',').next().map(str::trim) == Some("https"))
 }
 
 /// Links with the root password, used once. The body is read here, not by the usual JSON reader, so no parse error
@@ -952,6 +978,23 @@ mod tests {
         i.version = "3.30.0.1".into();
         assert_eq!(info_json("RM03B0000000000", &i)["fits"].as_bool(), Some(false), "the patches are not for this software");
         assert_eq!((v["templatesFetched"].as_bool(), v["fontsFetched"].as_bool()), (Some(true), Some(false)));
+    }
+
+    #[test]
+    fn only_a_trusted_proxy_says_the_page_came_over_https() {
+        let mut cfg = crate::config::Config::for_tests();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-proto", "https".parse().unwrap());
+        let proxy: SocketAddr = "192.0.2.10:40000".parse().unwrap();
+        let other: SocketAddr = "198.51.100.7:40000".parse().unwrap();
+        assert!(!forwarded_https(&cfg, &proxy, &headers), "no proxy trusted");
+        cfg.trust_proxy = true;
+        assert!(!forwarded_https(&cfg, &proxy, &headers), "trust on, but this proxy is not listed");
+        cfg.trusted_proxies = vec![("192.0.2.0".parse().unwrap(), 24)];
+        assert!(forwarded_https(&cfg, &proxy, &headers));
+        assert!(!forwarded_https(&cfg, &other, &headers), "a client that sends the header itself");
+        headers.insert("x-forwarded-proto", "http".parse().unwrap());
+        assert!(!forwarded_https(&cfg, &proxy, &headers));
     }
 
     #[test]

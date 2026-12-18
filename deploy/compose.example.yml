@@ -2,10 +2,20 @@
 # then run: docker compose up -d. docs/INSTALL.md describes every step.
 services:
   rmfakecloud:
-    image: ghcr.io/maymipr/rmfakecloud-rs:latest
+    # a version (or a digest) you chose: latest changes under you with every change to the project
+    image: ghcr.io/maymipr/rmfakecloud-rs:CHANGE_ME
     container_name: rmfakecloud
     restart: unless-stopped
     env_file: .env
+    # the image's own user; ./data belongs to it (docs/INSTALL.md, Step 1)
+    user: "65532:65532"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    # a request that needs too much memory ends this container, not the machine
+    mem_limit: 1g
     ports:
       # the web ui, the sync api and the notifications, on this machine only: put an HTTPS reverse proxy on the same
       # machine in front of it. A proxy elsewhere needs the address it reaches this one at in place of 127.0.0.1.
@@ -15,3 +25,13 @@ services:
     volumes:
       # everything the server keeps: accounts, documents, history
       - ./data:/data
+    healthcheck:
+      test: ["CMD", "/rmfakecloud-rs", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
