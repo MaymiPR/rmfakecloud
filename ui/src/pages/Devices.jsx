@@ -88,9 +88,14 @@ function Way({ name, desc, open, onToggle, children }) {
 function SetupCommands({ code }) {
   const [tablet, setTablet, at] = useTablet();
   const script = "/home/root/homecloud-setup.sh";
+  // the script runs as root on the reMarkable only when it is the one this server serves: its sha256 is checked there
+  const [sum, setSum] = useState("");
+  useEffect(() => {
+    apiService.setupSum().then((s) => setSum(s.sha256 || "")).catch(() => setSum(""));
+  }, []);
   const setup = [
     `scp homecloud-setup.sh ${at}:${script}`,
-    `ssh -t ${at} sh ${script} ${code || "CODE"}`,
+    `ssh -t ${at} "echo '${sum || "SHA256"}  ${script}' | sha256sum -c && sh ${script} ${code || "CODE"}"`,
   ].join("\n");
   const repair = `ssh -t ${at} sh ${script} --repair`;
   return (
@@ -101,10 +106,11 @@ function SetupCommands({ code }) {
         <small>{TERMINAL_WHERE}</small>
         <span className="way-buttons">
           <a className="btn small" href="/tablet/setup.sh" download="homecloud-setup.sh"><Icon name="download" />homecloud-setup.sh</a>
-          <button type="button" className="btn small" disabled={!code} onClick={() => copy(setup)}>Copy</button>
+          <button type="button" className="btn small" disabled={!code || !sum} onClick={() => copy(setup)}>Copy</button>
         </span>
       </div>
       <pre className="way-command" aria-label="Commands to add a tablet">{setup}</pre>
+      <small className="way-note">The reMarkable checks the script&apos;s sha256 before it runs it: {sum || "being read"}.</small>
       <div className="way-head">
         <small>After an update undid the cloud proxy:</small>
         <span className="way-buttons"><button type="button" className="btn small" onClick={() => copy(repair)}>Copy</button></span>
