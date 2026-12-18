@@ -1436,13 +1436,18 @@ with sync_playwright() as p:
             upd["available"] = "1.2.0"
         r.fulfill(status=200, content_type="application/json", body=json.dumps(upd))
     page.route("**/ui/api/admin/updates**", answer_updates)
+    # the update check has a tab of its own, before Server log
     page.goto(base + "/admin")
+    tabs = page.get_by_role("tab").all_inner_texts()
+    check(tabs == ["Users", "Fonts and templates", "Updates", "Server log"] and page.get_by_text("Version 1.1.0").count() == 0, "Users and server has four tabs, and the update check is not above them: %s" % tabs)
+    page.get_by_role("tab", name="Updates").click()
     page.get_by_text("Version 1.1.0").wait_for(timeout=15000)
     updates = page.locator(".ob-group", has_text="Updates")
     check(page.locator(".server-update").count() == 0 and updates.locator("pre").count() == 0, "no update: no sidebar line and no commands")
     updates.get_by_role("button", name="Check for updates").click()
     updates.get_by_text("Update available: 1.2.0").wait_for(timeout=15000)
     page.locator(".server-update", has_text="Update available: 1.2.0").wait_for(timeout=15000)
+    check(page.locator(".server-update").get_attribute("href").endswith("/admin#updates"), "the sidebar's line opens the Updates tab")
     check(updates.get_by_label("Commands to update").inner_text() == "docker compose pull\ndocker compose up -d", "an update shows the two commands to run on the host")
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     updates.get_by_role("button", name="Copy").click()
@@ -1454,6 +1459,8 @@ with sync_playwright() as p:
     page.unroute("**/ui/api/admin/updates**")
     # the server's own answer again: nothing checked here, so no update and no commands on the page
     page.reload()
+    check(page.get_by_role("tab", name="Updates").get_attribute("aria-selected") == "true", "a reload stays on the tab the address names")
+    page.get_by_role("tab", name="Users").click()
     page.wait_for_selector("tr:has-text('test')", timeout=15000)
     check(True, "admin page lists the user")
     page.get_by_role("button", name="Add user").click()

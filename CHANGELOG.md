@@ -242,6 +242,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Improved
 
+- **Updates** is a tab of its own under **Users and server**, before **Server log**, in place of the box above the
+  tabs. The sidebar's **Update available** line opens it, and the address keeps the tab through a reload.
 - **Fonts and templates** is one tab under **Users and server**: they serve every tablet and account, so they are
   fetched there from a linked tablet (chosen when several are linked) or added by hand, in place of the two tabs
   **Page templates** and **Fonts**.
