@@ -698,6 +698,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - A page the tablet shares to a messaging integration is decoded within size and memory limits.
 - Removing a device drops the tablet link's Home cloud token only for a device of the account, and a pairing that
   names another account's device leaves that device's tablet link as it is.
+- A root must be a stored root index. A missing root comes back from its history instead of an empty one, and a
+  device's root that takes away every document outside the trash, or nearly all, waits for the owner, who takes it
+  or keeps the library (`/ui/api/root/held`, or the `root` commands, which also list the roots and bring one back).
 - rmapi-rs at 979115c: its index writer refuses bad rows, a missing root no longer empties a cached library, and
   typed text is drawn with `skrifa` in place of `ttf-parser`.
 

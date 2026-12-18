@@ -123,6 +123,67 @@ fn set_user(st: &Storage, args: &[String]) -> i32 {
     }
 }
 
+/// `root history USER`, `root rollback USER GENERATION`, `root allow USER`: the roots an account had, and a way back
+/// to one of them or on to the root a device sent that waits for the owner's OK.
+fn root(st: &Storage, args: &[String], out: &mut dyn std::io::Write) -> i32 {
+    let fail = |e: &dyn std::fmt::Display| {
+        tracing::error!("{e}");
+        1
+    };
+    let usage = || {
+        tracing::error!("usage: root history USER | root rollback USER GENERATION | root allow USER");
+        2
+    };
+    let (Some(cmd), Some(uid)) = (args.first(), args.get(1)) else { return usage() };
+    let uid = uid.as_str();
+    if st.get_user(uid).is_err() {
+        return fail(&format!("no user {uid}"));
+    }
+    match cmd.as_str() {
+        "history" => {
+            let history = match st.root_history(uid) {
+                Ok(h) => h,
+                Err(e) => return fail(&e),
+            };
+            let (current, _) = st.read_root(uid).unwrap_or_default();
+            for l in &history {
+                let docs = st.root_documents(uid, &l.hash).map(|n| format!("{n} documents")).unwrap_or_else(|_| "not stored".into());
+                let mark = if l.hash == current && history.iter().rev().find(|h| h.hash == current).is_some_and(|h| h.generation == l.generation) { "  current" } else { "" };
+                let _ = writeln!(out, "{}\t{}\t{}\t{docs}{mark}", l.generation, l.time, l.hash);
+            }
+            if let Ok(Some((hash, before, after, time))) = st.held_root(uid) {
+                let _ = writeln!(out, "held\t{time}\t{hash}\t{after} of {before} documents, waits for `root allow {uid}`");
+            }
+            0
+        }
+        "rollback" => {
+            let Some(generation) = args.get(2).and_then(|g| g.parse::<i64>().ok()) else { return usage() };
+            let Some(line) = st.root_history(uid).unwrap_or_default().into_iter().find(|l| l.generation == generation) else {
+                return fail(&format!("{uid} has no root of generation {generation}"));
+            };
+            match st.root_documents(uid, &line.hash).and_then(|n| st.set_root(uid, &line.hash).map(|g| (n, g))) {
+                Ok((n, g)) => {
+                    let _ = writeln!(out, "{uid} is back at the root of generation {generation} ({n} documents), now generation {g}");
+                    0
+                }
+                Err(e) => fail(&e),
+            }
+        }
+        "allow" => match st.held_root(uid) {
+            Ok(Some((hash, before, after, _))) => match st.set_root(uid, &hash) {
+                Ok(g) => {
+                    let _ = writeln!(out, "{uid}: the held root ({after} of {before} documents) is the root, generation {g}");
+                    0
+                }
+                Err(e) => fail(&e),
+            },
+            Ok(None) => fail(&format!("{uid} has no held root")),
+            Err(e) => fail(&e),
+        },
+        _ => usage(),
+    }
+}
+
 /// Runs a cli command; returns the process exit code.
 pub fn handle(cfg: &Arc<Config>, args: &[String]) -> i32 {
     let st = match Storage::new(cfg.clone()) {
@@ -173,6 +234,7 @@ pub fn handle(cfg: &Arc<Config>, args: &[String]) -> i32 {
                 }
             }
         }
+        "root" => root(&st, &args[1..], &mut std::io::stdout()),
         other => {
             tracing::warn!("unknown command: {other}");
             2
@@ -207,5 +269,27 @@ mod tests {
         assert_eq!(set_user(&st, &args("-u carol -a -s=false")), 0);
         let u = st.get_user("carol").unwrap();
         assert!(!u.sync15 && u.is_admin && u.check_password("one").unwrap(), "password kept when -p is absent");
+    }
+
+    #[test]
+    fn roots_are_listed_and_brought_back() {
+        let (_d, st) = crate::storage::testutil::storage();
+        assert_eq!(set_user(&st, &args("-u dora -p one")), 0);
+        st.create_empty_root("dora").unwrap();
+        let tmp = st.temp_path("dora").unwrap();
+        std::fs::write(&tmp, b"%PDF").unwrap();
+        st.create_blob_document("dora", "a.pdf", "", &tmp).unwrap();
+        let mut out = Vec::new();
+        assert_eq!(root(&st, &args("history dora"), &mut out), 0);
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.lines().count() == 2 && text.contains("0 documents") && text.contains("1 documents  current"), "{text}");
+        let mut out = Vec::new();
+        assert_eq!(root(&st, &args("rollback dora 1"), &mut out), 0);
+        assert!(String::from_utf8(out).unwrap().contains("generation 1 (0 documents), now generation 3"));
+        assert!(st.cached_tree("dora").unwrap().docs.is_empty());
+        assert_eq!(root(&st, &args("allow dora"), &mut Vec::new()), 1, "nothing is held");
+        assert_eq!(root(&st, &args("rollback dora 9"), &mut Vec::new()), 1);
+        assert_eq!(root(&st, &args("history nobody"), &mut Vec::new()), 1);
+        assert_eq!(root(&st, &args("history"), &mut Vec::new()), 2);
     }
 }
