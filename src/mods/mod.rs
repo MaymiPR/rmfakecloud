@@ -164,6 +164,12 @@ impl Manager {
 
     async fn fetch(&self, arch: &str) -> Result<usize, String> {
         let (bytes, packages) = index::fetch(&self.base, arch, (&self.key.0, &self.key.1)).await?;
+        if let Some(kept) = self.packages(arch) {
+            if let Some(why) = index::older_than(&packages, &kept) {
+                tracing::warn!("package manager: {arch}: {why}; the kept one is used");
+                return Err(why);
+            }
+        }
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         crate::storage::write_atomic(&self.index_file(arch), &bytes).map_err(|e| e.to_string())?;
         let n = packages.len();
@@ -298,8 +304,14 @@ impl Manager {
         if !s.present {
             return Err("Vellum is not installed on the tablet".into());
         }
-        let p = self.packages_or_fetch(tablet::apk_arch(&s.arch)).await?;
+        // the index as Vellum serves it now, as the tablet's own update reads it next: the plan is made from the same
+        let arch = tablet::apk_arch(&s.arch);
+        let fresh = self.fetch(arch).await;
+        let p = self.packages_or_fetch(arch).await?;
         let mut plan = Self::plan_for(&p, &s, verb, name)?;
+        if let Err(e) = fresh {
+            plan.notes.push(format!("Vellum's index could not be read again ({e}): planned from the copy read before"));
+        }
         if !s.osver.is_empty() && s.osver != s.os && verb != "remove" {
             plan.notes.push(format!("Vellum was set up for software {}; the tablet runs {}: Vellum takes the new one first", s.osver, s.os));
         }

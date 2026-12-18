@@ -328,7 +328,7 @@ fn manager(fake: Arc<Fake>) -> (Arc<Manager>, tempdir::Dir) {
         Box::pin(async move { Ok::<_, LinkError>(fake.answer(action, &arg)) })
     });
     // an address that answers nothing: the index kept here is the one used
-    let m = Manager::with_index(&dir.0, runner, "http://192.0.2.1:9", ("test.rsa.pub", TEST_KEY));
+    let m = Manager::with_index(&dir.0, runner, "http://127.0.0.1:9", ("test.rsa.pub", TEST_KEY));
     (m, dir)
 }
 
@@ -411,7 +411,7 @@ async fn an_upgrade_runs_and_a_failure_says_why() {
     let dir = tempdir::Dir::new();
     std::fs::create_dir_all(dir.0.join("mods")).unwrap();
     std::fs::write(dir.0.join("mods/APKINDEX-aarch64.tar.gz"), SIGNED).unwrap();
-    let m = Manager::with_index(&dir.0, failing, "http://192.0.2.1:9", ("test.rsa.pub", TEST_KEY));
+    let m = Manager::with_index(&dir.0, failing, "http://127.0.0.1:9", ("test.rsa.pub", TEST_KEY));
     let r = m.act("dev1", "add", "xovi").await.unwrap();
     assert_eq!(r["ok"], false);
     assert_eq!(r["error"], "Vellum could not install xovi (exit 1)");
@@ -437,10 +437,31 @@ fn settings_are_kept() {
         s.auto_check = true;
     })
     .unwrap();
-    let again = Manager::with_index(&dir.0, m.runner.clone(), "http://192.0.2.1:9", ("test.rsa.pub", TEST_KEY));
+    let again = Manager::with_index(&dir.0, m.runner.clone(), "http://127.0.0.1:9", ("test.rsa.pub", TEST_KEY));
     assert!(again.settings().added && again.settings().auto_check);
     // the kept index is verified again as it is read; one that does not verify is not used
     std::fs::write(dir.0.join("mods/APKINDEX-aarch64.tar.gz"), b"changed").unwrap();
-    let again = Manager::with_index(&dir.0, m.runner.clone(), "http://192.0.2.1:9", ("test.rsa.pub", TEST_KEY));
+    let again = Manager::with_index(&dir.0, m.runner.clone(), "http://127.0.0.1:9", ("test.rsa.pub", TEST_KEY));
     assert!(again.packages("aarch64").is_none());
+}
+
+#[test]
+fn an_older_index_is_not_taken() {
+    let kept = index::parse(TEXT);
+    assert!(kept.iter().all(|p| p.built > 0), "the build times are read");
+    assert_eq!(index::older_than(&kept, &kept), None);
+    // built earlier than what was read before: a replay
+    let earlier: Vec<_> = kept.iter().cloned().map(|mut p| { p.built -= 1_000_000; p }).collect();
+    assert!(index::older_than(&earlier, &kept).is_some());
+    // the same build times, but a package's newest version gone back
+    let mut downgraded = kept.clone();
+    let name = downgraded[0].name.clone();
+    for p in downgraded.iter_mut().filter(|p| p.name == name) {
+        p.version = "0.0.1-r0".into();
+    }
+    assert!(index::older_than(&downgraded, &kept).unwrap().contains(&name));
+    // a newer index with a package more, or one fewer, is taken
+    let mut newer = kept.clone();
+    newer.retain(|p| p.name != name);
+    assert_eq!(index::older_than(&newer, &kept), None);
 }

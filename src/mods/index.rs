@@ -52,6 +52,26 @@ pub struct Package {
     pub provides: Vec<Dep>,
     /// installed by itself when all of these are (`i:`)
     pub install_if: Vec<Dep>,
+    /// when it was built (`t:`, seconds since 1970)
+    pub built: u64,
+}
+
+/// Whether `new` is an older index than `kept`: built before it, or with an older newest version of a package that
+/// `kept` has. A signed index that is older is a replay of one Vellum published before, and is not taken.
+pub fn older_than(new: &[Package], kept: &[Package]) -> Option<String> {
+    let newest_build = |ps: &[Package]| ps.iter().map(|p| p.built).max().unwrap_or(0);
+    if newest_build(new) < newest_build(kept) {
+        return Some("the index Vellum served is older than the one read before".into());
+    }
+    let newest = |ps: &[Package], name: &str| ps.iter().filter(|p| p.name == name).map(|p| p.version.as_str()).max_by(|a, b| super::version::compare(a, b)).map(str::to_string);
+    for p in kept {
+        if let Some(n) = newest(new, &p.name) {
+            if super::version::compare(&n, &p.version) == std::cmp::Ordering::Less {
+                return Some(format!("the index Vellum served has {} {n}, older than the {} read before", p.name, p.version));
+            }
+        }
+    }
+    None
 }
 
 /// Reads the text of `APKINDEX`: records separated by an empty line, one `X:value` per line.
@@ -70,6 +90,7 @@ pub fn parse(text: &str) -> Vec<Package> {
             depends: Vec::new(),
             provides: Vec::new(),
             install_if: Vec::new(),
+            built: 0,
         };
         for line in record.lines() {
             let Some((k, v)) = line.split_once(':') else { continue };
@@ -85,6 +106,7 @@ pub fn parse(text: &str) -> Vec<Package> {
                 "D" => p.depends = deps(v),
                 "p" => p.provides = deps(v),
                 "i" => p.install_if = deps(v),
+                "t" => p.built = v.parse().unwrap_or(0),
                 _ => {}
             }
         }

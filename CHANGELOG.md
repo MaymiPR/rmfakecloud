@@ -242,6 +242,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Improved
 
+- **Package manager:** each plan reads Vellum's package list again, and a list older than the one read before is
+  not taken.
+
 - **The signing key:** the server does not start when `JWT_SECRET_KEY` is the example's `CHANGE_ME` or shorter than
   32 bytes, and says how to make one; the Helm chart needs a key too. Without `JWT_SECRET_KEY`, the server makes a key
   once and keeps it in `jwt.key` in the data folder, and never writes it to the log. A server that ran without the

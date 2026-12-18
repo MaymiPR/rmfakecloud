@@ -194,7 +194,7 @@ export default function Mods() {
 
   const settings = (
     <Group heading="Settings">
-      <Toggle label="Check for updates daily" help="Reads Vellum's package list once a day. Nothing about your tablets is sent." checked={o.autoCheck}
+      <Toggle label="Check for updates daily" help="Reads Vellum's package list once a day; each plan reads it again. Nothing about your tablets is sent. Vellum on the tablet checks each package against its own keys." checked={o.autoCheck}
         onChange={(v) => apiService.modsSettings({ autoCheck: v }).then(setO).catch((e) => toast.error(reason(e)))} />
       <Row name="Check now" desc="Reads Vellum's package list again.">
         <button type="button" className="btn small" disabled={checking} onClick={check}>{checking ? "Checking..." : "Check now"}</button>
