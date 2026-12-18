@@ -329,11 +329,12 @@ impl Library {
         let ingredients: Vec<Value> = lines(&plain(s(r, "ingredients")))
             .into_iter()
             .map(|l| match heading(&l) {
-                Some(h) => json!({"heading": true, "qty": "", "text": h}),
+                // "line": the line as Paprika has it, which an edit of it names
+                Some(h) => json!({"heading": true, "qty": "", "text": h, "line": l}),
                 None => {
                     let (qty, rest) = quantity(&l);
                     let (qty, rest) = super::scale::apply(&qty, &rest, factor, units);
-                    json!({"heading": false, "qty": qty, "text": rest})
+                    json!({"heading": false, "qty": qty, "text": rest, "line": l})
                 }
             })
             .collect();
@@ -635,7 +636,7 @@ mod tests {
         assert_eq!(d["source"], "example.com");
         assert_eq!(d["cookbook"], "My Cookbook");
         assert_eq!(d["categories"], json!(["Pies"]));
-        assert_eq!(d["ingredients"], json!([{"heading": true, "qty": "", "text": "For the crust"}, {"heading": false, "qty": "1 1/4", "text": "cup flour"}, {"heading": false, "qty": "2", "text": "eggs, beaten"}]));
+        assert_eq!(d["ingredients"], json!([{"heading": true, "qty": "", "text": "For the crust", "line": "For the crust:"}, {"heading": false, "qty": "1 1/4", "text": "cup flour", "line": "1 1/4 cup flour"}, {"heading": false, "qty": "2", "text": "eggs, beaten", "line": "2 eggs, beaten"}]));
         assert_eq!(d["steps"][0], json!({"heading": false, "text": "Mix.", "pieces": [{"text": "Mix."}], "uses": []}));
         assert_eq!(d["steps"][1]["pieces"], json!([{"text": "Bake "}, {"text": "30 minutes", "seconds": 1800, "upto": 0}, {"text": "."}]));
         assert_eq!(lib.mark("R1", Some(1), None).unwrap(), json!({"crossed": [1], "step": null}));

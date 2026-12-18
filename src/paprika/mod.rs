@@ -974,6 +974,22 @@ async fn connect(State(app): State<S>, web: Web, body: Bytes) -> Response {
 
 async fn disconnect(State(app): State<S>, web: Web) -> Response {
     let m = &app.paprika;
+    // changes made on the reMarkable that Paprika has not taken yet are sent first, never dropped without a word
+    if let Some(r) = m.runner(&web.uid).filter(|r| r.core.lock().unwrap().pending_count() > 0) {
+        let sent = tokio::time::timeout(Duration::from_secs(30), r.flush()).await;
+        let left = r.core.lock().unwrap().pending_count();
+        if left > 0 {
+            let why = match sent {
+                Ok(Err(e)) => e.to_string(),
+                Err(_) => "Paprika did not answer in time".to_string(),
+                Ok(Ok(())) => "they changed again meanwhile".to_string(),
+            };
+            tracing::warn!("paprika ({}): not disconnected, {left} change(s) not sent yet: {why}", web.uid);
+            let (n, are) = if left == 1 { ("1 change", "is") } else { ("", "are") };
+            let n = if n.is_empty() { format!("{left} changes") } else { n.to_string() };
+            return err(StatusCode::CONFLICT, format!("{n} made on the reMarkable {are} not in Paprika yet and could not be sent ({why}). Try again when Paprika answers; if it refuses the login, enter the login again first"));
+        }
+    }
     m.stop(&web.uid);
     let sum = m.config(&web.uid).map(|c| c.token_sha256).unwrap_or_default();
     if let Ok(dir) = m.dir(&web.uid) {

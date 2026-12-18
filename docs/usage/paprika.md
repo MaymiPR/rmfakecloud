@@ -148,7 +148,8 @@ under their aisles and marked with the recipe, and reach Paprika like any other 
 Small edits on the reMarkable change one thing of a recipe at a time:
 
 - its notes, rating, favourite, pin, categories, or prep, cook or total time;
-- one line of its ingredients or one step, where an empty line removes it.
+- one line of its ingredients or one step, where an empty line removes it. The app names the line as the server gave it,
+  and a line that has changed in Paprika since is left alone: the app shows the recipe as it is now.
 
 Pinned recipes form a view of their own, so the reMarkable keeps them at hand while cooking.
 
@@ -157,8 +158,9 @@ It changes the one field, gives the recipe a new hash and saves it back, then te
 directions that hold formatting (HTML) are left to Paprika's own apps. The name, photo and the rest are not edited
 here.
 
-Disconnecting Paprika removes the recipes, photos and timers with the rest. If reading the recipes fails, the lists go on as
-before and the recipes are tried again ten minutes later.
+Disconnecting Paprika first sends the changes from the reMarkable that Paprika has not taken yet. When they cannot be
+sent, it does not disconnect and says why. Otherwise it removes the recipes, photos and timers with the rest. If
+reading the recipes fails, the lists go on as before and the recipes are tried again ten minutes later.
 
 ## Moving from the rMPaprika Server
 
