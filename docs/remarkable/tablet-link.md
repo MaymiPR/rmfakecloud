@@ -281,9 +281,12 @@ The owner's Rust tools take the place of the Go proxy and the shell triple-tap w
 [xovi-tripletap-rs](https://github.com/MaymiPR/xovi-tripletap-rs). The dispatcher knows each by its own files (the
 proxy's `/home/root/rmfakecloud/proxy.yml` beside its program, which the Go installer never writes; triple-tap's
 program `/home/root/xovi-tripletap/xovi-tripletap`, which the shell version does not have) and reads its version from
-its `status` line. Its row says **Installed** at that version with no button, and **Re-apply**, **Pair** and
-**Install triple-tap** are refused there, by the server and again by the dispatcher, so the Go installer and the shell
-triple-tap never replace them. When its status line says `repair=needed` after a software update, the row (for
+its `status` line. Its row says **Installed** at that version with no button, and the Go installer and the shell
+triple-tap never replace them. **Pair** and **Re-apply** keep the Rust proxy and only point it at this server, by its
+own `install` with this server's address: it writes `/etc/hosts`, its service and its certificate, and restarts the
+interface within the start limit. Only a build this server pins (rmfakecloud-proxy-rs 1.0.0) is run that way; another
+build is refused untouched, and the page says to run its `uninstall` on the tablet and Pair again. **Install
+triple-tap** is refused where xovi-tripletap-rs is, by the server and again by the dispatcher. When its status line says `repair=needed` after a software update, the row (for
 triple-tap, **Optional pieces**) says to run the tool's own `repair` on the tablet.
 
 While an update waits, a small dot marks the tablet's row in **Devices** and the integration's entry under

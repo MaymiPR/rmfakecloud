@@ -20,6 +20,7 @@ pub mod home;
 pub mod converter;
 pub mod tripletap;
 pub mod pieces;
+pub mod rstools;
 pub mod qrc;
 mod tar;
 #[cfg(test)]
@@ -41,7 +42,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 63;
+pub const DISPATCHER_VERSION: u32 = 64;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -86,8 +87,9 @@ pub const DISPATCHER_VERSION: u32 = 63;
 /// had and takes an action back that installed another version than planned or left the interface unsettled, and
 /// says Vellum's sources and keys, and 62 checks its key's tag first and every action's words in their exact form
 /// before the lock, so a word it does not take starts no recovery, and 63 runs a whole Vellum action in its own unit
-/// (see [`VELLUM_UNIT_DISPATCHER`]).
-pub const CURRENT_DISPATCHER: u32 = 63;
+/// (see [`VELLUM_UNIT_DISPATCHER`]), and 64 keeps rmfakecloud-proxy-rs where it is and points it at this server (see
+/// [`RS_PROXY_DISPATCHER`]).
+pub const CURRENT_DISPATCHER: u32 = 64;
 
 /// From dispatcher 58 the link moves rMPaprika's AppLoad copy aside (`client-remove rmpaprika/appload`).
 pub const SIDEBAR_ONLY_DISPATCHER: u32 = 58;
@@ -2301,11 +2303,16 @@ impl Links {
                     return Err(LinkError::Refused("it was changed on the tablet: Reinstall replaces it".into()));
                 }
             }
-            // the Go proxy's installer and the shell triple-tap never go over the Rust tool that took their place
+            // the Go proxy's installer and the shell triple-tap never go over the Rust tool that took their place: the
+            // Rust proxy is kept and only pointed at this server, by its own install
+            let mut rust_proxy = false;
             if let (Some(piece), true) = (action.over_rust(), dispatcher >= PIECES_DISPATCHER) {
                 let had = pieces(&mut conn).await?;
-                if let Some(tool) = pieces::rust_tool(&had, piece) {
-                    return Err(LinkError::Refused(format!("the tablet runs {tool}, which this server does not replace with the original")));
+                match pieces::rust_tool(&had, piece) {
+                    Some(pieces::RUST_PROXY) if dispatcher < RS_PROXY_DISPATCHER => return Err(LinkError::Outdated),
+                    Some(pieces::RUST_PROXY) => rust_proxy = true,
+                    Some(tool) => return Err(LinkError::Refused(format!("the tablet runs {tool}, which this server does not replace with the original"))),
+                    None => {}
                 }
             }
             match action {
@@ -2370,7 +2377,7 @@ impl Links {
                     // refused while the interface fails by itself: checked first, so nothing is written for nothing
                     steady(&mut conn).await?;
                     // the installer first: without it the tablet cannot reach this server, so nothing else is written
-                    let delivered = deliver_installer(&mut conn, &info.board).await?;
+                    let delivered = if rust_proxy { false } else { deliver_installer(&mut conn, &info.board).await? };
                     if trying.is_some() {
                         trial_begin(&mut conn).await?;
                     }
@@ -2388,7 +2395,7 @@ impl Links {
                     write_code(&mut conn, &input.code).await?;
                     // a tablet that still holds a device token thinks it is paired: it is disconnected on the tablet first
                     let token = has_token(&mut conn).await;
-                    let mods = proxy(&mut conn, &input.upstream).await?;
+                    let mods = if rust_proxy { rs_proxy(&mut conn, &input.upstream, true).await? } else { proxy(&mut conn, &input.upstream).await? };
                     // tried: the proxy's installer started the interface; it must run with the patches
                     if trying.is_some() {
                         let end = trial_end(&mut conn, "verify").await?;
@@ -2525,7 +2532,7 @@ impl Links {
                 }
                 Action::Reapply => {
                     steady(&mut conn).await?;
-                    let mods = proxy(&mut conn, &input.upstream).await?;
+                    let mods = if rust_proxy { rs_proxy(&mut conn, &input.upstream, false).await? } else { proxy(&mut conn, &input.upstream).await? };
                     Ok(serde_json::json!({ "proxy": true, "mods": mods }))
                 }
                 Action::UpdatesOff | Action::UpdatesOn => {
@@ -2937,6 +2944,35 @@ async fn proxy(conn: &mut Conn, upstream: &str) -> Result<bool, LinkError> {
         _ => Err(LinkError::Failed(format!("the cloud proxy was not installed: {}", out.stderr.trim().trim_start_matches("homecloud-link: ")))),
     }
 }
+
+/// The cloud proxy by rmfakecloud-proxy-rs where it is installed: kept, and pointed at `upstream` by its own install.
+/// It restarts the interface only when the names it resolves or the authorities it trusts changed; `restart_anyway`
+/// starts it again otherwise (Pair, whose patches load at a start). Whether the mods loaded. A build this server does
+/// not pin is refused untouched.
+async fn rs_proxy(conn: &mut Conn, upstream: &str, restart_anyway: bool) -> Result<bool, LinkError> {
+    let out = conn.run(&format!("rs-proxy install {upstream}"), b"").await?;
+    let said = match out.code {
+        Some(0) => out.stdout.trim().strip_prefix("homecloud-link rs-proxy ").map(str::to_string),
+        Some(3) => return Err(LinkError::Failing),
+        Some(5) => return Err(LinkError::Refused(UNKNOWN_RUST_PROXY.into())),
+        _ => None,
+    }
+    .ok_or_else(|| LinkError::Failed(format!("{} did not point at this server: {}", rstools::PROXY.repository, said_err(&out))))?;
+    let Some((_, restarted)) = rstools::result_line(rstools::PROXY.name, said.split(" mods=").next().unwrap_or("")) else {
+        return Err(LinkError::Failed(format!("{} did not say how it went", rstools::PROXY.repository)));
+    };
+    if restarted == "no" && restart_anyway {
+        return restart(conn, "the cloud proxy is set up").await;
+    }
+    let mods = said.split_once(" mods=").map_or("", |(_, m)| m);
+    mods_loaded(mods).map_err(|_| LinkError::Failed("the cloud proxy is set up, but the tablet's mods did not load: restart the interface from this page".into()))
+}
+
+/// The one sentence for a Rust proxy on the tablet that is not a build this server knows.
+pub const UNKNOWN_RUST_PROXY: &str = "the tablet has an rmfakecloud-proxy this server does not know: run `/home/root/rmfakecloud/rmfakecloud-proxy uninstall` on the tablet, then Pair again";
+
+/// The dispatcher that keeps the Rust proxy and points it at this server (`rs-proxy install`).
+pub const RS_PROXY_DISPATCHER: u32 = 64;
 
 /// Whether the tablet's interface still holds a device token; None from a dispatcher older than 5. The token itself
 /// never leaves the tablet.

@@ -60,6 +60,11 @@ struct State {
     /// the pairing code written, and the address the proxy was installed for
     code: String,
     proxy: String,
+    /// rmfakecloud-proxy-rs on the tablet, as `pieces` says its version (empty: not there), whether it is a build the
+    /// dispatcher pins, and whether its install restarts the interface
+    proxyrs: &'static str,
+    proxyrs_unknown: bool,
+    proxyrs_restarts: bool,
     /// the sha256 of the proxy's installer on the tablet, and whether one was written
     installer: String,
     installer_written: bool,
@@ -303,8 +308,27 @@ impl Tablet {
                     self.state.lock().unwrap().code = c.trim_start_matches("code ").to_string();
                     (0, "homecloud-link written /home/root/.config/homecloud/pair-code\n".into(), String::new())
                 }
+                c if c.starts_with("rs-proxy install ") => {
+                    let mut st = self.state.lock().unwrap();
+                    if st.proxyrs.is_empty() {
+                        return (1, String::new(), "homecloud-link: rmfakecloud-proxy-rs is not on the tablet\n".into());
+                    }
+                    if st.proxyrs_unknown {
+                        return (5, String::new(), "homecloud-link: the tablet's rmfakecloud-proxy is not a build this server knows\n".into());
+                    }
+                    if st.failing {
+                        return (3, String::new(), "homecloud-link: the interface is failing by itself\n".into());
+                    }
+                    st.proxy = c.trim_start_matches("rs-proxy install ").to_string();
+                    let restart = if st.proxyrs_restarts { st.restarted += 1; "done" } else { "no" };
+                    let mods = if st.mods.is_empty() { "yes" } else { st.mods };
+                    (0, format!("homecloud-link rs-proxy rmfakecloud-proxy installed upstream={} restart={restart} mods={mods}\n", st.proxy), String::new())
+                }
                 c if c.starts_with("proxy ") => {
                     let mut st = self.state.lock().unwrap();
+                    if !st.proxyrs.is_empty() {
+                        return (5, String::new(), "homecloud-link: rmfakecloud-proxy-rs is on the tablet: the Go proxy does not replace it\n".into());
+                    }
                     if st.failing {
                         return (3, String::new(), "homecloud-link: the interface is failing by itself\n".into());
                     }
@@ -350,6 +374,9 @@ impl Tablet {
                     let homecloud = st.patches.iter().rev().find(|(n, _)| n == "homecloud-3.29.qmd").map_or("none".to_string(), |(_, b)| super::proxy::sha256(b.as_bytes()));
                     let entry = st.clients.iter().rev().find(|(n, _)| n == "rmobsidian/rmobsidian-3.29.qmd").map_or("none".to_string(), |(_, b)| super::proxy::sha256(b));
                     let mut said = format!("homecloud-link pieces homecloud={homecloud} pairing=none rmobsidian={entry} rmpaprika=none sidebar=none installer=none tripletap=none");
+                    if !st.proxyrs.is_empty() {
+                        said += &format!(" proxyrs={} tripletaprs=none", st.proxyrs);
+                    }
                     for (k, v) in &st.hand {
                         said = said.split(' ').map(|w| if w.starts_with(&format!("{k}=")) { format!("{k}={v}") } else { w.to_string() }).collect::<Vec<_>>().join(" ");
                     }
@@ -3298,7 +3325,7 @@ const ACTION_WORDS: &[(&str, u8, u8, &str)] = &[
     ("dispatcher-put", 1, 1, "837fef38dacebf196b0ff012b59c10440f3ff23a2270d7c70b4f01aa6a608535"),
     ("patch", 1, 2, "homecloud-3.29.qmd"), ("code", 1, 1, "abcdefgh"),
     ("installer", 1, 1, "837fef38dacebf196b0ff012b59c10440f3ff23a2270d7c70b4f01aa6a608535"), ("token", 0, 0, ""),
-    ("installed", 0, 0, ""), ("proxy", 1, 1, "http://192.0.2.10:3000"), ("tripletap-file", 2, 2, "main.sh"),
+    ("installed", 0, 0, ""), ("proxy", 1, 1, "http://192.0.2.10:3000"), ("rs-proxy", 1, 2, "install"), ("tripletap-file", 2, 2, "main.sh"),
     ("tripletap", 1, 1, "v1.1.1"), ("tripletap-version", 0, 0, ""), ("client-file", 1, 2, "rmpaprika/config.qml"),
     ("client-remove", 1, 1, "rmobsidian/archive-cloud.svg"), ("converter-remove", 0, 0, ""), ("updates", 1, 1, "on"),
     ("tailnet-ssh", 1, 1, "state"), ("os-state", 0, 0, ""), ("os-check", 1, 1, "2"), ("os-install", 1, 2, "1024"),
@@ -3781,6 +3808,11 @@ fn the_dispatcher_tells_the_rust_tools_from_the_originals_and_never_runs_an_orig
         assert!(!tools.contains("systemctl stop") && !tools.contains("mount"), "{command}: {tools}");
     }
     assert!(!ran.exists(), "the Go installer was run");
+    // the Rust proxy is pointed at the server only when it is a build the dispatcher pins: this stand-in is not one,
+    // so it is refused, untouched and unrun, before the interface is stopped
+    let (code, said, tools) = tablet.run("rmfakecloud-link-test", "rs-proxy install https://cloud.example.com");
+    assert_eq!(code, Some(5), "{said}");
+    assert!(!tools.contains("systemctl stop") && !tools.contains("mount"), "{tools}");
     let after = tablet.listing();
     assert_eq!(after.iter().filter(|e| !e.0.starts_with("run/")).collect::<Vec<_>>(), before.iter().filter(|e| !e.0.starts_with("run/")).collect::<Vec<_>>());
 }
@@ -4728,4 +4760,41 @@ fn a_vellum_action_keeps_one_start_of_the_interface_for_a_crash_restart() {
     let (_, said, log) = t.run("vellum-add demo");
     assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add demo code=7 ui=held back=taken", "{said}");
     assert!(said.contains("started 3 times in the last 10 minutes") && log.matches("MESSAGE_ID=").count() >= 3, "{said}\n{log}");
+}
+
+/// A tablet that has rmfakecloud-proxy-rs and is not linked yet: linked from scratch, Pair keeps the Rust proxy and
+/// only points it at this server (the patches, the code, its own install, a restart within the start limit); the Go
+/// installer is never written or run. A build the dispatcher does not pin is refused with one sentence, untouched.
+#[tokio::test]
+async fn pair_keeps_a_pinned_rust_proxy_and_points_it_at_this_server() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    state.lock().unwrap().proxyrs = "1.0.0";
+    let id = links.create("admin").unwrap();
+    links.probe(&id, &address).await.unwrap();
+    assert!(confirm_link(&links, &id, Secret::new(PASSWORD)).await.unwrap().linked);
+    let input = Input { code: "abcdefgh".into(), upstream: "http://192.0.2.10:3000".into(), cloud_url: "https://cloud.example.com".into(), uid: "admin".into(), ..Input::default() };
+
+    // a build this server does not know: one sentence, and nothing of the proxy is touched
+    state.lock().unwrap().proxyrs_unknown = true;
+    let err = links.run(&id, Action::Pair, &input).await.unwrap_err();
+    assert_eq!(err, LinkError::Refused(super::UNKNOWN_RUST_PROXY.into()));
+    assert!(state.lock().unwrap().proxy.is_empty() && !state.lock().unwrap().installer_written);
+    state.lock().unwrap().proxyrs_unknown = false;
+
+    // the pinned build: kept, pointed at this server; its install changed nothing it restarts for, so Pair restarts
+    // once for the patches
+    let result = links.run(&id, Action::Pair, &input).await.unwrap();
+    assert_eq!((result["installer"].as_bool(), result["mods"].as_bool()), (Some(false), Some(true)), "{result}");
+    {
+        let st = state.lock().unwrap();
+        assert!(!st.installer_written, "the Go installer is never written over the Rust proxy");
+        assert_eq!((st.proxy.as_str(), st.restarted, st.code.as_str()), ("http://192.0.2.10:3000", 1, "abcdefgh"));
+    }
+    // Reapply points it again; an install that restarted the interface itself is not restarted twice
+    state.lock().unwrap().proxyrs_restarts = true;
+    let result = links.run(&id, Action::Reapply, &input).await.unwrap();
+    assert_eq!(result["proxy"], true);
+    assert_eq!(state.lock().unwrap().restarted, 2);
 }
