@@ -704,6 +704,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - A root must be a stored root index. A missing root comes back from its history instead of an empty one, and a
   device's root that takes away every document outside the trash, or nearly all, waits for the owner, who takes it
   or keeps the library (`/ui/api/root/held`, or the `root` commands, which also list the roots and bring one back).
+- `quick-xml` 0.42 and `suppaftp` 13; a path, name or login sent to an FTP server may not hold a control character.
 
 ## 1.1.0 (2026-12-12)
 
