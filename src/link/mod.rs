@@ -474,6 +474,9 @@ pub struct Input {
     pub anyway: bool,
     /// The sleep screen's PNG.
     pub picture: Vec<u8>,
+    /// Update all: the Send to vault entry, rMPaprika and the converter are written without the restart that loads
+    /// them, which a later action of the same run makes once. Not for a trial, which needs its own restart.
+    pub later: bool,
 }
 
 /// The cloud patches' own settings on the tablet: this server's address and the tablet's token for the Home cloud page
@@ -2520,11 +2523,12 @@ impl Links {
                                 return Err(did_not_work(&version, runs));
                             }
                         },
+                        None if input.later => true,
                         None => restart(&mut conn, "the menu entry is installed").await?,
                     };
                     info.obsidian = clients::RMOBSIDIAN_REF[..8].to_string();
                     self.save(device, &info)?;
-                    Ok(serde_json::json!({ "obsidian": info.obsidian, "mods": mods }))
+                    Ok(serde_json::json!({ "obsidian": info.obsidian, "mods": mods, "restarted": !(input.later && trying.is_none()) }))
                 }
                 Action::InstallPaprika => {
                     steady(&mut conn).await?;
@@ -2572,6 +2576,7 @@ impl Links {
                                 return Err(did_not_work(&version, runs));
                             }
                         },
+                        None if input.later => true,
                         None => restart(&mut conn, "rMPaprika is installed").await?,
                     };
                     if set_aside && trying.is_some() {
@@ -2579,7 +2584,7 @@ impl Links {
                     }
                     info.paprika = crate::tablet::RMPAPRIKA_VERSION.to_string();
                     self.save(device, &info)?;
-                    Ok(serde_json::json!({ "paprika": info.paprika, "appload": appload, "sidebar": sidebar.is_some(), "mods": mods }))
+                    Ok(serde_json::json!({ "paprika": info.paprika, "appload": appload, "sidebar": sidebar.is_some(), "mods": mods, "restarted": !(input.later && trying.is_none()) }))
                 }
                 Action::Reapply => {
                     steady(&mut conn).await?;
@@ -2620,8 +2625,8 @@ impl Links {
                     client_file(&mut conn, "rm-convert/rm-convert", &program).await?;
                     client_file(&mut conn, "rm-convert/rm-convert.sh", converter::HOOK.as_bytes()).await?;
                     client_file(&mut conn, "rm-convert/rm-convert-3.29.qmd", converter::PATCH.as_bytes()).await?;
-                    let mods = restart(&mut conn, "rm-convert is installed").await?;
-                    Ok(serde_json::json!({ "converter": converter::sum().map(|s| s[..8].to_string()), "mods": mods }))
+                    let mods = if input.later { true } else { restart(&mut conn, "rm-convert is installed").await? };
+                    Ok(serde_json::json!({ "converter": converter::sum().map(|s| s[..8].to_string()), "mods": mods, "restarted": !input.later }))
                 }
                 Action::RemoveConverter => {
                     steady(&mut conn).await?;

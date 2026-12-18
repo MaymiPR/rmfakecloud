@@ -731,7 +731,7 @@ fn an_item_brings_the_vellum_packages_it_needs() {
     for n in ["xovi", "qt-resource-rebuilder", "appload"] {
         assert_eq!(names.iter().filter(|x| **x == n).count(), 1, "{n} once in {names:?}");
     }
-    assert!(sel.plan.steps.iter().any(|s| s.name == "appload" && s.why == "rMPaprika needs it"), "{:?}", sel.plan.steps);
+    assert!(sel.plan.steps.iter().any(|s| s.name == "appload" && s.why == "rMPaprika app needs it"), "{:?}", sel.plan.steps);
     // the first mod on a tablet never asked offers triple-tap; answered, it is not offered again
     assert!(sel.offer_tripletap);
     assert!(!items::select(&w, &pieces(&[]), &["homecloud-paprika".to_string()], true).offer_tripletap);
