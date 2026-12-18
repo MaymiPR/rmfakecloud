@@ -5,7 +5,8 @@ does not need a terminal. It is opt-in, for admins, one tablet at a time, and Un
 
 The server makes an SSH key of its own for the tablet and puts it in the tablet's `authorized_keys`, limited to one
 program, the link's dispatcher ([`tablet/link.sh`](../../tablet/link.sh)). With that key the tablet runs nothing but
-the dispatcher's named actions, whatever the server sends. The link needs the tablet's own SSH server (Dropbear), so
+the dispatcher's named actions, whatever the server sends. The dispatcher checks its key's tag first, then every word
+of the command in its exact form for that action, before it takes its lock or runs anything. The link needs the tablet's own SSH server (Dropbear), so
 SSH must be on: over USB, or on Wi-Fi with developer mode on the Paper Pro family. The tablet says whether it is
 locked before its SSH greeting; a locked tablet that refuses SSH is asked to be unlocked first.
 

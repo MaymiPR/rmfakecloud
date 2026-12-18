@@ -4,7 +4,7 @@
 //! two text files too: rMPaprika's sidebar entry, which opens the app without AppLoad.
 
 use crate::api::S;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{header, HeaderMap};
 use axum::response::IntoResponse;
 use axum::routing::get;
@@ -123,30 +123,42 @@ pub fn routes() -> Router<S> {
 /// GET /ui/api/tablet/setup.sha256, signed in: the sha256 of the script /tablet/setup.sh serves to this same page, which
 /// the commands the page copies check on the reMarkable before the script runs there as root, so a script changed on
 /// its way from the server does not run.
-async fn setup_sum(State(app): State<S>, _web: crate::api::Web, headers: HeaderMap) -> impl IntoResponse {
+async fn setup_sum(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, _web: crate::api::Web, headers: HeaderMap) -> impl IntoResponse {
     use sha2::{Digest, Sha256};
     let sidebar = rmpaprika_sidebar(true).await;
-    let script = setup(&upstream(&app, &headers), sidebar.as_deref());
+    let script = setup(&upstream(&app, &headers, addr.ip()), sidebar.as_deref());
     ([(header::CACHE_CONTROL, "no-store")], axum::Json(serde_json::json!({"sha256": hex::encode(Sha256::digest(script.as_bytes()))})))
 }
 
 /// GET /tablet/setup.sh: public, as it holds nothing of an account; the pairing code is given to it on the reMarkable.
 /// The address it offers for the cloud proxy is the one the web ui was opened at, which the computer that downloads it
 /// reaches the server by.
-async fn setup_script(State(app): State<S>, headers: HeaderMap) -> impl IntoResponse {
+async fn setup_script(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, headers: HeaderMap) -> impl IntoResponse {
     let sidebar = rmpaprika_sidebar(true).await;
-    ([(header::CONTENT_TYPE, "text/x-shellscript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], setup(&upstream(&app, &headers), sidebar.as_deref()))
+    ([(header::CONTENT_TYPE, "text/x-shellscript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], setup(&upstream(&app, &headers, addr.ip()), sidebar.as_deref()))
 }
 
 /// The address the cloud proxy on a tablet passes everything on to: the one the web ui was opened at, else
-/// STORAGE_URL, when it is not one the proxy answers for itself; else none.
-pub fn upstream(app: &S, headers: &HeaderMap) -> String {
-    let tls = app.cfg.tls_cert.is_some();
+/// STORAGE_URL, when it is not one the proxy answers for itself; else none. `X-Forwarded-Proto` counts only from a
+/// trusted proxy (`peer`), as everywhere else.
+pub fn upstream(app: &S, headers: &HeaderMap, peer: std::net::IpAddr) -> String {
+    upstream_of(&app.cfg, headers, peer)
+}
+
+fn upstream_of(cfg: &crate::config::Config, headers: &HeaderMap, peer: std::net::IpAddr) -> String {
+    let tls = cfg.tls_cert.is_some();
+    let from_proxy = cfg.is_trusted_proxy(peer);
     let viewed = headers.get(header::HOST).and_then(|h| h.to_str().ok()).map(|host| {
-        let proto = headers.get("x-forwarded-proto").and_then(|p| p.to_str().ok()).and_then(|p| p.split(',').next()).map(str::trim).filter(|p| *p == "http" || *p == "https");
+        let proto = headers
+            .get("x-forwarded-proto")
+            .filter(|_| from_proxy)
+            .and_then(|p| p.to_str().ok())
+            .and_then(|p| p.split(',').next())
+            .map(str::trim)
+            .filter(|p| *p == "http" || *p == "https");
         format!("{}://{host}", proto.unwrap_or(if tls { "https" } else { "http" }))
     });
-    upstream_default(viewed.as_deref(), &app.cfg.storage_url)
+    upstream_default(viewed.as_deref(), &cfg.storage_url)
 }
 
 /// Whether the proxy on the reMarkable answers for this address itself: a name of reMarkable's cloud, which the
@@ -277,6 +289,15 @@ mod tests {
         assert_eq!(upstream_default(Some("https://local.appspot.com"), "https://cloud.example.com/"), "https://cloud.example.com");
         assert_eq!(upstream_default(Some("https://local.appspot.com"), "https://local.appspot.com"), "");
         assert_eq!(upstream_default(None, "https://local.appspot.com"), "");
+        // the scheme a proxy forwards counts only from a trusted proxy
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.trust_proxy = true;
+        cfg.trusted_proxies = vec![("127.0.0.1".parse().unwrap(), 32)];
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "cloud.example.com".parse().unwrap());
+        headers.insert("x-forwarded-proto", "https".parse().unwrap());
+        assert_eq!(upstream_of(&cfg, &headers, "127.0.0.1".parse().unwrap()), "https://cloud.example.com");
+        assert_eq!(upstream_of(&cfg, &headers, "192.0.2.10".parse().unwrap()), "http://cloud.example.com", "not from another peer");
     }
 
     /// The served script run by `sh` in a folder made to look like a reMarkable, with answers from a file. Skipped
