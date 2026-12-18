@@ -209,6 +209,7 @@ impl Manager {
         let p = if s.present { self.packages_or_fetch(arch).await? } else { Arc::new(Vec::new()) };
         let w = Self::world(&p, &s);
         let mut sel = items::select(&w, pieces, names, self.offer_answered(device));
+        w.mark_restart(&mut sel.plan);
         if !s.present && !sel.vellum.is_empty() {
             sel.plan.problems.retain(|p| !p.starts_with("Vellum does not offer"));
             sel.plan.problems.push(format!("{} come from Vellum, which is not on the tablet: add the package manager to install it", sel.vellum.join(", ")));
@@ -578,6 +579,7 @@ impl Manager {
         let fresh = self.fetch(arch).await;
         let p = self.packages_or_fetch(arch).await?;
         let mut plan = Self::plan_for(&p, &s, verb, &names)?;
+        Self::world(&p, &s).mark_restart(&mut plan);
         if let Err(e) = fresh {
             plan.notes.push(format!("Vellum's index could not be read again ({e}): planned from the copy read before"));
         }
@@ -682,7 +684,7 @@ impl Manager {
             "auto" => false,
             _ => after.installed.get(&s.name) != Some(&s.to),
         }).map(|s| s.name.as_str()).collect();
-        let mods = plan.steps.iter().any(|s| s.verb != "remove") && after.installed.contains_key("xovi");
+        let mods = plan.restart && after.installed.contains_key("xovi");
         Ok(json!({
             "ok": missing.is_empty(),
             "error": if missing.is_empty() { String::new() } else { format!("the tablet does not have what was planned for {}", missing.join(", ")) },

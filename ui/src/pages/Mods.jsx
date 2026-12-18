@@ -171,20 +171,24 @@ export function SelectionDialog({ names, device, onClose, onDone }) {
   const [error, setError] = useState("");
   const [tripletap, setTripletap] = useState(true);
   const [running, setRunning] = useState("");
+  // how the run ended, said in the dialog until it is closed
+  const [ended, setEnded] = useState(null);
   useEffect(() => {
     apiService.modsSelection(device, names).then(setSel).catch((e) => setError(reason(e)));
   }, [device, names]);
   const run = async () => {
-    const result = { ok: true, restart: false, ui: "" };
+    const result = { ok: true, restart: false, ui: "", said: true };
+    const installed = [];
     try {
       if (sel.offerTripletap) await apiService.modsOffer(device, tripletap);
       for (const name of sel.vellum) {
         setRunning(`Installing ${name}...`);
         try {
           const r = await apiService.modsRun(device, "add", name);
+          if (r.ui) result.ui = r.ui;
           if (!r.ok) throw new Error(r.error);
           result.restart = result.restart || r.restart;
-          if (r.ui) result.ui = r.ui;
+          installed.push(name);
         } catch (e) {
           // brought in by a package before it in this plan
           if (!/ is installed$/.test(reason(e))) throw e;
@@ -194,15 +198,34 @@ export function SelectionDialog({ names, device, onClose, onDone }) {
       for (const it of items) {
         setRunning(`Installing ${it.title}...`);
         await apiService.runTabletAction(device, it.install);
-        result.restart = true;
+        installed.push(it.title);
+        result.ui = "started";
       }
-      toast.success(names.length === 1 ? "Installed" : `Installed ${names.length} packages`);
     } catch (e) {
       result.ok = false;
-      toast.error(reason(e));
+      result.error = reason(e);
     }
-    onDone(result);
+    setRunning("");
+    setEnded({ ...result, installed });
   };
+  // what happened to the tablet's interface, in a sentence
+  const after = (r) => {
+    if (r.ui === "down") return "The tablet's interface did not start again: restart it from the tablet's page.";
+    if (r.ui === "held") return "The tablet's interface was not started again, as it was started too often lately: start it from the tablet's page later.";
+    if (r.ui === "started" || r.ui === "restored") return "The tablet's interface was started again.";
+    if (r.restart) return "The interface was not restarted: restart it from the tablet's page to load them.";
+    return "The interface was not restarted.";
+  };
+  if (ended) {
+    const what = ended.installed.length ? `Installed ${named(ended.installed)}.` : "Nothing was installed.";
+    return (
+      <Dialog title={ended.ok ? "Installed" : "Not all installed"} onClose={() => onDone(ended)}
+        footer={<button type="button" className="btn primary" onClick={() => onDone(ended)}>Close</button>}>
+        {ended.error && <div className="notice error" role="alert">{ended.error}</div>}
+        <p role="status">{what} {after(ended)}</p>
+      </Dialog>
+    );
+  }
   const blocked = !sel || sel.problems.length > 0 || !!running;
   const count = sel ? sel.vellum.length + sel.items.length : 0;
   return (
@@ -225,7 +248,11 @@ export function SelectionDialog({ names, device, onClose, onDone }) {
             </label>
           )}
           {sel.notes.map((n) => <p key={n} className="muted">{n}</p>)}
-          {count > 0 && <p className="muted">The tablet's interface restarts to load them.</p>}
+          {count > 0 && <p className="muted">{sel.items.length > 0 || (sel.offerTripletap && tripletap)
+            ? "The tablet's interface restarts to load them."
+            : sel.restart
+              ? "The interface keeps running: restart it from the tablet's page afterwards to load them."
+              : "The interface keeps running."}</p>}
         </>
       )}
     </Dialog>
@@ -570,9 +597,11 @@ export default function Mods() {
   const done = (r) => {
     setAsk(null);
     setInstalling(null);
-    if (r?.ui === "down") toast.error("The tablet's interface did not start again: restart it from the tablet's page.");
-    else if (r?.ui === "started") toast.info("The tablet's interface was started again.");
-    else if (r?.restart) toast.info("Restart the tablet's interface from its page to load the mods.");
+    // an install's dialog has said how it ended already
+    const quiet = r?.said;
+    if (!quiet && r?.ui === "down") toast.error("The tablet's interface did not start again: restart it from the tablet's page.");
+    else if (!quiet && r?.ui === "started") toast.info("The tablet's interface was started again.");
+    else if (!quiet && r?.restart) toast.info("Restart the tablet's interface from its page to load the mods.");
     readTablet(false);
     load();
   };
