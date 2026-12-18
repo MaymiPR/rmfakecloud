@@ -62,6 +62,8 @@ pub struct App {
     pub links: Arc<crate::link::Links>,
     /// The package manager for the tablets' mods.
     pub mods: Arc<crate::mods::Manager>,
+    /// Failed sign-ins, by address and by account, for the limits on new tries.
+    pub logins: ui::LoginLimits,
     /// The requests open at once from each client behind a trusted proxy.
     pub proxied: Mutex<std::collections::HashMap<std::net::IpAddr, usize>>,
 }
@@ -75,7 +77,8 @@ impl App {
         let no_users = no_accounts(&cfg.data_dir.join(crate::storage::USER_DIR));
         let setup_code = new_setup_code();
         if no_users {
-            tracing::warn!("No account yet: create the first one, the administrator, on the sign-in page with the setup code {setup_code}");
+            // straight to stderr, so no log level hides it; once there is an account it is never written again
+            eprintln!("No account yet: create the first one, the administrator, on the sign-in page with the setup code {setup_code}");
         }
         let db = Arc::new(crate::db::Db::open(&cfg.data_dir.join("rmfakecloud.db"))?);
         let events = crate::events::Events::new(db.clone(), std::env::var("RM_NATS_URL").ok());
@@ -144,6 +147,7 @@ impl App {
             s3,
             create_first_user: AtomicBool::new(no_users),
             setup_code,
+            logins: ui::LoginLimits::default(),
         }))
     }
 }
@@ -359,6 +363,12 @@ impl FromRequestParts<S> for Device {
         let sync15 = claims.scopes.split_whitespace().any(|s| s == auth::SYNC_NEW || s == auth::SYNC_NEW_LIMITED);
         // the account may have been renamed since the token was signed
         let uid = app.st.current_uid(&sanitize_uid(claims.profile.user_id.trim_start_matches("auth0|")));
+        // the account still exists, and the device was not removed after this token was issued
+        let Ok(user) = app.st.get_user(&uid) else { return Err(unauthorized()) };
+        if user.is_device_token_revoked(&claims.device_id, claims.iat) {
+            tracing::info!("a token of the removed device {} is refused", claims.device_id);
+            return Err(unauthorized());
+        }
         seen(app, &uid, &claims.device_id, &claims.device_desc);
         Ok(Device { uid, device_id: claims.device_id, device_desc: claims.device_desc, sync15 })
     }
@@ -419,12 +429,14 @@ impl FromRequestParts<S> for Web {
         if !claims.aud.contains(auth::WEB_USAGE) {
             return Err(unauthorized());
         }
-        Ok(Web {
-            uid: app.st.current_uid(&sanitize_uid(&claims.user_id)),
-            browser_id: claims.browser_id,
-            admin: claims.roles.iter().any(|r| r == auth::ADMIN_ROLE),
-            sync15: claims.scopes.split_whitespace().any(|s| s == "sync15"),
-        })
+        // the account as it is now: removed, signed out by a password change or no longer an administrator is
+        // seen at the next request, not when the token ends
+        let uid = app.st.current_uid(&sanitize_uid(&claims.user_id));
+        let Ok(user) = app.st.get_user(&uid) else { return Err(unauthorized()) };
+        if !user.session_valid(claims.iat) {
+            return Err(unauthorized());
+        }
+        Ok(Web { uid, browser_id: claims.browser_id, admin: user.is_admin, sync15: user.sync15 })
     }
 }
 

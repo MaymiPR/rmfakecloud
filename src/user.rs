@@ -7,9 +7,11 @@ use chrono::{DateTime, FixedOffset, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-const ARGON_TIME: u32 = 5;
-const ARGON_MEMORY: u32 = 3 * 1024;
-const ARGON_THREADS: u32 = 4;
+// Argon2id with 19 MiB and two passes (OWASP's first choice); the Go server's 3 MiB and five passes are still read,
+// and a password stored with them is stored again with these at its next sign-in.
+const ARGON_TIME: u32 = 2;
+const ARGON_MEMORY: u32 = 19 * 1024;
+const ARGON_THREADS: u32 = 1;
 const ARGON_KEYLEN: usize = 32;
 
 fn zero_time() -> DateTime<FixedOffset> {
@@ -52,6 +54,10 @@ pub struct User {
     /// Device id -> when it was unpaired. Device tokens issued up to then are rejected (upstream PR #517).
     #[serde(rename = "revokeddevices", default, deserialize_with = "crate::util::null_default", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub revoked_devices: std::collections::BTreeMap<String, DateTime<FixedOffset>>,
+    /// Web ui sessions issued up to then are refused: set when the password changes or the account stops being an
+    /// administrator.
+    #[serde(rename = "sessionsvalidafter", default, skip_serializing_if = "Option::is_none")]
+    pub sessions_valid_after: Option<DateTime<FixedOffset>>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -92,14 +98,17 @@ pub struct IntegrationConfig {
 impl IntegrationConfig {
     /// JSON as the web ui expects it (the Go struct has no json tags, so the field names are capitalized).
     pub fn to_ui_json(&self) -> Value {
-        // the tokens of a connected account stay on the server
+        // passwords and tokens stay on the server: the web ui only learns whether one is set
         let cloud = crate::integrations::cloud::Kind::of(&self.provider).is_some();
         let mut v = json!({
             "ID": self.id, "Provider": self.provider, "Name": self.name, "Username": self.username,
-            "Password": self.password, "Address": self.address, "ActiveTransfers": self.active_transfers,
-            "Insecure": self.insecure, "Accesstoken": if cloud { "" } else { self.accesstoken.as_str() }, "Path": self.path,
+            "Password": "", "PasswordSet": !self.password.is_empty(), "Address": self.address,
+            "ActiveTransfers": self.active_transfers, "Insecure": self.insecure, "Accesstoken": "", "Path": self.path,
             "Endpoint": self.endpoint,
         });
+        if !cloud {
+            v["AccesstokenSet"] = (!self.accesstoken.is_empty()).into();
+        }
         // the fields of the kinds the Go server does not have, only for them (its answers stay the same for the others)
         if cloud {
             v["Connected"] = (!self.refreshtoken.is_empty() || !self.accesstoken.is_empty()).into();
@@ -107,14 +116,40 @@ impl IntegrationConfig {
         if self.provider == crate::integrations::SLACK {
             v["Channel"] = self.channel.clone().into();
         }
-        // a NAS's password stays on the server: the web ui only learns whether one is set
         if self.provider == crate::smb::PROVIDER {
-            v["Password"] = "".into();
-            v["PasswordSet"] = (!self.password.is_empty()).into();
             v["Share"] = self.share.clone().into();
             v["Check"] = serde_json::to_value(crate::smb::last_check(&self.id)).unwrap_or_default();
         }
         v
+    }
+
+    /// What the web ui saves over this one: a password or token it leaves empty is the saved one, since the page
+    /// never has it (only for the same kind of integration).
+    /// An empty password or token keeps the saved one, but only for the same place: a NAS's host, share and user, or
+    /// another kind's address, user and endpoint. With one of them changed an empty secret is refused, so a saved one
+    /// never goes to a server it was not typed for.
+    pub fn keep_secrets_of(&mut self, saved: &IntegrationConfig) -> std::result::Result<(), &'static str> {
+        const AGAIN: &str = "the address, share or user changed: type the password or token again";
+        let needs = (self.password.is_empty() && !saved.password.is_empty()) || (self.accesstoken.is_empty() && !saved.accesstoken.is_empty());
+        if !needs {
+            return Ok(());
+        }
+        let same = self.provider == saved.provider
+            && if self.provider == crate::integrations::SMB {
+                crate::smb::saved_password(&self.address, &self.share, &self.username, saved).is_ok()
+            } else {
+                self.address.trim() == saved.address.trim() && self.username.trim() == saved.username.trim() && self.endpoint.trim() == saved.endpoint.trim()
+            };
+        if !same {
+            return Err(AGAIN);
+        }
+        if self.password.is_empty() {
+            self.password = saved.password.clone();
+        }
+        if self.accesstoken.is_empty() {
+            self.accesstoken = saved.accesstoken.clone();
+        }
+        Ok(())
     }
 
     /// The ui posts lower case keys, Go matched them case-insensitively.
@@ -135,6 +170,15 @@ fn argon(raw: &str, salt: &[u8], memory: u32, time: u32, threads: u32, keylen: u
         .hash_password_into(raw.as_bytes(), salt, &mut out)
         .map_err(|e| anyhow!("argon2: {e}"))?;
     Ok(out)
+}
+
+/// A password stored as the Go server stores it (3 MiB, five passes, four lanes): for the tests of the rehash.
+#[cfg(test)]
+pub fn go_hash(raw: &str) -> String {
+    let salt: [u8; 16] = rand::random();
+    let hash = argon(raw, &salt, 3 * 1024, 5, 4, ARGON_KEYLEN).unwrap();
+    let e = base64::engine::general_purpose::STANDARD_NO_PAD;
+    format!("$argon2id$v=19$m=3072,t=5,p=4${}${}", e.encode(salt), e.encode(hash))
 }
 
 pub fn hash_password(raw: &str) -> Result<String> {
@@ -169,12 +213,43 @@ impl User {
             additional_scopes: vec![],
             integrations: vec![],
             revoked_devices: Default::default(),
+            sessions_valid_after: None,
         })
+    }
+
+    /// Ends every web ui session issued until now.
+    pub fn end_sessions(&mut self) {
+        self.sessions_valid_after = Some(Utc::now().fixed_offset());
+    }
+
+    /// Whether a web ui session issued at `issued_at` (seconds) is still good.
+    pub fn session_valid(&self, issued_at: i64) -> bool {
+        self.sessions_valid_after.is_none_or(|t| issued_at > t.timestamp())
+    }
+
+    /// The issue time for a new web ui session: now, and after the last cut-off even within its second.
+    pub fn session_iat(&self) -> i64 {
+        let now = Utc::now().timestamp();
+        self.sessions_valid_after.map_or(now, |t| now.max(t.timestamp() + 1))
     }
 
     pub fn set_password(&mut self, raw: &str) -> Result<()> {
         self.password = hash_password(raw)?;
         Ok(())
+    }
+
+    /// Whether the password is stored with other parameters than new ones get (to store it again at sign-in).
+    pub fn needs_rehash(&self) -> bool {
+        self.password.split('$').nth(3) != Some(&format!("m={ARGON_MEMORY},t={ARGON_TIME},p={ARGON_THREADS}"))
+    }
+
+    /// Takes as long as checking a real account's password, for a name with no account: the answer's time does not
+    /// tell which names exist.
+    pub fn check_no_account(raw: &str) {
+        static DUMMY: std::sync::LazyLock<Option<User>> = std::sync::LazyLock::new(|| User::new("no-account", &gen_password()).ok());
+        if let Some(u) = DUMMY.as_ref() {
+            let _ = u.check_password(raw);
+        }
     }
 
     pub fn check_password(&self, raw: &str) -> Result<bool> {
@@ -190,6 +265,10 @@ impl User {
                 Some(("p", v)) => threads = v.parse()?,
                 _ => bail!("invalid password parameters"),
             }
+        }
+        // a stored hash is read from the profile: parameters past what a sign-in may cost are refused
+        if memory > 256 * 1024 || time > 16 || threads == 0 || threads > 16 {
+            bail!("password parameters out of range");
         }
         let e = base64::engine::general_purpose::STANDARD_NO_PAD;
         let salt = e.decode(parts[4])?;
@@ -273,6 +352,19 @@ mod tests {
         assert!(!u.is_device_token_revoked("dev", u.device_token_iat("dev")), "pairing again works at once");
         let back = User::deserialize(&u.serialize().unwrap()).unwrap();
         assert!(back.is_device_token_revoked("dev", paired));
+    }
+
+    #[test]
+    fn a_cut_off_ends_the_sessions_issued_before_it() {
+        let mut u = User::new("owner", "pw").unwrap();
+        assert!(u.session_valid(0) && !u.serialize().unwrap().contains("sessionsvalidafter"), "none until there is a cut-off");
+        let before = u.session_iat();
+        u.end_sessions();
+        assert!(!u.session_valid(before) && !u.session_valid(0), "earlier sessions, and those with no issue time, end");
+        let after = u.session_iat();
+        assert!(u.session_valid(after), "a session issued after the cut-off holds, even within the same second");
+        let read = User::deserialize(&u.serialize().unwrap()).unwrap();
+        assert_eq!(read.sessions_valid_after, u.sessions_valid_after);
     }
 
     #[test]

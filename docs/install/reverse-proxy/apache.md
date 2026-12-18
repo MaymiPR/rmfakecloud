@@ -23,8 +23,8 @@ HTTPS. It needs `mod_proxy`, `mod_proxy_http`, `mod_proxy_wstunnel`, `mod_rewrit
 ```
 
 Set `STORAGE_URL=https://rmfakecloud.example.com`, `RM_HTTPS_COOKIE=1` and `RM_TRUST_PROXY=1` for the server (and `RM_TRUSTED_PROXIES` with the proxy's
-address when it does not connect from this machine itself, as a server in a container sees it at its network's
-gateway).
+address when it does not connect from this machine itself: a server in a container sees a proxy in another
+container at that container's address, and one on the host at the network's gateway).
 
 **Check:** `apachectl configtest` prints `Syntax OK`; after `apachectl graceful`, `https://rmfakecloud.example.com`
 shows the sign-in page.
