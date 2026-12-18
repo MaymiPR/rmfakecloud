@@ -34,5 +34,5 @@ built from this commit.
 
 - [ ] `version` in `Cargo.toml` is x.y.z, `Cargo.lock` follows, the CHANGELOG section is dated
 - [ ] Approval given for the tag
-- [ ] The tag `x.y.z` is pushed; Build and release is green; `ghcr.io/maymipr/rmfakecloud-rs:x.y.z` pulls on amd64 and
+- [ ] The tag `vx.y.z` is pushed; Build and release is green; `ghcr.io/maymipr/rmfakecloud-rs:vx.y.z` pulls on amd64 and
       arm64

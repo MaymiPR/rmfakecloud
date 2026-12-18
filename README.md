@@ -111,7 +111,8 @@ You need a machine with Docker that is always on, an HTTPS address for it, and S
    ([remarkable/tablet-link.md](docs/remarkable/tablet-link.md)). **Other ways to connect** has a setup script to run
    from a computer instead, and a pairing code ([remarkable/setup.md](docs/remarkable/setup.md)).
 
-The image `ghcr.io/maymipr/rmfakecloud-rs` runs on amd64 and arm64, a Raspberry Pi included. Coming from the original
+The image `ghcr.io/maymipr/rmfakecloud-rs` runs on amd64 and arm64, a Raspberry Pi included. A release is its tag,
+for example `v1.2.0`; `latest` follows every change to the project. Coming from the original
 server: change the image name and keep your data folder and `JWT_SECRET_KEY`.
 
 ## Usage

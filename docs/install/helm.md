@@ -18,6 +18,9 @@ try. The settings are those of
 [CONFIGURATION.md](../CONFIGURATION.md); instead of writing them into `values.yaml`, `existingSecret` can name a secret
 that holds them as environment variables.
 
+The image is `latest`, which follows every change to the project. For a release, set `image.tag` to its tag, for
+example `v1.2.0`.
+
 ```sh
 helm install rmfakecloud .
 ```

@@ -3,6 +3,7 @@ replicaCount: 1
 image:
   repository: ghcr.io/maymipr/rmfakecloud-rs
   pullPolicy: Always
+  # latest follows main; a release is its tag, for example "v1.2.0"
   tag: "latest"
 
 existingSecret: # if there is an existingSecret, ignore the next rmfakecloud section and use everything from the existingSecret
