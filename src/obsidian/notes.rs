@@ -349,18 +349,10 @@ impl Engine {
                     // deleted in the vault: deleted for good, on the reMarkable and on this server
                     let label = format!("{} on the reMarkable (the note {rel} is gone)", if path.is_empty() { &rel } else { &path });
                     self.plan_removal(format!("copy:{rel}"), label, Removal::Copy { rel: rel.clone(), path: path.clone() });
-                } else if known.notebook() && self.listing.docs.contains_key(&path) {
-                    // its folder was switched off, and a notebook may hold edits that have not reached the note:
-                    // never removed
-                    let folder = path[SEND_ROOT.len().min(path.len())..].rsplit_once('/').map(|x| x.0).unwrap_or("").trim_matches('/').to_string();
-                    let moved = self.remarkable_move(&path, &join(ARCHIVE, &folder))?;
-                    self.say(format!("Send: {rel}: no longer sent; its notebook is now in {}", parent_of(&moved)));
-                    self.notes.remove(&rel);
                 } else {
-                    // the note is still there: its folder was switched off
-                    let what = if path.is_empty() { "nothing on the reMarkable".to_string() } else { self.remove_remarkable_doc(&path, true)? };
-                    self.say(format!("Send: {rel}: no longer sent; the reMarkable copy: {what}"));
-                    self.notes.remove(&rel);
+                    // the note is still there: its folder was switched off. Planned like every removal, so many at
+                    // once wait for an OK: a settings file read wrong looks just like every folder switched off
+                    self.plan_removal(format!("unsend:{rel}"), format!("{rel} (its folder is no longer sent)"), Removal::Unsend(rel.clone()));
                 }
                 Ok(())
             }

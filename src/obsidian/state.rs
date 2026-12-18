@@ -272,6 +272,10 @@ pub struct State {
     /// own name -> their record
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub switched: BTreeMap<String, Switched>,
+    /// the settings file as it was last read or written: what a start goes by until the file is read again, so a
+    /// start never takes "nothing chosen" for the choice
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<Value>,
 }
 
 /// A document that is not a sent note, switched between its PDF and its notebook. The form not on the reMarkable
