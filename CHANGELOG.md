@@ -242,6 +242,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Improved
 
+- **Fonts and templates** is one tab under **Users and server**: they serve every tablet and account, so they are
+  fetched there from a linked tablet (chosen when several are linked) or added by hand, in place of the two tabs
+  **Page templates** and **Fonts**.
 - **Client addresses behind a proxy:** a forwarded address is taken only from a trusted proxy (`RM_TRUSTED_PROXIES`,
   by default this machine and the private networks), as the rightmost address that is not a proxy. The example
   settings leave `RM_TRUST_PROXY` off, and `OPEN_REGISTRATION` is judged by the connection.

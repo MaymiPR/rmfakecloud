@@ -1484,9 +1484,13 @@ with sync_playwright() as p:
     page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('visitor'))", timeout=15000)
     check(True, "a user is deleted")
     # page templates: a .template file is added, listed and removed; a file that is not one is refused
-    page.get_by_role("tab", name="Page templates").click()
+    # templates and fonts serve every tablet, so they have one tab here: fetched from a linked tablet, or added by hand
+    page.get_by_role("tab", name="Fonts and templates").click()
     page.wait_for_selector("text=No templates added yet", timeout=15000)
-    check(page.locator("pre").count() == 0 and page.get_by_text("Fetch them from a linked tablet under Devices.").count() == 1, "the templates tab points to the device page, with no command")
+    check(page.get_by_role("tab", name="Page templates").count() == 0 and page.get_by_role("tab", name="Fonts", exact=True).count() == 0, "templates and fonts share one tab")
+    from_tablet = page.locator(".ob-group", has_text="From a tablet")
+    from_tablet.wait_for(timeout=15000)
+    check(page.locator("pre").count() == 0 and (from_tablet.get_by_text("No tablet is linked").count() == 1 or from_tablet.get_by_role("button", name="templates").count() == 1), "the tab fetches from a linked tablet, or says none is linked, with no command: %s" % from_tablet.inner_text())
     import json, os, tempfile
     tmp = tempfile.mkdtemp()
     good = os.path.join(tmp, "E2E Lines.template")
@@ -1530,10 +1534,9 @@ with sync_playwright() as p:
         row(n).get_by_role("button", name="Remove " + n).click()
         page.locator("dialog").get_by_role("button", name="Remove").click()
         page.wait_for_function("(n) => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes(n))", arg=n, timeout=15000)
-    # the Fonts tab beside Page templates: none of the owner's own on a new server; a font of reMarkable Sans is added
+    # the fonts, below the templates: none of the owner's own on a new server; a font of reMarkable Sans is added
     # and says which face it sets, another font is refused, and a font is removed. A free font renamed as the owner's
     # copy stands in for one: no reMarkable font is used.
-    page.get_by_role("tab", name="Fonts").click()
     page.wait_for_selector("text=No fonts of your own", timeout=15000)
     folder = page.evaluate("async () => (await (await fetch('/ui/api/fonts')).json()).folder")
     check(folder.endswith("fonts") and folder in page.inner_text("main"), "the fonts tab names the folder: %s" % folder)
