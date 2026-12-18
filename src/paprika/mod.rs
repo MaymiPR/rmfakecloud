@@ -42,6 +42,13 @@ const BACKOFF: f64 = 300.0;
 const EASE_AFTER: f64 = 1800.0;
 /// Taps are sent to Paprika together after this many seconds.
 const FLUSH_SECONDS: f64 = 2.0;
+/// Sendings that may fail in a row before the changes are dropped: about four hours of tries.
+const SEND_TRIES: u32 = 10;
+
+/// The wait after the `n`th sending in a row failed, doubling from 30 s to about an hour; None: give up.
+fn send_retry(n: u32) -> Option<f64> {
+    (n < SEND_TRIES).then(|| 30.0 * f64::from(1u32 << n.saturating_sub(1).min(7)))
+}
 /// The app is open while it has asked for something in the last seconds; its long poll comes back every 25 s.
 const WATCH_WINDOW: f64 = 90.0;
 /// A second "check now" inside this window gets the current state.
@@ -132,6 +139,8 @@ pub struct Runner {
     login_refused: AtomicBool,
     /// after a failure: no check, and no sending, before these times
     retry_at: Mutex<(f64, f64)>,
+    /// sendings that failed in a row
+    send_failures: std::sync::atomic::AtomicU32,
     beat: Mutex<Option<std::time::Instant>>,
     /// when the last check finished without an error (since the server started)
     synced: Mutex<Option<f64>>,
@@ -351,21 +360,35 @@ impl Runner {
         res
     }
 
-    /// Sends the queued changes, one upload per kind, and tells Paprika's apps to fetch them.
+    /// Sends the queued changes, one upload per kind, and tells Paprika's apps to fetch them. Each kind is read
+    /// from Paprika again first, and only the fields changed here are written over its fresh copy (`Core::merge`).
     async fn flush(&self) -> Result<(), Error> {
         let _net = self.net.lock().await;
         let (groceries, pantry) = self.core.lock().unwrap().take_pending();
-        if !groceries.is_empty() {
-            self.client.save_groceries(&groceries).await?;
-            self.core.lock().unwrap().sent("groceries", &groceries);
+        let mut sent_any = false;
+        for (part, queued) in [("groceries", groceries), ("pantry", pantry)] {
+            if queued.is_empty() {
+                continue;
+            }
+            let fresh = self.client.part(part).await?;
+            let merged = self.core.lock().unwrap().merge(part, &fresh);
+            if merged.dropped > 0 {
+                tracing::warn!("paprika ({}): {} change(s) to the {part} not sent: Paprika's copy changed since", self.uid, merged.dropped);
+                let mut core = self.core.lock().unwrap();
+                self.publish(&mut core);
+            }
+            if !merged.send.is_empty() {
+                if part == "pantry" {
+                    self.client.save_pantry(&merged.send).await?;
+                } else {
+                    self.client.save_groceries(&merged.send).await?;
+                }
+                self.core.lock().unwrap().sent(part, &merged.send);
+                sent_any = true;
+            }
             self.persist();
         }
-        if !pantry.is_empty() {
-            self.client.save_pantry(&pantry).await?;
-            self.core.lock().unwrap().sent("pantry", &pantry);
-            self.persist();
-        }
-        if !(groceries.is_empty() && pantry.is_empty()) {
+        if sent_any {
             if let Err(e) = self.client.notify().await {
                 tracing::debug!("paprika ({}): Paprika's apps were not told to sync: {e}", self.uid);
             }
@@ -383,11 +406,26 @@ impl Runner {
         };
         if send {
             match self.flush().await {
-                Ok(()) => {}
+                Ok(()) => self.send_failures.store(0, Ordering::SeqCst),
                 Err(Error::RateLimited) => self.too_many(),
                 Err(e) => {
-                    self.retry_at.lock().unwrap().1 = now() + 30.0;
-                    tracing::warn!("paprika ({}): sending to Paprika failed, trying again in a moment: {e}", self.uid);
+                    // tried again later and later; after the last try the changes are dropped and the page says so
+                    let n = self.send_failures.fetch_add(1, Ordering::SeqCst) + 1;
+                    if let Some(wait) = send_retry(n) {
+                        self.retry_at.lock().unwrap().1 = now() + wait;
+                        tracing::warn!("paprika ({}): sending to Paprika failed, trying again in {wait:.0} s: {e}", self.uid);
+                    } else {
+                        self.send_failures.store(0, Ordering::SeqCst);
+                        let dropped = {
+                            let mut core = self.core.lock().unwrap();
+                            let d = core.give_up();
+                            self.publish(&mut core);
+                            d
+                        };
+                        self.persist();
+                        tracing::warn!("paprika ({}): sending to Paprika failed {n} times; {dropped} change(s) dropped: {e}", self.uid);
+                        *self.error.lock().unwrap() = Some(format!("{dropped} change(s) from the reMarkable could not be sent to Paprika and were dropped: {e}"));
+                    }
                 }
             }
         }
@@ -502,6 +540,7 @@ impl Manager {
             error: Mutex::new(None),
             login_refused: AtomicBool::new(false),
             retry_at: Mutex::new((0.0, 0.0)),
+            send_failures: Default::default(),
             beat: Mutex::new(None),
             synced: Mutex::new(None),
             written: Mutex::new(0),
