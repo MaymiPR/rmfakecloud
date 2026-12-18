@@ -522,6 +522,32 @@ with sync_playwright() as p:
     page.get_by_role("button", name="Unpair", exact=True).wait_for(timeout=5000)
     check(page.locator(".ob-row-pair .ob-row-text").count() == 2 and page.get_by_role("button", name="Rename", exact=True).count() == 1, "Manage opens to the name, Model and Device id side by side, and Unpair: %d %d" % (page.locator(".ob-row-pair .ob-row-text").count(), page.get_by_role("button", name="Rename", exact=True).count()))
     check([t.split("\n")[0] for t in page.locator("button.ob-nav").all_inner_texts()] == [] and page.locator(".crumbs", has_text="Manage").count() == 1, "an unlinked tablet's Manage is a page of its own")
+    # Unpair: an unlinked tablet shows it at its next sync; a failure stays on the row, a success takes the row away
+    manage = page.url
+    gone = manage.split("/devices/")[1].split("/")[0]
+    unpair_row = page.locator(".state-row", has_text="Unpair")
+    check("On the tablet it will show as disconnected at its next sync." in unpair_row.inner_text(), "an unlinked tablet's Unpair says the tablet shows it at its next sync")
+    page.route("**/ui/api/devices/*", lambda r: r.fulfill(status=500, content_type="application/json", body='{"error": "the disk is full"}') if r.request.method == "DELETE" else r.fallback())
+    unpair_row.get_by_role("button", name="Unpair").click()
+    page.locator("dialog[open]").get_by_role("button", name="Unpair").click()
+    unpair_row.get_by_role("alert").wait_for(timeout=5000)
+    check("Could not unpair: the disk is full" in unpair_row.get_by_role("alert").inner_text() and unpair_row.get_by_role("button", name="Unpair").is_enabled(), "a failed Unpair says why on its row, and can be pressed again")
+    page.unroute("**/ui/api/devices/*")
+    # the device as the server lists it once unpaired: gone, and the tablet's next sync can not bring it back
+    with page.expect_response(lambda r: r.url.endswith("/ui/api/devices")) as listed:
+        page.reload()
+    kept = json.dumps([d for d in listed.value.json() if d["id"] != gone])
+    page.route("**/ui/api/devices/*", lambda r: r.fulfill(status=200, content_type="application/json", body='{"tablet": "next-sync"}') if r.request.method == "DELETE" else r.fallback())
+    page.route("**/ui/api/devices", lambda r: r.fulfill(status=200, content_type="application/json", body=kept))
+    unpair_row.get_by_role("button", name="Unpair").click()
+    page.locator("dialog[open]").get_by_role("button", name="Unpair").click()
+    page.wait_for_url("**/devices", timeout=10000)
+    page.get_by_text("Unpaired desktop").first.wait_for(timeout=5000)
+    check(page.locator("button.device-row", has_text="desktop").count() == 0, "an unpaired device's row leaves the list")
+    page.unroute("**/ui/api/devices/*")
+    page.unroute("**/ui/api/devices")
+    page.goto(manage)
+    page.get_by_role("button", name="Unpair", exact=True).wait_for(timeout=10000)
     page.get_by_role("button", name="Back").click()
     check([t.split("\n")[0] for t in page.locator(".tablet-page button.ob-nav").all_inner_texts()] == ["Manage"], "an unlinked tablet has Manage only")
     check(page.get_by_role("button", name="Link", exact=True).count() == 1 and "unlink" not in page.locator("button.ob-nav", has_text="Manage").inner_text() and page.get_by_role("button", name="Fetch templates").count() == 0, "an unlinked tablet offers Link only")
@@ -1007,6 +1033,13 @@ with sync_playwright() as p:
     bar = toolrow("Backups").get_by_role("progressbar")
     check(toolrow("Backups").get_by_role("button", name="Back up now").is_disabled() and abs(float(bar.get_attribute("value")) - 0.5) < 0.01,
           "a running backup names its step and shows how far it is on a bar, and Back up now waits")
+    # its status line and bar take the row's width under the name, with Cancel and the other buttons on the row below
+    job_line = toolrow("Backups").get_by_role("status").bounding_box()
+    job_row = toolrow("Backups").bounding_box()
+    job_cancel = toolrow("Backups").get_by_role("button", name="Cancel").bounding_box()
+    job_bar = bar.bounding_box()
+    check(job_line["width"] > job_row["width"] * 0.8 and job_bar["width"] > job_row["width"] * 0.8 and job_cancel["y"] > job_bar["y"] + job_bar["height"] and job_line["height"] < 40,
+          "a running backup's status and bar are full-width lines, its buttons under them: %s %s %s %s" % (job_row, job_line, job_bar, job_cancel))
     backups.update({"backups": [{"name": "20261217T180000Z.tar", "size": 104857600}], "job": dict(backups["job"], done=104857600, ended="20261217T180000Z.tar")})
     page.get_by_text("Backup kept").wait_for(timeout=15000)
     # a put back cut off (a battery gone flat) is said on the row, with a button that finishes it
@@ -1066,6 +1099,8 @@ with sync_playwright() as p:
     page.get_by_text("Backup loaded").wait_for(timeout=15000)
     check(any(m == "POST" and u.endswith("/backups/upload?file=tablet-20261201T000000Z.tar") for m, u in backup_calls) and "2 kept" in toolrow("Backups").inner_text(),
           "Load a backup sends the file with its name and lists it: %s" % backup_calls)
+    loaded_line = toolrow("Backups").get_by_role("status").inner_text()
+    check(loaded_line.startswith("Loaded the backup from ") and loaded_line.endswith(", 1 MB, checked."), "a loaded backup is said on the row with its date, size and check: %r" % loaded_line)
     # a backup of the tablet before a reset (another host key): listed with a note, put back after a second question
     backups["backups"][1]["otherTablet"] = True
     page.reload()
@@ -1812,14 +1847,19 @@ with sync_playwright() as p:
     def mods_row(name, state, installed=""):
         return {"name": name, "description": name + " for the tablet", "version": "2.0-r0", "installed": installed, "state": state, "license": "MIT",
                 "url": "", "size": 1, "needs": ["xovi"] if name == "appload" else [], "notWith": [], "fits": True, "why": "", "chosen": True, "kept": False,
-                "categories": ["launchers"] if name == "appload" else ["utilities"], "downloads": 40, "added": 1765000000, "framework": name == "xovi"}
+                "categories": ["launchers"] if name == "appload" else ["utilities"], "downloads": 40, "added": 1765000000, "framework": name == "xovi",
+                "author": "dev-b" if name in ("xovi", "tripletap") else "dev-a", "status": "maintained", "released": "2026-11-17T22:59:31Z", "firstReleased": "2026-01-27T18:18:23Z", "downloadsAll": 900}
     convert_row = {**mods_row("homecloud-converter", "none"), "source": "homecloud", "title": "Convert", "description": "Turns a PDF into a notebook", "license": "", "version": "", "categories": [], "needs": ["xovi", "qt-resource-rebuilder"]}
     mods_tab = {"device": "RM03B0000000000", "model": "Paper Pro Move", "os": "3.29.1.0", "osver": "3.29.1.0", "vellum": True, "reenable": "unneeded", "readAt": "",
-                "error": "", "busy": False, "rows": [mods_row("appload", "none"), mods_row("xovi", "installed", "2.0-r0"), mods_row("tailscale", "update", "1.0-r0"), mods_row("tripletap", "changed", "2.0-r0"), convert_row], "starred": []}
+                "error": "", "busy": False, "rows": [mods_row("appload", "none"), mods_row("xovi", "installed", "2.0-r0"), mods_row("tailscale", "update", "1.0-r0"), mods_row("tripletap", "changed", "2.0-r0"), convert_row,
+                         {**mods_row("old-mod", "none"), "fits": False, "why": "needs software before 3.29", "status": "unmaintained", "categories": ["fixes"]}], "starred": []}
     mods_plan = {"steps": [{"verb": "add", "name": "xovi-extensions", "to": "19.0.1-r1", "why": "appload needs it"}, {"verb": "add", "name": "appload", "to": "2.0-r0"}], "problems": [], "notes": []}
     mods_selection = {**mods_plan, "vellum": ["appload"], "offerTripletap": True,
                       "items": [{"name": "homecloud-converter", "title": "Convert", "install": "install-converter"}]}
-    mods_ran, mods_offers, link_ran, mods_stars = [], [], [], []
+    mods_ran, mods_offers, link_ran, mods_stars, mods_queued = [], [], [], [], []
+    mods_held = {"ok": False, "changed": [], "lines": [], "ui": "running",
+                 "error": "Removed xovi. The tablet's interface was started 2 times in the last 10 minutes, and Vellum may start it again, so the tablet holds it back: try again in 7 minutes.",
+                 "held": {"verb": "remove", "names": ["tripletap"], "seconds": 401, "exact": True}}
     def answer_mods(r):
         u = r.request.url.split("/ui/api/mods")[1]
         if u.startswith("/stars/"):
@@ -1830,6 +1870,17 @@ with sync_playwright() as p:
         elif u.endswith("/offer"):
             mods_offers.append(json.loads(r.request.post_data)["tripletap"])
             body = {"answered": True}
+        elif "/queue" in u:
+            mods_queued.append((r.request.method, u, json.loads(r.request.post_data) if r.request.post_data else None))
+            mods_tab["queued"] = {"verb": "remove", "names": ["tripletap"], "at": "2026-12-18T14:32:00Z"} if r.request.method == "PUT" else None
+            body = mods_tab["queued"] or {"cancelled": True}
+        elif r.request.method == "POST" and "/remove/" in u:
+            mods_ran.append(u)
+            body = mods_held
+        elif r.request.method == "GET" and u.endswith("/upgrade/all"):
+            body = {"steps": [{"verb": "upgrade", "name": "tailscale", "from": "1.0-r0", "to": "2.0-r0"}], "problems": [], "notes": []}
+        elif r.request.method == "GET" and "/remove/" in u:
+            body = {"steps": [{"verb": "remove", "name": "xovi", "from": "2.0-r0"}, {"verb": "remove", "name": "tripletap", "from": "2.0-r0"}], "problems": [], "notes": []}
         elif r.request.method == "POST" and u.startswith("/tablets/"):
             mods_ran.append(u)
             body = {"ok": True, "changed": [], "restart": True, "lines": []}
@@ -1862,6 +1913,24 @@ with sync_playwright() as p:
     marks = {n: page.locator(".ob-row", has_text=n + " for the tablet").locator(".mark").inner_text() for n in ["appload", "xovi", "tailscale", "tripletap"]}
     check(marks == {"appload": "Not installed", "xovi": "Installed", "tailscale": "Update available", "tripletap": "Changed on the tablet"}, "Discover marks each package with its state in a word: %s" % marks)
     shot("mods-discover")
+    # All is narrowed: what does not fit this tablet or is no longer kept up is hidden until asked for; the order and a
+    # developer from Vellum's metadata
+    tools = page.locator(".mods-tools")
+    check(page.locator(".ob-row", has_text="old-mod").count() == 0, "a package that does not fit the tablet is hidden in All")
+    tools.get_by_label("Only what fits this tablet").uncheck()
+    tools.get_by_label("Hide unmaintained").uncheck()
+    page.wait_for_selector(".ob-row:has-text('old-mod')", timeout=15000)
+    check("Unmaintained." in page.locator(".ob-row", has_text="old-mod").inner_text() and page.locator(".ob-row").last.inner_text().startswith("old-mod"),
+          "unticked, it shows, marked, after what fits")
+    tools.get_by_label("Only what fits this tablet").check()
+    tools.get_by_label("Order").select_option("name")
+    names = [t.split("\n")[0] for t in page.locator(".ob-row").all_inner_texts()]
+    check(names == sorted(names, key=str.lower), "Order by name sorts the list: %s" % names)
+    tools.get_by_label("Developer").select_option("dev-b")
+    page.wait_for_url("**/integrations/mods/discover?filter=dev:dev-b", timeout=15000)
+    check(page.locator(".ob-row").count() == 2 and "By dev-b" in page.locator(".mods-filters").inner_text() and "By dev-b." in page.locator(".ob-row").first.inner_text(),
+          "a developer's filter lists their packages, with a chip")
+    page.locator(".mods-filters").get_by_role("button", name="All", exact=True).click()
     # the filters: Home cloud shows this server's own pieces, a category Vellum's packages in it
     page.locator(".mods-filters").get_by_role("button", name="Home cloud", exact=True).click()
     page.wait_for_url("**/integrations/mods/discover?filter=homecloud", timeout=15000)
@@ -1872,7 +1941,7 @@ with sync_playwright() as p:
     # several chosen install in one plan: Vellum's packages, what the pieces need, then the pieces
     page.get_by_label("Choose appload").check()
     page.get_by_label("Choose Convert").check()
-    check("2 chosen" in page.locator(".mods-apply").inner_text(), "the chosen packages gather in a bar with Install")
+    check("2 to install" in page.locator(".mods-apply").inner_text(), "the chosen packages gather in a bar with Install")
     page.locator(".mods-apply").get_by_role("button", name="Install").click()
     page.wait_for_selector("dialog .mods-plan", timeout=15000)
     dialog = page.locator("dialog").inner_text()
@@ -1886,10 +1955,36 @@ with sync_playwright() as p:
     page.goto(base + "/integrations/mods/upgrades")
     page.wait_for_selector(".ob-row:has-text('tailscale')", timeout=15000)
     check(page.locator(".ob-row").count() == 1 and page.locator(".ob-row").get_by_role("button", name="Upgrade").count() == 1, "Upgrades lists only what has an update")
+    # Update all: one confirmation naming each package and its versions, one run
+    page.locator(".mods-all").get_by_role("button", name="Update all").click()
+    page.wait_for_selector("dialog .mods-plan", timeout=15000)
+    check("Update all?" in page.locator("dialog").inner_text() and "Upgrades tailscale 1.0-r0 to 2.0-r0" in page.locator("dialog .mods-plan").inner_text(), "Update all names each package with its versions before it runs")
+    page.locator("dialog").get_by_role("button", name="Update all").click()
+    page.wait_for_selector("dialog", state="detached", timeout=15000)
+    check(mods_ran[-1] == "/tablets/RM03B0000000000/upgrade/all?confirmed=upgrade", "confirmed, Update all runs once: %s" % mods_ran[-1])
     page.goto(base + "/integrations/mods/installed")
     page.wait_for_url("**/integrations/mods/discover?filter=installed", timeout=15000)
     page.wait_for_selector(".ob-row:has-text('xovi')", timeout=15000)
     check(page.locator(".ob-row").count() == 3 and page.get_by_role("button", name="Remove").count() == 3, "Installed is a filter of Discover: what the tablet has, each with Remove")
+    # several removals: chosen with their boxes, one confirmation that names them, one run; the tablet's start guard holds
+    # the rest back, the dialog says when, and Run it then waits on the server until it is cancelled
+    page.get_by_label("Choose xovi for removal").check()
+    page.get_by_label("Choose tripletap for removal").check()
+    check("2 to remove" in page.locator(".mods-apply").inner_text(), "packages chosen for removal gather in the bar")
+    page.locator(".mods-apply").get_by_role("button", name="Remove").click()
+    page.wait_for_selector("dialog .mods-plan", timeout=15000)
+    dialog = page.locator("dialog").inner_text()
+    check("Remove xovi, tripletap?" in dialog and "Removes xovi" in dialog and "Removes tripletap" in dialog and mods_ran[-1:] != ["remove"], "one confirmation names every package it removes")
+    page.locator("dialog").get_by_role("button", name="Remove", exact=True).click()
+    page.wait_for_selector("dialog >> text=try again in 7 minutes", timeout=15000)
+    check(mods_ran[-1] == "/tablets/RM03B0000000000/remove/xovi%2Ctripletap?confirmed=remove", "confirmed, the removals run as one action: %s" % mods_ran[-1])
+    page.locator("dialog").get_by_role("button", name="Run it then").click()
+    page.wait_for_selector(".mods-queued", timeout=15000)
+    check(mods_queued == [("PUT", "/tablets/RM03B0000000000/queue?confirmed=remove", {"verb": "remove", "names": ["tripletap"], "seconds": 401})] and "Remove tripletap waits for the tablet and runs at" in page.locator(".mods-queued").inner_text(),
+          "Run it then queues what is left on the server, and the page says when it runs: %s" % mods_queued)
+    page.locator(".mods-queued").get_by_role("button", name="Cancel").click()
+    page.wait_for_selector(".mods-queued", state="detached", timeout=15000)
+    check(mods_queued[-1][:2] == ("DELETE", "/tablets/RM03B0000000000/queue"), "Cancel drops the waiting action")
     page.unroute("**/ui/api/mods**")
     page.goto(base + "/integrations/mods")
     page.get_by_role("button", name="Remove").click()
@@ -2120,14 +2215,15 @@ with sync_playwright() as p:
     # a tablet link to a public address and to an address where nothing answers, the stand-in answer to the confirmed
     # password (a 400, so nothing links), an action on a tablet that is not
     # linked and an action the link does not have, Sync now on a tablet that is asleep, the updates switch on a
-    # tablet that does not answer, an upload over a document of that name (409) and the replace whose copy is made to
-    # fail (500)
+    # tablet that does not answer, an upload over a document of that name (409), the replace whose copy is made to
+    # fail (500) and the Unpair made to fail (500)
     linked = "/ui/api/tablets/"
     upload = base + "/ui/api/documents/upload"
     unexpected = [b for b in bad if b not in ("409 " + upload, "500 " + upload) and "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b and "400 " + base + "/ui/api/obsidian/connect" not in b and "400 " + base + "/ui/api/paprika/connect" not in b
                   and not (b.startswith(("400 ", "502 ")) and linked in b and b.endswith(("/probe", "/relink", "/tailscale", "/link")))
                   and not (b.startswith("404 ") and linked in b and "/actions/" in b)
                   and not (b.startswith("409 ") and "/ui/api/devices/" in b and b.endswith("/sync"))
+                  and not (b.startswith("500 ") and "/ui/api/devices/" in b and b.count("/") == base.count("/") + 4)
                   and not (b.startswith("502 ") and linked in b and "/actions/updates-" in b)]
     check(not unexpected, "no failed requests: %s" % unexpected[:5])
     errors = [e for e in errors if "status of 403" not in e and "status of 401" not in e and "status of 400" not in e and "status of 502" not in e and "status of 404" not in e

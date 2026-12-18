@@ -79,10 +79,21 @@ NAS's name says how its last test or use went.
 
 **Package manager (tablet mods)**, for administrators, installs, upgrades and removes the mods of
 [Vellum](https://github.com/vellum-dev/vellum), the tablet's package manager, on a tablet linked under **Devices**.
-Its page has three folders, **Discover**, **Installed** and **Upgrades**, with **Search** and **Upgrade all**; each
-package says **Not installed**, **Installed**, **Update available** or **Changed on the tablet**. **Install**,
-**Upgrade** and **Remove** first show what they bring or take with them: dependencies, the newest version for the
-tablet's software and model, and packages that exclude each other.
+Its page has three folders, **Discover**, **Installed** and **Upgrades**, with **Search**; each package says
+**Not installed**, **Installed**, **Update available** or **Changed on the tablet**. **Install**, **Upgrade**,
+**Remove** and **Update all** first show what they bring or take with them: dependencies, the newest version for the
+tablet's software and model, and packages that exclude each other. Several packages chosen with their boxes install,
+or are removed, after one confirmation that names them all.
+
+**Discover** opens on an overview of popular, new and recently updated packages, with filters for **All**,
+**Starred**, **Installed**, **Home cloud** and each category, and for **All** an order (popular this month, downloads,
+added, updated, name), a developer, and whether to show what does not fit the tablet or is no longer maintained. The
+categories, developers, release dates and maintenance come from Vellum's package metadata and the downloads from its
+statistics; both are unsigned, so they only sort and filter the list.
+
+A tablet whose interface was started several times in the last 10 minutes holds Vellum back, as Vellum may start it
+again. The page then says when the tablet lets it through, and **Run it then** keeps the action on the server and runs
+it at that time, unless **Cancel** drops it first; a restart of the server drops it too.
 
 The server reads Vellum's package list itself and uses it only when its signature checks out against Vellum's key,
 which is pinned in the server, and when it is not older than the list read before. Each plan reads the list again,

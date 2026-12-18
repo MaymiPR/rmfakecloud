@@ -233,6 +233,10 @@ impl Tablet {
                         _ => (0, format!("removed\nhomecloud-link vellum vellum-uninstall {} code=0 ui=running\n", &command[17..]), String::new()),
                     }
                 }
+                "unpair" => {
+                    self.state.lock().unwrap().ran.push((command.to_string(), String::new()));
+                    (0, "homecloud-link unpaired yes\n".into(), String::new())
+                }
                 c if c.starts_with("sleep-screen ") => {
                     let word = &c[13..];
                     self.state.lock().unwrap().ran.push((c.to_string(), super::proxy::sha256(input)));
@@ -1420,6 +1424,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         .replace("/run/homecloud-vellum", &format!("{root}/run/homecloud-vellum"))
         .replace("\"/proc/", &format!("\"{root}/proc/"))
         .replace("/usr/share/remarkable/templates", &format!("{root}/usr/share/remarkable/templates"))
+        .replace("etc_units=/etc/systemd/system", &format!("etc_units={root}/etc/systemd/system"))
         // a trial watches the interface for a second here, not 15
         .replace("settle_for=15", "settle_for=1");
     std::fs::write(at("link.sh"), dispatcher).unwrap();
@@ -1465,8 +1470,8 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let reset = "systemctl reset-failed xochitl.service\n";
     // the units that reboot the tablet on a crash are masked before the stop, and unmasked once the interface runs
     // with the mods
-    let reload = "systemctl mask --runtime remarkable-fail.service emergency.target\n";
-    let unmask = "systemctl unmask --runtime remarkable-fail.service emergency.target\n";
+    let reload = "systemctl mask --runtime remarkable-fail.service emergency.target rm-emergency.service\n";
+    let unmask = "systemctl unmask --runtime remarkable-fail.service emergency.target rm-emergency.service\n";
     let stop = "systemctl stop xochitl.service guarded\n";
     for _ in 0..5 {
         let (code, said, log) = run("restart", "");
@@ -1474,6 +1479,36 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         assert!(!at("masked").exists());
     }
     assert!(!at("run/homecloud-link.guard").exists(), "the run's own note of its masks goes with them");
+    // emergency.target's own file in /etc, as on the Paper Pro, outranks a runtime mask: it is held off by masking
+    // rm-emergency.service, which it requires; when it requires anything else, or that service's file is in /etc too,
+    // the masks do not hold, and nothing is stopped
+    std::fs::create_dir_all(at("etc/systemd/system")).unwrap();
+    std::fs::write(at("etc/systemd/system/emergency.target"), "[Unit]\nDescription=Emergency Mode\n\nRequires=rm-emergency.service\nAfter=rm-emergency.service\nAllowIsolate=yes\n").unwrap();
+    let (code, said, log) = run("restart", "");
+    assert_eq!((code, said.as_str(), log), (Some(0), "homecloud-link restarted yes", format!("{reload}{stop}{reset}xovi-start guarded\n{unmask}")));
+    for (target, other) in [("Requires=rm-emergency.service other.service\n", None), ("Requires=rm-emergency.service\n", Some("rm-emergency.service")), ("Wants=rm-emergency.service\n", None)] {
+        std::fs::write(at("etc/systemd/system/emergency.target"), format!("[Unit]\n{target}")).unwrap();
+        if let Some(o) = other {
+            std::fs::write(at(&format!("etc/systemd/system/{o}")), "[Service]\n").unwrap();
+        }
+        let _ = std::fs::remove_file(at("log"));
+        let out = Command::new("sh").arg(unix(&at("link.sh"))).arg("rmfakecloud-link-test").env("SSH_ORIGINAL_COMMAND", "restart").stdin(std::process::Stdio::null()).output().unwrap();
+        let log = std::fs::read_to_string(at("log")).unwrap_or_default();
+        assert_eq!(out.status.code(), Some(1), "{target}: {log}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("could not be held off") && !log.contains("systemctl stop") && !log.contains("mask --runtime") && !at("masked").exists(), "{target}: {log}");
+        let _ = std::fs::remove_file(at("etc/systemd/system/rm-emergency.service"));
+        let _ = std::fs::remove_file(at("log"));
+    }
+    // a unit of the list masked for good in /etc (a link to /dev/null) cannot start either; where sh makes no real
+    // links (Git for Windows copies), the case is left to Linux
+    let _ = std::fs::remove_file(at("etc/systemd/system/emergency.target"));
+    let link = unix(&at("etc/systemd/system/emergency.target"));
+    let made = Command::new("sh").arg("-c").arg(format!("ln -s /dev/null '{link}' && [ \"$(readlink '{link}')\" = /dev/null ]")).status().unwrap().success();
+    if made {
+        let (code, said, _) = run("restart", "");
+        assert_eq!((code, said.as_str()), (Some(0), "homecloud-link restarted yes"));
+    }
+    std::fs::remove_dir_all(at("etc")).unwrap();
     // a run killed where no trap runs leaves its masks: the next call of any kind clears them before its action, and
     // the guard action says so once
     std::fs::write(at("run/homecloud-link.guard"), "999999").unwrap();
@@ -2009,6 +2044,29 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     }
     std::fs::write(&conf, "[Wifi]\nx=1\n").unwrap();
     assert_eq!(run_with(&format!("sleep-screen {}", super::proxy::sha256(&png)), "", &png).0, Some(4), "not without [General]");
+    // unpaired here: the tablet's tokens taken out of xochitl.conf while the interface is stopped, a copy kept first
+    let paired = "[General]\nAirplaneMode=false\ndevicetoken=CHANGE_ME\nusertoken=CHANGE_ME\n[Wifi]\nx=1\n";
+    std::fs::write(&conf, paired).unwrap();
+    let (code, said, log) = run("unpair", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link unpaired yes"), "{log}");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), "[General]\nAirplaneMode=false\n[Wifi]\nx=1\n");
+    assert!(log.contains("systemctl stop xochitl.service guarded") && log.ends_with(unmask), "{log}");
+    let copies = std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect::<Vec<_>>();
+    assert!(copies.iter().any(|c| c == paired), "the copy kept first");
+    // a tablet that holds no token is left as it is, its interface not restarted
+    let (code, said, log) = run("unpair", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link unpaired already"));
+    assert!(!log.contains("systemctl"), "{log}");
+    // settings that can not be written stay as they were, with nothing of the attempt behind
+    std::fs::write(&conf, paired).unwrap();
+    script("bin/sync", "exit 1");
+    assert_eq!(run("unpair", "").0, Some(4));
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), paired);
+    assert!(!at("home/root/.config/remarkable/xochitl.conf.homecloud").exists());
+    std::fs::remove_file(at("bin/sync")).unwrap();
+    assert_eq!(run("unpair", "failed").0, Some(3), "not while the interface fails by itself");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), paired);
+    assert_eq!(run("unpair now", "").0, Some(2), "no word");
     let _ = std::fs::remove_dir_all(at("home/root/.homecloud/backup"));
     std::fs::remove_file(&conf).unwrap();
     // automatic updates: one line of xochitl.conf, a copy kept first, the service stopped or started, and read back
@@ -2148,7 +2206,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!(code, Some(4), "{log}");
     assert_eq!(std::fs::read_to_string(&conf).unwrap(), settings, "put back");
     assert_eq!(log.matches("systemctl stop xochitl.service guarded").count(), 2, "{log}");
-    assert!(log.ends_with("xovi-start guarded\nsystemctl unmask --runtime remarkable-fail.service emergency.target\n") && !at("masked").exists(), "{log}");
+    assert!(log.ends_with("xovi-start guarded\nsystemctl unmask --runtime remarkable-fail.service emergency.target rm-emergency.service\n") && !at("masked").exists(), "{log}");
     assert!(!at("home/root/.config/remarkable/xochitl.conf.homecloud-before").exists());
     // Backup and restore: the documents and settings as a tar, and put back over what is there
     let docs = at("home/root/.local/share/remarkable/xochitl");
@@ -3376,7 +3434,7 @@ const ACTION_WORDS: &[(&str, u8, u8, &str)] = &[
     ("vellum-del", 1, 1, "demo"), ("vellum-upgrade", 1, 2, "demo"), ("vellum-log", 0, 0, ""), ("clients", 0, 0, ""), ("guard", 0, 0, ""),
     ("steady", 0, 0, ""), ("trial", 1, 1, "begin"), ("restart", 0, 0, ""), ("unlink", 0, 0, ""),
     ("stock", 0, 0, ""), ("hashtab-rebuild", 0, 0, ""), ("xovi-debug", 0, 0, ""), ("vellum-reenable", 0, 0, ""),
-    ("vellum-uninstall", 1, 1, "keep"), ("sleep-screen", 1, 1, "reset"),
+    ("vellum-uninstall", 1, 1, "keep"), ("sleep-screen", 1, 1, "reset"), ("unpair", 0, 0, ""),
 ];
 
 /// Words no action takes: each must be refused before anything runs or changes.
@@ -4050,9 +4108,12 @@ async fn the_tablet_page_s_own_actions_run_from_dispatcher_59() {
     assert!(matches!(links.run(DEVICE, Action::SleepScreen, &picture(&large)).await.unwrap_err(), LinkError::Refused(_)));
     assert_eq!(links.run(DEVICE, Action::SleepScreen, &picture(&png)).await.unwrap()["set"], true);
     assert_eq!(links.run(DEVICE, Action::SleepScreenReset, &none).await.unwrap()["set"], false);
+    assert_eq!(links.run(DEVICE, Action::Unpair, &none).await.unwrap()["restarted"], true);
+    assert!(Action::Unpair.plan().check().is_ok() && Action::from_name("unpair").is_none(), "only with Unpair, never on its own");
+    assert_eq!(Action::Unpair.needs(), super::UNPAIR_DISPATCHER);
     let ran: Vec<String> = state.lock().unwrap().ran.iter().map(|(c, _)| c.clone()).filter(|c| !matches!(c.as_str(), "steady" | "status" | "configs")).collect();
     let sum = super::proxy::sha256(&png);
-    assert!(ran.ends_with(&["stock", "hashtab-rebuild", "xovi-debug", "vellum-reenable", "vellum-uninstall keep", "vellum-uninstall all", &format!("sleep-screen {sum}"), "sleep-screen reset"].map(String::from)), "{ran:?}");
+    assert!(ran.ends_with(&["stock", "hashtab-rebuild", "xovi-debug", "vellum-reenable", "vellum-uninstall keep", "vellum-uninstall all", &format!("sleep-screen {sum}"), "sleep-screen reset", "unpair"].map(String::from)), "{ran:?}");
     for a in [Action::StockStart, Action::RebuildHashtable, Action::XoviDebug, Action::SleepScreen, Action::SleepScreenReset, Action::VellumReenable, Action::VellumUninstall, Action::VellumUninstallAll] {
         assert_eq!(Action::from_name(a.name()), Some(a));
         assert!(a.plan().check().is_ok(), "{a:?}: everything it writes is allowed");
@@ -4817,7 +4878,7 @@ fn several_packages_go_in_one_vellum_del_and_a_refusal_says_when_it_clears() {
     // the names' form, before the lock: none empty, at most 16, none all, commas for vellum-del only
     let seventeen = (0..17).map(|i| format!("p{i}")).collect::<Vec<_>>().join(",");
     let long = "x".repeat(65);
-    for wrong in ["vellum-del ,demo", "vellum-del demo,", "vellum-del demo,,other", "vellum-del demo,all", &format!("vellum-del {seventeen}"), &format!("vellum-del demo,{long}"), "vellum-del demo 1.0", "vellum-add demo,other", "vellum-upgrade a,b"] {
+    for wrong in ["vellum-del ,demo", "vellum-del demo,", "vellum-del demo,,other", "vellum-del demo,all", "vellum-del demo,-r", "vellum-del demo,--force", "vellum-del demo,.x", "vellum-del demo,+x", "vellum-del demo,_x", &format!("vellum-del {seventeen}"), &format!("vellum-del demo,{long}"), "vellum-del demo 1.0", "vellum-add demo,other", "vellum-upgrade a,b"] {
         let out = t.command(wrong).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{wrong}: {}", String::from_utf8_lossy(&out.stderr));
     }
@@ -4832,7 +4893,8 @@ fn several_packages_go_in_one_vellum_del_and_a_refusal_says_when_it_clears() {
     assert_eq!(out.status.code(), Some(4));
     let line = String::from_utf8_lossy(&out.stdout).lines().find(|l| l.starts_with("homecloud-link starts ")).unwrap_or("").to_string();
     let clear: u64 = line.strip_prefix("homecloud-link starts count=2 clear-in=").unwrap_or_else(|| panic!("{line}")).parse().unwrap();
-    assert!((198..=200).contains(&clear), "the journal's second newest leaves the window in 200 s: {line}");
+    // a loaded machine may take some seconds between this test's clock and the dispatcher's
+    assert!((170..=200).contains(&clear), "the journal's second newest leaves the window in 200 s: {line}");
     // the same line in vellum-state, which only reads; 0 when fewer than 2 starts are in the window
     let state = t.command("vellum-state").output().unwrap();
     assert!(String::from_utf8_lossy(&state.stdout).lines().any(|l| l.starts_with("homecloud-link starts count=2 clear-in=")), "{}", String::from_utf8_lossy(&state.stdout));

@@ -53,12 +53,16 @@ vtotal=7200
 # the starts of the interface since the link last reset its start counter, one time in seconds a line: the
 # interface's unit allows 4 starts in 10 minutes
 starts=/run/homecloud-link.starts
-# the units the interface's OnFailure= starts, which reboot the tablet
-onfailure="remarkable-fail.service emergency.target"
+# the units the interface's OnFailure= starts, which reboot the tablet, and the service emergency.target requires: a
+# runtime mask does not reach a unit whose own file is in /etc/systemd/system, as emergency.target's is on the Paper
+# Pro, so that target is held off by masking what it requires
+onfailure="remarkable-fail.service emergency.target rm-emergency.service"
+# where a unit's own file outranks a runtime mask
+etc_units=/etc/systemd/system
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=67
+dispatcher=70
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -237,13 +241,30 @@ take_over() {
     fi
     locked=1
 }
+# whether the masks hold: a unit of the list whose own file is in /etc/systemd/system (not a link to /dev/null, which
+# masks it for good) is held off only when it requires
+# at least one unit, and every unit it requires is in the list too and has no file there
+held() {
+    for u in $onfailure; do
+        [ -e "$etc_units/$u" ] || continue
+        # masked there for good: it cannot start either
+        [ "$(readlink "$etc_units/$u" 2>/dev/null)" = /dev/null ] && continue
+        req=$(sed -n 's/^[[:space:]]*Requires=//p' "$etc_units/$u" | tr ' ' '\n' | grep -v '^$')
+        [ -n "$req" ] || return 1
+        for r in $req; do
+            case " $onfailure " in *" $r "*) ;; *) return 1 ;; esac
+            [ ! -e "$etc_units/$r" ] || return 1
+        done
+    done
+    return 0
+}
 guard() {
     [ -n "${guarded:-}" ] && return
     # the owner first: a run killed before it masks leaves an owner only, which the next run clears harmlessly
     me >"$owner"
     # $onfailure is a fixed list of unit names set in this script, split on purpose into one word each
     # shellcheck disable=SC2086
-    if ! systemctl mask --runtime $onfailure >/dev/null 2>&1; then
+    if ! held || ! systemctl mask --runtime $onfailure >/dev/null 2>&1; then
         rm -f "$owner"
         echo "homecloud-link: the tablet's reboot on a crash could not be held off, so nothing restarts" >&2
         exit 1
@@ -509,7 +530,7 @@ case $action in
     status | proof | templates | program | token | installed | tripletap-version | converter-remove | os-state | \
         os-done | files-list | files-get | files-mkdir | files-rename | files-delete | backup-size | backup | \
         replaced-list | swap-finish | conf-read | system | pieces | configs | vellum-state | vellum-log | clients | guard | \
-        steady | restart | unlink | stock | hashtab-rebuild | xovi-debug | vellum-reenable) least=0 most=0 ;;
+        steady | restart | unlink | stock | hashtab-rebuild | xovi-debug | vellum-reenable | unpair) least=0 most=0 ;;
     code | installer | proxy | tripletap | client-remove | updates | tailnet-ssh | os-check | replaced-restore | \
         conf-restore | vellum-del | trial | dispatcher-put | vellum-uninstall | sleep-screen) least=1 most=1 ;;
     patch | client-file | os-install | os-switch | files-put | vellum-add | vellum-upgrade | rs-proxy) least=1 most=2 ;;
@@ -648,8 +669,10 @@ case $action in
         [ ${#arg} -le 64 ] && [ ${#want} -le 64 ] || nope
         ;;
     vellum-del)
-        # one name, or up to 16 joined by commas: no empty one, each of at most 64 characters, all not among them
+        # one name, or up to 16 joined by commas: no empty one, each starting with a letter or digit (never read as an
+        # option), each of at most 64 characters, all not among them
         case $arg in "" | ,* | *, | *,,*) nope ;; esac
+        case ",$arg" in *,[!A-Za-z0-9]*) nope ;; esac
         case $arg in *[!A-Za-z0-9._+,-]*) nope ;; esac
         [ -z "$want" ] || nope
         [ "$(echo "$arg" | tr ',' '\n' | awk 'length($0) > 64 || $0 == "all" { bad = 1 } END { print (bad || NR > 16) ? "no" : "ok" }')" = ok ] || nope
@@ -2179,6 +2202,37 @@ HOOK
         start_ui
         [ "$changed" = yes ] || { echo "homecloud-link: xochitl.conf did not come out as one changed line, so it stays as it was" >&2; exit 4; }
         echo "homecloud-link sleep-screen ${value:-reset} $(loaded)$crashed"
+        ;;
+    unpair)
+        # the tablet unpaired on this server: the devicetoken and usertoken lines of xochitl.conf taken away, so it
+        # shows itself as not paired; their values are never read or said. A copy of the file is kept first, and the
+        # lines go while the interface is stopped, as it keeps its settings in memory. A tablet that holds neither is
+        # left as it is, its interface not restarted.
+        [ -f "$conf" ] || { echo "homecloud-link: the tablet has no xochitl.conf" >&2; exit 4; }
+        if ! grep -Eq '^(devicetoken|usertoken)=.' "$conf"; then
+            echo "homecloud-link unpaired already"
+        else
+            steady
+            mkdir -p /home/root/.homecloud/backup
+            kept=$(copy_name /home/root/.homecloud/backup)
+            cp -p "$conf" "$kept" || { echo "homecloud-link: the copy of xochitl.conf could not be kept, so nothing was changed" >&2; exit 4; }
+            chmod 600 "$kept"
+            prune_copies /home/root/.homecloud/backup
+            guard
+            stop_ui
+            reset
+            # every other line as it was, the file whole before it takes the old one's place
+            changed=no
+            if cp -p "$conf" "$conf.homecloud" && grep -Ev '^(devicetoken|usertoken)=' "$conf" >"$conf.homecloud" &&
+                [ "$(grep -c '' "$conf.homecloud")" = "$(grep -Evc '^(devicetoken|usertoken)=' "$conf")" ] && sync; then
+                mv -f "$conf.homecloud" "$conf" && changed=yes
+                sync
+            fi
+            [ "$changed" = yes ] || rm -f "$conf.homecloud"
+            start_ui
+            [ "$changed" = yes ] || { echo "homecloud-link: xochitl.conf could not be written, so it stays as it was" >&2; exit 4; }
+            echo "homecloud-link unpaired $(loaded)$crashed"
+        fi
         ;;
     restart)
         # the interface restarts, through xovi's start when xovi is there, so the mods load

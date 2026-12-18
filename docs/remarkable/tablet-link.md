@@ -182,6 +182,7 @@ Each action first says what it reads and writes, and runs only once that is conf
 | **Fetch templates** (the same place) | Reads the tablet's page templates (`/usr/share/remarkable/templates/*.template`) and keeps each valid one in this server's templates folder, as **Users and server**, **Fonts and templates** does. Nothing on the tablet changes |
 | **Install triple-tap** (the package manager, **Home cloud**) | Installs [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) v1.1.1 (GPL-3.0): pressing the power button three times starts xovi again, so the mods come back. Its files are downloaded from the pinned commit, each checked against its sha256 by this server and again by the dispatcher, into `/home/root/xovi-tripletap/`; its own `enable.sh` then copies `/etc/systemd/system/xovi-tripletap.service` and enables it, Vellum's mount-restore makes the system partition read-only again, and xovi's start loads the mods. The tablet's page shows its version once installed |
 | **Automatic updates** (OS, a switch) | Keeps a copy of `/home/root/.config/remarkable/xochitl.conf` in `/home/root/.homecloud/backup/` (the five newest stay), then stops the interface under the guard, writes the file with only its `AutoUpdate=` line under `[General]` changed (beside it, then renamed over it, after what the interface wrote on its way out; refused before anything stops when the file has no `[General]`), stops or starts `update-engine.service`, reads both back, and starts the interface again through xovi's start. The interface keeps its settings in memory, so it shows the new value only once it starts again; a change the file did not keep puts the copy back. Refused while the interface fails by itself. Nothing is disabled or enabled, so `/etc` is not written: the line lasts, and the service runs again after the tablet restarts, as with the tablet's own switch. It runs only on the owner's press, once confirmed. The switch moves as soon as it is confirmed and holds there until a read of the tablet says the same; when the action fails it moves back and says why |
+| **Unpair** (Manage) | Not only a link action: the server revokes the device's token and every user token made from it, so the tablet's next request is refused and no sync brings the device back; only pairing again does. For a tablet linked here it then keeps a copy of `/home/root/.config/remarkable/xochitl.conf` (the five newest stay) and, when the file holds a `devicetoken` or `usertoken` line, stops the interface under the guard, takes those two lines away without reading their values and starts the interface again, so the tablet shows itself as not paired. A tablet that is not linked, or not reached, shows as disconnected at its next sync. The link and the tablet's backups stay |
 | **Unlink** | Takes the key off the tablet (see below) |
 
 The cloud proxy's installer is a release of [ddvk/rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy)
@@ -209,15 +210,22 @@ to restart the tablet.
 
 The interface sometimes crashes on its way out, and its unit's `OnFailure=` then starts `remarkable-fail.service`
 and `emergency.target`, which reboot the tablet. A drop-in cannot empty `OnFailure=`, as it lists dependencies, so
-before each stop it causes the dispatcher masks those two units in memory with
+before each stop it causes the dispatcher masks those units in memory with
 [`systemctl mask --runtime`](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html#mask%20UNIT%E2%80%A6),
-which writes two links to `/dev/null` in `/run/systemd/system/`, and unmasks them with `systemctl unmask --runtime`
+which writes links to `/dev/null` in `/run/systemd/system/`, and unmasks them with `systemctl unmask --runtime`
 once the interface runs again with the mods, on every way the dispatcher ends; a reboot empties `/run` all the same.
 The run that masks them notes its process id, the boot (`/proc/sys/kernel/random/boot_id`) and its start time in
 `/run/homecloud-link.guard`, so a process id used again is not taken for it. A run ended by a signal (HUP, INT, TERM,
 or PIPE when the link drops) starts the interface again when it stopped it, then lifts the masks. A run killed where
 no trap runs (by SIGKILL) leaves them masked, so every call of the dispatcher first unmasks masks whose run is gone,
 before its action; a read of the tablet notes in the log when it did.
+A runtime mask does not reach a unit whose own file is in `/etc/systemd/system`, which outranks `/run` in
+[systemd's unit search path](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#Unit%20File%20Load%20Path).
+On the Paper Pro `emergency.target` is such a unit, and it requires `rm-emergency.service`, whose file is in
+`/usr/lib`. From dispatcher 69 the dispatcher masks `rm-emergency.service` too, so the target's start fails and
+nothing reboots. Before it masks, it reads each unit of its list that has a file in `/etc/systemd/system`: such a unit
+must require at least one unit, each of them in the list and without a file there. When that does not hold, the
+masks would not hold either, so nothing is stopped and the action says so.
 It stops the interface itself first: when it crashed on its way out, its unit is failed, `reset-failed` clears it,
 it is started as usual, and the action says so rather than failing. When the units cannot be masked, nothing
 restarts.

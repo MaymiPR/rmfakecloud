@@ -2451,7 +2451,7 @@ h1 .ig-dot {
   font-size: 1rem;
 }
 
-/* the package manager: its search box, Upgrade all, and an action's plan */
+/* the package manager: its search box, Update all, and an action's plan */
 .mods-search {
   width: 100%;
   max-width: 360px;
@@ -2487,6 +2487,33 @@ h1 .ig-dot {
 .mods-filters .chip.on .muted {
   color: inherit;
   opacity: 0.8;
+}
+.mods-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 0 0 12px;
+  font-size: 0.875rem;
+}
+.mods-tools select {
+  margin-left: 6px;
+}
+.mods-tools .check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mods-pick.remove {
+  accent-color: var(--danger);
+}
+.mods-queued {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.mods-queued span {
+  flex: 1;
 }
 .mods-star {
   font: inherit;
@@ -2641,6 +2668,22 @@ h1 .ig-dot {
   padding: 0.25rem;
   border: 1px solid var(--rule);
   border-radius: 8px;
+}
+
+/* a running backup job: its status and bar on full-width lines under the name, its buttons on the row below */
+.backup-status {
+  margin: 0.4rem 0 0;
+}
+
+.backup-job .job-bar {
+  max-width: none;
+}
+
+.backup-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
 }
 
 /* a backup's or a put back's progress: what is done, never an animation */

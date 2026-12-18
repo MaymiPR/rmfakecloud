@@ -172,6 +172,12 @@ impl Db {
         Ok(())
     }
 
+    /// Records activity of a device that has its record; one unpaired stays away.
+    pub fn device_active(&self, uid: &str, device_id: &str, _description: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute("UPDATE devices SET last_seen = ?3 WHERE uid = ?1 AND device_id = ?2", params![uid, device_id, now()])?;
+        Ok(())
+    }
+
     /// `description` is the name to show (the owner's, or else the device's own), `model` what the
     /// device calls itself.
     pub fn devices(&self, uid: &str) -> Result<Vec<Value>> {

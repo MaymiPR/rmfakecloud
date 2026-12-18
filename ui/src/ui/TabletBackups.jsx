@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import apiService from "../services/api.service";
 import constants from "../common/constants";
 import { Dialog, confirm } from "./Dialog";
-import { StateRow } from "./integration";
+import { BlockRow, StateRow } from "./integration";
 import useWhileVisible from "./useWhileVisible";
 import { toast, reason } from "./toast";
 
@@ -73,23 +73,32 @@ export default function TabletBackups({ device, name, canRestore, busy, unlinked
       .catch((e) => toast.error(reason(e)))
       .finally(() => { setTaking(false); readReplaced(); });
   };
-  const backUp = () => { setSeen("running"); start(apiService.backupTablet(device)); };
+  const backUp = () => { setSeen("running"); setLoaded(null); start(apiService.backupTablet(device)); };
   const putBack = async (b) => {
     if (!await confirm({ title: "Put back this backup?", text: `Puts the documents from ${when(b.name)} back on ${name} and restarts its interface. Documents changed since this backup go back to how they were then; the newer copies are kept on the tablet for 30 days and can be taken back here. Documents made since stay. Its settings come back as a copy under Settings.`, action: "Put back and restart", danger: true })) return;
     // a backup of the tablet before a reset or a replacement: said once more, by name
     if (b.otherTablet && !await confirm({ title: "Put back a backup from before a reset?", text: `This backup was made before ${name} was reset or replaced. Its documents and settings go onto the tablet linked now.`, action: "Put it back", danger: true })) return;
     setSeen("running");
+    setLoaded(null);
     start(apiService.restoreTabletBackup(device, b.name, b.otherTablet));
   };
   const cancel = () => apiService.cancelTabletBackup(device).then(setList).catch((e) => toast.error(reason(e)));
   // a backup downloaded before, loaded back: the server checks it as it checks its own before listing it
   const picker = useRef(null);
   const [loading, setLoading] = useState(false);
+  // the backup a load added, said on the row until the next job, so the owner sees it arrived and passed the check
+  const [loaded, setLoaded] = useState(null);
   const load = (file) => {
     if (!file) return;
     setLoading(true);
+    setLoaded(null);
+    const before = new Set((list?.backups || []).map((b) => b.name));
     apiService.uploadTabletBackup(device, file)
-      .then((l) => { setList(l); toast.success("Backup loaded"); })
+      .then((l) => {
+        setList(l);
+        setLoaded((l.backups || []).find((b) => !before.has(b.name)) || null);
+        toast.success("Backup loaded");
+      })
       .catch((e) => toast.error(reason(e)))
       .finally(() => { setLoading(false); if (picker.current) picker.current.value = ""; });
   };
@@ -103,27 +112,39 @@ export default function TabletBackups({ device, name, canRestore, busy, unlinked
   const job = list?.job;
   // the bytes of the step that moves them, while it does
   const moved = running && job.done > 0 && job.done < job.total ? `, ${mb(job.done)} of ${job.kind === "backup" ? "about " : ""}${mb(job.total)}` : "";
-  const desc = running
-    ? (
-      <>
-        {job.kind === "backup" ? "Backing up" : "Putting back"}: {job.stepName ? `${job.stepName} (step ${job.step} of ${job.steps})` : "starting"}{moved}
-        <progress className="job-bar" max="1" value={share(job)} aria-label={job.kind === "backup" ? "Backup progress" : "Put back progress"} />
-      </>
-    )
-    : unlinked ? `${backups.length} kept, the newest from ${when(backups[0].name)}. Link the tablet to put one back.`
-    : loading ? "Loading the backup and checking it…"
+  const kept1 = backups.length ? `${backups.length} kept, the newest from ${when(backups[0].name)}.` : "";
+  const desc = unlinked ? `${kept1} Link the tablet to put one back.`
     : pending ? "A put back was cut off before it finished."
-    : backups.length ? `${backups.length} kept, the newest from ${when(backups[0].name)}.` : "Documents and settings, kept on this server.";
+    : kept1 || "Documents and settings, kept on this server.";
+  // a job that runs (back up, put back, load) has its own full-width lines under the name: what it does, then its bar
+  const status = running
+    ? `${job.kind === "backup" ? "Backing up" : "Putting back"}: ${job.stepName ? `${job.stepName} (step ${job.step} of ${job.steps})` : "starting"}${moved}`
+    : loading ? "Loading the backup and checking it…"
+    : null;
+  const buttons = (
+    <>
+      {pending && !running && <button className="btn" disabled={busy || finishing} onClick={finishPutBack}>Finish it</button>}
+      {running && job.cancellable && <button className="btn" onClick={cancel}>Cancel</button>}
+      {!unlinked && <button className="btn" disabled={busy || running || loading} onClick={backUp}>Back up now</button>}
+      {!unlinked && <button className="btn" disabled={running || loading} onClick={() => picker.current?.click()}>Load a backup</button>}
+      {!unlinked && <input ref={picker} type="file" accept=".tar,application/x-tar" hidden aria-label="Backup file" onChange={(e) => load(e.target.files[0])} />}
+      {backups.length > 0 && <button className="btn" onClick={() => { setOpen(true); if (!unlinked) readReplaced(); }}>Open</button>}
+    </>
+  );
+  const done = !status && loaded && `Loaded the backup from ${when(loaded.name)}, ${mb(loaded.size)}, checked.`;
   return (
     <>
-      <StateRow name="Backups" desc={desc}>
-        {pending && !running && <button className="btn" disabled={busy || finishing} onClick={finishPutBack}>Finish it</button>}
-        {running && job.cancellable && <button className="btn" onClick={cancel}>Cancel</button>}
-        {!unlinked && <button className="btn" disabled={busy || running} onClick={backUp}>Back up now</button>}
-        {!unlinked && <button className="btn" disabled={loading} onClick={() => picker.current?.click()}>Load a backup</button>}
-        {!unlinked && <input ref={picker} type="file" accept=".tar,application/x-tar" hidden aria-label="Backup file" onChange={(e) => load(e.target.files[0])} />}
-        {backups.length > 0 && <button className="btn" onClick={() => { setOpen(true); if (!unlinked) readReplaced(); }}>Open</button>}
-      </StateRow>
+      {status || done ? (
+        <BlockRow name="Backups" desc={desc}>
+          <div className="backup-job">
+            <p className="backup-status" role="status">{status || done}</p>
+            {running && <progress className="job-bar" max="1" value={share(job)} aria-label={job.kind === "backup" ? "Backup progress" : "Put back progress"} />}
+            <div className="backup-acts">{buttons}</div>
+          </div>
+        </BlockRow>
+      ) : (
+        <StateRow name="Backups" desc={desc}>{buttons}</StateRow>
+      )}
       {open && (
         <Dialog title="Backups" onClose={() => setOpen(false)}
           footer={<button type="button" className="btn" onClick={() => setOpen(false)}>Close</button>}>
