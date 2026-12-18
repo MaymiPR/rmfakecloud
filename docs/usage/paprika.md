@@ -147,7 +147,9 @@ quantity stays as it is. The servings scale with it. Nothing is saved: the recip
 
 Add to groceries on the reMarkable puts a recipe's ingredients on a grocery list. The server lists each line, scaled and converted as shown, with its aisle. A line whose ingredient the pantry
 has in stock, or that the list has already, starts unticked, as in Paprika. The chosen lines go onto the list filed
-under their aisles and marked with the recipe, and reach Paprika like any other change from the reMarkable.
+under their aisles and marked with the recipe, and reach Paprika like any other change from the reMarkable. Instead
+of a list it has, the sheet can use a list named after the recipe: the server makes it, last in the lists' order,
+when no list has that name, and Paprika gets the list before the lines on it.
 
 Small edits on the reMarkable change one thing of a recipe at a time:
 

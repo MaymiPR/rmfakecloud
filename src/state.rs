@@ -305,17 +305,20 @@ impl RoomManager {
 
     pub fn add_participant(&self, room_id: &str, client_id: &str, user_id: &str) {
         if let Some(r) = self.rooms.lock().unwrap().get_mut(room_id) {
-            r.participants.retain(|p| p.client_id != client_id);
+            r.participants.retain(|p| p.client_id != client_id || p.user_id != user_id);
             r.participants.push(RoomClient { client_id: client_id.into(), user_id: user_id.into(), is_owner: false });
         }
     }
 
-    pub fn remove_participant(&self, client_id: &str) {
+    /// Removes the participant `client_id` of the account `user_id` (a client id alone is chosen by the client: another
+    /// account's participant of the same id stays).
+    pub fn remove_participant(&self, user_id: &str, client_id: &str) {
         let mut rooms = self.rooms.lock().unwrap();
-        let hit = rooms.iter().find(|(_, r)| r.participants.iter().any(|p| p.client_id == client_id)).map(|(id, _)| id.clone());
+        let is_it = |p: &RoomClient| p.client_id == client_id && p.user_id == user_id;
+        let hit = rooms.iter().find(|(_, r)| r.participants.iter().any(is_it)).map(|(id, _)| id.clone());
         if let Some(id) = hit {
             let r = rooms.get_mut(&id).unwrap();
-            r.participants.retain(|p| p.client_id != client_id);
+            r.participants.retain(|p| !is_it(p));
             if r.participants.is_empty() {
                 rooms.remove(&id);
             }
@@ -391,8 +394,10 @@ mod tests {
         assert_eq!(serde_json::to_value(&msgs[0]).unwrap()["targetClientId"], "web");
         rm.add_participant(&id, "web", "u");
         assert_eq!(rm.clients(&id).len(), 2);
-        rm.remove_participant("web");
-        rm.remove_participant("tablet");
+        rm.remove_participant("other", "web");
+        assert_eq!(rm.clients(&id).len(), 2, "another account's client of the same id leaves nobody");
+        rm.remove_participant("u", "web");
+        rm.remove_participant("u", "tablet");
         assert!(!rm.room_exists(&id), "an empty room is removed");
         assert!(rm.restore_room(&id, "u", "tablet"));
         assert!(!rm.restore_room(&id, "u", "tablet"));

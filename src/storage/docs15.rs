@@ -937,29 +937,72 @@ mod tests {
 
     /// Emptying the trash is ordinary use: a root without the trashed documents is not held, even when they were the
     /// whole library; one that also takes the documents outside the trash is.
+    /// Moves every root of the history out of the hold's window: older than its hours, and as many newer roots of
+    /// the same library after them as it looks back.
+    fn age_history(s: &Storage) {
+        let p = s.blob_dir("u").unwrap().join(".root.history");
+        let text = std::fs::read_to_string(&p).unwrap();
+        let old: String = text.lines().map(|l| format!("2000-01-01T00:00:00Z{}\n", &l[20..])).collect();
+        assert_eq!(old.len(), text.len());
+        std::fs::write(&p, old).unwrap();
+        let (root, _) = s.read_root("u").unwrap();
+        for _ in 0..crate::storage::blob::HOLD_WINDOW_ROOTS {
+            s.set_root("u", &root).unwrap();
+        }
+    }
+
+    /// A root of the rows of the current root that `keep` keeps, stored as a device would upload it.
+    fn root_keeping(s: &Storage, keep: &dyn Fn(&str) -> bool) -> String {
+        let (full, _) = s.read_root("u").unwrap();
+        let mut kept: Vec<_> = Index::parse(&s.read_blob("u", &full).unwrap()).unwrap().entries.into_iter().filter(|e| keep(&e.id)).collect();
+        let (bytes, hash) = Index::serialize(Schema::V3, &mut kept).unwrap();
+        s.store_blob("u", &hash, &bytes).unwrap();
+        hash
+    }
+
     #[test]
-    fn emptying_the_trash_is_not_held() {
+    fn emptying_a_trash_of_older_documents_is_not_held() {
         let (_d, s) = storage();
         let docs: Vec<Document> = (0..6).map(|i| upload(&s, &format!("{i}.pdf"), format!("%PDF {i}").as_bytes())).collect();
         for d in &docs[..5] {
             s.update_blob_document("u", &d.id, &d.name, TRASH).unwrap();
         }
-        let (full, _) = s.read_root("u").unwrap();
-        let rows = rmapi::sync::Index::parse(&s.read_blob("u", &full).unwrap()).unwrap().entries;
-        let root_of = |keep: &dyn Fn(&str) -> bool| {
-            let mut kept: Vec<_> = rows.iter().filter(|e| keep(&e.id)).cloned().collect();
-            let (bytes, hash) = rmapi::sync::Index::serialize(rmapi::sync::Schema::V3, &mut kept).unwrap();
-            s.store_blob("u", &hash, &bytes).unwrap();
-            hash
-        };
+        age_history(&s);
         let live = docs[5].id.clone();
-        assert!(s.check_device_root("u", &root_of(&|id| id == live)).is_ok(), "the trash emptied, one document left");
-        // all six in the trash, then emptied: nothing outside the trash is taken away
+        assert!(s.check_device_root("u", &root_keeping(&s, &|id| id == live)).is_ok(), "the trash emptied, one document left");
+        // the last one in the trash too, a day ago: the whole library emptied from the trash
         s.update_blob_document("u", &live, &docs[5].name, TRASH).unwrap();
-        let (bytes, empty) = rmapi::sync::Index::serialize(rmapi::sync::Schema::V3, &mut []).unwrap();
-        s.store_blob("u", &empty, &bytes).unwrap();
-        assert!(s.check_device_root("u", &empty).is_ok(), "a whole library emptied from the trash");
+        age_history(&s);
+        assert!(s.check_device_root("u", &root_keeping(&s, &|_| false)).is_ok(), "a whole library emptied from the trash");
         assert!(s.held_root("u").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_library_emptied_in_steps_or_through_the_trash_is_held() {
+        let (_d, s) = storage();
+        let docs: Vec<Document> = (0..60).map(|i| upload(&s, &format!("{i}.pdf"), format!("%PDF {i}").as_bytes())).collect();
+        let ids: Vec<String> = docs.iter().map(|d| d.id.clone()).collect();
+        // 60 to 7 is taken (a tenth or more stays); 7 to 1 alone would be too, but 1 of the 60 of an hour ago is not
+        let seven = root_keeping(&s, &|id| ids[..7].iter().any(|i| i == id));
+        assert!(s.check_device_root("u", &seven).is_ok());
+        s.set_root("u", &seven).unwrap();
+        let one = root_keeping(&s, &|id| id == ids[0]);
+        assert!(s.check_device_root("u", &one).is_err(), "emptied in steps");
+        assert_eq!(s.held_root("u").unwrap().map(|h| (h.1, h.2)), Some((60, 1)));
+        s.discard_held_root("u").unwrap();
+        // back to the whole library; everything to the trash is taken, the trash emptied after it is held
+        let whole = s.root_history("u").unwrap()[59].hash.clone();
+        s.set_root("u", &whole).unwrap();
+        assert_eq!(s.root_documents("u", &s.read_root("u").unwrap().0).unwrap(), 60);
+        for d in &docs {
+            s.update_blob_document("u", &d.id, &d.name, TRASH).unwrap();
+        }
+        let all = root_keeping(&s, &|_| true);
+        assert!(s.check_device_root("u", &all).is_ok(), "moving everything to the trash");
+        assert!(s.check_device_root("u", &root_keeping(&s, &|_| false)).is_err(), "emptying a trash of documents live within the window");
+        // a root that keeps every document is taken
+        s.discard_held_root("u").unwrap();
+        assert!(s.check_device_root("u", &all).is_ok());
     }
 
     #[test]
