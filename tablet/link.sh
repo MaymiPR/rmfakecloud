@@ -28,7 +28,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=40
+dispatcher=41
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -88,7 +88,8 @@ trap 'exit 1' HUP INT TERM PIPE
 stop_ui() { stopped=1; systemctl stop xochitl.service 2>/dev/null; }
 started_ui() { stopped=; }
 # one action that writes or stops the interface at a time on the tablet, whichever server sent it: a second one
-# exits 5; a lock whose run is gone (killed, or before a reboot) is taken over
+# exits 5; a lock whose run is gone (killed, or before a reboot) is taken over by renaming a fresh lock onto it, in
+# one step, and read back: of two runs that take it over at once, the one whose lock is not there gives way
 lock=/run/homecloud-link.lock
 take_lock() {
     if ! (set -C && me >"$lock") 2>/dev/null; then
@@ -96,8 +97,12 @@ take_lock() {
             echo "homecloud-link: another action runs on the tablet" >&2
             exit 5
         fi
-        rm -f "$lock"
-        (set -C && me >"$lock") 2>/dev/null || { echo "homecloud-link: another action runs on the tablet" >&2; exit 5; }
+        mine=$(me)
+        if ! { echo "$mine" >"$lock.$$" && mv -f "$lock.$$" "$lock"; } || [ "$(cat "$lock" 2>/dev/null)" != "$mine" ]; then
+            rm -f "$lock.$$"
+            echo "homecloud-link: another action runs on the tablet" >&2
+            exit 5
+        fi
     fi
     locked=1
 }
@@ -155,16 +160,11 @@ putback() {
         if [ "$n" = - ]; then rm -f "$path"; else cp -p "$trial/$n" "$path"; fi
     done < "$trial/list"
 }
-# a trial the tablet's restart cut off (a patch can power the tablet off) is put back by the first call after it,
-# before its action: the trial notes the boot it was opened in, and that one is over
-if [ -f "$trial/open" ] && [ "$(cat "$trial/open")" != "$boot" ]; then
-    putback
-    rm -rf "$trial"
-fi
-# the interface runs, with the mods where xovi is there, and keeps running for 15 seconds without a restart
+# the interface runs, with the mods where xovi is there, and keeps running for 15 seconds without a restart; with
+# "ui", the mods are left out of it: a change of settings is judged by the interface alone
 settle_for=15
 settle() {
-    [ "$(loaded)" = no ] && return 1
+    [ "${1:-}" = ui ] || [ "$(loaded)" != no ] || return 1
     n0=$(systemctl show -p NRestarts --value xochitl.service 2>/dev/null)
     i=0
     while [ $i -lt "$settle_for" ]; do
@@ -313,7 +313,15 @@ case "$action $arg" in
     "status "* | "templates "* | "program "* | "token "* | "installed "* | "tripletap-version "* | "os-state "* | \
         "files-list "* | "files-get "* | "backup-size "* | "conf-read "* | "system "* | "pieces "* | "configs "* | \
         "vellum-state "* | "clients "* | "guard "* | "steady "* | "tailnet-ssh state" | "replaced-list "*) ;;
-    *) take_lock ;;
+    *)
+        take_lock
+        # a trial the tablet's restart cut off (a patch can power the tablet off) is put back by the first action
+        # that holds the lock after it: the trial notes the boot it was opened in, and that one is over
+        if [ -f "$trial/open" ] && [ "$(cat "$trial/open")" != "$boot" ]; then
+            putback
+            rm -rf "$trial"
+        fi
+        ;;
 esac
 
 case $action in
@@ -826,6 +834,11 @@ HOOK
         # which the browser never gets; "token" for settings that hold a cloud token; else "plain"
         secret() {
             real=$(realpath "$1" 2>/dev/null) || real=$1
+            # a process's open files and mapped files (its threads' too, as /proc/N/task/M/fd/ matches), by the
+            # path asked for: what they lead to may be gone or anonymous, and realpath then names nothing to judge
+            for p in "$1" "$real"; do
+                case $p in /proc/*/fd/* | /proc/*/fdinfo/* | /proc/*/map_files/*) echo kept; return ;; esac
+            done
             case $real in
                 /home/root/.ssh/* | /home/root/.homecloud/* | /etc/dropbear/* | /etc/ssh/* | *.key | *_key | */id_rsa | \
                     */id_ecdsa | */id_ed25519 | */id_dsa | /etc/shadow | /etc/gshadow | /etc/shadow- | /etc/gshadow- | \
@@ -1217,7 +1230,7 @@ HOOK
         started_ui
         started=$(loaded)
         # the interface runs steadily with the change, or the file as it was comes back and it starts again
-        if [ -z "$failed" ] && ! settle; then
+        if [ -z "$failed" ] && ! settle ui; then
             stop_ui
             reset
             cp -p "$before" "$conf.homecloud" && sync && mv -f "$conf.homecloud" "$conf"
