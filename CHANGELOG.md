@@ -27,6 +27,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - **Link a tablet** offers three ways side by side: **Home network** and **USB** with the root password, sent once
   and only from a server on the tablet's own network, and **Tailscale** with no password. The command stays under
   **Other ways**.
+- **A library held back** shows on the documents page: when a device sends a library with far fewer documents, the
+  page asks **Take** or **Keep**, with the numbers, and **Take** asks once more before anything changes.
 - **Settings** on a tablet's page, under **Tools**: the tablet's own settings, changed one at a time, or all put
   back from one of the copies kept before each change. Tokens, passwords and e-mail addresses stay hidden.
 - **Backups** on a tablet's page, under **Tools**: its documents and settings kept on this server with one press,
@@ -45,8 +47,11 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   files uploaded, folders made, and files or empty folders renamed or deleted. Keys, passwords, Wi-Fi settings and
   the link's own files are kept back; a file that holds a cloud token downloads after a confirmation. Dispatcher
   30: Link again.
-- **Package manager** under Integrations (admins): Vellum's mods for a linked tablet in three folders, Discover,
-  Installed and Upgrades, each package marked Not installed, Installed, Update available or Changed on the tablet.
+- **Package manager** under Integrations (admins): Vellum's mods and this server's own pieces for a linked tablet
+  (the Home cloud pages and pairing, triple-tap, Send to vault, rMPaprika, Convert), in Discover, with filters for
+  Installed, Home cloud and Vellum's categories, and Upgrades. Each is marked Not installed, Installed, Update
+  available or Changed on the tablet. Several chosen install in one plan: Vellum's packages, what the pieces need,
+  then the pieces, and the first mod offers triple-tap once.
   Install, Upgrade and Remove show what they bring or take with them first: dependencies, the newest version for the
   tablet's software and model, packages that exclude each other. The server reads Vellum's package list itself and
   uses it only when its signature checks out against Vellum's key, pinned in the server; a daily check (a switch) and
@@ -245,6 +250,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Improved
 
+- **Package manager:** each plan reads Vellum's package list again, and a list older than the one read before is
+  not taken.
 - **Behind a proxy:** with `RM_TRUST_PROXY` on and no `RM_TRUSTED_PROXIES`, only a proxy on this machine is trusted;
   the server says so at start and names the address to add at the first forwarded request from another one.
 - **The image:** the server runs as its own user (65532) on a pinned base image, with a health check
@@ -252,6 +259,11 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   version in place of `latest`. The data folder is 0700 and the database 0600. **An installation whose `data` folder
   belongs to root needs `sudo chown -R 65532:65532 data` once** (docs/INSTALL.md); the server says so when it stops.
 - **Database:** the server is built with rusqlite 0.44, which bundles SQLite 3.55.0.
+- **Updates** is a tab of its own under **Users and server**, before **Server log**, in place of the box above the
+  tabs. The sidebar's **Update available** line opens it, and the address keeps the tab through a reload.
+- **Fonts and templates** is one tab under **Users and server**: they serve every tablet and account, so they are
+  fetched there from a linked tablet (chosen when several are linked) or added by hand, in place of the two tabs
+  **Page templates** and **Fonts**.
 - **Client addresses behind a proxy:** a forwarded address is taken only from a trusted proxy (`RM_TRUSTED_PROXIES`,
   by default this machine only), as the rightmost address that is not a proxy. The example
   settings leave `RM_TRUST_PROXY` off, and `OPEN_REGISTRATION` is judged by the connection.
@@ -732,6 +744,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   device's root that takes away every document outside the trash, or nearly all, waits for the owner, who takes it
   or keeps the library (`/ui/api/root/held`, or the `root` commands, which also list the roots and bring one back).
 - `quick-xml` 0.42 and `suppaftp` 13; a path, name or login sent to an FTP server may not hold a control character.
+- An uploaded blob must hold what its name says, and a stored blob that does is kept.
 
 ## 1.1.0 (2026-12-12)
 

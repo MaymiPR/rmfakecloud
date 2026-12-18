@@ -67,7 +67,7 @@ function ServerDot({ up, at }) {
 // its channel and when it was built, on one line that does not wrap.
 function ServerVersion({ admin }) {
   const [v, setV] = useState(null);
-  // for an admin, a newer release or image: one quiet line that opens Users and server
+  // for an admin, a newer release or image: one quiet line that opens Users and server at Updates
   const [update, setUpdate] = useState(null);
   useEffect(() => {
     if (!admin) return undefined;
@@ -99,7 +99,7 @@ function ServerVersion({ admin }) {
         </Tip>
       </div>
       {v.channel && <div className="server-channel">{when ? `${v.channel}, ${when}` : v.channel}</div>}
-      {update && <Link className="server-update" to="/admin"><span className="update-dot" aria-hidden="true" />Update available: {update}</Link>}
+      {update && <Link className="server-update" to="/admin#updates"><span className="update-dot" aria-hidden="true" />Update available: {update}</Link>}
     </div>
   );
 }
