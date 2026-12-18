@@ -381,7 +381,7 @@ impl FromRequestParts<S> for Device {
 }
 
 /// Records that a device used the sync api, at most once a minute for each device, so the Devices page shows when
-/// it was last active and not only when it last renewed its token (every few hours).
+/// it was last active and not only when it last renewed its token (every few hours). It never adds a device.
 fn seen(app: &S, uid: &str, device_id: &str, desc: &str) {
     static LAST: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> = std::sync::LazyLock::new(Default::default);
     if device_id.is_empty() {
@@ -395,7 +395,7 @@ fn seen(app: &S, uid: &str, device_id: &str, desc: &str) {
         }
         last.insert(key, std::time::Instant::now());
     }
-    let _ = app.db.device_seen(uid, device_id, desc);
+    let _ = app.db.device_active(uid, device_id, desc);
 }
 
 /// A reMarkable whose token was signed before handwriting search was turned on lacks the scope that turns on its

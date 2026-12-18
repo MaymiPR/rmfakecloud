@@ -231,6 +231,10 @@ impl Tablet {
                         _ => (0, format!("removed\nhomecloud-link vellum vellum-uninstall {} code=0 ui=running\n", &command[17..]), String::new()),
                     }
                 }
+                "unpair" => {
+                    self.state.lock().unwrap().ran.push((command.to_string(), String::new()));
+                    (0, "homecloud-link unpaired yes\n".into(), String::new())
+                }
                 c if c.starts_with("sleep-screen ") => {
                     let word = &c[13..];
                     self.state.lock().unwrap().ran.push((c.to_string(), super::proxy::sha256(input)));
@@ -2004,6 +2008,29 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     }
     std::fs::write(&conf, "[Wifi]\nx=1\n").unwrap();
     assert_eq!(run_with(&format!("sleep-screen {}", super::proxy::sha256(&png)), "", &png).0, Some(4), "not without [General]");
+    // unpaired here: the tablet's tokens taken out of xochitl.conf while the interface is stopped, a copy kept first
+    let paired = "[General]\nAirplaneMode=false\ndevicetoken=CHANGE_ME\nusertoken=CHANGE_ME\n[Wifi]\nx=1\n";
+    std::fs::write(&conf, paired).unwrap();
+    let (code, said, log) = run("unpair", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link unpaired yes"), "{log}");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), "[General]\nAirplaneMode=false\n[Wifi]\nx=1\n");
+    assert!(log.contains("systemctl stop xochitl.service guarded") && log.ends_with(unmask), "{log}");
+    let copies = std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect::<Vec<_>>();
+    assert!(copies.iter().any(|c| c == paired), "the copy kept first");
+    // a tablet that holds no token is left as it is, its interface not restarted
+    let (code, said, log) = run("unpair", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link unpaired already"));
+    assert!(!log.contains("systemctl"), "{log}");
+    // settings that can not be written stay as they were, with nothing of the attempt behind
+    std::fs::write(&conf, paired).unwrap();
+    script("bin/sync", "exit 1");
+    assert_eq!(run("unpair", "").0, Some(4));
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), paired);
+    assert!(!at("home/root/.config/remarkable/xochitl.conf.homecloud").exists());
+    std::fs::remove_file(at("bin/sync")).unwrap();
+    assert_eq!(run("unpair", "failed").0, Some(3), "not while the interface fails by itself");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), paired);
+    assert_eq!(run("unpair now", "").0, Some(2), "no word");
     let _ = std::fs::remove_dir_all(at("home/root/.homecloud/backup"));
     std::fs::remove_file(&conf).unwrap();
     // automatic updates: one line of xochitl.conf, a copy kept first, the service stopped or started, and read back
@@ -3371,7 +3398,7 @@ const ACTION_WORDS: &[(&str, u8, u8, &str)] = &[
     ("vellum-del", 1, 1, "demo"), ("vellum-upgrade", 1, 2, "demo"), ("vellum-log", 0, 0, ""), ("clients", 0, 0, ""), ("guard", 0, 0, ""),
     ("steady", 0, 0, ""), ("trial", 1, 1, "begin"), ("restart", 0, 0, ""), ("unlink", 0, 0, ""),
     ("stock", 0, 0, ""), ("hashtab-rebuild", 0, 0, ""), ("xovi-debug", 0, 0, ""), ("vellum-reenable", 0, 0, ""),
-    ("vellum-uninstall", 1, 1, "keep"), ("sleep-screen", 1, 1, "reset"),
+    ("vellum-uninstall", 1, 1, "keep"), ("sleep-screen", 1, 1, "reset"), ("unpair", 0, 0, ""),
 ];
 
 /// Words no action takes: each must be refused before anything runs or changes.
@@ -4045,9 +4072,12 @@ async fn the_tablet_page_s_own_actions_run_from_dispatcher_59() {
     assert!(matches!(links.run(DEVICE, Action::SleepScreen, &picture(&large)).await.unwrap_err(), LinkError::Refused(_)));
     assert_eq!(links.run(DEVICE, Action::SleepScreen, &picture(&png)).await.unwrap()["set"], true);
     assert_eq!(links.run(DEVICE, Action::SleepScreenReset, &none).await.unwrap()["set"], false);
+    assert_eq!(links.run(DEVICE, Action::Unpair, &none).await.unwrap()["restarted"], true);
+    assert!(Action::Unpair.plan().check().is_ok() && Action::from_name("unpair").is_none(), "only with Unpair, never on its own");
+    assert_eq!(Action::Unpair.needs(), super::UNPAIR_DISPATCHER);
     let ran: Vec<String> = state.lock().unwrap().ran.iter().map(|(c, _)| c.clone()).filter(|c| !matches!(c.as_str(), "steady" | "status" | "configs")).collect();
     let sum = super::proxy::sha256(&png);
-    assert!(ran.ends_with(&["stock", "hashtab-rebuild", "xovi-debug", "vellum-reenable", "vellum-uninstall keep", "vellum-uninstall all", &format!("sleep-screen {sum}"), "sleep-screen reset"].map(String::from)), "{ran:?}");
+    assert!(ran.ends_with(&["stock", "hashtab-rebuild", "xovi-debug", "vellum-reenable", "vellum-uninstall keep", "vellum-uninstall all", &format!("sleep-screen {sum}"), "sleep-screen reset", "unpair"].map(String::from)), "{ran:?}");
     for a in [Action::StockStart, Action::RebuildHashtable, Action::XoviDebug, Action::SleepScreen, Action::SleepScreenReset, Action::VellumReenable, Action::VellumUninstall, Action::VellumUninstallAll] {
         assert_eq!(Action::from_name(a.name()), Some(a));
         assert!(a.plan().check().is_ok(), "{a:?}: everything it writes is allowed");
