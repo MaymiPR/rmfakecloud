@@ -8,6 +8,15 @@ import { toast, reason } from "./toast";
 
 // the version in a reMarkable image's name
 const imageVersion = (file) => /^remarkable-production-image-(\d+\.\d+\.\d+\.\d+)-[a-z]+-public\.swu$/.exec(file)?.[1];
+// whether version a is older than b, part by part
+const older = (a, b) => {
+  const pa = (a || "").split(".").map(Number), pb = (b || "").split(".").map(Number);
+  if (!a || !b || pa.some(isNaN) || pb.some(isNaN)) return false;
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) < (pb[i] || 0);
+  return false;
+};
+const OLDER = "Documents written since may not open in it.";
+const AFTER = "After that restart, link the tablet again and re-apply the cloud proxy, the mods and triple-tap.";
 
 // The OS rows for the tablet's two system slots: the other slot checked, the next boot switched, and an OS image
 // installed into the other slot by the tablet's own updater. Each change names what it does and asks first; none
@@ -50,7 +59,7 @@ export default function TabletSlots({ device, name, busy }) {
       title: `Boot slot ${target} at the next restart?`,
       text: back
         ? `The tablet keeps ${slots.os} from slot ${target}. Nothing restarts now.`
-        : `The tablet starts ${version} from slot ${target} the next time it restarts. Nothing restarts now. Until then, Boot slot ${slots.running} next undoes it.`,
+        : `The tablet starts ${version} from slot ${target} the next time it restarts.${older(version, slots.os) ? ` That is older than ${slots.os}, which runs now. ${OLDER}` : ""} Nothing restarts now. Until then, Boot slot ${slots.running} next undoes it.`,
       action: "Switch boot slot",
       danger: !back,
     })) return;
@@ -66,13 +75,21 @@ export default function TabletSlots({ device, name, busy }) {
     if (!version) { toast.error(`${file.name} is not a reMarkable image (remarkable-production-image-<version>-<model>-public.swu)`); return; }
     if (!await confirm({
       title: `Install ${version} into slot ${other}?`,
-      text: `Writes slot ${other} of ${name} with the tablet's own updater, which checks reMarkable's signature. It takes about ten minutes and cannot be stopped once it writes. Keep the tablet charging and awake. Slot ${slots.running} stays as it is. Once installed, the new one boots at the next restart, whatever causes it, and that cannot be undone here.`,
+      text: `Writes slot ${other} of ${name} with the tablet's own updater, which checks reMarkable's signature. It takes about ten minutes and cannot be stopped once it writes. Keep the tablet charging and awake. Slot ${slots.running} stays as it is. Once installed, the new one boots at the next restart, whatever causes it, and that cannot be undone here. ${AFTER}`,
       action: `Install into slot ${other}`,
+      danger: true,
+    })) return;
+    // an older version is asked for on its own
+    const downgrade = older(version, slots.os);
+    if (downgrade && !await confirm({
+      title: `Install an older version?`,
+      text: `${version} is older than ${slots.os}, which runs now. ${OLDER}`,
+      action: "Install the older version",
       danger: true,
     })) return;
     setWorking("install");
     toast.info(`Sending ${version} to ${name}`);
-    tabletWork(apiService.installTabletImage(device, file))
+    tabletWork(apiService.installTabletImage(device, file, downgrade))
       .then(read)
       .catch((e) => toast.error(reason(e)))
       .finally(() => setWorking(""));
