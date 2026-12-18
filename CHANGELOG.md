@@ -688,6 +688,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   time limit.
 - **Share a copy** is for administrators, and for every account when `RM_SHARING` is `all`; the list of accounts to
   share with is shown only to those who may share.
+- **Test connection** for a NAS uses the saved password only with the address, share and user it was saved for.
 - Removing a device drops the tablet link's Home cloud token only for a device of the account, and a pairing that
   names another account's device leaves that device's tablet link as it is.
 
