@@ -40,7 +40,11 @@ async fn find_route(State(app): State<S>, web: Web, Query(ask): Query<Ask>) -> R
         return (StatusCode::BAD_REQUEST, Json(json!({"error": format!("a search is at most {LONGEST_QUERY} characters")}))).into_response();
     }
     let limit = ask.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MOST);
-    Json(find(&app, &web.uid, web.admin, web.sync15, &ask.q, limit)).into_response()
+    // the account's tree (or every metadata file, before sync 1.5) is read and walked: off the async workers
+    match tokio::task::spawn_blocking(move || find(&app, &web.uid, web.admin, web.sync15, &ask.q, limit)).await {
+        Ok(found) => Json(found).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 /// The kinds in the order they come when they match as well: what a person most likely wants first.
@@ -123,25 +127,41 @@ fn documents(app: &S, uid: &str, sync15: bool) -> Vec<(String, String, bool, Str
         let Ok(docs) = app.st.get_all_metadata(uid) else { return Vec::new() };
         docs.into_iter().map(|d| (d.id, d.vissible_name, d.typ == "CollectionType", d.parent)).collect()
     };
-    let names: HashMap<String, String> = all.iter().filter(|d| d.2).map(|d| (d.0.clone(), d.1.clone())).collect();
-    // in the trash, or in a folder that is: left out
-    let trashed = |first: &str| {
-        let mut parent = first.to_string();
-        for _ in 0..64 {
-            if parent == "trash" {
-                return true;
-            }
-            match all.iter().find(|d| d.0 == parent) {
-                Some(d) => parent = d.3.clone(),
-                None => return false,
-            }
-        }
-        false
-    };
+    let names: HashMap<&str, &str> = all.iter().filter(|d| d.2).map(|d| (d.0.as_str(), d.1.as_str())).collect();
+    let parents: HashMap<&str, &str> = all.iter().map(|d| (d.0.as_str(), d.3.as_str())).collect();
+    // in the trash, or in a folder that is: left out. Each folder's answer is kept, so every one is walked once
+    let mut trash: HashMap<&str, bool> = HashMap::new();
     all.iter()
-        .filter(|d| !trashed(&d.3))
-        .map(|d| (d.0.clone(), d.1.clone(), d.2, names.get(&d.3).cloned().unwrap_or_else(|| "My files".into())))
+        .filter(|d| !in_trash(&d.3, &parents, &mut trash))
+        .map(|d| (d.0.clone(), d.1.clone(), d.2, names.get(d.3.as_str()).map_or_else(|| "My files".to_string(), |n| n.to_string())))
         .collect()
+}
+
+/// Whether the folder `at` is the trash or inside it, by the map of each item's parent. What a walk learns is kept in
+/// `known`, so a library is walked once whatever its size and depth; a parent that is no folder, or a loop, is not
+/// the trash.
+fn in_trash<'a>(at: &'a str, parents: &HashMap<&'a str, &'a str>, known: &mut HashMap<&'a str, bool>) -> bool {
+    let mut path: Vec<&'a str> = Vec::new();
+    let mut seen: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
+    let mut at = at;
+    let answer = loop {
+        if at == "trash" {
+            break true;
+        }
+        if let Some(k) = known.get(at) {
+            break *k;
+        }
+        let Some(up) = parents.get(at) else { break false };
+        if !seen.insert(at) {
+            break false;
+        }
+        path.push(at);
+        at = up;
+    };
+    for p in path {
+        known.insert(p, answer);
+    }
+    answer
 }
 
 #[cfg(test)]
@@ -236,6 +256,29 @@ mod tests {
         let r = find_route(State(app.clone()), web(), ask("tablet".into(), Some(10_000))).await;
         let got: Vec<Value> = serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap();
         assert_eq!(got.len(), MOST);
+    }
+
+    /// The trash walk: nested folders in the trash are in it, a loop of folders is not, and a library of thousands of
+    /// nested folders is walked once.
+    #[test]
+    fn the_trash_is_found_through_nested_folders_at_once() {
+        let mut parents: HashMap<&str, &str> = [("a", "trash"), ("b", "a"), ("c", "b"), ("x", "y"), ("y", "x"), ("top", "")].into_iter().collect();
+        let mut known = HashMap::new();
+        assert!(in_trash("c", &parents, &mut known));
+        assert!(in_trash("trash", &parents, &mut known));
+        assert!(!in_trash("x", &parents, &mut known), "a loop is not the trash");
+        assert!(!in_trash("top", &parents, &mut known));
+        assert!(!in_trash("", &parents, &mut known), "My files");
+        let ids: Vec<String> = (0..20_000).map(|i| format!("f{i}")).collect();
+        for i in 1..ids.len() {
+            parents.insert(ids[i].as_str(), ids[i - 1].as_str());
+        }
+        parents.insert(ids[0].as_str(), "");
+        let started = std::time::Instant::now();
+        let mut known = HashMap::new();
+        // the deepest first: one walk down the whole chain, then every other is known
+        assert!(ids.iter().rev().all(|id| !in_trash(id, &parents, &mut known)));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
     }
 
     #[test]
