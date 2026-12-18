@@ -42,8 +42,11 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   files uploaded, folders made, and files or empty folders renamed or deleted. Keys, passwords, Wi-Fi settings and
   the link's own files are kept back; a file that holds a cloud token downloads after a confirmation. Dispatcher
   30: Link again.
-- **Package manager** under Integrations (admins): Vellum's mods for a linked tablet in three folders, Discover,
-  Installed and Upgrades, each package marked Not installed, Installed, Update available or Changed on the tablet.
+- **Package manager** under Integrations (admins): Vellum's mods and this server's own pieces for a linked tablet
+  (the Home cloud pages and pairing, triple-tap, Send to vault, rMPaprika, Convert), in Discover, with filters for
+  Installed, Home cloud and Vellum's categories, and Upgrades. Each is marked Not installed, Installed, Update
+  available or Changed on the tablet. Several chosen install in one plan: Vellum's packages, what the pieces need,
+  then the pieces, and the first mod offers triple-tap once.
   Install, Upgrade and Remove show what they bring or take with them first: dependencies, the newest version for the
   tablet's software and model, packages that exclude each other. The server reads Vellum's package list itself and
   uses it only when its signature checks out against Vellum's key, pinned in the server; a daily check (a switch) and

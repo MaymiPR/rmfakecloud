@@ -510,10 +510,10 @@ fn pieces(current: &[&str]) -> BTreeMap<&'static str, crate::link::pieces::Piece
 fn an_item_brings_the_vellum_packages_it_needs() {
     let p = packages();
     let w = world_of(&p, "3.29.1.0", &base(), &[]);
-    let sel = items::select(&w, &pieces(&[]), &["paprika".to_string()], false);
+    let sel = items::select(&w, &pieces(&[]), &["homecloud-paprika".to_string()], false);
     assert!(sel.plan.problems.is_empty(), "{:?}", sel.plan.problems);
     assert_eq!(sel.vellum, ["xovi", "qt-resource-rebuilder", "appload"]);
-    assert_eq!(sel.items.iter().map(|i| i.name).collect::<Vec<_>>(), ["paprika"]);
+    assert_eq!(sel.items.iter().map(|i| i.name).collect::<Vec<_>>(), ["homecloud-paprika"]);
     let names: Vec<&str> = sel.plan.steps.iter().map(|s| s.name.as_str()).collect();
     for n in ["xovi", "qt-resource-rebuilder", "appload"] {
         assert_eq!(names.iter().filter(|x| **x == n).count(), 1, "{n} once in {names:?}");
@@ -521,7 +521,7 @@ fn an_item_brings_the_vellum_packages_it_needs() {
     assert!(sel.plan.steps.iter().any(|s| s.name == "appload" && s.why == "rMPaprika needs it"), "{:?}", sel.plan.steps);
     // the first mod on a tablet never asked offers triple-tap; answered, it is not offered again
     assert!(sel.offer_tripletap);
-    assert!(!items::select(&w, &pieces(&[]), &["paprika".to_string()], true).offer_tripletap);
+    assert!(!items::select(&w, &pieces(&[]), &["homecloud-paprika".to_string()], true).offer_tripletap);
 }
 
 #[test]
@@ -529,16 +529,16 @@ fn several_names_make_one_plan() {
     let p = packages();
     let have = [base(), vec![("xovi", "0.3.3-r3")]].concat();
     let w = world_of(&p, "3.29.1.0", &have, &["xovi"]);
-    let names = ["tripletap", "obsidian", "qt-resource-rebuilder", "obsidian"].map(String::from);
+    let names = ["homecloud-tripletap", "homecloud-obsidian", "qt-resource-rebuilder", "homecloud-obsidian"].map(String::from);
     let sel = items::select(&w, &pieces(&[]), &names, false);
     assert!(sel.plan.problems.is_empty(), "{:?}", sel.plan.problems);
     // what is installed is not planned again; a name asked twice is one
     assert_eq!(sel.vellum, ["qt-resource-rebuilder"]);
     // triple-tap goes after the mods it brings back, and with it chosen there is no offer
-    assert_eq!(sel.items.iter().map(|i| i.name).collect::<Vec<_>>(), ["obsidian", "tripletap"]);
+    assert_eq!(sel.items.iter().map(|i| i.name).collect::<Vec<_>>(), ["homecloud-obsidian", "homecloud-tripletap"]);
     assert!(!sel.offer_tripletap);
     // an installed item is said, a mod already there means no offer, and a name that is no package is refused
-    let sel = items::select(&w, &pieces(&["obsidian"]), &["obsidian".to_string(), "homecloud".to_string(), "../x".to_string()], false);
+    let sel = items::select(&w, &pieces(&["obsidian"]), &["homecloud-obsidian".to_string(), "homecloud-pages".to_string(), "../x".to_string()], false);
     assert!(sel.plan.problems.iter().any(|p| p == "Send to vault is installed"), "{:?}", sel.plan.problems);
     assert!(sel.plan.problems.iter().any(|p| p.contains("not a package name")), "{:?}", sel.plan.problems);
     assert!(!sel.offer_tripletap);
@@ -548,7 +548,7 @@ fn several_names_make_one_plan() {
 fn the_items_list_says_their_state() {
     let rows = items::rows(&pieces(&["tripletap"]));
     let state = |n: &str| rows.iter().find(|r| r["name"] == n).unwrap()["state"].as_str().unwrap().to_string();
-    assert_eq!((state("tripletap").as_str(), state("obsidian").as_str()), ("installed", "none"));
+    assert_eq!((state("homecloud-tripletap").as_str(), state("homecloud-obsidian").as_str()), ("installed", "none"));
     assert!(rows.iter().all(|r| r["source"] == items::SOURCE));
     // before the link's first read nothing is known
     assert!(items::rows(&BTreeMap::new()).iter().all(|r| r["state"] == "unknown"));

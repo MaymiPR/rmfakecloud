@@ -32,11 +32,13 @@ pub struct Item {
     pub is_mod: bool,
 }
 
-pub const TRIPLETAP: &str = "tripletap";
+/// Item names start with this, so none is taken for one of Vellum's packages (Vellum has its own tripletap).
+pub const PREFIX: &str = "homecloud-";
+pub const TRIPLETAP: &str = "homecloud-tripletap";
 
 pub const ITEMS: &[Item] = &[
     Item {
-        name: "homecloud",
+        name: "homecloud-pages",
         title: "Home cloud page and pairing",
         why: "The Home cloud page in the tablet's settings, and pairing without typing the code.",
         piece: "patches",
@@ -56,7 +58,7 @@ pub const ITEMS: &[Item] = &[
         is_mod: false,
     },
     Item {
-        name: "obsidian",
+        name: "homecloud-obsidian",
         title: "Send to vault",
         why: "The Obsidian entry in a document's menu. Needs the Obsidian integration.",
         piece: "obsidian",
@@ -66,7 +68,7 @@ pub const ITEMS: &[Item] = &[
         is_mod: true,
     },
     Item {
-        name: "paprika",
+        name: "homecloud-paprika",
         title: "rMPaprika",
         why: "Recipes, pantry and groceries from Paprika on the tablet. Needs the Paprika integration.",
         piece: "paprika",
@@ -76,7 +78,7 @@ pub const ITEMS: &[Item] = &[
         is_mod: true,
     },
     Item {
-        name: "converter",
+        name: "homecloud-converter",
         title: "Convert",
         why: "Turns a PDF into a notebook, and back, from a document's More menu.",
         piece: "converter",
