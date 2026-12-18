@@ -633,20 +633,13 @@ async fn create_document(State(app): State<S>, web: Web, mut form: Multipart) ->
     };
     let mut parent = String::new();
     let mut copy = false;
-    let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
-    let cleanup = |files: &[(String, std::path::PathBuf)]| {
-        for (_, p) in files {
-            let _ = std::fs::remove_file(p);
-        }
-    };
+    // each file is removed when its guard goes, also when the request is dropped half way (an HTTP/2 stream reset)
+    let mut files: Vec<(String, super::TempFile)> = Vec::new();
     loop {
         let field = match form.next_field().await {
             Ok(Some(f)) => f,
             Ok(None) => break,
-            Err(_) => {
-                cleanup(&files);
-                return bad_req("not multiform");
-            }
+            Err(_) => return bad_req("not multiform"),
         };
         match field.name().unwrap_or("") {
             "parent" => {
@@ -659,11 +652,10 @@ async fn create_document(State(app): State<S>, web: Web, mut form: Multipart) ->
             "file" => {
                 let name = crate::util::base_name(field.file_name().unwrap_or(""));
                 let tmp = match app.st.temp_path(&web.uid) {
-                    Ok(p) => p,
+                    Ok(p) => super::TempFile::new(p),
                     Err(e) => return err500(e),
                 };
                 if let Err(r) = super::receive_counted(&mut upload, field, &tmp, refused).await {
-                    cleanup(&files);
                     return r;
                 }
                 files.push((name, tmp));
@@ -672,22 +664,20 @@ async fn create_document(State(app): State<S>, web: Web, mut form: Multipart) ->
         }
     }
     let mut docs: Vec<Document> = Vec::new();
-    for (i, (name, tmp)) in files.iter().enumerate() {
+    for (name, tmp) in files {
         tracing::info!("[ui] Uploading {name}");
         let st = app.st.clone();
-        let (uid, n, par, path, sync15) = (web.uid.clone(), name.clone(), parent.clone(), tmp.clone(), web.sync15);
+        let (uid, n, par, sync15) = (web.uid.clone(), name, parent.clone(), web.sync15);
+        // the guard goes with the work, so a request dropped meanwhile does not remove a file still being read
         let res = tokio::task::spawn_blocking(move || {
+            let path: &std::path::Path = &tmp;
             if sync15 && copy && n.to_ascii_lowercase().ends_with(".rmdoc") {
                 // read from its file as it is unpacked, not into memory
-                let r = std::fs::File::open(&path).map_err(anyhow::Error::from).and_then(|f| st.import_rmdoc(&uid, &par, std::io::BufReader::new(f), Some(&uuid::Uuid::new_v4().to_string())));
-                let _ = std::fs::remove_file(&path);
-                r
+                std::fs::File::open(path).map_err(anyhow::Error::from).and_then(|f| st.import_rmdoc(&uid, &par, std::io::BufReader::new(f), Some(&uuid::Uuid::new_v4().to_string())))
             } else if sync15 {
-                st.create_blob_document(&uid, &n, &par, &path)
+                st.create_blob_document(&uid, &n, &par, path)
             } else {
-                let r = st.create_document(&uid, &n, &par, &path);
-                let _ = std::fs::remove_file(&path);
-                r
+                st.create_document(&uid, &n, &par, path)
             }
         })
         .await
@@ -702,7 +692,6 @@ async fn create_document(State(app): State<S>, web: Web, mut form: Multipart) ->
                 docs.push(doc);
             }
             Err(e) => {
-                cleanup(&files[i..]);
                 if !docs.is_empty() && web.sync15 {
                     app.hub.notify_sync(&web.uid, &uuid::Uuid::new_v4().to_string());
                 }
@@ -1144,6 +1133,56 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         assert_eq!(leftovers(), 0, "the files of an upload cut off are removed");
+    }
+
+    /// An upload cancelled over HTTP/2 (its stream reset) leaves no file behind either.
+    #[tokio::test]
+    async fn an_upload_cancelled_over_http2_leaves_no_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        let handle = axum_server::Handle::new();
+        let h = handle.clone();
+        let router = super::super::router(app.clone());
+        tokio::spawn(async move { crate::listen::serve(router, "127.0.0.1:0".parse().unwrap(), None, h, crate::listen::Limits::default(), crate::listen::no_proxies()).await.unwrap() });
+        let addr = handle.listening().await.unwrap();
+        let token = reqwest::Client::new().post(format!("http://{addr}/ui/api/login")).json(&json!({"email": "owner", "password": "a-test-password"})).send().await.unwrap().text().await.unwrap();
+        let leftovers = || std::fs::read_dir(app.st.blob_dir("owner").unwrap()).map(|d| d.filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".tmp-")).count()).unwrap_or(0);
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (client, conn) = h2::client::handshake(tcp).await.unwrap();
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let mut client = client.ready().await.unwrap();
+        let req = http::Request::post(format!("http://{addr}/ui/api/documents/upload"))
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "multipart/form-data; boundary=b")
+            .body(())
+            .unwrap();
+        let (_answer, mut body) = client.send_request(req, false).unwrap();
+        let mut part = Vec::new();
+        part.extend_from_slice(b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"One.pdf\"\r\n\r\n%PDF-1.4\n");
+        part.extend(std::iter::repeat_n(b' ', 64 << 10));
+        part.extend_from_slice(b"\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"Two.pdf\"\r\n\r\n%PDF-1.4\n");
+        part.extend(std::iter::repeat_n(b' ', 32 << 10));
+        body.send_data(part.into(), false).unwrap();
+        for _ in 0..400 {
+            if leftovers() == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(leftovers(), 2, "the upload is under way");
+        body.send_reset(h2::Reason::CANCEL);
+        for _ in 0..400 {
+            if leftovers() == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(leftovers(), 0, "the files of an upload whose stream was reset are removed");
+        handle.shutdown();
     }
 
     /// The first account is made only with the setup code from the log, once.

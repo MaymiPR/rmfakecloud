@@ -3874,10 +3874,15 @@ async fn a_put_back_is_cancelled_while_it_is_sent() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    links.backup_cancel(DEVICE).unwrap();
+    // another account with a client under the same id sees nothing of it, and does not cancel it
+    assert!(links.backup_list(DEVICE, "other")["job"].is_null() && links.backup_list(DEVICE, "")["job"].is_null());
+    assert!(matches!(links.backup_cancel(DEVICE, "other"), Err(LinkError::Refused(ref e)) if e == "no backup or put back runs"));
+    assert_eq!(links.backup_list(DEVICE, ACCOUNT)["job"]["ended"], "", "still running");
+    links.backup_cancel(DEVICE, ACCOUNT).unwrap();
+    assert!(links.backup_list(DEVICE, "other")["job"].is_null(), "nor its error");
     let list = links.backup_list(DEVICE, ACCOUNT);
     assert_eq!((list["job"]["ended"].as_str(), list["job"]["error"].as_str()), (Some("failed"), Some("cancelled")), "{list}");
-    assert!(matches!(links.backup_cancel(DEVICE), Err(LinkError::Refused(_))), "nothing runs now");
+    assert!(matches!(links.backup_cancel(DEVICE, ACCOUNT), Err(LinkError::Refused(_))), "nothing runs now");
     // the task is gone at once: the tablet is free and the stream it sent is removed
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(links.hold(DEVICE).is_ok(), "the tablet is free again");
@@ -4048,14 +4053,13 @@ async fn a_tablets_backups_stay_through_unlink_and_a_new_link() {
 
 /// A backup is the account's that made or loaded it: another account never lists, downloads, puts back or deletes it,
 /// whatever tablet is linked. The owner keeps it through a reset (a new host key): it is listed with a note, and put
-/// back once that is confirmed too. Backups kept before records become the account's that owns their tablet today,
-/// and stay no one's when no single account does.
+/// back once that is confirmed too.
 #[tokio::test]
 async fn a_backup_is_its_accounts_and_survives_a_reset() {
     let data = tempfile::tempdir().unwrap();
     let (links, _state, name) = tablet_with_a_backup(data.path()).await;
     let pinned = links.info(DEVICE).unwrap().host_key;
-    assert_eq!(links.backup_owner(DEVICE, &name), Some(super::backup::BackupOwner { account: ACCOUNT.into(), host_key: pinned.clone() }));
+    assert_eq!(links.backup_owner(DEVICE, &name), Some(super::backup::BackupOwner { account_key: ACCOUNT.into(), account: String::new(), host_key: pinned.clone() }));
     let listed = |account: &str| links.backup_list(DEVICE, account)["backups"].as_array().unwrap().clone();
     let refused_to = |account: &str| {
         assert!(listed(account).is_empty(), "{account} lists it");
@@ -4093,20 +4097,47 @@ async fn a_backup_is_its_accounts_and_survives_a_reset() {
     assert_eq!(links.unlink(DEVICE).await, Ok(true));
     assert!(listed(ACCOUNT).iter().all(|b| b["otherTablet"] == false) && listed(ACCOUNT).len() == 2);
     refused_to("other");
-    // kept before records: the one account that paired the tablet today takes them; two accounts, or none, leave
-    // them no one's
-    let record = data.path().join("tablets").join(DEVICE).join("backups").join(format!("{name}.owner"));
-    for owners in [vec![], vec!["admin".to_string(), "other".to_string()]] {
-        std::fs::remove_file(&record).ok();
-        links.adopt_backups(|_| owners.clone());
-        assert!(!record.exists() && links.backup_path(DEVICE, &name, ACCOUNT).is_none(), "{owners:?}");
-    }
-    links.adopt_backups(|d| if d == DEVICE { vec!["other".to_string()] } else { vec![] });
-    assert!(links.backup_path(DEVICE, &name, "other").is_some() && links.backup_path(DEVICE, &name, ACCOUNT).is_none());
-    assert_eq!(links.backup_owner(DEVICE, &loaded).unwrap().account, ACCOUNT, "a backup with a record keeps it");
     // a delete takes the record with it
-    links.backup_delete(DEVICE, &name, "other").unwrap();
+    let record = data.path().join("tablets").join(DEVICE).join("backups").join(format!("{name}.owner"));
+    links.backup_delete(DEVICE, &name, ACCOUNT).unwrap();
     assert!(!record.exists());
+}
+
+/// Backups no account owns (kept before records, or recorded by an account's name before keys) get an owner only
+/// where it is certain: a name record gets that account's key when the account is still there; the rest go to the
+/// server's one account when it has only one, and otherwise wait, unreachable, for the administrator to assign them.
+#[tokio::test]
+async fn backups_with_no_owner_get_one_only_where_it_is_certain() {
+    let data = tempfile::tempdir().unwrap();
+    let (links, _state, name) = tablet_with_a_backup(data.path()).await;
+    let record = data.path().join("tablets").join(DEVICE).join("backups").join(format!("{name}.owner"));
+    let pinned = links.info(DEVICE).unwrap().host_key;
+    let reachable = |key: &str| links.backup_path(DEVICE, &name, key).is_some();
+    // kept before records, on a server of several accounts: no one's, listed for the administrator
+    std::fs::remove_file(&record).unwrap();
+    links.settle_backups(None, |_| Some("never".into()));
+    assert!(!record.exists() && !reachable(ACCOUNT));
+    assert_eq!(links.unowned_backups(), [(DEVICE.to_string(), name.clone(), String::new())]);
+    assert!(links.backup_list(DEVICE, ACCOUNT)["backups"].as_array().unwrap().is_empty());
+    // on a server with one account: that account's
+    links.settle_backups(Some("sole"), |_| None);
+    assert!(reachable("sole") && links.unowned_backups().is_empty());
+    // a record by name: the key of the account of that name today, when it is still there
+    let by_name = |was: &str| std::fs::write(&record, serde_json::json!({"account": was, "hostKey": pinned}).to_string()).unwrap();
+    by_name("alice");
+    assert!(!reachable("sole"), "a name record is no one's until it has a key");
+    links.settle_backups(Some("sole"), |n| (n == "alice").then(|| "alice-key".to_string()));
+    assert!(reachable("alice-key"));
+    assert_eq!(links.backup_owner(DEVICE, &name).unwrap(), super::backup::BackupOwner { account_key: "alice-key".into(), account: String::new(), host_key: pinned.clone() });
+    // its account deleted since, on a server of several: it waits
+    by_name("gone");
+    links.settle_backups(None, |_| None);
+    assert_eq!(links.unowned_backups(), [(DEVICE.to_string(), name.clone(), "gone".to_string())]);
+    // the administrator assigns the device's backups, and is told which
+    assert_eq!(links.assign_backups(DEVICE, "bob-key").unwrap(), std::slice::from_ref(&name));
+    assert!(reachable("bob-key") && !reachable(ACCOUNT) && links.unowned_backups().is_empty());
+    assert_eq!(links.assign_backups(DEVICE, "carol-key").unwrap(), Vec::<String>::new(), "an owned backup is not handed on");
+    assert!(links.assign_backups("../x", "bob-key").is_err() && links.assign_backups(DEVICE, "").is_err());
 }
 
 /// A failed lookup, a closed port, silence and another device's SSH get one answer, after one fixed wait.

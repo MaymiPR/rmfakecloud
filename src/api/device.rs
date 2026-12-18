@@ -477,7 +477,7 @@ fn storage_claims(app: &S, token: &str) -> Option<StorageClaims> {
 async fn storage_upload(State(app): State<S>, Path(token): Path<String>, body: Body) -> Response {
     let Some(c) = storage_claims(&app, &token) else { return status(StatusCode::BAD_REQUEST) };
     let tmp = match app.st.temp_path(&c.user_id) {
-        Ok(p) => p,
+        Ok(p) => super::TempFile::new(p),
         Err(e) => return err500(e),
     };
     if let Err(r) = receive(&app, body.into_data_stream(), &tmp).await {
@@ -673,10 +673,9 @@ struct CheckFiles {
     files: Vec<String>,
 }
 
-/// The listed blobs this server does not have (the tablet asks before it uploads a tree), and those whose upload was
-/// refused because another blob holds the name: the tablet then uploads them again instead of naming another blob.
+/// The listed blobs this server does not have (the tablet asks before it uploads a tree).
 fn missing_blobs(st: &crate::storage::Storage, uid: &str, files: &[String]) -> Vec<String> {
-    files.iter().filter(|f| { let id = sanitize(f); id.is_empty() || !st.blob_exists(uid, &id) || st.name_refused(uid, &id) }).cloned().collect()
+    files.iter().filter(|f| { let id = sanitize(f); id.is_empty() || !st.blob_exists(uid, &id) }).cloned().collect()
 }
 
 async fn check_files(State(app): State<S>, d: Device, body: Bytes) -> Response {
@@ -723,7 +722,7 @@ async fn store_upload(app: &S, uid: &str, blob_id: &str, headers: &HeaderMap, bo
             }
         });
     }
-    let tmp = app.st.temp_path(uid).map_err(err500)?;
+    let tmp = super::TempFile::new(app.st.temp_path(uid).map_err(err500)?);
     let (_, crc) = receive(app, body.into_data_stream(), &tmp).await?;
     // the tablet says the crc of what it sends; a blob that arrived different is refused, as the cloud's storage does
     if let Some(expected) = sent_crc(headers) {
@@ -923,26 +922,18 @@ struct MetaPayload {
 
 async fn upload_doc(State(app): State<S>, d: Device, mut form: Multipart) -> Response {
     let mut meta: Option<MetaPayload> = None;
-    let mut file: Option<(std::path::PathBuf, &'static str)> = None;
-    let cleanup = |f: &Option<(std::path::PathBuf, &'static str)>| {
-        if let Some((p, _)) = f {
-            let _ = std::fs::remove_file(p);
-        }
-    };
+    let mut file: Option<(super::TempFile, &'static str)> = None;
     loop {
         let field = match form.next_field().await {
             Ok(Some(f)) => f,
             Ok(None) => break,
-            Err(_) => {
-                cleanup(&file);
-                return bad_req("not multiform");
-            }
+            Err(_) => return bad_req("not multiform"),
         };
         match field.name().unwrap_or("") {
             "meta" => meta = field.text().await.ok().and_then(|t| serde_json::from_str(&t).ok()),
             "file" if file.is_none() => {
                 let Some(ext) = ext_from_content_type(field.content_type().unwrap_or("")) else { return bad_req("unsupported content type") };
-                let Ok(tmp) = app.st.temp_path(&d.uid) else { return status(StatusCode::INTERNAL_SERVER_ERROR) };
+                let Ok(tmp) = app.st.temp_path(&d.uid).map(super::TempFile::new) else { return status(StatusCode::INTERNAL_SERVER_ERROR) };
                 if let Err(r) = receive(&app, field, &tmp).await {
                     return r;
                 }
@@ -951,10 +942,7 @@ async fn upload_doc(State(app): State<S>, d: Device, mut form: Multipart) -> Res
             _ => {}
         }
     }
-    let (Some(meta), Some((tmp, ext))) = (meta, &file) else {
-        cleanup(&file);
-        return status(StatusCode::BAD_REQUEST);
-    };
+    let (Some(meta), Some((tmp, ext))) = (meta, &file) else { return status(StatusCode::BAD_REQUEST) };
     finish_upload(&app, &d, &format!("{}{ext}", meta.file_name), tmp)
 }
 
@@ -966,7 +954,7 @@ async fn upload_doc_v2(State(app): State<S>, d: Device, headers: HeaderMap, body
     let Some(meta) = meta else { return status(StatusCode::BAD_REQUEST) };
     let Some(ct) = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) else { return status(StatusCode::BAD_REQUEST) };
     let Some(ext) = ext_from_content_type(ct) else { return bad_req("unsupported content type") };
-    let Ok(tmp) = app.st.temp_path(&d.uid) else { return status(StatusCode::INTERNAL_SERVER_ERROR) };
+    let Ok(tmp) = app.st.temp_path(&d.uid).map(super::TempFile::new) else { return status(StatusCode::INTERNAL_SERVER_ERROR) };
     if let Err(r) = receive(&app, body.into_data_stream(), &tmp).await {
         return r;
     }
@@ -1524,12 +1512,6 @@ mod tests {
         assert_eq!(missing_blobs(&st, "u", &req.files), ["cd".repeat(32), "../x".to_string()]);
         let none: CheckFiles = serde_json::from_str(r#"{"files":null}"#).unwrap();
         assert!(missing_blobs(&st, "u", &none.files).is_empty());
-        // a name whose upload was refused is asked for again
-        let taken = rmapi::sync::index::sha256_hex(b"kept");
-        st.store_blob("u", &taken, b"kept").unwrap();
-        assert!(missing_blobs(&st, "u", std::slice::from_ref(&taken)).is_empty());
-        assert!(st.store_blob("u", &taken, b"other").is_err());
-        assert_eq!(missing_blobs(&st, "u", std::slice::from_ref(&taken)), std::slice::from_ref(&taken));
     }
 
     /// The bodies a route holds in memory stop at that route's cap, not at the uploads' one.
