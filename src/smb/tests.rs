@@ -22,8 +22,15 @@ fn share() -> tempfile::TempDir {
     d
 }
 
+/// Short waits, for a NAS that goes quiet: the test sees the request given up in seconds.
 fn quick() -> Limits {
     Limits { message: Duration::from_millis(500), connect: Duration::from_secs(4), list: Duration::from_secs(10), download: Duration::from_secs(10), max_file: 64 * 1024 * 1024 }
+}
+
+/// Waits long enough for a fake NAS that answers, also while the whole suite loads the machine (a 20 MB read is many
+/// messages, and one slow answer must not end it).
+fn roomy() -> Limits {
+    Limits { message: Duration::from_secs(10), connect: Duration::from_secs(20), list: Duration::from_secs(60), download: Duration::from_secs(120), max_file: 64 * 1024 * 1024 }
 }
 
 async fn nas(mode: Mode, root: &std::path::Path) -> FakeSmb {
@@ -31,7 +38,7 @@ async fn nas(mode: Mode, root: &std::path::Path) -> FakeSmb {
 }
 
 fn source(fake: &FakeSmb, share: &str, folder: &str, password: &str) -> Source {
-    Source::new(&fake.addr.to_string(), share, folder, USER, password).unwrap().with_reach(crate::integrations::net::Reach::ANY).with_limits(quick())
+    Source::new(&fake.addr.to_string(), share, folder, USER, password).unwrap().with_reach(crate::integrations::net::Reach::ANY).with_limits(roomy())
 }
 
 fn names(list: &[DirEntry]) -> Vec<(String, bool)> {
@@ -150,7 +157,7 @@ async fn a_nas_that_never_answers_does_not_hold_the_request() {
     let d = share();
     let fake = nas(Mode::Silent, d.path()).await;
     let started = Instant::now();
-    let r = source(&fake, "books", "docs", PASSWORD).read_dir("/").await;
+    let r = source(&fake, "books", "docs", PASSWORD).with_limits(quick()).read_dir("/").await;
     assert_eq!(r.unwrap_err(), Failure::NoAnswer(fake.addr.to_string()));
     assert!(started.elapsed() < Duration::from_secs(6), "gave up after {:?}", started.elapsed());
 }
@@ -175,7 +182,7 @@ async fn every_refusal_says_what_to_do() {
     let http = nas(Mode::NotSmb, d.path()).await;
     assert_eq!(source(&http, "books", "docs", PASSWORD).read_dir("/").await.unwrap_err(), Failure::NotSmb(at(&http)));
     let ok = nas(Mode::Smb2, d.path()).await;
-    let guest = Source::new(&at(&ok), "books", "docs", "", "").unwrap().with_reach(crate::integrations::net::Reach::ANY).with_limits(quick());
+    let guest = Source::new(&at(&ok), "books", "docs", "", "").unwrap().with_reach(crate::integrations::net::Reach::ANY).with_limits(roomy());
     assert_eq!(guest.read_dir("/").await.unwrap_err(), Failure::GuestRefused);
     // the words the owner reads
     let said: Vec<String> = [Failure::Login, Failure::ShareMissing("films".into()), Failure::Smb1Only, Failure::NoAnswer("192.0.2.10".into()), Failure::FolderMissing("/nothing".into())]
@@ -219,7 +226,7 @@ async fn a_large_file_comes_whole_and_a_too_large_one_is_refused() {
     let fake = nas(Mode::Smb2, d.path()).await;
     let got = source(&fake, "books", "", PASSWORD).download("/scan.pdf").await.unwrap();
     assert!(got == data, "20 MB read back the same");
-    let small = Limits { max_file: 1024 * 1024, ..quick() };
+    let small = Limits { max_file: 1024 * 1024, ..roomy() };
     let s = Source::new(&fake.addr.to_string(), "books", "", USER, PASSWORD).unwrap().with_reach(crate::integrations::net::Reach::ANY).with_limits(small);
     assert_eq!(s.download("/scan.pdf").await, Err(Failure::TooBig));
 }
