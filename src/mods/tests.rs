@@ -287,6 +287,8 @@ struct Fake {
     calls: Mutex<Vec<String>>,
     /// the writing actions the start guard lets through before it holds one back, and what it says then on stdout
     guard: Mutex<Option<(usize, String)>>,
+    /// how long each writing action takes, in milliseconds
+    slow: Mutex<u64>,
 }
 
 impl Fake {
@@ -296,6 +298,7 @@ impl Fake {
             world: Mutex::new(world.iter().map(|s| s.to_string()).collect()),
             calls: Mutex::new(Vec::new()),
             guard: Mutex::new(None),
+            slow: Mutex::new(0),
         })
     }
 
@@ -383,12 +386,22 @@ fn manager_of(fake: Arc<Fake>, joined: bool) -> (Arc<Manager>, tempdir::Dir) {
             if !joined && arg.contains(',') {
                 return Err(LinkError::Outdated);
             }
+            let slow = *fake.slow.lock().unwrap();
+            if action != tablet::STATE && slow > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(slow)).await;
+            }
             Ok::<_, LinkError>(fake.answer(action, &arg))
         })
     });
     // an address that answers nothing: the index kept here is the one used
     let m = Manager::with_index(&dir.0, runner, "http://127.0.0.1:9", ("test.rsa.pub", TEST_KEY));
+    // the server's checks: "owner" may run actions on any tablet, whose dispatcher waits for its guard
+    m.set_checks(checks(|by, _| (by != "owner").then(|| "the account that asked is no longer an administrator".to_string()), crate::link::CRASH_GUARD_DISPATCHER));
     (m, dir)
+}
+
+fn checks(gate: impl Fn(&str, &str) -> Option<String> + Send + Sync + 'static, dispatcher: u32) -> Checks {
+    Checks { gate: Arc::new(gate), dispatcher: Arc::new(move |_| dispatcher) }
 }
 
 mod tempdir {
@@ -503,7 +516,7 @@ async fn a_held_back_removal_says_when_and_what_is_left() {
     let (m, _dir) = manager_of(fake.clone(), false);
     let r = m.act("dev1", "remove", "appload,tripletap").await.unwrap();
     assert_eq!(r["ok"], false);
-    assert_eq!(r["held"], json!({"verb": "remove", "names": ["tripletap"], "seconds": 401, "exact": true}));
+    assert_eq!(r["held"], json!({"verb": "remove", "names": ["tripletap"], "seconds": 401, "exact": true, "queueable": true}));
     let error = r["error"].as_str().unwrap();
     assert!(error.starts_with("Removed appload. ") && error.ends_with("try again in 7 minutes."), "{error}");
     assert!(!m.tablet("dev1").unwrap().installed.contains_key("appload"));
@@ -519,11 +532,11 @@ async fn a_held_back_update_all_waits_as_one_action() {
     let (plan, _) = m.plan("dev1", "upgrade", "all").await.unwrap();
     assert_eq!(steps(&plan), ["upgrade tailscale 1.104.5-r1"]);
     let r = m.act("dev1", "upgrade", "all").await.unwrap();
-    assert_eq!(r["held"], json!({"verb": "upgrade", "names": ["all"], "seconds": 90, "exact": true}), "{r}");
+    assert_eq!(r["held"], json!({"verb": "upgrade", "names": ["all"], "seconds": 90, "exact": true, "queueable": true}), "{r}");
     assert!(r["error"].as_str().unwrap().ends_with("try again in 2 minutes."), "{r}");
     let q = m.queue("dev1", "upgrade", vec!["all".into()], 90, "owner").unwrap();
     assert_eq!(q.names, ["all"]);
-    assert!(m.unqueue("dev1"));
+    assert!(m.unqueue("dev1").is_some());
 }
 
 #[tokio::test]
@@ -535,7 +548,7 @@ async fn a_queued_action_runs_once_the_guard_lets_it_and_can_be_cancelled() {
     assert!(m.queued("dev1").is_some());
     // cancelled: it never runs
     m.queue("dev2", "remove", vec!["tripletap".into()], 1, "owner").unwrap();
-    assert!(m.unqueue("dev2") && !m.unqueue("dev2"));
+    assert!(m.unqueue("dev2") == Some(false) && m.unqueue("dev2").is_none());
     let mut result = None;
     for _ in 0..100 {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -562,8 +575,86 @@ async fn a_queued_action_runs_once_the_guard_lets_it_and_can_be_cancelled() {
     }
     let again = again.unwrap_or_else(|| panic!("it waits again: {:?}", m.take_queue_result("dev1")));
     assert_eq!(again.names, ["tripletap"]);
-    assert!(m.unqueue("dev1"));
+    assert!(m.unqueue("dev1").is_some());
     assert!(m.queue("dev1", "add", vec!["a".into(), "b".into()], 1, "owner").is_err());
+}
+
+/// Waits up to 5 s for `f` to hold.
+async fn until(f: impl Fn() -> bool) -> bool {
+    for _ in 0..100 {
+        if f() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    false
+}
+
+fn dels(fake: &Fake) -> Vec<String> {
+    fake.calls.lock().unwrap().iter().filter(|c| c.starts_with(tablet::DEL)).cloned().collect()
+}
+
+#[tokio::test]
+async fn a_queued_action_is_checked_again_when_it_comes_due() {
+    let fake = Fake::new(&appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);
+    let (m, _dir) = manager(fake.clone());
+    // queued by an administrator who is no longer one when it comes due: not run, and the page says why
+    m.queue("dev1", "remove", vec!["appload".into()], 1, "former").unwrap();
+    assert!(until(|| m.queued("dev1").is_none()).await);
+    let r = m.take_queue_result("dev1").expect("a line for the page");
+    assert_eq!(r["error"], "Not run: the account that asked is no longer an administrator.", "{r}");
+    // a tablet unpaired or unlinked meanwhile: the same
+    m.set_checks(checks(|_, device| (device == "dev1").then(|| "the tablet is no longer paired and linked to that account".to_string()), crate::link::CRASH_GUARD_DISPATCHER));
+    m.queue("dev1", "remove", vec!["appload".into()], 1, "owner").unwrap();
+    assert!(until(|| m.queued("dev1").is_none()).await);
+    assert_eq!(m.take_queue_result("dev1").unwrap()["error"], "Not run: the tablet is no longer paired and linked to that account.");
+    assert!(dels(&fake).is_empty(), "nothing ran on the tablet");
+}
+
+#[tokio::test]
+async fn a_cancel_while_a_try_runs_stops_what_comes_after_it() {
+    let fake = Fake::new(&appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);
+    fake.guard_after(0, "homecloud-link starts count=2 clear-in=1\n");
+    *fake.slow.lock().unwrap() = 800;
+    let (m, _dir) = manager(fake.clone());
+    m.queue("dev1", "remove", vec!["appload".into()], 1, "owner").unwrap();
+    assert!(until(|| m.queued("dev1").is_some_and(|q| q.running)).await, "the try runs, and stays listed as running");
+    assert_eq!(m.unqueue("dev1"), Some(true), "Cancel says the try runs now");
+    // the try is held back again, and would wait again: the Cancel wins
+    assert!(until(|| m.take_queue_result("dev1").is_some()).await);
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    assert!(m.queued("dev1").is_none(), "nothing waits after a Cancel");
+    assert_eq!(dels(&fake).len(), 1, "one try, none after it");
+}
+
+#[tokio::test]
+async fn a_newer_request_is_never_overwritten_by_an_older_retry() {
+    let fake = Fake::new(&appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);
+    fake.guard_after(0, "homecloud-link starts count=2 clear-in=1\n");
+    *fake.slow.lock().unwrap() = 800;
+    let (m, _dir) = manager(fake.clone());
+    m.queue("dev1", "remove", vec!["appload".into()], 1, "owner").unwrap();
+    assert!(until(|| m.queued("dev1").is_some_and(|q| q.running)).await);
+    // asked again while the old try runs: the newest request is the one that waits
+    let newer = m.queue("dev1", "remove", vec!["tripletap".into()], 300, "owner").unwrap();
+    assert!(until(|| m.take_queue_result("dev1").is_some()).await, "the old try ends");
+    let waiting = m.queued("dev1").unwrap();
+    assert_eq!((waiting.names.clone(), waiting.at.clone()), (vec!["tripletap".to_string()], newer.at), "the old try's retry is dropped");
+    assert!(m.unqueue("dev1").is_some());
+}
+
+#[tokio::test]
+async fn nothing_waits_for_a_guard_the_server_cannot_trust() {
+    let fake = Fake::new(&appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);
+    fake.guard_after(0, "homecloud-link starts count=2 clear-in=200\n");
+    let (m, _dir) = manager(fake.clone());
+    m.set_checks(checks(|_, _| None, 40));
+    // the answer says when to try again, and that Run it then is not offered
+    let r = m.act("dev1", "remove", "appload").await.unwrap();
+    assert_eq!(r["held"]["queueable"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().ends_with("try again in 4 minutes."), "{r}");
+    assert!(m.queue("dev1", "remove", vec!["appload".into()], 200, "owner").unwrap_err().contains("cannot wait"));
+    assert!(m.queued("dev1").is_none());
 }
 
 #[tokio::test]
@@ -731,7 +822,7 @@ fn an_item_brings_the_vellum_packages_it_needs() {
     for n in ["xovi", "qt-resource-rebuilder", "appload"] {
         assert_eq!(names.iter().filter(|x| **x == n).count(), 1, "{n} once in {names:?}");
     }
-    assert!(sel.plan.steps.iter().any(|s| s.name == "appload" && s.why == "rMPaprika needs it"), "{:?}", sel.plan.steps);
+    assert!(sel.plan.steps.iter().any(|s| s.name == "appload" && s.why == "rMPaprika app needs it"), "{:?}", sel.plan.steps);
     // the first mod on a tablet never asked offers triple-tap; answered, it is not offered again
     assert!(sel.offer_tripletap);
     assert!(!items::select(&w, &pieces(&[]), &["homecloud-paprika".to_string()], true).offer_tripletap);

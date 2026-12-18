@@ -30,7 +30,7 @@ const STATES = {
 const VERBS = { add: "Install", remove: "Remove", upgrade: "Upgrade" };
 
 // the filters before Vellum's categories: reManager's three, then Installed and this server's own pieces
-const FILTERS = { overview: "Overview", all: "All", starred: "Starred", installed: "Installed", homecloud: "Home cloud" };
+const FILTERS = { overview: "Overview", all: "All", starred: "Starred", installed: "Installed" };
 const OVERVIEW_ROWS = 8;
 const HOMECLOUD = "homecloud";
 // a developer's filter in the address: dev:NAME
@@ -56,6 +56,9 @@ const named = (names) => (names.length <= 3 ? names.join(", ") : `${names.length
 // a category's slug as a word: "ui" and "os" in capitals, the others with a capital first
 const label = (slug) => (["ui", "os"].includes(slug) ? slug.toUpperCase() : slug.charAt(0).toUpperCase() + slug.slice(1).replace(/-/g, " "));
 const isItem = (r) => r.source === HOMECLOUD;
+// The package manager lists Vellum's packages only: this server's own pieces are installed from the tablet's page
+// (Devices, Interface, Optional pieces), and only triple-tap is still offered here with a first mod.
+const vellumRows = (tablet) => tablet.rows.filter((r) => !isItem(r));
 function shownName(r) { return r.title || r.name; }
 // a row that can be chosen in Discover: not on the tablet yet (or an item with an update), and fit for it
 const choosable = (r) => r.fits && (r.state === "none" || (isItem(r) && r.state === "update"));
@@ -101,7 +104,8 @@ function PlanDialog({ ask, onClose, onDone, device, clearAt }) {
     setRunning(true);
     try {
       const r = await apiService.modsRun(device, ask.verb, ask.name);
-      if (r.held && r.held.names.length) {
+      // Run it then only where the server can wait for the tablet's guard; else the error says when to try again
+      if (r.held && r.held.names.length && r.held.queueable) {
         setError(r.error);
         setHeld(r);
         setRunning(false);
@@ -136,7 +140,7 @@ function PlanDialog({ ask, onClose, onDone, device, clearAt }) {
           <button type="submit" className="btn primary" disabled={running}>Run it then</button>
         </>}>
         <div className="notice" role="alert">{error}</div>
-        <p className="muted">Run it then waits on this server and runs {named(held.held.names)} once the tablet lets it, unless you cancel it. A restart of this server drops it.</p>
+        <p className="muted">Run it then runs {named(held.held.names)} at {clock(Date.now() + (held.held.seconds + 20) * 1000)}, unless you cancel it first. The tablet's interface stops then while Vellum works, and starts again. It waits on this server: a restart of the server drops it.</p>
       </Dialog>
     );
   }
@@ -147,7 +151,7 @@ function PlanDialog({ ask, onClose, onDone, device, clearAt }) {
         <button type="submit" className={`btn primary${ask.verb === "remove" ? " danger" : ""}`} disabled={blocked || running}>{running ? "Working..." : ask.name === "all" ? "Update all" : VERBS[ask.verb]}</button>
       </>}>
       {error && <div className="notice error" role="alert">{error}</div>}
-      {waiting && <div className="notice">The tablet's interface was started several times in the last 10 minutes: the tablet holds Vellum back until {clock(clearAt)}, and offers to run it then.</div>}
+      {waiting && <div className="notice">The tablet's interface was started several times in the last 10 minutes: the tablet holds Vellum back until {clock(clearAt)}.</div>}
       {!plan && !error && <p className="muted">Reading the tablet...</p>}
       {plan && (
         <>
@@ -274,7 +278,7 @@ function Tools({ rows, filter, onFilter, sort, onSort, fitOnly, onFitOnly, hideO
 function Filters({ rows, filter, onFilter, starred }) {
   const counts = {};
   for (const r of rows) for (const c of r.categories || []) counts[c] = (counts[c] || 0) + 1;
-  const total = { overview: null, starred: rows.filter((r) => starred.includes(r.name)).length, all: rows.length, installed: rows.filter((r) => r.state !== "none" && r.state !== "unknown" && r.state !== "unavailable").length, homecloud: rows.filter(isItem).length };
+  const total = { overview: null, starred: rows.filter((r) => starred.includes(r.name)).length, all: rows.length, installed: rows.filter((r) => r.state !== "none" && r.state !== "unknown" && r.state !== "unavailable").length };
   const cats = Object.keys(counts).sort((a, b) => counts[b] - counts[a] || a.localeCompare(b));
   const chip = (key, name, n) => (
     <button key={key} type="button" className={`chip${filter === key ? " on" : ""}`} aria-pressed={filter === key} aria-label={name} title={`${n} packages`} onClick={() => onFilter(key)}>
@@ -291,8 +295,8 @@ function Filters({ rows, filter, onFilter, starred }) {
   );
 }
 
-// Overview's rows: the most downloaded and the newest of Vellum's packages a person picks (no frameworks), and this
-// server's pieces, each not on the tablet yet
+// Overview's rows: the most downloaded and the newest of Vellum's packages a person picks (no frameworks), each not on
+// the tablet yet
 function overview(rows) {
   const open = rows.filter((r) => !isItem(r) && r.fits && r.state === "none" && !r.framework && !isOld(r));
   const top = (sort, has) => open.filter(has).sort(SORT[sort]).slice(0, OVERVIEW_ROWS);
@@ -300,7 +304,6 @@ function overview(rows) {
     ["Popular this month", top("popular", (r) => r.downloads > 0), "all", "popular"],
     ["Recently added", top("added", (r) => r.firstReleased || r.added > 0), "all", "added"],
     ["Recently updated", top("recent", (r) => r.released), "all", "recent"],
-    ["Home cloud", rows.filter((r) => isItem(r) && choosable(r)), HOMECLOUD, null],
   ].filter(([, list]) => list.length);
 }
 
@@ -317,11 +320,11 @@ function PackageList({ view, tablet, busy, onAsk, onInstall, filter, onFilter })
   const star = (name, on) => apiService.modsStar(name, on).then((r) => setStarred(r.starred)).catch((e) => toast.error(reason(e)));
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return tablet.rows
-      .filter((r) => view === "discover" || (r.state === "update" && !isItem(r)))
+    return vellumRows(tablet)
+      .filter((r) => view === "discover" || r.state === "update")
       .filter((r) => view !== "discover" || filter === "all" || filter === "overview"
         || (filter === "starred" ? starred.includes(r.name) : filter === "installed" ? onTablet(r)
-          : filter === HOMECLOUD ? isItem(r) : filter.startsWith(DEV) ? r.author === filter.slice(DEV.length) : (r.categories || []).includes(filter)))
+          : filter.startsWith(DEV) ? r.author === filter.slice(DEV.length) : (r.categories || []).includes(filter)))
       // what is on the tablet always shows; of the rest, what fits it and is kept up, unless asked otherwise
       .filter((r) => view !== "discover" || onTablet(r) || ((!fitOnly || r.fits) && (!hideOld || !isOld(r))))
       .filter((r) => !q || r.name.toLowerCase().includes(q) || shownName(r).toLowerCase().includes(q) || r.description.toLowerCase().includes(q) || (r.author || "").toLowerCase().includes(q))
@@ -332,7 +335,7 @@ function PackageList({ view, tablet, busy, onAsk, onInstall, filter, onFilter })
   const rowOf = (r) => <PackageRow key={r.name} r={r} view={view} busy={busy} picked={picked.includes(r.name)} onPick={pick} onAsk={onAsk} starred={starred.includes(r.name)} onStar={view === "discover" ? star : null} going={going.includes(r.name)} onGo={go} />;
   return (
     <>
-      {view === "discover" && <Filters rows={tablet.rows} filter={filter} onFilter={onFilter} starred={starred} />}
+      {view === "discover" && <Filters rows={vellumRows(tablet)} filter={filter} onFilter={onFilter} starred={starred} />}
       <input className="mods-search" type="search" placeholder="Search" aria-label="Search the packages" value={search} onChange={(e) => setSearch(e.target.value)} />
       {view === "discover" && (filter !== "overview" || search.trim()) && (
         <Tools rows={tablet.rows} filter={filter} onFilter={onFilter} sort={sort} onSort={setSort} fitOnly={fitOnly} onFitOnly={setFitOnly} hideOld={hideOld} onHideOld={setHideOld} />
@@ -342,7 +345,7 @@ function PackageList({ view, tablet, busy, onAsk, onInstall, filter, onFilter })
         <div className="actions mods-all"><button type="button" className="btn primary" disabled={busy} onClick={() => onAsk({ verb: "upgrade", name: "all" })}>Update all</button></div>
       )}
       {view === "discover" && filter === "overview" && !search.trim()
-        ? overview(tablet.rows).map(([title, list, to, order]) => (
+        ? overview(vellumRows(tablet)).map(([title, list, to, order]) => (
           <section key={title} className="mods-section" aria-label={title}>
             <div className="mods-section-head">
               <h3>{title}</h3>
@@ -459,10 +462,14 @@ export default function Mods() {
   if (page && VIEWS[page]) trail.push({ label: VIEWS[page] });
   const noVellum = tablet && !tablet.vellum;
 
-  const cancelQueued = () => apiService.modsUnqueue(device).then(() => { toast.info("Cancelled"); readTablet(false); }).catch((e) => toast.error(reason(e)));
+  const cancelQueued = () => apiService.modsUnqueue(device)
+    .then((r) => { toast.info(r.running ? "Cancelled: the try that runs now finishes, and nothing runs after it" : "Cancelled"); readTablet(false); })
+    .catch((e) => toast.error(reason(e)));
   const waitingNotice = queued && (
     <div className="notice mods-queued" role="status">
-      <span>{VERBS[queued.verb]} {named(queued.names)} waits for the tablet and runs at {clock(queued.at)}. A restart of this server drops it.</span>
+      <span>{queued.running
+        ? `${VERBS[queued.verb]} ${named(queued.names)} runs now: the tablet's interface stops while Vellum works.`
+        : `${VERBS[queued.verb]} ${named(queued.names)} runs at ${clock(queued.at)}: the tablet's interface stops then while Vellum works. A restart of this server drops it.`}</span>
       <button type="button" className="btn small" onClick={cancelQueued}>Cancel</button>
     </div>
   );
@@ -487,7 +494,7 @@ export default function Mods() {
     <>
       {tabletError && <div className="notice error">{tabletError}</div>}
       {waitingNotice}
-      {noVellum && <div className="notice">Vellum is not on this tablet: only the Home cloud pieces that need none of its packages install.</div>}
+      {noVellum && <div className="notice">Vellum is not on this tablet.</div>}
       {!tablet && !tabletError && <p className="muted">Reading the tablet...</p>}
       {tablet && <PackageList view={page} tablet={tablet} busy={busy || tablet.busy} onAsk={setAsk} onInstall={setInstalling}
         filter={filter} onFilter={(f) => history.replace(`/integrations/mods/discover${f === "overview" ? "" : `?filter=${f}`}`)} />}

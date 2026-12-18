@@ -69,7 +69,7 @@ pub const ITEMS: &[Item] = &[
     },
     Item {
         name: "homecloud-paprika",
-        title: "rMPaprika",
+        title: "rMPaprika app",
         why: "Recipes, pantry and groceries from Paprika on the tablet. Needs the Paprika integration.",
         piece: "paprika",
         install: "install-paprika",

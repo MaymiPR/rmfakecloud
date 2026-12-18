@@ -181,7 +181,7 @@ Each action first says what it reads and writes, and runs only once that is conf
 | **Install patches** | Writes this server's two interface patches (the Home cloud page with **Archive to server**, and pairing) into `/home/root/xovi/exthome/qt-resource-rebuilder/` and their own settings into `/home/root/.config/homecloud/config.qml` (0600): this server's address and a new token for the tablet, then asks whether to restart the interface, which loads them. The token is good for the Home cloud page and **Archive to server** only; the server keeps only its sha256, the one before stops working, it stops working when the tablet is removed from the account, and **Unlink** deletes the file |
 | **Fetch fonts** (**Users and server**, **Fonts and templates**, **From a tablet**) | Reads the tablet's interface (`/usr/bin/xochitl`, about 25 MB) into memory, takes the fonts out of its Qt resources and keeps each one typed text uses in this server's fonts folder, as **Users and server**, **Fonts and templates** does; the program itself is never written or logged. A program whose resources are laid out otherwise is refused. Nothing on the tablet changes |
 | **Fetch templates** (the same place) | Reads the tablet's page templates (`/usr/share/remarkable/templates/*.template`) and keeps each valid one in this server's templates folder, as **Users and server**, **Fonts and templates** does. Nothing on the tablet changes |
-| **Install triple-tap** (the package manager, **Home cloud**) | Installs [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) v1.1.1 (GPL-3.0): pressing the power button three times starts xovi again, so the mods come back. Its files are downloaded from the pinned commit, each checked against its sha256 by this server and again by the dispatcher, into `/home/root/xovi-tripletap/`; its own `enable.sh` then copies `/etc/systemd/system/xovi-tripletap.service` and enables it, Vellum's mount-restore makes the system partition read-only again, and xovi's start loads the mods. The tablet's page shows its version once installed |
+| **Install triple-tap** (Interface, **Optional pieces**) | Installs [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) v1.1.1 (GPL-3.0): pressing the power button three times starts xovi again, so the mods come back. Its files are downloaded from the pinned commit, each checked against its sha256 by this server and again by the dispatcher, into `/home/root/xovi-tripletap/`; its own `enable.sh` then copies `/etc/systemd/system/xovi-tripletap.service` and enables it, Vellum's mount-restore makes the system partition read-only again, and xovi's start loads the mods. The tablet's page shows its version once installed |
 | **Automatic updates** (OS, a switch) | Keeps a copy of `/home/root/.config/remarkable/xochitl.conf` in `/home/root/.homecloud/backup/` (the five newest stay), then stops the interface under the guard, writes the file with only its `AutoUpdate=` line under `[General]` changed (beside it, then renamed over it, after what the interface wrote on its way out; refused before anything stops when the file has no `[General]`), stops or starts `update-engine.service`, reads both back, and starts the interface again through xovi's start. The interface keeps its settings in memory, so it shows the new value only once it starts again; a change the file did not keep puts the copy back. Refused while the interface fails by itself. Nothing is disabled or enabled, so `/etc` is not written: the line lasts, and the service runs again after the tablet restarts, as with the tablet's own switch. It runs only on the owner's press, once confirmed. The switch moves as soon as it is confirmed and holds there until a read of the tablet says the same; when the action fails it moves back and says why |
 | **Unpair** (Manage) | Not only a link action: the server revokes the device's token and every user token made from it, so the tablet's next request is refused and no sync brings the device back; only pairing again does. For a tablet linked here it then keeps a copy of `/home/root/.config/remarkable/xochitl.conf` (the five newest stay) and, when the file holds a `devicetoken` or `usertoken` line, stops the interface under the guard, takes those two lines away without reading their values and starts the interface again, so the tablet shows itself as not paired. A tablet that is not linked, or not reached, shows as disconnected at its next sync. The link and the tablet's backups stay |
 | **Keep awake** (Tools, a switch) | Keeps the tablet from going to sleep while it is on (see [Keep awake](#keep-awake)) |
@@ -285,7 +285,7 @@ before back by the same install, which writes the lasting copy on the system par
 Only a build this server pins (rmfakecloud-proxy-rs 1.0.0) is run that way; another
 build is refused untouched, and the page says to run its `uninstall` on the tablet and Pair again. **Install
 triple-tap** is refused where xovi-tripletap-rs is, by the server and again by the dispatcher. When its status line says `repair=needed` after a software update, the row (for
-triple-tap, **Optional pieces**) says to run the tool's own `repair` on the tablet.
+triple-tap, its own row under **Optional pieces**) says to run the tool's own `repair` on the tablet.
 
 While an update waits, a small dot marks the tablet's row in **Devices** and the integration's entry under
 **Integrations**.
@@ -323,13 +323,27 @@ says **Update**, and **Update** links the tablet again, which updates its dispat
 
 ## Optional pieces
 
-**Optional pieces** (in **Interface**) names the optional pieces on the tablet, triple-tap and Convert, with their
-state: none installed is no fault. **Choose** opens the package manager's **Home cloud** filter for this tablet, where
-each is installed or removed with its dependencies. The patches stay under **Cloud** with **Reinstall patches**.
+**Optional pieces** (in **Interface**) lists the pieces this server puts on the tablet itself, by the names the
+Integrations pages give them: **Triple-tap**, **Send to vault** (Obsidian), the **rMPaprika app** and **Convert**. Each
+row has its state and its own button: **Install** when it is not there (grey, no fault), **Update** when this server
+pins a newer one, **Reinstall** when it was changed on the tablet, **Repair** when its token is refused (Send to vault
+and the rMPaprika app; it writes the token again and restarts the interface) and **Remove** where the link can take
+it off (Convert). Each asks first, as each restarts the interface. A piece that needs a Vellum package the tablet does
+not have (xovi, qt-resource-rebuilder, AppLoad) is refused with the reason; the package manager installs Vellum's
+packages and lists nothing of this server's.
+
+**Update all** shows only while at least one installed piece has an update. It asks once, naming each piece with its
+installed and new version, then runs one action per piece with `?later=true`, which writes the piece without
+restarting the interface, and the last one without it, which restarts it once. A piece that is not installed is never
+installed by it. Triple-tap restarts the interface itself, so it goes last.
+
+The patches stay under **Cloud**: **Reinstall patches** reapplies the Home cloud patches only, the Home cloud page and
+pairing, with the page's `config.qml` and a new token. It never installs, repairs or updates an optional piece; the
+cloud proxy (hosts, service, certificate) is its own **Re-apply**.
 
 ## Convert
 
-**Convert** (in the package manager, under **Home cloud**) installs [rm-convert](../usage/convert.md), the converter that runs on the tablet
+**Convert** (in **Interface**, **Optional pieces**) installs [rm-convert](../usage/convert.md), the converter that runs on the tablet
 itself, from this server's image: its program into `/home/root/rm-convert/rm-convert`, xovi's start hook into
 `/home/root/xovi/scripts/post-start/rm-convert.sh`, which runs it as a unit that is gone at the next boot, and the
 Convert entry into the qt-resource-rebuilder folder. The interface then restarts through xovi's start, which starts it.
@@ -377,6 +391,8 @@ time:
   tested on. When the interface does not run steadily with the change (dispatcher 36), the file comes back as it
   was and the interface starts again. Steadily means active and not restarted for 15 seconds; from dispatcher 41
   the mods are left out of it, so a mod that does not load does not undo a setting.
+- **Earlier settings** is a row that opens to the copies kept, newest first, each with its time and its own **Put
+  back**, which asks first.
 - `conf-restore` keeps the credentials of now: tokens, passwords, keys, e-mail addresses and Wi-Fi networks stay as
   they are, so an older copy does not undo a pairing.
 
