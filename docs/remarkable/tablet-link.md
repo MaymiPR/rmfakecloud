@@ -401,6 +401,11 @@ Vellum's output comes back as it is, and its last line says Vellum's exit code a
 The password is never written or logged. The log has one audit line for each action: who, which device, which action
 and how it ended, without addresses, keys or passwords.
 
+The dispatcher is the forced command of the server's key, so it reads the command as words and runs none of them.
+From dispatcher 46 it refuses, before it takes its lock or runs anything, a word that is not plain (letters, digits
+and `._/:+-`, not starting with `-`, at most 256 bytes), an action it does not have, and a count of words its
+action does not take. A test runs every action with hostile words and checks that nothing ran and nothing changed.
+
 ## Limits
 
 - **Linked at home:** the tablet's address must be on a private network and not a Tailscale address
