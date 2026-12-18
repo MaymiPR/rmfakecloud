@@ -418,8 +418,9 @@ impl Links {
             return Err(LinkError::Refused("the downloaded image changed since it was checked, so it was removed; download it again".into()));
         }
         // the install removes what it is given when it ends; a second name for the same file keeps the ready image
-        // through a refusal, and it goes once the install has started
-        let given = self.download_path(device);
+        // through a refusal, and it goes once the install has started. Its name is not a download's, so no sweep of
+        // cut off downloads removes it while the install reads it.
+        let given = self.folder(device).join(format!(".installing-{}", self.download_path(device).file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(".download-")).unwrap_or("0")));
         std::fs::hard_link(&file, &given).map_err(|e| LinkError::Failed(e.to_string()))?;
         let started = self.os_install_start(device, &image.key, given, downgrade)?;
         let _ = std::fs::remove_file(&meta);
@@ -541,6 +542,12 @@ mod tests {
         assert!(matches!(links.os_ready_install(device, "3.90.0.1", "").await, Err(LinkError::Refused(_))));
         links.os_ready_install(device, "3.91.0.2", "").await.unwrap_err();
         assert!(links.os_ready(device).is_some(), "a refused install keeps the ready image");
+        // the name the install reads is not one the sweep of cut off downloads removes
+        let installing = links.folder(device).join(".installing-0011223344556677");
+        std::fs::write(&installing, b"being sent").unwrap();
+        links.os_images(device).await.unwrap();
+        assert!(installing.exists(), "reading the list leaves an install's image alone");
+        std::fs::remove_file(&installing).unwrap();
         // an image changed after its check is not installed, and is removed
         let (file, _) = links.ready_paths(device);
         std::fs::write(&file, b"not an imagX").unwrap();
