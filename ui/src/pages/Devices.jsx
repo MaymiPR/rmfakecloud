@@ -1058,6 +1058,9 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
               onChange={(e) => switchAwake(e.target.checked)} />
           </Row>
         )}
+        {link.current && awake?.heldUntil > Date.now() / 1000 && (
+          <StateRow name="Paprika timer" desc={`Kept awake by a Paprika timer until ${new Date(awake.heldUntil * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`} />
+        )}
         <StateRow name="Settings" desc={link.tested === false ? `Not tested on ${link.version}.` : "The tablet's own settings. Secrets stay hidden."}>
           <button className="btn" disabled={busy || !link.current || link.tested === false} onClick={() => setConfiguring(true)}>Open</button>
         </StateRow>

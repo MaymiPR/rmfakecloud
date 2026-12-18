@@ -23,6 +23,7 @@ pub mod tripletap;
 pub mod pieces;
 pub mod rstools;
 pub mod awake;
+pub mod health;
 pub mod qrc;
 mod tar;
 #[cfg(test)]
@@ -1688,6 +1689,9 @@ pub struct Links {
     pub(crate) downloads: Mutex<std::collections::HashMap<String, (PathBuf, tokio::task::AbortHandle)>>,
     /// the tablets kept awake now, by device (see [`awake`])
     pub(crate) keepers: std::sync::Mutex<std::collections::HashMap<String, awake::Keeper>>,
+    /// holds that keep a tablet awake for a while apart from its switch, by device, then by holder: when each was made
+    /// and when it ends (see [`awake`])
+    pub(crate) holds: std::sync::Mutex<awake::Holds>,
     /// The free space tests pretend the data disk has, one reading after another; the last stays.
     #[cfg(test)]
     pub fake_free: std::sync::Mutex<Vec<u64>>,
@@ -1742,6 +1746,7 @@ impl Links {
             busy: std::sync::Mutex::new(std::collections::HashMap::new()),
             downloads: Mutex::default(),
             keepers: std::sync::Mutex::default(),
+            holds: std::sync::Mutex::default(),
             #[cfg(test)]
             fake_free: std::sync::Mutex::new(Vec::new()),
         }
