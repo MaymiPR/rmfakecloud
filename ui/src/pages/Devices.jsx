@@ -1009,7 +1009,7 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
     tools: (
       <Group>
         {link.current && (
-          <Row name="Keep awake" desc={awake?.on && !awake.awake && !awake.waiting ? `Not awake now: ${awake.error || "the tablet does not answer."}` : "The tablet does not go to sleep. Uses more battery."}>
+          <Row name="Keep awake" desc={awake?.on && !awake.awake && !awake.waiting ? `Not awake now: ${awake.error || "the tablet does not answer."}` : "The tablet does not go to sleep. Uses more battery. No sleep screen, so no passcode prompt."}>
             <input type="checkbox" className="ob-switch" role="switch" aria-label="Keep awake" checked={!!awake?.on} disabled={!!awake?.waiting}
               onChange={(e) => switchAwake(e.target.checked)} />
           </Row>

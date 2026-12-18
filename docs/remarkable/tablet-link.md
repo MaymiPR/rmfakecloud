@@ -363,6 +363,10 @@ this server's own code:
   sync, the pen out of range, a sync. The interface counts the pen in range as use. The events are sized for the
   tablet's kernel (`uname -m`: 24 bytes on a 64-bit one, 16 on a 32-bit one). It writes no file, takes no lock and
   restarts nothing, so it runs beside any other action.
+- It first listens on the pen's device for 2 seconds, as a reader of its own that takes nothing from the interface.
+  A pen in range or on the page sends events all the time, and keeps the tablet awake by itself; when the device
+  says anything in those 2 seconds, `keep-awake` sends nothing and says `busy`, so it never says the pen is gone in
+  the middle of a stroke. The switch counts that as awake.
 - A connection that drops (the Wi-Fi asleep, a tailnet path that changed, a reboot) is opened again by itself, after
   5 seconds, then twice as long after each failure, up to 5 minutes.
 - Off stops it at once, and nothing is left on the tablet: the next sleep timeout applies again. A reboot or power
@@ -372,7 +376,9 @@ this server's own code:
   goes with the link at **Unlink**. Its line says when the tablet is not awake now, from the last poke: awake only
   while one worked in the last minute.
 
-The tablet does not sleep while it is on, so it uses more battery.
+While it is on the tablet does not sleep, so it uses more battery, and it never reaches its sleep screen, so it does
+not ask for its passcode. The switch has no time limit: it stays on until it is turned off, also across a restart of
+the server.
 
 ## Settings
 

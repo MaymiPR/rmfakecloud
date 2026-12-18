@@ -90,6 +90,9 @@ struct State {
     pokes: u32,
     no_pen: bool,
     drop_poke: bool,
+    /// the pen in use: keep-awake sends nothing and says so, counted in `busy`
+    pen_busy: bool,
+    busy: u32,
 }
 
 #[derive(Clone)]
@@ -243,6 +246,10 @@ impl Tablet {
                     let mut st = self.state.lock().unwrap();
                     if st.no_pen {
                         return (4, String::new(), "homecloud-link: no pen input device\n".into());
+                    }
+                    if st.pen_busy {
+                        st.busy += 1;
+                        return (0, "homecloud-link keep-awake busy event2\n".into(), String::new());
                     }
                     st.pokes += 1;
                     (0, "homecloud-link keep-awake event2\n".into(), String::new())
@@ -2124,6 +2131,12 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!(std::fs::read(at("dev/input/event2")).unwrap(), burst(16), "five 24-byte events into the pen's device");
     assert!(std::fs::read(at("dev/input/event0")).unwrap().is_empty() && std::fs::read(at("dev/input/event1")).unwrap().is_empty(), "nothing into the others");
     assert!(!log.contains("systemctl") && !at("run/homecloud-link.lock").exists(), "no lock, no restart: {log}");
+    // the pen in use: its device says something within 2 seconds, so nothing is written and no stroke is cut
+    let drawing = ev(3, 0, 5000, 16);
+    std::fs::write(at("dev/input/event2"), &drawing).unwrap();
+    let (code, said, _) = run("keep-awake", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link keep-awake busy event2"));
+    assert_eq!(std::fs::read(at("dev/input/event2")).unwrap(), drawing, "nothing written while the pen is in use");
     // a 32-bit kernel: words of 32 bits, so the pen's bit is in the tenth word from the end, and 16-byte events
     script("bin/uname", "echo armv7l");
     input(2, "0");
@@ -5225,6 +5238,12 @@ async fn keep_awake_holds_one_connection_says_the_tablet_s_real_state_and_stops_
     assert_eq!(state.lock().unwrap().logins, logins + 1, "one connection for every poke");
     let on = links.keep_awake_state(DEVICE);
     assert_eq!((on["on"].as_bool(), on["awake"].as_bool(), on["pen"].as_str(), on["error"].as_str()), (Some(true), Some(true), Some("event2"), Some("")), "{on}");
+    // the pen in use: the tablet sends nothing then, and is awake by the pen, so the switch still says awake
+    state.lock().unwrap().pen_busy = true;
+    assert!(until(&state, |s| s.busy >= 3).await);
+    let busy = links.keep_awake_state(DEVICE);
+    assert_eq!((busy["awake"].as_bool(), busy["pen"].as_str()), (Some(true), Some("event2")), "{busy}");
+    state.lock().unwrap().pen_busy = false;
     // a connection that drops is opened again by itself
     state.lock().unwrap().drop_poke = true;
     let pokes = state.lock().unwrap().pokes;

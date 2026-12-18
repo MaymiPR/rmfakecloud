@@ -917,7 +917,7 @@ with sync_playwright() as p:
     tools = folder("Tools")
     awake_row = tools.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^Keep awake$")))
     awake_switch = awake_row.get_by_role("switch", name="Keep awake")
-    check(not awake_switch.is_checked() and "The tablet does not go to sleep. Uses more battery." in awake_row.inner_text(), "Keep awake is off, with what it does and what it costs")
+    check(not awake_switch.is_checked() and "The tablet does not go to sleep. Uses more battery. No sleep screen, so no passcode prompt." in awake_row.inner_text(), "Keep awake is off, with what it does and what it costs")
     sets, polls = [], []
     page.route("**/keep-awake", lambda r: (sets.append(r.request.post_data), r.fulfill(status=200, content_type="application/json", body=json.dumps({"on": json.loads(r.request.post_data)["on"], "awake": False, "at": 0, "pen": "", "error": ""}))) if r.request.method == "PUT"
                else (polls.append(1), r.fulfill(status=200, content_type="application/json", body=json.dumps({"on": True, "awake": True, "at": 1, "pen": "event2", "error": ""}))))

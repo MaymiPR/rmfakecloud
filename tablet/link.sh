@@ -2075,8 +2075,8 @@ HOOK
         # sixth word from the end (64 bits) or the eleventh (32 bits); an input_event is its time (two longs, left 0, as
         # the kernel stamps it), its type and code (two bytes each) and its value (four), little-endian
         case $(uname -m) in
-            aarch64) nth=6 t='\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000' ;;
-            *) nth=11 t='\000\000\000\000\000\000\000\000' ;;
+            aarch64) nth=6 size=24 t='\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000' ;;
+            *) nth=11 size=16 t='\000\000\000\000\000\000\000\000' ;;
         esac
         pen=
         set +f
@@ -2090,6 +2090,14 @@ HOOK
         done
         set -f
         [ -n "$pen" ] && [ -c "$pen" ] || { echo "homecloud-link: no pen input device" >&2; exit 4; }
+        # a pen in range or on the page sends events all the time and keeps the tablet awake by itself; a poke then
+        # would say the pen is gone in the middle of a stroke, so none is sent when the pen's device says anything
+        # within 2 seconds (a reader of its own, which takes nothing from the interface's)
+        heard=$(timeout 2 dd if="$pen" bs="$size" count=1 2>/dev/null | wc -c)
+        if [ "${heard:-0}" -gt 0 ]; then
+            echo "homecloud-link keep-awake busy ${pen##*/}"
+            exit 0
+        fi
         # BTN_TOOL_PEN 1, ABS_DISTANCE 100, SYN_REPORT, then BTN_TOOL_PEN 0, SYN_REPORT
         near="$t\001\000\100\001\001\000\000\000$t\003\000\031\000\144\000\000\000$t\000\000\000\000\000\000\000\000"
         away="$t\001\000\100\001\000\000\000\000$t\000\000\000\000\000\000\000\000"

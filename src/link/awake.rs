@@ -137,7 +137,9 @@ async fn keep(links: std::sync::Weak<Links>, device: String, state: Arc<Mutex<Aw
                     let why = loop {
                         match conn.run_for("keep-awake", b"", POKE_LIMIT).await {
                             Ok(out) if out.code == Some(0) => {
-                                let pen = out.stdout.trim().strip_prefix("homecloud-link keep-awake ").unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).take(16).collect();
+                                // "homecloud-link keep-awake event2", or "... busy event2" when the pen was in use and
+                                // nothing was sent: the pen keeps the tablet awake then
+                                let pen = out.stdout.split_whitespace().last().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).take(16).collect();
                                 *state.lock().unwrap() = Awake { at: now(), pen, error: String::new() };
                                 wait = FIRST_WAIT;
                             }
