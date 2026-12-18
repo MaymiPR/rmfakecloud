@@ -8,7 +8,7 @@ import Menu from "../ui/Menu";
 import { Dialog, confirm } from "../ui/Dialog";
 import { toast, reason } from "../ui/toast";
 import { ago, fullDate, size } from "../ui/time";
-import { BlockRow, Commands, Group, Row, StateRow, Toggle, UpdateDot } from "../ui/integration";
+import { BlockRow, Commands, Group, NavRow, Row, StateRow, Toggle, UpdateDot } from "../ui/integration";
 import Select from "../ui/Select";
 
 function UserDialog({ user, isMe, onClose, onSaved }) {
@@ -177,9 +177,43 @@ async function filesFromDrop(dataTransfer) {
   return out;
 }
 
+// A template's folder: the first word of its name after the tablet's orientation mark ("P Lines medium" and
+// "LS Lines small" are under Lines).
+const templateFolder = (name) => name.replace(/^(P|LS)\s+/, "").split(/\s+/)[0] || name;
+// A font's folder: the face it sets.
+const fontFolder = (f) => f.face || "Not used";
+
+// What a list holds, in folders that open: each folder's name and its items, sorted.
+function folders(list, folderOf) {
+  const out = {};
+  for (const item of list) (out[folderOf(item)] ||= []).push(item);
+  return Object.entries(out).sort(([a], [b]) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+}
+
+// One folder of a list, opened: the way back, and its items.
+function FolderHead({ title, folder, onBack }) {
+  return (
+    <div className="folder-head">
+      <button type="button" className="btn quiet ob-back" onClick={onBack}><Icon name="left" />{title}</button>
+      <h3><Icon name="folder" />{folder}</h3>
+    </div>
+  );
+}
+
+// The folders of a list, each a row that opens it.
+function FolderRows({ heading, groups, what, onOpen }) {
+  return (
+    <Group heading={heading}>
+      {groups.map(([name, items]) => (
+        <NavRow key={name} icon="folder" name={name} desc={`${items.length} ${items.length === 1 ? what : `${what}s`}`} onOpen={() => onOpen(name)} />
+      ))}
+    </Group>
+  );
+}
+
 // The tablet's page templates, which notebook pages are drawn over. The tablet does not sync them, so they are
-// copied from it once and added here.
-function Templates() {
+// copied from it once and added here. They show in folders, by their kind.
+function Templates({ folder, onFolder }) {
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
   const input = useRef(null);
@@ -205,6 +239,10 @@ function Templates() {
     apiService.deleteTemplate(name).then(() => { toast.success("Removed"); load(); }).catch((e) => toast.error(`Could not remove it: ${reason(e)}`));
   };
   const list = data?.templates || [];
+  const groups = folders(list, (t) => templateFolder(t.name));
+  const shown = groups.find(([name]) => name === folder);
+  // a folder that was emptied closes
+  useEffect(() => { if (data && folder && !shown) onFolder(null); }, [data, folder, shown, onFolder]);
   const [over, setOver] = useState(false);
   const drop = async (e) => {
     e.preventDefault();
@@ -225,11 +263,15 @@ function Templates() {
       </div>
       {data && (list.length === 0
         ? <div className="empty"><strong>No templates added yet</strong>Pages that use other templates are drawn on blank paper.</div>
-        : (
+        : !shown
+          ? <FolderRows heading={`${list.length} ${list.length === 1 ? "template" : "templates"}`} groups={groups} what="template" onOpen={onFolder} />
+          : (
+          <>
+          <FolderHead title="Page templates" folder={folder} onBack={() => onFolder(null)} />
           <table className="ruled">
-            <thead><tr><th>{list.length} {list.length === 1 ? "template" : "templates"}</th><th className="hide-small">Size</th><th /></tr></thead>
+            <thead><tr><th>{shown[1].length} {shown[1].length === 1 ? "template" : "templates"}</th><th className="hide-small">Size</th><th /></tr></thead>
             <tbody>
-              {list.map((t) => (
+              {shown[1].map((t) => (
                 <tr key={t.name}>
                   <td><span className="name-cell"><Icon name="notebook" /><span>{t.name}</span></span></td>
                   <td className="num hide-small">{size(t.size)}</td>
@@ -238,6 +280,7 @@ function Templates() {
               ))}
             </tbody>
           </table>
+          </>
         ))}
       {over && <div className="drop-hint" role="status">Drop to add the templates in it</div>}
     </div>
@@ -245,8 +288,8 @@ function Templates() {
 }
 
 // The fonts typed text is set in: the free fonts that come with the server, or the owner's own copies of the
-// reMarkable's, added here. A font is used from the next PDF on.
-function Fonts() {
+// reMarkable's, added here. A font is used from the next PDF on. They show in folders, by the face they set.
+function Fonts({ folder, onFolder }) {
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
   const [over, setOver] = useState(false);
@@ -280,6 +323,9 @@ function Fonts() {
     add(files);
   };
   const list = data?.files || [];
+  const groups = folders(list, fontFolder);
+  const shown = groups.find(([name]) => name === folder);
+  useEffect(() => { if (data && folder && !shown) onFolder(null); }, [data, folder, shown, onFolder]);
   return (
     <div className={`template-drop font-drop ${over ? "over" : ""}`} onDragOver={(e) => { e.preventDefault(); setOver(true); }}
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(false); }} onDrop={drop}>
@@ -293,11 +339,15 @@ function Fonts() {
       </div>
       {data && (list.length === 0
         ? <div className="empty"><strong>No fonts of your own</strong>Typed text is set in the free fonts.</div>
-        : (
+        : !shown
+          ? <FolderRows heading={`${list.length} ${list.length === 1 ? "file" : "files"}`} groups={groups} what="file" onOpen={onFolder} />
+          : (
+          <>
+          <FolderHead title="Fonts" folder={folder} onBack={() => onFolder(null)} />
           <table className="ruled">
-            <thead><tr><th>{list.length} {list.length === 1 ? "file" : "files"}</th><th>Sets</th><th /></tr></thead>
+            <thead><tr><th>{shown[1].length} {shown[1].length === 1 ? "file" : "files"}</th><th>Sets</th><th /></tr></thead>
             <tbody>
-              {list.map((f) => (
+              {shown[1].map((f) => (
                 <tr key={f.file}>
                   <td><span className="name-cell"><Icon name="doc" /><span>{f.file}</span></span></td>
                   <td className={f.face ? "" : "muted"}>{f.face || "Not used"}</td>
@@ -306,6 +356,7 @@ function Fonts() {
               ))}
             </tbody>
           </table>
+          </>
         ))}
       {data && <p className="muted">Kept in <code>{data.folder}</code>.</p>}
       {over && <div className="drop-hint" role="status">Drop to add the fonts</div>}
@@ -391,17 +442,20 @@ function FromTablet({ onFetched }) {
   );
 }
 
-// One tab for what the server draws documents with: fetched from a tablet, or added by hand.
+// One tab for what the server draws documents with: fetched from a tablet, or added by hand. The templates and the
+// fonts each show as folders that open; a folder that is emptied closes.
 function FontsAndTemplates() {
   // counts up after a fetch, so both lists are read again
   const [fetches, setFetches] = useState(0);
+  const [openTemplates, setOpenTemplates] = useState(null);
+  const [openFonts, setOpenFonts] = useState(null);
   return (
     <>
       <div className="ob"><FromTablet onFetched={() => setFetches((n) => n + 1)} /></div>
       <h2 style={{ margin: "1.5rem 0 0" }}>Page templates</h2>
-      <Templates key={`t${fetches}`} />
+      <div className="ob"><Templates key={`t${fetches}`} folder={openTemplates} onFolder={setOpenTemplates} /></div>
       <h2 style={{ margin: "1.5rem 0 0" }}>Fonts</h2>
-      <Fonts key={`f${fetches}`} />
+      <div className="ob"><Fonts key={`f${fetches}`} folder={openFonts} onFolder={setOpenFonts} /></div>
     </>
   );
 }
