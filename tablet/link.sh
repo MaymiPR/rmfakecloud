@@ -19,6 +19,12 @@ restore=/home/root/.vellum/bin/mount-restore
 mods=/home/root/xovi/start
 conf=/home/root/.config/remarkable/xochitl.conf
 tripletap=/home/root/xovi-tripletap
+# the Rust tools that take the place of the two above (rmfakecloud-proxy-rs, xovi-tripletap-rs): each is one program
+# that is its own installer, with a status line for scripts (docs/INTERFACE.md in each repository). The proxy's
+# proxy.yml is its own (the Go installer never writes one); the shell triple-tap has no file named xovi-tripletap.
+proxy_rs=/home/root/rmfakecloud/rmfakecloud-proxy
+proxy_yml=/home/root/rmfakecloud/proxy.yml
+tripletap_rs=/home/root/xovi-tripletap/xovi-tripletap
 appload=/home/root/xovi/exthome/appload
 # Vellum, the package manager: its program, its apk database and the lock of a Vellum action of the link
 vellum=/home/root/.vellum
@@ -28,7 +34,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=46
+dispatcher=49
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -284,6 +290,28 @@ replaced_folder() {
     replaced=/home/root/.homecloud/replaced/$(date -u +%Y%m%dT%H%M%SZ).$$
     mkdir "$replaced"
 }
+# whether a Rust tool is on the tablet, by its own files
+rs_proxy() { [ -x "$proxy_rs" ] && [ -f "$proxy_yml" ]; }
+rs_tripletap() { [ -x "$tripletap_rs" ]; }
+# a Rust tool's version, from its status line (which only reads), with "+repair" when the line says repair=needed;
+# "unknown" when it says no version, none when the tool is not there. $1 is the program, $2 its name.
+rs_said() {
+    if command -v timeout >/dev/null 2>&1; then
+        line=$(timeout 10 "$1" status </dev/null 2>/dev/null | grep "^$2 status " | tail -n 1)
+    else
+        line=$("$1" status </dev/null 2>/dev/null | grep "^$2 status " | tail -n 1)
+    fi
+    v=$(printf '%s\n' "$line" | sed -n 's/.* version=\([0-9A-Za-z.-]*\).*/\1/p')
+    case " $line " in *" repair=needed "*) v="${v:-unknown}+repair" ;; esac
+    echo "${v:-unknown}"
+}
+# refuses an action of the Go proxy or the shell triple-tap where the Rust tool is: neither replaces it
+not_over_rs() {
+    case $1 in
+        proxy) if rs_proxy; then echo "homecloud-link: rmfakecloud-proxy-rs is on the tablet: the Go proxy does not replace it" >&2; exit 5; fi ;;
+        tripletap) if rs_tripletap; then echo "homecloud-link: xovi-tripletap-rs is on the tablet: the shell triple-tap does not replace it" >&2; exit 5; fi ;;
+    esac
+}
 # whether the tablet has xovi, whose start loads the mods
 xovi() { [ -x "$mods" ]; }
 # starts the interface again: stopped first, under the guard; a crash on its way out leaves the unit failed, which
@@ -445,6 +473,7 @@ case $action in
                 aefa10e7c9924f8157bac899bb92173f916f842b6b5e830303adce2204afb227) ;;
             *) echo "homecloud-link: not a pinned release of the proxy's installer" >&2; exit 2 ;;
         esac
+        not_over_rs proxy
         mkdir -p "${proxy%/*}"
         receive "$proxy" 8388608 "$arg"
         chmod 755 "$proxy.homecloud"
@@ -485,6 +514,7 @@ case $action in
                 remarkable.engineering | *.remarkable.engineering)
                 echo "homecloud-link: the proxy answers for $host itself" >&2; exit 2 ;;
         esac
+        not_over_rs proxy
         [ -x "$proxy" ] || { echo "homecloud-link: the cloud proxy's installer is not on the tablet" >&2; exit 1; }
         # the installer starts the interface once without xovi (it unmounts /etc, which holds xovi's drop-in), and
         # xovi's start once more to load the mods
@@ -514,6 +544,7 @@ case $action in
                 "evtest be47f54ae1ba33875d1c7007cb18e8cd4a450ec48c2dd607f3abd154e2ddacee") ;;
             *) echo "homecloud-link: not a pinned file of triple-tap" >&2; exit 2 ;;
         esac
+        not_over_rs tripletap
         mkdir -p "$tripletap"
         receive "$tripletap/$arg" 1048576 "$want"
         case $arg in
@@ -527,6 +558,7 @@ case $action in
         # holds xovi's drop-in), copies its service into /etc/systemd/system and enables it; Vellum's mount-restore
         # then makes the partition read-only again, and xovi's start loads the mods again
         [ "$arg" = v1.1.1 ] || { echo "homecloud-link: not the pinned triple-tap" >&2; exit 2; }
+        not_over_rs tripletap
         xovi || { echo "homecloud-link: xovi is not installed" >&2; exit 1; }
         for f in main.sh config.default enable.sh xovi-tripletap.service evtest; do
             [ -f "$tripletap/$f" ] || { echo "homecloud-link: triple-tap's $f is not on the tablet" >&2; exit 1; }
@@ -1385,14 +1417,16 @@ HOOK
         ;;
     pieces)
         # what is installed of each piece the link puts on the tablet, as name=value: the sha256 of its main file,
-        # triple-tap's version while its service is enabled, or none
+        # triple-tap's version while its service is enabled, each Rust tool's version from its status line, or none
         sum() { if [ -f "$1" ]; then sha256sum "$1" | cut -d' ' -f1; else echo none; fi; }
         v=$(tr -dc 'A-Za-z0-9.-' < "$tripletap/version.txt" 2>/dev/null)
         systemctl is-enabled --quiet xovi-tripletap.service 2>/dev/null || v=
         echo "homecloud-link pieces homecloud=$(sum "$xovi/homecloud-3.29.qmd") pairing=$(sum "$xovi/pairing-3.29.qmd")" \
             "rmobsidian=$(sum "$xovi/rmobsidian-3.29.qmd") rmpaprika=$(sum "$appload/rmpaprika/manifest.json")" \
             "sidebar=$(sum "$xovi/rmpaprika-sidebar-3.29.qmd") installer=$(sum "$proxy") tripletap=${v:-none}" \
-            "converter=$(sum /home/root/rm-convert/rm-convert)"
+            "converter=$(sum /home/root/rm-convert/rm-convert)" \
+            "proxyrs=$(if rs_proxy; then rs_said "$proxy_rs" rmfakecloud-proxy; else echo none; fi)" \
+            "tripletaprs=$(if rs_tripletap; then rs_said "$tripletap_rs" xovi-tripletap; else echo none; fi)"
         ;;
     configs)
         # each client's config.qml as the tablet has it, for the server to check against what it accepts: the address

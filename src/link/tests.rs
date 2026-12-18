@@ -1565,7 +1565,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let said = run("pieces", "").1;
     let pieces: Vec<(&str, &str)> = said.strip_prefix("homecloud-link pieces ").unwrap().split(' ').map(|kv| kv.split_once('=').unwrap()).collect();
     let keys: Vec<&str> = pieces.iter().map(|(k, _)| *k).collect();
-    assert_eq!(keys, ["homecloud", "pairing", "rmobsidian", "rmpaprika", "sidebar", "installer", "tripletap", "converter"], "{said}");
+    assert_eq!(keys, ["homecloud", "pairing", "rmobsidian", "rmpaprika", "sidebar", "installer", "tripletap", "converter", "proxyrs", "tripletaprs"], "{said}");
     let rmobsidian = super::proxy::sha256(entry);
     assert!(pieces.contains(&("homecloud", "none")) && pieces.contains(&("rmobsidian", rmobsidian.as_str())) && pieces.contains(&("rmpaprika", "none")), "{said}");
     // the icons rMObsidian's entry no longer uses go, and nothing else can be removed
@@ -3157,4 +3157,74 @@ fn the_dispatcher_refuses_every_hostile_word_before_anything_runs() {
         threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
     });
     assert!(failures.is_empty(), "{} hostile commands were not refused cleanly:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn the_dispatcher_tells_the_rust_tools_from_the_originals_and_never_runs_an_original_over_them() {
+    if std::process::Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
+        eprintln!("no sh here: skipped");
+        return;
+    }
+    let tablet = FakeTablet::new();
+    let at = |p: &str| tablet.dir.path().join(p);
+    let script = |p: &str, body: &str| {
+        std::fs::create_dir_all(at(p).parent().unwrap()).unwrap();
+        std::fs::write(at(p), format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(at(p), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    };
+    let ran = at("work/ran");
+    let ran_unix = format!("{}/work/ran", tablet.root);
+    let pieces = |tablet: &FakeTablet| -> std::collections::BTreeMap<String, String> {
+        let (code, said, _) = tablet.run("rmfakecloud-link-test", "pieces");
+        assert_eq!(code, Some(0), "{said}");
+        said.strip_prefix("homecloud-link pieces ").unwrap().split(' ').map(|kv| kv.split_once('=').unwrap()).map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    };
+
+    // neither
+    let had = pieces(&tablet);
+    assert_eq!((had["proxyrs"].as_str(), had["tripletaprs"].as_str(), had["installer"].as_str(), had["tripletap"].as_str()), ("none", "none", "none", "none"));
+    let st = super::pieces::states(&had, super::CURRENT_DISPATCHER);
+    assert_eq!((st["proxy"].state, st["tripletap"].state), ("none", "none"));
+
+    // the originals: the Go installer and its program, which is never run to ask its version (it has no proxy.yml)
+    script("home/root/rmfakecloud/install.sh", &format!("echo install.sh \"$@\" >> {ran_unix}"));
+    script("home/root/rmfakecloud/rmfakecloud-proxy", &format!("echo go-proxy \"$@\" >> {ran_unix}"));
+    std::fs::create_dir_all(at("home/root/xovi-tripletap")).unwrap();
+    std::fs::write(at("home/root/xovi-tripletap/main.sh"), "#!/bin/sh\n").unwrap();
+    let had = pieces(&tablet);
+    assert_eq!((had["proxyrs"].as_str(), had["tripletaprs"].as_str()), ("none", "none"));
+    assert_ne!(had["installer"], "none");
+    assert!(!ran.exists(), "the Go proxy's program was run");
+    assert_eq!(super::pieces::states(&had, super::CURRENT_DISPATCHER)["proxy"].tool, "");
+
+    // the Rust tools over them: proxy.yml and its program, triple-tap's own program; each says its status line
+    script(
+        "home/root/rmfakecloud/rmfakecloud-proxy",
+        "[ \"$1\" = status ] || exit 1\necho starting\necho 'rmfakecloud-proxy status version=1.0.0 installed=yes config=yes system=yes certs=ok active=yes repair=no later=x'",
+    );
+    std::fs::write(at("home/root/rmfakecloud/proxy.yml"), "upstream: https://cloud.example.com\n").unwrap();
+    script(
+        "home/root/xovi-tripletap/xovi-tripletap",
+        "[ \"$1\" = status ] || exit 1\necho 'xovi-tripletap status version=1.0.0 installed=yes unit=no enabled=no active=no repair=needed'\nexit 3",
+    );
+    std::fs::write(at("home/root/xovi-tripletap/version.txt"), "1.0.0\n").unwrap();
+    let had = pieces(&tablet);
+    assert_eq!((had["proxyrs"].as_str(), had["tripletaprs"].as_str()), ("1.0.0", "1.0.0+repair"));
+    let st = super::pieces::states(&had, super::CURRENT_DISPATCHER);
+    assert_eq!((st["proxy"].state, st["proxy"].tool, st["proxy"].installed.as_str()), ("current", super::pieces::RUST_PROXY, "1.0.0"));
+    assert_eq!((st["tripletap"].state, st["tripletap"].tool, st["tripletap"].repair), ("current", super::pieces::RUST_TRIPLETAP, true));
+    // and the originals' actions refuse to go over them, before anything is written or run
+    let before = tablet.listing();
+    for command in ["proxy https://cloud.example.com", "tripletap v1.1.1", &format!("installer {}", super::proxy::INSTALLERS[0].1), &format!("tripletap-file main.sh {}", super::tripletap::FILES[0].2)] {
+        let (code, said, tools) = tablet.run("rmfakecloud-link-test", command);
+        assert_eq!(code, Some(5), "{command}: {said}");
+        assert!(!tools.contains("systemctl stop") && !tools.contains("mount"), "{command}: {tools}");
+    }
+    assert!(!ran.exists(), "the Go installer was run");
+    let after = tablet.listing();
+    assert_eq!(after.iter().filter(|e| !e.0.starts_with("run/")).collect::<Vec<_>>(), before.iter().filter(|e| !e.0.starts_with("run/")).collect::<Vec<_>>());
 }
