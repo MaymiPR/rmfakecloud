@@ -58,7 +58,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=63
+dispatcher=64
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -1087,6 +1087,10 @@ HOOK
                 battery=$(cat /sys/class/power_supply/*/capacity 2>/dev/null | head -n 1 | tr -dc 0-9)
                 set -f
                 if [ -n "$battery" ] && [ "$battery" -lt 50 ]; then echo "homecloud-link: the battery is at $battery%; charge it to 50% first" >&2; exit 4; fi
+                # the stock updater checks an image's signature with the key its arguments name (-k); without that
+                # in its arguments (a comment does not count) nothing is installed
+                grep -v '^[[:space:]]*#' /usr/lib/swupdate/conf.d/09-swupdate-args 2>/dev/null | grep -Eq '(^|[[:space:]"=])-k[[:space:]]+[^[:space:]"]' ||
+                    { echo "homecloud-link: the tablet's updater names no key to check an image's signature with, so nothing was installed" >&2; exit 4; }
                 free=$(free_kb /home/root/)
                 if [ "${free:-0}" -lt $((arg / 1024 + 65536)) ]; then echo "homecloud-link: the tablet has $((${free:-0} / 1024)) MB free and the image needs $((arg / 1048576 + 64)) MB" >&2; exit 4; fi
                 mkdir -p "${image%/*}"

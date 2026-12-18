@@ -2904,6 +2904,7 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
         .replace("/home/root/", &format!("{root}/home/root/"))
         .replace("/usr/sbin/rootdev", &format!("{root}/usr/sbin/rootdev"))
         .replace("/usr/sbin/swupdate-from-image-file", &format!("{root}/usr/sbin/swupdate-from-image-file"))
+        .replace("/usr/lib/swupdate/", &format!("{root}/usr/lib/swupdate/"))
         .replace("/sys/", &format!("{root}/sys/"))
         .replace(" /etc/os-release", &format!(" {root}/etc/os-release"))
         .replace("/etc/hwrevision", &format!("{root}/etc/hwrevision"))
@@ -2990,6 +2991,16 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
         assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4), "not without fuser");
         std::fs::rename(at("bin/fuser.off"), at("bin/fuser")).unwrap();
     }
+    // the updater's arguments must name the key that checks an image's signature
+    let args = at("usr/lib/swupdate/conf.d/09-swupdate-args");
+    std::fs::create_dir_all(args.parent().unwrap()).unwrap();
+    for without in ["", "SWUPDATE_ARGS=\"-v -H chiappa:1.0\"\n", "# -k /etc/key.pem\nSWUPDATE_ARGS=\"-v -kx\"\n"] {
+        std::fs::write(&args, without).unwrap();
+        let (code, _, log) = run_with(&format!("os-install {} {sum}", image.len()), &image);
+        assert_eq!(code, Some(4), "no -k: {without}");
+        assert!(!log.contains("systemd-run") && !at("home/root/.homecloud/os/image.swu").exists(), "{log}");
+    }
+    std::fs::write(&args, "SWUPDATE_ARGS=\"-v -H chiappa:1.0 -k /usr/share/swupdate/key.pem\"\n").unwrap();
     let (code, said, log) = run_with(&format!("os-install {} {sum}", image.len()), &image);
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link os-install started slot=2"));
     assert!(log.contains("--no-block --remain-after-exit --unit=homecloud-swupdate --service-type=oneshot") && log.contains("home/root/.homecloud/os/image.swu"), "{log}");

@@ -455,7 +455,8 @@ them only on the owner's own confirmed press. None of it restarts the tablet: wh
   It resets the slot's error count, runs `mmc bootpart enable`, and reads the next boot back.
 - `os-install SIZE SHA256` takes a reMarkable image (`remarkable-production-image-<version>-<model>-public.swu`, for
   the tablet's model, 3.22 or later) on the input. It checks first: no update waits, the other slot is free, the
-  battery is at 50% or more, and there is room in `/home`. Once the image is whole it runs the tablet's own updater,
+  battery is at 50% or more, the updater's arguments (`/usr/lib/swupdate/conf.d/09-swupdate-args`) name the key that
+  checks an image's signature with `-k` (dispatcher 57), and there is room in `/home`. Once the image is whole it runs the tablet's own updater,
   which checks reMarkable's signature, as a unit of its own (`homecloud-swupdate`), so a dropped link does not stop
   it, and there is no cancel. Once installed, the image boots at the next restart, whatever causes it, and that
   cannot be undone from the page. `os-done` reads how it went once it ends, and removes the image.
