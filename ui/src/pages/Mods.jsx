@@ -101,7 +101,8 @@ function PlanDialog({ ask, onClose, onDone, device, clearAt }) {
     setRunning(true);
     try {
       const r = await apiService.modsRun(device, ask.verb, ask.name);
-      if (r.held && r.held.names.length) {
+      // Run it then only where the server can wait for the tablet's guard; else the error says when to try again
+      if (r.held && r.held.names.length && r.held.queueable) {
         setError(r.error);
         setHeld(r);
         setRunning(false);
@@ -136,7 +137,7 @@ function PlanDialog({ ask, onClose, onDone, device, clearAt }) {
           <button type="submit" className="btn primary" disabled={running}>Run it then</button>
         </>}>
         <div className="notice" role="alert">{error}</div>
-        <p className="muted">Run it then waits on this server and runs {named(held.held.names)} once the tablet lets it, unless you cancel it. A restart of this server drops it.</p>
+        <p className="muted">Run it then runs {named(held.held.names)} at {clock(Date.now() + (held.held.seconds + 20) * 1000)}, unless you cancel it first. The tablet's interface stops then while Vellum works, and starts again. It waits on this server: a restart of the server drops it.</p>
       </Dialog>
     );
   }
@@ -147,7 +148,7 @@ function PlanDialog({ ask, onClose, onDone, device, clearAt }) {
         <button type="submit" className={`btn primary${ask.verb === "remove" ? " danger" : ""}`} disabled={blocked || running}>{running ? "Working..." : ask.name === "all" ? "Update all" : VERBS[ask.verb]}</button>
       </>}>
       {error && <div className="notice error" role="alert">{error}</div>}
-      {waiting && <div className="notice">The tablet's interface was started several times in the last 10 minutes: the tablet holds Vellum back until {clock(clearAt)}, and offers to run it then.</div>}
+      {waiting && <div className="notice">The tablet's interface was started several times in the last 10 minutes: the tablet holds Vellum back until {clock(clearAt)}.</div>}
       {!plan && !error && <p className="muted">Reading the tablet...</p>}
       {plan && (
         <>
@@ -459,10 +460,14 @@ export default function Mods() {
   if (page && VIEWS[page]) trail.push({ label: VIEWS[page] });
   const noVellum = tablet && !tablet.vellum;
 
-  const cancelQueued = () => apiService.modsUnqueue(device).then(() => { toast.info("Cancelled"); readTablet(false); }).catch((e) => toast.error(reason(e)));
+  const cancelQueued = () => apiService.modsUnqueue(device)
+    .then((r) => { toast.info(r.running ? "Cancelled: the try that runs now finishes, and nothing runs after it" : "Cancelled"); readTablet(false); })
+    .catch((e) => toast.error(reason(e)));
   const waitingNotice = queued && (
     <div className="notice mods-queued" role="status">
-      <span>{VERBS[queued.verb]} {named(queued.names)} waits for the tablet and runs at {clock(queued.at)}. A restart of this server drops it.</span>
+      <span>{queued.running
+        ? `${VERBS[queued.verb]} ${named(queued.names)} runs now: the tablet's interface stops while Vellum works.`
+        : `${VERBS[queued.verb]} ${named(queued.names)} runs at ${clock(queued.at)}: the tablet's interface stops then while Vellum works. A restart of this server drops it.`}</span>
       <button type="button" className="btn small" onClick={cancelQueued}>Cancel</button>
     </div>
   );
