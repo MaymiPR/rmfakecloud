@@ -387,6 +387,15 @@ While it is on the tablet does not sleep, so it uses more battery, and it never 
 not ask for its passcode. The switch has no time limit: it stays on until it is turned off, also across a restart of
 the server.
 
+A running Paprika timer keeps the tablets of its own account awake the same way, apart from the switch, which stays as
+it is: a hold from when the timer starts until it ends and a minute more. A tablet is held only when its link is for
+that account (the account its Home cloud page is set up for), never because a device of the account has its id. A hold
+lasts at most 4 hours from when it began, however often the app asks again; after that it begins again only once it
+was let go. Pausing or removing the last running timer, or disconnecting Paprika, lets go at once. Holds are kept only in memory, so a server that starts
+again has none until the app on the tablet asks again. While one holds, **Tools** shows a line under **Keep awake**:
+"Kept awake by a Paprika timer until" the time it ends. A tablet that is not linked, or not reachable, is not held, and
+nothing fails.
+
 ## Settings
 
 **Settings** (in **Tools**, dispatcher 25) shows the tablet's own settings, `xochitl.conf`, and changes one at a
@@ -672,6 +681,26 @@ of the web ui:
 
 Vellum's output comes back as it is, and its last line says the action's exit code, the interface after it and
 whether it was taken back.
+
+## Health check
+
+`POST /ui/api/tablets/<device>/health` makes one pass over one of the caller's tablets with the read **Check link**
+makes, and answers what it found wrong. That read changes one thing on the tablet, as every Check link does: the
+masks a killed run left behind are cleared, and the guard's marker in `/run` is removed. On the server it keeps the
+link record as Check link does (the version, the pieces, whether the software changed). It answers each problem
+with an id, a title, its cause in plain words and the one existing action that fixes it (`fix: { action, label }`, with `args` for
+`repair-config`), or `fix: null` where the owner fixes it elsewhere. An empty list means all is well. It never runs
+a fix. It looks at:
+
+- the link software, against this server's;
+- the patches (changed on the tablet, an update, software they were not tested on), the cloud proxy (changed, an
+  update, or the system files rmfakecloud-proxy-rs repairs itself), and the software changed since they were set up;
+- each client's settings: a token this server refuses, or another address;
+- each extra the link installs (triple-tap, rMObsidian, rMPaprika, rm-convert): changed or with an update; a Rust
+  tool in a piece's place is left to its own repair;
+- the interface and the mods: stopped, running without the mods, or a hash table missing or built for other software.
+
+A tablet that does not answer, or needs **Link again**, is one problem.
 
 ## What is kept, and where
 
