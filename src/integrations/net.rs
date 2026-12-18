@@ -54,8 +54,22 @@ pub fn is_internal(ip: IpAddr) -> bool {
                 || a.is_multicast()
                 || (s[0] & 0xfe00) == 0xfc00
                 || (s[0] & 0xffc0) == 0xfe80
-                || a.to_ipv4_mapped().is_some_and(|v4| is_internal(IpAddr::V4(v4)))
+                // the local-use NAT64 prefix translates into a network of its operator's choosing
+                || (s[0], s[1], s[2]) == (0x64, 0xff9b, 1)
+                || embedded_v4(&s).is_some_and(|v4| is_internal(IpAddr::V4(v4)))
         }
+    }
+}
+
+/// The IPv4 address an IPv6 address carries and reaches: IPv4-mapped (`::ffff:0:0/96`), IPv4-compatible (`::/96`),
+/// NAT64 (`64:ff9b::/96`) and 6to4 (`2002::/16`).
+fn embedded_v4(s: &[u16; 8]) -> Option<std::net::Ipv4Addr> {
+    let v4 = |hi: u16, lo: u16| Some(std::net::Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo)));
+    match s {
+        [0, 0, 0, 0, 0, 0xffff | 0, hi, lo] => v4(*hi, *lo),
+        [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] => v4(*hi, *lo),
+        [0x2002, hi, lo, ..] => v4(*hi, *lo),
+        _ => None,
     }
 }
 
@@ -152,10 +166,13 @@ mod tests {
 
     #[test]
     fn the_server_s_own_network_is_told_apart() {
-        for a in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.10", "169.254.169.254", "100.64.0.1", "100.127.1.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:192.168.1.1"] {
+        for a in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.10", "169.254.169.254", "100.64.0.1", "100.127.1.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:192.168.1.1",
+            // an IPv4 address carried in IPv6: compatible, NAT64, 6to4; and the local-use NAT64 prefix
+            "::10.0.0.1", "::127.0.0.1", "64:ff9b::7f00:1", "64:ff9b::192.168.1.1", "64:ff9b::a9fe:a9fe", "2002:a00:1::1",
+            "2002:7f00:1::", "2002:c0a8:101:5::9", "64:ff9b:1::c000:20a"] {
             assert!(is_internal(a.parse().unwrap()), "{a}");
         }
-        for a in ["192.0.2.10", "198.51.100.7", "100.128.0.1", "2001:db8::1", "::ffff:203.0.113.5"] {
+        for a in ["192.0.2.10", "198.51.100.7", "100.128.0.1", "2001:db8::1", "::ffff:203.0.113.5", "::203.0.113.5", "64:ff9b::198.51.100.7", "2002:c000:20a::1"] {
             assert!(!is_internal(a.parse().unwrap()), "{a}");
         }
     }
@@ -167,6 +184,8 @@ mod tests {
         assert!(resolve("localhost", 80, Reach::ANY).await.is_ok());
         assert!(check_url("http://127.0.0.1:8080/x", Reach::PUBLIC).is_err());
         assert!(check_url("http://[::1]/x", Reach::PUBLIC).is_err());
+        assert!(check_url("http://[64:ff9b::7f00:1]/x", Reach::PUBLIC).is_err());
+        assert!(check_url("http://[2002:c0a8:101::1]/x", Reach::PUBLIC).is_err());
         assert!(check_url("http://192.0.2.10/x", Reach::PUBLIC).is_ok());
         assert!(check_url("file:///etc/passwd", Reach::ANY).is_err());
     }
