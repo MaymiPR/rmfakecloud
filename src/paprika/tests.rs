@@ -732,6 +732,98 @@ fn changes_not_sent_yet_survive_a_restart() {
     assert!(core.pending_since.is_none() && core.pending_count() == 0);
 }
 
+#[tokio::test]
+async fn a_tick_keeps_what_paprika_changed_meanwhile() {
+    let b = Bench::start().await;
+    // on a phone, after the server read the lists: one item renamed, another deleted
+    {
+        let mut f = b.fake.lock().unwrap();
+        let groceries = f.lists.get_mut("groceries").unwrap();
+        groceries[0]["name"] = json!("3 apples");
+        groceries[0]["quantity"] = json!("3");
+        groceries.retain(|g| g["uid"] != "G3");
+    }
+    b.ok("toggle", json!({"section": "L1", "uid": "G1", "value": true})).await;
+    b.ok("toggle", json!({"section": "L2", "uid": "G3", "value": true})).await;
+    let sent = b.uploaded("groceries").await;
+    assert_eq!(sent.len(), 1, "the deleted item is not written back: {sent:?}");
+    assert_eq!((&sent[0]["uid"], &sent[0]["name"], &sent[0]["quantity"], &sent[0]["purchased"]), (&json!("G1"), &json!("3 apples"), &json!("3"), &json!(true)), "Paprika's fields, the tick's one");
+    for _ in 0..60 {
+        if rows(&b.get("state").await.1, "L2").is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the deleted item still shows: {:?}", rows(&b.get("state").await.1, "L2"));
+}
+
+#[test]
+fn a_kept_change_is_dropped_when_paprika_changed_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("state.json");
+    let status = json!({});
+    let tea = json!({"uid": "G1", "name": "Tea", "ingredient": "tea", "list_uid": "L1", "purchased": false});
+    let ready = |core: &mut Core, groceries: Vec<Value>| {
+        core.store("grocery_lists", vec![json!({"uid": "L1", "name": "Groceries", "is_default": true})], &status);
+        core.store("groceries", groceries, &status);
+        core.store("aisles", vec![], &status);
+        core.store("pantry", vec![], &status);
+        core.rebuild();
+    };
+    let tick: BTreeSet<_> = [("L1".to_string(), "G1".to_string())].into();
+    let mut core = Core::load(file.clone());
+    ready(&mut core, vec![tea.clone()]);
+    core.apply(&tick, &[]);
+    core.save();
+    drop(core);
+
+    // after a restart, Paprika's copy is as it was: the tick goes out
+    let mut core = Core::load(file.clone());
+    let merged = core.merge("groceries", std::slice::from_ref(&tea));
+    assert_eq!((merged.send.len(), merged.dropped), (1, 0));
+    assert_eq!(merged.send[0]["purchased"], true);
+
+    // after a restart, Paprika's copy changed in another field: the kept tick is older and is dropped
+    let mut core = Core::load(file.clone());
+    let mut renamed = tea.clone();
+    renamed["name"] = json!("Green tea");
+    ready(&mut core, vec![renamed.clone()]);
+    let merged = core.merge("groceries", std::slice::from_ref(&renamed));
+    assert_eq!((merged.send.len(), merged.dropped), (0, 1));
+    assert_eq!(core.pending_count(), 0);
+    core.rebuild();
+    assert_eq!(core.ticked("L1", "G1"), Some(false), "Paprika's copy shows");
+
+    // in the same run, another field changed in Paprika is kept and the tick is laid on it
+    let mut core = Core::load(dir.path().join("other.json"));
+    ready(&mut core, vec![tea.clone()]);
+    core.apply(&tick, &[]);
+    let merged = core.merge("groceries", std::slice::from_ref(&renamed));
+    assert_eq!(merged.send, vec![json!({"uid": "G1", "name": "Green tea", "ingredient": "tea", "list_uid": "L1", "purchased": true})]);
+    // the same field changed in Paprika too: Paprika's wins
+    let mut core = Core::load(dir.path().join("third.json"));
+    ready(&mut core, vec![tea.clone()]);
+    core.apply(&tick, &[]);
+    let mut bought = tea.clone();
+    bought["purchased"] = json!(true);
+    bought["name"] = json!("Tea, the good one");
+    let merged = core.merge("groceries", &[bought]);
+    assert_eq!((merged.send.len(), merged.dropped), (0, 1));
+}
+
+#[test]
+fn sending_stops_after_a_bound() {
+    use super::send_retry;
+    assert_eq!(send_retry(1), Some(30.0));
+    assert_eq!(send_retry(2), Some(60.0));
+    assert_eq!(send_retry(9), Some(3840.0));
+    assert_eq!(send_retry(10), None, "the changes are dropped");
+    let total: f64 = (1..10).filter_map(send_retry).sum();
+    assert!(total < 5.0 * 3600.0, "{total}");
+    let mut core = Core::default();
+    assert_eq!(core.give_up(), 0);
+}
+
 #[test]
 fn the_built_in_list_follows_the_accounts_own_aisle_names() {
     let aisles = vec![("a".to_string(), "Fresh Fruit & Veg".to_string()), ("b".to_string(), "Herbs and Spices".to_string())];
