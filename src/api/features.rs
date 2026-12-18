@@ -133,8 +133,11 @@ async fn remove_device(State(app): State<S>, web: Web, Path(id): Path<String>) -
         return err500(e);
     }
     match app.db.remove_device(&web.uid, &id) {
-        Ok(_) => {
-            app.links.drop_cloud_token(&id);
+        Ok(removed) => {
+            // the tablet's Home cloud token goes only with a device of this account
+            if removed || app.links.info(&id).is_some_and(|i| i.cloud_uid == web.uid) {
+                app.links.drop_cloud_token(&id);
+            }
             app.events.publish(&web.uid, "device.unpaired", json!({ "device": id }));
             status(StatusCode::OK)
         }
@@ -425,5 +428,31 @@ mod sharing_tests {
         // an administrator gets past the switch to the document itself
         let r = share_document(State(app.clone()), web("alice", true), Path("doc".into()), Bytes::from(r#"{"userid":"bob"}"#)).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+
+    /// Removing a device keeps the tablet link's Home cloud token unless the device is the caller's.
+    #[tokio::test]
+    async fn a_device_of_another_account_keeps_its_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        for id in ["alice", "bob"] {
+            app.st.update_user(&crate::user::User::new(id, "CHANGE_ME").unwrap()).unwrap();
+        }
+        app.db.device_paired("alice", "tablet1", "reMarkable").unwrap();
+        let link = crate::link::LinkInfo { cloud_token: "CHANGE_ME".into(), cloud_uid: "alice".into(), ..Default::default() };
+        std::fs::create_dir_all(dir.path().join("tablets/tablet1")).unwrap();
+        app.links.save("tablet1", &link).unwrap();
+        let web = |uid: &str| Web { uid: uid.into(), browser_id: "b".into(), admin: false, sync15: true };
+        assert_eq!(remove_device(State(app.clone()), web("bob"), Path("tablet1".into())).await.status(), StatusCode::OK);
+        assert_eq!(app.links.info("tablet1").unwrap().cloud_token, "CHANGE_ME", "another account's removal leaves the token");
+        assert_eq!(remove_device(State(app.clone()), web("alice"), Path("tablet1".into())).await.status(), StatusCode::OK);
+        assert!(app.links.info("tablet1").unwrap().cloud_token.is_empty(), "the owner's removal drops it");
     }
 }
