@@ -127,6 +127,25 @@ impl App {
         links.sweep_transfers();
         links.settle_backups(sole.as_deref(), |name, written| name_record_key(&st, &db, name, written));
         let mods = crate::mods::Manager::new(&cfg.data_dir, crate::mods::Manager::link_runner(links.clone()));
+        // a queued package action runs only while who asked is still an administrator and the tablet still theirs
+        let gate: crate::mods::Gate = {
+            let (st, db, links) = (st.clone(), db.clone(), links.clone());
+            Arc::new(move |by, device| {
+                if !st.get_user(by).is_ok_and(|u| u.is_admin) {
+                    return Some("the account that asked is no longer an administrator".into());
+                }
+                let paired = db.devices(by).unwrap_or_default().iter().any(|d| d["id"].as_str() == Some(device));
+                if !paired || crate::link::unpaired(device) || !links.info(device).is_some_and(|i| i.linked) {
+                    return Some("the tablet is no longer paired and linked to that account".into());
+                }
+                None
+            })
+        };
+        let dispatcher: crate::mods::Dispatcher = {
+            let links = links.clone();
+            Arc::new(move |device| links.info(device).map_or(0, |i| i.dispatcher))
+        };
+        mods.set_checks(crate::mods::Checks { gate, dispatcher });
         Ok(Arc::new(App {
             cfg,
             st,

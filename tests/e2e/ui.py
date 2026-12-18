@@ -1897,7 +1897,7 @@ with sync_playwright() as p:
     mods_ran, mods_offers, link_ran, mods_stars, mods_queued = [], [], [], [], []
     mods_held = {"ok": False, "changed": [], "lines": [], "ui": "running",
                  "error": "Removed xovi. The tablet's interface was started 2 times in the last 10 minutes, and Vellum may start it again, so the tablet holds it back: try again in 7 minutes.",
-                 "held": {"verb": "remove", "names": ["tripletap"], "seconds": 401, "exact": True}}
+                 "held": {"verb": "remove", "names": ["tripletap"], "seconds": 401, "exact": True, "queueable": True}}
     def answer_mods(r):
         u = r.request.url.split("/ui/api/mods")[1]
         if u.startswith("/stars/"):
@@ -2014,13 +2014,25 @@ with sync_playwright() as p:
     page.locator("dialog").get_by_role("button", name="Remove", exact=True).click()
     page.wait_for_selector("dialog >> text=try again in 7 minutes", timeout=15000)
     check(mods_ran[-1] == "/tablets/RM03B0000000000/remove/xovi%2Ctripletap?confirmed=remove", "confirmed, the removals run as one action: %s" % mods_ran[-1])
+    check(re.search(r"Run it then runs tripletap at \d{1,2}:\d\d", page.locator("dialog").inner_text()) and "interface stops then" in page.locator("dialog").inner_text(),
+          "the dialog says when Run it then runs, and that the interface stops then")
     page.locator("dialog").get_by_role("button", name="Run it then").click()
     page.wait_for_selector(".mods-queued", timeout=15000)
-    check(mods_queued == [("PUT", "/tablets/RM03B0000000000/queue?confirmed=remove", {"verb": "remove", "names": ["tripletap"], "seconds": 401})] and "Remove tripletap waits for the tablet and runs at" in page.locator(".mods-queued").inner_text(),
+    check(mods_queued == [("PUT", "/tablets/RM03B0000000000/queue?confirmed=remove", {"verb": "remove", "names": ["tripletap"], "seconds": 401})] and re.search(r"Remove tripletap runs at \d{1,2}:\d\d\D{0,4}: the tablet's interface stops then", page.locator(".mods-queued").inner_text()),
           "Run it then queues what is left on the server, and the page says when it runs: %s" % mods_queued)
     page.locator(".mods-queued").get_by_role("button", name="Cancel").click()
     page.wait_for_selector(".mods-queued", state="detached", timeout=15000)
     check(mods_queued[-1][:2] == ("DELETE", "/tablets/RM03B0000000000/queue"), "Cancel drops the waiting action")
+    # a tablet whose link cannot wait for its guard: only when to try again, no Run it then
+    mods_held["held"]["queueable"] = False
+    page.get_by_label("Choose xovi for removal").check()
+    page.get_by_label("Choose tripletap for removal").check()
+    page.locator(".mods-apply").get_by_role("button", name="Remove").click()
+    page.wait_for_selector("dialog .mods-plan", timeout=15000)
+    page.locator("dialog").get_by_role("button", name="Remove", exact=True).click()
+    page.wait_for_selector("text=try again in 7 minutes", timeout=15000)
+    check(page.get_by_role("button", name="Run it then").count() == 0 and len([q for q in mods_queued if q[0] == "PUT"]) == 1,
+          "without a guard the server trusts, the page only says when to try again")
     page.unroute("**/ui/api/mods**")
     page.goto(base + "/integrations/mods")
     page.get_by_role("button", name="Remove").click()

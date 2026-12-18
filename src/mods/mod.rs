@@ -72,7 +72,29 @@ pub struct Manager {
     /// per tablet, the one action waiting for its start guard, and how the last such one ended
     queued: Mutex<HashMap<String, Queued>>,
     queue_results: Mutex<HashMap<String, Value>>,
+    /// asked again when a queued action comes due; unset (as before the server sets it) refuses every one
+    gate: Mutex<Option<Gate>>,
+    dispatcher: Mutex<Option<Dispatcher>>,
 }
+
+/// Whether the account `by` may still run a package action on `device` when a queued one comes due: `None`, or why
+/// not. The server answers it: still an administrator, the tablet still paired to that account and linked.
+pub type Gate = Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
+
+/// The tablet's dispatcher, as the link last read it.
+pub type Dispatcher = Arc<dyn Fn(&str) -> u32 + Send + Sync>;
+
+/// What the server asks before a queued action runs.
+#[derive(Clone)]
+pub struct Checks {
+    pub gate: Gate,
+    pub dispatcher: Dispatcher,
+}
+
+/// The first dispatcher whose start guard a queued action may wait for: the one whose guard also holds the tablet's
+/// reboot off while an action stops the interface. `None` would queue nothing, and the page then only says when to try
+/// again.
+const QUEUE_DISPATCHER: Option<u32> = Some(crate::link::CRASH_GUARD_DISPATCHER);
 
 /// An action the owner asked to run once the tablet's start guard lets it through ("Run it then"). It lives in this
 /// server's memory: a restart drops it, and the page says so.
@@ -89,6 +111,8 @@ pub struct Queued {
     by: String,
     #[serde(skip)]
     tries: u32,
+    /// it runs now: a Cancel then stops what would come after it, not the run itself
+    pub running: bool,
 }
 
 /// The most names one action takes, and the most times a queued action waits again for the start guard.
@@ -122,7 +146,7 @@ impl Manager {
     pub fn with_index(data_dir: &std::path::Path, runner: Runner, base: &str, key: (&str, &str)) -> Arc<Manager> {
         let dir = data_dir.join("mods");
         let settings = std::fs::read(dir.join("settings.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
-        Arc::new(Manager { dir, base: base.to_string(), key: (key.0.to_string(), key.1.to_string()), runner, settings: Mutex::new(settings), index: Mutex::new(HashMap::new()), busy: Mutex::new(HashSet::new()), queued: Mutex::new(HashMap::new()), queue_results: Mutex::new(HashMap::new()) })
+        Arc::new(Manager { dir, base: base.to_string(), key: (key.0.to_string(), key.1.to_string()), runner, settings: Mutex::new(settings), index: Mutex::new(HashMap::new()), busy: Mutex::new(HashSet::new()), queued: Mutex::new(HashMap::new()), queue_results: Mutex::new(HashMap::new()), gate: Mutex::new(None), dispatcher: Mutex::new(None) })
     }
 
     /// The link's Vellum actions, through the tablet link (dispatcher 22). Several removals as one action need
@@ -615,7 +639,7 @@ impl Manager {
             );
             return Ok(json!({
                 "ok": false, "error": error, "changed": changed, "ui": ui, "lines": [],
-                "held": {"verb": verb, "names": rest, "seconds": w.seconds(), "exact": w.clear_in.is_some()},
+                "held": {"verb": verb, "names": rest, "seconds": w.seconds(), "exact": w.clear_in.is_some(), "queueable": self.queueable(device)},
             }));
         }
         if let Some(f) = failure {
@@ -639,6 +663,27 @@ impl Manager {
     }
 
     /// The action waiting for a tablet's start guard, if one is.
+    /// Sets what is asked before a queued action runs.
+    pub fn set_checks(&self, checks: Checks) {
+        *self.gate.lock().unwrap_or_else(|p| p.into_inner()) = Some(checks.gate.clone());
+        *self.dispatcher.lock().unwrap_or_else(|p| p.into_inner()) = Some(checks.dispatcher);
+    }
+
+    /// Whether an action held back on this tablet may wait for its start guard: a dispatcher whose guard it can
+    /// trust.
+    pub fn queueable(&self, device: &str) -> bool {
+        self.dispatcher.lock().unwrap_or_else(|p| p.into_inner()).as_ref().zip(QUEUE_DISPATCHER).is_some_and(|(d, first)| d(device) >= first)
+    }
+
+    /// Why `by` may no longer run a queued action on `device`, if so.
+    fn refused(&self, by: &str, device: &str) -> Option<String> {
+        let gate = self.gate.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        match gate {
+            Some(g) => g(by, device),
+            None => Some("this server cannot check who asked".into()),
+        }
+    }
+
     pub fn queued(&self, device: &str) -> Option<Queued> {
         self.queued.lock().unwrap_or_else(|p| p.into_inner()).get(device).cloned()
     }
@@ -651,14 +696,23 @@ impl Manager {
     /// Runs an action once `seconds` have passed (and a little more): the one queued action of the tablet, replacing
     /// one queued before. When the guard holds it back again, it waits again, at most [`QUEUE_TRIES`] times.
     pub fn queue(self: &Arc<Self>, device: &str, verb: &str, names: Vec<String>, seconds: u64, by: &str) -> Result<Queued, String> {
-        self.queue_try(device, verb, names, seconds, by, 0)
+        if !self.queueable(device) {
+            return Err("the tablet's link cannot wait for its start guard yet: try again when the page says".into());
+        }
+        self.queue_try(device, verb, names, seconds, by, 0, None).ok_or_else(|| "nothing to run".to_string())?
     }
 
-    fn queue_try(self: &Arc<Self>, device: &str, verb: &str, names: Vec<String>, seconds: u64, by: &str, tries: u32) -> Result<Queued, String> {
+    /// Queues an action: a new request replaces the tablet's waiting one; a try that is held back again (`after`, its
+    /// own id) waits again only while the tablet's entry is still its own, so neither a Cancel nor a newer request
+    /// is undone by it. `None` when it is not queued for that reason.
+    #[allow(clippy::too_many_arguments)]
+    fn queue_try(self: &Arc<Self>, device: &str, verb: &str, names: Vec<String>, seconds: u64, by: &str, tries: u32, after: Option<u64>) -> Option<Result<Queued, String>> {
         if names.is_empty() {
-            return Err("nothing to run".into());
+            return Some(Err("nothing to run".into()));
         }
-        Self::names(verb, &names.join(","))?;
+        if let Err(e) = Self::names(verb, &names.join(",")) {
+            return Some(Err(e));
+        }
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let wait = seconds.clamp(1, tablet::GUARD_WINDOW) + QUEUE_SLACK;
         let q = Queued {
@@ -668,50 +722,84 @@ impl Manager {
             at: (chrono::Utc::now() + chrono::Duration::seconds(wait as i64)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             by: by.to_string(),
             tries,
+            running: false,
         };
-        self.queued.lock().unwrap_or_else(|p| p.into_inner()).insert(device.to_string(), q.clone());
+        {
+            let mut queued = self.queued.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(before) = after {
+                if queued.get(device).map(|e| e.id) != Some(before) {
+                    return None;
+                }
+            }
+            queued.insert(device.to_string(), q.clone());
+        }
         let (me, device, id) = (self.clone(), device.to_string(), q.id);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(wait)).await;
-            // one cancelled or replaced since is not run
-            let q = {
-                let mut queued = me.queued.lock().unwrap_or_else(|p| p.into_inner());
-                match queued.get(&device) {
-                    Some(q) if q.id == id => queued.remove(&device),
-                    _ => None,
+            me.run_queued(&device, id).await;
+        });
+        Some(Ok(q))
+    }
+
+    /// Runs the queued action `id` of a tablet when it comes due, if it is still the one waiting.
+    async fn run_queued(self: &Arc<Self>, device: &str, id: u64) {
+        // one cancelled or replaced since is not run; the one that runs stays listed, as running
+        let q = {
+            let mut queued = self.queued.lock().unwrap_or_else(|p| p.into_inner());
+            match queued.get_mut(device) {
+                Some(q) if q.id == id => {
+                    q.running = true;
+                    q.clone()
                 }
-            };
-            let Some(q) = q else { return };
-            let what = format!("{} {} (queued)", q.verb, q.names.join(","));
-            let result = match me.act(&device, &q.verb, &q.names.join(",")).await {
+                _ => return,
+            }
+        };
+        let what = format!("{} {} (queued)", q.verb, q.names.join(","));
+        let drop_mine = || {
+            let mut queued = self.queued.lock().unwrap_or_else(|p| p.into_inner());
+            if queued.get(device).map(|e| e.id) == Some(id) {
+                queued.remove(device);
+                true
+            } else {
+                false
+            }
+        };
+        // who asked, and the tablet, are checked again: either may have changed while it waited
+        let refusal = self.refused(&q.by, device).or_else(|| (!self.queueable(device)).then(|| "the tablet's link no longer waits for its start guard".to_string()));
+        let result = match refusal {
+            Some(why) => json!({"ok": false, "error": format!("Not run: {why}.")}),
+            None => match self.act(device, &q.verb, &q.names.join(",")).await {
                 Ok(r) => r,
                 Err(e) => json!({"ok": false, "error": e}),
-            };
-            if let (Some(h), true) = (result.get("held"), q.tries + 1 < QUEUE_TRIES) {
-                let rest: Vec<String> = h["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect();
-                let seconds = h["seconds"].as_u64().unwrap_or(tablet::GUARD_WINDOW);
-                if !rest.is_empty() && me.queue_try(&device, &q.verb, rest, seconds, &q.by, q.tries + 1).is_ok() {
+            },
+        };
+        if let (Some(h), true) = (result.get("held"), q.tries + 1 < QUEUE_TRIES) {
+            let rest: Vec<String> = h["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect();
+            let seconds = h["seconds"].as_u64().unwrap_or(tablet::GUARD_WINDOW);
+            if !rest.is_empty() {
+                if let Some(Ok(_)) = self.queue_try(device, &q.verb, rest, seconds, &q.by, q.tries + 1, Some(id)) {
                     tracing::info!(target: "audit", "package manager: {what} on device {device} by {}: held back again, waits", q.by);
                     return;
                 }
             }
-            let said = if result["ok"].as_bool() == Some(true) {
-                "done"
-            } else {
-                result["error"].as_str().unwrap_or("failed")
-            };
-            tracing::info!(target: "audit", "package manager: {what} on device {device} by {}: {said}", q.by);
-            let mut result = result;
-            result["verb"] = json!(q.verb);
-            result["names"] = json!(q.names);
-            me.queue_results.lock().unwrap_or_else(|p| p.into_inner()).insert(device, result);
-        });
-        Ok(q)
+        }
+        let cancelled = !drop_mine();
+        let said = if result["ok"].as_bool() == Some(true) {
+            "done"
+        } else {
+            result["error"].as_str().unwrap_or("failed")
+        };
+        tracing::info!(target: "audit", "package manager: {what} on device {device} by {}: {said}{}", q.by, if cancelled { " (cancelled or replaced while it ran)" } else { "" });
+        let mut result = result;
+        result["verb"] = json!(q.verb);
+        result["names"] = json!(q.names);
+        self.queue_results.lock().unwrap_or_else(|p| p.into_inner()).insert(device.to_string(), result);
     }
 
-    /// Drops the action waiting for a tablet's start guard; whether there was one.
-    pub fn unqueue(&self, device: &str) -> bool {
-        self.queued.lock().unwrap_or_else(|p| p.into_inner()).remove(device).is_some()
+    /// Drops the action waiting for a tablet's start guard: `None` when there was none, else whether its try runs
+    /// now (it finishes, and nothing comes after it).
+    pub fn unqueue(&self, device: &str) -> Option<bool> {
+        self.queued.lock().unwrap_or_else(|p| p.into_inner()).remove(device).map(|q| q.running)
     }
 
     /// Reads the index again once a day while the integration is added and the check is on.
@@ -1054,10 +1142,10 @@ async fn unqueue(State(app): State<S>, admin: Admin, Path(device): Path<String>)
         return r;
     }
     let had = app.mods.unqueue(&device);
-    if had {
-        audit(&admin, "the queued action", &device, "cancelled");
+    if let Some(running) = had {
+        audit(&admin, "the queued action", &device, if running { "cancelled while it ran: nothing more after it" } else { "cancelled" });
     }
-    Json(json!({"cancelled": had})).into_response()
+    Json(json!({"cancelled": had.is_some(), "running": had == Some(true)})).into_response()
 }
 
 /// POST ?confirmed=<verb>: a package action runs only as the press the owner confirmed on its page.
