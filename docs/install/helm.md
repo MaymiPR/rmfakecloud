@@ -18,8 +18,8 @@ try. The settings are those of
 [CONFIGURATION.md](../CONFIGURATION.md); instead of writing them into `values.yaml`, `existingSecret` can name a secret
 that holds them as environment variables.
 
-The image is `latest`, which follows every change to the project. For a release, set `image.tag` to its tag, for
-example `v1.2.0`.
+The image is the release the chart is made for, the `appVersion` in `helm/Chart.yaml`. `image.tag` chooses another:
+a release's tag, for example `v1.2.0`, or `latest`, which follows every change to the project.
 
 ```sh
 helm install rmfakecloud .

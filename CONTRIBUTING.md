@@ -63,7 +63,7 @@ Never describe an unfixed weakness in a public issue, pull request, commit messa
 2. Open the checklist as an issue:
    `gh issue create --title "Release x.y.z checklist" --body-file .github/RELEASE_CHECKLIST.md`, and tick it.
 3. Set the version in `Cargo.toml` (and run `cargo build` so `Cargo.lock` follows), date the CHANGELOG section as
-   `## x.y.z (YYYY-MM-DD)`, commit and push `main`.
+   `## x.y.z (YYYY-MM-DD)`, set `appVersion` in `helm/Chart.yaml` to the tag, commit and push `main`.
 4. On approval, tag the commit with the version and a leading `v` (`v1.2.0`) and push the tag. Build and release
    checks the tag against `Cargo.toml`, whose version has no `v`, and publishes `ghcr.io/maymipr/rmfakecloud-rs:vx.y.z`
    for amd64 and arm64.
