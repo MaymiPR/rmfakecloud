@@ -28,7 +28,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=41
+dispatcher=46
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -64,6 +64,7 @@ boot=$(cat "/proc/sys/kernel/random/boot_id" 2>/dev/null)
 me() { echo "$$ $boot $(sed 's/.*) //' /proc/$$/stat 2>/dev/null | cut -d' ' -f20)"; }
 # whether the run noted in the file $1 still goes: the same pid, in this boot, started at the same time
 alive() {
+    # the file holds three words (pid, boot id, start time) that are split on purpose into $1 to $3
     # shellcheck disable=SC2046
     set -- $(cat "$1" 2>/dev/null)
     [ -n "${1:-}" ] && [ "${2:-}" = "$boot" ] && [ -n "${3:-}" ] && [ "$(sed 's/.*) //' /proc/"$1"/stat 2>/dev/null | cut -d' ' -f20)" = "$3" ]
@@ -73,6 +74,9 @@ alive() {
 # through it; it writes nothing to the output, which may be gone.
 finish() {
     if [ -n "${stopped:-}" ]; then
+        # a swap this run left open (it was cut off) is finished first, so the interface never starts on a
+        # document half swapped
+        [ -n "${locked:-}" ] && [ -f "$journal" ] && resume_swap
         stopped=
         reset
         if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service >/dev/null 2>&1; fi
@@ -110,6 +114,7 @@ guard() {
     [ -n "${guarded:-}" ] && return
     # the owner first: a run killed before it masks leaves an owner only, which the next run clears harmlessly
     me >"$owner"
+    # $onfailure is a fixed list of unit names set in this script, split on purpose into one word each
     # shellcheck disable=SC2086
     if ! systemctl mask --runtime $onfailure >/dev/null 2>&1; then
         rm -f "$owner"
@@ -120,6 +125,7 @@ guard() {
 }
 unguard() {
     if [ -n "${guarded:-}" ]; then
+        # $onfailure is a fixed list of unit names set in this script, split on purpose into one word each
         # shellcheck disable=SC2086
         systemctl unmask --runtime $onfailure >/dev/null 2>&1
         rm -f "$owner"
@@ -133,6 +139,7 @@ if [ -f "$owner" ]; then
     if alive "$owner"; then
         left=held
     else
+        # $onfailure is a fixed list of unit names set in this script, split on purpose into one word each
         # shellcheck disable=SC2086
         systemctl unmask --runtime $onfailure >/dev/null 2>&1
         rm -f "$owner"
@@ -240,24 +247,31 @@ swap() {
     sync
 }
 # a swap a lost run left: finished as it was meant to go, the interface stopped for it and started again
-finish_swap() {
-    [ -f "$journal" ] || return 0
+# a swap a run left open, finished: the rest of its documents swapped, and its folders tidied; the interface is
+# stopped, under the guard. Returns 1 when there was none.
+resume_swap() {
+    [ -f "$journal" ] || return 1
     src=$(sed -n 's/^src //p' "$journal" | head -n 1)
     dest=$(sed -n 's/^dest //p' "$journal" | head -n 1)
     case $src in /home/root/.homecloud/restore/staged/* | /home/root/.homecloud/replaced/*) ;; *) src= ;; esac
     case $dest in /home/root/.homecloud/replaced/*) ;; *) dest= ;; esac
     if [ -z "$src" ] || [ -z "$dest" ] || [ ! -d "$src" ]; then
         rm -f "$journal" "$journal.keys"
-        return 0
+        return 1
     fi
     mkdir -p "$dest"
-    guard
-    stop_ui
-    reset
     swap "$src" "$dest"
     case $src in /home/root/.homecloud/restore/*) rm -rf /home/root/.homecloud/restore ;; *) rmdir "$src" 2>/dev/null ;; esac
     rmdir "$dest" 2>/dev/null
     sync
+}
+# the same, from a run of its own: the interface stopped under the guard for it, and started again after
+finish_swap() {
+    [ -f "$journal" ] || return 0
+    guard
+    stop_ui
+    reset
+    resume_swap
     if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
     started_ui
 }
@@ -301,16 +315,47 @@ esac
 
 # the action and its one argument; no word of it is ever run or expanded
 set -f
+# the command is split into words on purpose, with globbing off (set -f above), and each word is checked below
 # shellcheck disable=SC2086
 set -- ${SSH_ORIGINAL_COMMAND:-}
 action=${1:-}
 arg=${2:-}
 want=${3:-}
 [ $# -le 3 ] || { echo "homecloud-link: an action takes two arguments at most" >&2; exit 2; }
+# every word: plain characters only, never read as an option, at most 256 bytes
+for word in "$@"; do
+    case $word in
+        -* | *[!A-Za-z0-9._/:+-]*) echo "homecloud-link: not a word of the link" >&2; exit 2 ;;
+    esac
+    [ ${#word} -le 256 ] || { echo "homecloud-link: not a word of the link" >&2; exit 2; }
+done
+# how many words each action takes; anything else, and any other action, is refused here, before the lock
+case $action in
+    status | proof | templates | program | token | installed | tripletap-version | converter-remove | os-state | \
+        os-done | files-list | files-get | files-mkdir | files-rename | files-delete | backup-size | backup | \
+        replaced-list | swap-finish | conf-read | system | pieces | configs | vellum-state | clients | guard | \
+        steady | restart | unlink) least=0 most=0 ;;
+    code | installer | proxy | tripletap | client-remove | updates | tailnet-ssh | os-check | replaced-restore | \
+        conf-restore | vellum-add | vellum-del | vellum-upgrade | trial | dispatcher-put) least=1 most=1 ;;
+    patch | client-file | os-install | os-switch | files-put) least=1 most=2 ;;
+    tripletap-file | restore | conf-set) least=2 most=2 ;;
+    *) echo "homecloud-link: not an action of the link" >&2; exit 2 ;;
+esac
+if [ $(($# - 1)) -lt "$least" ] || [ $(($# - 1)) -gt "$most" ]; then
+    echo "homecloud-link: $action takes $least to $most words" >&2
+    exit 2
+fi
+# a sum is 64 hex digits
+case $action in
+    patch | client-file | os-install)
+        case $want in "" | ????????????????????????????????????????????????????????????????) ;; *) want=x ;; esac
+        case $want in *[!0-9a-f]*) echo "homecloud-link: not a sha256" >&2; exit 2 ;; esac
+        ;;
+esac
 
 # what only reads runs beside anything; every other action takes the tablet's one lock first
 case "$action $arg" in
-    "status "* | "templates "* | "program "* | "token "* | "installed "* | "tripletap-version "* | "os-state "* | \
+    "status "* | "proof "* | "templates "* | "program "* | "token "* | "installed "* | "tripletap-version "* | "os-state "* | \
         "files-list "* | "files-get "* | "backup-size "* | "conf-read "* | "system "* | "pieces "* | "configs "* | \
         "vellum-state "* | "clients "* | "guard "* | "steady "* | "tailnet-ssh state" | "replaced-list "*) ;;
     *)
@@ -321,10 +366,36 @@ case "$action $arg" in
             putback
             rm -rf "$trial"
         fi
+        # and a put back cut off (a battery gone flat, a run killed) is finished before anything else
+        finish_swap
         ;;
 esac
 
 case $action in
+    proof)
+        # the one-time secret the pasted command left, proving to the server that this is the tablet the command ran
+        # on: its sha256, never the secret itself, and then it is gone
+        p=/home/root/.homecloud/link-proof
+        if [ -f "$p" ]; then
+            echo "homecloud-link proof $(sha256sum "$p" | cut -d' ' -f1)"
+            rm -f "$p"
+        else
+            echo "homecloud-link proof none"
+        fi
+        ;;
+    dispatcher-put)
+        # a newer dispatcher from the server, over this key: the input, at most 256 KiB, with the sha256 given, then
+        # put in this one's place whole (a new file renamed over it; this run keeps reading the old one)
+        case $arg in
+            "" | *[!0-9a-f]*) echo "homecloud-link: dispatcher-put takes the new dispatcher's sha256" >&2; exit 2 ;;
+        esac
+        [ ${#arg} -eq 64 ] && [ -z "$want" ] || { echo "homecloud-link: dispatcher-put takes the new dispatcher's sha256" >&2; exit 2; }
+        self=/home/root/.homecloud/link.sh
+        receive "$self" 262144 "$arg"
+        head -n 1 "$self.homecloud" | grep -q '^#!/bin/sh' || { rm -f "$self.homecloud"; echo "homecloud-link: that is not a dispatcher" >&2; exit 4; }
+        chmod 700 "$self.homecloud" && mv -f "$self.homecloud" "$self" || exit 4
+        echo "homecloud-link dispatcher-put done"
+        ;;
     status)
         # the link works: the software version, for the server to check its actions against, this file's, and the
         # board ("reMarkable Chiappa"), for the server to name the model
@@ -656,6 +727,15 @@ HOOK
         echo "homecloud-link tailnet-ssh hook=$hooked unit=$(systemctl is-active homecloud-ssh 2>/dev/null | tr -dc "[:lower:]") address=${address:+$address:2222}"
         ;;
     os-state | os-check | os-install | os-done | os-switch)
+        # the words first, before the slots are looked at
+        case "$action $arg" in
+            "os-check 2" | "os-check 3" | "os-switch 2" | "os-switch 3" | "os-install "[0-9]* | "os-state " | "os-done ") ;;
+            *) echo "homecloud-link: $action takes other words" >&2; exit 2 ;;
+        esac
+        case $arg in *[!0-9]*) echo "homecloud-link: $action takes other words" >&2; exit 2 ;; esac
+        if [ "$action" = os-switch ]; then
+            case $want in "" | [0-9]*/[0-9a-z]*) ;; *) echo "homecloud-link: $action takes other words" >&2; exit 2 ;; esac
+        fi
         # the tablet's two system slots, for the OS tools of a Paper Pro on 3.22 or later. os-state and os-check only
         # read (os-check mounts the other slot read only, under /run); os-install and os-switch run only on the
         # owner's own confirmed press, and never restart the tablet: the new slot boots at the next restart.
@@ -1067,8 +1147,10 @@ HOOK
         echo "homecloud-link restore code=$code replaced=${replaced##*/} mods=$started$crashed"
         ;;
     replaced-list)
-        # the folders of documents put backs replaced, newest first: name, documents, KB
+        # the folders of documents put backs replaced, newest first: name, documents, KB; "swap pending" when a put
+        # back was cut off, which the next action that writes finishes
         echo "homecloud-link replaced"
+        [ -f "$journal" ] && echo "swap pending"
         set +f
         for d in /home/root/.homecloud/replaced/*; do
             [ -d "$d" ] || continue
@@ -1077,6 +1159,10 @@ HOOK
             echo "r ${d##*/} $n $(du -sk "$d" 2>/dev/null | cut -f1)"
         done | sort -r
         set -f
+        ;;
+    swap-finish)
+        # a put back that was cut off, finished: the lock taken above does it
+        echo "homecloud-link swap-finish done"
         ;;
     replaced-restore)
         # the documents a put back replaced, taken back: swapped in the same way, and the ones they replace now
@@ -1480,10 +1566,19 @@ HOOK
         ;;
     unlink)
         # takes this key off the tablet; the dispatcher goes too when no other server's key uses it
+        # the other keys must arrive whole: a write cut short (a full /home) leaves the old file as it is
         if [ -f "$keys" ]; then
-            grep -v " $tag\$" "$keys" > "$keys.homecloud" || true
-            chmod 600 "$keys.homecloud"
-            mv "$keys.homecloud" "$keys"
+            grep -v " $tag\$" "$keys" > "$keys.homecloud"
+            kept=$?
+            all=$(grep -c '' "$keys")
+            ours=$(grep -c " $tag\$" "$keys")
+            have=$(grep -c '' "$keys.homecloud" 2>/dev/null)
+            if [ "$kept" -gt 1 ] || [ "$have" != "$((all - ours))" ] || ! chmod 600 "$keys.homecloud" || ! sync; then
+                rm -f "$keys.homecloud"
+                echo "homecloud-link: the other keys could not be written whole, so authorized_keys stays as it was" >&2
+                exit 4
+            fi
+            mv "$keys.homecloud" "$keys" || exit 4
         fi
         # the cloud patches' token is this server's: it goes with the key
         rm -f /home/root/.config/homecloud/config.qml

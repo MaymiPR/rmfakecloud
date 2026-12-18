@@ -15,6 +15,7 @@ export default function Login() {
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
   const [address, setAddress] = useState("");
+  const [code, setCode] = useState("");
   // a server with no account yet asks for the first one, which administers it
   const [creating, setCreating] = useState(false);
   const { state: { user, errorMessage, loading }, dispatch } = useAuthState();
@@ -28,12 +29,12 @@ export default function Login() {
   if (user) return <Redirect to="/documents" />;
 
   const mismatch = creating && again !== "" && again !== password;
-  const ready = username && password && (!creating || again === password);
+  const ready = username && password && (!creating || (again === password && code.trim()));
 
   const submit = async (e) => {
     e.preventDefault();
     if (!ready) return;
-    await loginUser(dispatch, creating ? { email: username, password, address: address.trim() } : { email: username, password });
+    await loginUser(dispatch, creating ? { email: username, password, address: address.trim(), setup_code: code.trim() } : { email: username, password });
     if (localStorage.getItem("authToken")) {
       history.push(location.state?.from?.pathname || "/documents");
     } else {
@@ -50,11 +51,17 @@ export default function Login() {
           <>
             <h2>Create your account</h2>
             <p>This server has no accounts yet. The one you create now is its administrator: it can add other accounts later.</p>
+            <label className="field">
+              <span>Setup code</span>
+              <input type="text" id="setup-code" value={code} autoComplete="off" spellCheck="false" disabled={loading}
+                onChange={(e) => setCode(e.target.value)} />
+              <small className="field-hint">The server wrote it to its log when it started, for example: <code>docker compose logs rmfakecloud | grep "setup code"</code></small>
+            </label>
           </>
         ) : (
           <p>Your own cloud for your reMarkable.</p>
         )}
-        {errorMessage && <div className="notice error" role="alert">{creating ? "The account could not be created. Try again." : "That user name and password do not match. Try again."}</div>}
+        {errorMessage && <div className="notice error" role="alert">{creating ? "The account could not be created. Check the setup code and try again." : "That user name and password do not match. Try again."}</div>}
         <label className="field">
           <span>User name</span>
           <input type="text" id="username" value={username} autoFocus autoComplete="username" disabled={loading}

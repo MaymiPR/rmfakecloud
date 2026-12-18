@@ -190,6 +190,7 @@ class ApiServices {
   listTabletLinks() { return this.tabletLink("GET", ""); }
   addTablet() { return this.tabletLink("POST", ""); }
   probeTablet(device, address) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/probe`, { address }); }
+  relinkTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/relink`); }
   linkTablet(device, password) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/link`, { password }); }
   checkTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/check`); }
   // the same check, made by the tablet's page as it opens: no toast, buttons untouched; a tablet busy with an action
@@ -215,8 +216,8 @@ class ApiServices {
   tabletSlotsDone(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/done`, undefined, true); }
   checkTabletSlot(device, slot) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/check/${slot}`); }
   switchTabletSlot(device, slot) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/switch/${slot}?confirmed=os-switch`); }
-  installTabletImage(device, file) {
-    return fetch(`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/os/image?name=${encodeURIComponent(file.name)}&confirmed=os-install`, { method: "PUT", body: file })
+  installTabletImage(device, file, downgrade) {
+    return fetch(`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/os/image?name=${encodeURIComponent(file.name)}&confirmed=os-install${downgrade ? "&downgrade=yes" : ""}`, { method: "PUT", body: file })
       .then(async (r) => {
         const data = await r.json().catch(() => ({}));
         if (r.status === 401) await handleError(r);
@@ -243,6 +244,7 @@ class ApiServices {
   tabletBackups(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/backups`, undefined, true); }
   backupTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/backups`); }
   tabletReplaced(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/replaced`); }
+  finishPutBack(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/replaced/finish`); }
   takeBackReplaced(device, name) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/replaced/${name}/restore?confirmed=restore`); }
   restoreTabletBackup(device, name) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/backups/${name}/restore?confirmed=restore`); }
   deleteTabletBackup(device, name) { return this.tabletLink("DELETE", `/${encodeURIComponent(device)}/backups/${name}`); }

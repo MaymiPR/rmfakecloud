@@ -61,7 +61,11 @@ spec:
           volumeMounts:
             - name: config
               mountPath: /data/
+            - name: tmp
+              mountPath: /tmp
       volumes:
+        - name: tmp
+          emptyDir: {}
         - name: config
           {{- if .Values.persistence.enabled }}
           persistentVolumeClaim:

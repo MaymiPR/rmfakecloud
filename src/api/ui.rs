@@ -71,14 +71,46 @@ fn err_json(code: StatusCode, msg: impl std::fmt::Display) -> Response {
     (code, Json(json!({ "error": msg.to_string() }))).into_response()
 }
 
+/// The client's address: the connection's, or behind a trusted proxy the rightmost forwarded address that is not
+/// itself a trusted proxy (what a client writes into the header itself is further left and is not taken).
 pub(crate) fn client_ip(app: &S, addr: &SocketAddr, headers: &HeaderMap) -> String {
-    if app.cfg.trust_proxy {
-        let h = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).map(|v| v.split(',').next().unwrap_or("").trim().to_string()).filter(|v| !v.is_empty());
-        if let Some(ip) = h("x-forwarded-for").or_else(|| h("x-real-ip")) {
-            return ip;
+    forwarded_client(&app.cfg, addr.ip(), headers).to_string()
+}
+
+/// Says once which address a forwarded request came from that is no trusted proxy: the one to add when it is the
+/// reverse proxy.
+fn untrusted_proxy_once(peer: std::net::IpAddr) {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        tracing::warn!(
+            "a request from {peer} carries X-Forwarded-For, but {peer} is not in RM_TRUSTED_PROXIES, so the client's address \
+             is taken as {peer}. If {peer} is the reverse proxy, add RM_TRUSTED_PROXIES={peer}"
+        );
+    });
+}
+
+fn forwarded_client(cfg: &crate::config::Config, peer: std::net::IpAddr, headers: &HeaderMap) -> std::net::IpAddr {
+    let peer = peer.to_canonical();
+    if !cfg.is_trusted_proxy(peer) {
+        if cfg.trust_proxy && headers.contains_key("x-forwarded-for") {
+            untrusted_proxy_once(peer);
+        }
+        return peer;
+    }
+    let hops: Vec<&str> = headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).map(str::trim).collect();
+    if hops.is_empty() {
+        return headers.get("x-real-ip").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<std::net::IpAddr>().ok()).map_or(peer, |ip| ip.to_canonical());
+    }
+    let mut client = peer;
+    for hop in hops.iter().rev() {
+        // a hop that is no address ends the chain: what is left of it can not be told apart from what a client wrote
+        let Ok(ip) = hop.parse::<std::net::IpAddr>() else { break };
+        client = ip.to_canonical();
+        if !cfg.is_trusted_proxy(client) {
+            break;
         }
     }
-    addr.ip().to_canonical().to_string()
+    client
 }
 
 // ---- accounts
@@ -92,14 +124,18 @@ struct LoginForm {
     /// creating the first account: its e-mail address, the sender of what the tablet e-mails (optional)
     #[serde(default)]
     address: String,
+    /// creating the first account: the one-time code the server printed in its log
+    #[serde(default)]
+    setup_code: String,
 }
 
 async fn register(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
     if !app.cfg.registration_open {
         return status(StatusCode::BAD_REQUEST);
     }
-    let ip = client_ip(&app, &addr, &headers);
-    if ip != "::1" && ip != "127.0.0.1" {
+    // this machine only: the connection comes from it, and behind a proxy on it the client is this machine too (a
+    // forwarded address alone never opens it)
+    if !addr.ip().to_canonical().is_loopback() || !forwarded_client(&app.cfg, addr.ip(), &headers).is_loopback() {
         return err_json(StatusCode::FORBIDDEN, "Registrations are closed");
     }
     let Ok(form) = serde_json::from_slice::<LoginForm>(&body) else { return status(StatusCode::BAD_REQUEST) };
@@ -118,7 +154,7 @@ async fn register(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAdd
 
 /// Whether the server has no account yet: the sign-in page then asks for the first one, its administrator.
 async fn setup(State(app): State<S>) -> Response {
-    Json(json!({ "needs_account": app.create_first_user.load(Ordering::SeqCst) })).into_response()
+    Json(json!({ "needs_account": app.create_first_user.load(Ordering::SeqCst), "needs_code": true })).into_response()
 }
 
 async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
@@ -128,6 +164,11 @@ async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
     let address = form.address.trim().to_string();
     if !address.is_empty() && crate::email::parse_address(&address).is_err() {
         return bad_req("email is not a valid address");
+    }
+    // the first account only with the code from the server's log: whoever reaches the port first does not own it
+    if app.cfg.first_account_needs_code && app.create_first_user.load(Ordering::SeqCst) && !crate::api::setup_code_matches(&form.setup_code, &app.setup_code) {
+        tracing::warn!("[ui] the first account needs the setup code from the log, login failed ip: {ip}");
+        return err_json(StatusCode::FORBIDDEN, "setup code");
     }
     if app.create_first_user.compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
         tracing::info!("Creating an admin user");
@@ -150,7 +191,12 @@ async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
     }) {
         Ok(u) => u,
         Err(e) => {
-            tracing::error!("[ui] {e} cannot load user, login failed ip: {ip}");
+            // a name with no account is not logged: it may be a password typed into the wrong field
+            if e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)) {
+                tracing::warn!("[ui] no such account, login failed ip: {ip}");
+            } else {
+                tracing::error!("[ui] {e:#} cannot load user, login failed ip: {ip}");
+            }
             return status(StatusCode::UNAUTHORIZED);
         }
     };
@@ -158,7 +204,7 @@ async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
     let (u, pw) = (user.clone(), form.password.clone());
     let ok = tokio::task::spawn_blocking(move || u.check_password(&pw)).await.ok().and_then(|r| r.ok()).unwrap_or(false);
     if !ok {
-        tracing::warn!("[ui] wrong password for: {}, login failed ip: {ip}", form.email);
+        tracing::warn!("[ui] wrong password for: {}, login failed ip: {ip}", user.id);
         return status(StatusCode::UNAUTHORIZED);
     }
     let lifetime = chrono::Duration::hours(24);
@@ -995,8 +1041,147 @@ async fn screenshare_delete_room(State(app): State<S>, web: Web, Path(_room): Pa
 mod tests {
     use super::*;
 
+    /// The first account is made only with the setup code from the log, once.
+    #[tokio::test]
+    async fn the_first_account_needs_the_setup_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        cfg.first_account_needs_code = true;
+        let app = crate::api::App::new(std::sync::Arc::new(cfg)).unwrap();
+        let addr: SocketAddr = "192.0.2.9:4000".parse().unwrap();
+        let try_login = |body: Value| login(State(app.clone()), ConnectInfo(addr), HeaderMap::new(), Bytes::from(serde_json::to_vec(&body).unwrap()));
+        let needs = |app: &crate::api::S| app.create_first_user.load(Ordering::SeqCst);
+        assert_eq!(try_login(json!({"email": "intruder", "password": "x"})).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(try_login(json!({"email": "intruder", "password": "x", "setup_code": "AAAA-BBBB-CCCC"})).await.status(), StatusCode::FORBIDDEN);
+        assert!(needs(&app) && app.st.get_user("intruder").is_err(), "a refused attempt makes no account");
+        // the code as the log shows it, typed in lower case without dashes
+        let typed = app.setup_code.replace('-', "").to_lowercase();
+        assert_eq!(try_login(json!({"email": "owner", "password": "pw", "setup_code": typed})).await.status(), StatusCode::OK);
+        assert!(!needs(&app) && app.st.get_user("owner").unwrap().is_admin);
+        // once made, the code opens nothing more
+        let again = try_login(json!({"email": "second", "password": "pw", "setup_code": app.setup_code.clone()})).await;
+        assert_eq!(again.status(), StatusCode::UNAUTHORIZED);
+        assert!(app.st.get_user("second").is_err());
+    }
+
+    /// A server whose account folders exist but do not parse does not offer the first account again.
+    #[test]
+    fn the_first_account_window_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let users = dir.path().join("users");
+        assert!(crate::api::no_accounts(&users), "no users folder yet");
+        std::fs::create_dir_all(&users).unwrap();
+        assert!(crate::api::no_accounts(&users), "an empty users folder");
+        std::fs::create_dir_all(users.join("owner")).unwrap();
+        std::fs::write(users.join("owner").join(".userprofile"), "not a profile").unwrap();
+        assert!(!crate::api::no_accounts(&users), "an account folder counts even when its profile does not parse");
+    }
+
+    #[test]
+    fn a_setup_code_is_compared_as_typed() {
+        assert!(crate::api::setup_code_matches(" abcd efgh-jkLM ", "ABCD-EFGH-JKLM"));
+        assert!(!crate::api::setup_code_matches("ABCD-EFGH-JKLN", "ABCD-EFGH-JKLM"));
+        assert!(!crate::api::setup_code_matches("ABCD-EFGH", "ABCD-EFGH-JKLM"));
+        assert!(!crate::api::setup_code_matches("", ""));
+    }
+
+    /// What a failed sign-in writes to the log: the address for fail2ban, never a name typed for no account.
+    #[tokio::test]
+    async fn a_failed_login_logs_no_typed_name() {
+        let (_dir, st) = crate::storage::testutil::storage();
+        st.register_user(&User::new("owner", "the-right-password").unwrap()).unwrap();
+        let app = crate::api::App::new(st.cfg.clone()).unwrap();
+        let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let sink = said.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || Sink(sink.clone()))
+            .finish();
+        let _log = tracing::subscriber::set_default(subscriber);
+        let addr: SocketAddr = "192.0.2.7:4000".parse().unwrap();
+        let try_login = |email: &str, password: &str| {
+            let body = Bytes::from(serde_json::to_vec(&json!({"email": email, "password": password})).unwrap());
+            login(State(app.clone()), ConnectInfo(addr), HeaderMap::new(), body)
+        };
+        assert_eq!(try_login("typed-password-in-name-field", "x").await.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(try_login("owner", "wrong").await.status(), StatusCode::UNAUTHORIZED);
+        let log = String::from_utf8(said.lock().unwrap().clone()).unwrap();
+        assert!(log.contains("no such account, login failed ip: 192.0.2.7"), "{log}");
+        assert!(log.contains("wrong password for: owner, login failed ip: 192.0.2.7"), "{log}");
+        assert!(!log.contains("typed-password-in-name-field"), "{log}");
+    }
+
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     fn doc(id: &str, name: &str, typ: &str, parent: &str) -> InternalDoc {
         InternalDoc { id: id.into(), last_modified: zero_time(), typ: typ.into(), file_type: "pdf".into(), name: name.into(), parent: parent.into(), size: 1 }
+    }
+
+    #[test]
+    fn the_client_is_the_rightmost_untrusted_address() {
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        let headers = |pairs: &[(&'static str, &str)]| {
+            let mut h = HeaderMap::new();
+            for (k, v) in pairs {
+                h.append(*k, v.parse().unwrap());
+            }
+            h
+        };
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.trusted_proxies = vec![(ip("127.0.0.1"), 32), (ip("10.0.0.0"), 8)];
+        let spoofed = headers(&[("x-forwarded-for", "192.0.2.66, 203.0.113.9")]);
+        // RM_TRUST_PROXY off: the connection's address
+        assert_eq!(forwarded_client(&cfg, ip("127.0.0.1"), &spoofed), ip("127.0.0.1"));
+        cfg.trust_proxy = true;
+        // a peer that is not a listed proxy: its header is ignored
+        assert_eq!(forwarded_client(&cfg, ip("198.51.100.4"), &spoofed), ip("198.51.100.4"));
+        // nginx appended the real client to what the client sent: the rightmost is taken, not the client's own
+        assert_eq!(forwarded_client(&cfg, ip("127.0.0.1"), &spoofed), ip("203.0.113.9"));
+        // two trusted proxies in a row are skipped
+        assert_eq!(forwarded_client(&cfg, ip("127.0.0.1"), &headers(&[("x-forwarded-for", "192.0.2.66"), ("x-forwarded-for", "203.0.113.9, 10.0.0.5")])), ip("203.0.113.9"));
+        // junk ends the chain at the last address before it
+        assert_eq!(forwarded_client(&cfg, ip("127.0.0.1"), &headers(&[("x-forwarded-for", "192.0.2.66, not-an-ip, 10.0.0.5")])), ip("10.0.0.5"));
+        // X-Real-IP only without X-Forwarded-For, and only from a proxy
+        assert_eq!(forwarded_client(&cfg, ip("127.0.0.1"), &headers(&[("x-real-ip", "203.0.113.7")])), ip("203.0.113.7"));
+        assert_eq!(forwarded_client(&cfg, ip("198.51.100.4"), &headers(&[("x-real-ip", "127.0.0.1")])), ip("198.51.100.4"));
+        assert_eq!(forwarded_client(&cfg, ip("::ffff:127.0.0.1"), &headers(&[])), ip("127.0.0.1"));
+    }
+
+    /// The register gate is this machine only: a forwarded "127.0.0.1" from a client does not open it, and neither
+    /// does a proxy on this machine passing on a client from elsewhere.
+    #[tokio::test]
+    async fn registration_ignores_forwarded_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        cfg.registration_open = true;
+        cfg.trust_proxy = true;
+        cfg.trusted_proxies = vec![("127.0.0.1".parse().unwrap(), 32)];
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        let headers = |v: &str| {
+            let mut h = HeaderMap::new();
+            h.insert("x-forwarded-for", v.parse().unwrap());
+            h
+        };
+        let body = Bytes::from_static(br#"{"email": "someone", "password": "a-test-password"}"#);
+        let far: SocketAddr = "198.51.100.4:5000".parse().unwrap();
+        let r = register(State(app.clone()), ConnectInfo(far), headers("127.0.0.1"), body.clone()).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "a forwarded address from a client");
+        let proxy: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        let r = register(State(app.clone()), ConnectInfo(proxy), headers("203.0.113.9"), body.clone()).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "a client from elsewhere through the proxy on this machine");
+        let r = register(State(app.clone()), ConnectInfo(proxy), HeaderMap::new(), body.clone()).await;
+        assert_eq!(r.status(), StatusCode::OK, "this machine");
     }
 
     #[test]

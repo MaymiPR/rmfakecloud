@@ -22,6 +22,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}", delete(unlink))
         .route("/ui/api/tablets/{device}/probe", post(probe))
         .route("/ui/api/tablets/{device}/link", post(link))
+        .route("/ui/api/tablets/{device}/relink", post(relink))
         .route("/ui/api/tablets/{device}/check", post(check))
         .route("/ui/api/tablets/{device}/actions/{action}", get(plan).post(act))
         .route("/ui/api/tablets/{device}/config", get(conf_read).put(conf_set))
@@ -40,6 +41,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/backups/{name}", get(backup_download).delete(backup_delete))
         .route("/ui/api/tablets/{device}/backups/{name}/restore", post(backup_restore))
         .route("/ui/api/tablets/{device}/replaced", get(replaced_list))
+        .route("/ui/api/tablets/{device}/replaced/finish", post(swap_finish))
         .route("/ui/api/tablets/{device}/replaced/{name}/restore", post(replaced_restore))
 }
 
@@ -155,7 +157,10 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
         "templatesFetched": !i.templates_software.is_empty(),
         "fontsFetched": !i.fonts_software.is_empty(),
         "device": device, "address": i.address, "linked": i.linked, "linkedAt": i.linked_at, "version": i.version,
-        "fingerprint": fingerprint(&i.host_key), "product": crate::product::name("remarkable", device, &i.board),
+        "fingerprint": fingerprint(&i.host_key),
+        // the root password is offered over USB only, from a server cabled to the tablet
+        "usb": super::over_usb(&i.address) && super::usb_network(),
+        "product": crate::product::name("remarkable", device, &i.board),
         // made before pairing: it waits for Pair
         "unpaired": unpaired(device),
         // its dispatcher has every action; an older one does Check link and Fetch templates only
@@ -219,9 +224,12 @@ fn own_device(app: &S, admin: &Admin, device: &str) -> Result<(), Response> {
     }
 }
 
-/// The command to paste, when the key cannot be put on the tablet with the password.
+/// The command to paste, when the key cannot be put on the tablet with the password: with the one-time code a new
+/// link proves itself with, or, for a tablet linked before whose host key is pinned, without one.
 fn paste(app: &S, device: &str) -> Option<String> {
-    app.links.key_line(device).ok().map(|line| paste_command(&app.links.tag_id(device), &line))
+    let info = app.links.info(device)?;
+    let proof = if info.linked && !info.host_key.is_empty() { info.proof } else { Some(info.proof).filter(|p| !p.is_empty())? };
+    app.links.key_line(device).ok().map(|line| paste_command(&app.links.tag_id(device), &line, &proof))
 }
 
 async fn list(State(app): State<S>, admin: Admin) -> Response {
@@ -252,14 +260,15 @@ struct Probe {
     address: String,
 }
 
-/// First contact: the tablet's host key to confirm, what linking writes, and the command to paste instead.
+/// First contact: the key that answered (trusted only once the tablet proves itself), what linking writes, and the
+/// command to paste, which carries the one-time secret the tablet proves itself with.
 async fn probe(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(req): Json<Probe>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
     match app.links.probe(&device, &req.address).await {
         Ok(info) => {
-            audit(&admin, "first contact", &device, "host key kept to be pinned");
+            audit(&admin, "first contact", &device, "host key kept until the tablet proves itself");
             let mut body = info_of(&app, &device, &info);
             body["plan"] = json!(link_plan());
             body["pasteCommand"] = json!(paste(&app, &device));
@@ -268,6 +277,24 @@ async fn probe(State(app): State<S>, admin: Admin, Path(device): Path<String>, J
         Err(e) => {
             audit(&admin, "first contact", &device, &e.to_string());
             failed(&e, None)
+        }
+    }
+}
+
+/// Link again for a linked tablet: the link's own key, no password. An older dispatcher that cannot take a new one
+/// gets the command to paste once.
+async fn relink(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.relink(&device).await {
+        Ok(info) => {
+            audit(&admin, "link again", &device, &format!("with the link's key, software {}", info.version));
+            Json(info_of(&app, &device, &info)).into_response()
+        }
+        Err(e) => {
+            audit(&admin, "link again", &device, &e.to_string());
+            failed(&e, if matches!(e, LinkError::Outdated) { paste(&app, &device) } else { None })
         }
     }
 }
@@ -544,6 +571,9 @@ struct OsImage {
     name: String,
     #[serde(default)]
     confirmed: String,
+    /// "yes": an image older than the running software, confirmed on its own
+    #[serde(default)]
+    downgrade: String,
 }
 
 /// GET: the tablet's slots and an install's state. Read only.
@@ -604,9 +634,13 @@ async fn os_install(State(app): State<S>, admin: Admin, Path(device): Path<Strin
     if q.confirmed != "os-install" {
         return failed(&LinkError::Refused("installing an OS image runs only once confirmed on the tablet's page".into()), None);
     }
-    let board = app.links.info(&device).map(|i| i.board).unwrap_or_default();
-    if super::os::image_version(&q.name, &board).is_none() {
+    let (board, running) = app.links.info(&device).map(|i| (i.board, i.version)).unwrap_or_default();
+    let Some(version) = super::os::image_version(&q.name, &board) else {
         return failed(&LinkError::Refused(format!("{} is not a reMarkable image for this tablet, of 3.22 or later", q.name)), None);
+    };
+    let downgrade = q.downgrade == "yes";
+    if !downgrade && super::os::older(&version, &running) {
+        return failed(&super::os::downgrade_refused(&version, &running), None);
     }
     let upload = transfer_file(&app, &device);
     let kept = async {
@@ -623,7 +657,7 @@ async fn os_install(State(app): State<S>, admin: Admin, Path(device): Path<Strin
         let _ = std::fs::remove_file(&upload);
         return failed(&LinkError::Failed(format!("the image did not arrive whole: {e}")), None);
     }
-    match app.links.os_install_start(&device, &q.name, upload) {
+    match app.links.os_install_start(&device, &q.name, upload, downgrade) {
         Ok(version) => (StatusCode::ACCEPTED, Json(json!({"version": version}))).into_response(),
         Err(e) => failed(&e, None),
     }
@@ -655,6 +689,17 @@ async fn replaced_list(State(app): State<S>, admin: Admin, Path(device): Path<St
     }
     match app.links.replaced_list(&device).await {
         Ok(v) => Json(v).into_response(),
+        Err(e) => failed(&e, None),
+    }
+}
+
+/// POST: a put back that was cut off, finished. It completes what the owner already confirmed.
+async fn swap_finish(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.swap_finish(&device).await {
+        Ok(()) => Json(serde_json::json!({"finished": true})).into_response(),
         Err(e) => failed(&e, None),
     }
 }

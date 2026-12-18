@@ -647,6 +647,18 @@ async fn the_web_ui_sets_it_up() {
     assert_eq!(v, json!({"ok": true, "interval": 15, "idle": 0, "heartbeat": "https://status.example.com/push"}));
     assert_eq!(b.ui("PUT", "settings", json!({"page": true, "folder": "Kitchen"})).await.0, 200, "what an older page still sends is ignored");
     assert_eq!(b.ui("PUT", "settings", json!({"heartbeat": "ftp://x"})).await.0, 400);
+    // an address in this server's own network is an administrator's to choose
+    let uid = b.app.paprika.by_token(&b.token).unwrap().uid.clone();
+    let mut u = b.app.st.get_user(&uid).unwrap();
+    u.is_admin = false;
+    b.app.st.update_user(&u).unwrap();
+    let (code, v) = b.ui("PUT", "settings", json!({"heartbeat": "http://127.0.0.1:9/push"})).await;
+    assert_eq!(code, 400, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("own network"), "{v}");
+    u.is_admin = true;
+    b.app.st.update_user(&u).unwrap();
+    assert_eq!(b.ui("PUT", "settings", json!({"heartbeat": "http://127.0.0.1:9/push"})).await.0, 200);
+    assert_eq!(b.ui("PUT", "settings", json!({"heartbeat": "https://status.example.com/push"})).await.0, 200);
     assert_eq!(b.ui("POST", "check", json!({})).await.0, 200);
     // disconnecting forgets the login and ends the token; only the token's hash is kept
     assert_eq!(b.ui("DELETE", "", json!({})).await.0, 200);
@@ -669,7 +681,7 @@ async fn the_client_signs_in_again_and_tries_a_failing_request_again() {
     let host = serve_fake(f.clone()).await;
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("session"), "an-old-session").unwrap();
-    let mut c = Client::new(&format!("{host}/api/"), "cook@example.com", PASSWORD, Some(dir.path().join("session")));
+    let mut c = Client::new(&format!("{host}/api/"), "cook@example.com", PASSWORD, Some(dir.path().join("session")), crate::integrations::net::Reach::ANY);
     c.retry = Duration::from_millis(1);
     // the kept session has expired: one sign-in, then the answer
     assert_eq!(c.part("aisles").await.unwrap().len(), 2);
@@ -683,17 +695,46 @@ async fn the_client_signs_in_again_and_tries_a_failing_request_again() {
     f.lock().unwrap().failing = 0;
     f.lock().unwrap().too_many = true;
     assert!(matches!(c.status().await, Err(Error::RateLimited)));
-    let wrong = Client::new(&format!("{host}/api"), "cook@example.com", "wrong", None);
+    let wrong = Client::new(&format!("{host}/api"), "cook@example.com", "wrong", None, crate::integrations::net::Reach::ANY);
     match wrong.login().await {
         Err(Error::Login(m)) => assert!(!m.contains("wrong"), "the password is in no message"),
         other => panic!("{:?}", other.err()),
     }
     let nowhere = {
-        let mut c = Client::new("http://127.0.0.1:9/api", "a", "b", None);
+        let mut c = Client::new("http://127.0.0.1:9/api", "a", "b", None, crate::integrations::net::Reach::ANY);
         c.retry = Duration::from_millis(1);
         c
     };
     assert!(matches!(nowhere.status().await, Err(Error::Other(m)) if m.starts_with("no answer from Paprika")));
+}
+
+/// An answer that never ends, with no length given: the client stops at its cap instead of reading it all.
+#[tokio::test]
+async fn an_endless_answer_is_cut_off_at_the_cap() {
+    let endless = || {
+        let chunk = bytes::Bytes::from(vec![b' '; 64 << 10]);
+        axum::body::Body::from_stream(futures::stream::repeat_with(move || Ok::<_, std::io::Error>(chunk.clone())))
+    };
+    let app = axum::Router::new().route("/api/v2/sync/groceries/", get(move || async move { endless() })).route("/photo", get(move || async move { endless() }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("session"), "session-1").unwrap();
+    let c = Client::new(&format!("{host}/api"), "cook@example.com", PASSWORD, Some(dir.path().join("session")), crate::integrations::net::Reach::ANY);
+    let list = tokio::time::timeout(Duration::from_secs(30), c.part("groceries")).await.expect("the client stops reading");
+    assert!(matches!(list, Err(Error::Other(m)) if m.contains("larger than 32 MB")));
+    let photo = tokio::time::timeout(Duration::from_secs(30), c.photo(&format!("{host}/photo"))).await.expect("the photo stops too");
+    assert!(matches!(photo, Err(Error::Other(m)) if m.contains("larger than 20 MB")));
+}
+
+#[tokio::test]
+async fn a_photo_in_the_server_s_own_network_is_fetched_only_for_an_administrator() {
+    let c = Client::new("http://192.0.2.1/api", "cook@example.com", PASSWORD, None, crate::integrations::net::Reach::PUBLIC);
+    for url in ["http://127.0.0.1:9/photo", "http://[::1]:9/photo", "http://localhost:9/photo"] {
+        let refused = c.photo(url).await;
+        assert!(matches!(&refused, Err(Error::Other(m)) if m.contains("own network")), "{url}: {:?}", refused.err().map(|e| e.to_string()));
+    }
 }
 
 #[test]
@@ -955,10 +996,10 @@ async fn the_recipes_are_read_once_and_shown_without_markup() {
     assert_eq!((&r["description"], &r["source"], &r["cookbook"], &r["total"]), (&json!("A test."), &json!("example.com"), &json!("My Cookbook"), &json!("1 hr 20 min")));
     assert_eq!(r["steps"].as_array().unwrap().iter().map(|x| x["text"].clone()).collect::<Vec<_>>(), [json!("Mix."), json!("Bake for 30 minutes.")]);
     assert_eq!(r["steps"][1]["pieces"][1], json!({"text": "30 minutes", "seconds": 1800, "upto": 0}), "a duration to start a timer from");
-    assert_eq!(r["ingredients"][0], json!({"heading": false, "qty": "1 1/4", "text": "cup flour"}));
+    assert_eq!(r["ingredients"][0], json!({"heading": false, "qty": "1 1/4", "text": "cup flour", "line": "1 1/4 cup flour"}));
     // scaled and converted by the server: the app does no arithmetic
     let (_, big) = b.get("recipe/R1?scale=2&units=metric").await;
-    assert_eq!((&big["ingredients"][0], &big["scale"], &big["units"]), (&json!({"heading": false, "qty": "590", "text": "ml flour"}), &json!(2.0), &json!("metric")));
+    assert_eq!((&big["ingredients"][0], &big["scale"], &big["units"]), (&json!({"heading": false, "qty": "590", "text": "ml flour", "line": "1 1/4 cup flour"}), &json!(2.0), &json!("metric")));
     assert_eq!(big["ingredients"][1]["qty"], "4");
     assert_eq!(b.get("recipe/R1?scale=nonsense").await.1["scale"], 1.0, "an unreadable scale is the recipe as it is");
     // the photo: greyscale PNG, as a data address the app can show
@@ -1067,7 +1108,7 @@ async fn a_small_edit_is_saved_to_paprika_with_a_new_hash() {
     }
     // a change on the phone meanwhile is kept: the server reads the recipe again before it edits
     b.fake.lock().unwrap().recipes.get_mut("R2").unwrap()["notes"] = json!("from the phone");
-    let v = b.ok("recipe/edit", json!({"uid": "R2", "field": "step", "i": 0, "value": "Knead well."})).await;
+    let v = b.ok("recipe/edit", json!({"uid": "R2", "field": "step", "i": 0, "was": "Knead.", "value": "Knead well."})).await;
     assert_eq!(v["recipe"]["steps"][0]["text"], "Knead well.", "{v}");
     let saved = b.uploaded("recipe").await;
     assert_eq!((&saved[0]["directions"], &saved[0]["notes"], &saved[0]["name"]), (&json!("Knead well."), &json!("from the phone"), &json!("Bread")));
@@ -1081,12 +1122,41 @@ async fn a_small_edit_is_saved_to_paprika_with_a_new_hash() {
     assert_eq!(pinned["recipes"].as_array().map(|r| r.iter().map(|x| x["uid"].clone()).collect::<Vec<_>>()), Some(vec![json!("R2")]), "{pinned}");
     let v = b.ok("recipe/edit", json!({"uid": "R2", "field": "categories", "value": ["C1"]})).await;
     assert_eq!(v["recipe"]["categories"], json!(["Desserts"]));
-    let v = b.ok("recipe/edit", json!({"uid": "R2", "field": "ingredient", "i": 0, "value": "600 g flour", "scale": "2"})).await;
+    let was = b.get("recipe/R2").await.1["ingredients"][0]["line"].clone();
+    assert_eq!(was, "500 g flour", "the app names the line as the answer gives it");
+    let v = b.ok("recipe/edit", json!({"uid": "R2", "field": "ingredient", "i": 0, "was": was, "value": "600 g flour", "scale": "2"})).await;
     assert_eq!(v["recipe"]["ingredients"][0]["qty"], "1200", "answered at the scale the app shows");
     assert_eq!(b.fake.lock().unwrap().recipes["R2"]["ingredients"], "600 g flour", "saved as written");
 
     assert_eq!(b.post("recipe/edit", json!({"uid": "R2", "field": "rating", "value": 9})).await.0, 400);
     assert_eq!(b.post("recipe/edit", json!({"uid": "R2", "field": "categories", "value": ["C9"]})).await.0, 409);
-    assert_eq!(b.post("recipe/edit", json!({"uid": "R1", "field": "step", "i": 0, "value": "x"})).await.0, 409, "formatted directions are left to Paprika");
+    assert_eq!(b.post("recipe/edit", json!({"uid": "R1", "field": "step", "i": 0, "was": "x", "value": "x"})).await.0, 409, "formatted directions are left to Paprika");
     assert_eq!(b.post("recipe/edit", json!({"uid": "nope", "field": "rating", "value": 1})).await.0, 404);
+
+    // a line added on a phone since the app read the recipe: the line the app named is no longer at its index
+    b.fake.lock().unwrap().recipes.get_mut("R2").unwrap()["ingredients"] = json!("1 tsp salt\n600 g flour");
+    let (code, v) = b.post("recipe/edit", json!({"uid": "R2", "field": "ingredient", "i": 0, "was": "600 g flour", "value": ""})).await;
+    assert_eq!(code, 409, "{v}");
+    assert_eq!(b.fake.lock().unwrap().recipes["R2"]["ingredients"], "1 tsp salt\n600 g flour", "nothing was saved");
+    assert_eq!(b.post("recipe/edit", json!({"uid": "R2", "field": "ingredient", "i": 0, "value": ""})).await.0, 400, "the line as shown is needed");
+}
+
+#[tokio::test]
+async fn disconnecting_sends_what_was_not_sent_yet_or_refuses() {
+    let b = Bench::start().await;
+    let r = b.app.paprika.by_token(&b.token).unwrap();
+    // Paprika fails: a tick stays queued, and disconnecting refuses rather than drop it
+    b.fake.lock().unwrap().failing = 1000;
+    b.ok("toggle", json!({"section": "L1", "uid": "G1", "value": true})).await;
+    assert_eq!(r.core.lock().unwrap().pending_count(), 1);
+    let (code, v) = b.ui("DELETE", "", json!({})).await;
+    assert_eq!(code, 409, "{v}");
+    assert!(v.to_string().contains("1 change made on the reMarkable is not in Paprika yet"), "{v}");
+    assert!(b.app.paprika.by_token(&b.token).is_some(), "still connected");
+    // Paprika answers again: the tick is sent, then the account is disconnected
+    b.fake.lock().unwrap().failing = 0;
+    let (code, v) = b.ui("DELETE", "", json!({})).await;
+    assert_eq!(code, 200, "{v}");
+    assert!(b.fake.lock().unwrap().uploads.iter().any(|(k, recs)| *k == "groceries" && recs.iter().any(|g| g["uid"] == "G1" && g["purchased"] == true)));
+    assert!(b.app.paprika.by_token(&b.token).is_none());
 }

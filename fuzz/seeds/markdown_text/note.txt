@@ -1,0 +1,11 @@
+# A heading
+
+A paragraph with **bold**, *italic* and `code`.
+
+- a bullet
+  - a nested one
+- [ ] a box
+- [x] a ticked box
+
+1. one
+2. two

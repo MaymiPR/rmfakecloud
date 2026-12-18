@@ -13,7 +13,7 @@ trap 'kill $PID $FAKE 2>/dev/null || true; rm -rf "$WORK"' EXIT
 PORT=3931
 PID='' FAKE=''
 URL=http://localhost:$PORT
-export JWT_SECRET_KEY=e2e LISTEN_ADDRESS=127.0.0.1 DATADIR="$WORK/data" PORT MQTT_PORT=18931 STORAGE_URL=$URL
+export JWT_SECRET_KEY=e2e-only-key-of-at-least-thirty-two-bytes LISTEN_ADDRESS=127.0.0.1 DATADIR="$WORK/data" PORT MQTT_PORT=18931 STORAGE_URL=$URL
 # a Dropbox app that does not exist: the sign-in round trip is checked up to the provider
 export RM_DROPBOX_APP_KEY=e2e-dropbox-key RM_DROPBOX_APP_SECRET=CHANGE_ME
 # a Paprika of our own, for the Paprika integration's page (ui.py)
@@ -34,9 +34,14 @@ say() { echo "ok   $*"; }
 
 # the first login on an empty data directory creates the admin; the sign-in page asks for it until then
 curl -fs $URL/ui/api/setup | grep -q '"needs_account":true' || fail "an empty server asks for the first account"
-curl -fs -o /dev/null -X POST $URL/ui/api/login -H 'content-type: application/json' -d '{"email":"test","password":"testpass","address":"not an address"}' && fail "an invalid email address makes no account"
-TOK=$(curl -fs -X POST $URL/ui/api/login -H 'content-type: application/json' -d '{"email":"test","password":"testpass","address":"test@example.com"}') || fail "first login"
-say "first login creates the admin account"
+# only with the setup code the server wrote to its log
+SETUP=$(sed -n 's/.*with the setup code \([A-Z0-9-]*\).*/\1/p' "$WORK/server.log" | head -n 1)
+[ -n "$SETUP" ] || fail "the log holds the setup code"
+curl -fs -o /dev/null -X POST $URL/ui/api/login -H 'content-type: application/json' -d '{"email":"test","password":"testpass"}' && fail "no first account without the setup code"
+curl -fs -o /dev/null -X POST $URL/ui/api/login -H 'content-type: application/json' -d '{"email":"test","password":"testpass","setup_code":"AAAA-BBBB-CCCC"}' && fail "no first account with a wrong setup code"
+curl -fs -o /dev/null -X POST $URL/ui/api/login -H 'content-type: application/json' -d '{"email":"test","password":"testpass","address":"not an address","setup_code":"'"$SETUP"'"}' && fail "an invalid email address makes no account"
+TOK=$(curl -fs -X POST $URL/ui/api/login -H 'content-type: application/json' -d '{"email":"test","password":"testpass","address":"test@example.com","setup_code":"'"$SETUP"'"}') || fail "first login"
+say "first login with the setup code creates the admin account"
 curl -fs $URL/ui/api/setup | grep -q '"needs_account":false' || fail "with an account the page signs in"
 curl -fs -o /dev/null -X POST $URL/ui/api/login -H 'content-type: application/json' -d '{"email":"te st","password":"testpass"}' || fail "the account name as typed, with a space, signs in"
 AUTH="Authorization: Bearer $TOK"
