@@ -844,6 +844,21 @@ html.moving-rows * {
   color: var(--ink-soft);
 }
 
+/* the link's three ways side by side, one under another on a narrow screen */
+.link-ways {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+@media (max-width: 30rem) {
+  .link-ways {
+    grid-template-columns: 1fr;
+  }
+}
+
+.link-other {
+  margin-top: 0.75rem;
+}
+
 /* lifting: it grows out of the row; dropping: it shrinks into the folder; let go elsewhere: it goes back */
 .drag-ghost.lifting {
   scale: 0.92;

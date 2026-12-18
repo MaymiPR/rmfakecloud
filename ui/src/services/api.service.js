@@ -181,7 +181,7 @@ class ApiServices {
     }).then(async (r) => {
       const data = await r.json().catch(() => ({}));
       if (r.status === 401) await handleError(r);
-      if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { pasteCommand: data.pasteCommand });
+      if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { pasteCommand: data.pasteCommand, approve: data.approve, reach: data.reach });
       if (data.crashedOnExit) toast.info("The tablet's interface crashed on its way out and was started again.");
       return data;
     });
@@ -190,6 +190,7 @@ class ApiServices {
   listTabletLinks() { return this.tabletLink("GET", ""); }
   addTablet() { return this.tabletLink("POST", ""); }
   probeTablet(device, address) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/probe`, { address }); }
+  linkTabletOverTailscale(device, address) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/tailscale`, { address }); }
   relinkTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/relink`); }
   linkTablet(device, password) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/link`, { password }); }
   checkTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/check`); }
@@ -299,6 +300,11 @@ class ApiServices {
   // connects to a NAS with the dialog's settings and lists the chosen folder: { ok, message, at }
   smbTest(form) {
     return fetch(`${constants.ROOT_URL}/smb/test`, { method: "POST", headers: this.header(), body: JSON.stringify(form) })
+      .then(async (r) => { await handleError(r); return r.json(); });
+  }
+  // checks a saved NAS with its saved settings: { ok, message, at }
+  smbCheck(id) {
+    return fetch(`${constants.ROOT_URL}/smb/check`, { method: "POST", headers: this.header(), body: JSON.stringify({ id }) })
       .then(async (r) => { await handleError(r); return r.json(); });
   }
   obsidian() { return this.getJson("obsidian"); }

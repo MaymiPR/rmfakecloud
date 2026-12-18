@@ -182,6 +182,24 @@ pub fn archive_of(doc: &HashDoc, blobs: &UserBlobs) -> Result<Archive> {
     Ok(a)
 }
 
+/// The largest side of an image this server decodes: a reMarkable screen is under 2200 pixels, a photo of a camera
+/// is under 8192.
+pub const IMAGE_SIDE: u32 = 8192;
+
+/// An image from outside (a page the tablet shares, a picture in a vault note, a recipe photo), decoded within
+/// limits: one that says it is larger than [`IMAGE_SIDE`] on a side, or needs more memory than an image of that
+/// size, is refused with [`image::ImageError::Limits`] before anything is allocated for it. Use it in place of
+/// `image::load_from_memory`, whose limits allow far larger images.
+pub fn decode_image(data: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(IMAGE_SIDE);
+    limits.max_image_height = Some(IMAGE_SIDE);
+    limits.max_alloc = Some(IMAGE_SIDE as u64 * IMAGE_SIDE as u64 * 4);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()?;
+    reader.limits(limits);
+    reader.decode()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use lopdf::{dictionary, Dictionary, Document, Object, Stream};
