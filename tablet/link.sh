@@ -40,7 +40,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=60
+dispatcher=61
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 

@@ -2527,7 +2527,7 @@ async fn vellum_actions_run_through_the_link_with_their_names_checked_first() {
     other.probe("RM02B0000000002", &older).await.unwrap();
     confirm_link(&other, "RM02B0000000002", Secret::new(PASSWORD)).await.unwrap();
     assert_eq!(other.vellum("RM02B0000000002", "vellum-state", "").await.unwrap_err(), LinkError::Outdated);
-    // a planned version and the log need dispatcher 60
+    // a planned version and the log need dispatcher 61
     let (before, before_state) = tablet_with(host_key(5), "SSH-2.0-dropbear_2025.89", false, VELLUM_TRIAL_DISPATCHER - 1).await;
     other.probe("RM02B0000000003", &before).await.unwrap();
     confirm_link(&other, "RM02B0000000003", Secret::new(PASSWORD)).await.unwrap();

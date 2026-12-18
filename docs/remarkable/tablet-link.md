@@ -488,7 +488,7 @@ of the web ui:
   first where it applies, then the one Vellum command. They run under the guard, one at a time (a lock in `/run`
   holds the run's pid), and not while the interface fails by itself. The interface runs again at the end when a
   package's hook left it stopped. They write only what the package's own recipe writes.
-- From dispatcher 60 Vellum runs as its own transient unit,
+- From dispatcher 61 Vellum runs as its own transient unit,
   [`systemd-run --unit=homecloud-vellum --collect --wait`](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html),
   with its output in `/home/root/.vellum/state/homecloud-vellum.log`, so a dropped link does not stop it mid-way;
   `vellum-log` gives that output's last 200 lines and whether the run still goes. What Vellum has (its world file and

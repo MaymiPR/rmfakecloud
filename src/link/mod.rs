@@ -41,7 +41,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 60;
+pub const DISPATCHER_VERSION: u32 = 61;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -85,7 +85,7 @@ pub const DISPATCHER_VERSION: u32 = 60;
 /// and puts the old picture back when the settings are not written, and 61 runs Vellum in its own unit, keeps what it
 /// had and takes an action back that installed another version than planned or left the interface unsettled, and
 /// says Vellum's sources and keys.
-pub const CURRENT_DISPATCHER: u32 = 60;
+pub const CURRENT_DISPATCHER: u32 = 61;
 
 /// From dispatcher 58 the link moves rMPaprika's AppLoad copy aside (`client-remove rmpaprika/appload`).
 pub const SIDEBAR_ONLY_DISPATCHER: u32 = 58;
@@ -99,9 +99,9 @@ const HASHTAB_LIMIT: Duration = Duration::from_secs(960);
 pub const SLEEP_SCREEN: &str = "/home/root/.homecloud/sleep-screen.png";
 pub const SLEEP_SCREEN_LARGEST: usize = 8 * 1024 * 1024;
 
-/// From dispatcher 60 Vellum's actions take a planned version, are taken back when they fail it, and run in their
+/// From dispatcher 61 Vellum's actions take a planned version, are taken back when they fail it, and run in their
 /// own unit, whose output `vellum-log` reads; `vellum-state` says the sources, the keys' sums, `stale=` and the snapshot.
-pub const VELLUM_TRIAL_DISPATCHER: u32 = 60;
+pub const VELLUM_TRIAL_DISPATCHER: u32 = 61;
 
 /// From dispatcher 45 the dispatcher replaces itself with a newer one sent over the link's key (`dispatcher-put`).
 pub const DISPATCHER_PUT: u32 = 45;
@@ -2064,7 +2064,7 @@ impl Links {
     }
 
     /// [`Links::vellum`] with the version the server planned for vellum-add or vellum-upgrade of one package (from
-    /// dispatcher 60): another version installed is taken back on the tablet (`code=7`). vellum-log reads the last
+    /// dispatcher 61): another version installed is taken back on the tablet (`code=7`). vellum-log reads the last
     /// run's output and whether it still goes.
     #[allow(dead_code)]
     pub async fn vellum_planned(&self, device: &str, action: &str, arg: &str, version: &str) -> Result<Output, LinkError> {
