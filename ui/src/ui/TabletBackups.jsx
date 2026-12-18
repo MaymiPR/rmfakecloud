@@ -75,7 +75,7 @@ export default function TabletBackups({ device, name, canRestore, busy }) {
       {open && (
         <Dialog title="Backups" onClose={() => setOpen(false)}
           footer={<button type="button" className="btn" onClick={() => setOpen(false)}>Close</button>}>
-          <p className="sheet-text">They hold the tablet's settings with its passwords, so keep a download somewhere safe.</p>
+          <p className="sheet-text">They hold the tablet's settings with its cloud token, so keep a download somewhere safe. Wi-Fi passwords stay on the tablet.</p>
           <ul className="backup-list">
             {backups.map((b) => (
               <li key={b.name}>

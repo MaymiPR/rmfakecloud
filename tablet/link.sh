@@ -28,7 +28,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=39
+dispatcher=40
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -831,7 +831,10 @@ HOOK
                     */id_ecdsa | */id_ed25519 | */id_dsa | /etc/shadow | /etc/gshadow | /etc/shadow- | /etc/gshadow- | \
                     */system-connections/* | */wpa_supplicant*.conf | /var/lib/tailscale/* | */tailscaled.state | \
                     /proc/*/environ | /proc/*/mem | /proc/*/pagemap | /proc/kcore | /sys/firmware/* | *.pem) echo kept ;;
-                /home/root/.config/remarkable/* | /home/root/.config/*/config.qml | */xochitl.conf) echo token ;;
+                # the interface's settings hold the Wi-Fi passwords besides the cloud token: changed through Settings,
+                # never downloaded
+                */xochitl.conf | */xochitl.conf.*) echo kept ;;
+                /home/root/.config/remarkable/* | /home/root/.config/*/config.qml) echo token ;;
                 *) echo plain ;;
             esac
         }
@@ -972,7 +975,15 @@ HOOK
         sync
         cd /home/root/ || exit 4
         set -- .local/share/remarkable/xochitl
-        [ -f "$conf" ] && set -- "$@" .config/remarkable/xochitl.conf
+        # the settings without their Wi-Fi networks, whose passphrases stay on the tablet: a copy beside the link's
+        # files, sent under its own name, and removed again however the run ends
+        if [ -f "$conf" ]; then
+            send=/home/root/.homecloud/send
+            mkdir -p "$send" && chmod 700 "$send" || exit 4
+            upload_part=$send/xochitl.conf
+            (umask 077 && awk '/^\[/ { skip = (tolower(substr($0, 2, length($0) - 2)) == "wifinetworks") } !skip' "$conf" >"$upload_part") || exit 4
+            set -- "$@" .homecloud/send/xochitl.conf
+        fi
         tar -cf - "$@"
         ;;
     restore)

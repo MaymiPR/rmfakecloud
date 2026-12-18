@@ -1711,10 +1711,16 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert!(code == Some(0) && said.starts_with("homecloud-link backup-size used=") && said.contains(" free=") && log.is_empty(), "{said}");
     let sent = Command::new("sh").arg(unix(&at("link.sh"))).arg("rmfakecloud-link-test").env("SSH_ORIGINAL_COMMAND", "backup").output().unwrap();
     assert_eq!(sent.status.code(), Some(0), "{}", String::from_utf8_lossy(&sent.stderr));
-    let names: Vec<String> = super::tar::files(&sent.stdout).into_iter().map(|(n, _)| n).collect();
-    for want in [".local/share/remarkable/xochitl/aaaa-1111.metadata", ".local/share/remarkable/xochitl/aaaa-1111/page.rm", ".config/remarkable/xochitl.conf"] {
+    let files = super::tar::files(&sent.stdout);
+    let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
+    for want in [".local/share/remarkable/xochitl/aaaa-1111.metadata", ".local/share/remarkable/xochitl/aaaa-1111/page.rm", ".homecloud/send/xochitl.conf"] {
         assert!(names.iter().any(|n| n.trim_start_matches("./") == want), "{want} in {names:?}");
     }
+    // the settings go without their Wi-Fi networks, and the copy sent is gone from the tablet after
+    let sent_conf = String::from_utf8(files.iter().find(|(n, _)| n.ends_with("xochitl.conf")).unwrap().1.clone()).unwrap();
+    assert!(sent_conf.contains("[General]") && sent_conf.contains("[Wifi]") && !sent_conf.contains("[wifinetworks]") && !sent_conf.contains("home=CHANGE_ME"), "{sent_conf}");
+    assert!(std::fs::read_to_string(&conf).unwrap().contains("[wifinetworks]"), "the tablet's own settings keep them");
+    assert!(!at("home/root/.homecloud/send/xochitl.conf").exists());
     std::fs::write(at("backup.tar"), &sent.stdout).unwrap();
     let size = super::backup::restore_stream(&at("backup.tar"), &at("restore.tar"), "20261217T000000Z").unwrap();
     // a document deleted and one changed since are put back; one made since stays
@@ -1828,12 +1834,19 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     std::fs::create_dir_all(at("home/root/.config/remarkable")).unwrap();
     std::fs::write(at("home/root/.config/remarkable/xochitl.conf"), "[General]\n").unwrap();
     let conf = format!("{home}/.config/remarkable/xochitl.conf");
-    assert_eq!(run_with("files-get", "", format!("{conf}\n").as_bytes()).0, Some(7));
-    assert_eq!(run_with("files-get", "", format!("{conf}\nyes\n").as_bytes()).0, Some(7));
-    assert_eq!(run_with("files-get", "", format!("{conf}\nconfirmed\n").as_bytes()), (Some(0), "[General]".to_string(), String::new()));
+    // the interface's settings hold the Wi-Fi passwords: never downloaded, confirmed or not
+    assert_eq!(run_with("files-get", "", format!("{conf}\nconfirmed\n").as_bytes()).0, Some(2));
+    // a client's config.qml holds its cloud token: only once confirmed
+    std::fs::create_dir_all(at("home/root/.config/obsidian")).unwrap();
+    std::fs::write(at("home/root/.config/obsidian/config.qml"), "token").unwrap();
+    let qml = format!("{home}/.config/obsidian/config.qml");
+    assert_eq!(run_with("files-get", "", format!("{qml}\n").as_bytes()).0, Some(7));
+    assert_eq!(run_with("files-get", "", format!("{qml}\nyes\n").as_bytes()).0, Some(7));
+    assert_eq!(run_with("files-get", "", format!("{qml}\nconfirmed\n").as_bytes()), (Some(0), "token".to_string(), String::new()));
     let listed = run_with("files-list", "", format!("{home}/rmfakecloud\n").as_bytes()).1;
     assert!(listed.lines().any(|l| l.starts_with("k ") && l.ends_with(" proxy.key")), "{listed}");
-    assert!(run_with("files-list", "", format!("{home}/.config/remarkable\n").as_bytes()).1.lines().any(|l| l.starts_with("t ") && l.ends_with(" xochitl.conf")));
+    assert!(run_with("files-list", "", format!("{home}/.config/remarkable\n").as_bytes()).1.lines().any(|l| l.starts_with("k ") && l.ends_with(" xochitl.conf")));
+    assert!(run_with("files-list", "", format!("{home}/.config/obsidian\n").as_bytes()).1.lines().any(|l| l.starts_with("t ") && l.ends_with(" config.qml")));
     let mut put = format!("{home}/notes with space.txt\n").into_bytes();
     put.extend_from_slice(b"two\nlines");
     // a part an upload cut off left behind goes with the next upload there

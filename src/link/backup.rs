@@ -44,6 +44,8 @@ const TRANSFER: Duration = Duration::from_secs(60 * 60);
 
 const DOCS: &str = ".local/share/remarkable/xochitl";
 const CONF: &str = ".config/remarkable/xochitl.conf";
+/// The name the settings have in a backup from dispatcher 40: a copy without the Wi-Fi networks.
+const CONF_SENT: &str = ".homecloud/send/xochitl.conf";
 
 /// A backup or a restore running on a tablet, as its page shows it.
 #[derive(Debug, Clone, Serialize)]
@@ -78,7 +80,7 @@ fn restored_name(name: &str, time: &str) -> Option<String> {
     if name.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
         return None;
     }
-    if name == CONF {
+    if name == CONF || name == CONF_SENT {
         return Some(format!(".homecloud/backup/xochitl.conf.{time}.0"));
     }
     (name == DOCS || name.starts_with(&format!("{DOCS}/"))).then(|| name.to_string())
