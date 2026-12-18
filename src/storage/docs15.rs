@@ -10,6 +10,36 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::Path;
 
+/// Most entries an imported `.rmdoc` may hold: a notebook of thousands of pages has two or three per page.
+pub const RMDOC_MAX_ENTRIES: usize = 20_000;
+/// Most bytes an imported `.rmdoc` may unpack to, the library's cap (8 MB in tests).
+pub const RMDOC_MAX_UNPACKED: u64 = if cfg!(test) { 8 << 20 } else { rmapi::upload::MAX_UNZIPPED };
+/// Most bytes of the files of an imported `.rmdoc` that are read into memory: its `.metadata`, its `.content` and
+/// the files of a folder beside it (`<id>.thumbnails/`), which the library takes only that way.
+const RMDOC_MAX_IN_MEMORY: u64 = 64 << 20;
+
+/// A document id as the tablet makes them (a UUID) or this server's tests do: 1 to 64 letters, digits and dashes.
+pub fn is_document_id(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// `name` is a file of document `id`: `<id>.<ext>`, or `<id>/<path>` or `<id>.<ext>/<path>` with plain components.
+fn is_file_of(id: &str, name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(id) else { return false };
+    let (head, path) = match rest.split_once('/') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    let plain = |c: &str| !c.is_empty() && c != "." && c != ".." && !c.contains(['\\', ':']);
+    let head_ok = match head.strip_prefix('.') {
+        Some(ext) => plain(ext),
+        None => head.is_empty() && path.is_some(),
+    };
+    head_ok
+        && path.is_none_or(|p| p.split('/').all(plain))
+        && !name.chars().any(|c| c.is_control())
+}
+
 fn hash_file(path: &Path) -> Result<(String, i64)> {
     let mut f = std::fs::File::open(path)?;
     let mut h = Sha256::new();
@@ -79,9 +109,10 @@ impl Storage {
     pub fn create_blob_document(&self, uid: &str, filename: &str, parent: &str, payload: &Path) -> Result<Document> {
         let ext = ext_of(filename).to_string();
         if ext == RMDOC_EXT {
-            let data = std::fs::read(payload)?;
+            // read from the file, not taken into memory whole
+            let done = std::fs::File::open(payload).map_err(anyhow::Error::from).and_then(|f| self.import_rmdoc(uid, parent, std::io::BufReader::new(f), None));
             let _ = std::fs::remove_file(payload);
-            return self.create_from_rmdoc(uid, parent, &data, None);
+            return done;
         }
         if ext != PDF_EXT && ext != EPUB_EXT {
             bail!("unsupported extension: {ext}");
@@ -111,43 +142,113 @@ impl Storage {
     /// library, else to the top level (a folder of the tablet or account it came from would make it an orphan, which
     /// is shown in the trash and removed with it).
     pub fn create_from_rmdoc(&self, uid: &str, parent: &str, data: &[u8], new_id: Option<&str>) -> Result<Document> {
-        // unpacked size allowed for an imported archive (guards against decompression bombs), the library's
-        const MAX_UNPACKED: u64 = rmapi::upload::MAX_UNZIPPED;
-        let mut zr = zip::ZipArchive::new(std::io::Cursor::new(data))?;
-        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-        let mut total = 0u64;
+        self.import_rmdoc(uid, parent, std::io::Cursor::new(data), new_id)
+    }
+
+    /// [`Self::create_from_rmdoc`] from any reader. The archive is checked before anything is stored: one document
+    /// id of letters, digits and dashes, every entry a file of that document, at most [`RMDOC_MAX_ENTRIES`] entries
+    /// and [`RMDOC_MAX_UNPACKED`] bytes unpacked. Its files go to the blob store one at a time; only the
+    /// `.metadata`, the `.content` and the files of a folder beside them are held in memory.
+    fn import_rmdoc<R: Read + std::io::Seek>(&self, uid: &str, parent: &str, reader: R, new_id: Option<&str>) -> Result<Document> {
+        let mut zr = zip::ZipArchive::new(reader)?;
+        if zr.len() > RMDOC_MAX_ENTRIES {
+            bail!("rmdoc: more than {RMDOC_MAX_ENTRIES} entries");
+        }
+        // the names and the sizes the archive states, before anything is unpacked
+        let mut names: Vec<(usize, String)> = Vec::new();
+        let mut stated = 0u64;
         for i in 0..zr.len() {
-            let mut f = zr.by_index(i)?;
+            let f = zr.by_index_raw(i)?;
             if f.is_dir() {
                 continue;
             }
-            // entry names end up in the index, refuse anything that is not a plain relative path
             let name = f.name()?.to_string();
-            if name.starts_with('/') || name.contains('\\') || name.contains(':') || name.split('/').any(|c| c.is_empty() || c == "." || c == "..") {
+            if name.chars().any(|c| c.is_control()) {
                 bail!("rmdoc: invalid entry name {name:?}");
             }
-            let mut buf = Vec::new();
-            (&mut f).take(MAX_UNPACKED - total + 1).read_to_end(&mut buf)?;
-            total += buf.len() as u64;
-            if total > MAX_UNPACKED {
+            stated = stated.saturating_add(f.size());
+            if stated > RMDOC_MAX_UNPACKED {
                 bail!("rmdoc: archive too large");
             }
-            files.push((name, buf));
+            names.push((i, name));
         }
-        if let Some(new_id) = new_id {
-            let old = files.iter().find(|(n, _)| n.ends_with(tree::METADATA_EXT)).map(|(n, _)| n.trim_end_matches(tree::METADATA_EXT).to_string()).ok_or_else(|| anyhow!("rmdoc: no .metadata file found in archive"))?;
-            for (n, _) in files.iter_mut() {
-                if let Some(rest) = n.strip_prefix(old.as_str()) {
-                    *n = format!("{new_id}{rest}");
-                }
+        let tops: Vec<&str> = names.iter().map(|(_, n)| n.as_str()).filter(|n| !n.contains('/') && n.ends_with(tree::METADATA_EXT)).collect();
+        let [meta_name] = tops[..] else { bail!("rmdoc: the archive must hold one .metadata file, it holds {}", tops.len()) };
+        let old_id = meta_name.trim_end_matches(tree::METADATA_EXT).to_string();
+        let doc_id = new_id.map(str::to_string).unwrap_or_else(|| old_id.clone());
+        for id in [&old_id, &doc_id] {
+            if !is_document_id(id) {
+                bail!("rmdoc: invalid document id {id:?}");
             }
         }
-        let (meta_name, meta_bytes) = files
-            .iter()
-            .find(|(n, _)| n.ends_with(tree::METADATA_EXT))
-            .cloned()
-            .ok_or_else(|| anyhow!("rmdoc: no .metadata file found in archive"))?;
-        let doc_id = meta_name.trim_end_matches(tree::METADATA_EXT).to_string();
+        let renamed = |n: &str| match n.strip_prefix(old_id.as_str()) {
+            Some(rest) => format!("{doc_id}{rest}"),
+            None => n.to_string(),
+        };
+        let meta_name = format!("{doc_id}{}", tree::METADATA_EXT);
+        let content_name = format!("{doc_id}{}", tree::CONTENT_EXT);
+        for (_, n) in &names {
+            let n = renamed(n);
+            if !is_file_of(&doc_id, &n) || (n.contains('/') && (n.ends_with(tree::METADATA_EXT) || n.ends_with(tree::CONTENT_EXT))) {
+                bail!("rmdoc: {n:?} is not a file of document {doc_id}");
+            }
+        }
+
+        // unpack: the two parsed files into memory, every other file into the blob store
+        let mut parsed: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut stored: Vec<Entry> = Vec::new();
+        let (mut total, mut in_memory) = (0u64, 0u64);
+        for (i, name) in &names {
+            let name = renamed(name);
+            let mut f = zr.by_index(*i)?;
+            let left = RMDOC_MAX_UNPACKED - total;
+            if name == meta_name || name == content_name || !name[doc_id.len()..].starts_with('/') {
+                let room = left.min(RMDOC_MAX_IN_MEMORY - in_memory);
+                let mut buf = Vec::new();
+                (&mut f).take(room + 1).read_to_end(&mut buf)?;
+                if buf.len() as u64 > room {
+                    bail!("rmdoc: archive too large");
+                }
+                total += buf.len() as u64;
+                in_memory += buf.len() as u64;
+                parsed.push((name, buf));
+            } else {
+                let tmp = self.temp_path(uid)?;
+                let unpacked = (|| -> Result<(String, u64)> {
+                    let mut out = std::fs::File::create(&tmp)?;
+                    let mut h = Sha256::new();
+                    let mut buf = vec![0u8; 1 << 16];
+                    let mut size = 0u64;
+                    let mut src = (&mut f).take(left + 1);
+                    loop {
+                        let n = src.read(&mut buf)?;
+                        if n == 0 {
+                            break;
+                        }
+                        size += n as u64;
+                        if size > left {
+                            bail!("rmdoc: archive too large");
+                        }
+                        h.update(&buf[..n]);
+                        out.write_all(&buf[..n])?;
+                    }
+                    out.flush()?;
+                    Ok((hex::encode(h.finalize()), size))
+                })();
+                let (hash, size) = match unpacked {
+                    Ok(x) => x,
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&tmp);
+                        return Err(e);
+                    }
+                };
+                total += size;
+                self.store_blob_file(uid, &hash, &tmp)?;
+                stored.push(Entry { hash, kind: FILE_TYPE.into(), id: name, subfiles: 0, size });
+            }
+        }
+
+        let meta_bytes = parsed.iter().find(|(n, _)| *n == meta_name).map(|(_, b)| b.clone()).ok_or_else(|| anyhow!("rmdoc: no .metadata file found in archive"))?;
         let mut metadata: MetadataFile = serde_json::from_slice(&meta_bytes)?;
         let parent = if !parent.is_empty() {
             parent.to_string()
@@ -164,9 +265,14 @@ impl Storage {
             let mut v: serde_json::Value = serde_json::from_slice(&meta_bytes)?;
             v["parent"] = serde_json::Value::String(parent);
             let out = serde_json::to_vec(&v)?;
-            files.iter_mut().find(|(n, _)| *n == meta_name).expect("the metadata is one of the files").1 = out;
+            parsed.iter_mut().find(|(n, _)| *n == meta_name).expect("the metadata is one of the files").1 = out;
         }
-        let doc = Doc::from_files(&StoreRemote::new(self, uid, None), &doc_id, files)?;
+        let r = StoreRemote::new(self, uid, None);
+        let mut doc = Doc::from_files(&r, &doc_id, parsed)?;
+        for e in stored {
+            doc.add_stored(e)?;
+        }
+        doc.store_index(&r)?;
         self.insert_doc(uid, doc)?;
         Ok(Document { id: doc_id, typ: metadata.collection_type, parent: metadata.parent, name: metadata.document_name, version: 1 })
     }
@@ -807,5 +913,85 @@ mod tests {
         }
         let leftovers = std::fs::read_dir(s.user_path("u").unwrap()).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".tmp")).count();
         assert_eq!(leftovers, 0);
+    }
+
+    fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut z = zip::ZipWriter::new(&mut out);
+        for (name, data) in entries {
+            z.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(data).unwrap();
+        }
+        z.finish().unwrap();
+        out.into_inner()
+    }
+
+    const ID: &str = "11111111-2222-4333-8444-555555555555";
+
+    fn meta_json() -> Vec<u8> {
+        br#"{"visibleName":"N","type":"DocumentType","parent":"","lastModified":"1700000000000"}"#.to_vec()
+    }
+
+    /// An archive that inflates past the cap, or holds too many entries, is refused before anything is stored.
+    #[test]
+    fn an_archive_too_large_or_too_many_is_refused() {
+        let (_d, s) = storage();
+        s.create_empty_root("u").unwrap();
+        let before = s.cached_tree("u").unwrap().docs.len();
+        let meta = meta_json();
+        let big = vec![0u8; (RMDOC_MAX_UNPACKED + 1) as usize];
+        let bomb = zip_of(&[(&format!("{ID}.metadata"), &meta), (&format!("{ID}/p.rm"), &big)]);
+        assert!(bomb.len() < 1 << 20, "a small zip");
+        let e = s.create_from_rmdoc("u", "", &bomb, None).unwrap_err().to_string();
+        assert!(e.contains("too large"), "{e}");
+        let names: Vec<String> = (0..=RMDOC_MAX_ENTRIES).map(|k| format!("{ID}/{k}.rm")).collect();
+        let mut many: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
+        let meta_name = format!("{ID}.metadata");
+        many.push((&meta_name, &meta));
+        let e = s.create_from_rmdoc("u", "", &zip_of(&many), None).unwrap_err().to_string();
+        assert!(e.contains("entries"), "{e}");
+        assert_eq!(s.cached_tree("u").unwrap().docs.len(), before, "nothing was added");
+        let tmp = std::fs::read_dir(s.blob_dir("u").unwrap()).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".tmp-")).count();
+        assert_eq!(tmp, 0, "no unpacked file is left behind");
+    }
+
+    /// Only the files of one document with a plain id are imported, and the index stays readable.
+    #[test]
+    fn an_archive_is_one_document_with_a_plain_id() {
+        let (_d, s) = storage();
+        s.create_empty_root("u").unwrap();
+        let meta = meta_json();
+        let page = b"reMarkable .lines file, version=6          ".to_vec();
+        let refused = [
+            vec![(format!("{ID}\n.metadata"), meta.clone())],
+            vec![("not a uuid.metadata".to_string(), meta.clone())],
+            vec![(format!("a/{ID}.metadata"), meta.clone())],
+            vec![(format!("{ID}.metadata"), meta.clone()), ("other/p.rm".to_string(), page.clone())],
+            vec![(format!("{ID}.metadata"), meta.clone()), (format!("{ID}/p\n.rm"), page.clone())],
+            vec![(format!("{ID}.metadata"), meta.clone()), (format!("{ID}/x.metadata"), meta.clone())],
+            vec![(format!("{ID}.metadata"), meta.clone()), (format!("{ID}2.metadata"), meta.clone())],
+            vec![(format!("{ID}.metadata"), meta.clone()), (format!("{ID}/../p.rm"), page.clone())],
+        ];
+        for entries in &refused {
+            let z = zip_of(&entries.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect::<Vec<_>>());
+            assert!(s.create_from_rmdoc("u", "", &z, None).is_err(), "{:?}", entries.iter().map(|e| &e.0).collect::<Vec<_>>());
+        }
+        assert!(s.cached_tree("u").unwrap().docs.is_empty());
+        let good = zip_of(&[
+            (&format!("{ID}.metadata"), &meta),
+            (&format!("{ID}.content"), br#"{"fileType":"notebook","formatVersion":2,"cPages":{"pages":[{"id":"p"}]}}"#),
+            (&format!("{ID}/p.rm"), &page),
+            (&format!("{ID}.thumbnails/p.png"), b"png"),
+        ]);
+        let d = s.create_from_rmdoc("u", "", &good, None).unwrap();
+        assert_eq!(d.id, ID);
+        let copy = s.create_from_rmdoc("u", "", &good, Some("99999999-0000-4000-8000-00000000000b")).unwrap();
+        assert_eq!(copy.id, "99999999-0000-4000-8000-00000000000b");
+        assert!(s.create_from_rmdoc("u", "", &good, Some("../x")).is_err());
+        let docs = verify_account(&s);
+        assert_eq!(docs.len(), 2);
+        let t = s.cached_tree("u").unwrap();
+        let files: Vec<&str> = t.docs.iter().find(|d| d.entry.entry_name == ID).unwrap().files.iter().map(|f| f.entry_name.as_str()).collect();
+        assert_eq!(files.len(), 4, "{files:?}");
     }
 }
