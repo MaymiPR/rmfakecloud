@@ -268,10 +268,10 @@ impl RmFile {
         if let Some((n, _)) = authors.iter().find(|(_, u)| *u == bytes) {
             return Ok(*n as u8);
         }
-        let n = authors.iter().map(|a| a.0).max().unwrap_or(0) + 1;
-        if n > 255 {
+        // a page may name any number up to 65535 as an author's: one more than that is no number at all
+        let Some(n) = authors.iter().map(|a| a.0).max().unwrap_or(0).checked_add(1).filter(|n| *n <= 255) else {
             bail!("the page has too many authors");
-        }
+        };
         authors.push((n, bytes));
         self.set_authors(&authors);
         Ok(n as u8)
@@ -1509,4 +1509,26 @@ mod tests {
         }
         assert_eq!((i, j), (a.len(), b.len()));
     }
+    /// A page whose author table already holds the largest number takes no new author, and says so.
+    #[test]
+    fn a_page_with_the_largest_author_number_takes_no_other() {
+        let mut file = RmFile { header: Vec::new(), blocks: Vec::new() };
+        file.set_authors(&[(u16::MAX, [7; 16])]);
+        let ours = uuid::Uuid::from_bytes([1; 16]);
+        assert_eq!(file.author_number(&ours).unwrap_err().to_string(), "the page has too many authors");
+        assert_eq!(file.authors().unwrap(), vec![(u16::MAX, [7; 16])], "the table is as it was");
+        // the one the page already names keeps its number, and a page with room gives the next one
+        let mut roomy = RmFile { header: Vec::new(), blocks: Vec::new() };
+        roomy.set_authors(&[(254, [7; 16])]);
+        assert_eq!(roomy.author_number(&ours).unwrap(), 255);
+        assert_eq!(roomy.author_number(&ours).unwrap(), 255);
+        assert!(roomy.author_number(&uuid::Uuid::from_bytes([2; 16])).is_err());
+        // the input the fuzzer found is read and changed without a panic
+        let found = include_bytes!("../../../fuzz/seeds/page_text/author-number-at-its-limit");
+        let mut page = RmFile::parse(found).unwrap();
+        assert_eq!(page.authors().unwrap().iter().map(|a| a.0).max(), Some(u16::MAX));
+        assert!(page.author_number(&ours).is_err());
+        let _ = apply_text(&mut page, "# A\n\n- b\n", &ours);
+    }
+
 }
