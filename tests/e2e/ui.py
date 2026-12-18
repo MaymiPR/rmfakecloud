@@ -542,78 +542,87 @@ with sync_playwright() as p:
     page.unroute("**/ui/api/tablets/*/backups")
     page.reload()
     page.get_by_role("button", name="Link").wait_for(timeout=15000)
-    # the tablet link, for an admin: the address comes first; an address outside the private networks is refused
-    # before anything is sent, and an address where nothing answers says so
+    # the tablet link, for an admin: three ways; over the home network or USB the form is the address, the password and
+    # Link, nothing else. An address outside the private networks is refused before anything is sent, and an address
+    # where nothing answers says so
     page.get_by_role("button", name="Link", exact=True).click()
     dialog = page.locator("dialog")
     ways = [t.split("\n")[0].strip() for t in dialog.locator(".link-ways button").all_inner_texts()]
-    check(ways == ["Home network", "Tailscale", "USB"] and dialog.get_by_role("button", name="Run a command on the tablet").count() == 1,
-          "the link offers three ways side by side, and the command under Other ways: %s" % ways)
+    check(ways == ["Home network", "Tailscale", "USB"] and "command" not in dialog.inner_text().lower(),
+          "the link offers three ways side by side, and no command: %s" % ways)
     tops = dialog.locator(".link-ways button").evaluate_all("(b) => b.map((e) => Math.round(e.getBoundingClientRect().top))")
     check(len(set(tops)) == 1, "the three ways stand side by side: %s" % tops)
     dialog.get_by_role("button", name="USB").click()
     check(dialog.get_by_label("Tablet address").input_value() == "10.11.99.1", "USB fills in the tablet's address over the cable")
     dialog.get_by_role("button", name="Back").click()
     dialog.get_by_role("button", name="Home network").click()
+    form = [l.split("\n")[0].strip() for l in dialog.locator("label.field").all_inner_texts()]
+    check(form == ["Tablet address", "Root password"] and dialog.locator("input[type=checkbox], details, .notice").count() == 0
+          and dialog.locator(".field small").all_inner_texts() == ["On the tablet: Settings, Help, About, Copyrights and licenses."],
+          "the home network form is the address, the password with where to find it, and Link: %s" % form)
+    check(dialog.get_by_role("button", name="Link", exact=True).is_disabled(), "Link waits for the address and the password")
+    dialog.locator("input[type=password]").fill("CHANGE_ME")
     dialog.get_by_label("Tablet address").fill("198.51.100.1")
-    dialog.get_by_role("button", name="Connect").click()
+    dialog.get_by_role("button", name="Link", exact=True).click()
     dialog.get_by_role("alert").wait_for(timeout=15000)
     check("not on a private network" in dialog.get_by_role("alert").inner_text(), "the link refuses an address outside the private networks")
-    dialog.get_by_label("Tablet address").fill("127.0.0.1:2222")
-    dialog.get_by_role("button", name="Connect").click()
-    page.wait_for_function("() => /port is 22/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=15000)
+    def refused(address, said, within=15000):
+        dialog.get_by_label("Tablet address").fill(address)
+        dialog.locator("input[type=password]").fill("CHANGE_ME")
+        dialog.get_by_role("button", name="Link", exact=True).click()
+        page.wait_for_function("(s) => new RegExp(s).test(document.querySelector('dialog [role=alert]')?.innerText || '')", arg=said, timeout=within)
+    refused("127.0.0.1:2222", "port is 22")
     check(True, "the form tries the tablet's SSH port only")
-    dialog.get_by_label("Tablet address").fill("127.0.0.1")
-    dialog.get_by_role("button", name="Connect").click()
-    page.wait_for_function("() => /this server's own address/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=15000)
+    refused("127.0.0.1", "this server's own address")
     check(True, "the server's own address is refused before anything is sent")
     # a failed lookup, a closed port, silence and another SSH server get one answer, after one wait
-    dialog.get_by_label("Tablet address").fill("nothing.invalid")
-    dialog.get_by_role("button", name="Connect").click()
-    page.wait_for_function("() => /no reMarkable answered/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=20000)
-    check("Tailscale, USB or the command" in dialog.get_by_role("alert").inner_text(), "the link says no tablet answered, and what to do next")
-    check(dialog.locator("input[type=password]").count() == 0, "the password is asked only once the tablet answered")
-    check(dialog.get_by_text("Use a command instead").count() == 0 and dialog.get_by_label("Command that links the tablet").count() == 0, "the paste command is not shown before it is needed")
+    refused("nothing.invalid", "no reMarkable answered", 20000)
+    check("Tailscale or USB" in dialog.get_by_role("alert").inner_text() and "command" not in dialog.get_by_role("alert").inner_text(),
+          "the link says no tablet answered, and what to do next")
     check(dialog.locator("button.primary").count() == 1, "the link dialog has one primary action")
     dialog.get_by_role("button", name="Cancel").click()
-    # the root password only where this server shares the tablet's network: elsewhere the command, which proves it
-    def answered(usb, home=""):
-        body = {"device": "x", "address": "10.11.99.1" if usb else "192.0.2.10", "password": usb, "linked": False, "fingerprint": "SHA256:CHANGE_ME", "pasteCommand": "echo CHANGE_ME", "plan": [], "home": home}
-        page.route("**/probe", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(body)))
+    # the tablet answered: its key is pinned and shown in one line, with an optional check folded; the password goes
+    # with the key that answered, and a wrong one keeps the form
+    def answered(usb):
+        body = {"device": "x", "address": "10.11.99.1" if usb else "192.0.2.10", "password": usb, "linked": False, "fingerprint": "SHA256:CHANGE_ME" if usb else "", "plan": [], "home": "unknown"}
+        probes = []
+        page.route("**/probe", lambda route: (probes.append(1), route.fulfill(status=200, content_type="application/json", body=json.dumps(body))))
         page.get_by_role("button", name="Link", exact=True).click()
         dialog.get_by_role("button", name="Home network").click()
         dialog.get_by_label("Tablet address").fill(body["address"])
-        dialog.get_by_role("button", name="Connect").click()
-        dialog.get_by_label("Command that links the tablet").or_(dialog.locator("input[type=password]")).first.wait_for(timeout=5000)
+        dialog.locator("input[type=password]").fill("CHANGE_ME")
+        return probes
     answered(False)
-    check(dialog.locator("input[type=password]").count() == 0 and "not on the tablet's home network or cabled to it" in dialog.inner_text() and "Link over Tailscale" in dialog.inner_text()
-          and dialog.get_by_label("Command that links the tablet").inner_text().strip() == "echo CHANGE_ME", "off the tablet's network the link asks for no password, says what to do next and offers the command")
-    dialog.get_by_role("button", name="Back").click()
-    check(dialog.get_by_label("Tablet address").count() == 1, "Back from the command goes to the address over Wi-Fi")
-    dialog.get_by_role("button", name="Cancel").click()
-    page.unroute("**/probe")
-    answered(True)
-    check(dialog.locator("input[type=password]").count() == 1 and dialog.get_by_label("Fingerprint of the key that answered").inner_text().strip() == "SHA256:CHANGE_ME"
-          and "RM_HOME_NETWORKS" not in dialog.inner_text(), "on the tablet's network the tablet's key is shown first")
-    dialog.get_by_text("How to compare").click()
-    compare = dialog.locator("details.link-compare").inner_text()
-    check("ssh-keyscan 10.11.99.1 > tablet-keys.txt" in compare and "ssh-keygen -lf tablet-keys.txt" in compare and "Tailscale needs no comparison" in compare,
-          "How to compare gives the two commands for the owner's own computer over USB, and says Tailscale needs none")
-    check(dialog.locator("input[type=password]").is_disabled() and dialog.get_by_role("button", name="Link", exact=True).is_disabled(), "the password waits until the owner says the key is their tablet's")
-    dialog.get_by_label("This is my tablet").check()
-    dialog.locator("input[type=password]").fill("CHANGE_ME")
     sent = []
-    page.route("**/link", lambda route: (sent.append(route.request.post_data_json), route.fulfill(status=400, content_type="application/json", body=json.dumps({"error": "stopped here", "reach": "error"}))))
+    page.route("**/link", lambda route: (sent.append(route.request.post_data_json), route.fulfill(status=400, content_type="application/json", body=json.dumps({"error": "Wrong password. Try again.", "reach": "error"}))))
     dialog.get_by_role("button", name="Link", exact=True).click()
     dialog.get_by_role("alert").wait_for(timeout=5000)
-    check(len(sent) == 1 and sent[0].get("confirmed") == "SHA256:CHANGE_ME", "the link sends the fingerprint the owner confirmed with the password")
-    page.unroute("**/link")
+    check(sent == [] and "not on your home network" in dialog.get_by_role("alert").inner_text() and "Tailscale" in dialog.get_by_role("alert").inner_text()
+          and dialog.locator("input[type=password]").count() == 1, "off the home network no password is sent, and the form says what to do instead")
     dialog.get_by_role("button", name="Cancel").click()
     page.unroute("**/probe")
-    # in a container the server cannot tell the home network: the page says so, and what to set
-    answered(True, "unknown")
-    check("cannot see your home network" in dialog.inner_text() and "RM_HOME_NETWORKS" in dialog.inner_text() and dialog.locator("input[type=password]").is_disabled(),
-          "a server that cannot tell the home network says so and still asks for the key to be confirmed")
+    probes = answered(True)
+    dialog.get_by_role("button", name="Link", exact=True).click()
+    dialog.get_by_role("alert").wait_for(timeout=5000)
+    check(len(sent) == 1 and sent[0].get("confirmed") == "SHA256:CHANGE_ME" and sent[0].get("password") == "CHANGE_ME",
+          "Link reads the key, then sends the password with the key that answered")
+    check(dialog.get_by_role("alert").inner_text().strip() == "Wrong password. Try again." and dialog.get_by_label("Tablet address").count() == 1
+          and dialog.locator("input[type=password]").input_value() == "" and "RM_HOME_NETWORKS" not in dialog.inner_text(),
+          "a wrong password says so in the form, which stays, and a server that cannot tell the home network links anyway, silently")
+    check(dialog.get_by_label("The tablet's key").inner_text().strip() == "SHA256:CHANGE_ME" and dialog.locator(".link-key").inner_text().startswith("Tablet key")
+          and dialog.locator("details.link-compare").get_attribute("open") is None, "the tablet's key shows in one line, its check folded")
+    dialog.get_by_text("Check it (optional)").click()
+    compare = dialog.locator("details.link-compare").inner_text()
+    check("ssh-keyscan 10.11.99.1 > tablet-keys.txt" in compare and "ssh-keygen -lf tablet-keys.txt" in compare,
+          "Check it gives the two commands for the owner's own computer over USB")
+    dialog.locator("input[type=password]").fill("CHANGE_ME")
+    dialog.get_by_role("button", name="Link", exact=True).click()
+    for _ in range(50):
+        if len(sent) == 2:
+            break
+        page.wait_for_timeout(100)
+    check(len(sent) == 2 and len(probes) == 1, "a second try sends the password again without reading the key again: %d %d" % (len(sent), len(probes)))
+    page.unroute("**/link")
     dialog.get_by_role("button", name="Cancel").click()
     page.unroute("**/probe")
     # Tailscale: no password; an approval its rules ask for is shown as a link to open, not followed
@@ -1318,12 +1327,12 @@ with sync_playwright() as p:
     page.locator(".tablet-page .state-row").first.get_by_role("button", name="Link again").wait_for(timeout=15000)
     # Link again uses the link's own key, never the password; link software too old for that gets the command once
     relinks = []
-    page.route("**/relink", lambda r: (relinks.append(r.request.post_data), r.fulfill(status=400, content_type="application/json", body=json.dumps({"error": "the link on the tablet is older than this server: link it again", "pasteCommand": "echo CHANGE_ME"}))))
+    page.route("**/relink", lambda r: (relinks.append(r.request.post_data), r.fulfill(status=400, content_type="application/json", body=json.dumps({"error": "the link on the tablet is older than this server: link it again", "reach": "relink"}))))
     page.locator(".tablet-page .state-row").first.get_by_role("button", name="Link again").click()
     again = page.locator("dialog[open]")
-    again.get_by_text("too old to be updated over its key").wait_for(timeout=10000)
-    check(len(relinks) == 1 and not relinks[0] and again.locator("input[type=password]").count() == 0 and again.get_by_label("Command that links the tablet").inner_text().strip() == "echo CHANGE_ME",
-          "Link again sends no password and, for link software too old, shows the command once: %s" % relinks)
+    again.locator(".link-ways").wait_for(timeout=10000)
+    check(len(relinks) == 1 and not relinks[0] and "command" not in again.inner_text().lower(),
+          "Link again sends no password and, for link software too old, opens the link's three ways, with no command: %s" % relinks)
     again.get_by_role("button", name="Cancel").click()
     page.unroute("**/relink")
     page.route("**/relink", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(dict(mine, reach="ok"))))

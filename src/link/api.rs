@@ -1,7 +1,7 @@
 //! The web ui's routes of the tablet link, for admins only. Each action leaves one audit line in the log: who, which
 //! device, which action and how it ended; never an address, a key or a password.
 
-use super::{fingerprint, link_plan, paste_command, private, unpaired, Action, Input, Keep, LinkError, LinkInfo, Secret, CURRENT_DISPATCHER};
+use super::{fingerprint, link_plan, private, unpaired, Action, Input, Keep, LinkError, LinkInfo, Secret, CURRENT_DISPATCHER};
 use crate::api::{Admin, S};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, Query, State};
@@ -208,23 +208,19 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
     })
 }
 
-fn failed(e: &LinkError, paste: Option<String>) -> Response {
+fn failed(e: &LinkError) -> Response {
     let code = match e {
         LinkError::NotLinked => StatusCode::NOT_FOUND,
         LinkError::Unreachable | LinkError::Dropped => StatusCode::BAD_GATEWAY,
         LinkError::Busy => StatusCode::CONFLICT,
         _ => StatusCode::BAD_REQUEST,
     };
-    let mut body = json!({"error": e.to_string(), "reach": reach(e)});
-    if let Some(p) = paste {
-        body["pasteCommand"] = json!(p);
-    }
-    (code, Json(body)).into_response()
+    (code, Json(json!({"error": e.to_string(), "reach": reach(e)}))).into_response()
 }
 
 /// The key the administrator's account keeps its tablets' backups by (`Db::account_key`).
 fn account_key(app: &S, admin: &Admin) -> Result<String, Response> {
-    app.db.account_key(&admin.0.uid).map_err(|e| failed(&LinkError::Failed(format!("cannot read the account: {e}")), None))
+    app.db.account_key(&admin.0.uid).map_err(|e| failed(&LinkError::Failed(format!("cannot read the account: {e}"))))
 }
 
 /// The device is one of the admin's own paired devices, or a link the admin made for a tablet not paired yet.
@@ -240,14 +236,6 @@ fn own_device(app: &S, admin: &Admin, device: &str) -> Result<(), Response> {
     } else {
         Err((StatusCode::NOT_FOUND, Json(json!({"error": "not one of your paired devices"}))).into_response())
     }
-}
-
-/// The command to paste, when the key cannot be put on the tablet with the password: with the one-time code a new
-/// link proves itself with, or, for a tablet linked before whose host key is pinned, without one.
-fn paste(app: &S, device: &str) -> Option<String> {
-    let info = app.links.info(device)?;
-    let proof = if info.linked && !info.host_key.is_empty() { info.proof } else { Some(info.proof).filter(|p| !p.is_empty())? };
-    app.links.key_line(device).ok().map(|line| paste_command(&app.links.tag_id(device), &line, &proof))
 }
 
 async fn list(State(app): State<S>, admin: Admin) -> Response {
@@ -268,7 +256,7 @@ async fn create(State(app): State<S>, admin: Admin) -> Response {
             audit(&admin, "add", &id, "begun");
             Json(json!({"device": id})).into_response()
         }
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -285,14 +273,13 @@ async fn probe(State(app): State<S>, admin: Admin, Path(device): Path<String>, J
         return r;
     }
     if let Err(e) = super::tries_left(&admin.0.uid, &req.address) {
-        return failed(&e, None);
+        return failed(&e);
     }
     match app.links.probe(&device, &req.address).await {
         Ok(info) => {
             audit(&admin, "first contact", &device, "host key kept until the tablet proves itself");
             let mut body = info_of(&app, &device, &info);
             body["plan"] = json!(link_plan());
-            body["pasteCommand"] = json!(paste(&app, &device));
             body["password"] = json!(info.password);
             // the key's fingerprint only where the password may go, for the owner to confirm: elsewhere the form would
             // name the host key of whatever answers at a private address
@@ -303,7 +290,7 @@ async fn probe(State(app): State<S>, admin: Admin, Path(device): Path<String>, J
         }
         Err(e) => {
             audit(&admin, "first contact", &device, &e.to_string());
-            failed(&e, None)
+            failed(&e)
         }
     }
 }
@@ -321,7 +308,7 @@ async fn relink(State(app): State<S>, admin: Admin, Path(device): Path<String>) 
         }
         Err(e) => {
             audit(&admin, "link again", &device, &e.to_string());
-            failed(&e, if matches!(e, LinkError::Outdated) { paste(&app, &device) } else { None })
+            failed(&e)
         }
     }
 }
@@ -332,7 +319,7 @@ async fn tailscale(State(app): State<S>, admin: Admin, Path(device): Path<String
         return r;
     }
     if let Err(e) = super::tries_left(&admin.0.uid, &req.address) {
-        return failed(&e, None);
+        return failed(&e);
     }
     match app.links.link_tailscale(&device, &req.address).await {
         Ok(info) => {
@@ -341,7 +328,7 @@ async fn tailscale(State(app): State<S>, admin: Admin, Path(device): Path<String
         }
         Err(e) => {
             audit(&admin, "link over Tailscale", &device, if matches!(e, LinkError::TailscaleApproval(_)) { "Tailscale asks for an approval" } else { "not linked" });
-            let mut r = failed(&e, None);
+            let mut r = failed(&e);
             if let LinkError::TailscaleApproval(url) = &e {
                 r = (StatusCode::BAD_REQUEST, Json(json!({"error": "Tailscale wants you to approve this once", "approve": url, "reach": reach(&e)}))).into_response();
             }
@@ -354,7 +341,7 @@ async fn tailscale(State(app): State<S>, admin: Admin, Path(device): Path<String
 struct LinkForm {
     #[serde(default)]
     password: Secret,
-    /// The fingerprint the owner confirmed as their tablet's ("This is my tablet"): the password goes only to that key.
+    /// The fingerprint of the key the page read at the address: the password goes only to that key.
     #[serde(default)]
     confirmed: String,
 }
@@ -384,7 +371,7 @@ async fn link(State(app): State<S>, admin: Admin, ConnectInfo(addr): ConnectInfo
     }
     if !private_origin(&app, &addr, &headers) {
         audit(&admin, "link", &device, "refused: the page is neither HTTPS nor on a private network");
-        return failed(&LinkError::Refused("the password would cross an open network: open the web ui over HTTPS or from the LAN".into()), paste(&app, &device));
+        return failed(&LinkError::Refused("the password would cross an open network: open the web ui over HTTPS or from the LAN".into()));
     }
     let Ok(form) = serde_json::from_slice::<LinkForm>(&body) else {
         return (StatusCode::BAD_REQUEST, Json(json!({"error": "the request is not a password form"}))).into_response();
@@ -392,7 +379,7 @@ async fn link(State(app): State<S>, admin: Admin, ConnectInfo(addr): ConnectInfo
     drop(body);
     let target = app.links.info(&device).map(|i| i.address).unwrap_or_default();
     if let Err(e) = super::tries_left(&admin.0.uid, &target) {
-        return failed(&e, None);
+        return failed(&e);
     }
     match app.links.link(&device, form.password, &form.confirmed).await {
         Ok(info) => {
@@ -401,8 +388,7 @@ async fn link(State(app): State<S>, admin: Admin, ConnectInfo(addr): ConnectInfo
         }
         Err(e) => {
             audit(&admin, "link", &device, &e.to_string());
-            let offer = matches!(e, LinkError::PasswordRefused | LinkError::Unreachable | LinkError::Failed(_) | LinkError::NotHome(_) | LinkError::NoTablet);
-            failed(&e, if offer { paste(&app, &device) } else { None })
+            failed(&e)
         }
     }
 }
@@ -429,7 +415,7 @@ async fn check(State(app): State<S>, admin: Admin, Path(device): Path<String>, Q
             return Json(info_of(&app, &device, &info)).into_response();
         }
         if let Err(e) = super::tries_left(&admin.0.uid, &info.address) {
-            return failed(&e, None);
+            return failed(&e);
         }
     }
     if q.quiet {
@@ -458,12 +444,12 @@ async fn check(State(app): State<S>, admin: Admin, Path(device): Path<String>, Q
             Json(info_of(&app, &device, &info)).into_response()
         }
         // another action holds the tablet: the read waits for the next time
-        Err(LinkError::Busy) => failed(&LinkError::Busy, None),
+        Err(LinkError::Busy) => failed(&LinkError::Busy),
         Err(e) => {
             if remember(&device, Err(&e)) || !q.quiet {
                 audit(&admin, "check", &device, &e.to_string());
             }
-            failed(&e, None)
+            failed(&e)
         }
     }
 }
@@ -518,7 +504,7 @@ async fn sleep_screen(State(app): State<S>, admin: Admin, Path(device): Path<Str
         }
         Err(e) => {
             audit(&admin, "sleep-screen", &device, &e.to_string());
-            failed(&e, None)
+            failed(&e)
         }
     }
 }
@@ -561,7 +547,7 @@ async fn receive_capped(app: &S, body: axum::body::Body, file: &mut tokio::fs::F
         };
         (code, Json(json!({"error": error}))).into_response()
     };
-    let cut = |e: std::io::Error| failed(&LinkError::Failed(format!("the upload did not arrive whole: {e}")), None);
+    let cut = |e: std::io::Error| failed(&LinkError::Failed(format!("the upload did not arrive whole: {e}")));
     if body.size_hint().lower() > cap {
         return Err(refused(crate::storage::NoRoom::TooLarge(cap)));
     }
@@ -582,7 +568,7 @@ async fn files_list(State(app): State<S>, admin: Admin, Path(device): Path<Strin
     }
     match app.links.files_list(&device, &q.path).await {
         Ok(items) => Json(json!({"path": q.path, "items": items})).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -600,8 +586,8 @@ async fn files_get(State(app): State<S>, admin: Admin, Path(device): Path<String
     let _ = std::fs::remove_file(&sink);
     let (size, file) = match (got, file) {
         (Ok(size), Ok(file)) => (size, file),
-        (Err(e), _) => return failed(&e, None),
-        (_, Err(e)) => return failed(&LinkError::Failed(e.to_string()), None),
+        (Err(e), _) => return failed(&e),
+        (_, Err(e)) => return failed(&LinkError::Failed(e.to_string())),
     };
     let name: String = q.path.rsplit('/').next().unwrap_or("file").chars().filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\' || *c == ' ').collect();
     let mut resp = Response::new(axum::body::Body::from_stream(tokio_util::io::ReaderStream::with_capacity(tokio::fs::File::from_std(file), 1 << 16)));
@@ -621,14 +607,14 @@ async fn files_put(State(app): State<S>, admin: Admin, Path(device): Path<String
         return r;
     }
     if !super::files::plain_path(&q.path) {
-        return failed(&LinkError::Refused("not a path the link takes".into()), None);
+        return failed(&LinkError::Refused("not a path the link takes".into()));
     }
     let upload = transfer_file(&app, &device);
     let _gone = TransferFile(upload.clone());
     let kept = async {
-        let mut file = tokio::fs::File::create(&upload).await.map_err(|e| failed(&LinkError::Failed(e.to_string()), None))?;
+        let mut file = tokio::fs::File::create(&upload).await.map_err(|e| failed(&LinkError::Failed(e.to_string())))?;
         super::restrict(&upload, 0o600);
-        file.write_all(format!("{}\n", q.path).as_bytes()).await.map_err(|e| failed(&LinkError::Failed(e.to_string()), None))?;
+        file.write_all(format!("{}\n", q.path).as_bytes()).await.map_err(|e| failed(&LinkError::Failed(e.to_string())))?;
         // the tablet checks its own free space; the server keeps its floor while the file passes through
         let most = format!("a file sent to the tablet is at most {} MB", super::files::LARGEST_FILE >> 20);
         receive_capped(&app, body, &mut file, super::files::LARGEST_FILE, &most).await
@@ -639,7 +625,7 @@ async fn files_put(State(app): State<S>, admin: Admin, Path(device): Path<String
     }
     match app.links.files_put(&device, &q.path, &upload, q.replace.as_deref() == Some("yes")).await {
         Ok(size) => Json(json!({"size": size})).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -671,7 +657,7 @@ async fn files_delete(State(app): State<S>, admin: Admin, Path(device): Path<Str
     }
     match app.links.files_change(&device, "files-delete", &[&q.path]).await {
         Ok(()) => Json(json!({})).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -682,7 +668,7 @@ async fn files_mkdir(State(app): State<S>, admin: Admin, Path(device): Path<Stri
     }
     match app.links.files_change(&device, "files-mkdir", &[&q.path]).await {
         Ok(()) => Json(json!({})).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -693,7 +679,7 @@ async fn files_rename(State(app): State<S>, admin: Admin, Path(device): Path<Str
     }
     match app.links.files_change(&device, "files-rename", &[&q.from, &q.to]).await {
         Ok(()) => Json(json!({})).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -704,7 +690,7 @@ async fn tailnet(State(app): State<S>, admin: Admin, Path((device, what)): Path<
     }
     match app.links.tailnet(&device, &what).await {
         Ok(v) => Json(v).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -725,7 +711,7 @@ async fn os_state(State(app): State<S>, admin: Admin, Path(device): Path<String>
     }
     match app.links.os_state(&device).await {
         Ok(v) => Json(v).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -736,7 +722,7 @@ async fn os_check(State(app): State<S>, admin: Admin, Path((device, slot)): Path
     }
     match app.links.os_check(&device, slot).await {
         Ok(v) => Json(v).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -747,7 +733,7 @@ async fn os_done(State(app): State<S>, admin: Admin, Path(device): Path<String>)
     }
     match app.links.os_done(&device).await {
         Ok(v) => Json(v).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -757,11 +743,11 @@ async fn os_switch(State(app): State<S>, admin: Admin, Path((device, slot)): Pat
         return r;
     }
     if q.confirmed != "os-switch" {
-        return failed(&LinkError::Refused("switching the boot slot runs only once confirmed on the tablet's page".into()), None);
+        return failed(&LinkError::Refused("switching the boot slot runs only once confirmed on the tablet's page".into()));
     }
     match app.links.os_switch(&device, slot).await {
         Ok(v) => Json(v).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -772,23 +758,23 @@ async fn os_install(State(app): State<S>, admin: Admin, Path(device): Path<Strin
         return r;
     }
     if q.confirmed != "os-install" {
-        return failed(&LinkError::Refused("installing an OS image runs only once confirmed on the tablet's page".into()), None);
+        return failed(&LinkError::Refused("installing an OS image runs only once confirmed on the tablet's page".into()));
     }
     if app.links.downloading(&device) {
-        return failed(&LinkError::Busy, None);
+        return failed(&LinkError::Busy);
     }
     let (board, running) = app.links.info(&device).map(|i| (i.board, i.version)).unwrap_or_default();
     let Some(version) = super::os::image_version(&q.name, &board) else {
-        return failed(&LinkError::Refused(format!("{} is not a reMarkable image for this tablet, of 3.22 or later", q.name)), None);
+        return failed(&LinkError::Refused(format!("{} is not a reMarkable image for this tablet, of 3.22 or later", q.name)));
     };
     let downgrade = q.downgrade == "yes";
     if !downgrade && super::os::older(&version, &running) {
-        return failed(&super::os::downgrade_refused(&version, &running), None);
+        return failed(&super::os::downgrade_refused(&version, &running));
     }
     let upload = transfer_file(&app, &device);
     let part = TransferFile(upload.clone());
     let kept = async {
-        let mut file = tokio::fs::File::create(&upload).await.map_err(|e| failed(&LinkError::Failed(e.to_string()), None))?;
+        let mut file = tokio::fs::File::create(&upload).await.map_err(|e| failed(&LinkError::Failed(e.to_string())))?;
         super::restrict(&upload, 0o600);
         let most = format!("an OS image is at most {} MB", super::os::LARGEST_IMAGE >> 20);
         receive_capped(&app, body, &mut file, super::os::LARGEST_IMAGE, &most).await
@@ -801,7 +787,7 @@ async fn os_install(State(app): State<S>, admin: Admin, Path(device): Path<Strin
     part.keep();
     match app.links.os_install_start(&device, &q.name, upload, downgrade) {
         Ok(version) => (StatusCode::ACCEPTED, Json(json!({"version": version}))).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -812,7 +798,7 @@ async fn os_images(State(app): State<S>, admin: Admin, Path(device): Path<String
     }
     match app.links.os_images(&device).await {
         Ok(v) => Json(v).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -832,14 +818,14 @@ async fn os_download(State(app): State<S>, admin: Admin, Path(device): Path<Stri
         return r;
     }
     if req.confirmed != "os-download" {
-        return failed(&LinkError::Refused("downloading an OS image runs only once confirmed on the tablet's page".into()), None);
+        return failed(&LinkError::Refused("downloading an OS image runs only once confirmed on the tablet's page".into()));
     }
     match app.links.os_download_start(&device, &req.version).await {
         Ok(version) => {
             audit(&admin, "os download", &device, &format!("{version} from {}", super::download::IMAGE_HOST));
             (StatusCode::ACCEPTED, Json(json!({"version": version}))).into_response()
         }
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -850,14 +836,14 @@ async fn os_ready_install(State(app): State<S>, admin: Admin, Path(device): Path
         return r;
     }
     if req.confirmed != "os-install" {
-        return failed(&LinkError::Refused("installing an OS image runs only once confirmed on the tablet's page".into()), None);
+        return failed(&LinkError::Refused("installing an OS image runs only once confirmed on the tablet's page".into()));
     }
     match app.links.os_ready_install(&device, &req.version, &req.confirm).await {
         Ok(version) => {
             audit(&admin, "os install", &device, &format!("{version}, downloaded from {}", super::download::IMAGE_HOST));
             (StatusCode::ACCEPTED, Json(json!({"version": version}))).into_response()
         }
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -871,7 +857,7 @@ async fn os_ready_remove(State(app): State<S>, admin: Admin, Path(device): Path<
             audit(&admin, "os ready remove", &device, "");
             Json(json!({"removed": true})).into_response()
         }
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -885,7 +871,7 @@ async fn os_download_cancel(State(app): State<S>, admin: Admin, Path(device): Pa
             audit(&admin, "os download cancel", &device, "");
             Json(json!({"cancelled": true})).into_response()
         }
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -912,7 +898,7 @@ async fn backup_make(State(app): State<S>, admin: Admin, Path(device): Path<Stri
     };
     match app.links.backup_start(&device, None, &key) {
         Ok(()) => (StatusCode::ACCEPTED, Json(app.links.backup_list(&device, &key))).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -927,7 +913,7 @@ async fn backup_cancel(State(app): State<S>, admin: Admin, Path(device): Path<St
     };
     match app.links.backup_cancel(&device, &key) {
         Ok(()) => Json(app.links.backup_list(&device, &key)).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -948,13 +934,13 @@ async fn backup_upload(State(app): State<S>, admin: Admin, Path(device): Path<St
         Err(r) => return r,
     };
     if app.links.info(&device).filter(|i| i.linked).is_none() {
-        return failed(&LinkError::NotLinked, None);
+        return failed(&LinkError::NotLinked);
     }
     let upload = transfer_file(&app, &device);
     // removed if the upload is cut off (the page closed): the handler is dropped mid-way
     let part = TransferFile(upload.clone());
     let kept = async {
-        let mut file = tokio::fs::File::create(&upload).await.map_err(|e| failed(&LinkError::Failed(e.to_string()), None))?;
+        let mut file = tokio::fs::File::create(&upload).await.map_err(|e| failed(&LinkError::Failed(e.to_string())))?;
         super::restrict(&upload, 0o600);
         receive_capped(&app, body, &mut file, super::backup::BACKUP_UPLOAD_MAX, &backup_too_large()).await
     }
@@ -966,7 +952,7 @@ async fn backup_upload(State(app): State<S>, admin: Admin, Path(device): Path<St
     audit(&admin, "backup-upload", &device, if done.is_ok() { "ok" } else { "refused" });
     match done {
         Ok(_) => Json(app.links.backup_list(&device, &key)).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -977,7 +963,7 @@ async fn replaced_list(State(app): State<S>, admin: Admin, Path(device): Path<St
     }
     match app.links.replaced_list(&device).await {
         Ok(v) => Json(v).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -988,7 +974,7 @@ async fn swap_finish(State(app): State<S>, admin: Admin, Path(device): Path<Stri
     }
     match app.links.swap_finish(&device).await {
         Ok(()) => Json(serde_json::json!({"finished": true})).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -998,11 +984,11 @@ async fn replaced_restore(State(app): State<S>, admin: Admin, Path((device, name
         return r;
     }
     if q.confirmed != "restore" {
-        return failed(&LinkError::Refused("taking documents back writes over the tablet's documents and runs only once confirmed on its page".into()), None);
+        return failed(&LinkError::Refused("taking documents back writes over the tablet's documents and runs only once confirmed on its page".into()));
     }
     match app.links.replaced_restore(&device, &name).await {
         Ok(v) => Json(v).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -1016,11 +1002,11 @@ async fn backup_restore(State(app): State<S>, admin: Admin, Path((device, name))
         Err(r) => return r,
     };
     if q.confirmed != "restore" {
-        return failed(&LinkError::Refused("a restore writes over the tablet's documents and runs only once confirmed on its page".into()), None);
+        return failed(&LinkError::Refused("a restore writes over the tablet's documents and runs only once confirmed on its page".into()));
     }
     match app.links.backup_start_confirmed(&device, Some(name), &key, q.tablet == "other") {
         Ok(()) => (StatusCode::ACCEPTED, Json(app.links.backup_list(&device, &key))).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -1040,7 +1026,7 @@ async fn backup_download(State(app): State<S>, admin: Admin, Path((device, name)
         Err(r) => return r,
     };
     if q.confirmed.as_deref() != Some("token") {
-        return failed(&LinkError::Refused("it holds the tablet's cloud token: confirm to download it".into()), None);
+        return failed(&LinkError::Refused("it holds the tablet's cloud token: confirm to download it".into()));
     }
     let Some(path) = app.links.backup_path(&device, &name, &key) else {
         return (StatusCode::NOT_FOUND, Json(json!({"error": "no such backup"}))).into_response();
@@ -1064,7 +1050,7 @@ async fn backup_delete(State(app): State<S>, admin: Admin, Path((device, name)):
     };
     match app.links.backup_delete(&device, &name, &key) {
         Ok(()) => Json(app.links.backup_list(&device, &key)).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -1087,7 +1073,7 @@ async fn conf_read(State(app): State<S>, admin: Admin, Path(device): Path<String
     }
     match app.links.conf_read(&device).await {
         Ok(v) => Json(v).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -1098,7 +1084,7 @@ async fn conf_set(State(app): State<S>, admin: Admin, Path(device): Path<String>
     }
     match app.links.conf_set(&device, &c.section, &c.key, &c.value).await {
         Ok(v) => Json(v).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -1109,7 +1095,7 @@ async fn conf_restore(State(app): State<S>, admin: Admin, Path(device): Path<Str
     }
     match app.links.conf_restore(&device, &c.copy).await {
         Ok(v) => Json(v).into_response(),
-        Err(e) => failed(&e, None),
+        Err(e) => failed(&e),
     }
 }
 
@@ -1121,7 +1107,7 @@ async fn act(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::Sock
         return (StatusCode::NOT_FOUND, Json(json!({"error": "not an action of the link"}))).into_response();
     };
     if needs_confirming(a) && q.confirmed != a.name() {
-        return failed(&LinkError::Refused("this changes the tablet's own system and runs only once confirmed on its page".into()), None);
+        return failed(&LinkError::Refused("this changes the tablet's own system and runs only once confirmed on its page".into()));
     }
     let mut input = Input {
         templates: crate::pages::templates_dir(),
@@ -1139,7 +1125,7 @@ async fn act(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::Sock
         // the code the tablet pairs with, for the admin's own account
         input.code = match app.st.get_user(&admin.0.uid) {
             Ok(user) => app.codes.new_code(&user.id),
-            Err(e) => return failed(&LinkError::Failed(e.to_string()), None),
+            Err(e) => return failed(&LinkError::Failed(e.to_string())),
         };
     }
     // an integration's client gets a config.qml with a new token, which works once the client is installed
@@ -1149,7 +1135,7 @@ async fn act(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::Sock
         let uid = admin.0.uid.clone();
         let made = if obsidian { crate::obsidian::make_token(&app, &uid) } else { crate::paprika::make_token(&app, &uid) };
         let Some((token, config)) = made else {
-            return failed(&LinkError::Refused(format!("{} is not set up", if obsidian { "Obsidian" } else { "Paprika" })), None);
+            return failed(&LinkError::Refused(format!("{} is not set up", if obsidian { "Obsidian" } else { "Paprika" })));
         };
         input.config = config;
         let app = app.clone();
@@ -1199,7 +1185,7 @@ async fn act(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::Sock
             if e == LinkError::Dropped {
                 recheck(app, device);
             }
-            failed(&e, None)
+            failed(&e)
         }
     }
 }
@@ -1234,7 +1220,7 @@ async fn unlink(State(app): State<S>, admin: Admin, Path(device): Path<String>) 
         }
         Err(e) => {
             audit(&admin, "unlink", &device, &e.to_string());
-            failed(&e, None)
+            failed(&e)
         }
     }
 }
