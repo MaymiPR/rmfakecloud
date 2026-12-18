@@ -265,6 +265,20 @@ impl Hub {
     }
 
     pub fn notify_sync(&self, uid: &str, device_id: &str) -> String {
+        self.push_sync(uid, device_id, "")
+    }
+
+    /// Sync now, from the web ui: a sync push to that one device alone, which then syncs as after any change. Whether
+    /// it reached the device's open notification socket.
+    pub fn sync_now(&self, uid: &str, device_id: &str) -> bool {
+        if !self.connected(uid).contains(device_id) {
+            return false;
+        }
+        self.push_sync(uid, "", device_id);
+        true
+    }
+
+    fn push_sync(&self, uid: &str, device_id: &str, to: &str) -> String {
         let msgid = nano_id();
         let msg = WsMessage {
             message: NotificationMessage {
@@ -274,7 +288,7 @@ impl Hub {
             },
             ..Default::default()
         };
-        let reached = self.send(uid, device_id, "", &msg);
+        let reached = self.send(uid, device_id, to, &msg);
         let origin = self.origin(uid, device_id);
         let who: Vec<&str> = reached.iter().map(|d| short(d)).collect();
         tracing::info!("sync push {msgid} ({origin}): sent to {}", if who.is_empty() { "no connected device".to_string() } else { format!("device {}", who.join(", ")) });

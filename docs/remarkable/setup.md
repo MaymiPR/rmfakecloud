@@ -100,7 +100,9 @@ On a reMarkable with SSH and rmfakecloud-proxy installed, **Devices**, **Other w
 computer** downloads
 `homecloud-setup.sh` from this server ([`tablet/setup.sh`](../../tablet/setup.sh) with the reMarkable patches
 added) and shows two commands for a computer: they copy it to `/home/root/` on the reMarkable and run it there with
-the pairing code. The script prints each change and makes it only after `y`:
+the pairing code. The second command first checks the copy against the script's sha256, which the page shows, with
+[`sha256sum -c`](https://www.gnu.org/software/coreutils/manual/html_node/sha2-utilities.html), and runs it only when
+it matches. The script prints each change and makes it only after `y`:
 
 1. the Home cloud panel and pairing patches into xovi's `qt-resource-rebuilder` folder, when xovi is there, and,
    when the server has it, rMPaprika's sidebar entry (see [Paprika](../usage/paprika.md#the-sidebar-entry));

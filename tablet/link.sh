@@ -34,7 +34,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=58
+dispatcher=59
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -387,9 +387,10 @@ case $action in
     status | proof | templates | program | token | installed | tripletap-version | converter-remove | os-state | \
         os-done | files-list | files-get | files-mkdir | files-rename | files-delete | backup-size | backup | \
         replaced-list | swap-finish | conf-read | system | pieces | configs | vellum-state | clients | guard | \
-        steady | restart | unlink) least=0 most=0 ;;
+        steady | restart | unlink | stock | hashtab-rebuild | xovi-debug | vellum-reenable) least=0 most=0 ;;
     code | installer | proxy | tripletap | client-remove | updates | tailnet-ssh | os-check | replaced-restore | \
-        conf-restore | vellum-add | vellum-del | vellum-upgrade | trial | dispatcher-put) least=1 most=1 ;;
+        conf-restore | vellum-add | vellum-del | vellum-upgrade | trial | dispatcher-put | vellum-uninstall | \
+        sleep-screen) least=1 most=1 ;;
     patch | client-file | os-install | os-switch | files-put) least=1 most=2 ;;
     tripletap-file | restore | conf-set) least=2 most=2 ;;
     *) echo "homecloud-link: not an action of the link" >&2; exit 2 ;;
@@ -403,6 +404,22 @@ case $action in
     patch | client-file | os-install)
         case $want in "" | ????????????????????????????????????????????????????????????????) ;; *) want=x ;; esac
         case $want in *[!0-9a-f]*) echo "homecloud-link: not a sha256" >&2; exit 2 ;; esac
+        ;;
+esac
+# the exact form of the words of the actions from dispatcher 59, checked before the lock and before anything put back
+case $action in
+    sleep-screen)
+        # reset, or the picture's sha256
+        case $arg in
+            reset) ;;
+            ????????????????????????????????????????????????????????????????)
+                case $arg in *[!0-9a-f]*) echo "homecloud-link: sleep-screen takes reset or the picture's sha256" >&2; exit 2 ;; esac
+                ;;
+            *) echo "homecloud-link: sleep-screen takes reset or the picture's sha256" >&2; exit 2 ;;
+        esac
+        ;;
+    vellum-uninstall)
+        case $arg in keep | all) ;; *) echo "homecloud-link: vellum-uninstall takes keep or all" >&2; exit 2 ;; esac
         ;;
 esac
 
@@ -790,7 +807,13 @@ HOOK
         hooked=no
         [ -f "$hook" ] && hooked=yes
         address=$(tailnet)
-        echo "homecloud-link tailnet-ssh hook=$hooked unit=$(systemctl is-active homecloud-ssh 2>/dev/null | tr -dc "[:lower:]") address=${address:+$address:2222}"
+        # whether Tailscale SSH itself answers port 22 on the tailnet, from Tailscale's own settings (from dispatcher 59)
+        tssh=unknown
+        if command -v tailscale >/dev/null 2>&1 && prefs=$(timeout 10 tailscale debug prefs 2>/dev/null); then
+            tssh=no
+            echo "$prefs" | grep -q '"RunSSH": *true' && tssh=yes
+        fi
+        echo "homecloud-link tailnet-ssh hook=$hooked unit=$(systemctl is-active homecloud-ssh 2>/dev/null | tr -dc "[:lower:]") address=${address:+$address:2222} tssh=$tssh"
         ;;
     os-state | os-check | os-install | os-done | os-switch)
         # the words first, before the slots are looked at
@@ -1507,18 +1530,25 @@ HOOK
                 echo "file $name $z $sum $path"
             done
         ;;
-    vellum-add | vellum-del | vellum-upgrade)
+    vellum-add | vellum-del | vellum-upgrade | vellum-reenable | vellum-uninstall)
         # one Vellum action on one package, or upgrade all; Vellum's own output passes through, and the last line
         # says its exit code. A recipe's hooks may stop and start the interface, so it runs under the guard, and the
-        # interface is started again when it is down at the end.
-        case $arg in
-            "" | -* | *[!A-Za-z0-9._+-]*) echo "homecloud-link: not a package name" >&2; exit 2 ;;
+        # interface is started again when it is down at the end. From dispatcher 59 also: the system partition's mods
+        # set up again after an OS update (vellum-reenable, then its status), and Vellum taken off, with its packages
+        # (vellum-uninstall all) or keeping them (keep); their words were checked before the lock.
+        case $action in
+            vellum-reenable | vellum-uninstall) ;;
+            *)
+                case $arg in
+                    "" | -* | *[!A-Za-z0-9._+-]*) echo "homecloud-link: not a package name" >&2; exit 2 ;;
+                esac
+                [ ${#arg} -le 64 ] && [ -z "$want" ] || { echo "homecloud-link: not a package name" >&2; exit 2; }
+                if [ "$arg" = all ] && [ "$action" != vellum-upgrade ]; then
+                    echo "homecloud-link: all is for vellum-upgrade only" >&2
+                    exit 2
+                fi
+                ;;
         esac
-        [ ${#arg} -le 64 ] && [ -z "$want" ] || { echo "homecloud-link: not a package name" >&2; exit 2; }
-        if [ "$arg" = all ] && [ "$action" != vellum-upgrade ]; then
-            echo "homecloud-link: all is for vellum-upgrade only" >&2
-            exit 2
-        fi
         v=$vellum/bin/vellum
         [ -x "$v" ] || { echo "homecloud-link: Vellum is not installed" >&2; exit 6; }
         steady
@@ -1549,6 +1579,16 @@ HOOK
             vellum-upgrade)
                 vel update || echo "homecloud-link: vellum update failed; upgrading from the index it has"
                 if [ "$arg" = all ]; then vel upgrade -y; else vel upgrade -y "$arg"; fi
+                code=$?
+                ;;
+            vellum-reenable)
+                vel reenable
+                code=$?
+                # only the status says how it went: reenable itself always ends with 0
+                echo "homecloud-link reenable $(vel reenable status | tail -n 1 | tr -dc '[:lower:]')"
+                ;;
+            vellum-uninstall)
+                if [ "$arg" = all ]; then vel self uninstall --all -y; else vel self uninstall -y; fi
                 code=$?
                 ;;
         esac
@@ -1623,6 +1663,83 @@ HOOK
                 ;;
             *) echo "homecloud-link: trial takes begin, restart or verify" >&2; exit 2 ;;
         esac
+        ;;
+    stock)
+        # the interface without the mods: xovi's own stock start, or the plain one without xovi; under the guard, its
+        # start limit reset first, as every start of the link
+        steady
+        guard
+        stop_ui
+        reset
+        if [ -x /home/root/xovi/stock ]; then /home/root/xovi/stock </dev/null >/dev/null 2>&1; else systemctl start xochitl.service; fi
+        started_ui
+        ui=running
+        systemctl is-active --quiet xochitl.service 2>/dev/null || ui=down
+        echo "homecloud-link stock $ui"
+        ;;
+    hashtab-rebuild | xovi-debug)
+        # qt-resource-rebuilder's hash table built again for the software that runs (the tablet asks for its passcode
+        # while it builds), or xovi's debug start for 30 seconds: the interface is stopped for it, its output passes
+        # through (the last 50 or 200 lines), it reads no input, and then the interface starts with the mods
+        if [ "$action" = hashtab-rebuild ]; then tool=/home/root/xovi/rebuild_hashtable limit=900 lines=50; else tool=/home/root/xovi/debug limit=30 lines=200; fi
+        [ -x "$tool" ] || { echo "homecloud-link: the tablet has no ${tool##*/}" >&2; exit 6; }
+        steady
+        guard
+        stop_ui
+        reset
+        out=/home/root/.homecloud/$action.log
+        mkdir -p /home/root/.homecloud
+        timeout "$limit" "$tool" </dev/null >"$out" 2>&1
+        code=$?
+        tail -n "$lines" "$out"
+        rm -f "$out"
+        start_ui
+        echo "homecloud-link $action code=$code $(loaded)$crashed"
+        ;;
+    sleep-screen)
+        # the picture the tablet shows asleep: a PNG of at most 8 MiB from the input, with the sha256 given, kept in
+        # /home/root/.homecloud and named by SleepScreenPath under [General] of xochitl.conf; reset takes the line
+        # and the picture away. A copy of xochitl.conf is kept first, and the line changes while the interface is
+        # stopped, as it keeps its settings in memory.
+        picture=/home/root/.homecloud/sleep-screen.png
+        grep -q '^\[General\]$' "$conf" 2>/dev/null || { echo "homecloud-link: xochitl.conf has no [General] section" >&2; exit 4; }
+        steady
+        mkdir -p /home/root/.homecloud/backup
+        if [ "$arg" != reset ]; then
+            receive "$picture" 8388608 "$arg"
+            if [ "$(dd if="$picture.homecloud" bs=8 count=1 2>/dev/null | hexdump -v -e '1/1 "%02x"' 2>/dev/null | tr -dc '0-9a-f')" != 89504e470d0a1a0a ]; then
+                rm -f "$picture.homecloud"
+                echo "homecloud-link: that is not a PNG" >&2
+                exit 4
+            fi
+            value=$picture
+        else
+            value=
+        fi
+        cp -p "$conf" "/home/root/.homecloud/backup/xochitl.conf.$(date -u +%Y%m%dT%H%M%SZ).$$" || exit 4
+        guard
+        stop_ui
+        reset
+        [ -n "$value" ] && { mv -f "$picture.homecloud" "$picture" || exit 4; }
+        # the line under [General]: replaced, added at the section's end, or taken away for reset
+        awk -v v="$value" '
+            /^\[/ { if (general && !done && v != "") { print "SleepScreenPath=" v; done = 1 } general = ($0 == "[General]") }
+            general && /^SleepScreenPath=/ { if (!done && v != "") print "SleepScreenPath=" v; done = 1; next }
+            { print }
+            END { if (general && !done && v != "") print "SleepScreenPath=" v }
+        ' "$conf" >"$conf.homecloud"
+        # nothing but that one line may differ
+        if [ "$(grep -v '^SleepScreenPath=' "$conf" | sha256sum)" = "$(grep -v '^SleepScreenPath=' "$conf.homecloud" | sha256sum)" ] &&
+            sync && mv -f "$conf.homecloud" "$conf" && sync; then
+            [ -z "$value" ] && rm -f "$picture"
+            changed=yes
+        else
+            rm -f "$conf.homecloud"
+            changed=no
+        fi
+        start_ui
+        [ "$changed" = yes ] || { echo "homecloud-link: xochitl.conf did not come out as one changed line, so it stays as it was" >&2; exit 4; }
+        echo "homecloud-link sleep-screen ${value:-reset} $(loaded)$crashed"
         ;;
     restart)
         # the interface restarts, through xovi's start when xovi is there, so the mods load

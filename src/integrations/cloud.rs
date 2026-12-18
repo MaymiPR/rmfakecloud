@@ -151,7 +151,7 @@ async fn token_request(kind: Kind, app: &OAuthApp, form: &[(&str, &str)]) -> Res
     }
     let resp = http().post(urls(kind).token).form(&all).send().await?;
     let status = resp.status();
-    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    let body: Value = super::net::read_capped(resp, super::net::SMALL_REPLY).await.ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
     if !status.is_success() {
         bail!("{}: the provider refused the token request ({status}): {}", kind.provider(), body.get("error_description").or(body.get("error")).unwrap_or(&body));
     }
@@ -271,7 +271,7 @@ fn parse_time(s: Option<&str>) -> DateTime<Utc> {
 /// An answer's body as JSON, or an error naming what was asked and what the provider said.
 async fn json_of(resp: reqwest::Response, what: &str) -> Result<Value> {
     let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
+    let text = super::net::text_capped(resp, super::net::SMALL_REPLY).await?;
     if !status.is_success() {
         bail!("{what}: {status} {}", text.chars().take(300).collect::<String>());
     }
@@ -281,9 +281,9 @@ async fn json_of(resp: reqwest::Response, what: &str) -> Result<Value> {
 async fn bytes_of(resp: reqwest::Response, what: &str) -> Result<Vec<u8>> {
     let status = resp.status();
     if !status.is_success() {
-        bail!("{what}: {status} {}", resp.text().await.unwrap_or_default().chars().take(300).collect::<String>());
+        bail!("{what}: {status} {}", super::net::text_capped(resp, 64 << 10).await.unwrap_or_default().chars().take(300).collect::<String>());
     }
-    Ok(resp.bytes().await?.to_vec())
+    super::net::read_capped(resp, super::net::FILE_REPLY).await
 }
 
 // ---------------------------------------------------------------- Dropbox

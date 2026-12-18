@@ -110,6 +110,7 @@ impl App {
         let hub = Hub::new();
         let obsidian = crate::obsidian::Manager::new(st.clone(), hub.clone(), db.clone());
         let paprika = crate::paprika::Manager::new(st.clone());
+        crate::link::home::set_listed(cfg.home_networks.clone());
         let links = Arc::new(crate::link::Links::new(&cfg.data_dir));
         let mods = crate::mods::Manager::new(&cfg.data_dir, crate::mods::Manager::link_runner(links.clone()));
         Ok(Arc::new(App {
@@ -216,16 +217,6 @@ pub fn file_response(path: &Path, size: Option<u64>, content_type: &str) -> Resp
 
 pub fn bytes_response(data: Vec<u8>, content_type: &str) -> Response {
     ([(header::CONTENT_TYPE, content_type.to_string())], data).into_response()
-}
-
-/// Streams a request body into `path`; the partial file is removed on failure.
-pub async fn body_to_file(body: Body, path: &Path) -> anyhow::Result<u64> {
-    stream_to_file(body.into_data_stream(), path).await
-}
-
-/// The same, and returns the crc32c of what was written as well as its size.
-pub async fn body_to_file_crc(body: Body, path: &Path) -> anyhow::Result<(u64, u32)> {
-    stream_to_file_crc(body.into_data_stream(), path).await
 }
 
 /// Writes a stream of chunks (request body, multipart field) into `path`.

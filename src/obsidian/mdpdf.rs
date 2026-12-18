@@ -1235,7 +1235,8 @@ impl Layout<'_> {
         let loaded = (|| {
             let (path, _) = self.prepared.images.get(index)?;
             let data = self.files.data.get(path)?;
-            let img = image::load_from_memory(data).ok()?;
+            // within the shared limits: a picture that says it is huge is left out, and the note is drawn without it
+            let img = crate::pages::decode_image(data).ok()?;
             let (w0, h0) = (img.width() as f32, img.height() as f32);
             // the reMarkable's screen is 954 pixels wide: more would only make the file larger
             let img = if img.width() > 1400 { img.resize(1400, u32::MAX, image::imageops::FilterType::Triangle) } else { img };
@@ -2081,6 +2082,47 @@ mod tests {
         let small = render(&p, &files, "Trip", "small").unwrap();
         let large = render(&p, &files, "Trip", "large").unwrap();
         assert!(Document::load_mem(&large).unwrap().get_pages().len() >= Document::load_mem(&small).unwrap().get_pages().len());
+    }
+
+    /// An image that says it is huge is refused before it is decoded, and the note becomes a PDF without it.
+    #[test]
+    fn an_oversized_image_is_left_out_of_the_note() {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut c = !0u32;
+            for &b in data {
+                c ^= b as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+                }
+            }
+            !c
+        }
+        let mut good = Vec::new();
+        image::DynamicImage::new_luma8(40, 30).write_to(&mut std::io::Cursor::new(&mut good), image::ImageFormat::Png).unwrap();
+        assert!(crate::pages::decode_image(&good).is_ok());
+        // the same file with its header saying a larger size, its checksum made right again
+        let mut huge = good.clone();
+        huge[16..20].copy_from_slice(&100_000u32.to_be_bytes());
+        huge[20..24].copy_from_slice(&100_000u32.to_be_bytes());
+        let crc = crc32(&huge[12..29]);
+        huge[29..33].copy_from_slice(&crc.to_be_bytes());
+        assert!(matches!(crate::pages::decode_image(&huge), Err(image::ImageError::Limits(_))));
+
+        let images = |pdf: &[u8]| Document::load_mem(pdf).unwrap().objects.values().filter(|o| o.as_stream().is_ok_and(|s| s.dict.get(b"Subtype").and_then(|t| t.as_name()).is_ok_and(|n| n == b"Image"))).count();
+        let md = "Before the picture.\n\n![[pic.png]]\n\nAfter the picture.";
+        let paths = vec!["Notes/Trip.md".to_string(), "Media/pic.png".to_string()];
+        let render_with = |picture: &[u8]| {
+            let mut data = HashMap::new();
+            data.insert("Media/pic.png".to_string(), picture.to_vec());
+            let files = Files { paths: &paths, data: &data };
+            render(&prepare(md, &files, "Notes"), &files, "Trip", "medium").unwrap()
+        };
+        assert!(images(&render_with(&good)) >= 1, "a picture within the limits is drawn");
+        let pdf = render_with(&huge);
+        assert_eq!(images(&pdf), 0, "the oversized picture is left out");
+        let doc = Document::load_mem(&pdf).unwrap();
+        let text: String = doc.get_pages().values().map(|id| String::from_utf8_lossy(&doc.get_page_content(*id)).into_owned()).collect();
+        assert!(text.contains(&win_ansi("Before")) && text.contains(&win_ansi("After")), "the note's text is all there");
     }
 
     /// RM_MDPDF_OUT=<file>: writes the rich test note as a PDF to look at.
