@@ -682,6 +682,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - Integrations with an address (WebDAV, FTP, a NAS, a webhook, a calendar) reach this server's own network only for
   an administrator's account or a host `RM_OUTBOUND_ALLOW` names; each redirect is checked and a request has a total
   time limit.
+- **Share a copy** is for administrators, and for every account when `RM_SHARING` is `all`; the list of accounts to
+  share with is shown only to those who may share.
 - An uploaded blob must hold what its name says, and a stored blob that does is kept.
 
 ## 1.1.0 (2026-12-12)
