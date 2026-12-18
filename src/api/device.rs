@@ -47,7 +47,7 @@ pub fn routes() -> Router<S> {
         // the tablet's own handwriting search (ddvk/rmfakecloud issue 518)
         .route("/search/v1/settings", get(search_settings))
         .route("/search/v1/delta", get(search_delta))
-        .route("/search/v1/error", post(search_error))
+        .route("/search/v1/error", post(search_error).layer(axum::extract::DefaultBodyLimit::max(SEARCH_ERROR_BODY)))
         .route("/search/v1/{entry}/{page}", get(search_page))
         // telemetry is accepted and dropped; at debug level its events are logged, to see what the tablet does
         .route("/analytics/v2/events", post(analytics))
@@ -975,9 +975,12 @@ async fn search_page(State(app): State<S>, d: Device, Path((entry, page)): Path<
     }
 }
 
+/// The largest report of a page the tablet could not take; a real one is a short JSON object.
+const SEARCH_ERROR_BODY: usize = 64 << 10;
+
 /// The tablet reports a page it could not take: logged, to fix the server.
-async fn search_error(body: Bytes) -> StatusCode {
-    tracing::warn!("the reMarkable could not take a page of the search index: {}", analytics_summary(&body));
+async fn search_error(d: Device, body: Bytes) -> StatusCode {
+    tracing::warn!("a reMarkable of {} could not take a page of the search index: {}", d.uid, analytics_summary(&body));
     StatusCode::OK
 }
 
@@ -990,10 +993,11 @@ async fn analytics(body: Bytes) -> Response {
     (StatusCode::CREATED, Json(json!({"message": "Success"}))).into_response()
 }
 
-/// The events of an analytics upload on one line, cut at 4000 characters.
+/// The events of an analytics upload on one line, cut at 4000 characters, with no control or direction character
+/// (a `?` stands in for each), so what a client sends can not change how the log reads.
 fn analytics_summary(body: &[u8]) -> String {
     let text = match serde_json::from_slice::<Value>(body) {
-        Ok(v) => v.to_string(),
+        Ok(v) => v.to_string().chars().map(|c| if c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}') { '?' } else { c }).collect::<String>(),
         Err(_) => format!("{} bytes that are not json", body.len()),
     };
     match text.char_indices().nth(4000) {
@@ -1582,6 +1586,39 @@ mod tests {
         assert!(std::fs::read_to_string(app.st.user_path("u").unwrap().join(".crc32c")).unwrap().contains(&id));
         store_upload(&app, "u", &"cd".repeat(32), &HeaderMap::new(), Body::from("more"), 0).await.unwrap();
         drop(dir);
+    }
+
+    /// A report of a page the tablet could not take needs the tablet's token, has a cap, and is logged without
+    /// control or direction characters.
+    #[tokio::test]
+    async fn a_search_error_report_is_the_tablet_s_and_small() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        app.st.update_user(&crate::user::User::new("u", "CHANGE_ME").unwrap()).unwrap();
+        let claims = crate::auth::UserClaims {
+            profile: crate::auth::Auth0Profile { user_id: "auth0|u".into(), ..Default::default() },
+            device_id: "d".into(),
+            version: crate::auth::TOKEN_VERSION,
+            scopes: "sync:tortoise".into(),
+            ..Default::default()
+        };
+        let token = crate::auth::sign(&claims, &app.cfg.jwt_secret_key).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/search/v1/error", listener.local_addr().unwrap());
+        let router = super::super::router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        let report = br#"{"error":"test"}"#.to_vec();
+        assert_eq!(http.post(&url).body(report.clone()).send().await.unwrap().status(), 401);
+        assert_eq!(http.post(&url).bearer_auth(&token).body(report).send().await.unwrap().status(), 200);
+        let big = format!(r#"{{"error":"{}"}}"#, "x".repeat(SEARCH_ERROR_BODY));
+        assert!(http.post(&url).bearer_auth(&token).body(big).send().await.map_or(true, |r| r.status() == 413));
+        // escapes in the JSON: a terminal sequence, a direction override, a next-line character
+        let line = analytics_summary(br#"{"error":"a\u001b[2Jb\u202ec\u0085d"}"#);
+        assert!(!line.chars().any(|c| c.is_control() || c == '\u{202e}'), "{line:?}");
+        assert!(line.contains(r"a\u001b[2Jb?c?d"), "{line:?}");
     }
 
     #[test]
