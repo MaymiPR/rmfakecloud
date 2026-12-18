@@ -242,6 +242,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Improved
 
+- **First start:** the setup code for the first account goes to the server's standard error whatever `LOG_LEVEL` is,
+  and never into the log file.
 - **Signing in to the web ui:** the page keeps who signed in, never the session token, which stays in the HttpOnly
   cookie. Scripts that sign in without asking for JSON still get the token, as before.
 - **Client addresses behind a proxy:** a forwarded address is taken only from a trusted proxy (`RM_TRUSTED_PROXIES`,

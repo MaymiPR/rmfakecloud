@@ -75,7 +75,8 @@ impl App {
         let no_users = no_accounts(&cfg.data_dir.join(crate::storage::USER_DIR));
         let setup_code = new_setup_code();
         if no_users {
-            tracing::warn!("No account yet: create the first one, the administrator, on the sign-in page with the setup code {setup_code}");
+            // straight to stderr, so no log level hides it; once there is an account it is never written again
+            eprintln!("No account yet: create the first one, the administrator, on the sign-in page with the setup code {setup_code}");
         }
         let db = Arc::new(crate::db::Db::open(&cfg.data_dir.join("rmfakecloud.db"))?);
         let events = crate::events::Events::new(db.clone(), std::env::var("RM_NATS_URL").ok());
