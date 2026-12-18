@@ -158,6 +158,55 @@ fn info_of(app: &S, device: &str, i: &LinkInfo) -> Value {
     v
 }
 
+/// What needs the admin on each of their own paired tablets, from what the server holds about it: nothing is asked of
+/// a tablet here. Each comes with the one action that fixes it, named as `/tablets/{device}/actions/{action}` names
+/// it (`relink` has its own route).
+pub(crate) fn tablet_needs(app: &S, uid: &str) -> Vec<Value> {
+    let Ok(devices) = app.db.devices(uid) else { return Vec::new() };
+    let account = app.db.account_key(uid).unwrap_or_default();
+    let mut out = Vec::new();
+    for d in devices {
+        let (Some(device), name) = (d["id"].as_str(), d["description"].as_str().unwrap_or("")) else { continue };
+        let Some(i) = app.links.info(device).filter(|i| i.linked) else { continue };
+        let who = if name.is_empty() { crate::product::name("remarkable", device, &i.board) } else { name.to_string() };
+        let mut need = |kind: &str, title: String, why: String, fix: Value| {
+            out.push(json!({"id": format!("{kind}:{device}"), "who": who, "kind": kind, "title": title, "why": why, "fix": fix, "tabletId": device}));
+        };
+        if last_reach(device).as_str() == Some("relink") {
+            need("relink", "Another device answers at its address".into(), "The tablet was reset, or its address went to another device. Nothing was sent.".into(),
+                json!({"action": "relink", "label": "Link again"}));
+            // what else the server holds about it may be another device's: the link first
+            continue;
+        }
+        let left = super::redo_left(&i);
+        if !left.is_empty() {
+            let to = if i.version.is_empty() { "new software".to_string() } else { i.version.clone() };
+            need("software", "Stopped syncing after its software update".into(), format!("Its update to {to} removed the link to this server. Reconnect sets it up again."),
+                json!({"action": "reapply", "label": "Reconnect", "args": {"left": left}}));
+        }
+        if let Value::Object(configs) = configs_json(app, &i) {
+            for (client, what) in [("rmobsidian", "The Obsidian menu"), ("rmpaprika", "Paprika")] {
+                let why = match configs.get(client).and_then(|c| c["state"].as_str()) {
+                    Some("refused") => "The server made a new key; the tablet still has the old one.",
+                    Some("address") => "The tablet has another address for this server.",
+                    _ => continue,
+                };
+                let fix = if i.dispatcher >= CURRENT_DISPATCHER {
+                    json!({"action": "repair-config", "label": "Repair", "args": {"client": client}})
+                } else {
+                    json!({"href": format!("/devices/{device}"), "label": "Open"})
+                };
+                out.push(json!({"id": format!("repair:{device}:{client}"), "who": who, "kind": "repair", "title": format!("{what} stopped working on the tablet"), "why": why, "fix": fix, "tabletId": device}));
+            }
+        }
+        if let Some(error) = app.links.backup_failed(device, &account) {
+            let why = if error.is_empty() { "Your backups before it are kept.".to_string() } else { format!("{error} Your backups before it are kept.") };
+            out.push(json!({"id": format!("backup:{device}"), "who": who, "kind": "backup", "title": "The last backup did not finish", "why": why, "fix": {"action": "backup", "label": "Back up now"}, "tabletId": device}));
+        }
+    }
+    out
+}
+
 /// The software changed since the cloud patches and proxy were set up: from, to, and what waits; null when nothing does.
 fn software_changed_json(i: &LinkInfo) -> Value {
     let left = super::redo_left(i);

@@ -831,6 +831,21 @@ pub fn make_token(app: &S, uid: &str) -> Option<(String, String)> {
 
 /// The sha256 of the token rMObsidian's menu entry must send, for the tablet link's check of its config.qml; None
 /// when Obsidian is not set up or has no token.
+/// What waits for the account's choice in its Obsidian sync, as the sync last left it: the notes changed in both
+/// places, and how many removals wait for an OK. Nothing is read from the vault here.
+pub fn waits_for_owner(app: &S, uid: &str) -> (Vec<String>, usize) {
+    let Some(r) = app.obsidian.runner(uid) else { return (Vec::new(), 0) };
+    // the engine is busy during a pass: then its last status says it
+    if let Ok(g) = r.engine.try_lock() {
+        if let Some(e) = g.as_ref() {
+            return (e.state.conflicts.iter().map(|c| c.note.clone()).collect(), e.state.waiting.as_ref().map_or(0, |w| w.count));
+        }
+    }
+    let status = r.status.lock().unwrap().clone();
+    let notes = status["conflicts"].as_array().map(|l| l.iter().filter_map(|c| c["note"].as_str().map(String::from)).collect()).unwrap_or_default();
+    (notes, status["waiting"]["count"].as_u64().unwrap_or(0) as usize)
+}
+
 pub fn token_sum(app: &S, uid: &str) -> Option<String> {
     app.obsidian.config(uid).map(|c| c.token_sha256).filter(|s| !s.is_empty())
 }

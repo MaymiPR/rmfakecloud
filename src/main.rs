@@ -15,6 +15,7 @@ mod product;
 mod logging;
 mod listen;
 mod mqtt;
+mod needs;
 mod notes;
 mod obsidian;
 mod pages;
