@@ -249,6 +249,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   32 bytes, and says how to make one; the Helm chart needs a key too. Without `JWT_SECRET_KEY`, the server makes a key
   once and keeps it in `jwt.key` in the data folder, and never writes it to the log. A server that ran without the
   key signs everybody out once more after this update, then keeps its logins across restarts.
+- **The first account** is created with a one-time setup code that the server writes to its log at the start, and
+  the Compose example publishes port 3000 on the machine itself only, for a reverse proxy beside it.
 
 - **Device page:** Status first, then Model and Device id side by side; the Paired row is gone.
 - **Page templates:** one line points to **Fetch templates** on a linked tablet's page instead of a command; the

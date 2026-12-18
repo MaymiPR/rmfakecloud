@@ -92,6 +92,9 @@ struct LoginForm {
     /// creating the first account: its e-mail address, the sender of what the tablet e-mails (optional)
     #[serde(default)]
     address: String,
+    /// creating the first account: the one-time code the server printed in its log
+    #[serde(default)]
+    setup_code: String,
 }
 
 async fn register(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
@@ -118,7 +121,7 @@ async fn register(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAdd
 
 /// Whether the server has no account yet: the sign-in page then asks for the first one, its administrator.
 async fn setup(State(app): State<S>) -> Response {
-    Json(json!({ "needs_account": app.create_first_user.load(Ordering::SeqCst) })).into_response()
+    Json(json!({ "needs_account": app.create_first_user.load(Ordering::SeqCst), "needs_code": true })).into_response()
 }
 
 async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
@@ -128,6 +131,11 @@ async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
     let address = form.address.trim().to_string();
     if !address.is_empty() && crate::email::parse_address(&address).is_err() {
         return bad_req("email is not a valid address");
+    }
+    // the first account only with the code from the server's log: whoever reaches the port first does not own it
+    if app.cfg.first_account_needs_code && app.create_first_user.load(Ordering::SeqCst) && !crate::api::setup_code_matches(&form.setup_code, &app.setup_code) {
+        tracing::warn!("[ui] the first account needs the setup code from the log, login failed ip: {ip}");
+        return err_json(StatusCode::FORBIDDEN, "setup code");
     }
     if app.create_first_user.compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
         tracing::info!("Creating an admin user");
@@ -1002,6 +1010,51 @@ async fn screenshare_delete_room(State(app): State<S>, web: Web, Path(_room): Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first account is made only with the setup code from the log, once.
+    #[tokio::test]
+    async fn the_first_account_needs_the_setup_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        cfg.first_account_needs_code = true;
+        let app = crate::api::App::new(std::sync::Arc::new(cfg)).unwrap();
+        let addr: SocketAddr = "192.0.2.9:4000".parse().unwrap();
+        let try_login = |body: Value| login(State(app.clone()), ConnectInfo(addr), HeaderMap::new(), Bytes::from(serde_json::to_vec(&body).unwrap()));
+        let needs = |app: &crate::api::S| app.create_first_user.load(Ordering::SeqCst);
+        assert_eq!(try_login(json!({"email": "intruder", "password": "x"})).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(try_login(json!({"email": "intruder", "password": "x", "setup_code": "AAAA-BBBB-CCCC"})).await.status(), StatusCode::FORBIDDEN);
+        assert!(needs(&app) && app.st.get_user("intruder").is_err(), "a refused attempt makes no account");
+        // the code as the log shows it, typed in lower case without dashes
+        let typed = app.setup_code.replace('-', "").to_lowercase();
+        assert_eq!(try_login(json!({"email": "owner", "password": "pw", "setup_code": typed})).await.status(), StatusCode::OK);
+        assert!(!needs(&app) && app.st.get_user("owner").unwrap().is_admin);
+        // once made, the code opens nothing more
+        let again = try_login(json!({"email": "second", "password": "pw", "setup_code": app.setup_code.clone()})).await;
+        assert_eq!(again.status(), StatusCode::UNAUTHORIZED);
+        assert!(app.st.get_user("second").is_err());
+    }
+
+    /// A server whose account folders exist but do not parse does not offer the first account again.
+    #[test]
+    fn the_first_account_window_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let users = dir.path().join("users");
+        assert!(crate::api::no_accounts(&users), "no users folder yet");
+        std::fs::create_dir_all(&users).unwrap();
+        assert!(crate::api::no_accounts(&users), "an empty users folder");
+        std::fs::create_dir_all(users.join("owner")).unwrap();
+        std::fs::write(users.join("owner").join(".userprofile"), "not a profile").unwrap();
+        assert!(!crate::api::no_accounts(&users), "an account folder counts even when its profile does not parse");
+    }
+
+    #[test]
+    fn a_setup_code_is_compared_as_typed() {
+        assert!(crate::api::setup_code_matches(" abcd efgh-jkLM ", "ABCD-EFGH-JKLM"));
+        assert!(!crate::api::setup_code_matches("ABCD-EFGH-JKLN", "ABCD-EFGH-JKLM"));
+        assert!(!crate::api::setup_code_matches("ABCD-EFGH", "ABCD-EFGH-JKLM"));
+        assert!(!crate::api::setup_code_matches("", ""));
+    }
 
     fn doc(id: &str, name: &str, typ: &str, parent: &str) -> InternalDoc {
         InternalDoc { id: id.into(), last_modified: zero_time(), typ: typ.into(), file_type: "pdf".into(), name: name.into(), parent: parent.into(), size: 1 }
