@@ -232,8 +232,12 @@ It stops the interface itself first: when it crashed on its way out, its unit is
 it is started as usual, and the action says so rather than failing. When the units cannot be masked, nothing
 restarts.
 
-One action runs on a tablet at a time: another one asked meanwhile is refused at once, and the page's link buttons
-wait while one runs. The tablet holds to this too, whichever server asks (dispatcher 33): every action that writes or
+One action runs on a tablet at a time: another one asked meanwhile is refused, and the refusal names what holds the
+tablet ("a backup runs on this tablet now"); the page's link buttons wait while one runs. A read of the tablet (Check
+link, the slots) holds it only briefly: a press made during one waits up to 30 seconds for it to end instead of being
+refused, the slots are read beside whatever holds the tablet, and the page's own reads answer what is known, with what
+holds the tablet, instead of a refusal. A read that does not end lets go of the tablet after 30 seconds (Check link
+after 60), and the log says which read it was. The tablet holds to this too, whichever server asks (dispatcher 33): every action that writes or
 stops the interface first takes `/run/homecloud-link.lock`, noted like the guard, and a second one exits 5 with nothing
 changed. A lock whose run is gone is taken over by renaming a fresh lock onto it and reading it back (dispatcher
 41), so of two runs that take it over at once only one goes on. Reads run beside it. When the tablet restarts in the middle of an action, the action says so, and the server checks
@@ -347,6 +351,13 @@ button. Nothing runs by itself. Its press, once confirmed, reinstalls the patche
 whose installer restarts the interface and so loads them; without the proxy, the interface restarts on its own step.
 The line stays until both are set up again, by it or by their own buttons, and goes when the tablet is back on the
 version it came from. A proxy that rmfakecloud-proxy-rs runs is left to its own repair.
+
+A restart into the other slot is the same on the same software: that slot's system has none of the cloud connection.
+Check link reads the running slot (`os-state`), and **Reboot** on the OS tab notes the slot it restarts into at once.
+**Cloud** then shows **Restarted into slot A** (or B), with one **Reconnect** button: it reinstalls the patches, then
+re-enables the system partition mods when the tablet has Vellum (Tailscale is one of them), then re-applies the cloud
+proxy. **Restart** alone brings the mods back, not the hosts entries, the proxy and its certificate. The line goes
+once they are set up again, or when the tablet runs from the slot it came from.
 
 ## Convert
 
@@ -482,7 +493,8 @@ developer mode, and with the tablet's own host key. So the server's key and its 
 
 The server reaches the tablet there with its key and the pinned host key before it keeps the address, and from then
 on tries it whenever the tablet's own address does not answer. A Tailscale address is taken on port 2222 only.
-`tailnet-ssh off` removes the hook and stops the unit, and the server forgets the address.
+Until Tailscale is up, as on a slot whose Vellum packages wait for Re-enable, the unit waits for it without failing
+(dispatcher 73). `tailnet-ssh off` removes the hook and stops the unit, and the server forgets the address.
 
 Over Tailscale has not yet run on a real tablet, only on a stand-in.
 
@@ -495,7 +507,8 @@ does not boot next asks to switch to it. Below them are reMarkable's versions fo
 press, and once a new slot waits, **Reboot** restarts the tablet as a press of its own. Nothing else restarts it.
 
 - `os-state` reads the software, the running slot, the slot the next restart boots, whether an installed update
-  waits (`swu_status`), and an install's state.
+  waits (`swu_status`), an install's state, and the tablet's battery and whether it charges (dispatcher 73), which
+  the OS tab shows next to Install.
 - `os-check N` checks the slot that is not running: `e2fsck -fn` and a read-only mount (`ro,noload`, so no journal
   is replayed) under `/run` that reads the version it holds. A slot that is mounted, or that `fuser` finds held,
   is neither installed into nor switched to, and without `fuser` neither happens.
@@ -515,7 +528,8 @@ press, and once a new slot waits, **Reboot** restarts the tablet as a press of i
   It resets the slot's error count, runs `mmc bootpart enable`, and reads the next boot back.
 - `os-install SIZE SHA256` takes a reMarkable image (`remarkable-production-image-<version>-<model>-public.swu`, for
   the tablet's model, 3.22 or later) on the input. It checks first: no update waits, the other slot is free, the
-  battery is at 50% or more, the updater's arguments (`/usr/lib/swupdate/conf.d/09-swupdate-args`) name the key that
+  tablet's own battery (the supply of type `Battery`, not the pen's) is at 50% or more, or at 20% or more while a
+  charger is online, and its level is read, the updater's arguments (`/usr/lib/swupdate/conf.d/09-swupdate-args`) name the key that
   checks an image's signature with `-k` (dispatcher 64), and there is room in `/home`. Once the image is whole it runs the tablet's own updater,
   which checks reMarkable's signature, as a unit of its own (`homecloud-swupdate`), so a dropped link does not stop
   it, and there is no cancel. Once installed, the image boots at the next restart, whatever causes it, and that
@@ -544,8 +558,8 @@ press, and once a new slot waits, **Reboot** restarts the tablet as a press of i
   `systemctl reboot` only into a slot `os-switch` would boot. The slot must be the one that is not running, and a
   new slot must wait (`swu_status` is 1, or the next boot is not the running slot). Its last install must not have
   failed, and its filesystem must pass the check. It must hold 3.22 or later, and still hold the version and boot
-  partition the server saw working. Its boot partition must hold a bootloader, and the battery must be at 50% or
-  more. It runs only on the Paper Pro Move, whose boot partitions were read. It holds the crash guard (see
+  partition the server saw working. Its boot partition must hold a bootloader, and the tablet's own battery must be at 50% or
+  more, or at 20% or more while it charges. It runs only on the Paper Pro Move, whose boot partitions were read. It holds the crash guard (see
   [Actions](#actions)) through the shutdown, as its masks in `/run` go with the restart.
 - What brings the tablet back from a slot that does not start, as read on a Paper Pro Move from its own units and
   scripts (read only):

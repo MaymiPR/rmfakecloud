@@ -81,7 +81,7 @@ fn quiet_gap(failures: u32) -> Duration {
 fn reach(e: &LinkError) -> &'static str {
     match e {
         LinkError::Unreachable | LinkError::Dropped => "unreachable",
-        LinkError::Busy => "busy",
+        LinkError::Busy | LinkError::HeldBy(_) => "busy",
         LinkError::NotLinked | LinkError::KeyRefused | LinkError::NotForced | LinkError::Outdated => "relink",
         // another key answers: only a deliberate Forget this tablet links it from the start
         LinkError::HostKeyChanged => "changed",
@@ -155,6 +155,8 @@ fn info_of(app: &S, device: &str, i: &LinkInfo) -> Value {
     v["tailnet"] = json!(!i.tailnet.is_empty());
     // Keep awake: the owner's switch, and whether the tablet is awake now as the last poke says
     v["keepAwake"] = app.links.keep_awake_state(device);
+    // what holds the tablet now, in a few words ("a backup"); null when nothing does
+    v["heldBy"] = json!(app.links.holder(device));
     v
 }
 
@@ -208,12 +210,14 @@ pub(crate) fn tablet_needs(app: &S, uid: &str) -> Vec<Value> {
 }
 
 /// The software changed since the cloud patches and proxy were set up: from, to, and what waits; null when nothing does.
-fn software_changed_json(i: &LinkInfo) -> Value {
+pub(super) fn software_changed_json(i: &LinkInfo) -> Value {
     let left = super::redo_left(i);
     if left.is_empty() {
         Value::Null
     } else {
-        json!({"from": i.software_from, "to": i.version, "left": left})
+        // a change of slot alone has the same software: "from" is "to", and "slotFrom" says the slot it left
+        json!({"from": if i.software_from.is_empty() { &i.version } else { &i.software_from }, "to": i.version, "left": left,
+            "slot": i.slot.parse::<u32>().ok(), "slotFrom": i.slot_from.parse::<u32>().ok()})
     }
 }
 
@@ -275,7 +279,7 @@ fn failed(e: &LinkError) -> Response {
     let code = match e {
         LinkError::NotLinked => StatusCode::NOT_FOUND,
         LinkError::Unreachable | LinkError::Dropped => StatusCode::BAD_GATEWAY,
-        LinkError::Busy => StatusCode::CONFLICT,
+        LinkError::Busy | LinkError::HeldBy(_) => StatusCode::CONFLICT,
         _ => StatusCode::BAD_REQUEST,
     };
     (code, Json(json!({"error": e.to_string(), "reach": reach(e)}))).into_response()
@@ -506,8 +510,12 @@ async fn check(State(app): State<S>, admin: Admin, Path(device): Path<String>, Q
             }
             Json(info_of(&app, &device, &info)).into_response()
         }
-        // another action holds the tablet: the read waits for the next time
-        Err(LinkError::Busy) => failed(&LinkError::Busy),
+        // another action holds the tablet: the read waits for the next time; a quiet read answers what is known, with
+        // what holds it, rather than a refusal the page would ask again
+        Err(e @ (LinkError::Busy | LinkError::HeldBy(_))) => match app.links.info(&device).filter(|_| q.quiet) {
+            Some(info) => Json(info_of(&app, &device, &info)).into_response(),
+            None => failed(&e),
+        },
         Err(e) => {
             if remember(&device, Err(&e)) || !q.quiet {
                 audit(&admin, "check", &device, &e.to_string());
@@ -870,7 +878,7 @@ async fn os_install(State(app): State<S>, admin: Admin, Path(device): Path<Strin
         return failed(&LinkError::Refused("installing an OS image runs only once confirmed on the tablet's page".into()));
     }
     if app.links.downloading(&device) {
-        return failed(&LinkError::Busy);
+        return failed(&LinkError::HeldBy("a software install".into()));
     }
     let (board, running) = app.links.info(&device).map(|i| (i.board, i.version)).unwrap_or_default();
     let Some(version) = super::os::image_version(&q.name, &board) else {
@@ -894,6 +902,7 @@ async fn os_install(State(app): State<S>, admin: Admin, Path(device): Path<Strin
     }
     // the install job owns the image from here
     part.keep();
+    app.links.reads_done(&device).await;
     match app.links.os_install_start(&device, &q.name, upload, downgrade) {
         Ok(version) => (StatusCode::ACCEPTED, Json(json!({"version": version}))).into_response(),
         Err(e) => failed(&e),
