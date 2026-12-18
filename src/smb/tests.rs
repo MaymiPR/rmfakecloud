@@ -31,7 +31,7 @@ async fn nas(mode: Mode, root: &std::path::Path) -> FakeSmb {
 }
 
 fn source(fake: &FakeSmb, share: &str, folder: &str, password: &str) -> Source {
-    Source::new(&fake.addr.to_string(), share, folder, USER, password).unwrap().with_limits(quick())
+    Source::new(&fake.addr.to_string(), share, folder, USER, password).unwrap().with_reach(crate::integrations::net::Reach::ANY).with_limits(quick())
 }
 
 fn names(list: &[DirEntry]) -> Vec<(String, bool)> {
@@ -126,7 +126,7 @@ async fn a_closed_port_is_told_from_a_silent_nas() {
     let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = closed.local_addr().unwrap();
     drop(closed);
-    let s = Source::new(&addr.to_string(), "books", "", USER, PASSWORD).unwrap().with_limits(quick());
+    let s = Source::new(&addr.to_string(), "books", "", USER, PASSWORD).unwrap().with_reach(crate::integrations::net::Reach::ANY).with_limits(quick());
     let f = s.read_dir("/").await.unwrap_err();
     assert_eq!(f, Failure::Refused(addr.to_string()));
     assert!(f.to_string().contains("Switch on file sharing (SMB)"), "{f}");
@@ -141,7 +141,7 @@ async fn every_refusal_says_what_to_do() {
     let http = nas(Mode::NotSmb, d.path()).await;
     assert_eq!(source(&http, "books", "docs", PASSWORD).read_dir("/").await.unwrap_err(), Failure::NotSmb(at(&http)));
     let ok = nas(Mode::Smb2, d.path()).await;
-    let guest = Source::new(&at(&ok), "books", "docs", "", "").unwrap().with_limits(quick());
+    let guest = Source::new(&at(&ok), "books", "docs", "", "").unwrap().with_reach(crate::integrations::net::Reach::ANY).with_limits(quick());
     assert_eq!(guest.read_dir("/").await.unwrap_err(), Failure::GuestRefused);
     // the words the owner reads
     let said: Vec<String> = [Failure::Login, Failure::ShareMissing("films".into()), Failure::Smb1Only, Failure::NoAnswer("192.0.2.10".into()), Failure::FolderMissing("/nothing".into())]
@@ -186,7 +186,7 @@ async fn a_large_file_comes_whole_and_a_too_large_one_is_refused() {
     let got = source(&fake, "books", "", PASSWORD).download("/scan.pdf").await.unwrap();
     assert!(got == data, "20 MB read back the same");
     let small = Limits { max_file: 1024 * 1024, ..quick() };
-    let s = Source::new(&fake.addr.to_string(), "books", "", USER, PASSWORD).unwrap().with_limits(small);
+    let s = Source::new(&fake.addr.to_string(), "books", "", USER, PASSWORD).unwrap().with_reach(crate::integrations::net::Reach::ANY).with_limits(small);
     assert_eq!(s.download("/scan.pdf").await, Err(Failure::TooBig));
 }
 

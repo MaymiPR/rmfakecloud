@@ -3,6 +3,7 @@
 
 pub mod cloud;
 pub mod ics;
+pub mod net;
 
 use crate::user::{IntegrationConfig, User};
 use anyhow::{anyhow, bail, Result};
@@ -298,7 +299,7 @@ pub enum Download {
 pub enum StorageProvider {
     LocalFs { root: PathBuf },
     WebDav(WebDav),
-    Ftp(IntegrationConfig),
+    Ftp(IntegrationConfig, net::Reach),
     Cloud(cloud::CloudDrive),
     Vault { obsidian: std::sync::Arc<crate::obsidian::Manager>, uid: String },
     /// a folder on a NAS, read only; `id` is the integration's, for its status mark
@@ -307,12 +308,13 @@ pub enum StorageProvider {
 
 pub fn storage_provider(user: &User, id: &str, obsidian: &std::sync::Arc<crate::obsidian::Manager>) -> Result<StorageProvider> {
     let cfg = find(user, id)?;
+    let reach = net::Reach::of(user);
     Ok(match cfg.provider.as_str() {
         OBSIDIAN_FILES => StorageProvider::Vault { obsidian: obsidian.clone(), uid: user.id.clone() },
         LOCALFS => StorageProvider::LocalFs { root: PathBuf::from(&cfg.path) },
-        WEBDAV => StorageProvider::WebDav(WebDav::new(cfg)?),
-        FTP => StorageProvider::Ftp(cfg.clone()),
-        SMB => StorageProvider::Smb { source: crate::smb::Source::from_config(cfg)?, id: cfg.id.clone() },
+        WEBDAV => StorageProvider::WebDav(WebDav::new(cfg, reach)?),
+        FTP => StorageProvider::Ftp(cfg.clone(), reach),
+        SMB => StorageProvider::Smb { source: crate::smb::Source::from_config(cfg)?.with_reach(reach), id: cfg.id.clone() },
         DROPBOX | GOOGLE | ONEDRIVE => StorageProvider::Cloud(cloud::CloudDrive {
             kind: cloud::Kind::of(&cfg.provider).expect("a cloud provider"),
             uid: user.id.clone(),
@@ -353,7 +355,8 @@ impl StorageProvider {
         match self {
             StorageProvider::LocalFs { root } => local_read_dir(&local_path(root, path)),
             StorageProvider::WebDav(w) => w.read_dir(path).await,
-            StorageProvider::Ftp(cfg) => {
+            StorageProvider::Ftp(cfg, reach) => {
+                ftp::check(cfg, *reach).await?;
                 let (cfg, path) = (cfg.clone(), path.to_string());
                 tokio::task::spawn_blocking(move || ftp::read_dir(&cfg, &path)).await?
             }
@@ -376,7 +379,7 @@ impl StorageProvider {
         let root_name = match self {
             StorageProvider::LocalFs { .. } => "LocalFS root",
             StorageProvider::WebDav(_) => "WebDav root",
-            StorageProvider::Ftp(_) => "FTP root",
+            StorageProvider::Ftp(..) => "FTP root",
             StorageProvider::Vault { .. } => "Obsidian",
             StorageProvider::Smb { .. } => "NAS",
             StorageProvider::Cloud(c) => match c.kind {
@@ -416,7 +419,8 @@ impl StorageProvider {
                 Ok(Download::File(p, size))
             }
             StorageProvider::WebDav(w) => w.download(&path).await,
-            StorageProvider::Ftp(cfg) => {
+            StorageProvider::Ftp(cfg, reach) => {
+                ftp::check(cfg, *reach).await?;
                 let cfg = cfg.clone();
                 Ok(Download::Bytes(tokio::task::spawn_blocking(move || ftp::download(&cfg, &path)).await??))
             }
@@ -450,7 +454,8 @@ impl StorageProvider {
         match self {
             StorageProvider::LocalFs { root } => crate::storage::write_atomic(&local_path(root, &target), &data)?,
             StorageProvider::WebDav(w) => w.upload(&target, data).await?,
-            StorageProvider::Ftp(cfg) => {
+            StorageProvider::Ftp(cfg, reach) => {
+                ftp::check(cfg, *reach).await?;
                 let (cfg, t) = (cfg.clone(), target.clone());
                 tokio::task::spawn_blocking(move || ftp::upload(&cfg, &t, data)).await??
             }
@@ -496,12 +501,13 @@ fn http_client(insecure: bool) -> Result<reqwest::Client> {
 }
 
 impl WebDav {
-    pub(crate) fn new(cfg: &IntegrationConfig) -> Result<Self> {
+    pub(crate) fn new(cfg: &IntegrationConfig, reach: net::Reach) -> Result<Self> {
+        net::check_url(&cfg.address, reach)?;
         Ok(WebDav {
             base: cfg.address.trim_end_matches('/').to_string(),
             username: cfg.username.clone(),
             password: cfg.password.clone(),
-            client: http_client(cfg.insecure)?,
+            client: net::client(cfg.insecure, reach, Duration::from_secs(600))?,
         })
     }
 
@@ -621,6 +627,13 @@ mod ftp {
         Implicit,
     }
 
+    /// Refuses a server in this server's own network for an account that may not reach it.
+    pub async fn check(cfg: &IntegrationConfig, reach: super::net::Reach) -> Result<()> {
+        let (_, addr, host) = target(cfg);
+        let port = addr.rsplit_once(':').and_then(|(_, p)| p.parse().ok()).unwrap_or(21);
+        super::net::resolve(&host, port, reach).await.map(|_| ())
+    }
+
     fn target(cfg: &IntegrationConfig) -> (Mode, String, String) {
         let (mode, rest) = if let Some(r) = cfg.address.strip_prefix("ftps://") {
             (Mode::Implicit, r)
@@ -694,6 +707,8 @@ mod ftp {
                     let mut $ftp = FtpStream::connect(&addr)?;
                     $ftp.get_ref().set_read_timeout(Some(TIMEOUT))?;
                     $ftp.get_ref().set_write_timeout(Some(TIMEOUT))?;
+                    // passive transfers go to the address the session is connected to, never one the server names
+                    $ftp.set_passive_nat_workaround(true);
                     if active {
                         $ftp = $ftp.active_mode(Duration::from_secs(30));
                     }
@@ -710,6 +725,8 @@ mod ftp {
                     };
                     $ftp.get_ref().set_read_timeout(Some(TIMEOUT))?;
                     $ftp.get_ref().set_write_timeout(Some(TIMEOUT))?;
+                    // passive transfers go to the address the session is connected to, never one the server names
+                    $ftp.set_passive_nat_workaround(true);
                     if active {
                         $ftp = $ftp.active_mode(Duration::from_secs(30));
                     }
@@ -757,9 +774,9 @@ mod ftp {
 // ---- webhook (messaging)
 
 /// Sends a page the tablet shared to a messaging integration; returns what the tablet is told (an id).
-pub async fn send_message(cfg: &IntegrationConfig, data_json: String, png: Vec<u8>) -> Result<String> {
+pub async fn send_message(cfg: &IntegrationConfig, reach: net::Reach, data_json: String, png: Vec<u8>) -> Result<String> {
     match cfg.provider.as_str() {
-        WEBHOOK => send_webhook(cfg, data_json, png).await,
+        WEBHOOK => send_webhook(cfg, reach, data_json, png).await,
         SLACK => slack::post(cfg, png, &slack::api()).await,
         _ => bail!("provider {:?} is not a messaging provider", cfg.id),
     }
@@ -817,13 +834,14 @@ pub mod slack {
 }
 
 /// Posts the tablet's screenshot and message data to the configured endpoint; returns the response body.
-pub async fn send_webhook(cfg: &IntegrationConfig, data_json: String, png: Vec<u8>) -> Result<String> {
+pub async fn send_webhook(cfg: &IntegrationConfig, reach: net::Reach, data_json: String, png: Vec<u8>) -> Result<String> {
     if cfg.provider != WEBHOOK {
         bail!("provider {:?} is not a messaging provider", cfg.id);
     }
     let part = reqwest::multipart::Part::bytes(png).file_name("reMarkable.png").mime_str("application/octet-stream")?;
     let form = reqwest::multipart::Form::new().text("data", data_json).part("attachment", part);
-    let resp = http_client(false)?.post(&cfg.endpoint).multipart(form).timeout(Duration::from_secs(60)).send().await?;
+    net::check_url(&cfg.endpoint, reach)?;
+    let resp = net::client(false, reach, Duration::from_secs(60))?.post(&cfg.endpoint).multipart(form).send().await?;
     Ok(resp.text().await?)
 }
 
