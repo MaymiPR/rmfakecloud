@@ -23,7 +23,9 @@ const share = (j) => {
 
 // The Backups row of a tablet's Tools: its documents and settings kept on this server, made on a press, and put back
 // from the list. A backup or a restore runs on its own; the row follows it.
-export default function TabletBackups({ device, name, canRestore, busy }) {
+// `unlinked`: the tablet has no link now. Its backups stay on this server, to download or delete; the row shows only
+// when there are some.
+export default function TabletBackups({ device, name, canRestore, busy, unlinked = false }) {
   const [list, setList] = useState(null);
   const [open, setOpen] = useState(false);
   const running = list?.job && !list.job.ended;
@@ -52,7 +54,7 @@ export default function TabletBackups({ device, name, canRestore, busy }) {
   const readReplaced = () => apiService.tabletReplaced(device).then((r) => { setReplaced(r.replaced || []); setPending(!!r.pending); }).catch(() => setReplaced(null));
   // read once the row has a backup (a put back needs one), and again when one ends
   const kept = (list?.backups?.length || 0) > 0;
-  useEffect(() => { if (kept) readReplaced(); }, [device, running, kept]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (kept && !unlinked) readReplaced(); }, [device, running, kept, unlinked]); // eslint-disable-line react-hooks/exhaustive-deps
   const [finishing, setFinishing] = useState(false);
   const finishPutBack = () => {
     setFinishing(true);
@@ -95,6 +97,7 @@ export default function TabletBackups({ device, name, canRestore, busy }) {
   };
 
   const backups = list?.backups || [];
+  if (unlinked && !backups.length) return null;
   const job = list?.job;
   // the bytes of the step that moves them, while it does
   const moved = running && job.done > 0 && job.done < job.total ? `, ${mb(job.done)} of ${job.kind === "backup" ? "about " : ""}${mb(job.total)}` : "";
@@ -105,6 +108,7 @@ export default function TabletBackups({ device, name, canRestore, busy }) {
         <progress className="job-bar" max="1" value={share(job)} aria-label={job.kind === "backup" ? "Backup progress" : "Put back progress"} />
       </>
     )
+    : unlinked ? `${backups.length} kept, the newest from ${when(backups[0].name)}. Link the tablet to put one back.`
     : loading ? "Loading the backup and checking it…"
     : pending ? "A put back was cut off before it finished."
     : backups.length ? `${backups.length} kept, the newest from ${when(backups[0].name)}.` : "Documents and settings, kept on this server.";
@@ -113,10 +117,10 @@ export default function TabletBackups({ device, name, canRestore, busy }) {
       <StateRow name="Backups" desc={desc}>
         {pending && !running && <button className="btn" disabled={busy || finishing} onClick={finishPutBack}>Finish it</button>}
         {running && job.cancellable && <button className="btn" onClick={cancel}>Cancel</button>}
-        <button className="btn" disabled={busy || running} onClick={backUp}>Back up now</button>
-        <button className="btn" disabled={loading} onClick={() => picker.current?.click()}>Load a backup</button>
-        <input ref={picker} type="file" accept=".tar,application/x-tar" hidden aria-label="Backup file" onChange={(e) => load(e.target.files[0])} />
-        {backups.length > 0 && <button className="btn" onClick={() => { setOpen(true); readReplaced(); }}>Open</button>}
+        {!unlinked && <button className="btn" disabled={busy || running} onClick={backUp}>Back up now</button>}
+        {!unlinked && <button className="btn" disabled={loading} onClick={() => picker.current?.click()}>Load a backup</button>}
+        {!unlinked && <input ref={picker} type="file" accept=".tar,application/x-tar" hidden aria-label="Backup file" onChange={(e) => load(e.target.files[0])} />}
+        {backups.length > 0 && <button className="btn" onClick={() => { setOpen(true); if (!unlinked) readReplaced(); }}>Open</button>}
       </StateRow>
       {open && (
         <Dialog title="Backups" onClose={() => setOpen(false)}
@@ -135,12 +139,12 @@ export default function TabletBackups({ device, name, canRestore, busy }) {
                     a.download = `tablet-${b.name}`;
                     a.click();
                   }}>Download</a>
-                <button type="button" className="btn" disabled={busy || running || !canRestore} onClick={() => putBack(b)}>Put back</button>
+                {!unlinked && <button type="button" className="btn" disabled={busy || running || !canRestore} onClick={() => putBack(b)}>Put back</button>}
                 <button type="button" className="btn quiet" disabled={running} onClick={() => remove(b)}>Delete</button>
               </li>
             ))}
           </ul>
-          {replaced?.length > 0 && (
+          {!unlinked && replaced?.length > 0 && (
             <>
               <p className="sheet-text">Replaced by a put back, kept on the tablet for 30 days.</p>
               <ul className="backup-list">

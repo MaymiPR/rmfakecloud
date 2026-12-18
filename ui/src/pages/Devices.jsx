@@ -838,7 +838,7 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
       .finally(onLinks);
   };
   const unlink = async () => {
-    if (!await confirm({ title: `Unlink ${name}?`, text: "Takes this server's key off the tablet. Syncing goes on.", action: "Unlink", danger: true })) return;
+    if (!await confirm({ title: `Unlink ${name}?`, text: "Takes this server's key off the tablet. Syncing goes on, and its backups stay here.", action: "Unlink", danger: true })) return;
     apiService.unlinkTablet(device.id)
       .then((r) => (r.removedFromTablet ? toast.success("Unlinked") : toast.error("Unlinked here; the tablet was not reachable, so its key stays on it")))
       .catch((e) => toast.error(e.message))
@@ -1039,6 +1039,7 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
                   <button className="btn primary" disabled={busy} onClick={() => setLinking(true)}>Link</button>
                 </StateRow>
               )}
+              {admin && !link?.current && <TabletBackups device={device.id} name={name} busy={busy} unlinked />}
               {admin && link && !link.current && (
                 <PieceRow name="Link software" piece={link.pieces?.dispatcher || { state: "update", pinned: "" }} extra="Then everything below installs from here." busy={busy} onRun={relink} />
               )}

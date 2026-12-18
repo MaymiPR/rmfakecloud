@@ -29,8 +29,10 @@ const providers = {
 // set up once per account, with a page of their own instead of a name and an Edit button
 const own = ["obsidian", "paprika", "mods"];
 
-// A NAS's last check, as a dot and a word: green when it worked, a square when it did not, grey before any.
-function nasState(check) {
+// A NAS's last check, as a dot and a word: green when it worked, a square when it did not, grey while it is checked
+// and before any.
+function nasState(check, checking) {
+  if (checking) return { mood: "off", title: "Checking the connection", word: "checking" };
   if (!check) return { mood: "off", title: "Not checked yet", word: "not checked yet" };
   return check.ok ? { mood: "ok", title: "Works", word: "works" } : { mood: "warn", title: check.message, word: "cannot connect" };
 }
@@ -362,9 +364,21 @@ export default function Integrations() {
   const [ready, setReady] = useState({});
   const location = useLocation();
   const history = useHistory();
-  const load = useCallback(() => {
-    apiService.listintegration().then((l) => setList(l || [])).catch((e) => toast.error(`Could not load the integrations: ${reason(e)}`));
+  // each saved NAS is checked with its saved settings as the list loads (when the page opens and after a save), so
+  // its dot says how it is doing without a press on Test connection
+  const [checking, setChecking] = useState({});
+  const checkNas = useCallback((id) => {
+    const put = (check) => setList((l) => l && l.map((x) => (x.ID === id ? { ...x, Check: check } : x)));
+    setChecking((c) => ({ ...c, [id]: true }));
+    apiService.smbCheck(id).then(put).catch((e) => put({ ok: false, message: reason(e) }))
+      .finally(() => setChecking((c) => { const n = { ...c }; delete n[id]; return n; }));
   }, []);
+  const load = useCallback(() => {
+    apiService.listintegration().then((l) => {
+      setList(l || []);
+      (l || []).filter((i) => i.Provider === "smb").forEach((i) => checkNas(i.ID));
+    }).catch((e) => toast.error(`Could not load the integrations: ${reason(e)}`));
+  }, [checkNas]);
   useEffect(load, [load]);
   const loadObsidian = useCallback(() => {
     apiService.obsidian().then(setObsidian).catch(() => setObsidian(null));
@@ -438,8 +452,9 @@ export default function Integrations() {
             {list.filter((i) => i.Provider !== "obsidianfiles").map((i) => (
               // opens like the rows above: a click on the row, or its name for the keyboard; Remove is inside
               <tr key={i.ID} className="ob-open" onClick={() => setDialog({ integration: i })}>
-                <td><button type="button" className="name-cell" onClick={(e) => { e.stopPropagation(); setDialog({ integration: i }); }}><StatusDot state={i.Provider === "smb" ? nasState(i.Check) : cloud.includes(i.Provider) && !i.Connected ? { mood: "off", title: "Not connected" } : { mood: "ok", title: "On" }} /><Icon name="plug" /><span>{i.Name}</span></button></td>
-                <td className="num">{providers[i.Provider] || i.Provider}{i.Provider === "smb" && `, ${nasState(i.Check).word}`}</td>
+                <td><button type="button" className="name-cell" onClick={(e) => { e.stopPropagation(); setDialog({ integration: i }); }}><StatusDot state={i.Provider === "smb" ? nasState(i.Check, checking[i.ID]) : cloud.includes(i.Provider) && !i.Connected ? { mood: "off", title: "Not connected" } : { mood: "ok", title: "On" }} /><Icon name="plug" /><span>{i.Name}</span></button></td>
+                <td className="num">{providers[i.Provider] || i.Provider}{i.Provider === "smb" && `, ${nasState(i.Check, checking[i.ID]).word}`}
+                  {i.Provider === "smb" && !checking[i.ID] && i.Check && !i.Check.ok && <span className="muted nas-reason">: {i.Check.message}</span>}</td>
                 <td className="row-actions"><Icon name="right" /></td>
               </tr>
             ))}
