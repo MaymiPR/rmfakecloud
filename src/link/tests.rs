@@ -1419,6 +1419,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         .replace("/run/homecloud-vellum", &format!("{root}/run/homecloud-vellum"))
         .replace("\"/proc/", &format!("\"{root}/proc/"))
         .replace("/usr/share/remarkable/templates", &format!("{root}/usr/share/remarkable/templates"))
+        .replace("etc_units=/etc/systemd/system", &format!("etc_units={root}/etc/systemd/system"))
         // a trial watches the interface for a second here, not 15
         .replace("settle_for=15", "settle_for=1");
     std::fs::write(at("link.sh"), dispatcher).unwrap();
@@ -1464,8 +1465,8 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let reset = "systemctl reset-failed xochitl.service\n";
     // the units that reboot the tablet on a crash are masked before the stop, and unmasked once the interface runs
     // with the mods
-    let reload = "systemctl mask --runtime remarkable-fail.service emergency.target\n";
-    let unmask = "systemctl unmask --runtime remarkable-fail.service emergency.target\n";
+    let reload = "systemctl mask --runtime remarkable-fail.service emergency.target rm-emergency.service\n";
+    let unmask = "systemctl unmask --runtime remarkable-fail.service emergency.target rm-emergency.service\n";
     let stop = "systemctl stop xochitl.service guarded\n";
     for _ in 0..5 {
         let (code, said, log) = run("restart", "");
@@ -1473,6 +1474,27 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         assert!(!at("masked").exists());
     }
     assert!(!at("run/homecloud-link.guard").exists(), "the run's own note of its masks goes with them");
+    // emergency.target's own file in /etc, as on the Paper Pro, outranks a runtime mask: it is held off by masking
+    // rm-emergency.service, which it requires; when it requires anything else, or that service's file is in /etc too,
+    // the masks do not hold, and nothing is stopped
+    std::fs::create_dir_all(at("etc/systemd/system")).unwrap();
+    std::fs::write(at("etc/systemd/system/emergency.target"), "[Unit]\nDescription=Emergency Mode\n\nRequires=rm-emergency.service\nAfter=rm-emergency.service\nAllowIsolate=yes\n").unwrap();
+    let (code, said, log) = run("restart", "");
+    assert_eq!((code, said.as_str(), log), (Some(0), "homecloud-link restarted yes", format!("{reload}{stop}{reset}xovi-start guarded\n{unmask}")));
+    for (target, other) in [("Requires=rm-emergency.service other.service\n", None), ("Requires=rm-emergency.service\n", Some("rm-emergency.service")), ("Wants=rm-emergency.service\n", None)] {
+        std::fs::write(at("etc/systemd/system/emergency.target"), format!("[Unit]\n{target}")).unwrap();
+        if let Some(o) = other {
+            std::fs::write(at(&format!("etc/systemd/system/{o}")), "[Service]\n").unwrap();
+        }
+        let _ = std::fs::remove_file(at("log"));
+        let out = Command::new("sh").arg(unix(&at("link.sh"))).arg("rmfakecloud-link-test").env("SSH_ORIGINAL_COMMAND", "restart").stdin(std::process::Stdio::null()).output().unwrap();
+        let log = std::fs::read_to_string(at("log")).unwrap_or_default();
+        assert_eq!(out.status.code(), Some(1), "{target}: {log}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("could not be held off") && !log.contains("systemctl stop") && !log.contains("mask --runtime") && !at("masked").exists(), "{target}: {log}");
+        let _ = std::fs::remove_file(at("etc/systemd/system/rm-emergency.service"));
+        let _ = std::fs::remove_file(at("log"));
+    }
+    std::fs::remove_dir_all(at("etc")).unwrap();
     // a run killed where no trap runs leaves its masks: the next call of any kind clears them before its action, and
     // the guard action says so once
     std::fs::write(at("run/homecloud-link.guard"), "999999").unwrap();
@@ -2170,7 +2192,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!(code, Some(4), "{log}");
     assert_eq!(std::fs::read_to_string(&conf).unwrap(), settings, "put back");
     assert_eq!(log.matches("systemctl stop xochitl.service guarded").count(), 2, "{log}");
-    assert!(log.ends_with("xovi-start guarded\nsystemctl unmask --runtime remarkable-fail.service emergency.target\n") && !at("masked").exists(), "{log}");
+    assert!(log.ends_with("xovi-start guarded\nsystemctl unmask --runtime remarkable-fail.service emergency.target rm-emergency.service\n") && !at("masked").exists(), "{log}");
     assert!(!at("home/root/.config/remarkable/xochitl.conf.homecloud-before").exists());
     // Backup and restore: the documents and settings as a tar, and put back over what is there
     let docs = at("home/root/.local/share/remarkable/xochitl");
