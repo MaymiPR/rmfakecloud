@@ -85,7 +85,9 @@ package says **Not installed**, **Installed**, **Update available** or **Changed
 tablet's software and model, and packages that exclude each other.
 
 The server reads Vellum's package list itself and uses it only when its signature checks out against Vellum's key,
-which is pinned in the server. **Check for updates daily** reads it once a day and **Check now** at once; nothing
+which is pinned in the server, and when it is not older than the list read before. Each plan reads the list again,
+as the tablet does next. The package itself is installed by Vellum on the tablet, which checks it against the keys
+the tablet holds. **Check for updates daily** reads it once a day and **Check now** at once; nothing
 about the tablets is sent. The changes run on the tablet through the link
 ([tablet-link.md](../remarkable/tablet-link.md#vellum)). Removing the package manager leaves the tablets' packages
 as they are.

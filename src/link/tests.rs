@@ -53,6 +53,8 @@ struct State {
     installer_written: bool,
     /// the secret a pasted command left on the tablet, which `proof` gives back once as its sha256
     proof: Option<String>,
+    /// password logins tried
+    passwords: u32,
 }
 
 #[derive(Clone)]
@@ -357,6 +359,7 @@ impl server::Handler for Tablet {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        self.state.lock().unwrap().passwords += 1;
         Ok(if user == "root" && password == PASSWORD { Auth::Accept } else { Auth::reject() })
     }
 
@@ -539,7 +542,41 @@ async fn the_password_is_never_logged() {
     let proof = links.info(DEVICE).unwrap().proof;
     let paste = paste_command(DEVICE, &links.key_line(DEVICE).unwrap(), &proof);
     assert!(paste.contains("HOMECLOUD_LINK") && !paste.contains(typed));
+    // the other keys arrive whole or the old file stays: grep's failure is not passed over
+    assert!(!paste.rsplit("HOMECLOUD_LINK").next().unwrap().contains("|| true") && install_commands(DEVICE, "x").iter().all(|(c, _)| !c.contains("|| true")));
     assert!(proof.len() == 64 && paste.contains(&format!("echo '{proof}' > /home/root/.homecloud/link-proof")), "{paste}");
+}
+
+#[tokio::test]
+async fn link_again_with_a_valid_key_over_a_non_usb_address_succeeds_without_a_password() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let before = state.lock().unwrap().passwords;
+    // Link again over Wi-Fi: the link's own key and the pinned host key, no password
+    let again = links.relink(DEVICE).await.unwrap();
+    assert!(again.linked);
+    assert_eq!(state.lock().unwrap().passwords, before, "no password was tried");
+    // a dispatcher older than 45 cannot take a new one over the key: Outdated, and the command links it once,
+    // without a one-time code, as the host key is pinned already
+    let (old, old_state) = tablet_with(host_key(2), "SSH-2.0-dropbear_2025.89", false, 44).await;
+    links.probe("other", &old).await.unwrap();
+    let mut info = links.info("other").unwrap();
+    info.linked = true;
+    info.proof.clear();
+    links.save("other", &info).unwrap();
+    let key = links.key("other").unwrap().public_key().clone();
+    old_state.lock().unwrap().keys.push(key);
+    assert_eq!(links.relink("other").await.unwrap_err(), LinkError::Outdated);
+    assert_eq!(old_state.lock().unwrap().passwords, 0);
+    // a tablet never linked has nothing to link again with
+    assert_eq!(links.relink("never").await.unwrap_err(), LinkError::NotLinked);
+    // the root password only from this server's own USB network
+    for (ip, usb) in [("10.11.99.2", true), ("10.11.99.7", true), ("10.11.99.8", false), ("192.168.1.2", false), ("10.11.98.1", false)] {
+        assert_eq!(super::usb_local(ip.parse().unwrap()), usb, "{ip}");
+    }
 }
 
 #[tokio::test]
@@ -1282,10 +1319,19 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     // the masks of a run still going stay: the same pid, in this boot, started at the same time
     std::fs::create_dir_all(at("proc/sys/kernel/random")).unwrap();
     std::fs::write(at("proc/sys/kernel/random/boot_id"), "boot-1\n").unwrap();
-    let going = Command::new("sh").args(["-c", "sleep 60 >/dev/null 2>&1 & echo $!"]).output().unwrap();
-    let pid = String::from_utf8_lossy(&going.stdout).trim().to_string();
-    let started = Command::new("sh").args(["-c", &format!("sed 's/.*) //' /proc/{pid}/stat | cut -d' ' -f20")]).output().unwrap();
-    let started = String::from_utf8_lossy(&started.stdout).trim().to_string();
+    // a shell that notes its own pid and start time, as the dispatcher's me() does, and goes on: not a process left
+    // behind by a shell's `&` (BusyBox's sh gave $! of one whose /proc entry was gone by the time it was read)
+    let noted = at("going");
+    let mut going = Command::new("sh")
+        .arg("-c")
+        .arg(format!("echo \"$$ $(sed 's/.*) //' /proc/$$/stat | cut -d' ' -f20)\" > \"{}\"; sleep 60; true", noted.display()))
+        .spawn()
+        .unwrap();
+    while std::fs::read_to_string(&noted).map_or(true, |s| s.trim().split(' ').count() < 2) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let said = std::fs::read_to_string(&noted).unwrap();
+    let (pid, started) = said.trim().split_once(' ').map(|(p, s)| (p.to_string(), s.to_string())).unwrap();
     assert!(!started.is_empty());
     let run_note = format!("{pid} boot-1 {started}\n");
     std::fs::write(at("run/homecloud-link.guard"), &run_note).unwrap();
@@ -1311,7 +1357,8 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert!(!at("run/homecloud-link.lock").exists(), "let go at the end");
     let strays: Vec<_> = std::fs::read_dir(at("run")).unwrap().filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("homecloud-link.lock.")).collect();
     assert!(strays.is_empty(), "the fresh lock was renamed onto the stale one: {strays:?}");
-    let _ = Command::new("sh").args(["-c", &format!("kill {pid}")]).output();
+    let _ = going.kill();
+    let _ = going.wait();
     // a run ended by a signal while the interface is stopped (a dropped link is PIPE) starts it again, lifts the
     // masks and lets the lock go
     for signal in ["TERM", "PIPE", "HUP"] {
@@ -2014,9 +2061,35 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert!(!at("masked").exists());
     let (code, said, _) = run("proxy http://192.0.2.10:3000", "");
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link proxy installed none"));
+    // a newer dispatcher over the key: whole and with its sha256, or nothing changes
+    std::fs::create_dir_all(at("home/root/.homecloud")).unwrap();
+    std::fs::write(at("home/root/.homecloud/link.sh"), "#!/bin/sh\nold\n").unwrap();
+    let newer = "#!/bin/sh\n# newer\n";
+    let sum = super::proxy::sha256(newer.as_bytes());
+    assert_eq!(run_with(&format!("dispatcher-put {}", "0".repeat(64)), "", newer.as_bytes()).0, Some(4));
+    assert_eq!(run_with("dispatcher-put x", "", newer.as_bytes()).0, Some(2));
+    let other = "echo not a dispatcher\n";
+    assert_eq!(run_with(&format!("dispatcher-put {}", super::proxy::sha256(other.as_bytes())), "", other.as_bytes()).0, Some(4));
+    assert_eq!(std::fs::read_to_string(at("home/root/.homecloud/link.sh")).unwrap(), "#!/bin/sh\nold\n");
+    let (code, said, _) = run_with(&format!("dispatcher-put {sum}"), "", newer.as_bytes());
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link dispatcher-put done"));
+    assert_eq!(std::fs::read_to_string(at("home/root/.homecloud/link.sh")).unwrap(), newer);
+    assert!(!at("home/root/.homecloud/link.sh.homecloud").exists());
     // unlinked: the cloud patches' token goes with the key, the integrations' files stay
     assert!(at("home/root/.config/homecloud/config.qml").exists());
+    // a /home that runs full while the other keys are written leaves authorized_keys as it was
+    let keys = "ssh-ed25519 CHANGE_ME owner\nssh-ed25519 CHANGE_ME other\ncommand=\"x\" ssh-ed25519 CHANGE_ME rmfakecloud-link-test\n";
+    std::fs::write(at("home/root/.ssh/authorized_keys"), keys).unwrap();
+    script("bin/grep", &format!("if [ -f \"{root}/fullhome\" ] && [ \"$1\" = -v ]; then /usr/bin/grep \"$@\" | /usr/bin/head -n 1; exit 2; fi\nexec /usr/bin/grep \"$@\""));
+    std::fs::write(at("fullhome"), "").unwrap();
+    let (code, _, _) = run("unlink", "");
+    assert_eq!(code, Some(4));
+    assert_eq!(std::fs::read_to_string(at("home/root/.ssh/authorized_keys")).unwrap(), keys);
+    assert!(!at("home/root/.ssh/authorized_keys.homecloud").exists() && at("home/root/.config/homecloud/config.qml").exists());
+    std::fs::remove_file(at("fullhome")).unwrap();
+    std::fs::remove_file(at("bin/grep")).unwrap();
     assert_eq!(run("unlink", "").1, "homecloud-link unlinked");
+    assert_eq!(std::fs::read_to_string(at("home/root/.ssh/authorized_keys")).unwrap(), "ssh-ed25519 CHANGE_ME owner\nssh-ed25519 CHANGE_ME other\n");
     assert!(!at("home/root/.config/homecloud/config.qml").exists() && at("home/root/.config/rmpaprika/config.qml").exists());
 }
 
@@ -2243,13 +2316,20 @@ fn a_restore_sends_only_the_documents_and_the_settings_as_a_copy() {
     let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, [".local/share/remarkable/xochitl/aaaa-1111.metadata", long.trim_start_matches("./"), ".homecloud/backup/xochitl.conf.20261217T000000Z.0"]);
     assert_eq!(files[1].1, b"lines");
-    // a link or a long-name entry refuses the whole backup; so does a damaged or cut one, or one without documents
-    for (bad, kind) in [("./.local/share/remarkable/xochitl/l", b'2'), ("././@LongLink", b'L')] {
-        let mut t = tar_entry(bad, kind, b"");
-        t.extend([0u8; 1024]);
-        std::fs::write(&backup, &t).unwrap();
-        assert!(super::backup::restore_stream(&backup, &out, "20261217T000000Z").is_err(), "{bad}");
-    }
+    // a link refuses the whole backup; so does a long name with no entry after it or past 4096 bytes, or a
+    // damaged or cut backup, or one without documents
+    let mut t = tar_entry("./.local/share/remarkable/xochitl/l", b'2', b"");
+    t.extend([0u8; 1024]);
+    std::fs::write(&backup, &t).unwrap();
+    assert!(super::backup::restore_stream(&backup, &out, "20261217T000000Z").is_err());
+    let mut t = tar_entry("././@LongLink", b'L', b"./.local/share/remarkable/xochitl/x\0");
+    t.extend([0u8; 1024]);
+    std::fs::write(&backup, &t).unwrap();
+    assert!(super::backup::restore_stream(&backup, &out, "x").unwrap_err().contains("long name"));
+    let mut t = tar_entry("././@LongLink", b'L', &vec![b'a'; 5000]);
+    t.extend([0u8; 1024]);
+    std::fs::write(&backup, &t).unwrap();
+    assert!(super::backup::restore_stream(&backup, &out, "x").unwrap_err().contains("long name"));
     let mut damaged = tar.clone();
     damaged[0] ^= 1;
     std::fs::write(&backup, &damaged).unwrap();
@@ -2261,6 +2341,40 @@ fn a_restore_sends_only_the_documents_and_the_settings_as_a_copy() {
     std::fs::write(&backup, &none).unwrap();
     assert!(super::backup::restore_stream(&backup, &out, "x").unwrap_err().contains("no documents"));
     assert!(super::backup::backup_name("20261217T000000Z.tar") && !super::backup::backup_name("../20261217T000000Z.tar") && !super::backup::backup_name("20261217X000000Z.tar"));
+}
+
+/// A backup as the tablet's tar writes it: a path over 100 characters, which no ustar split fits, comes as a GNU
+/// long-name entry (`L`) before its header; a link's long target (`K`) is passed over with its link refused.
+#[test]
+fn a_backup_with_long_names_is_taken_and_sent_back_with_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backup, out) = (dir.path().join("b.tar"), dir.path().join("r.tar"));
+    // one part of 160 characters: no prefix and name split fits it
+    let long = format!("./.local/share/remarkable/xochitl/aaaa-1111/{}.rm", "c".repeat(160));
+    let mut tar = Vec::new();
+    tar.extend(tar_entry("./.local/share/remarkable/xochitl/", b'5', b""));
+    tar.extend(tar_entry("././@LongLink", b'L', format!("{long}\0").as_bytes()));
+    tar.extend(tar_entry(&long[long.len() - 99..], b'0', b"lines"));
+    // a long name that climbs out is left out like a short one
+    let out_of = format!("./.local/share/remarkable/xochitl/../../../.ssh/{}", "k".repeat(120));
+    tar.extend(tar_entry("././@LongLink", b'L', format!("{out_of}\0").as_bytes()));
+    tar.extend(tar_entry("x", b'0', b"key"));
+    tar.extend(tar_entry("./.local/share/remarkable/xochitl/aaaa-1111.metadata", b'0', b"{}"));
+    tar.extend([0u8; 1024]);
+    std::fs::write(&backup, &tar).unwrap();
+    let size = super::backup::restore_stream(&backup, &out, "20261217T000000Z").unwrap();
+    let sent = std::fs::read(&out).unwrap();
+    assert_eq!(sent.len() as u64, size);
+    let files = super::tar::files(&sent);
+    let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, [long.trim_start_matches("./"), ".local/share/remarkable/xochitl/aaaa-1111.metadata"]);
+    assert_eq!(files[0].1, b"lines");
+    // a link with a long target is still refused
+    let mut t = tar_entry("././@LongLink", b'K', format!("/{}\0", "t".repeat(120)).as_bytes());
+    t.extend(tar_entry("./.local/share/remarkable/xochitl/l", b'2', b""));
+    t.extend([0u8; 1024]);
+    std::fs::write(&backup, &t).unwrap();
+    assert!(super::backup::restore_stream(&backup, &out, "x").unwrap_err().contains("(2)"));
 }
 
 #[tokio::test]
@@ -2745,6 +2859,10 @@ async fn the_os_tools_go_through_the_link_and_name_the_image_they_take() {
     for (a, b, is) in [("3.29.0.9", "3.29.1.0", true), ("3.29.1.0", "3.29.1.0", false), ("3.30.0.1", "3.29.1.0", false), ("3.9.0.0", "3.10.0.0", true), ("x", "3.29.1.0", false), ("3.29.0.9", "", false)] {
         assert_eq!(super::os::older(a, b), is, "{a} {b}");
     }
+    // a running version that cannot be read needs the confirmation too
+    for (running, needs) in [(Some("3.29.1.0"), false), (Some("3.31.0.1"), true), (Some(""), true), (Some("unknown"), true), (None, true)] {
+        assert_eq!(super::os::needs_downgrade("3.30.0.1", running), needs, "{running:?}");
+    }
     std::fs::write(&upload, &image).unwrap();
     assert_eq!(links.os_install_start(DEVICE, name, upload.clone(), false).unwrap(), "3.30.0.1");
     for _ in 0..100 {
@@ -2813,4 +2931,230 @@ async fn the_link_falls_back_to_its_tailnet_port_when_the_address_does_not_answe
     assert!(matches!(super::resolve("100.100.1.2").await, Err(LinkError::Tailscale)));
     assert!(matches!(super::resolve("100.100.1.2:22").await, Err(LinkError::Tailscale)));
     assert!(super::resolve("100.100.1.2:2222").await.is_ok());
+}
+
+/// What each action of the dispatcher takes: no word, one, or one or two, and for one that takes words, a valid first
+/// word (so a hostile second word is tried behind it).
+const ACTION_WORDS: &[(&str, u8, u8, &str)] = &[
+    ("status", 0, 0, ""), ("proof", 0, 0, ""), ("templates", 0, 0, ""), ("program", 0, 0, ""),
+    ("dispatcher-put", 1, 1, "837fef38dacebf196b0ff012b59c10440f3ff23a2270d7c70b4f01aa6a608535"),
+    ("patch", 1, 2, "homecloud-3.29.qmd"), ("code", 1, 1, "abcdefgh"),
+    ("installer", 1, 1, "837fef38dacebf196b0ff012b59c10440f3ff23a2270d7c70b4f01aa6a608535"), ("token", 0, 0, ""),
+    ("installed", 0, 0, ""), ("proxy", 1, 1, "http://192.0.2.10:3000"), ("tripletap-file", 2, 2, "main.sh"),
+    ("tripletap", 1, 1, "v1.1.1"), ("tripletap-version", 0, 0, ""), ("client-file", 1, 2, "rmpaprika/config.qml"),
+    ("client-remove", 1, 1, "rmobsidian/archive-cloud.svg"), ("converter-remove", 0, 0, ""), ("updates", 1, 1, "on"),
+    ("tailnet-ssh", 1, 1, "state"), ("os-state", 0, 0, ""), ("os-check", 1, 1, "2"), ("os-install", 1, 2, "1024"),
+    ("os-done", 0, 0, ""), ("os-switch", 1, 2, "2"), ("files-list", 0, 0, ""), ("files-get", 0, 0, ""),
+    ("files-put", 1, 2, "1"), ("files-mkdir", 0, 0, ""), ("files-rename", 0, 0, ""), ("files-delete", 0, 0, ""),
+    ("backup-size", 0, 0, ""), ("backup", 0, 0, ""), ("restore", 2, 2, "1024"), ("replaced-list", 0, 0, ""),
+    ("swap-finish", 0, 0, ""), ("replaced-restore", 1, 1, "20261201T000000Z.1"), ("conf-read", 0, 0, ""),
+    ("conf-set", 2, 2, "General"), ("conf-restore", 1, 1, "xochitl.conf.20261201T000000Z.1"), ("system", 0, 0, ""),
+    ("pieces", 0, 0, ""), ("configs", 0, 0, ""), ("vellum-state", 0, 0, ""), ("vellum-add", 1, 1, "demo"),
+    ("vellum-del", 1, 1, "demo"), ("vellum-upgrade", 1, 1, "demo"), ("clients", 0, 0, ""), ("guard", 0, 0, ""),
+    ("steady", 0, 0, ""), ("trial", 1, 1, "begin"), ("restart", 0, 0, ""), ("unlink", 0, 0, ""),
+];
+
+/// Words no action takes: each must be refused before anything runs or changes.
+fn hostile_words() -> Vec<String> {
+    let mut words: Vec<String> = [
+        "$(touch${IFS}canary)", "`touch${IFS}canary`", "a[$(touch${IFS}canary)]", "x;touch${IFS}canary", "x&&touch${IFS}canary",
+        "x|touch${IFS}canary", ">canary", "-x", "--help", "-rf", "../../etc/passwd", "..", "/etc/passwd", "*", "?", "[a-z]*", "~root",
+        "$HOME", "${tag}", "a%0ab",
+    ]
+    .iter()
+    .map(|w| w.to_string())
+    .collect();
+    words.push("a".repeat(5000));
+    words
+}
+
+/// The labels of the dispatcher's top-level `case $action in` that does the actions: the last one.
+fn dispatcher_actions() -> Vec<String> {
+    let body = DISPATCHER.rsplit("\ncase $action in\n").next().expect("the action case");
+    let body = &body[..body.find("\nesac\n").expect("its end")];
+    body.lines()
+        .filter(|l| l.starts_with("    ") && !l.starts_with("     ") && l.trim_end().ends_with(')'))
+        .flat_map(|l| l.trim().trim_end_matches(')').split('|').map(|a| a.trim().to_string()).collect::<Vec<_>>())
+        .filter(|a| a != "*")
+        .collect()
+}
+
+/// The dispatcher's own table of how many words each action takes (the `case $action in` that sets `least` and
+/// `most`): each action with its least and most.
+fn dispatcher_word_counts() -> Vec<(String, u8, u8)> {
+    let body = DISPATCHER.split("\ncase $action in\n").find(|b| b.contains("least=")).expect("the word counts");
+    let body = &body[..body.find("\nesac\n").expect("its end")].replace("\\\n", " ");
+    let mut out = Vec::new();
+    for line in body.lines() {
+        let Some((labels, set)) = line.split_once(')') else { continue };
+        let num = |k: &str| set.split_whitespace().find_map(|w| w.strip_prefix(k)).and_then(|v| v.trim_end_matches(';').parse::<u8>().ok());
+        let (Some(least), Some(most)) = (num("least="), num("most=")) else { continue };
+        out.extend(labels.split('|').map(|a| (a.trim().to_string(), least, most)));
+    }
+    out
+}
+
+#[test]
+fn every_action_of_the_dispatcher_has_a_row_in_the_table() {
+    let mut actions = dispatcher_actions();
+    actions.sort();
+    let mut rows: Vec<String> = ACTION_WORDS.iter().map(|r| r.0.to_string()).collect();
+    rows.sort();
+    let missing: Vec<&String> = actions.iter().filter(|a| !rows.contains(a)).collect();
+    let extra: Vec<&String> = rows.iter().filter(|r| !actions.contains(r)).collect();
+    assert!(missing.is_empty(), "actions of the dispatcher without a row in ACTION_WORDS: {missing:?}");
+    assert!(extra.is_empty(), "rows of ACTION_WORDS that are no action of the dispatcher: {extra:?}");
+    // the dispatcher refuses any other count of words before the lock: its own table says the same as this one
+    let mut counts = dispatcher_word_counts();
+    counts.sort();
+    let mut table: Vec<(String, u8, u8)> = ACTION_WORDS.iter().map(|r| (r.0.to_string(), r.1, r.2)).collect();
+    table.sort();
+    assert_eq!(counts, table, "the dispatcher's word counts and ACTION_WORDS differ");
+}
+
+/// A fake root for the dispatcher, its tools that change things standing in and noting each run.
+struct FakeTablet {
+    dir: tempfile::TempDir,
+    root: String,
+}
+
+impl FakeTablet {
+    const TOOLS: &'static [&'static str] = &[
+        "systemctl", "mount", "umount", "mmc", "e2fsck", "fsck", "dd", "fuser", "tar", "reboot", "tailscale", "ip", "vel", "rootdev", "pidof",
+        "curl", "wget", "kill", "pkill", "killall", "dropbear", "swupdate", "busybox", "bash", "evtest",
+    ];
+
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let unix = dir.path().to_string_lossy().replace('\\', "/");
+        let root = match unix.split_once(":/") {
+            Some((drive, rest)) if drive.len() == 1 => format!("/{}/{rest}", drive.to_lowercase()),
+            _ => unix,
+        };
+        let at = |p: &str| dir.path().join(p);
+        for d in ["bin", "run", "home/root/xovi/exthome/qt-resource-rebuilder", "home/root/rmfakecloud", "home/root/.config/rmobsidian", "home/root/.homecloud/backup", "usr/share/remarkable/templates", "work"] {
+            std::fs::create_dir_all(at(d)).unwrap();
+        }
+        std::fs::write(at("home/root/.config/rmobsidian/archive-cloud.svg"), "icon").unwrap();
+        std::fs::write(at("home/root/.ssh.keys"), "ssh-ed25519 CHANGE_ME owner\n").unwrap();
+        for tool in Self::TOOLS {
+            std::fs::write(at(&format!("bin/{tool}")), format!("#!/bin/sh\necho \"{tool} $*\" >> \"{root}/tools.log\"\n")).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(at(&format!("bin/{tool}")), std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let dispatcher = DISPATCHER
+            .replacen("\n", &format!("\nPATH=\"{root}/bin:$PATH\"\n"), 1)
+            .replace("/home/root/", &format!("{root}/home/root/"))
+            .replace("/run/homecloud-", &format!("{root}/run/homecloud-"))
+            .replace("\"/proc/", &format!("\"{root}/proc/"))
+            .replace("/usr/share/remarkable/templates", &format!("{root}/usr/share/remarkable/templates"));
+        std::fs::write(at("link.sh"), dispatcher).unwrap();
+        FakeTablet { dir, root }
+    }
+
+    /// Every file under the root but the stand-ins, the script, the lock and the tools' log: its path, size and sha256.
+    fn listing(&self) -> Vec<(String, u64, String)> {
+        fn walk(base: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String, u64, String)>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                let name = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+                if ["bin", "link.sh", "tools.log", "run/homecloud-link.lock"].contains(&name.as_str()) {
+                    continue;
+                }
+                if p.is_dir() {
+                    out.push((format!("{name}/"), 0, String::new()));
+                    walk(base, &p, out);
+                } else {
+                    let data = std::fs::read(&p).unwrap_or_default();
+                    out.push((name, data.len() as u64, super::proxy::sha256(&data)));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(self.dir.path(), self.dir.path(), &mut out);
+        out.sort();
+        out
+    }
+
+    /// Runs the dispatcher with `command` as the SSH command and `tag` as its argument: its exit status, its output
+    /// and what the stand-in tools noted.
+    fn run(&self, tag: &str, command: &str) -> (Option<i32>, String, String) {
+        let _ = std::fs::remove_file(self.dir.path().join("tools.log"));
+        let out = std::process::Command::new("sh")
+            .arg(format!("{}/link.sh", self.root))
+            .arg(tag)
+            .env("SSH_ORIGINAL_COMMAND", command)
+            .current_dir(self.dir.path().join("work"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let tools = std::fs::read_to_string(self.dir.path().join("tools.log")).unwrap_or_default();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_string(), tools)
+    }
+}
+
+#[test]
+fn the_dispatcher_refuses_every_hostile_word_before_anything_runs() {
+    if std::process::Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
+        eprintln!("no sh here: skipped");
+        return;
+    }
+    let words = hostile_words();
+    // each thread its own fake tablet
+    let failures: Vec<String> = std::thread::scope(|s| {
+        let threads: Vec<_> = ACTION_WORDS
+            .chunks(ACTION_WORDS.len().div_ceil(8))
+            .map(|rows| {
+                let words = &words;
+                s.spawn(move || {
+                    let mut tablet = FakeTablet::new();
+                    let before = tablet.listing();
+                    let mut failures = Vec::new();
+                    let mut expect_refused = |command: String, tag: &str| {
+                        let (code, said, tools) = tablet.run(tag, &command);
+                        let canary = tablet.dir.path().join("work/canary").exists();
+                        let now = tablet.listing();
+                        let changed = now != before;
+                        let diff: Vec<&String> = now.iter().filter(|e| !before.contains(e)).chain(before.iter().filter(|e| !now.contains(e))).map(|e| &e.0).collect();
+                        if code == Some(0) || code.is_none() || !tools.is_empty() || canary || changed {
+                            failures.push(format!("{command:?} (tag {tag}): exit {code:?}, output {said:?}, tools {tools:?}, canary {canary}, changed {diff:?}"));
+                            // the next command on a fresh tablet
+                            tablet = FakeTablet::new();
+                        }
+                    };
+                    for &(action, least, most, valid) in rows {
+                        if most > 0 {
+                            for word in words {
+                                // in the first place, and in the second behind a valid first word (an extra word where
+                                // one is taken)
+                                expect_refused(format!("{action} {word}"), "rmfakecloud-link-test");
+                                expect_refused(format!("{action} {valid} {word}"), "rmfakecloud-link-test");
+                            }
+                            // a second line in the command
+                            expect_refused(format!("{action} {valid}\ntouch canary"), "rmfakecloud-link-test");
+                            if least == 2 {
+                                // an empty second word after a valid first one
+                                expect_refused(format!("{action} {valid}"), "rmfakecloud-link-test");
+                            }
+                        } else {
+                            // a word where none is taken
+                            for word in ["x", "$(touch${IFS}canary)", "-rf"] {
+                                expect_refused(format!("{action} {word}"), "rmfakecloud-link-test");
+                            }
+                        }
+                        // four words, and a key tag that is not the link's
+                        expect_refused(format!("{action} a b c"), "rmfakecloud-link-test");
+                        let command = if valid.is_empty() { action.to_string() } else { format!("{action} {valid}") };
+                        expect_refused(command, "not-the-link");
+                    }
+                    failures
+                })
+            })
+            .collect();
+        threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    assert!(failures.is_empty(), "{} hostile commands were not refused cleanly:\n{}", failures.len(), failures.join("\n"));
 }

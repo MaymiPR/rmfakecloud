@@ -190,6 +190,7 @@ class ApiServices {
   listTabletLinks() { return this.tabletLink("GET", ""); }
   addTablet() { return this.tabletLink("POST", ""); }
   probeTablet(device, address) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/probe`, { address }); }
+  relinkTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/relink`); }
   linkTablet(device, password) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/link`, { password }); }
   checkTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/check`); }
   // the same check, made by the tablet's page as it opens: no toast, buttons untouched; a tablet busy with an action
@@ -319,7 +320,10 @@ class ApiServices {
   modsCheck() { return this.modsSend("POST", "/check"); }
   modsTablet(device, read) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}${read ? "?read=true" : ""}`); }
   modsPlan(device, verb, name) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}/${verb}/${encodeURIComponent(name)}`); }
-  modsRun(device, verb, name) { return tabletWork(this.modsSend("POST", `/tablets/${encodeURIComponent(device)}/${verb}/${encodeURIComponent(name)}`)); }
+  // what installing several names does (Vellum's packages and Home cloud items), and the triple-tap answer
+  modsSelection(device, names) { return this.modsSend("POST", `/tablets/${encodeURIComponent(device)}/selection`, { names }); }
+  modsOffer(device, tripletap) { return this.modsSend("PUT", `/tablets/${encodeURIComponent(device)}/offer`, { tripletap }); }
+  modsRun(device, verb, name) { return tabletWork(this.modsSend("POST", `/tablets/${encodeURIComponent(device)}/${verb}/${encodeURIComponent(name)}?confirmed=${encodeURIComponent(verb)}`)); }
   paprika() { return this.getJson("paprika"); }
   paprikaConnect(email, password) { return this.send("POST", "paprika/connect", { email, password }); }
   paprikaDisconnect() { return this.send("DELETE", "paprika"); }
