@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./styles.css";
 
+// versions before kept the sign-in token in the page; it lives in the HttpOnly cookie only
+localStorage.removeItem("authToken");
 // every request of this page to its server's api carries the page's own header: the server takes a change only with it
 // (or JSON), which a page of another site cannot send without asking first
 const ownFetch = window.fetch.bind(window);

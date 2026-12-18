@@ -5,7 +5,8 @@ a number of failed sign-ins. rmfakecloud logs each one as `login failed ip: <add
 
 The server has to see the client's real address behind the reverse proxy: set `RM_TRUST_PROXY=1`, and
 `RM_TRUSTED_PROXIES` with the proxy's address when it does not connect from this machine itself (a server in a
-container sees the proxy at its network's gateway)
+container sees a proxy in another container at that container's address, and one on the host at the network's
+gateway)
 ([CONFIGURATION.md](../CONFIGURATION.md)). An address a client writes into `X-Forwarded-For` itself is not taken.
 
 ## The jail

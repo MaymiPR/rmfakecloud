@@ -170,11 +170,11 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, onRemove, tak
     name: integration?.Name || "",
     provider: integration?.Provider || "webdav",
     username: integration?.Username || "",
-    password: integration?.Password || "",
+    password: "",
     address: integration?.Address || "",
     activetransfers: !!integration?.ActiveTransfers,
     insecure: !!integration?.Insecure,
-    accesstoken: integration?.Accesstoken || "",
+    accesstoken: "",
     path: integration?.Path || "",
     endpoint: integration?.Endpoint || "",
     channel: integration?.Channel || "",
@@ -311,7 +311,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, onRemove, tak
       {p === "ics" && text("address", "Calendar address", { placeholder: "https://example.com/calendar.ics" })}
       {(p === "webdav" || p === "ftp") && text("address", "Server address", { placeholder: p === "ftp" ? "ftp.example.com:21" : "https://example.com/dav" })}
       {(p === "webdav" || p === "ftp") && text("username", "User name", { autoComplete: "off" })}
-      {(p === "webdav" || p === "ftp") && text("password", "Password", { type: "password", autoComplete: "new-password" })}
+      {(p === "webdav" || p === "ftp") && text("password", "Password", { type: "password", autoComplete: "new-password", placeholder: editing && integration.PasswordSet ? "Saved. Empty keeps it for this address and user." : "" })}
       {p === "ftp" && (
         <label className="check"><input type="checkbox" name="activetransfers" checked={form.activetransfers} onChange={set} />Use active transfers</label>
       )}
@@ -327,7 +327,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, onRemove, tak
         <p className="muted">You sign in at {providers[p]} and allow access; then {providers[p]} sends you back here.</p>
       )}
       {isCloud && !ready[p] && <SetupGuide provider={p} />}
-      {p === "slack" && text("accesstoken", "Bot token", { type: "password", autoComplete: "off", placeholder: "xoxb-..." })}
+      {p === "slack" && text("accesstoken", "Bot token", { type: "password", autoComplete: "off", placeholder: editing && integration.AccesstokenSet ? "Saved. Leave empty to keep it." : "xoxb-..." })}
       {p === "slack" && text("channel", "Channel ID", { placeholder: "C0123456789" })}
       {p === "webhook" && text("endpoint", "Webhook address", { placeholder: "https://automation.example.com/webhook/123" })}
     </Dialog>
@@ -344,7 +344,7 @@ function NasFields({ text, saved, check, testing }) {
       {text("share", "Share", { placeholder: "books", autoComplete: "off" })}
       {text("path", "Folder in the share", { placeholder: "Leave empty for the whole share", autoComplete: "off" })}
       {text("username", "User name", { autoComplete: "off" })}
-      {text("password", "Password", { type: "password", autoComplete: "new-password", placeholder: saved ? "Saved. Leave empty to keep it." : "" })}
+      {text("password", "Password", { type: "password", autoComplete: "new-password", placeholder: saved ? "Saved. Empty keeps it for this NAS, share and user." : "" })}
       <p className="muted">Its PDF and EPUB files show on the reMarkable under Import files. Nothing is written to the NAS.</p>
       {!testing && check && (
         <p className="nas-check" role="status"><StatusDot state={state} still /><strong>{check.ok ? "Works" : "Cannot connect"}</strong> {check.message}</p>

@@ -35,7 +35,7 @@ export default function Login() {
     e.preventDefault();
     if (!ready) return;
     await loginUser(dispatch, creating ? { email: username, password, address: address.trim(), setup_code: code.trim() } : { email: username, password });
-    if (localStorage.getItem("authToken")) {
+    if (localStorage.getItem("currentUser")) {
       history.push(location.state?.from?.pathname || "/documents");
     } else {
       // someone else made the first account meanwhile: this is a sign-in page again
