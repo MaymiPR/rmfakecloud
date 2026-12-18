@@ -86,11 +86,23 @@ async function uploadAll(files, folderId) {
       done++;
     } catch (e) {
       if (e.status === 409 && e.docId) {
-        const replace = await confirm({ title: `Replace "${f.name}"?`, text: "A document with this name is already in the folder.", action: "Replace" });
+        const replace = await confirm({
+          title: `Replace "${f.name}"?`,
+          text: "This document is already in the cloud. The file is uploaded first; then the one in the cloud, with what was written on it since, goes to the trash, where it can be put back.",
+          action: "Replace",
+          danger: true,
+        });
         if (!replace) continue;
-        await apiService.deleteDocument(e.docId);
-        await apiService.upload(folderId, [f]);
+        // the old one stays untouched until the new one is in
+        try {
+          await apiService.upload(folderId, [f], true);
+        } catch (e2) {
+          toast.error(`Could not upload "${f.name}", the one in the cloud is unchanged: ${reason(e2)}`);
+          continue;
+        }
         done++;
+        await apiService.moveDocument(e.docId, "trash")
+          .catch((e3) => toast.error(`Uploaded "${f.name}", but could not move the old one to the trash: ${reason(e3)}`));
       } else {
         toast.error(`Could not upload "${f.name}": ${reason(e)}`);
       }

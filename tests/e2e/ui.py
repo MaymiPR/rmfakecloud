@@ -192,6 +192,37 @@ with sync_playwright() as p:
     check("?page=1" in page.url, "a match opens the notebook at its page")
     page.goto(base + "/documents")
     page.wait_for_selector("tr:has-text('Typed in the browser')", timeout=15000)
+    # uploading it again replaces it: the new copy goes in first, and only then the old one to the trash
+    def choose_rmdoc():
+        with page.expect_file_chooser() as chooser:
+            page.get_by_role("button", name="Upload").click()
+        chooser.value.set_files({"name": "Typed in the browser.rmdoc", "mimeType": "application/zip", "buffer": buf.getvalue()})
+        page.locator("dialog[open]").get_by_text("goes to the trash").wait_for(timeout=15000)
+    def failed_copy(route):
+        # the first upload is the plain one (the server answers 409); the copy fails
+        if "copy" in (route.request.post_data_buffer or b"").decode("latin-1"):
+            route.fulfill(status=500, content_type="application/json", body='{"error": "disk full"}')
+        else:
+            route.continue_()
+    page.route("**/ui/api/documents/upload", failed_copy)
+    choose_rmdoc()
+    page.locator("dialog[open]").get_by_role("button", name="Replace").click()
+    page.wait_for_selector("text=the one in the cloud is unchanged", timeout=15000)
+    page.unroute("**/ui/api/documents/upload")
+    tree = page.evaluate("async () => await (await fetch('/ui/api/documents')).json()")
+    check([e["id"] for e in tree["Entries"] if e["name"] == "Typed in the browser"] == [nb] and not any(e["name"] == "Typed in the browser" for e in tree.get("Trash") or []),
+          "a replace whose upload fails leaves the old document where it was")
+    choose_rmdoc()
+    page.locator("dialog[open]").get_by_role("button", name="Replace").click()
+    page.wait_for_function("""async (nb) => { const t = await (await fetch('/ui/api/documents')).json();
+        return (t.Trash || []).some(e => e.id === nb) && t.Entries.some(e => e.name === 'Typed in the browser' && e.id !== nb); }""", arg=nb, timeout=15000)
+    check(True, "a replace uploads the new copy and moves the old document to the trash")
+    page.goto(base + "/trash")
+    row_action("Typed in the browser", "Delete forever")
+    page.locator("dialog").get_by_role("button", name="Delete forever").click()
+    page.wait_for_selector("text=The trash is empty", timeout=15000)
+    page.goto(base + "/documents")
+    page.wait_for_selector("tr:has-text('Typed in the browser')", timeout=15000)
     row_action("Typed in the browser", "Move to trash")
     page.wait_for_function("() => ![...document.querySelectorAll('tbody tr')].some(r => r.innerText.includes('Typed in the browser'))", timeout=15000)
     page.goto(base + "/trash")
