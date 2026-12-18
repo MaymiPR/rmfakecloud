@@ -8,7 +8,7 @@ or no is on with `1` or `true`.
 
 | Variable | Default | What it does |
 |---|---|---|
-| `JWT_SECRET_KEY` | a new random key at every start | Signs every login and every paired device. Set it: without it, a restart signs everybody out and every reMarkable has to be paired again. Make one with `openssl rand -base64 48` |
+| `JWT_SECRET_KEY` | a key made once and kept in `DATADIR/jwt.key` | Signs every login and every paired device. At least 32 bytes: the server does not start with a shorter one or with `CHANGE_ME`. Make one with `openssl rand -base64 48`. Unset, the server makes a random key at its first start and keeps it in `jwt.key` in the data folder (mode 0600), so keep that file with the data folder. A new key signs everybody out and every reMarkable has to be paired again |
 | `STORAGE_URL` | `https://local.appspot.com` | The address the reMarkable reaches the server at, as the reMarkable sees it: your HTTPS address. Software 3.15 and later accept only `https://` without a port |
 | `PORT` | `3000` | The port the server listens on |
 | `LISTEN_ADDRESS` | `0.0.0.0` | The address the server listens on, for HTTP and MQTT: every IPv4 interface by default, `127.0.0.1` for this machine only, `::` for every IPv6 interface |
