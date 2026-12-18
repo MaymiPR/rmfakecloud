@@ -242,6 +242,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Improved
 
+- **Behind a proxy:** with `RM_TRUST_PROXY` on and no `RM_TRUSTED_PROXIES`, the server says at start what to add.
 - **The image:** the server runs as its own user (65532) on a pinned base image, with a health check
   (`rmfakecloud-rs health`); the Compose example adds a read-only system, no capabilities, limits, log rotation and a
   version in place of `latest`. The data folder is 0700 and the database 0600. **An installation whose `data` folder

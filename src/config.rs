@@ -133,7 +133,9 @@ pub fn check_secret(secret: &str) -> Result<()> {
 fn prepare_data_dir(dir: &std::path::Path) -> Result<()> {
     let fix = |e: std::io::Error| {
         anyhow::anyhow!(
-            "the data folder {} can not be written ({e}). The server runs as user 65532; give it the folder once, on the host: sudo chown -R 65532:65532 <the folder mounted at {}>",
+            "the data folder {} can not be written ({e}). The server runs as user 65532: give it the folder once on the \
+             host, in the folder of compose.yml: sudo chown -R 65532:65532 ./data (with another layout, the host folder \
+             mounted at {} instead of ./data)",
             dir.display(),
             dir.display()
         )
@@ -357,6 +359,14 @@ impl Config {
         if !self.https_cookie {
             tracing::warn!("RM_HTTPS_COOKIE is not set, use only when not using https!");
         }
+        if self.trust_proxy && env("RM_TRUSTED_PROXIES").trim().is_empty() {
+            tracing::warn!(
+                "RM_TRUST_PROXY is on without RM_TRUSTED_PROXIES: a forwarded client address is taken only from a proxy on \
+                 this machine or in a private network. Add RM_TRUSTED_PROXIES with the proxy's address, for example \
+                 RM_TRUSTED_PROXIES=127.0.0.1,::1 for a proxy on this machine or RM_TRUSTED_PROXIES=172.18.0.0/16 for one in \
+                 a Docker network"
+            );
+        }
         if self.smtp.is_none() {
             tracing::warn!("smtp not configured, no emails will be sent");
         }
@@ -535,7 +545,7 @@ mod tests {
         std::fs::create_dir(&locked).unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
         let err = format!("{:#}", prepare_data_dir(&locked.join("data")).unwrap_err());
-        assert!(err.contains("chown -R 65532:65532"), "{err}");
+        assert!(err.contains("sudo chown -R 65532:65532 ./data"), "{err}");
     }
 
     #[test]
