@@ -510,6 +510,52 @@ impl QosExt for QoS {
 mod tests {
     use super::*;
 
+    /// The packet reader meets bytes from anyone before a login: damaged, cut short or random packets of either
+    /// version are an error or a wait for more, never a panic.
+    #[test]
+    fn damaged_packets_are_refused_without_a_panic() {
+        use rand::{Rng, SeedableRng};
+        let mut valid = Vec::new();
+        for f in [
+            |b: &mut BytesMut| v4::Connect::new("client").write(b),
+            |b: &mut BytesMut| { let mut p = v4::Publish::new("a/b", QoS::AtLeastOnce, vec![1, 2, 3]); p.pkid = 1; p.write(b) },
+            |b: &mut BytesMut| { let mut p = v4::Subscribe::new("a/#", QoS::AtMostOnce); p.pkid = 3; p.write(b) },
+            |b: &mut BytesMut| v5::Connect::new("client").write(b),
+            |b: &mut BytesMut| { let mut p = v5::Publish::new("a/b", QoS::ExactlyOnce, vec![4; 40]); p.pkid = 2; p.write(b) },
+            |b: &mut BytesMut| { let mut p = v5::Subscribe::new("a/+", QoS::AtLeastOnce); p.pkid = 4; p.write(b) },
+        ] {
+            let mut b = BytesMut::new();
+            f(&mut b).unwrap();
+            valid.push(b.to_vec());
+        }
+        let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+        for i in 0..200_000 {
+            let mut bytes = if i % 4 == 0 {
+                (0..rng.gen_range(0..64)).map(|_| rng.gen()).collect::<Vec<u8>>()
+            } else {
+                let mut b = valid[i % valid.len()].clone();
+                for _ in 0..rng.gen_range(1..6) {
+                    let at = rng.gen_range(0..b.len());
+                    match rng.gen_range(0..3) {
+                        0 => b[at] = rng.gen(),
+                        1 => b.truncate(at.max(1)),
+                        _ => b.insert(at, rng.gen()),
+                    }
+                }
+                b
+            };
+            // the fixed header says CONNECT, as the first packet does
+            if i % 8 == 1 {
+                bytes[0] = 0x10;
+            }
+            let read = std::panic::catch_unwind(|| {
+                let _ = v4::read(&mut BytesMut::from(&bytes[..]), MAX_PACKET);
+                let _ = v5::read(&mut BytesMut::from(&bytes[..]), MAX_PACKET);
+            });
+            assert!(read.is_ok(), "a panic on {bytes:02x?}");
+        }
+    }
+
     fn broker() -> Arc<Broker> {
         Broker::new(Box::new(|t: &str| t.strip_prefix("token-").map(String::from)), RoomManager::new(), vec![json!({"url": "stun:x"})])
     }
