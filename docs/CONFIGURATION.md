@@ -18,7 +18,7 @@ or no is on with `1` or `true`.
 | `RM_LOGFILE` | | Also writes the log to this file |
 | `RM_HTTPS_COOKIE` | off | Sends the sign-in cookie over HTTPS only. Turn it on behind an HTTPS reverse proxy; the server warns at start while it is off |
 | `RM_TRUST_PROXY` | off | Takes the client's address from `X-Forwarded-For` (or `X-Real-IP`) when the connection comes from a trusted proxy: the rightmost address that is not itself a trusted proxy. Turn it on only behind a reverse proxy |
-| `RM_TRUSTED_PROXIES` | this machine and the private networks | The proxies' addresses or networks, separated by commas: `192.0.2.7, 198.51.100.0/24`. A connection from anywhere else is taken at its own address, whatever it sends |
+| `RM_TRUSTED_PROXIES` | this machine (`127.0.0.1`, `::1`) | The proxies' addresses or networks, separated by commas: `192.0.2.7, 198.51.100.0/24`. A proxy that reaches the server in a container comes from the network's gateway, which the log names at the first forwarded request and [`docker network inspect`](https://docs.docker.com/reference/cli/docker/network/inspect/) shows. A connection from anywhere else is taken at its own address, whatever it sends |
 | `TLS_CERT`, `TLS_KEY` | | A certificate and its key: the server then speaks HTTPS itself. Set both or neither |
 | `HASH_SCHEMA_VERSION` | `3` | The hash tree format of sync 1.5: `3` or `4` |
 | `RM_SHARING` | administrators | Who may **Share a copy** with another account: administrators only, or every account with `all` |

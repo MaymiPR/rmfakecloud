@@ -15,6 +15,9 @@ import urllib.parse
 from playwright.sync_api import sync_playwright
 
 base = sys.argv[1].rstrip("/")
+# the web ui's own header, for requests the test sends beside the page (the server takes a change signed in by the
+# cookie only with it or with JSON)
+OWN_PAGE = {"X-RM-Request": "test"}
 shots = sys.argv[2] if len(sys.argv) > 2 else None
 problems = []
 
@@ -122,7 +125,7 @@ with sync_playwright() as p:
     page.evaluate("async (id) => { await fetch('/ui/api/documents/' + id + '/parent', {method: 'PATCH', headers: {'content-type': 'application/json'}, body: JSON.stringify({parent: 'root'})}); }", top)
     moved = page.evaluate("async () => await (await fetch('/ui/api/documents')).json()")
     check(any(e["name"] == "Top shelf" for e in moved["Entries"]), "moving to \"root\" keeps a folder at the top level")
-    page.request.delete(base + "/ui/api/documents/" + top)
+    page.request.delete(base + "/ui/api/documents/" + top, headers=OWN_PAGE)
     page.reload()
     page.wait_for_selector("tr:has-text('paper')", timeout=15000)
 
@@ -177,7 +180,7 @@ with sync_playwright() as p:
         z.writestr(nb + ".content", '{"fileType": "notebook", "formatVersion": 2, "cPages": {"pages": [{"id": "p1"}]}}')
         with open(os.path.join(os.path.dirname(__file__), "..", "fixtures", "rm6", "Bold_Heading_Bullet_Normal.rm"), "rb") as f:
             z.writestr(nb + "/p1.rm", f.read())
-    page.request.post(base + "/ui/api/documents/upload", multipart={"parent": "root", "file": {"name": "Typed in the browser.rmdoc", "mimeType": "application/zip", "buffer": buf.getvalue()}})
+    page.request.post(base + "/ui/api/documents/upload", headers=OWN_PAGE, multipart={"parent": "root", "file": {"name": "Typed in the browser.rmdoc", "mimeType": "application/zip", "buffer": buf.getvalue()}})
     # the text is indexed in the background: wait until the index has it
     for _ in range(60):
         hits = page.request.get(base + "/ui/api/search?q=alphabet")
@@ -473,7 +476,7 @@ with sync_playwright() as p:
         dialog.get_by_role("button", name="Connect").click()
         dialog.get_by_role("button", name="Back").or_(dialog.locator("input[type=password]")).first.wait_for(timeout=5000)
     answered(False)
-    check(dialog.locator("input[type=password]").count() == 0 and "Over Wi-Fi the root password is not used" in dialog.inner_text()
+    check(dialog.locator("input[type=password]").count() == 0 and "This server is not cabled to the tablet" in dialog.inner_text()
           and dialog.get_by_label("Command that links the tablet").inner_text().strip() == "echo CHANGE_ME", "over Wi-Fi the link asks for no password and offers the command")
     dialog.get_by_role("button", name="Back").click()
     check(dialog.get_by_label("Tablet address").count() == 1, "Back from the command goes to the address over Wi-Fi")
@@ -922,6 +925,21 @@ with sync_playwright() as p:
     mine["reach"] = "relink"
     page.reload()
     page.locator(".tablet-page .state-row").first.get_by_role("button", name="Link again").wait_for(timeout=15000)
+    # Link again uses the link's own key, never the password; link software too old for that gets the command once
+    relinks = []
+    page.route("**/relink", lambda r: (relinks.append(r.request.post_data), r.fulfill(status=400, content_type="application/json", body=json.dumps({"error": "the link on the tablet is older than this server: link it again", "pasteCommand": "echo CHANGE_ME"}))))
+    page.locator(".tablet-page .state-row").first.get_by_role("button", name="Link again").click()
+    again = page.locator("dialog[open]")
+    again.get_by_text("too old to be updated over its key").wait_for(timeout=10000)
+    check(len(relinks) == 1 and not relinks[0] and again.locator("input[type=password]").count() == 0 and again.get_by_label("Command that links the tablet").inner_text().strip() == "echo CHANGE_ME",
+          "Link again sends no password and, for link software too old, shows the command once: %s" % relinks)
+    again.get_by_role("button", name="Cancel").click()
+    page.unroute("**/relink")
+    page.route("**/relink", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(dict(mine, reach="ok"))))
+    page.locator(".tablet-page .state-row").first.get_by_role("button", name="Link again").click()
+    page.get_by_text("Linked, software 3.29.1.0").wait_for(timeout=10000)
+    check(page.locator("dialog[open]").count() == 0, "Link again over the key needs no dialog at all")
+    page.unroute("**/relink")
     check(marks("Hash table") == ["Missing"] and page.locator(".ob-row", has_text="Hash table").locator(".mark.bad").count() == 1, "no hash table is Missing, in red")
     mine["reach"] = "ok"
     del mine["system"]
@@ -1410,7 +1428,7 @@ with sync_playwright() as p:
     check("Installs xovi-extensions" in page.locator("dialog").inner_text() and "appload needs it" in page.locator("dialog").inner_text() and mods_ran == [], "an install shows the dependencies it brings, and nothing runs before it is confirmed")
     page.locator("dialog").get_by_role("button", name="Install").click()
     page.wait_for_timeout(500)
-    check(mods_ran == ["/tablets/RM03B0000000000/add/appload"], "confirmed, it runs on the tablet: %s" % mods_ran)
+    check(mods_ran == ["/tablets/RM03B0000000000/add/appload?confirmed=add"], "confirmed, it runs on the tablet, with the verb it was confirmed for: %s" % mods_ran)
     page.goto(base + "/integrations/mods/upgrades")
     page.wait_for_selector(".ob-row:has-text('tailscale')", timeout=15000)
     check(page.locator(".ob-row").count() == 1 and page.locator(".ob-row").get_by_role("button", name="Upgrade").count() == 1, "Upgrades lists only what has an update")
@@ -1626,7 +1644,7 @@ with sync_playwright() as p:
     # linked and an action the link does not have
     linked = "/ui/api/tablets/"
     unexpected = [b for b in bad if "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b and "400 " + base + "/ui/api/obsidian/connect" not in b and "400 " + base + "/ui/api/paprika/connect" not in b
-                  and not (b.startswith(("400 ", "502 ")) and linked in b and b.endswith("/probe"))
+                  and not (b.startswith(("400 ", "502 ")) and linked in b and b.endswith(("/probe", "/relink")))
                   and not (b.startswith("404 ") and linked in b and "/actions/" in b)]
     check(not unexpected, "no failed requests: %s" % unexpected[:5])
     errors = [e for e in errors if "status of 403" not in e and "status of 401" not in e and "status of 400" not in e and "status of 502" not in e and "status of 404" not in e]
