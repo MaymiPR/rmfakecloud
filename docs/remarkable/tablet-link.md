@@ -673,8 +673,10 @@ whether it was taken back.
 ## Health check
 
 `POST /ui/api/tablets/<device>/health` makes one pass over one of the caller's tablets with the read **Check link**
-makes, which writes nothing on the tablet, and answers what it found wrong: each problem with an id, a title, its
-cause in plain words and the one existing action that fixes it (`fix: { action, label }`, with `args` for
+makes, and answers what it found wrong. That read changes one thing on the tablet, as every Check link does: the
+masks a killed run left behind are cleared, and the guard's marker in `/run` is removed. On the server it keeps the
+link record as Check link does (the version, the pieces, whether the software changed). It answers each problem
+with an id, a title, its cause in plain words and the one existing action that fixes it (`fix: { action, label }`, with `args` for
 `repair-config`), or `fix: null` where the owner fixes it elsewhere. An empty list means all is well. It never runs
 a fix. It looks at:
 
