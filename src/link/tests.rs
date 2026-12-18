@@ -4504,7 +4504,8 @@ impl VellumTablet {
                  case \"$1\" in\n\
                  add) while [ -f \"{r}/block\" ]; do sleep 0.1; done; shift; for p; do echo \"${{p%%=*}}\" >> \"{r}/home/root/.vellum/etc/apk/world\"; done\n\
                    [ -f \"{r}/breaks-on-add\" ] && {{ : > \"{r}/breaks\"; : > \"{r}/down\"; }}\n\
-                   [ -f \"{r}/crash-on-add\" ] && echo 1 > \"{r}/restarts\" ;;\n\
+                   [ -f \"{r}/crash-on-add\" ] && echo 1 > \"{r}/restarts\"\n\
+                   [ -f \"{r}/hook-starts\" ] && printf 'Started\\nStarted\\n' >> \"{r}/journal\" ;;\n\
                  fix) [ -f \"{r}/fixfails\" ] && exit 1; rm -f \"{r}/breaks\"; exit 0 ;;\n\
                  esac\nexit $(cat \"{r}/vcode\" 2>/dev/null || echo 0)"
             ),
@@ -4687,7 +4688,7 @@ fn a_hung_vellum_run_ends_at_its_limit_and_is_taken_back() {
 }
 
 #[test]
-fn a_vellum_action_never_starts_the_interface_a_fifth_time_in_ten_minutes() {
+fn a_vellum_action_keeps_one_start_of_the_interface_for_a_crash_restart() {
     if no_sh() {
         return;
     }
@@ -4698,22 +4699,33 @@ fn a_vellum_action_never_starts_the_interface_a_fifth_time_in_ten_minutes() {
     assert_eq!(out.status.code(), Some(4), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(t.read("log").contains("MESSAGE_ID=39f53479d3a045ac8e11786248231fbf UNIT=xochitl.service --since=-600s") && !t.read("log").contains("systemd-run"));
     std::fs::remove_file(t.at("journal")).unwrap();
-    // three starts noted: an action that may need two more is refused, and runs nothing
-    t.noted(3);
+    // two starts noted: an action that may need two more is refused, and runs nothing
+    t.noted(2);
     let out = t.command("vellum-add demo").output().unwrap();
     assert_eq!(out.status.code(), Some(4));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("started 3 times in the last 10 minutes"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("started 2 times in the last 10 minutes"));
     assert!(!t.read("log").contains("systemd-run"));
-    // two noted; the add crashes the interface once (systemd restarts it: a third) and breaks the mods: the start
-    // after Vellum is the fourth, and the start after the take back would be the fifth, so it is not made
-    t.noted(2);
+    // one noted; the add crashes the interface once (systemd restarts it: a second) and breaks the mods: the start
+    // after Vellum is the third, and the start after the take back would be the fourth, kept for a crash restart
+    t.noted(1);
     std::fs::write(t.at("crash-on-add"), "").unwrap();
     std::fs::write(t.at("breaks-on-add"), "").unwrap();
     let (code, said, log) = t.run("vellum-add demo");
     assert_eq!(code, Some(0), "{said}");
     assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add demo code=7 ui=held back=taken", "{said}");
     assert!(said.contains("it is not started again now"), "{said}");
-    assert_eq!(t.read("run/homecloud-link.starts").lines().count(), 4);
-    assert!(!log.contains("reset-failed"), "the start counter is never cleared: {log}");
+    assert_eq!(t.read("run/homecloud-link.starts").lines().count(), 3);
+    assert!(!log.contains("reset-failed"), "the start counter is not reset while the interface is held: {log}");
     assert!(!t.at("masked").exists(), "the guard is lifted at the end");
+    // the journal is read again before each start: two starts a hook made during the add, which the unit did not
+    // see, hold the next start back
+    t.noted(0);
+    std::fs::write(t.at("journal"), "Started\n").unwrap();
+    std::fs::write(t.at("hook-starts"), "").unwrap();
+    std::fs::remove_file(t.at("crash-on-add")).unwrap();
+    std::fs::write(t.at("restarts"), "0").unwrap();
+    std::fs::write(t.at("down"), "").unwrap();
+    let (_, said, log) = t.run("vellum-add demo");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add demo code=7 ui=held back=taken", "{said}");
+    assert!(said.contains("started 3 times in the last 10 minutes") && log.matches("MESSAGE_ID=").count() >= 3, "{said}\n{log}");
 }

@@ -542,8 +542,9 @@ of the web ui:
   Vellum runs, a recipe's hook's, and the one start the link's other actions make after they reset the counter), and
   the interface unit's "Started" messages in the journal
   ([`journalctl MESSAGE_ID=... UNIT=xochitl.service --since=-600s`](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)).
-  An action is refused while that count is 3 or more, and the unit makes no start that would be the 5th: the
-  interface then stays stopped (`ui=held`). When the action is over and the interface runs, the unit resets the
+  The count is read again before each start. An action is refused while it is 2 or more, and the unit makes no
+  start that would be the 4th, so one stays for a crash restart: the interface then stays stopped (`ui=held`) and
+  the answer says to start it from the tablet's page later. When the action is over and the interface runs, the unit resets the
   counter once, under the guard, so a later crash finds it as the link's other actions leave it.
 - Each Vellum run's own unit is stopped when the action's unit ends, at its limit too, before the guard and the lock
   are let go, and no other writing action runs while a Vellum run goes.

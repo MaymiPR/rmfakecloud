@@ -74,7 +74,8 @@ size_word() {
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
 # reset before each start the link causes, so the link's own starts never reach that limit, and that one start is
 # noted. A Vellum unit does not reset it while it runs: it counts the starts of the last 10 minutes (its own notes and
-# the journal's), makes none that would be the 5th, and resets the counter once, at its end, when the interface runs.
+# the journal's), read again before each start, makes none that would be the 4th (one stays for a crash restart),
+# and resets the counter once, at its end, when the interface runs.
 reset() {
     [ -n "$worker" ] && return 0
     systemctl reset-failed xochitl.service 2>/dev/null || true
@@ -88,8 +89,8 @@ recent() {
     if [ "$a" -gt "$b" ]; then echo "$a"; else echo "$b"; fi
 }
 noted() { date +%s >>"$starts"; }
-# whether one more start stays within 4 in 10 minutes
-room() { [ "$(recent)" -lt 4 ]; }
+# whether one more start stays within 3 in 10 minutes: of the 4 the unit allows, one is kept for a crash restart
+room() { [ "$(recent)" -lt 3 ]; }
 # an interface that fails by itself right now (its unit failed, or systemd restarted it after a crash since it was
 # last started) is left alone, and its counter too: the link starts nothing
 steady() {
@@ -1716,8 +1717,9 @@ HOOK
                 echo "homecloud-link: another Vellum action runs" >&2
                 exit 5
             fi
-            # an action may start the interface twice (after Vellum, and after taking it back)
-            if [ "$(recent)" -gt 2 ]; then
+            # an action may start the interface twice (after Vellum, and after taking it back), and one start stays for a
+            # crash restart
+            if [ "$(recent)" -ge 2 ]; then
                 echo "homecloud-link: the interface was started $(recent) times in the last 10 minutes; try again later" >&2
                 exit 4
             fi
@@ -1741,7 +1743,7 @@ HOOK
         guard
         # each start of the interface: none that would be the 5th in 10 minutes
         ui_on() {
-            room || { echo "homecloud-link: the interface was started 4 times in the last 10 minutes; it is not started again now" >&2; return 1; }
+            room || { echo "homecloud-link: the interface was started $(recent) times in the last 10 minutes; it is not started again now, so a crash restart stays possible: start it from the tablet's page in 10 minutes" >&2; return 1; }
             noted
             if [ "${1:-}" = plain ] || ! xovi; then systemctl start xochitl.service; else "$mods" >/dev/null 2>&1; fi
         }
