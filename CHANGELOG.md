@@ -417,6 +417,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Fixed
 
+- **Unlink** and linking leave the tablet's `authorized_keys` as it was when the other keys cannot be written whole,
+  for example on a full `/home`, instead of replacing it with a shorter file.
+
 - **Obsidian** keeps a note's document when the note is renamed or moved in the vault: the document on the
   reMarkable takes the new name or folder with everything written on it, instead of being deleted and sent anew. A
   note deleted in the vault no longer deletes its document for good: a notebook or a document written on goes to
