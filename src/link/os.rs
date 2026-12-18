@@ -336,6 +336,10 @@ impl Links {
             Err(e) => Err(e),
         };
         tracing::info!(target: "audit", "tablet link: os-reboot of device {device}: {}", if result.is_ok() { "restarting" } else { "failed" });
+        self.note(device, match &result {
+            Ok(_) => super::timeline::Event::new("reboot", format!("Restarted into slot {}", if slot == 2 { "A" } else { "B" }), "You pressed Reboot; the tablet checked the slot first.", "ok"),
+            Err(e) => super::timeline::Event::new("error", "Restarting into the other slot did not work", e.to_string(), "bad"),
+        });
         result
     }
 

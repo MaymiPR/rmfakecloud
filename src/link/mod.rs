@@ -23,6 +23,7 @@ pub mod tripletap;
 pub mod pieces;
 pub mod rstools;
 pub mod awake;
+pub mod timeline;
 pub mod qrc;
 mod tar;
 #[cfg(test)]
@@ -2218,7 +2219,9 @@ impl Links {
         if !info.linked {
             info.linked = true;
             info.linked_at = crate::util::now_rfc3339nano();
+            self.note(device, timeline::Event::new("link", "Linked to this server", "You linked it; the server reaches it over SSH with its own key.", "ok"));
         }
+        self.note_software(device, &info.version, &version);
         software_changed(&mut info, &version);
         info.version = version;
         info.dispatcher = dispatcher;
@@ -2351,6 +2354,9 @@ impl Links {
             }
         }
         conn.close().await;
+        if let Some(e) = timeline::of_mods(action, arg, &result) {
+            self.note(device, e);
+        }
         result
     }
 
@@ -2848,12 +2854,16 @@ impl Links {
         // the interface crashed on its way out and was started again: said, not an error
         let crashed = conn.crashed;
         conn.close().await;
-        result.map(|mut v| {
+        let result = result.map(|mut v| {
             if crashed {
                 v["crashedOnExit"] = true.into();
             }
             v
-        })
+        });
+        if let Some(e) = timeline::of_action(action.name(), &result) {
+            self.note(device, e);
+        }
+        result
     }
 
     /// The cloud patches' config.qml onto the tablet with a new token, which works from then on; the one before stops
@@ -2913,6 +2923,7 @@ impl Links {
         } else {
             removed = true;
         }
+        self.note(device, timeline::Event::new("unlink", "Unlinked", if removed { "You unlinked it; its key was taken off the tablet." } else { "You unlinked it; the tablet was not reached, so its key may still be on it." }, if removed { "ok" } else { "warn" }));
         self.clear_link(device).map_err(|e| LinkError::Failed(format!("cannot forget the link: {e}")))?;
         Ok(removed)
     }

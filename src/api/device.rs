@@ -608,6 +608,7 @@ fn check_device_root(app: &S, uid: &str, hash: &str) -> Result<(), Response> {
 
 async fn sync_update_root_v3(State(app): State<S>, d: Device, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<SyncRootRequest>(&body) else { return status(StatusCode::BAD_REQUEST) };
+    let before = app.st.read_root(&d.uid).map(|r| r.0).unwrap_or_default();
     let stored = {
         let _w = app.hub.writing(&d.uid);
         if let Err(r) = check_device_root(&app, &d.uid, &req.hash) {
@@ -618,6 +619,7 @@ async fn sync_update_root_v3(State(app): State<S>, d: Device, body: Bytes) -> Re
     match stored {
         Ok(generation) => {
             app.events.publish(&d.uid, crate::events::SYNC, json!({ "device": d.device_id }));
+            app.links.note_sync(&d.device_id, || crate::link::timeline::changed(&app.st, &d.uid, &before, &req.hash));
             if req.broadcast {
                 app.hub.notify_sync(&d.uid, &d.device_id);
             }

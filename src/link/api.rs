@@ -52,6 +52,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/replaced", get(replaced_list))
         .route("/ui/api/tablets/{device}/replaced/finish", post(swap_finish))
         .route("/ui/api/tablets/{device}/replaced/{name}/restore", post(replaced_restore))
+        .merge(super::timeline::routes())
 }
 
 fn audit(admin: &Admin, action: &str, device: &str, result: &str) {
@@ -238,7 +239,7 @@ fn account_key(app: &S, admin: &Admin) -> Result<String, Response> {
 }
 
 /// The device is one of the admin's own paired devices, or a link the admin made for a tablet not paired yet.
-fn own_device(app: &S, admin: &Admin, device: &str) -> Result<(), Response> {
+pub(super) fn own_device(app: &S, admin: &Admin, device: &str) -> Result<(), Response> {
     let known = super::valid_device(device)
         && if unpaired(device) {
             app.links.info(device).is_some_and(|i| i.owner == admin.0.uid)

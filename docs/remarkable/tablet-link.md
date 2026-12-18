@@ -670,6 +670,24 @@ of the web ui:
 Vellum's output comes back as it is, and its last line says the action's exit code, the interface after it and
 whether it was taken back.
 
+## Timeline
+
+`GET /ui/api/tablets/<device>/events?before=<time>&limit=50` lists what happened to one of the caller's tablets,
+newest first, each event with its kind, a title, its cause in plain words, a mood (`ok`, `warn` or `bad`) and, for a
+mod or a software version, what it is about. The server records an event as it does or sees it:
+
+- each action of the link that reaches the tablet, and how it ended: what it did and why, or why it did not work. A
+  refusal before the tablet is reached, or while another action holds it, is no event.
+- each Vellum install, removal or update of a mod, by name; one held back by the start guard is no event until it
+  runs.
+- a backup or a put back, once it ends; a restart into the other slot; Link and Unlink.
+- a read that finds another software version than the last read did.
+- a sync: the documents the tablet's new root has that the root before did not, counted into one event while the
+  syncs are less than 30 minutes apart.
+
+It keeps 90 days, and at most the newest 1000 events, per tablet. `limit` is at most 200, and `before` an RFC 3339
+time. No address, key or token is written into it.
+
 ## What is kept, and where
 
 | On the tablet | What it is |
@@ -685,6 +703,7 @@ whether it was taken back.
 | `tablets/<device>/keep-awake` | There while the tablet's **Keep awake** switch is on |
 | `tablets/<device>/backups/` | The tablet's backups, readable by the server alone |
 | `tablets/<device>/backups/<time>Z.tar.owner` | Whose the backup is: the account that made or loaded it and the host key of the tablet it came from |
+| `tablets/.timeline/<device>.jsonl` | The tablet's timeline (see [Timeline](#timeline)); it stays after **Unlink**, with the unlink in it |
 | `tablets/new-<id>/` | A tablet added and not paired yet, with who added it and the pairing code it waits for; it becomes `tablets/<device>/` when the tablet pairs with that code |
 
 The password is never written or logged. The log has one audit line for each action: who, which device, which action

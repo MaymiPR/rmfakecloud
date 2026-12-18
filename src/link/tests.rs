@@ -5366,3 +5366,22 @@ fn a_changed_software_waits_for_the_owner_until_the_patches_and_proxy_are_set_up
     i.installed.clear();
     assert!(redo_left(&i).is_empty());
 }
+
+#[tokio::test]
+async fn the_timeline_says_the_link_and_each_action_with_its_cause() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, _state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let cloud = Input { cloud_url: "https://cloud.example.com/".into(), uid: "admin".into(), ..Input::default() };
+    links.run(DEVICE, Action::InstallPatches, &cloud).await.unwrap();
+    // refused before the tablet is reached: nothing happened to it, so no event
+    assert!(links.run(DEVICE, Action::InstallPatches, &Input::default()).await.is_err());
+    let t = links.timeline(DEVICE);
+    let said: Vec<(&str, &str, &str)> = t.iter().map(|e| (e.kind.as_str(), e.title.as_str(), e.mood.as_str())).collect();
+    assert_eq!(said, [("link", "Linked to this server", "ok"), ("install", "Patches installed", "ok")], "{t:?}");
+    // the tablet's key and tokens never go into it
+    let text = std::fs::read_to_string(links.timeline_file(DEVICE)).unwrap();
+    assert!(!text.contains("token:") && !text.contains("PRIVATE KEY"));
+}
