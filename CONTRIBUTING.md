@@ -41,6 +41,22 @@ A change to what the server does comes with a test. A change to the web ui comes
 6. [Dependabot](.github/dependabot.yml) opens pull requests for new versions of crates, web ui packages, Actions
    and base images every week. They pass the same CI; merge them like any other change.
 
+## Security fixes
+
+The same flow serves all six repositories of the project (this one, rmapi-rs, rMObsidian, rMPaprika,
+rmfakecloud-proxy-rs and xovi-tripletap-rs):
+
+1. A report arrives through **Report a vulnerability**. Answer within 7 days and open a draft security advisory for
+   it in the repository it concerns: the server for accounts, tokens, storage and the tablet link; each client for
+   its own code.
+2. Make the fix in the advisory's private fork, or on a branch whose name, pull request title and commit messages
+   say what changes in neutral words ("harden signed storage URLs"), never what could be done before. Tests as for
+   any change.
+3. Merge and release. The CHANGELOG line names the weakness only in the release that carries its fix, or after it.
+4. Publish the advisory with the fixed version, and credit the reporter if they want that.
+
+Never describe an unfixed weakness in a public issue, pull request, commit message, CHANGELOG entry or README.
+
 ## Making a release
 
 1. `CHANGELOG.md` holds the version's entries under `## Unreleased`.
