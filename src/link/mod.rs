@@ -43,7 +43,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 65;
+pub const DISPATCHER_VERSION: u32 = 66;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -90,8 +90,11 @@ pub const DISPATCHER_VERSION: u32 = 65;
 /// before the lock, so a word it does not take starts no recovery, and 63 runs a whole Vellum action in its own unit
 /// (see [`VELLUM_UNIT_DISPATCHER`]), and 64 installs an OS image only when the tablet's updater names the key it
 /// checks the image's signature with (`-k` in `09-swupdate-args`), and 65 keeps rmfakecloud-proxy-rs where it is and
-/// points it at this server (see [`RS_PROXY_DISPATCHER`]).
-pub const CURRENT_DISPATCHER: u32 = 65;
+/// points it at this server (see [`RS_PROXY_DISPATCHER`]), and 66 removes several packages
+/// in one Vellum action (`vellum-del` with up to 16 names joined by commas), and says when the start guard clears: a
+/// refusal by it, and `vellum-state`, say `homecloud-link starts count=N clear-in=SECONDS`, the seconds until a
+/// Vellum action is let through again (0 when it is now).
+pub const CURRENT_DISPATCHER: u32 = 66;
 
 /// From dispatcher 58 the link moves rMPaprika's AppLoad copy aside (`client-remove rmpaprika/appload`).
 pub const SIDEBAR_ONLY_DISPATCHER: u32 = 58;
