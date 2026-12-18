@@ -1811,7 +1811,12 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         run("updates off", "");
         run("updates on", "");
     }
-    assert_eq!(std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().count(), 5);
+    let mut copies: Vec<String> = std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(copies.len(), 5);
+    // the names sort in the order the copies were made, also within one second: the last one is the newest
+    copies.sort();
+    assert!(copies.iter().all(|c| c.rsplit('.').next().is_some_and(|n| n.len() == 6)), "{copies:?}");
+    assert!(std::fs::read_to_string(at(&format!("home/root/.homecloud/backup/{}", copies[4]))).unwrap().contains("AutoUpdate=false"), "the newest copy is the one made before the last change, Updates on");
     // the Config tool: the settings read with their secrets left out, and the copies
     let settings = "[General]\nAutoUpdate=true\nDeveloperPassword=CHANGE_ME\nUserToken=CHANGE_ME\ndevicetoken=CHANGE_ME\nShareEmailAddresses=a@example.com\nWebInterfaceEnabled=false\nLastOpen=x y\nBlob=@ByteArray(CHANGE_ME)\n[Weird Section]\nA=1\n[Wifi]\nwifiEnabledBeforeAirplaneMode=true\nnetwork=@Variant(CHANGE_ME)\n[wifinetworks]\nhome=CHANGE_ME\n";
     std::fs::write(&conf, settings).unwrap();
@@ -3604,4 +3609,48 @@ fn an_uploaded_backup_is_named_by_the_time_in_its_file_name() {
     for none in ["", "x.tar", "tablet-2026121xT180000Z.tar", "tablet-20261217T180000Z.tar.gz", "tablet-20261217T180000Z (1).tar"] {
         assert_eq!(uploaded_name(none), None, "{none}");
     }
+}
+
+#[tokio::test]
+async fn a_tablets_backups_stay_through_unlink_and_a_new_link() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Arc::new(Links::new(data.path()));
+    let (address, _state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    links.backup_start(DEVICE, None).unwrap();
+    let name = job_end(&links, Duration::from_secs(20)).await["job"]["ended"].as_str().unwrap().to_string();
+    let kept = std::fs::read(links.backup_path(DEVICE, &name).unwrap()).unwrap();
+    // unlinked: the link is gone, its backup is listed and can be downloaded
+    assert_eq!(links.unlink(DEVICE).await, Ok(true));
+    assert!(links.info(DEVICE).is_none() && links.all().is_empty());
+    assert_eq!(links.backup_list(DEVICE)["backups"][0]["name"], name.as_str());
+    assert_eq!(std::fs::read(links.backup_path(DEVICE, &name).unwrap()).unwrap(), kept);
+    let folder = data.path().join("tablets").join(DEVICE);
+    let left: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(left, ["backups"], "nothing of the link is left");
+    // linked again: the backup is there, puts back, and a downloaded one loads at once
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(links.backup_list(DEVICE)["backups"][0]["name"], name.as_str());
+    links.backup_start(DEVICE, Some(name.clone())).unwrap();
+    assert_eq!(job_end(&links, Duration::from_secs(20)).await["job"]["ended"], "restored");
+    links.backup_delete(DEVICE, &name).unwrap();
+    let upload = folder.join(".transfer-test");
+    std::fs::write(&upload, &kept).unwrap();
+    assert_eq!(links.backup_import(DEVICE, &format!("tablet-{name}"), &upload).await.unwrap(), name);
+    // added again with a pairing code: the new link takes the place of the old one, and the backup stays
+    let id = links.create("admin").unwrap();
+    links.probe(&id, &address).await.unwrap();
+    links.link(&id, Secret::new(PASSWORD)).await.unwrap();
+    let mut info = links.info(&id).unwrap();
+    info.pair_code = "abcdefgh".into();
+    links.save(&id, &info).unwrap();
+    assert!(links.paired("abcdefgh", DEVICE));
+    assert!(links.info(&id).is_none() && links.check(DEVICE).await.unwrap().linked, "the new link works");
+    assert_eq!(links.backup_list(DEVICE)["backups"][0]["name"], name.as_str());
+    // only Delete removes it; then nothing is left of a tablet that is not linked
+    assert_eq!(links.unlink(DEVICE).await, Ok(true));
+    links.backup_delete(DEVICE, &name).unwrap();
+    assert!(links.backup_list(DEVICE)["backups"].as_array().unwrap().is_empty());
 }
