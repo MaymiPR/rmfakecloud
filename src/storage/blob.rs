@@ -469,6 +469,55 @@ impl Storage {
         Ok(generation)
     }
 
+    /// What a blob collector would find, without removing anything: the blobs that none of the last `keep` roots of
+    /// the history (and the current root) reaches. A root or index that can not be read keeps everything (the
+    /// report then says so), so a damaged history never makes blobs look unused.
+    pub fn unreachable_blobs(&self, uid: &str, keep: usize) -> Result<BlobReport> {
+        use rmapi::sync::index::{Index, DOC_TYPE};
+        let mut roots: Vec<String> = self.root_history(uid)?.into_iter().rev().take(keep).map(|l| l.hash).collect();
+        roots.push(self.read_root(uid)?.0);
+        let mut reached: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut unreadable = 0usize;
+        for root in roots.iter().filter(|r| !r.is_empty()) {
+            if !reached.insert(root.clone()) {
+                continue;
+            }
+            let Ok(index) = self.read_blob(uid, root).map_err(|e| e.to_string()).and_then(|d| Index::parse(&d).map_err(|e| e.to_string())) else {
+                unreadable += 1;
+                continue;
+            };
+            for doc in index.entries {
+                if !reached.insert(doc.hash.clone()) || doc.kind != DOC_TYPE {
+                    continue;
+                }
+                match self.read_blob(uid, &doc.hash).map_err(|e| e.to_string()).and_then(|d| Index::parse(&d).map_err(|e| e.to_string())) {
+                    Ok(files) => reached.extend(files.entries.into_iter().map(|f| f.hash)),
+                    Err(_) => unreadable += 1,
+                }
+            }
+        }
+        let mut report = BlobReport { roots: roots.iter().filter(|r| !r.is_empty()).count(), unreadable, ..Default::default() };
+        for e in std::fs::read_dir(self.blob_dir(uid)?)? {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().to_string();
+            if !is_root_hash(name.as_bytes()) {
+                continue;
+            }
+            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+            report.blobs += 1;
+            report.bytes += size;
+            if !reached.contains(&name) {
+                report.unreachable += 1;
+                report.unreachable_bytes += size;
+            }
+        }
+        if report.unreadable > 0 {
+            report.unreachable = 0;
+            report.unreachable_bytes = 0;
+        }
+        Ok(report)
+    }
+
     pub fn blobs<'a>(&'a self, uid: &'a str) -> UserBlobs<'a> {
         UserBlobs { st: self, uid }
     }
@@ -502,6 +551,19 @@ impl Storage {
         Ok(t)
     }
 
+}
+
+/// What [`Storage::unreachable_blobs`] found.
+#[derive(Debug, Default, PartialEq)]
+pub struct BlobReport {
+    /// roots looked at
+    pub roots: usize,
+    /// roots and document indexes that could not be read (then nothing counts as unreachable)
+    pub unreadable: usize,
+    pub blobs: usize,
+    pub bytes: u64,
+    pub unreachable: usize,
+    pub unreachable_bytes: u64,
 }
 
 /// One user's view of the blob store.

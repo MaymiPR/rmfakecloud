@@ -536,7 +536,7 @@ impl WebDav {
         if !resp.status().is_success() {
             bail!("webdav PROPFIND {}: {}", path, resp.status());
         }
-        let text = resp.text().await?;
+        let text = net::text_capped(resp, net::SMALL_REPLY).await?;
         let self_path = url_path_of(&self.url(&url_path));
         Ok(parse_multistatus(&text)?.into_iter().filter(|(href, _)| trim_slash(href) != trim_slash(&self_path)).map(|(_, e)| e).collect())
     }
@@ -638,6 +638,7 @@ mod ftp {
     use std::sync::Arc;
     use suppaftp::rustls::{ClientConfig, RootCertStore};
     use suppaftp::{FtpStream, RustlsConnector, RustlsFtpStream};
+    use std::io::Read;
 
     enum Mode {
         Plain,
@@ -797,7 +798,14 @@ mod ftp {
 
     pub fn download(cfg: &IntegrationConfig, to: &[std::net::SocketAddr], path: &str) -> Result<Vec<u8>> {
         let p = rel(path)?;
-        Ok(session!(cfg, to, ftp, { ftp.retr_as_buffer(&p)?.into_inner() }))
+        Ok(session!(cfg, to, ftp, {
+            ftp.retr(&p, |r| {
+                let mut data = Vec::new();
+                r.take(super::net::FILE_REPLY + 1).read_to_end(&mut data).map_err(suppaftp::FtpError::ConnectionError)?;
+                Ok(data)
+            })?
+        }))
+        .and_then(|d: Vec<u8>| if d.len() as u64 > super::net::FILE_REPLY { Err(super::net::TooLarge(super::net::FILE_REPLY).into()) } else { Ok(d) })
     }
 
     pub fn upload(cfg: &IntegrationConfig, to: &[std::net::SocketAddr], path: &str, data: Vec<u8>) -> Result<()> {
@@ -836,7 +844,8 @@ pub mod slack {
     pub static TEST_API: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
     async fn ok(resp: reqwest::Response, what: &str) -> Result<Value> {
-        let v: Value = resp.json().await.map_err(|e| anyhow!("slack {what}: {e}"))?;
+        let body = net::read_capped(resp, net::SMALL_REPLY).await.map_err(|e| anyhow!("slack {what}: {e}"))?;
+        let v: Value = serde_json::from_slice(&body).map_err(|e| anyhow!("slack {what}: {e}"))?;
         if v["ok"].as_bool() != Some(true) {
             bail!("slack {what}: {}", v["error"].as_str().unwrap_or("refused"));
         }
@@ -878,7 +887,7 @@ pub async fn send_webhook(cfg: &IntegrationConfig, reach: net::Reach, data_json:
     let form = reqwest::multipart::Form::new().text("data", data_json).part("attachment", part);
     net::check_url(&cfg.endpoint, reach)?;
     let resp = net::client(false, reach, Duration::from_secs(60))?.post(&cfg.endpoint).multipart(form).send().await?;
-    Ok(resp.text().await?)
+    net::text_capped(resp, 1 << 20).await
 }
 
 #[cfg(test)]
