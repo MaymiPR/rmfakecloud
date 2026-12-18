@@ -1133,6 +1133,7 @@ with sync_playwright() as p:
         elif url.endswith("/os/images"):
             body = {"model": "chiappa", "host": "images.example.com", "images": [
                 {"version": "3.30.0.1", "size": 524288000, "older": False, "confirm": None},
+                {"version": "3.29.1.0", "size": 524288000, "older": False, "confirm": None},
                 {"version": "3.29.0.9", "size": 524288000, "older": True, "confirm": "3.29.0.9 chiappa images.example.com"}]}
         elif url.endswith("/os/download"):
             os_calls.append(("BODY", r.request.post_data))
@@ -1172,24 +1173,33 @@ with sync_playwright() as p:
     check("starts 3.28.0.2 from slot 2" in confirm_text and "Nothing restarts now" in confirm_text and any(u.endswith("/os/switch/2?confirmed=os-switch") for m, u in os_calls),
           "Boot slot 2 next names the version, says nothing restarts, and is sent confirmed: %s" % os_calls)
     slotrow("Slots").get_by_role("button", name="Boot slot 3 next").wait_for(timeout=15000)
-    check(slotrow("Install OS image").get_by_role("button", name="Choose image").is_disabled(), "no install while another slot boots next")
+    check(slotrow("Install OS image").get_by_role("button", name="From a file").is_disabled(), "no install while another slot boots next")
     slots["next"] = 3
     page.reload()
-    slotrow("Install OS image").get_by_role("button", name="Choose image").wait_for(timeout=15000)
+    slotrow("Install OS image").get_by_role("button", name="From a file").wait_for(timeout=15000)
     # Download: reMarkable's images for this model, listed by the server; an older one is confirmed a second time with
     # its version, model and host, and those words are what the server gets
-    slotrow("Install OS image").get_by_role("button", name="Download").click()
+    slotrow("Install OS image").get_by_role("button", name="From reMarkable").click()
     listing = page.locator("dialog[open]")
-    listing.get_by_role("button", name=re.compile("^3.29.0.9")).click()
+    listing.get_by_role("button", name=re.compile("^3.29.0.9")).wait_for(timeout=15000)
+    check("3.30.0.1 · Newest" in listing.inner_text() and "3.29.1.0 · Runs now" in listing.inner_text(), "the list marks the newest and the one that runs now: %s" % listing.inner_text())
+    # Cancel in the confirmation sends nothing and leaves the list open
+    listing.get_by_role("button", name=re.compile("^3.30.0.1")).click()
+    page.locator("dialog[open]").last.get_by_role("button", name="Cancel").click()
+    page.wait_for_timeout(300)
+    check(not any(m == "BODY" for m, u in os_calls) and page.locator("dialog[open]").get_by_role("button", name=re.compile("^3.29.0.9")).count() == 1,
+          "Cancel sends nothing and keeps the list")
+    page.locator("dialog[open]").get_by_role("button", name=re.compile("^3.29.0.9")).click()
     first = page.locator("dialog[open]").last.inner_text()
     page.locator("dialog[open]").last.get_by_role("button", name="Install into slot 2").click()
     second = page.locator("dialog[open]").last.inner_text()
     page.locator("dialog[open]").last.get_by_role("button", name="Install the older version").click()
     page.wait_for_timeout(500)
     sent = [json.loads(u) for m, u in os_calls if m == "BODY"]
-    check("downloads 3.29.0.9 for chiappa from images.example.com" in first and "Install 3.29.0.9 for chiappa from images.example.com?" in second
+    check("Downloads 3.29.0.9 (500 MB) from images.example.com" in first and "Install 3.29.0.9 for chiappa from images.example.com?" in second
           and sent == [{"version": "3.29.0.9", "confirm": "3.29.0.9 chiappa images.example.com", "confirmed": "os-install"}],
-          "a downloaded image names its model and host, and an older one is confirmed again by version, model and host: %s" % sent)
+          "a downloaded image names its size and host, and an older one is confirmed again by version, model and host: %s" % sent)
+    check(page.locator("dialog[open]").count() == 0, "the list closes once the install starts")
     osgroup.get_by_label("OS image").set_input_files({"name": "update.swu", "mimeType": "application/octet-stream", "buffer": b"x"})
     page.get_by_text("is not a reMarkable image").wait_for(timeout=15000)
     # an image older than the running one is asked for a second time, on its own, and sent only then
