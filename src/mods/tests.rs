@@ -568,3 +568,31 @@ fn categories_are_read_from_the_metadata() {
     assert!(!c.contains_key("../bad") && !c.contains_key("none"));
     assert!(index::categories(b"[]").is_err() && index::categories(b"not json").is_err());
 }
+
+#[test]
+fn stats_are_read_from_vellum() {
+    let data = br#"{"packages": [
+        {"name": "battery-percentage", "total_downloads": {"30d": 120, "all": 900}},
+        {"name": "xovi-extensions", "total_downloads": {"30d": 2884}, "is_framework": true},
+        {"name": "vellum", "total_downloads": {"30d": 40}, "is_bootstrap": true},
+        {"name": "../bad", "total_downloads": {"30d": 1}}]}"#;
+    let s = index::stats(data).unwrap();
+    assert_eq!((s.downloads["battery-percentage"], s.downloads["xovi-extensions"]), (120, 2884));
+    assert!(!s.downloads.contains_key("../bad"));
+    assert_eq!(s.frameworks, ["vellum", "xovi-extensions"]);
+    assert!(index::stats(b"{}").is_err());
+}
+
+#[test]
+fn stars_belong_to_their_account() {
+    let (m, _dir) = manager(Fake::new(&[], &[]));
+    assert_eq!(m.star("a", "appload", true).unwrap(), ["appload"]);
+    m.star("a", "homecloud-converter", true).unwrap();
+    m.star("b", "tailscale", true).unwrap();
+    assert_eq!(m.stars("a"), ["appload", "homecloud-converter"]);
+    assert_eq!(m.stars("b"), ["tailscale"]);
+    // a star twice is one, and an unstar takes it away
+    m.star("a", "appload", true).unwrap();
+    assert_eq!(m.star("a", "appload", false).unwrap(), ["homecloud-converter"]);
+    assert!(m.stars("c").is_empty());
+}

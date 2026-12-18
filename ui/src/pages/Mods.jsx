@@ -29,8 +29,9 @@ const STATES = {
 
 const VERBS = { add: "Install", remove: "Remove", upgrade: "Upgrade" };
 
-// the filters before Vellum's categories
-const FILTERS = { all: "All", installed: "Installed", homecloud: "Home cloud" };
+// the filters before Vellum's categories: reManager's three, then Installed and this server's own pieces
+const FILTERS = { overview: "Overview", all: "All", starred: "Starred", installed: "Installed", homecloud: "Home cloud" };
+const OVERVIEW_ROWS = 8;
 const HOMECLOUD = "homecloud";
 
 // a category's slug as a word: "ui" and "os" in capitals, the others with a capital first
@@ -168,14 +169,19 @@ export function SelectionDialog({ names, device, onClose, onDone }) {
   );
 }
 
-// One package or piece: its state, a box to choose it in Discover, or the one button the view needs.
-function PackageRow({ r, view, busy, picked, onPick, onAsk }) {
+// One package or piece: its state, its star, a box to choose it in Discover, or the one button the view needs.
+function PackageRow({ r, view, busy, picked, onPick, onAsk, starred, onStar }) {
   const [tone, word] = STATES[r.state] || STATES.unknown;
   let verb = null;
   if (view === "upgrades" && r.state === "update" && !isItem(r)) verb = "upgrade";
   if (view === "discover" && !isItem(r) && r.state !== "none" && !r.kept) verb = "remove";
   return (
     <StateRow name={shownName(r)} desc={detail(r)} tone={tone} word={word}>
+      {onStar && (
+        <button type="button" className={`mods-star${starred ? " on" : ""}`} aria-pressed={starred} aria-label={`${starred ? "Unstar" : "Star"} ${shownName(r)}`} onClick={() => onStar(r.name, !starred)}>
+          {starred ? "\u2605" : "\u2606"}
+        </button>
+      )}
       {view === "discover" && choosable(r) && (
         <input type="checkbox" className="mods-pick" aria-label={`Choose ${shownName(r)}`} checked={picked} disabled={busy} onChange={() => onPick(r.name)} />
       )}
@@ -184,14 +190,14 @@ function PackageRow({ r, view, busy, picked, onPick, onAsk }) {
   );
 }
 
-function Filters({ rows, filter, onFilter }) {
+function Filters({ rows, filter, onFilter, starred }) {
   const counts = {};
   for (const r of rows) for (const c of r.categories || []) counts[c] = (counts[c] || 0) + 1;
-  const total = { all: rows.length, installed: rows.filter((r) => r.state !== "none" && r.state !== "unknown" && r.state !== "unavailable").length, homecloud: rows.filter(isItem).length };
+  const total = { overview: null, starred: rows.filter((r) => starred.includes(r.name)).length, all: rows.length, installed: rows.filter((r) => r.state !== "none" && r.state !== "unknown" && r.state !== "unavailable").length, homecloud: rows.filter(isItem).length };
   const cats = Object.keys(counts).sort((a, b) => counts[b] - counts[a] || a.localeCompare(b));
   const chip = (key, name, n) => (
     <button key={key} type="button" className={`chip${filter === key ? " on" : ""}`} aria-pressed={filter === key} aria-label={name} title={`${n} packages`} onClick={() => onFilter(key)}>
-      {name} <span className="muted">{n}</span>
+      {name}{n !== null && <> <span className="muted">{n}</span></>}
     </button>
   );
   return (
@@ -202,30 +208,55 @@ function Filters({ rows, filter, onFilter }) {
   );
 }
 
+// Overview's rows: the most downloaded and the newest of Vellum's packages a person picks (no frameworks), and this
+// server's pieces, each not on the tablet yet
+function overview(rows) {
+  const open = rows.filter((r) => !isItem(r) && r.fits && r.state === "none" && !r.framework);
+  const top = (key) => open.filter((r) => r[key] > 0).sort((a, b) => b[key] - a[key]).slice(0, OVERVIEW_ROWS);
+  return [
+    ["Popular this month", top("downloads"), "all"],
+    ["Recently added", top("added"), "all"],
+    ["Home cloud", rows.filter((r) => isItem(r) && choosable(r)), HOMECLOUD],
+  ].filter(([, list]) => list.length);
+}
+
 function PackageList({ view, tablet, busy, onAsk, onInstall, filter, onFilter }) {
   const [search, setSearch] = useState("");
   const [picked, setPicked] = useState([]);
+  const [starred, setStarred] = useState(tablet.starred || []);
   useEffect(() => setPicked([]), [tablet]);
+  useEffect(() => setStarred(tablet.starred || []), [tablet]);
+  const star = (name, on) => apiService.modsStar(name, on).then((r) => setStarred(r.starred)).catch((e) => toast.error(reason(e)));
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return tablet.rows
       .filter((r) => view === "discover" || (r.state === "update" && !isItem(r)))
-      .filter((r) => view !== "discover" || filter === "all"
-        || (filter === "installed" ? !["none", "unknown", "unavailable"].includes(r.state)
+      .filter((r) => view !== "discover" || filter === "all" || filter === "overview"
+        || (filter === "starred" ? starred.includes(r.name) : filter === "installed" ? !["none", "unknown", "unavailable"].includes(r.state)
           : filter === HOMECLOUD ? isItem(r) : (r.categories || []).includes(filter)))
       .filter((r) => !q || r.name.toLowerCase().includes(q) || shownName(r).toLowerCase().includes(q) || r.description.toLowerCase().includes(q));
-  }, [tablet, view, search, filter]);
+  }, [tablet, view, search, filter, starred]);
   const pick = (name) => setPicked((p) => (p.includes(name) ? p.filter((n) => n !== name) : [...p, name]));
   return (
     <>
-      {view === "discover" && <Filters rows={tablet.rows} filter={filter} onFilter={onFilter} />}
+      {view === "discover" && <Filters rows={tablet.rows} filter={filter} onFilter={onFilter} starred={starred} />}
       <input className="mods-search" type="search" placeholder="Search" aria-label="Search the packages" value={search} onChange={(e) => setSearch(e.target.value)} />
       {view === "upgrades" && rows.length > 1 && (
         <div className="actions mods-all"><button type="button" className="btn primary" disabled={busy} onClick={() => onAsk({ verb: "upgrade", name: "all" })}>Upgrade all</button></div>
       )}
-      {rows.length === 0
-        ? <div className="empty">{view === "upgrades" ? "Everything is up to date." : search ? "No package matches." : "No packages."}</div>
-        : <Group>{rows.map((r) => <PackageRow key={r.name} r={r} view={view} busy={busy} picked={picked.includes(r.name)} onPick={pick} onAsk={onAsk} />)}</Group>}
+      {view === "discover" && filter === "overview" && !search.trim()
+        ? overview(tablet.rows).map(([title, list, to]) => (
+          <section key={title} className="mods-section" aria-label={title}>
+            <div className="mods-section-head">
+              <h3>{title}</h3>
+              <button type="button" className="btn small" onClick={() => onFilter(to)}>View all</button>
+            </div>
+            <Group>{list.map((r) => <PackageRow key={r.name} r={r} view={view} busy={busy} picked={picked.includes(r.name)} onPick={pick} onAsk={onAsk} starred={starred.includes(r.name)} onStar={star} />)}</Group>
+          </section>
+        ))
+        : rows.length === 0
+          ? <div className="empty">{view === "upgrades" ? "Everything is up to date." : search ? "No package matches." : filter === "starred" ? "No stars yet: star a package with its \u2606." : "No packages."}</div>
+          : <Group>{rows.map((r) => <PackageRow key={r.name} r={r} view={view} busy={busy} picked={picked.includes(r.name)} onPick={pick} onAsk={onAsk} starred={starred.includes(r.name)} onStar={view === "discover" ? star : null} />)}</Group>}
       {view === "discover" && picked.length > 0 && (
         <div className="mods-apply" role="region" aria-label="Chosen packages">
           <span>{picked.length === 1 ? "1 chosen" : `${picked.length} chosen`}</span>
@@ -240,7 +271,7 @@ function PackageList({ view, tablet, busy, onAsk, onInstall, filter, onFilter })
 export default function Mods() {
   const { page } = useParams();
   const history = useHistory();
-  const filter = new URLSearchParams(useLocation().search).get("filter") || "all";
+  const filter = new URLSearchParams(useLocation().search).get("filter") || "overview";
   const [installing, setInstalling] = useState(null);
   const [o, setO] = useState(null);
   const [device, setDevice] = useState("");
@@ -336,7 +367,7 @@ export default function Mods() {
       {noVellum && <div className="notice">Vellum is not on this tablet: only the Home cloud pieces that need none of its packages install.</div>}
       {!tablet && !tabletError && <p className="muted">Reading the tablet...</p>}
       {tablet && <PackageList view={page} tablet={tablet} busy={busy || tablet.busy} onAsk={setAsk} onInstall={setInstalling}
-        filter={filter} onFilter={(f) => history.replace(`/integrations/mods/discover${f === "all" ? "" : `?filter=${f}`}`)} />}
+        filter={filter} onFilter={(f) => history.replace(`/integrations/mods/discover${f === "overview" ? "" : `?filter=${f}`}`)} />}
     </>
   ) : (
     <>
