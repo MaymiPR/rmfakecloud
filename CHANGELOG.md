@@ -242,6 +242,11 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Improved
 
+- **The signing key:** the server does not start when `JWT_SECRET_KEY` is the example's `CHANGE_ME` or shorter than
+  32 bytes, and says how to make one; the Helm chart needs a key too. Without `JWT_SECRET_KEY`, the server makes a key
+  once and keeps it in `jwt.key` in the data folder, and never writes it to the log. A server that ran without the
+  key signs everybody out once more after this update, then keeps its logins across restarts.
+
 - **Device page:** Status first, then Model and Device id side by side; the Paired row is gone.
 - **Page templates:** one line points to **Fetch templates** on a linked tablet's page instead of a command; the
   command stays in [INSTALL.md](docs/INSTALL.md#page-templates).

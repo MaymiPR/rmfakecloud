@@ -339,21 +339,29 @@ jobs:
       - name: Lint and render
         run: |
           # helm, kind and kubectl come with the runner image
-          helm lint --strict helm --set rmfakecloud.jwt_secret_key=ci-only
+          key=rmfakecloud.jwt_secret_key=ci-only-key-of-at-least-thirty-two-bytes
+          helm lint --strict helm --set "$key"
           # Each render is captured before grep -q reads it, so grep can't end helm early under pipefail (SC2337).
-          out=$(helm template t helm --set persistence.enabled=false)
+          out=$(helm template t helm --set "$key" --set persistence.enabled=false)
           grep -q "emptyDir: {}" <<< "$out"
           out=$(helm template t helm --set existingSecret=mine)
           grep -q "name: mine" <<< "$out"
-          out=$(helm template t helm --set rmfakecloud.rm_https_cookie=true)
+          out=$(helm template t helm --set "$key" --set rmfakecloud.rm_https_cookie=true)
           grep -q "RM_HTTPS_COOKIE: dHJ1ZQ==" <<< "$out"
+          # no key, the placeholder or a short key: the chart does not render
+          for bad in "" CHANGE_ME short; do
+            if helm template t helm --set "rmfakecloud.jwt_secret_key=$bad" >/dev/null 2>&1; then
+              echo "::error::the chart rendered with the key '$bad'"
+              exit 1
+            fi
+          done
 
       - name: A cluster
         run: kind create cluster --wait 120s
 
       - name: Install the chart
         run: |
-          helm install rmfakecloud helm --set rmfakecloud.jwt_secret_key=ci-only-key --set rmfakecloud.rm_https_cookie=true \
+          helm install rmfakecloud helm --set rmfakecloud.jwt_secret_key=ci-only-key-of-at-least-thirty-two-bytes --set rmfakecloud.rm_https_cookie=true \
             --wait --timeout 5m
           helm test rmfakecloud --logs
           kubectl exec deploy/rmfakecloud -- /rmfakecloud-rs setuser -u tester -p CHANGE_ME_ci_only -a
