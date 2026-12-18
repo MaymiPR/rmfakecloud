@@ -265,21 +265,22 @@ impl RmFile {
         let mut authors = self.authors()?;
         // the page keeps the uuid's 16 bytes in the order .content writes them (as rmapi's ink does)
         let bytes = *uuid.as_bytes();
+        // an id holds its author's number in one byte, while the table may name any number up to 65535: a number
+        // above 255 is never cut down to another author's, neither the one the page has for `uuid` nor a new one
         if let Some((n, _)) = authors.iter().find(|(_, u)| *u == bytes) {
-            return Ok(*n as u8);
+            return u8::try_from(*n).map_err(|_| anyhow!("the page has too many authors"));
         }
-        let n = authors.iter().map(|a| a.0).max().unwrap_or(0) + 1;
-        if n > 255 {
+        let Some(n) = authors.iter().map(|a| a.0).max().unwrap_or(0).checked_add(1).and_then(|n| u8::try_from(n).ok()) else {
             bail!("the page has too many authors");
-        }
-        authors.push((n, bytes));
+        };
+        authors.push((u16::from(n), bytes));
         self.set_authors(&authors);
-        Ok(n as u8)
+        Ok(n)
     }
 
     fn find_author(&self, uuid: &str) -> Option<u8> {
         let bytes = *uuid::Uuid::parse_str(uuid).ok()?.as_bytes();
-        self.authors().ok()?.into_iter().find(|(_, u)| *u == bytes).map(|(n, _)| n as u8)
+        self.authors().ok()?.into_iter().find(|(_, u)| *u == bytes).and_then(|(n, _)| u8::try_from(n).ok())
     }
 
     /// The reMarkable keeps a count of the page's characters and lines: kept right after an edit.
@@ -1509,4 +1510,33 @@ mod tests {
         }
         assert_eq!((i, j), (a.len(), b.len()));
     }
+    /// A page whose author table already holds the largest number takes no new author, and says so.
+    #[test]
+    fn a_page_with_the_largest_author_number_takes_no_other() {
+        let mut file = RmFile { header: Vec::new(), blocks: Vec::new() };
+        file.set_authors(&[(u16::MAX, [7; 16])]);
+        let ours = uuid::Uuid::from_bytes([1; 16]);
+        assert_eq!(file.author_number(&ours).unwrap_err().to_string(), "the page has too many authors");
+        assert_eq!(file.authors().unwrap(), vec![(u16::MAX, [7; 16])], "the table is as it was");
+        // the one the page already names keeps its number, and a page with room gives the next one
+        let mut roomy = RmFile { header: Vec::new(), blocks: Vec::new() };
+        roomy.set_authors(&[(254, [7; 16])]);
+        assert_eq!(roomy.author_number(&ours).unwrap(), 255);
+        assert_eq!(roomy.author_number(&ours).unwrap(), 255);
+        assert!(roomy.author_number(&uuid::Uuid::from_bytes([2; 16])).is_err());
+        // an author the page names by a number above 255 is not taken for the author of number 44 (300 cut to a byte)
+        let mut wide = RmFile { header: Vec::new(), blocks: Vec::new() };
+        wide.set_authors(&[(300, *ours.as_bytes()), (44, [7; 16])]);
+        assert_eq!(wide.author_number(&ours).unwrap_err().to_string(), "the page has too many authors");
+        assert_eq!(wide.find_author(&ours.to_string()), None);
+        assert_eq!(wide.find_author(&uuid::Uuid::from_bytes([7; 16]).to_string()), Some(44));
+        assert_eq!(wide.authors().unwrap().len(), 2, "the table is as it was");
+        // the input the fuzzer found is read and changed without a panic
+        let found = include_bytes!("../../../fuzz/seeds/page_text/author-number-at-its-limit");
+        let mut page = RmFile::parse(found).unwrap();
+        assert_eq!(page.authors().unwrap().iter().map(|a| a.0).max(), Some(u16::MAX));
+        assert!(page.author_number(&ours).is_err());
+        let _ = apply_text(&mut page, "# A\n\n- b\n", &ours);
+    }
+
 }

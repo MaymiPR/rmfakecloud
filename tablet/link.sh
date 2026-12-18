@@ -76,6 +76,22 @@ receive() {
 # of the dispatcher, so the tablet's protection is back once the interface runs
 # this run, as its pid, the boot and its start time, so a pid used again by another process is not taken for it
 boot=$(cat "/proc/sys/kernel/random/boot_id" 2>/dev/null)
+# the name of a new copy of xochitl.conf in folder $1: the time, then a counter above every copy of that second, so
+# the names sort in the order the copies were made (a process id would not: one second can hold two copies, and a
+# counter that only skips names in use would start again at 1 once the oldest copies are removed)
+copy_name() {
+    t=$(date -u +%Y%m%dT%H%M%SZ)
+    c=0
+    set +f
+    for f in "$1/xochitl.conf.$t."*; do
+        n=${f##*.}
+        case $n in '' | *[!0-9]*) continue ;; esac
+        n=$(echo "$n" | sed 's/^0*//')
+        [ "${n:-0}" -gt "$c" ] && c=${n:-0}
+    done
+    set -f
+    echo "$1/xochitl.conf.$t.$(printf %06d $((c + 1)))"
+}
 me() { echo "$$ $boot $(sed 's/.*) //' /proc/$$/stat 2>/dev/null | cut -d' ' -f20)"; }
 # whether the run noted in the file $1 still goes: the same pid, in this boot, started at the same time
 alive() {
@@ -664,7 +680,7 @@ case $action in
         [ -f "$conf" ] || { echo "homecloud-link: the tablet has no xochitl.conf" >&2; exit 4; }
         grep -q '^\[General\]' "$conf" || { echo "homecloud-link: xochitl.conf has no [General] section, so nothing was changed" >&2; exit 4; }
         mkdir -p /home/root/.homecloud/backup
-        kept=/home/root/.homecloud/backup/xochitl.conf.$(date -u +%Y%m%dT%H%M%SZ).$$
+        kept=$(copy_name /home/root/.homecloud/backup)
         cp -p "$conf" "$kept" || { echo "homecloud-link: the copy of xochitl.conf could not be kept, so nothing was changed" >&2; exit 4; }
         new="$conf.homecloud"
         rm -f "$new"
@@ -1302,7 +1318,7 @@ HOOK
         steady
         mkdir -p "$backups"
         chmod 700 "$backups"
-        kept=$backups/xochitl.conf.$(date -u +%Y%m%dT%H%M%SZ).$$
+        kept=$(copy_name "$backups")
         cp -p "$conf" "$kept" || { echo "homecloud-link: the copy of xochitl.conf could not be kept, so nothing was changed" >&2; exit 4; }
         chmod 600 "$kept"
         new="$conf.homecloud"
