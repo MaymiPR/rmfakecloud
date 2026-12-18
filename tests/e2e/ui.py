@@ -240,6 +240,38 @@ with sync_playwright() as p:
     page.wait_for_selector("text=The trash is empty", timeout=15000)
     page.goto(base + "/documents")
     page.wait_for_selector("tbody tr", timeout=15000)
+    # a library a device sent that the server holds back: one notice with the numbers and the two answers. Keep asks
+    # nothing; Take names the numbers again before anything changes. The server's answers are stood in for here.
+    check(page.locator(".held-library").count() == 0, "no notice while no library is held")
+    held = {"held": {"before": 40, "after": 2, "since": "2026-01-01T00:00:00Z"}}
+    held_asked = []
+    def answer_held(r):
+        held_asked.append((r.request.method, r.request.url.split("/ui/api/")[1]))
+        if r.request.method == "POST":
+            held["held"] = None
+            return r.fulfill(status=200, content_type="application/json", body="{}")
+        r.fulfill(status=200, content_type="application/json", body=json.dumps(held))
+    page.route("**/ui/api/root/held**", answer_held)
+    page.reload()
+    notice = page.locator(".held-library")
+    notice.wait_for(timeout=15000)
+    check("A device sent a library with 2 of 40 documents. Take it, or keep the library?" in notice.inner_text(), "the notice says how many documents the sent library has: %s" % notice.inner_text())
+    notice.get_by_role("button", name="Take").click()
+    asks = page.locator("dialog").inner_text()
+    check("from 40 documents to 2" in asks and ("POST", "root/held/allow") not in held_asked, "Take names the numbers and changes nothing before the answer: %s" % asks)
+    page.locator("dialog").get_by_role("button", name="Cancel").click()
+    notice.get_by_role("button", name="Keep").click()
+    page.wait_for_function("() => !document.querySelector('.held-library')", timeout=15000)
+    check(("POST", "root/held/keep") in held_asked and ("POST", "root/held/allow") not in held_asked, "Keep keeps the library and the notice goes: %s" % held_asked)
+    held["held"] = {"before": 40, "after": 2, "since": "2026-01-01T00:00:00Z"}
+    page.reload()
+    notice.wait_for(timeout=15000)
+    notice.get_by_role("button", name="Take").click()
+    page.locator("dialog").get_by_role("button", name="Take it").click()
+    page.wait_for_function("() => !document.querySelector('.held-library')", timeout=15000)
+    check(("POST", "root/held/allow") in held_asked, "Take, once confirmed, takes the sent library: %s" % held_asked)
+    page.unroute("**/ui/api/root/held**")
+    page.wait_for_selector("tbody tr", timeout=15000)
     page.get_by_label("Search all documents").fill("")
 
     # the reader
@@ -1516,13 +1548,18 @@ with sync_playwright() as p:
             upd["available"] = "1.2.0"
         r.fulfill(status=200, content_type="application/json", body=json.dumps(upd))
     page.route("**/ui/api/admin/updates**", answer_updates)
+    # the update check has a tab of its own, before Server log
     page.goto(base + "/admin")
+    tabs = page.get_by_role("tab").all_inner_texts()
+    check(tabs == ["Users", "Fonts and templates", "Updates", "Server log"] and page.get_by_text("Version 1.1.0").count() == 0, "Users and server has four tabs, and the update check is not above them: %s" % tabs)
+    page.get_by_role("tab", name="Updates").click()
     page.get_by_text("Version 1.1.0").wait_for(timeout=15000)
     updates = page.locator(".ob-group", has_text="Updates")
     check(page.locator(".server-update").count() == 0 and updates.locator("pre").count() == 0, "no update: no sidebar line and no commands")
     updates.get_by_role("button", name="Check for updates").click()
     updates.get_by_text("Update available: 1.2.0").wait_for(timeout=15000)
     page.locator(".server-update", has_text="Update available: 1.2.0").wait_for(timeout=15000)
+    check(page.locator(".server-update").get_attribute("href").endswith("/admin#updates"), "the sidebar's line opens the Updates tab")
     check(updates.get_by_label("Commands to update").inner_text() == "docker compose pull\ndocker compose up -d", "an update shows the two commands to run on the host")
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     updates.get_by_role("button", name="Copy").click()
@@ -1534,6 +1571,8 @@ with sync_playwright() as p:
     page.unroute("**/ui/api/admin/updates**")
     # the server's own answer again: nothing checked here, so no update and no commands on the page
     page.reload()
+    check(page.get_by_role("tab", name="Updates").get_attribute("aria-selected") == "true", "a reload stays on the tab the address names")
+    page.get_by_role("tab", name="Users").click()
     page.wait_for_selector("tr:has-text('test')", timeout=15000)
     check(True, "admin page lists the user")
     page.get_by_role("button", name="Add user").click()
@@ -1564,9 +1603,13 @@ with sync_playwright() as p:
     page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('visitor'))", timeout=15000)
     check(True, "a user is deleted")
     # page templates: a .template file is added, listed and removed; a file that is not one is refused
-    page.get_by_role("tab", name="Page templates").click()
+    # templates and fonts serve every tablet, so they have one tab here: fetched from a linked tablet, or added by hand
+    page.get_by_role("tab", name="Fonts and templates").click()
     page.wait_for_selector("text=No templates added yet", timeout=15000)
-    check(page.locator("pre").count() == 0 and page.get_by_text("Fetch them from a linked tablet under Devices.").count() == 1, "the templates tab points to the device page, with no command")
+    check(page.get_by_role("tab", name="Page templates").count() == 0 and page.get_by_role("tab", name="Fonts", exact=True).count() == 0, "templates and fonts share one tab")
+    from_tablet = page.locator(".ob-group", has_text="From a tablet")
+    from_tablet.wait_for(timeout=15000)
+    check(page.locator("pre").count() == 0 and (from_tablet.get_by_text("No tablet is linked").count() == 1 or from_tablet.get_by_role("button", name="templates").count() == 1), "the tab fetches from a linked tablet, or says none is linked, with no command: %s" % from_tablet.inner_text())
     import json, os, tempfile
     tmp = tempfile.mkdtemp()
     good = os.path.join(tmp, "E2E Lines.template")
@@ -1610,10 +1653,9 @@ with sync_playwright() as p:
         row(n).get_by_role("button", name="Remove " + n).click()
         page.locator("dialog").get_by_role("button", name="Remove").click()
         page.wait_for_function("(n) => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes(n))", arg=n, timeout=15000)
-    # the Fonts tab beside Page templates: none of the owner's own on a new server; a font of reMarkable Sans is added
+    # the fonts, below the templates: none of the owner's own on a new server; a font of reMarkable Sans is added
     # and says which face it sets, another font is refused, and a font is removed. A free font renamed as the owner's
     # copy stands in for one: no reMarkable font is used.
-    page.get_by_role("tab", name="Fonts").click()
     page.wait_for_selector("text=No fonts of your own", timeout=15000)
     folder = page.evaluate("async () => (await (await fetch('/ui/api/fonts')).json()).folder")
     check(folder.endswith("fonts") and folder in page.inner_text("main"), "the fonts tab names the folder: %s" % folder)
