@@ -41,8 +41,8 @@ the most, so this is what each way trusts:
   printer or phone typed by mistake. They do not stop a router or another device that runs Dropbear with password
   logins, nor a device made to answer like a reMarkable, so the owner must confirm the host key's fingerprint
   (**This is my tablet**) before the password field opens, and the server sends the password only to that key. The
-  fingerprint is only a check when it is compared where the home network cannot reach: over USB, where the same
-  tablet shows the same one. A device in the tablet's place that the owner confirms without comparing receives the
+  fingerprint is only a check when it is compared where the home network cannot reach: on the owner's own computer
+  cabled to the tablet by USB, as **How to compare** on the page says, where the same tablet shows the same one. A device in the tablet's place that the owner confirms without comparing receives the
   root password, and its key is pinned. A server in a container without `RM_HOME_NETWORKS` cannot tell the home
   network and takes any private address; the page says so. After the first link a changed host key is refused.
   Where that risk matters, use USB or the command, and change the root password if in doubt.

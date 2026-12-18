@@ -3481,6 +3481,10 @@ async fn a_tablet_links_over_tailscale_with_no_password() {
     assert!(matches!(links.link_tailscale(DEVICE, "192.168.1.10").await, Err(LinkError::Refused(e)) if e.contains("not a Tailscale address")));
     assert_eq!(links.link_tailscale(DEVICE, &format!("{name}:{}", port_of(&own))).await.unwrap_err(), LinkError::NoTablet);
     assert!(super::tailscale_approval("visit https://example.com/a/1").is_none());
+    // a name that does not resolve here is said as such, apart from nothing answering
+    let e = links.link_tailscale(DEVICE, "nothing.invalid").await.unwrap_err();
+    assert_eq!(e, LinkError::Refused(super::not_resolved("nothing.invalid")));
+    assert!(e.to_string().contains("does not resolve on this server") && e.to_string() != LinkError::NoTablet.to_string());
 }
 
 #[test]

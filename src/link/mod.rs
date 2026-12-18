@@ -1788,12 +1788,15 @@ impl Links {
         if port != 22 && !cfg!(test) {
             return Err(LinkError::Refused("type the tablet's Tailscale name or address, without a port".into()));
         }
-        let found: Vec<SocketAddr> = tokio::time::timeout(CONNECT, tokio::net::lookup_host((host.as_str(), port)))
-            .await
-            .map_err(|_| LinkError::NoTablet)?
-            .map_err(|_| LinkError::NoTablet)?
-            .collect();
-        if found.is_empty() || !found.iter().all(|a| tailscale(a.ip()) || cfg!(test) && a.ip().is_loopback()) {
+        // the name is the owner's own input: one that does not resolve here is said as such, apart from nothing answering
+        let found: Vec<SocketAddr> = match tokio::time::timeout(CONNECT, tokio::net::lookup_host((host.as_str(), port))).await {
+            Ok(Ok(found)) => found.collect(),
+            _ => Vec::new(),
+        };
+        if found.is_empty() {
+            return Err(LinkError::Refused(not_resolved(&host)));
+        }
+        if !found.iter().all(|a| tailscale(a.ip()) || cfg!(test) && a.ip().is_loopback()) {
             return Err(LinkError::Refused("that is not a Tailscale address (100.64.0.0/10) or a tailnet name".into()));
         }
         // 100.64.0.0/10 is also a carrier's shared address space: a node there is taken only from a server on a tailnet
@@ -2982,6 +2985,11 @@ const TAILSCALE_SSH: &str = "SSH-2.0-Tailscale";
 /// What a Tailscale node is asked before the link writes anything there: its model, and that xochitl and root's home
 /// are there. Read only.
 pub(crate) const NODE_CHECK: &str = "tr -d '\\000' < /proc/device-tree/model 2>/dev/null; echo; test -x /usr/bin/xochitl && test -d /home/root && echo homecloud-xochitl";
+
+/// Why a Tailscale name was not linked when it does not resolve on this server.
+pub fn not_resolved(host: &str) -> String {
+    format!("{host} does not resolve on this server: check the full name in the Tailscale admin console (it ends in .ts.net); if it is right, this server (in a container, say) does not use your tailnet's names, so link over the home network, USB or the command")
+}
 
 /// Whether a node's answer to [`NODE_CHECK`] is a reMarkable's: a reMarkable model, xochitl and root's home.
 pub fn remarkable_node(said: &str) -> bool {

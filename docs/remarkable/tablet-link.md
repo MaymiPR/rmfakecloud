@@ -65,9 +65,12 @@ alone. The password is never kept or logged, and only an admin can send it. Befo
    above; only then does the dialog show the host key's SHA256 fingerprint.
 4. The owner confirms that fingerprint: **This is my tablet** must be ticked before the password field opens, and
    the server takes the password only with the fingerprint that was ticked, for that same key. A device in the
-   tablet's place on the Wi-Fi shows its own fingerprint, so compare it where the Wi-Fi cannot reach: cable the tablet
-   to this server, choose **USB** and **Connect**; Dropbear answers with the same host key on every network, so the
-   same tablet shows the same fingerprint there. Then **Back**, or link over USB at once.
+   tablet's place on the Wi-Fi shows its own fingerprint, so compare it where the Wi-Fi cannot reach. **How to
+   compare**, under the fingerprint, says how: cable the tablet to your own computer with USB, run
+   [`ssh-keyscan`](https://man.openbsd.org/ssh-keyscan) `10.11.99.1 > tablet-keys.txt`, then
+   [`ssh-keygen`](https://man.openbsd.org/ssh-keygen) `-lf tablet-keys.txt`; one line must show the same `SHA256:`
+   fingerprint, as Dropbear answers with the same host key on every network. This works whatever runs the server,
+   a container included. Linking over Tailscale needs no comparison.
 5. **Link** sends the password only to the confirmed host key, after asking root's login methods with SSH's `none`
    method (nothing secret) and finding a password login among them. This turns away a computer, a printer or a phone
    typed by mistake. It does not tell a reMarkable from a router or another device that runs Dropbear with password
@@ -87,7 +90,8 @@ the 10 minutes are over.
 
 **What remains:** at the one first link, a device already on the home network can answer in the tablet's place at its
 address and show its own fingerprint. If the owner ticks **This is my tablet** without comparing it, that device gets
-the root password. Over USB, with the command, or once the fingerprint is compared over USB, this does not apply.
+the root password. Over USB, with the command, over Tailscale, or once the fingerprint is compared over USB, this does
+not apply.
 
 After the first link the host key is pinned. Every later connection uses the server's key alone and refuses a changed
 host key: the tablet's page says **Host key changed** and offers **Forget this tablet**, which forgets the link here
@@ -113,7 +117,9 @@ mode on the tablet.
 server is on a tailnet itself (it reaches the node from a `100.64.0.0/10` address of its own, on a machine with a
 Tailscale interface, which holds an address in `fd7a:115c:a1e0::/48`), or when the tablet is typed by its full
 [MagicDNS](https://tailscale.com/kb/1081/magicdns) name (ending in `.ts.net`), which only the tailnet answers. A
-server in a container on Docker's own network has no tailnet address: type the full MagicDNS name there.
+server in a container on Docker's own network has no tailnet address: type the full MagicDNS name there. A name that
+does not resolve on this server says so, apart from a node that does not answer: in a container that does not use the
+tailnet's names, link over the home network instead.
 
 ### With the command
 

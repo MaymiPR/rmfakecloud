@@ -588,7 +588,11 @@ with sync_playwright() as p:
     page.unroute("**/probe")
     answered(True)
     check(dialog.locator("input[type=password]").count() == 1 and dialog.get_by_label("Fingerprint of the key that answered").inner_text().strip() == "SHA256:CHANGE_ME"
-          and "Connect over USB" in dialog.inner_text() and "RM_HOME_NETWORKS" not in dialog.inner_text(), "on the tablet's network the tablet's key is shown first, with where to compare it")
+          and "RM_HOME_NETWORKS" not in dialog.inner_text(), "on the tablet's network the tablet's key is shown first")
+    dialog.get_by_text("How to compare").click()
+    compare = dialog.locator("details.link-compare").inner_text()
+    check("ssh-keyscan 10.11.99.1 > tablet-keys.txt" in compare and "ssh-keygen -lf tablet-keys.txt" in compare and "Tailscale needs no comparison" in compare,
+          "How to compare gives the two commands for the owner's own computer over USB, and says Tailscale needs none")
     check(dialog.locator("input[type=password]").is_disabled() and dialog.get_by_role("button", name="Link", exact=True).is_disabled(), "the password waits until the owner says the key is their tablet's")
     dialog.get_by_label("This is my tablet").check()
     dialog.locator("input[type=password]").fill("CHANGE_ME")
