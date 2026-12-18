@@ -326,7 +326,7 @@ impl Tablet {
                 }
                 c if c.starts_with("client-remove ") => {
                     let name = c.split(' ').nth(1).unwrap_or("").to_string();
-                    if !["rmobsidian/archive-cloud.svg", "rmobsidian/archive-server.svg"].contains(&name.as_str()) {
+                    if !["rmobsidian/archive-cloud.svg", "rmobsidian/archive-server.svg", "rmpaprika/appload"].contains(&name.as_str()) {
                         return (2, String::new(), "homecloud-link: not a file the link removes\n".into());
                     }
                     self.state.lock().unwrap().removed.push(name.clone());
@@ -1211,15 +1211,33 @@ async fn the_integrations_clients_are_installed_with_a_new_token_kept_once_the_t
     let reinstall = Input { replace: true, ..input.clone() };
     links.run(DEVICE, Action::InstallObsidian, &reinstall).await.unwrap();
     state.lock().unwrap().hand.clear();
-    // rMPaprika: the app for AppLoad, the sidebar entry and config.qml
+    // rMPaprika before 3.29.1: the app for AppLoad, the sidebar entry and config.qml
+    state.lock().unwrap().version = Some("3.29.0.85".into());
     let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
     assert_eq!((done["appload"].as_bool(), done["sidebar"].as_bool(), done["paprika"].as_str()), (Some(true), Some(true), Some(crate::tablet::RMPAPRIKA_VERSION)));
     assert_eq!(state.lock().unwrap().clients.len(), 2 + 6);
+    assert!(!state.lock().unwrap().removed.iter().any(|r| r == "rmpaprika/appload"), "the AppLoad copy stays before 3.29.1");
+    // from 3.29.1 on the sidebar entry alone: no AppLoad file is written, and the copy there is moved aside before
+    // the restart, on an install and on a repair alike
+    state.lock().unwrap().version = Some("3.29.1.0".into());
+    for _ in 0..2 {
+        let before = state.lock().unwrap().clients.len();
+        let restarted = state.lock().unwrap().restarted;
+        let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
+        assert_eq!((done["appload"].as_bool(), done["sidebar"].as_bool()), (Some(false), Some(true)));
+        let st = state.lock().unwrap();
+        let written: Vec<_> = st.clients[before..].iter().map(|(n, _)| n.as_str()).collect();
+        assert!(written.iter().all(|n| !["rmpaprika/manifest.json", "rmpaprika/icon.png", "rmpaprika/resources.rcc"].contains(n)), "{written:?}");
+        assert_eq!(st.removed.last().map(String::as_str), Some("rmpaprika/appload"));
+        assert_eq!(st.restarted, restarted + 1);
+    }
+    assert_eq!(state.lock().unwrap().removed.iter().filter(|r| *r == "rmpaprika/appload").count(), 2);
     // without AppLoad the sidebar entry alone opens the app
+    state.lock().unwrap().version = Some("3.29.0.85".into());
     state.lock().unwrap().no_appload = true;
     let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
     assert_eq!((done["appload"].as_bool(), done["sidebar"].as_bool()), (Some(false), Some(true)));
-    assert_eq!(*kept.lock().unwrap(), 4, "once more for the Reinstall");
+    assert_eq!(*kept.lock().unwrap(), 6, "once more for the Reinstall");
     // Check link reads what is on the tablet: a menu entry of another commit, and the app
     let check = links.check(DEVICE).await.unwrap();
     assert_eq!((check.obsidian.as_str(), check.paprika.as_str()), ("another version", "another version"));
@@ -1633,7 +1651,18 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!(run("client-remove rmobsidian/archive-cloud.svg", "").1, "homecloud-link removed rmobsidian/archive-cloud.svg");
     assert!(!at("home/root/.config/rmobsidian/archive-cloud.svg").exists());
     assert_eq!(run("client-remove rmobsidian/archive-server.svg", "").0, Some(0), "one that is not there is no error");
-    for name in ["rmobsidian/config.qml", "rmobsidian/../../.ssh/authorized_keys", "../link.sh"] {
+    // rMPaprika's AppLoad copy is moved aside into the backup folder, the one before it replaced; none is no error
+    std::fs::create_dir_all(at("home/root/xovi/exthome/appload/rmpaprika")).unwrap();
+    std::fs::write(at("home/root/xovi/exthome/appload/rmpaprika/manifest.json"), "new").unwrap();
+    std::fs::create_dir_all(at("home/root/.homecloud/backup/appload-rmpaprika")).unwrap();
+    std::fs::write(at("home/root/.homecloud/backup/appload-rmpaprika/manifest.json"), "older").unwrap();
+    assert_eq!(run("client-remove rmpaprika/appload", "").1, "homecloud-link removed rmpaprika/appload");
+    assert!(!at("home/root/xovi/exthome/appload/rmpaprika").exists());
+    assert_eq!(std::fs::read_to_string(at("home/root/.homecloud/backup/appload-rmpaprika/manifest.json")).unwrap(), "new");
+    assert_eq!(run("client-remove rmpaprika/appload", "").0, Some(0), "none there is no error");
+    assert!(at("home/root/.homecloud/backup/appload-rmpaprika/manifest.json").exists(), "and keeps the copy set aside");
+    std::fs::remove_dir_all(at("home/root/.homecloud/backup")).unwrap();
+    for name in ["rmobsidian/config.qml", "rmobsidian/../../.ssh/authorized_keys", "../link.sh", "rmpaprika/appload/../../..", "rmpaprika/", "rmpaprika"] {
         assert_eq!(run(&format!("client-remove {name}"), "").0, Some(2), "{name}");
     }
     assert!(at("home/root/.config/rmpaprika/config.qml").exists());
