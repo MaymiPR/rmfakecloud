@@ -15,7 +15,7 @@ import { ago } from "../ui/time";
 import { NameDialog } from "./documents/dialogs";
 import { tabletWork, useTabletBusy } from "../ui/tabletBusy";
 import { copy, useTablet } from "../ui/clientFiles";
-import { Folder, Group, Mark, Row, StateRow, StatusDot, summarize, TabletField, TABLET_HELP, TERMINAL_WHERE, useFolders } from "../ui/integration";
+import { Folder, Group, Mark, Row, StateRow, StatusDot, summarize, TabletField, TABLET_HELP, TERMINAL_WHERE } from "../ui/integration";
 import useWhileVisible from "../ui/useWhileVisible";
 import PieceRow, { ANYWAY_TEXT, pieceMark, triedText, UpdateDot } from "../ui/PieceRow";
 
@@ -483,6 +483,8 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
   const [linking, setLinking] = useState(false);
   const [configuring, setConfiguring] = useState(false);
   const [browsing, setBrowsing] = useState(false);
+  // the automatic updates asked for and not yet confirmed by the tablet: "on" or "off"
+  const [updatesWant, setUpdatesWant] = useState(null);
   const busy = useTabletBusy();
   const name = nameOf(device);
   const state = status(device);
@@ -612,18 +614,24 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       .then(() => toast.success("The interface restarts"))
       .catch((e) => toast.error(e.message));
   };
+  // the tablet syncs as after any change in the cloud
+  const syncNow = () => apiService.syncTablet(device.id)
+    .then(() => toast.success("Asked the tablet to sync"))
+    .catch((e) => toast.error(e.message));
   // automatic updates: the tablet's own setting and its update service, only on this press and once confirmed
   const switchUpdates = async (off) => {
     const ok = await confirm(off
       ? { title: "Turn automatic updates off?", text: "The interface restarts, so the tablet's own Settings show it. A copy of its settings is kept first.", action: "Turn off and restart" }
       : { title: "Turn automatic updates on?", text: "The interface restarts, so the tablet's own Settings show it. A copy of its settings is kept first.", action: "Turn on and restart" });
     if (!ok) return;
+    // shown at once; the tablet confirms it in the background, and a refusal puts the row back
+    setUpdatesWant(off ? "off" : "on");
     apiService.runConfirmedTabletAction(device.id, off ? "updates-off" : "updates-on")
       .then((r) => (r.mods === false
         ? toast.error(`Automatic updates are ${r.autoupdate}, but the mods did not load: restart the interface`)
         : toast.success(`Automatic updates are ${r.autoupdate}`)))
       .catch((e) => toast.error(e.message))
-      .finally(onLinks);
+      .finally(() => { setUpdatesWant(null); onLinks(); });
   };
   // a client's config.qml written again with a new token, the interface restarted, the file checked
   const repair = (client, what) => {
@@ -641,11 +649,18 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
       .finally(onLinks);
   };
 
-  // the page as folders, each one line with its state while closed; which ones are open is remembered
-  const [isOpen, toggle] = useFolders("tablet-folders");
+  // the page as folders, each one line with its state; a folder opens on a page of its own (its address), as the
+  // Obsidian page's do, and its row leads back
+  const { folder: opened } = useParams();
+  const slug = (f) => f.toLowerCase().replace(/[^a-z]+/g, "-");
+  const base = `/devices/${encodeURIComponent(device.id)}`;
+  const isOpen = (f) => opened === slug(f);
+  const toggle = (f) => { history.push(isOpen(f) ? base : `${base}/${slug(f)}`); window.scrollTo(0, 0); };
+  const shown = (f) => !opened || isOpen(f);
+  const openName = ["Cloud", "Interface", "Fonts and templates", "OS", "Tools", "Manage"].find(isOpen);
   const fold = (folder, rows, fine) => {
     const [tone, word] = summarize(rows, fine);
-    return { open: isOpen(folder), onToggle: () => toggle(folder), tone, word };
+    return { open: isOpen(folder), onToggle: () => toggle(folder), tone, word, page: true };
   };
   const sync = state.mood === "ok" ? ["good", "Active"] : ["unknown", "Idle"];
   // the header: the link's state once linked, else whether it syncs; its button reads the tablet now, or links again
@@ -667,7 +682,9 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
   const templates = fetchRow({ name: "Templates", fetched: link?.templatesFetched, held: link?.templatesHeld, stale: link?.templatesStale });
   const fonts = fetchRow({ name: "Fonts", fetched: link?.fontsFetched, held: link?.fontsHeld, stale: link?.fontsStale });
   const toFetch = [templates, fonts].filter((r) => r.tone !== "good").length;
-  const os = link ? osRows(link) : [];
+  const os = (link ? osRows(link) : []).map((r) => (r.name === "Automatic updates" && updatesWant
+    ? { ...r, off: updatesWant === "off", word: updatesWant === "off" ? "Off" : "On", tone: "unknown", desc: "Confirming on the tablet." }
+    : r));
   const updatesRow = os.find((r) => r.name === "Automatic updates");
 
   return (
@@ -676,7 +693,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
         <div>
           <div className="crumbs" role="heading" aria-level="1">
             <Link to="/devices">Devices</Link>
-            <span><i>/</i> {name}</span>
+            {openName ? <><Link to={base}><i>/</i> {name}</Link><span><i>/</i> {openName}</span></> : <span><i>/</i> {name}</span>}
           </div>
         </div>
       </div>
@@ -686,20 +703,23 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
           <StateRow name={name} desc={link ? [device.product, link.version].filter(Boolean).join(", ") : state.title} tone={head[0]} word={head[1]}>
             {headAction}
           </StateRow>
-          {admin && !link && (
+          {admin && !link && !opened && (
             <StateRow name="Tablet link" desc="Lets this server set up and read the tablet." tone="unknown" word="Not linked">
               <button className="btn primary" disabled={busy} onClick={() => setLinking(true)}>Link</button>
             </StateRow>
           )}
-          {admin && link && !link.current && (
+          {admin && link && !link.current && !opened && (
             <PieceRow name="Link software" piece={link.pieces?.dispatcher || { state: "update", pinned: "" }} extra="Then everything below installs from here." busy={busy} onRun={relink} />
           )}
           {admin && link && (
             <>
+              {shown("Cloud") && (
               <Folder name="Cloud" {...fold("Cloud", cloud, "All set")}>
-                <StateRow name="Sync" desc={state.title} tone={sync[0]} word={sync[1]} />
+                <StateRow name="Sync" desc={state.title} tone={sync[0]} word={sync[1]}>
+                  <button className="btn small quiet" onClick={syncNow}>Sync now</button>
+                </StateRow>
                 <PieceRow name="Patches" piece={link.pieces?.patches} desc="The Home cloud page and pairing." button="Install patches" busy={busy}
-                  untested={link.tested === false && link.anyway ? link.version : undefined} tried={link.tries?.patches}
+                  current="Reinstall" untested={link.tested === false && link.anyway ? link.version : undefined} tried={link.tries?.patches}
                   config={link.configs?.homecloud} onRepair={link.current ? () => repair("homecloud", "the Home cloud page") : undefined}
                   onRun={link.current && (link.tested !== false || link.anyway) ? installPatches : undefined} />
                 <PieceRow name="Cloud proxy" piece={link.pieces?.proxy} desc="Set it up again after a software update." button="Re-apply" busy={busy}
@@ -708,7 +728,8 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
                   <PieceRow key={c.client} name={c.name} piece={{ state: "current" }} config={link.configs[c.client]} busy={busy}
                     onRepair={link.current ? () => repair(c.client, c.name) : undefined} />
                 ))}
-              </Folder>
+              </Folder>)}
+              {shown("Interface") && (
               <Folder name="Interface" {...fold("Interface", [...asSummary(iface), [...pieceMark(link.pieces?.tripletap), "Triple-tap"], ...(link.pieces?.converter ? [[...pieceMark(link.pieces.converter), "Convert"]] : [])], ifaceFine)}>
                 {iface.map((r) => <StateRow key={r.name} name={r.name} desc={r.desc} tone={r.tone} word={r.word} />)}
                 {link.pieces?.converter && (
@@ -719,23 +740,26 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
                 )}
                 <PieceRow name="Triple-tap" piece={link.pieces?.tripletap} desc="Triple-press the power button to bring the mods back." button="Install triple-tap" busy={busy}
                   onRun={link.current ? installTripletap : undefined} />
-              </Folder>
-              <Folder name="Fonts and templates" open={isOpen("Fonts and templates")} onToggle={() => toggle("Fonts and templates")}
+              </Folder>)}
+              {shown("Fonts and templates") && (
+              <Folder name="Fonts and templates" page open={isOpen("Fonts and templates")} onToggle={() => toggle("Fonts and templates")}
                 tone={toFetch ? "warn" : "good"} word={toFetch ? `${toFetch} to fetch` : "On the server"}>
                 <FetchRow row={templates} busy={busy} onFetch={fetchTemplates} />
                 <FetchRow row={fonts} busy={busy} onFetch={fetchFonts} />
-              </Folder>
+              </Folder>)}
+              {shown("OS") && (
               <Folder name="OS" {...fold("OS", asSummary(os), updatesRow ? (updatesRow.off ? "Updates off" : "Updates on") : link.version)}>
                 {os.map((r) => (
                   <StateRow key={r.name} name={r.name} desc={r.desc} tone={r.tone} word={r.word}>
                     {r === updatesRow && link.current && (
-                      <button className="btn" disabled={busy} onClick={() => switchUpdates(!r.off)}>{r.off ? "Turn on" : "Turn off"}</button>
+                      <button className="btn" disabled={busy || !!updatesWant} onClick={() => switchUpdates(!r.off)}>{r.off ? "Turn on" : "Turn off"}</button>
                     )}
                   </StateRow>
                 ))}
                 {link.current && link.system && <TabletSlots device={device.id} name={name} busy={busy} />}
-              </Folder>
-              <Folder name="Tools" desc="Settings, backups, files" open={isOpen("Tools")} onToggle={() => toggle("Tools")}>
+              </Folder>)}
+              {shown("Tools") && (
+              <Folder name="Tools" page desc="Settings, backups, files" open={isOpen("Tools")} onToggle={() => toggle("Tools")}>
                 <StateRow name="Settings" desc={link.tested === false ? `Not tested on ${link.version}.` : "The tablet's own settings, one at a time. Secrets stay hidden."}>
                   <button className="btn" disabled={busy || !link.current || link.tested === false} onClick={() => setConfiguring(true)}>Open</button>
                 </StateRow>
@@ -743,10 +767,11 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
                 <StateRow name="Files" desc="Browse and download anything; change what is under /home/root.">
                   <button className="btn" disabled={busy || !link.current} onClick={() => setBrowsing(true)}>Open</button>
                 </StateRow>
-              </Folder>
+              </Folder>)}
             </>
           )}
-          <Folder name="Manage" desc={admin && link ? "Rename, unlink, unpair" : "Rename, unpair"} open={isOpen("Manage")} onToggle={() => toggle("Manage")}>
+          {shown("Manage") && (
+          <Folder name="Manage" page desc={admin && link ? "Rename, unlink, unpair" : "Rename, unpair"} open={isOpen("Manage")} onToggle={() => toggle("Manage")}>
             <StateRow name="Name" desc={device.named ? `Shown here instead of "${device.product}"` : "Shown as its model"}>
               <button className="btn" onClick={() => setRenaming(true)}>Rename</button>
             </StateRow>
@@ -755,7 +780,9 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
               <span className="ob-row-text"><strong>Device id</strong><small><code>{device.id}</code></small></span>
             </div>
             {admin && link && link.current && (
-              <StateRow name="Over Tailscale" desc={link.tailnet ? "Reached at its Tailscale address too, when it is away from home." : "Reach the tablet away from home, through Tailscale on the tablet."}>
+              <StateRow name="Over Tailscale" desc={link.tailnet
+                ? "This server reaches it on Tailscale too, when it is away from home. Your own SSH over Tailscale works either way."
+                : "Lets this server reach it on Tailscale when it is away from home. Your own SSH over Tailscale does not need this."}>
                 <button className="btn" disabled={busy} onClick={() => switchTailnet(!link.tailnet)}>{link.tailnet ? "Turn off" : "Turn on"}</button>
               </StateRow>
             )}
@@ -772,7 +799,7 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
             <StateRow name="Unpair" desc="It stops syncing until it is paired again.">
               <button className="btn danger" onClick={unpair}>Unpair</button>
             </StateRow>
-          </Folder>
+          </Folder>)}
         </div>
       </div>
 

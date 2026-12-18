@@ -535,27 +535,46 @@ with sync_playwright() as p:
     head = lambda: page.locator(".tablet-page .state-row").first.locator(".mark").all_inner_texts()
     folder = lambda name: page.locator(".folder", has=page.locator("button.folder-row strong", has_text=re.compile("^%s$" % re.escape(name)))).locator(".folder-rows")
     summary = lambda: [" ".join(t.split()) for t in page.locator("button.folder-row").all_inner_texts()]
+    # a folder opens on a page of its own: its address is the tablet's and the folder's name
+    def into(name=None):
+        url = base + "/devices/" + device + ("/" + re.sub("[^a-z]+", "-", name.lower()) if name else "")
+        if page.url.split("?")[0] != url:
+            page.goto(url)
+        page.locator("button.folder-row").first.wait_for(timeout=15000)
     check(summary() == ["Cloud Patches: changed", "Interface Triple-tap: not installed", "Fonts and templates 2 to fetch", "OS 3.29.1.0", "Tools Settings, backups, files", "Manage Rename, unlink, unpair"], "closed, each folder says its worst row in a few words: %s" % summary())
     check(page.locator(".folder-row", has_text="Interface").locator(".mark.bad").count() == 1 and page.locator(".folder-row", has_text="Cloud").locator(".mark.warn").count() == 1, "a folder's dot is its worst row's colour")
     columns = page.evaluate("() => [...new Set([...document.querySelectorAll('.tablet-page .state-st')].filter((e) => e.offsetParent).map((e) => Math.round(e.getBoundingClientRect().left)))]")
     check(len(columns) == 1, "every state on the page starts in one column: %s" % columns)
     shot("tablet-closed")
     page.locator("button.folder-row", has_text="Cloud").click()
-    check(page.locator("button.folder-row", has_text="Cloud").get_attribute("aria-expanded") == "true" and marks("Patches") == ["Changed"], "a folder opens below itself")
+    page.wait_for_url("**/devices/*/cloud", timeout=5000)
+    page.locator(".ob-row strong", has_text="Patches").wait_for(timeout=15000)
+    check([t.split("\n")[0].strip() for t in page.locator("button.folder-row").all_inner_texts()] == ["Cloud"] and marks("Patches") == ["Changed"] and page.locator(".crumbs").inner_text().replace("/", " ").split()[-1] == "Cloud",
+          "a folder opens on a page of its own, named in the crumbs")
     page.reload()
+    page.locator(".ob-row strong", has_text="Patches").wait_for(timeout=15000)
+    check(marks("Patches") == ["Changed"] and marks("Mods") == [], "a folder's page has its own address, so a reload stays on it")
+    page.locator("button.folder-row", has_text="Cloud").click()
     page.get_by_text("15 to 16.").wait_for(timeout=15000)
-    check(marks("Patches") == ["Changed"] and marks("Mods") == [], "the open folders are remembered, the closed ones stay closed")
-    page.evaluate("() => localStorage.setItem('tablet-folders', JSON.stringify(['Cloud', 'Interface', 'Fonts and templates', 'OS', 'Manage']))")
-    page.reload()
-    page.get_by_text("15 to 16.").wait_for(timeout=15000)
+    check(len(summary()) == 6, "the folder's row leads back to the tablet's page")
     linkgroup = page.locator(".page.ob").first
     check(page.locator(".ob-row", has_text="Link software").get_by_role("button", name="Update").count() == 1, "an older dispatcher is an update of the link's software, with one Update button")
-    check(marks("Patches") == ["Changed"] and marks("Triple-tap") == ["Not installed"] and page.locator(".state-row:not(.folder-row)", has_text="Triple-tap").locator(".mark.bad").count() == 1, "each piece says its state in a word with its colour: %s %s" % (marks("Patches"), marks("Triple-tap")))
-    check(linkgroup.get_by_role("button", name="Reinstall", exact=True).count() == 0 and linkgroup.get_by_role("button", name="Install", exact=True).count() == 0, "while the link is older, the pieces show their state only")
+    into("Cloud")
+    check(marks("Patches") == ["Changed"] and linkgroup.get_by_role("button", name="Reinstall", exact=True).count() == 0, "a piece says its state in a word: %s" % marks("Patches"))
+    into("Interface")
+    check(marks("Triple-tap") == ["Not installed"] and page.locator(".state-row:not(.folder-row)", has_text="Triple-tap").locator(".mark.bad").count() == 1 and linkgroup.get_by_role("button", name="Install", exact=True).count() == 0,
+          "each piece says its state in a word with its colour, and while the link is older, its state only: %s" % marks("Triple-tap"))
+    into("Cloud")
     mine.update({"current": True, "updates": 0, "pieces": {"dispatcher": {"state": "current", "installed": "16", "pinned": "16"}, "patches": {"state": "current", "installed": "66f8b58b", "pinned": "66f8b58b"}, "tripletap": {"state": "current", "installed": "v1.1.1", "pinned": "v1.1.1"}, "proxy": {"state": "current", "installed": "v0.0.11", "pinned": "v0.0.11"}}})
     page.reload()
     page.get_by_text("Version 66f8b58b.").wait_for(timeout=15000)
-    check(linkgroup.locator(".ob-row", has_text="Patches").get_by_role("button").count() == 0 and marks("Patches") == ["Installed"] and page.locator(".ob-row", has_text="Patches").locator(".mark.good").count() == 1, "installed at the pinned version: Installed in green, no button")
+    check(linkgroup.locator(".ob-row", has_text="Patches").locator("button.quiet", has_text="Reinstall").count() == 1 and marks("Patches") == ["Installed"] and page.locator(".ob-row", has_text="Patches").locator(".mark.good").count() == 1,
+          "installed at the pinned version: Installed in green, with a quiet Reinstall just in case")
+    synced = []
+    page.on("request", lambda r: synced.append(r.url) if r.method == "POST" and r.url.endswith("/sync") else None)
+    page.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^Sync$"))).get_by_role("button", name="Sync now").click()
+    page.get_by_text("Asked the tablet to sync").wait_for(timeout=10000)
+    check(len(synced) == 1, "Sync now asks the tablet to sync, once: %s" % synced)
     check(linkgroup.locator(".ob-row", has_text="Cloud proxy").locator("button.quiet", has_text="Re-apply").count() == 1, "the cloud proxy keeps a quiet Re-apply for after a software update")
     # an OS update took the proxy's system files: Gone in red, and Re-apply as the row's own button
     mine["pieces"]["proxy"]["state"] = "gone"
@@ -579,6 +598,7 @@ with sync_playwright() as p:
     mine.pop("configs")
     # the converter on the tablet: Install while it is not there, a quiet Remove once it is, and what it needs
     mine["pieces"]["converter"] = {"state": "none", "pinned": "07b208e5"}
+    into("Interface")
     page.reload()
     convert = page.locator(".state-row:not(.folder-row)", has=page.locator("strong", has_text="Convert"))
     convert.wait_for(timeout=15000)
@@ -590,6 +610,7 @@ with sync_playwright() as p:
     check(marks("Convert") == ["Installed"] and convert.locator("button.quiet", has_text="Remove").count() == 1, "Convert installed: Installed, a quiet Remove, and the one thing it needs said")
     del mine["pieces"]["converter"]
     del mine["system"]
+    into("OS")
     check(marks("Software") == ["Tested"], "software the patches were checked on says Tested: %s" % marks("Software"))
     # a software update since: not tested, and templates fetched before may have changed
     mine.update({"version": "3.30.0.1", "fits": False, "tested": False, "patchesFor": "3.29", "templatesStale": True, "fontsStale": False})
@@ -598,14 +619,19 @@ with sync_playwright() as p:
     page.reload()
     page.get_by_text("The interface patches are tested on 3.29.").wait_for(timeout=15000)
     templates = page.locator(".ob-row", has=page.locator("strong", has_text="Templates"))
-    check(marks("Software") == ["Not tested"] and linkgroup.get_by_role("button", name="Re-apply").count() == 1 and templates.get_by_role("button", name="Fetch").is_enabled(), "on software not tested only the interface patches wait for Install anyway; the rest runs")
+    check(marks("Software") == ["Not tested"], "software the patches were not tested on says Not tested")
+    into("Cloud")
+    check(linkgroup.get_by_role("button", name="Re-apply").count() == 1, "on software not tested the cloud proxy can still be re-applied")
+    into("Fonts and templates")
+    check(templates.get_by_role("button", name="Fetch").is_enabled(), "on software not tested templates can still be fetched")
     check(marks("Templates") == ["Outdated"] and marks("Fonts") == ["Not fetched"], "templates fetched from another software are Outdated; fonts never fetched are Not fetched")
     patches = page.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^Patches$")))
+    into("Cloud")
     check(patches.get_by_role("button").count() == 0, "while Install anyway is off, the patches wait on software they were not tested on, with no button")
     # Install anyway, once the server offers it
     mine["anyway"] = True
     page.reload()
-    page.get_by_text("The interface patches are tested on 3.29.").wait_for(timeout=15000)
+    patches.get_by_text("Did not work on 3.30.0.1: put back.").wait_for(timeout=15000)
     check(patches.get_by_text("Did not work on 3.30.0.1: put back.").count() == 1, "a trial that was put back is remembered in the row")
     patches.get_by_role("button", name="Install anyway").click()
     dialog = page.locator("dialog[open]")
@@ -615,17 +641,21 @@ with sync_playwright() as p:
     mine["tries"] = {"patches": {"version": "3.30.0.1", "worked": True}}
     mine["pieces"]["patches"] = {"state": "current", "installed": "66f8b58b", "pinned": "66f8b58b"}
     page.reload()
-    page.get_by_text("Worked on this tablet on 3.30.0.1.").wait_for(timeout=15000)
+    patches.get_by_text("Worked on this tablet on 3.30.0.1.").wait_for(timeout=15000)
     mine.update({"version": "3.29.1.0", "fits": True, "tested": True, "anyway": False, "templatesStale": False, "templatesFetched": True})
     mine.pop("tries")
     # the tablet's page in folder-style groups; the system read by Check link, shown read only
     mine["system"] = {"os": "3.29.1.0", "active": "/dev/mmcblk0p3", "next": "/dev/mmcblk0p3", "pending": "0", "autoupdate": "on", "engine": "active", "mods": "yes", "xovi": "yes", "xoviversion": "0.3.3-r3", "qrr": "yes", "qrrversion": "19.0.1-r1", "appload": "no", "hashtab": "yes", "vellum": "yes", "vellumversion": "0.3.3-r0", "vellumos": "3.29.1.0"}
     page.reload()
     mine["system"]["hashtabos"] = "3.29.1.0"
+    into("OS")
     page.reload()
     page.get_by_text("The next start uses the same.").wait_for(timeout=15000)
+    into()
     names = [t.split("\n")[0].strip() for t in page.locator("button.folder-row").all_inner_texts()]
     check(names == ["Cloud", "Interface", "Fonts and templates", "OS", "Tools", "Manage"], "the tablet's page is a header and six folders: %s" % names)
+    columns = page.evaluate("() => [...new Set([...document.querySelectorAll('.tablet-page .state-st')].map((e) => Math.round(e.getBoundingClientRect().left)))]")
+    into("Fonts and templates")
     columns = page.evaluate("() => [...new Set([...document.querySelectorAll('.tablet-page .state-st')].map((e) => Math.round(e.getBoundingClientRect().left)))]")
     check(len(columns) == 1, "open, every row's state still starts in one column: %s" % columns)
     check(marks("Templates") == ["On the server"] and templates.locator("button.quiet", has_text="Fetch again").count() == 1, "templates fetched for this software are On the server in green, with a quiet Fetch again")
@@ -638,25 +668,27 @@ with sync_playwright() as p:
     mine.pop("fontsHeld")
     check(head() == ["Linked"] and page.get_by_role("button", name="Check link").count() == 0 and page.get_by_role("button", name="Read the tablet now").count() == 1, "the link is a state, Linked, with a small button to read the tablet now")
     shot("tablet")
+    into("Interface")
     interface = folder("Interface")
     check(marks("Mods") == ["Running"] and "xovi 0.3.3" in interface.inner_text() and marks("Hash table") == ["Matches"] and "Built for 3.29.1.0." in interface.inner_text() and "Version 19.0.1." in interface.inner_text(), "Interface says the mods run and the hash table matches the tablet's software")
     check(interface.locator(".ob-row", has_text="AppLoad").count() == 0, "a row for what the tablet does not have is hidden")
+    into("OS")
     osgroup = folder("OS")
     check(marks("Update") == ["None waiting"] and marks("Automatic updates") == ["On"] and [b.strip() for b in osgroup.get_by_role("button").all_inner_texts()] == ["Turn off"], "OS shows the update state and automatic updates, whose one button is Turn off")
     # Turn off: only on this press, once confirmed with what it changes; the request names the action again
     asked_updates = []
-    def answer_updates(r):
-        asked_updates.append(r.request.url)
-        r.fulfill(status=200, content_type="application/json", body=json.dumps({"autoupdate": "off", "engine": "inactive", "backup": "/home/root/.homecloud/backup/xochitl.conf.x", "restarted": True, "mods": True}))
-    page.route("**/actions/updates-*", answer_updates)
+    page.route("**/actions/updates-*", lambda r: asked_updates.append(r))
     osgroup.get_by_role("button", name="Turn off").click()
     confirm_text = page.locator("dialog[open]").inner_text()
     page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
     check(asked_updates == [] and "interface restarts" in confirm_text and "copy" in confirm_text, "Turn off asks first, saying the interface restarts and a copy is kept")
     osgroup.get_by_role("button", name="Turn off").click()
     page.locator("dialog[open]").get_by_role("button", name="Turn off and restart").click()
+    page.get_by_text("Confirming on the tablet.").wait_for(timeout=5000)
+    check(marks("Automatic updates") == ["Off"] and osgroup.get_by_role("button", name="Turn on").is_disabled(), "the switch shows Off at once while the tablet confirms it: %s" % marks("Automatic updates"))
+    asked_updates[0].fulfill(status=200, content_type="application/json", body=json.dumps({"autoupdate": "off", "engine": "inactive", "backup": "/home/root/.homecloud/backup/xochitl.conf.x", "restarted": True, "mods": True}))
     page.get_by_text("Automatic updates are off").wait_for(timeout=15000)
-    check(len(asked_updates) == 1 and asked_updates[0].endswith("/actions/updates-off?confirmed=updates-off"), "confirmed, it runs once and says what the tablet reads back: %s" % asked_updates)
+    check(len(asked_updates) == 1 and asked_updates[0].request.url.endswith("/actions/updates-off?confirmed=updates-off"), "confirmed, it runs once and says what the tablet reads back")
     page.unroute("**/actions/updates-*")
     # Tools, Settings: one setting at a time, secrets hidden, each change asked first; or put back from a copy
     conf_calls = []
@@ -667,9 +699,8 @@ with sync_playwright() as p:
         body = conf_read if r.request.method == "GET" else {"backup": "xochitl.conf.x", "restarted": True, "mods": True}
         r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
     page.route("**/ui/api/tablets/*/config**", answer_conf)
+    into("Tools")
     tools = folder("Tools")
-    if page.locator("button.folder-row", has_text="Tools").get_attribute("aria-expanded") != "true":
-        page.locator("button.folder-row", has_text="Tools").click()
     toolrow = lambda name: tools.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^%s$" % name)))
     toolrow("Settings").get_by_role("button", name="Open").click()
     sheet = page.locator("dialog[open]")
@@ -836,6 +867,7 @@ with sync_playwright() as p:
             body = slots
         r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
     page.route("**/ui/api/tablets/*/os**", answer_os)
+    into("OS")
     page.reload()
     osgroup = folder("OS")
     slotrow = lambda name: osgroup.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^%s$" % name)))
@@ -891,19 +923,17 @@ with sync_playwright() as p:
         mine["tailnet"] = r.request.url.endswith("/on")
         r.fulfill(status=200, content_type="application/json", body=json.dumps({"on": mine["tailnet"], "running": True, "address": "100.100.1.2:2222", "reached": True}))
     page.route("**/ui/api/tablets/*/tailnet/*", answer_tailnet)
-    if page.locator("button.folder-row", has_text="Manage").get_attribute("aria-expanded") != "true":
-        page.locator("button.folder-row", has_text="Manage").click()
+    into("Manage")
     manage = folder("Manage")
     managerow = lambda name: manage.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^%s$" % name)))
     check(managerow("Tablet's key").count() == 0, "no key row before a key is pinned")
     mine["fingerprint"] = "SHA256:CHANGE_ME"
     page.reload()
     page.locator("button.folder-row", has_text="Manage").wait_for(timeout=15000)
-    if page.locator("button.folder-row", has_text="Manage").get_attribute("aria-expanded") != "true":
-        page.locator("button.folder-row", has_text="Manage").click()
     manage = folder("Manage")
     managerow("Tablet's key").wait_for(timeout=15000)
     check(manage.get_by_label("The tablet's key").inner_text().strip() == "SHA256:CHANGE_ME", "Manage shows the pinned key's fingerprint to compare")
+    check("Your own SSH over Tailscale does not need this" in managerow("Over Tailscale").inner_text(), "Over Tailscale says what it adds: the server's way in, not the owner's own SSH")
     managerow("Over Tailscale").get_by_role("button", name="Turn on").click()
     confirm_text = page.locator("dialog[open]").inner_text()
     page.locator("dialog[open]").get_by_role("button", name="Turn on").click()
@@ -916,6 +946,7 @@ with sync_playwright() as p:
     page.unroute("**/ui/api/tablets/*/tailnet/*")
     # switched on the tablet itself: its switch stops the update service at once and writes its settings later; the
     # live read shows Off from the service, with no refresh
+    into("OS")
     reads.clear()
     mine["system"]["engine"] = "inactive"
     page.wait_for_timeout(16000)
@@ -926,6 +957,7 @@ with sync_playwright() as p:
     page.reload()
     page.get_by_text("Installs at the next restart.").wait_for(timeout=15000)
     check(marks("Update") == ["Waiting"] and "The next start uses mmcblk0p2." in osgroup.inner_text() and marks("Automatic updates") == ["Off"], "a waiting update, the other slot and automatic updates off are said as they are")
+    into("Interface")
     check(marks("Mods") == ["Not running"] and marks("Hash table") == ["Rebuild"] and "Built for 3.28.0.1; the tablet runs 3.29.1.0." in interface.inner_text() and marks("Vellum") == ["Upgrade"], "mods not running, a hash table built for another software and Vellum set up on another are said, in yellow and red")
     check(head() == ["Not reachable"] and page.locator(".tablet-page .state-row").first.locator(".mark.unknown").count() == 1, "a tablet that does not answer is Not reachable, in grey")
     mine["system"].pop("hashtabos")
@@ -951,9 +983,11 @@ with sync_playwright() as p:
     check(marks("Hash table") == ["Missing"] and page.locator(".ob-row", has_text="Hash table").locator(".mark.bad").count() == 1, "no hash table is Missing, in red")
     mine["reach"] = "ok"
     del mine["system"]
+    into("OS")
     page.reload()
     page.locator(".ob-row", has_text="Software").get_by_text("3.29.1.0").wait_for(timeout=15000)
     check(osgroup.locator(".ob-row").count() == 1 and marks("Automatic updates") == [], "with nothing read yet, OS shows the software only")
+    into("Fonts and templates")
     page.locator(".ob-row", has=page.locator("strong", has_text="Fonts")).get_by_role("button", name="Fetch").click()
     page.locator("dialog").get_by_role("button", name="Fetch").click()
     link_buttons = "() => [...document.querySelectorAll('.tablet-page .folder')].filter((f) => ['Cloud', 'Interface', 'Fonts and templates'].includes(f.querySelector('.folder-row strong')?.innerText)).flatMap((f) => [...f.querySelectorAll('.folder-rows button')])"
@@ -1017,7 +1051,7 @@ with sync_playwright() as p:
     check(ticked == 3 and sheet.locator(".spinner").count() == 0 and buttons == ["Done"], "once the tablet pairs, all three steps are ticked and Done is the one button: %s ticked, %s" % (ticked, buttons))
     sheet.get_by_role("button", name="Done").click()
     page.unroute("**/ui/api/tablets")
-    page.goto(back)
+    page.goto(back.rstrip("/") + "/manage")
     page.get_by_role("button", name="Rename", exact=True).wait_for(timeout=15000)
     page.get_by_role("button", name="Rename", exact=True).click()
     page.locator("dialog input[type=text]").fill("Work laptop")

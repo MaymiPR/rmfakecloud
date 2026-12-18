@@ -191,6 +191,7 @@ class ApiServices {
   addTablet() { return this.tabletLink("POST", ""); }
   probeTablet(device, address) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/probe`, { address }); }
   relinkTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/relink`); }
+  syncTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/sync`); }
   linkTablet(device, password) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/link`, { password }); }
   checkTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/check`); }
   // the same check, made by the tablet's page as it opens: no toast, buttons untouched; a tablet busy with an action

@@ -163,12 +163,13 @@ export function useFolders(key, first = []) {
 }
 
 // A folder of rows: one row with its name and its state in the state column, which opens below itself, as the
-// other rows that open like folders do (Other ways to connect).
-export function Folder({ name, desc, tone, word, open, onToggle, children }) {
+// other rows that open like folders do (Other ways to connect). As a page (`page`), it opens on a page of its own and
+// its row leads back.
+export function Folder({ name, desc, tone, word, open, onToggle, page, children }) {
   return (
-    <div className={`way folder${open ? " open" : ""}`}>
+    <div className={`way folder${open ? " open" : ""}${page ? " folder-page" : ""}`}>
       <button type="button" className="ob-row ob-nav way-row state-row folder-row" aria-expanded={open} onClick={onToggle}>
-        <Icon name={open ? "down" : "right"} />
+        <Icon name={page ? (open ? "left" : "right") : open ? "down" : "right"} />
         <span className="ob-row-text"><strong>{name}</strong>{desc && <small>{desc}</small>}</span>
         <span className="state-st">{word && <Mark tone={tone}>{word}</Mark>}</span>
       </button>

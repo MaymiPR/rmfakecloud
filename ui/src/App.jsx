@@ -67,7 +67,7 @@ export default function App() {
           <Private path="/trash" component={Documents} />
           <Private path="/archive" component={Archive} />
           <Private path="/activity" component={Activity} />
-          <Private path="/devices/:deviceId?" component={Devices} />
+          <Private path="/devices/:deviceId?/:folder?" component={Devices} />
           <Redirect from="/connect" to="/devices" />
           <Redirect from="/pair" to="/devices" />
           <Private path="/screenshare" component={ScreenShare} />

@@ -24,6 +24,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/link", post(link))
         .route("/ui/api/tablets/{device}/relink", post(relink))
         .route("/ui/api/tablets/{device}/check", post(check))
+        .route("/ui/api/tablets/{device}/sync", post(sync_now))
         .route("/ui/api/tablets/{device}/actions/{action}", get(plan).post(act))
         .route("/ui/api/tablets/{device}/config", get(conf_read).put(conf_set))
         .route("/ui/api/tablets/{device}/config/restore", post(conf_restore))
@@ -698,6 +699,17 @@ async fn replaced_list(State(app): State<S>, admin: Admin, Path(device): Path<St
         Ok(v) => Json(v).into_response(),
         Err(e) => failed(&e, None),
     }
+}
+
+/// POST: Sync now, a sync push to the owner's devices, which the tablet answers by syncing as after any change in the
+/// cloud. It needs no link: it goes over the tablet's own connection to the server.
+async fn sync_now(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    app.hub.notify_sync(&admin.0.uid, "sync-now");
+    audit(&admin, "sync now", &device, "asked");
+    Json(json!({"asked": true})).into_response()
 }
 
 /// POST: a put back that was cut off, finished. It completes what the owner already confirmed.
