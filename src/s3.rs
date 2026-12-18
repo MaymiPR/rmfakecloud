@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+/// The largest object fetched from the bucket: the largest upload the server takes.
+const MAX_OBJECT: u64 = crate::api::MAX_REQUEST_SIZE as u64;
+
 const UNSIGNED: &str = "UNSIGNED-PAYLOAD";
 
 #[derive(Clone, Debug)]
@@ -126,8 +129,11 @@ impl S3 {
     }
 
     pub async fn put_file(&self, key: &str, path: &Path) -> Result<()> {
-        let data = tokio::fs::read(path).await?;
-        let resp = self.request(reqwest::Method::PUT, key, &[]).body(data).timeout(Duration::from_secs(600)).send().await?;
+        // sent from the file as it is read, with its length, rather than read whole first
+        let file = tokio::fs::File::open(path).await?;
+        let len = file.metadata().await?.len();
+        let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(file));
+        let resp = self.request(reqwest::Method::PUT, key, &[]).header("content-length", len).body(body).timeout(Duration::from_secs(600)).send().await?;
         if !resp.status().is_success() {
             bail!("s3 PUT {key}: {}", resp.status());
         }
@@ -143,13 +149,34 @@ impl S3 {
         if !resp.status().is_success() {
             bail!("s3 GET {key}: {}", resp.status());
         }
-        let data = resp.bytes().await?;
-        if let Some(dir) = path.parent() {
-            tokio::fs::create_dir_all(dir).await?;
+        // written to a file beside it as it arrives, then put in place
+        use futures::StreamExt;
+        use tokio::io::AsyncWriteExt;
+        let dir = path.parent().ok_or_else(|| anyhow!("no parent"))?;
+        tokio::fs::create_dir_all(dir).await?;
+        let tmp = dir.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
+        let written = async {
+            let mut f = tokio::fs::File::create(&tmp).await?;
+            let mut body = resp.bytes_stream();
+            let mut n: u64 = 0;
+            while let Some(chunk) = body.next().await {
+                let chunk = chunk?;
+                n += chunk.len() as u64;
+                if n > MAX_OBJECT {
+                    bail!("s3 GET {key}: larger than {} MB", MAX_OBJECT >> 20);
+                }
+                f.write_all(&chunk).await?;
+            }
+            f.sync_all().await?;
+            drop(f);
+            tokio::fs::rename(&tmp, path).await?;
+            Ok(())
         }
-        let path = path.to_path_buf();
-        tokio::task::spawn_blocking(move || crate::storage::write_atomic(&path, &data)).await??;
-        Ok(true)
+        .await;
+        if written.is_err() {
+            let _ = tokio::fs::remove_file(&tmp).await;
+        }
+        written.map(|()| true)
     }
 
     /// Makes the bucket (tests against a real server start from none).
@@ -175,7 +202,7 @@ impl S3 {
             if !resp.status().is_success() {
                 bail!("s3 list: {}", resp.status());
             }
-            let (page, next) = parse_list(&resp.text().await?)?;
+            let (page, next) = parse_list(&crate::integrations::net::text_capped(resp, crate::integrations::net::SMALL_REPLY).await?)?;
             keys.extend(page);
             match next {
                 Some(t) => token = Some(t),

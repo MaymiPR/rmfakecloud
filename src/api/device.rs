@@ -12,7 +12,7 @@ use crate::storage::{RawMetadata, EPUB_EXT, PDF_EXT};
 use crate::util::{b64, crc32c_b64, crc_to_b64, rfc3339nano, sanitize};
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Multipart, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -29,6 +29,14 @@ const GCP_HASH_HEADER: &str = "x-goog-hash";
 const GENERATION_HEADER: &str = "x-goog-generation";
 const GENERATION_MATCH_HEADER: &str = "x-goog-if-generation-match";
 const ZERO_TIME: &str = "0001-01-01T00:00:00Z";
+
+/// The bodies below are held in memory, so each has a cap of its own rather than the uploads' one.
+/// An email from the tablet, with its attachments: mail servers take far less.
+const MAIL_BODY: usize = 128 << 20;
+/// A file the tablet exports to a storage integration.
+const INTEGRATION_BODY: usize = 512 << 20;
+/// A page the tablet shares to a messaging integration (one image).
+const MESSAGE_BODY: usize = 32 << 20;
 
 pub fn routes() -> Router<S> {
     Router::new()
@@ -72,8 +80,8 @@ pub fn routes() -> Router<S> {
         .route("/document-storage/json/2/upload/update-status", put(update_status))
         .route("/document-storage/json/2/delete", put(delete_document))
         .route("/document-storage/json/2/docs", get(list_documents))
-        .route("/api/v2/document", big(post(send_email)))
-        .route("/share/v1/email", big(post(send_email)))
+        .route("/api/v2/document", post(send_email).layer(DefaultBodyLimit::max(MAIL_BODY)))
+        .route("/share/v1/email", post(send_email).layer(DefaultBodyLimit::max(MAIL_BODY)))
         .route("/api/v1/page", post(handle_hwr))
         .route("/convert/v1/handwriting", post(handle_hwr))
         .route("/doc/v1/files", big(post(upload_doc).options(upload_preflight)))
@@ -81,12 +89,12 @@ pub fn routes() -> Router<S> {
         .route("/integrations/v1/", get(integrations_list))
         .route("/integrations/v1/{integration}/folders/{folder}", get(integration_folder))
         .route("/integrations/v1/{integration}/files/{file}/metadata", get(integration_metadata))
-        .route("/integrations/v1/{integration}/files/{file}", big(get(integration_file).post(integration_upload)))
+        .route("/integrations/v1/{integration}/files/{file}", get(integration_file).post(integration_upload).layer(DefaultBodyLimit::max(INTEGRATION_BODY)))
         .route("/integrations/v2/instances", get(integrations_list))
         .route("/integrations/v2/storage/{integration}/folders/{folder}", get(integration_folder))
         .route("/integrations/v2/storage/{integration}/files/{file}/metadata", get(integration_metadata))
-        .route("/integrations/v2/storage/{integration}/files/{file}", big(get(integration_file).post(integration_upload)))
-        .route("/integrations/v2/messaging/{integration}/message", big(post(integration_message)))
+        .route("/integrations/v2/storage/{integration}/files/{file}", get(integration_file).post(integration_upload).layer(DefaultBodyLimit::max(INTEGRATION_BODY)))
+        .route("/integrations/v2/messaging/{integration}/message", post(integration_message).layer(DefaultBodyLimit::max(MESSAGE_BODY)))
         .route("/integrations/v2/calendars/{integration}/events", get(integration_calendar))
         .route("/api/v1/signed-urls/downloads", post(blob_url_download))
         .route("/api/v1/signed-urls/uploads", post(blob_url_upload))
@@ -1022,7 +1030,7 @@ async fn send_email(State(app): State<S>, d: Device, mut form: Multipart) -> Res
         let field = match form.next_field().await {
             Ok(Some(f)) => f,
             Ok(None) => break,
-            Err(_) => return status(StatusCode::BAD_REQUEST),
+            Err(e) => return status(e.status()),
         };
         let name = field.name().unwrap_or("").to_string();
         if name == "attachment" {
@@ -1031,6 +1039,7 @@ async fn send_email(State(app): State<S>, d: Device, mut form: Multipart) -> Res
             seen.push(format!("attachment ({})", if content_type.is_empty() { "no type" } else { content_type.as_str() }));
             match field.bytes().await {
                 Ok(data) => attachments.push(crate::email::Attachment { filename, content_type, data: data.to_vec() }),
+                Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return status(e.status()),
                 Err(_) => return bad_req("cant open attachment"),
             }
         } else {
@@ -1430,6 +1439,43 @@ mod tests {
         assert_eq!(missing_blobs(&st, "u", &req.files), ["cd".repeat(32), "../x".to_string()]);
         let none: CheckFiles = serde_json::from_str(r#"{"files":null}"#).unwrap();
         assert!(missing_blobs(&st, "u", &none.files).is_empty());
+    }
+
+    /// The bodies a route holds in memory stop at that route's cap, not at the uploads' one.
+    #[tokio::test]
+    async fn bodies_held_in_memory_have_their_own_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        let claims = crate::auth::UserClaims {
+            profile: crate::auth::Auth0Profile { user_id: "auth0|u".into(), ..Default::default() },
+            device_id: "d".into(),
+            version: crate::auth::TOKEN_VERSION,
+            scopes: "sync:tortoise".into(),
+            ..Default::default()
+        };
+        let token = crate::auth::sign(&claims, &app.cfg.jwt_secret_key).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = super::super::router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        // one attachment field, `len` bytes in all
+        let post = |path: &str, len: usize| {
+            let (head, tail) = (b"--x\r\nContent-Disposition: form-data; name=\"attachment\"; filename=\"a.pdf\"\r\n\r\n".to_vec(), b"\r\n--x--\r\n".to_vec());
+            let mut body = head.clone();
+            body.resize(len - tail.len(), b'x');
+            body.extend_from_slice(&tail);
+            http.post(format!("{base}{path}")).bearer_auth(&token).header("content-type", "multipart/form-data; boundary=x").body(body).send()
+        };
+        // a body over the cap is refused by its stated length, often before it is all sent
+        let refused = |r: reqwest::Result<reqwest::Response>| r.map_or(true, |r| r.status() == 413);
+        let over = MESSAGE_BODY + 1;
+        assert!(refused(post("/integrations/v2/messaging/i/message", over).await));
+        assert!(!refused(post("/integrations/v2/storage/i/files/f", over).await));
+        assert!(refused(post("/share/v1/email", MAIL_BODY + 1).await));
+        assert!(!refused(post("/share/v1/email", over).await));
     }
 
     /// The web ui's pages under /integrations/ are pages, not the reMarkable's API: only what is under

@@ -70,10 +70,7 @@ async fn fetch(url: &str, insecure: bool, reach: super::net::Reach) -> Result<Ve
     if resp.status() != reqwest::StatusCode::OK {
         bail!("fetching ICS: status {}", resp.status().as_u16());
     }
-    let data = resp.bytes().await?.to_vec();
-    if data.len() > MAX_FEED_BYTES {
-        bail!("ICS feed too large");
-    }
+    let data = super::net::read_capped(resp, MAX_FEED_BYTES as u64).await.map_err(|_| anyhow::anyhow!("ICS feed too large"))?;
     cache().lock().unwrap().insert(url.to_string(), (data.clone(), Instant::now()));
     Ok(data)
 }
