@@ -602,7 +602,7 @@ with sync_playwright() as p:
     refused("127.0.0.1", "this server's own address")
     check(True, "the server's own address is refused before anything is sent")
     # a failed lookup, a closed port, silence and another SSH server get one answer, after one wait
-    refused("nothing.invalid", "no reMarkable answered", 20000)
+    refused("nothing.invalid", "No reMarkable answered", 20000)
     check("Tailscale or USB" in dialog.get_by_role("alert").inner_text() and "command" not in dialog.get_by_role("alert").inner_text(),
           "the link says no tablet answered, and what to do next")
     check(dialog.locator("button.primary").count() == 1, "the link dialog has one primary action")

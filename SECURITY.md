@@ -51,5 +51,6 @@ one that finds no tablet gives one answer whatever the reason. Off the home netw
 host key is read, kept or shown, and the password is not sent. The page shows a key's fingerprint only where the
 password may go, and once a tablet is linked. A tablet not linked yet keeps the key its first read on the home network
 saw for 10 minutes. Over Tailscale, the node must show a reMarkable's model, xochitl and root's
-home before anything is written, and a `100.64.0.0/10` address is taken only from a server on a tailnet itself or by
-its MagicDNS name.
+home before anything is written, and a typed `100.64.0.0/10` address is taken only from a server on a tailnet itself
+or when Tailscale's resolver (`100.100.100.100`) names it with a MagicDNS name; a typed name is taken as the server's
+own resolver gives it.

@@ -128,7 +128,7 @@ const WAYS = [
   ["tailscale", "Tailscale", "Both on your tailnet. No password."],
   ["usb", "USB", "Cabled to this server. Root password, once."],
 ];
-const NOT_HERE = "This address is not on your home network, so the password is not sent. Link over Tailscale, or cable the tablet to this server's machine.";
+const NOT_HERE = "This address is not on your home network: link over Tailscale or USB.";
 function LinkDialog({ device, title, steps, onClose, onLinked }) {
   const [way, setWay] = useState(null);
   const [address, setAddress] = useState("");
