@@ -1378,7 +1378,7 @@ with sync_playwright() as p:
     check("Installs xovi-extensions" in page.locator("dialog").inner_text() and "appload needs it" in page.locator("dialog").inner_text() and mods_ran == [], "an install shows the dependencies it brings, and nothing runs before it is confirmed")
     page.locator("dialog").get_by_role("button", name="Install").click()
     page.wait_for_timeout(500)
-    check(mods_ran == ["/tablets/RM03B0000000000/add/appload"], "confirmed, it runs on the tablet: %s" % mods_ran)
+    check(mods_ran == ["/tablets/RM03B0000000000/add/appload?confirmed=add"], "confirmed, it runs on the tablet, with the verb it was confirmed for: %s" % mods_ran)
     page.goto(base + "/integrations/mods/upgrades")
     page.wait_for_selector(".ob-row:has-text('tailscale')", timeout=15000)
     check(page.locator(".ob-row").count() == 1 and page.locator(".ob-row").get_by_role("button", name="Upgrade").count() == 1, "Upgrades lists only what has an update")
