@@ -4367,3 +4367,32 @@ async fn an_off_home_connect_keeps_the_key_a_home_connect_kept() {
     state.lock().unwrap().proof = Some(kept.proof);
     assert!(links.check(DEVICE).await.unwrap().linked);
 }
+
+/// At start, the link's work files a stopped server left are removed, in every tablet's folder: transfers, a
+/// backup's part and check, a put back's stream. Backups, their records and the link itself stay.
+#[test]
+fn the_links_work_files_are_swept_at_start() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let tablets = data.path().join("tablets");
+    let mut work = Vec::new();
+    let mut kept = Vec::new();
+    for device in [DEVICE, "new-0123456789abcdef"] {
+        let backups = tablets.join(device).join("backups");
+        std::fs::create_dir_all(&backups).unwrap();
+        for n in [".transfer-00aa", ".transfer-11bb"] {
+            work.push(tablets.join(device).join(n));
+        }
+        for n in ["20261201T000000Z.tar.part", "20261201T000000Z.tar.check", "20261130T000000Z.tar.restore"] {
+            work.push(backups.join(n));
+        }
+        kept.extend([tablets.join(device).join("link.json"), backups.join("20261130T000000Z.tar"), backups.join("20261130T000000Z.tar.owner")]);
+    }
+    for f in work.iter().chain(&kept) {
+        std::fs::write(f, b"x").unwrap();
+    }
+    assert_eq!(links.sweep_transfers(), work.len());
+    assert!(work.iter().all(|f| !f.exists()), "every work file is gone");
+    assert!(kept.iter().all(|f| f.exists()), "backups, records and links stay");
+    assert_eq!(links.sweep_transfers(), 0);
+}

@@ -587,6 +587,8 @@ async fn files_get(State(app): State<S>, admin: Admin, Path(device): Path<String
         return r;
     }
     let sink = transfer_file(&app, &device);
+    // removed however the request ends, a closed page or a reset stream included
+    let _gone = TransferFile(sink.clone());
     let got = app.links.files_get(&device, &q.path, q.confirmed.as_deref() == Some("token"), &sink).await;
     let file = std::fs::File::open(&sink);
     // the server keeps nothing of it: the open file is read to its end, the name is gone at once
@@ -1204,6 +1206,57 @@ mod tests {
         // at its cap a file and a backup are taken in, and refused afterwards for what they are
         for (method, uri, cap, _) in [&routes_and_caps[0], &routes_and_caps[2]] {
             assert_ne!(send(method, uri, *cap).await.unwrap().status(), StatusCode::PAYLOAD_TOO_LARGE, "{uri}");
+        }
+    }
+
+    /// A request dropped while its body comes in (a closed page, an HTTP/2 stream reset: the server drops the handler)
+    /// leaves no transfer file behind, on each upload route to a tablet.
+    #[tokio::test]
+    async fn an_upload_dropped_midway_leaves_no_transfer_file() {
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+        use tower::ServiceExt;
+        /// A body that sends one chunk and then waits for ever.
+        struct Stalls(bool);
+        impl http_body::Body for Stalls {
+            type Data = axum::body::Bytes;
+            type Error = std::convert::Infallible;
+            fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+                if self.0 {
+                    return Poll::Pending;
+                }
+                self.0 = true;
+                Poll::Ready(Some(Ok(http_body::Frame::data(axum::body::Bytes::from(vec![7u8; 1 << 16])))))
+            }
+        }
+        let (_dir, st) = crate::storage::testutil::storage();
+        let app = crate::api::App::new(st.cfg.clone()).unwrap();
+        let device = "00000000-0000-4000-8000-000000000001";
+        app.db.device_paired("admin", device, "reMarkable").unwrap();
+        std::fs::create_dir_all(app.links.folder(device)).unwrap();
+        app.links.save(device, &LinkInfo { linked: true, board: "reMarkable Chiappa".into(), version: "3.20.0.1".into(), ..LinkInfo::default() }).unwrap();
+        let claims = crate::auth::WebUserClaims {
+            user_id: "admin".into(),
+            roles: vec![crate::auth::ADMIN_ROLE.into()],
+            aud: crate::auth::Audience::Many(vec![crate::auth::WEB_USAGE.into()]),
+            exp: chrono::Utc::now().timestamp() + 3600,
+            ..Default::default()
+        };
+        let token = crate::auth::sign(&claims, &app.cfg.jwt_secret_key).unwrap();
+        let transfers = || {
+            std::fs::read_dir(app.links.folder(device)).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".transfer-")).count()
+        };
+        for (method, uri) in [
+            ("PUT", format!("/ui/api/tablets/{device}/files?path=/home/root/x.pdf")),
+            ("PUT", format!("/ui/api/tablets/{device}/os/image?name=remarkable-production-image-3.30.0.1-chiappa-public.swu&confirmed=os-install")),
+            ("POST", format!("/ui/api/tablets/{device}/backups/upload?file=tablet-x.tar")),
+        ] {
+            let request = axum::http::Request::builder().method(method).uri(&uri).header("authorization", format!("Bearer {token}")).body(axum::body::Body::new(Stalls(false))).unwrap();
+            let mut call = Box::pin(routes().with_state(app.clone()).oneshot(request));
+            assert!(tokio::time::timeout(Duration::from_millis(300), &mut call).await.is_err(), "{uri}: still receiving");
+            assert_eq!(transfers(), 1, "{uri}: the transfer file is there while it comes");
+            drop(call);
+            assert_eq!(transfers(), 0, "{uri}: dropped, nothing is left");
         }
     }
 

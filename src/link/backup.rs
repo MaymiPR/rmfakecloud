@@ -348,6 +348,34 @@ impl Links {
         self.backup_owner(device, name).is_some_and(|r| !pinned.is_empty() && !r.host_key.is_empty() && r.host_key != pinned)
     }
 
+    /// At start, before anything listens: the link's work files a server stopped mid-way left (a transfer's
+    /// `.transfer-*` in a tablet's folder, a backup's `.part` and `.check`, a put back's `.restore`), removed; no job
+    /// runs yet to own them. Returns how many.
+    pub fn sweep_transfers(&self) -> usize {
+        let mut swept = 0;
+        let devices: Vec<PathBuf> = std::fs::read_dir(&self.dir)
+            .map(|d| d.flatten().filter(|e| e.file_name().to_str().is_some_and(valid_device)).map(|e| e.path()).collect())
+            .unwrap_or_default();
+        for folder in devices {
+            let work = |dir: &Path, is_work: &dyn Fn(&str) -> bool| -> Vec<PathBuf> {
+                std::fs::read_dir(dir)
+                    .map(|d| d.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file()) && e.file_name().to_str().is_some_and(is_work)).map(|e| e.path()).collect())
+                    .unwrap_or_default()
+            };
+            let mut left = work(&folder, &|n| n.starts_with(".transfer-"));
+            left.extend(work(&folder.join("backups"), &|n| [".part", ".check", ".restore"].iter().any(|x| n.ends_with(x))));
+            for path in left {
+                if std::fs::remove_file(&path).is_ok() {
+                    swept += 1;
+                }
+            }
+        }
+        if swept > 0 {
+            tracing::info!("tablet link: {swept} work files a stopped server left were removed");
+        }
+        swept
+    }
+
     /// The backups no account owns: kept before records, or recorded by an account's name before keys. Each as its
     /// device, its name and the account name its record held, if any.
     pub fn unowned_backups(&self) -> Vec<(String, String, String)> {

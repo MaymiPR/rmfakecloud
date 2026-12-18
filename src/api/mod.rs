@@ -119,6 +119,7 @@ impl App {
             [only] => db.account_key(only).ok(),
             _ => None,
         };
+        links.sweep_transfers();
         links.settle_backups(sole.as_deref(), |name| {
             let now = st.current_uid(name);
             st.user_exists(&now).then(|| db.account_key(&now).ok()).flatten()
