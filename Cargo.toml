@@ -78,6 +78,9 @@ fs4 = "1.1.1"
 
 [dev-dependencies]
 tempfile = "3"
+# an HTTP/2 client for the tests of the server's HTTP/2 (both already come in through hyper)
+h2 = "0.4"
+http = "1"
 # the fake NAS of the SMB source's tests: NTLMv2 and SMB 2.1 signing
 md4 = "0.10"
 md5 = { package = "md-5", version = "0.10" }

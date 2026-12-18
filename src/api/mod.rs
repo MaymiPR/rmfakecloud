@@ -221,6 +221,38 @@ pub fn bytes_response(data: Vec<u8>, content_type: &str) -> Response {
     ([(header::CONTENT_TYPE, content_type.to_string())], data).into_response()
 }
 
+/// A temporary file that is removed when it goes out of scope: when its request ends, is refused, or is dropped half
+/// way (a client that resets its HTTP/2 stream). What took the file away (stored, renamed) leaves nothing to remove.
+pub struct TempFile(std::path::PathBuf);
+
+impl TempFile {
+    pub fn new(path: std::path::PathBuf) -> Self {
+        TempFile(path)
+    }
+}
+
+impl std::ops::Deref for TempFile {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempFile {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        match std::fs::remove_file(&self.0) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => tracing::warn!("a temporary file was not removed: {}: {e}", self.0.display()),
+            _ => {}
+        }
+    }
+}
+
 /// Removes the temporary files of uploads and imports that a server stopped in the middle of (killed, or past its
 /// shutdown wait) left in the accounts' blob folders; run at start, before anything listens. Returns how many.
 pub fn sweep_temp_files(st: &Storage) -> usize {

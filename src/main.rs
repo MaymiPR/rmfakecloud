@@ -131,7 +131,7 @@ async fn run(cfg: Arc<config::Config>) -> Result<()> {
 /// What one connection may hold the server to. A request's body, a download and a websocket have no time limit:
 /// an upload over a slow link takes as long as it takes.
 #[derive(Clone, Copy, Debug)]
-struct Limits {
+pub(crate) struct Limits {
     /// How long a client has to send a request's headers over HTTP/1; a slower one is closed.
     header_read: std::time::Duration,
     /// How often HTTP/2 asks a quiet connection for a ping, and how long it waits for the answer before it closes it.
