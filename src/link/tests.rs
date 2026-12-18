@@ -3512,6 +3512,10 @@ async fn a_tablet_links_over_tailscale_with_no_password() {
     assert!(matches!(links.link_tailscale(DEVICE, "192.168.1.10").await, Err(LinkError::Refused(e)) if e.contains("not a Tailscale address")));
     assert_eq!(links.link_tailscale(DEVICE, &format!("{name}:{}", port_of(&own))).await.unwrap_err(), LinkError::NoTablet);
     assert!(super::tailscale_approval("visit https://example.com/a/1").is_none());
+    // a name that does not resolve here is said as such, apart from nothing answering
+    let e = links.link_tailscale(DEVICE, "nothing.invalid").await.unwrap_err();
+    assert_eq!(e, LinkError::Refused(super::not_resolved("nothing.invalid")));
+    assert!(e.to_string().contains("does not resolve on this server") && e.to_string() != LinkError::NoTablet.to_string());
 }
 
 #[test]
@@ -3933,9 +3937,9 @@ fn a_carrier_address_is_not_taken_for_a_tailnet_node() {
     let ip = |s: &str| s.parse::<IpAddr>().unwrap();
     let node = ip("100.101.102.103");
     // a server on the tailnet itself: its own tailnet address, on a machine with a Tailscale interface
-    assert!(super::tailnet_node("100.101.102.103", node, Some(ip("100.64.0.7")), true));
+    assert!(super::tailnet_node("100.101.102.103", node, Some(ip("100.64.0.1")), true));
     // a 100.x address on the server without a Tailscale interface is a carrier's
-    assert!(!super::tailnet_node("100.101.102.103", node, Some(ip("100.64.0.7")), false));
+    assert!(!super::tailnet_node("100.101.102.103", node, Some(ip("100.64.0.1")), false));
     // a server off the tailnet (in a container, say): only a MagicDNS name, which only the tailnet answers
     assert!(!super::tailnet_node("100.101.102.103", node, Some(ip("172.17.0.2")), true));
     assert!(!super::tailnet_node("remarkable", node, Some(ip("172.17.0.2")), true));
@@ -3973,4 +3977,47 @@ fn a_backup_brings_at_most_a_quarter_more_than_the_tablet_said() {
     assert_eq!(backup_cap(1024), 1024 + 256 + (64 << 20));
     assert_eq!(backup_cap(0), LARGEST_BACKUP, "nothing said: the ceiling");
     assert_eq!(backup_cap(u64::MAX / 2), LARGEST_BACKUP, "never past the ceiling");
+}
+
+/// A Connect where a tablet answers takes the same fixed wait as one that finds none.
+#[tokio::test]
+async fn a_connect_that_finds_a_tablet_answers_after_the_same_wait() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    let began = std::time::Instant::now();
+    links.probe(DEVICE, &address).await.unwrap();
+    let took = began.elapsed();
+    assert!(took >= super::PROBE_WAIT && took < super::PROBE_WAIT + Duration::from_millis(1500), "{took:?}");
+}
+
+/// Off the home network a Connect reaches nothing: no host key is read, kept or shown, a tablet and nothing at all
+/// answer alike, and the command's secret pins the key the tablet answers with at its first check.
+#[tokio::test]
+async fn off_the_home_network_a_connect_reads_nothing_and_the_command_links() {
+    super::OFF_HOME.with(|o| o.set(true));
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    let there = links.probe(DEVICE, &address).await.unwrap();
+    let nothing = links.probe("other", &closed).await.unwrap();
+    for info in [&there, &nothing] {
+        assert!(info.host_key.is_empty() && !info.password && info.proof.len() == 64, "{info:?}");
+    }
+    assert!(state.lock().unwrap().ran.is_empty() && state.lock().unwrap().passwords == 0);
+    // nothing to confirm, so no password goes
+    assert!(matches!(confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await, Err(LinkError::Refused(w)) if w.contains("This is my tablet")));
+    // the command ran on the tablet: its first answer proves it, and only then its key is pinned
+    let key = links.key(DEVICE).unwrap().public_key().clone();
+    state.lock().unwrap().keys.push(key);
+    state.lock().unwrap().proof = Some(links.info(DEVICE).unwrap().proof);
+    let linked = links.check(DEVICE).await.unwrap();
+    assert!(linked.linked && linked.proven);
+    assert_eq!(fingerprint(&links.info(DEVICE).unwrap().host_key), host_key(1).public_key().fingerprint(HashAlg::Sha256).to_string());
+    // a linked tablet off the home network: its pinned key moves the address; another key is no tablet, not a changed one
+    let (stranger, _) = tablet(host_key(2), "SSH-2.0-dropbear_2025.89", false).await;
+    assert_eq!(links.probe(DEVICE, &stranger).await.unwrap_err(), LinkError::NoTablet);
+    assert!(links.probe(DEVICE, &address).await.unwrap().linked);
+    super::OFF_HOME.with(|o| o.set(false));
 }

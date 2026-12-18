@@ -561,10 +561,14 @@ with sync_playwright() as p:
     dialog.get_by_role("button", name="Connect").click()
     page.wait_for_function("() => /port is 22/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=15000)
     check(True, "the form tries the tablet's SSH port only")
-    # nothing, a closed port and another SSH server get one answer, whatever answers on port 22 here
     dialog.get_by_label("Tablet address").fill("127.0.0.1")
     dialog.get_by_role("button", name="Connect").click()
-    page.wait_for_function("() => /no reMarkable answered/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=15000)
+    page.wait_for_function("() => /this server's own address/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=15000)
+    check(True, "the server's own address is refused before anything is sent")
+    # a failed lookup, a closed port, silence and another SSH server get one answer, after one wait
+    dialog.get_by_label("Tablet address").fill("nothing.invalid")
+    dialog.get_by_role("button", name="Connect").click()
+    page.wait_for_function("() => /no reMarkable answered/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=20000)
     check("Tailscale, USB or the command" in dialog.get_by_role("alert").inner_text(), "the link says no tablet answered, and what to do next")
     check(dialog.locator("input[type=password]").count() == 0, "the password is asked only once the tablet answered")
     check(dialog.get_by_text("Use a command instead").count() == 0 and dialog.get_by_label("Command that links the tablet").count() == 0, "the paste command is not shown before it is needed")
@@ -588,7 +592,11 @@ with sync_playwright() as p:
     page.unroute("**/probe")
     answered(True)
     check(dialog.locator("input[type=password]").count() == 1 and dialog.get_by_label("Fingerprint of the key that answered").inner_text().strip() == "SHA256:CHANGE_ME"
-          and "Connect over USB" in dialog.inner_text() and "RM_HOME_NETWORKS" not in dialog.inner_text(), "on the tablet's network the tablet's key is shown first, with where to compare it")
+          and "RM_HOME_NETWORKS" not in dialog.inner_text(), "on the tablet's network the tablet's key is shown first")
+    dialog.get_by_text("How to compare").click()
+    compare = dialog.locator("details.link-compare").inner_text()
+    check("ssh-keyscan 10.11.99.1 > tablet-keys.txt" in compare and "ssh-keygen -lf tablet-keys.txt" in compare and "Tailscale needs no comparison" in compare,
+          "How to compare gives the two commands for the owner's own computer over USB, and says Tailscale needs none")
     check(dialog.locator("input[type=password]").is_disabled() and dialog.get_by_role("button", name="Link", exact=True).is_disabled(), "the password waits until the owner says the key is their tablet's")
     dialog.get_by_label("This is my tablet").check()
     dialog.locator("input[type=password]").fill("CHANGE_ME")

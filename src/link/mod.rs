@@ -963,26 +963,49 @@ async fn resolve(address: &str) -> Result<SocketAddr, LinkError> {
 
 /// How long a Connect that finds no tablet takes, whatever the reason: longer than a lookup and a connection take to
 /// fail, so a closed port, silence, a failed lookup and another device answer alike.
-const PROBE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 10 });
+const PROBE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
 /// How long a tablet not linked yet keeps the host key its first Connect saw against another answering.
 const CANDIDATE_KEPT: Duration = Duration::from_secs(600);
 
-/// A first contact's network part: the name looked up, the address counted against the tries, the host key read, and
-/// whether the root password may go there (with how far the home check went). Every failure but a locked tablet and
-/// too many tries is [`LinkError::NoTablet`].
-async fn first_contact(address: &str) -> Result<(String, bool, String), LinkError> {
+#[cfg(test)]
+thread_local! {
+    /// The tests' stand-ins all listen on the loopback address, which the rules take as USB: this makes it off the
+    /// home network instead.
+    pub(crate) static OFF_HOME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the root password may go to `ip`, judged before any connection: this server would reach it from its own
+/// USB network, or it is on the home network (`home::home_check`).
+fn password_may_go(ip: IpAddr) -> bool {
+    #[cfg(test)]
+    if OFF_HOME.with(|o| o.get()) {
+        return false;
+    }
+    tailnet::route_from(ip).is_some_and(usb_local) || home::home_check(ip).is_ok()
+}
+
+/// A first contact's network part: the name looked up, the address counted against the tries and judged by the
+/// network rule, then, only where the password may go or a linked tablet's pinned key is checked, a connection for
+/// the host key. Off the home network nothing is connected to and no key is read: the command's secret proves the
+/// tablet later. Returns the host key read (if any), whether the password may go there, and how far the home check
+/// went. Every failure but a locked tablet on the home network and too many tries is [`LinkError::NoTablet`].
+async fn first_contact(address: &str, pinned: Option<&PublicKey>) -> Result<(Option<String>, bool, String), LinkError> {
     let addr = resolve(address).await.map_err(|_| LinkError::NoTablet)?;
     address_tries_left(addr.ip())?;
-    let conn = Conn::open(addr, None).await.map_err(|e| match e {
-        LinkError::Locked => e,
+    let may = password_may_go(addr.ip());
+    if !may && pinned.is_none() {
+        return Ok((None, false, String::new()));
+    }
+    let conn = Conn::open(addr, pinned).await.map_err(|e| match e {
+        LinkError::Locked | LinkError::HostKeyChanged if may => e,
         _ => LinkError::NoTablet,
     })?;
     let host_key = conn.host_key.to_openssh().map_err(|_| LinkError::NoTablet);
-    let password = conn.password_here();
+    let password = may && conn.password_here();
     let usb = conn.local.is_some_and(|l| usb_local(l.ip()));
     conn.close().await;
     let home = if password && !usb { home::home_check(addr.ip()).map(|c| c.name().to_string()).unwrap_or_default() } else { String::new() };
-    Ok((host_key?, password, home))
+    Ok((Some(host_key?), password, home))
 }
 
 // ---------------------------------------------------------------- the SSH connection
@@ -1732,27 +1755,23 @@ impl Links {
             if !private(ip) {
                 return Err(LinkError::NotPrivate);
             }
+            // the tests' stand-in tablets listen on the loopback address
+            if (ip.is_loopback() || ip.is_unspecified()) && !cfg!(test) {
+                return Err(LinkError::Refused("that is this server's own address: type the tablet's address".into()));
+            }
         }
-        // a failed lookup, a closed port, silence and another device's SSH are one answer, given after one fixed wait:
-        // the form says nothing, by its words or its time, about what else is on the network
-        let began = tokio::time::Instant::now();
-        let reached = tokio::time::timeout(PROBE_WAIT, first_contact(address)).await.unwrap_or(Err(LinkError::NoTablet));
-        let (host_key, password, home) = match reached {
-            Ok(r) => r,
-            Err(e) => {
-                tokio::time::sleep_until(began + PROBE_WAIT).await;
-                return Err(e);
-            }
-        };
-        self.key(device)?;
+        // a failed lookup, a closed port, silence, another device's SSH and a tablet that answers are all answered after
+        // one fixed wait: the form says nothing by its time about what is on the network
         let old = self.info(device).unwrap_or_default();
-        let same = old.host_key.split_whitespace().take(2).eq(host_key.split_whitespace().take(2));
-        // a linked tablet stays linked: the same host key answering changes only its address, and another one is not
+        let pin = if old.linked && !old.host_key.is_empty() { Some(Self::pinned(&old)?) } else { None };
+        let began = tokio::time::Instant::now();
+        let reached = tokio::time::timeout(PROBE_WAIT, first_contact(address, pin.as_ref())).await.unwrap_or(Err(LinkError::NoTablet));
+        tokio::time::sleep_until(began + PROBE_WAIT).await;
+        let (host_key, password, home) = reached?;
+        self.key(device)?;
+        // a linked tablet stays linked: its pinned key answering changes only its address, and another one is not
         // taken (Forget this tablet first, on purpose)
-        if old.linked && !old.host_key.is_empty() {
-            if !same {
-                return Err(LinkError::HostKeyChanged);
-            }
+        if pin.is_some() {
             let mut info = old;
             info.address = address.trim().to_string();
             self.save(device, &info)?;
@@ -1760,12 +1779,14 @@ impl Links {
             info.home = home;
             return Ok(info);
         }
+        // off the home network no key was read: the command's secret proves the tablet at its first answer
+        let host_key = host_key.unwrap_or_default();
         // a tablet not linked yet keeps the key its first Connect saw for a while: another key answering then is said,
-        // with both fingerprints where the address passed the network rule, and replaces nothing
-        if !old.host_key.is_empty() && !same && self.age(device).is_some_and(|a| a < CANDIDATE_KEPT) {
-            let shown = |k: &str| if password { fingerprint(k) } else { String::new() };
+        // with both fingerprints, and replaces nothing
+        let same = old.host_key.split_whitespace().take(2).eq(host_key.split_whitespace().take(2));
+        if !old.host_key.is_empty() && !host_key.is_empty() && !same && self.age(device).is_some_and(|a| a < CANDIDATE_KEPT) {
             tracing::info!(target: "audit", "tablet link: device {device}: a new Connect answered with another host key than the first");
-            return Err(LinkError::CandidateChanged { first: shown(&old.host_key), now: shown(&host_key) });
+            return Err(LinkError::CandidateChanged { first: fingerprint(&old.host_key), now: fingerprint(&host_key) });
         }
         // a link made before pairing keeps who made it and its tag; the key that answered is only a candidate until
         // the tablet proves it with the paste command's secret, or the root password is given over USB or at home
@@ -1789,12 +1810,15 @@ impl Links {
         if port != 22 && !cfg!(test) {
             return Err(LinkError::Refused("type the tablet's Tailscale name or address, without a port".into()));
         }
-        let found: Vec<SocketAddr> = tokio::time::timeout(CONNECT, tokio::net::lookup_host((host.as_str(), port)))
-            .await
-            .map_err(|_| LinkError::NoTablet)?
-            .map_err(|_| LinkError::NoTablet)?
-            .collect();
-        if found.is_empty() || !found.iter().all(|a| tailscale(a.ip()) || cfg!(test) && a.ip().is_loopback()) {
+        // the name is the owner's own input: one that does not resolve here is said as such, apart from nothing answering
+        let found: Vec<SocketAddr> = match tokio::time::timeout(CONNECT, tokio::net::lookup_host((host.as_str(), port))).await {
+            Ok(Ok(found)) => found.collect(),
+            _ => Vec::new(),
+        };
+        if found.is_empty() {
+            return Err(LinkError::Refused(not_resolved(&host)));
+        }
+        if !found.iter().all(|a| tailscale(a.ip()) || cfg!(test) && a.ip().is_loopback()) {
             return Err(LinkError::Refused("that is not a Tailscale address (100.64.0.0/10) or a tailnet name".into()));
         }
         // 100.64.0.0/10 is also a carrier's shared address space: a node there is taken only from a server on a tailnet
@@ -1858,10 +1882,12 @@ impl Links {
     /// A connection to a linked tablet, its host key checked against the pinned one: at its address, or, when that
     /// does not answer, at its tailnet address, where the link has its own SSH port.
     pub(crate) async fn reach(info: &LinkInfo) -> Result<Conn, LinkError> {
-        let pin = Self::pinned(info)?;
-        let lan = async { Conn::open(resolve(&info.address).await?, Some(&pin)).await }.await;
+        // a tablet reached off the home network has no key yet: its first answer must give back the command's secret
+        // (`check_held`) before the key it answered with is pinned
+        let pin = if info.host_key.is_empty() && !info.linked && !info.proof.is_empty() { None } else { Some(Self::pinned(info)?) };
+        let lan = async { Conn::open(resolve(&info.address).await?, pin.as_ref()).await }.await;
         match lan {
-            Err(LinkError::Unreachable) if !info.tailnet.is_empty() => Conn::open(resolve(&info.tailnet).await?, Some(&pin)).await,
+            Err(LinkError::Unreachable) if !info.tailnet.is_empty() => Conn::open(resolve(&info.tailnet).await?, pin.as_ref()).await,
             other => other,
         }
     }
@@ -1894,6 +1920,11 @@ impl Links {
             if let Err(e) = address_tries_left(conn.peer.ip()) {
                 conn.close().await;
                 return Err(e);
+            }
+            // the network rule before anything is asked: off the home network nothing tells what answered
+            if !conn.password_here() {
+                conn.close().await;
+                return Err(LinkError::Refused(PASSWORD_NOT_HERE.into()));
             }
             // nothing secret first: root's login methods, asked with "none"
             if let Err(e) = conn.looks_like_a_remarkable().await {
@@ -1984,6 +2015,9 @@ impl Links {
             }
             info.proven = true;
             info.proof.clear();
+            if info.host_key.is_empty() {
+                info.host_key = conn.host_key.to_openssh().map_err(|e| LinkError::Failed(e.to_string()))?;
+            }
         }
         let (version, dispatcher, board) = match status(&mut conn).await {
             Ok(v) => v,
@@ -2990,6 +3024,11 @@ const TAILSCALE_SSH: &str = "SSH-2.0-Tailscale";
 /// What a Tailscale node is asked before the link writes anything there: its model, and that xochitl and root's home
 /// are there. Read only.
 pub(crate) const NODE_CHECK: &str = "tr -d '\\000' < /proc/device-tree/model 2>/dev/null; echo; test -x /usr/bin/xochitl && test -d /home/root && echo homecloud-xochitl";
+
+/// Why a Tailscale name was not linked when it does not resolve on this server.
+pub fn not_resolved(host: &str) -> String {
+    format!("{host} does not resolve on this server: check the full name in the Tailscale admin console (it ends in .ts.net); if it is right, this server (in a container, say) does not use your tailnet's names, so link over the home network, USB or the command")
+}
 
 /// Whether a node's answer to [`NODE_CHECK`] is a reMarkable's: a reMarkable model, xochitl and root's home.
 pub fn remarkable_node(said: &str) -> bool {
