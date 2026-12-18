@@ -249,9 +249,10 @@ impl Storage {
         self.root_locks.lock().unwrap().entry(uid.to_string()).or_default().clone()
     }
 
+    /// An account's folder. The id is taken as it is: one that is not a single clean path component is refused, so
+    /// no id reaches another account's folder.
     pub fn user_path(&self, uid: &str) -> Result<PathBuf> {
-        let uid = sanitize_uid(uid);
-        if !is_safe_component(&uid) {
+        if !is_safe_component(uid) || sanitize_uid(uid) != uid {
             bail!("invalid user id");
         }
         Ok(self.cfg.data_dir.join(USER_DIR).join(uid))
@@ -543,7 +544,7 @@ mod tests {
         assert!(s.register_user(&u).is_err(), "register must not overwrite");
         assert_eq!(s.get_users().unwrap().len(), 1);
         assert!(s.get_user("alice").unwrap().check_password("pw").unwrap());
-        assert!(s.get_user("../alice").is_ok(), "only the last path element counts");
+        assert!(s.get_user("../alice").is_err() && s.get_user("x/alice").is_err(), "an id with a path is refused, not cut");
         assert!(s.get_user("..").is_err());
         assert!(s.user_path("..").is_err());
         s.remove_user("alice").unwrap();

@@ -407,6 +407,15 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Fixed
 
+- **Obsidian** keeps a note's document when the note is renamed or moved in the vault: the document on the
+  reMarkable takes the new name or folder with everything written on it, instead of being deleted and sent anew. A
+  note deleted in the vault no longer deletes its document for good: a notebook or a document written on goes to
+  `Obsidian/Archive`, another to the reMarkable's trash (or is deleted when **Delete for good** is chosen), and
+  what the server kept of the note goes to **Archive**.
+- **Obsidian** waits for the vault's settings file after a start. A start that could not read the file took every
+  folder for switched off, and took the sent notes off the reMarkable and the imported notebooks' notes out of the
+  vault. Now nothing is sent, brought in or removed until the file is read, and switching a folder off with more
+  than five notes or notebooks waits for **Allow these removals** like any other removal.
 - A change of settings is judged by the interface alone, a stale lock is taken over in one step, a cut-off trial is
   put back only under the lock, and Files keeps a process's open files back. Dispatcher 41: Link again.
 - Wi-Fi passwords stay on the tablet: a backup leaves its Wi-Fi networks out, and Files keeps `xochitl.conf` back.
@@ -661,6 +670,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - **Obsidian:** nested numbered lists in sent notes are numbered 1., a., i., as the reMarkable numbers them.
 - **Obsidian:** notes are sent to the reMarkable when the data folder is on another disk than the container's
   temporary folder (a Docker volume); a file is copied where it can not be moved there (os error 18).
+- The fields of signed blob URLs are delimited, and ids are checked.
 
 ## 1.1.0 (2026-12-12)
 

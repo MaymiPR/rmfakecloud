@@ -229,9 +229,27 @@ local check and the release steps. Changes per version are in [CHANGELOG.md](CHA
 
 ## Security
 
-The server holds your documents and the key to every login. A way to reach another account's documents or a file
-outside the data folder is a security bug: please report it privately, as [SECURITY.md](SECURITY.md) describes, not
-in a public issue.
+The server holds your documents, the key that signs every login, and the way into each linked tablet.
+
+**What it protects.** Every request for an account's documents needs a login or a token of that account. Passwords
+are kept as Argon2id hashes. Each linked tablet has an SSH key of its own that runs only the link's fixed actions.
+What the server puts on a tablet (the cloud proxy, triple-tap, Send to vault, the rMPaprika app) is downloaded at a
+pinned version and checked against its sha256. The image is built by GitHub Actions with a provenance attestation
+([SECURITY.md](SECURITY.md) has the command that checks it).
+
+**What it does not.** An administrator's login can run every linked tablet's actions as root: that is what the
+tablet page is for. A mod installed on a tablet runs as root there and can read what the tablet holds. The logins
+of integrations (Paprika, the vault's CouchDB, a NAS, WebDAV) are kept in the data folder so the server can use
+them: whoever can read the data folder, or a backup of it, has them. The server does not check a reMarkable OS
+image itself; the tablet's own updater checks reMarkable's signature before it installs one.
+
+**What you do.** Set a long random `JWT_SECRET_KEY` and keep it. Keep the server on your home network or a
+tailnet, behind an HTTPS reverse proxy. Keep `.env` and the data folder readable by their owner only, and back the
+data folder up. Create the administrator account as soon as the server first starts. Link a tablet over USB the
+first time.
+
+A way to reach another account's documents or a file outside the data folder is a security bug: please report it
+privately, as [SECURITY.md](SECURITY.md) describes, not in a public issue.
 
 ## License
 
