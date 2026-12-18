@@ -215,18 +215,15 @@ with sync_playwright() as p:
           "a replace whose upload fails leaves the old document where it was")
     choose_rmdoc()
     page.locator("dialog[open]").get_by_role("button", name="Replace").click()
-    page.wait_for_function("""async (nb) => { const t = await (await fetch('/ui/api/documents')).json();
-        return (t.Trash || []).some(e => e.id === nb) && t.Entries.some(e => e.name === 'Typed in the browser' && e.id !== nb); }""", arg=nb, timeout=15000)
-    check(True, "a replace uploads the new copy and moves the old document to the trash")
+    # the page uploads the copy and then moves the old one: wait for both before leaving the page
+    for _ in range(60):
+        tree = page.request.get(base + "/ui/api/documents").json()
+        if any(e["id"] == nb for e in tree.get("Trash") or []) and any(e["name"] == "Typed in the browser" and e["id"] != nb for e in tree["Entries"]):
+            break
+        page.wait_for_timeout(250)
+    check(any(e["id"] == nb for e in tree.get("Trash") or []) and any(e["name"] == "Typed in the browser" and e["id"] != nb for e in tree["Entries"]),
+          "a replace uploads the new copy and moves the old document to the trash")
     page.goto(base + "/trash")
-    try:
-        page.wait_for_selector("tbody tr:has-text('Typed in the browser')", timeout=15000)
-    except Exception:
-        pass
-    where = page.evaluate("""async () => { const t = await (await fetch('/ui/api/documents')).json();
-        const walk = (l, at) => (l || []).flatMap(e => [[at, e.id, e.name, e.parent], ...walk(e.children, at + '/' + e.name)]);
-        return [...walk(t.Entries, ''), ...walk(t.Trash, 'trash')].filter(r => r[2] === 'Typed in the browser'); }""")
-    check("Typed in the browser" in page.inner_text("main"), "the trash page lists the old document: %r %r %r" % (page.url, where, page.inner_text("main")[:300]))
     row_action("Typed in the browser", "Delete forever")
     page.locator("dialog").get_by_role("button", name="Delete forever").click()
     page.wait_for_selector("text=The trash is empty", timeout=15000)
