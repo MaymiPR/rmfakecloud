@@ -11,6 +11,11 @@
 # the bootloader, the partitions, the slots, the update mechanism or the firmware.
 
 tag=$1
+# the key's tag first, before anything else runs or is cleared
+case $tag in
+    rmfakecloud-link-*) ;;
+    *) echo "homecloud-link: no key tag" >&2; exit 2 ;;
+esac
 keys=/home/root/.ssh/authorized_keys
 xovi=/home/root/xovi/exthome/qt-resource-rebuilder
 pair=/home/root/.config/homecloud/pair-code
@@ -40,7 +45,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=61
+dispatcher=62
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -377,10 +382,6 @@ loaded() {
     echo no
 }
 
-case $tag in
-    rmfakecloud-link-*) ;;
-    *) echo "homecloud-link: no key tag" >&2; exit 2 ;;
-esac
 
 # the action and its one argument; no word of it is ever run or expanded
 set -f
@@ -435,6 +436,71 @@ case $action in
         ;;
     vellum-uninstall)
         case $arg in keep | all) ;; *) echo "homecloud-link: vellum-uninstall takes keep or all" >&2; exit 2 ;; esac
+        ;;
+esac
+
+# each action's words in their exact form, here, before the lock and before any recovery that holds it: a word the
+# action does not take is refused without anything run. The actions check them again where they use them.
+nope() { echo "homecloud-link: $action takes other words" >&2; exit 2; }
+sum_word() { [ ${#1} -eq 64 ] && case $1 in *[!0-9a-f]*) false ;; esac; }
+case $action in
+    dispatcher-put) sum_word "$arg" || nope ;;
+    patch) case $arg in homecloud-3.29.qmd | pairing-3.29.qmd) ;; *) nope ;; esac ;;
+    code) case $arg in [a-z][a-z][a-z][a-z][a-z][a-z][a-z][a-z]) ;; *) nope ;; esac ;;
+    installer)
+        case $arg in
+            837fef38dacebf196b0ff012b59c10440f3ff23a2270d7c70b4f01aa6a608535 | \
+                aefa10e7c9924f8157bac899bb92173f916f842b6b5e830303adce2204afb227) ;;
+            *) nope ;;
+        esac
+        ;;
+    proxy) case $arg in http://?* | https://?*) ;; *) nope ;; esac ;;
+    tripletap) [ "$arg" = v1.1.1 ] || nope ;;
+    tripletap-file)
+        case $arg in main.sh | config.default | enable.sh | uninstall.sh | xovi-tripletap.service | evtest) ;; *) nope ;; esac
+        sum_word "$want" || nope
+        ;;
+    client-file)
+        case $arg in
+            rmobsidian/rmobsidian-3.29.qmd | rmpaprika/rmpaprika-sidebar-3.29.qmd | rmobsidian/config.qml | \
+                rmpaprika/config.qml | homecloud/config.qml | rmpaprika/manifest.json | rmpaprika/icon.png | \
+                rmpaprika/resources.rcc | rmpaprika/rmpaprika.qml | rm-convert/rm-convert | rm-convert/rm-convert.sh | \
+                rm-convert/rm-convert-3.29.qmd) ;;
+            *) nope ;;
+        esac
+        ;;
+    client-remove) case $arg in rmobsidian/archive-cloud.svg | rmobsidian/archive-server.svg | rmpaprika/appload) ;; *) nope ;; esac ;;
+    updates) case $arg in on | off) ;; *) nope ;; esac ;;
+    tailnet-ssh) case $arg in on | off | state) ;; *) nope ;; esac ;;
+    trial) case $arg in begin | restart | verify) ;; *) nope ;; esac ;;
+    os-check) case $arg in 2 | 3) ;; *) nope ;; esac ;;
+    os-switch)
+        case $arg in 2 | 3) ;; *) nope ;; esac
+        case $want in "" | [0-9]*/[0-9a-z]*) ;; *) nope ;; esac
+        ;;
+    os-install) { size_word "$arg" && sum_word "$want"; } || nope ;;
+    files-put)
+        size_word "$arg" || nope
+        case $want in "" | replace) ;; *) nope ;; esac
+        ;;
+    restore) { size_word "$arg" && sum_word "$want"; } || nope ;;
+    replaced-restore)
+        case $arg in [0-9]*T[0-9]*Z.[0-9]*) ;; *) nope ;; esac
+        case $arg in *[!0-9TZ.]*) nope ;; esac
+        [ ${#arg} -le 40 ] || nope
+        ;;
+    conf-set)
+        case "$arg$want" in *[!A-Za-z0-9_]*) nope ;; esac
+        ;;
+    conf-restore)
+        case $arg in xochitl.conf.[0-9]*T[0-9]*Z.[0-9]*) ;; *) nope ;; esac
+        case $arg in *[!A-Za-z0-9.]*) nope ;; esac
+        [ ${#arg} -le 60 ] || nope
+        ;;
+    vellum-add | vellum-del | vellum-upgrade)
+        case $arg in *[!A-Za-z0-9._+-]*) nope ;; esac
+        case $want in *[!A-Za-z0-9._+-]*) nope ;; esac
+        [ ${#arg} -le 64 ] && [ ${#want} -le 64 ] || nope
         ;;
 esac
 

@@ -41,7 +41,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 61;
+pub const DISPATCHER_VERSION: u32 = 62;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -84,8 +84,9 @@ pub const DISPATCHER_VERSION: u32 = 61;
 /// SSH is on, and 60 names the sleep screen's copy of the settings as the other copies are, keeps the five newest,
 /// and puts the old picture back when the settings are not written, and 61 runs Vellum in its own unit, keeps what it
 /// had and takes an action back that installed another version than planned or left the interface unsettled, and
-/// says Vellum's sources and keys.
-pub const CURRENT_DISPATCHER: u32 = 61;
+/// says Vellum's sources and keys, and 62 checks its key's tag first and every action's words in their exact form
+/// before the lock, so a word it does not take starts no recovery.
+pub const CURRENT_DISPATCHER: u32 = 62;
 
 /// From dispatcher 58 the link moves rMPaprika's AppLoad copy aside (`client-remove rmpaprika/appload`).
 pub const SIDEBAR_ONLY_DISPATCHER: u32 = 58;
