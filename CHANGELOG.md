@@ -696,6 +696,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   share with is shown only to those who may share.
 - **Test connection** for a NAS uses the saved password only with the address, share and user it was saved for.
 - A page the tablet shares to a messaging integration is decoded within size and memory limits.
+- Removing a device drops the tablet link's Home cloud token only for a device of the account, and a pairing that
+  names another account's device leaves that device's tablet link as it is.
 - An uploaded blob must hold what its name says, and a stored blob that does is kept.
 
 ## 1.1.0 (2026-12-12)
