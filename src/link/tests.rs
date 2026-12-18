@@ -3516,6 +3516,7 @@ fn an_uploaded_backup_is_named_by_the_time_in_its_file_name() {
     for none in ["", "x.tar", "tablet-2026121xT180000Z.tar", "tablet-20261217T180000Z.tar.gz", "tablet-20261217T180000Z (1).tar"] {
         assert_eq!(uploaded_name(none), None, "{none}");
     }
+}
 
 #[tokio::test]
 async fn the_tablet_page_s_own_actions_run_from_dispatcher_52() {
