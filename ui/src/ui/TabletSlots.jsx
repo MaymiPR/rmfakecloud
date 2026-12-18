@@ -79,8 +79,10 @@ export default function TabletSlots({ device, name, busy }) {
   }, [device, wanted, fits]);
   const compat = (version) => fits[version] || null;
 
-  // a tablet whose slots are not read (another model, a link to update, not reachable) has no rows here
-  if (!slots || slots.error || !slots.running) return null;
+  // the rows at once, while the first read runs; a tablet whose slots are not read (another model, a link to update,
+  // not reachable) has no rows here once it is answered
+  if (!slots) return <StateRow name="Slots" desc="Reading the tablet…" />;
+  if (slots.error || !slots.running) return null;
   const other = slots.other;
   const free = !busy && !working && !installing;
   const versionOf = (slot) => (slot === slots.running ? slots.os : (checked?.slot === slot && checked.version) || slots.versions?.[slot] || "");
@@ -234,6 +236,7 @@ export default function TabletSlots({ device, name, busy }) {
             <button className="btn" disabled={!free} onClick={() => chooser.current.click()}>From a file</button>
             <input ref={chooser} type="file" accept=".swu" hidden aria-label="OS image" onChange={(e) => { installFile(e.target.files[0]); e.target.value = ""; }} />
           </StateRow>
+          {!offer && <p className="muted">Reading reMarkable's versions…</p>}
           {offer?.error && <p className="muted">reMarkable's list could not be read: {offer.error}</p>}
           {offer && !offer.error && (offer.images.length === 0 ? <p className="muted">reMarkable offers no version for this model that this server can install.</p> : (
             <div className="choices os-versions">

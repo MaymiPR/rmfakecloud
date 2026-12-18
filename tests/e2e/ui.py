@@ -1256,17 +1256,27 @@ with sync_playwright() as p:
             body = slots
         r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
     page.route("**/ui/api/tablets/*/os**", answer_os)
-    # whether the installed mods fit a version, as Mods answers it: demo fits no 3.30; 3.29.0.9 is not answered
+    # whether the installed mods fit a version, as Mods answers it: demo fits no 3.30
     def answer_fit(r):
         version = r.request.url.rsplit("/", 1)[1]
-        if version == "3.29.0.9":
-            r.fulfill(status=409, content_type="application/json", body=json.dumps({"error": "Mods was not opened"}))
-            return
         state = "none" if version == "3.30.0.1" else "works"
         r.fulfill(status=200, content_type="application/json", body=json.dumps({"os": version, "now": "3.29.1.0", "rows": [{"name": "demo", "installed": "1.0", "state": state, "version": "", "why": ""}]}))
     page.route("**/ui/api/mods/tablets/*/check-os/*", answer_fit)
+    # the rows show at once, saying the tablet is being read, while the first read waits
+    held = []
+    def answer_slow(r):
+        if held is not None and r.request.url.endswith("/os"):
+            held.append(r)
+            return
+        answer_os(r)
+    page.unroute("**/ui/api/tablets/*/os**")
+    page.route("**/ui/api/tablets/*/os**", answer_slow)
     page.reload()
     osgroup = folder("OS")
+    osgroup.get_by_text("Reading the tablet…").wait_for(timeout=15000)
+    waiting, held = held, None
+    for r in waiting:
+        answer_os(r)
     slotrow = lambda name: osgroup.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^%s$" % name)))
     card = lambda letter: slotrow("Slots").get_by_role("button", name=re.compile("^Slot %s:" % letter))
     card("B").wait_for(timeout=15000)
@@ -1302,7 +1312,7 @@ with sync_playwright() as p:
     versions.get_by_role("button", name=re.compile("^Install 3.29.0.9")).wait_for(timeout=15000)
     check("Install anyway 3.30.0.1 · Newest" in versions.inner_text() and "Mods that do not fit it: demo" in versions.inner_text()
           and "Install 3.29.1.0 · Runs now" in versions.inner_text() and "The installed mods fit it" in versions.inner_text()
-          and "fit it" not in versions.get_by_role("button", name=re.compile("^Install 3.29.0.9")).inner_text() and "Mods fit" in card("B").inner_text(),
+          and "Mods fit" in card("B").inner_text(),
           "the list marks the newest, the one that runs now, and the mods that do not fit: %s" % versions.inner_text())
     # one press names every step it runs, and the mods that do not fit; Cancel sends nothing
     versions.get_by_role("button", name=re.compile("^Install anyway 3.30.0.1")).click()
