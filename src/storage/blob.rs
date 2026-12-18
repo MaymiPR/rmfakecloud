@@ -53,6 +53,11 @@ pub fn is_root_hash(h: &[u8]) -> bool {
     h.len() == 64 && h.iter().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
 }
 
+/// The hours of root history a device's new root is compared with ([`Storage::check_device_root`]).
+pub const HOLD_WINDOW_HOURS: i64 = 24;
+/// The fewest roots of the history a device's new root is compared with, however old.
+pub const HOLD_WINDOW_ROOTS: usize = 20;
+
 /// Whether a root that goes from `before` to `after` documents waits for the owner: one that takes away every
 /// document of five or more, or nine in ten of fifty or more.
 pub fn root_drop_held(before: usize, after: usize) -> bool {
@@ -273,27 +278,55 @@ impl Storage {
         })
     }
 
-    /// Holds a device's new root when it takes away every document or nearly all ([`root_drop_held`]): it is kept
-    /// in `.root.held` for the owner (the `root allow` command) and logged.
+    /// The roots a new root is compared with: those of the last [`HOLD_WINDOW_HOURS`] hours, and at least the last
+    /// [`HOLD_WINDOW_ROOTS`], with the current root; each once.
+    fn window_roots(&self, uid: &str) -> Result<Vec<String>> {
+        let hist = self.root_history(uid)?;
+        let since = (Utc::now() - chrono::Duration::hours(HOLD_WINDOW_HOURS)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        // the history's times are written in this one format, so they compare as text
+        let recent = hist.iter().position(|l| l.time >= since).unwrap_or(hist.len());
+        let start = recent.min(hist.len().saturating_sub(HOLD_WINDOW_ROOTS));
+        let mut roots: Vec<String> = Vec::new();
+        let current = self.read_root(uid)?.0;
+        for h in hist[start..].iter().map(|l| l.hash.clone()).chain(std::iter::once(current)) {
+            if is_root_hash(h.as_bytes()) && !roots.contains(&h) {
+                roots.push(h);
+            }
+        }
+        Ok(roots)
+    }
+
+    /// Holds a device's new root when it takes away every document or nearly all ([`root_drop_held`]) of a root of
+    /// the recent window ([`Storage::window_roots`]), counting the documents outside the trash in that root and,
+    /// of those, the ones the new root still has (in the trash or not). So a library emptied in steps, or moved to
+    /// the trash and then emptied, is held; moving documents to the trash is not, and neither is emptying a trash
+    /// whose documents were not outside it within the window. A held root is kept in `.root.held` for the owner
+    /// (the web page or the `root allow` command) and logged.
     pub fn check_device_root(&self, uid: &str, hash: &str) -> Result<()> {
         if !is_root_hash(hash.as_bytes()) {
             bail!("'{hash}' is not a root hash");
         }
         let after_rows = self.root_rows(uid, hash)?;
-        let (old, _) = self.read_root(uid)?;
-        let old_rows = if old.is_empty() { Vec::new() } else { self.root_rows(uid, &old).unwrap_or_default() };
-        // the documents outside the trash, before and among them those still there: emptying the trash takes away
-        // nothing that counts here (documents are read only when the plain counts would hold the root)
-        if !root_drop_held(old_rows.len(), after_rows.len()) {
+        let kept: std::collections::HashSet<&str> = after_rows.iter().map(|(id, _)| id.as_str()).collect();
+        let window: Vec<Vec<(String, String)>> = self.window_roots(uid)?.iter().filter_map(|r| self.root_rows(uid, r).ok()).collect();
+        // the common case: every document of the window is still there (documents are read only past this)
+        if window.iter().all(|rows| rows.iter().all(|(id, _)| kept.contains(id.as_str()))) {
             return Ok(());
         }
-        let kept: std::collections::HashSet<&str> = after_rows.iter().map(|(id, _)| id.as_str()).collect();
-        let live: Vec<&(String, String)> = old_rows.iter().filter(|(_, h)| !self.in_trash(uid, h)).collect();
-        let (before, after) = (live.len(), live.iter().filter(|(id, _)| kept.contains(id.as_str())).count());
-        if root_drop_held(before, after) {
+        // a document index is named by its content, so whether it is in the trash is read once per index
+        let mut trashed: std::collections::HashMap<&str, bool> = std::collections::HashMap::new();
+        let mut held: Option<(usize, usize)> = None;
+        for rows in &window {
+            let live: Vec<&str> = rows.iter().filter(|(_, h)| !*trashed.entry(h.as_str()).or_insert_with(|| self.in_trash(uid, h))).map(|(id, _)| id.as_str()).collect();
+            let (before, after) = (live.len(), live.iter().filter(|id| kept.contains(*id)).count());
+            if root_drop_held(before, after) && held.is_none_or(|(b, _)| before > b) {
+                held = Some((before, after));
+            }
+        }
+        if let Some((before, after)) = held {
             let held = self.blob_dir(uid)?.join(HELD_FILE);
             write_atomic(&held, format!("{hash} {before} {after} {}\n", Utc::now().format("%Y-%m-%dT%H:%M:%SZ")).as_bytes())?;
-            tracing::warn!("a device of {uid} sent a root that keeps {after} of {before} documents: held; `root allow {uid}` takes it, `root history {uid}` lists the roots");
+            tracing::warn!("a device of {uid} sent a root that keeps {after} of {before} documents of a recent root: held; `root allow {uid}` takes it, `root history {uid}` lists the roots");
             return Err(BlobError::Held { before, after }.into());
         }
         Ok(())
