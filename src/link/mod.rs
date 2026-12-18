@@ -41,7 +41,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 58;
+pub const DISPATCHER_VERSION: u32 = 59;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -79,13 +79,22 @@ pub const DISPATCHER_VERSION: u32 = 58;
 /// Go proxy's installer or the shell triple-tap over them, and 51 reads the room left in df's POSIX form from the
 /// right (BusyBox wraps a long device name, which made every put back refuse with 0 MB free) and takes a size of at
 /// most 12 digits, so its arithmetic cannot overflow, and 58 moves rMPaprika's AppLoad copy aside into the backup
-/// folder where its sidebar entry opens it.
-pub const CURRENT_DISPATCHER: u32 = 58;
+/// folder where its sidebar entry opens it, and 59 starts the interface without the mods, builds the hash table again,
+/// runs xovi's debug start, sets the sleep screen, runs Vellum's reenable and uninstall, and says whether Tailscale
+/// SSH is on.
+pub const CURRENT_DISPATCHER: u32 = 59;
 
 /// From dispatcher 58 the link moves rMPaprika's AppLoad copy aside (`client-remove rmpaprika/appload`).
 pub const SIDEBAR_ONLY_DISPATCHER: u32 = 58;
 /// The first software on which rMPaprika's own sidebar entry opens it, so the AppLoad copy is left out.
 pub const SIDEBAR_FROM: &str = "3.29.1";
+/// From dispatcher 59 the tablet page's own actions (see [`CURRENT_DISPATCHER`]).
+pub const TOOLS_DISPATCHER: u32 = 59;
+/// How long building the hash table may take: the owner types the passcode on the tablet while it runs.
+const HASHTAB_LIMIT: Duration = Duration::from_secs(960);
+/// The picture the tablet shows asleep, and the most it may be.
+pub const SLEEP_SCREEN: &str = "/home/root/.homecloud/sleep-screen.png";
+pub const SLEEP_SCREEN_LARGEST: usize = 8 * 1024 * 1024;
 
 /// From dispatcher 45 the dispatcher replaces itself with a newer one sent over the link's key (`dispatcher-put`).
 pub const DISPATCHER_PUT: u32 = 45;
@@ -384,6 +393,22 @@ pub enum Action {
     /// One client's config.qml written again with this server's address and a new token, the interface restarted
     /// so the client reads it, and the file checked: the one click that repairs a refused token.
     RepairConfig,
+    /// The interface started without the mods (xovi's stock start), until the next restart.
+    StockStart,
+    /// qt-resource-rebuilder's hash table built again for the software that runs; the tablet asks for its passcode.
+    RebuildHashtable,
+    /// xovi's debug start for 30 seconds, its output shown, then the interface with the mods again.
+    XoviDebug,
+    /// The sleep screen: a PNG named by SleepScreenPath in xochitl.conf (the picture comes in `Input::picture`).
+    SleepScreen,
+    /// The sleep screen back to the tablet's own.
+    SleepScreenReset,
+    /// Vellum's mods on the system partition set up again after an OS update (`vellum reenable`).
+    VellumReenable,
+    /// Vellum taken off the tablet, its packages kept. Only on the owner's own confirmed press.
+    VellumUninstall,
+    /// Vellum taken off the tablet with every package it installed. Only on the owner's own confirmed press.
+    VellumUninstallAll,
 }
 
 /// The tablet's own settings, whose AutoUpdate line the updates switch changes.
@@ -411,6 +436,8 @@ pub struct Input {
     pub client: String,
     /// Install anyway: an install that depends on the software runs on software it was not tested on, as a trial.
     pub anyway: bool,
+    /// The sleep screen's PNG.
+    pub picture: Vec<u8>,
 }
 
 /// The cloud patches' own settings on the tablet: this server's address and the tablet's token for the Home cloud page
@@ -488,6 +515,14 @@ impl Action {
             "repair-config" => Some(Action::RepairConfig),
             "install-converter" => Some(Action::InstallConverter),
             "remove-converter" => Some(Action::RemoveConverter),
+            "stock-start" => Some(Action::StockStart),
+            "rebuild-hashtable" => Some(Action::RebuildHashtable),
+            "xovi-debug" => Some(Action::XoviDebug),
+            "sleep-screen" => Some(Action::SleepScreen),
+            "sleep-screen-reset" => Some(Action::SleepScreenReset),
+            "vellum-reenable" => Some(Action::VellumReenable),
+            "vellum-uninstall" => Some(Action::VellumUninstall),
+            "vellum-uninstall-all" => Some(Action::VellumUninstallAll),
             _ => None,
         }
     }
@@ -508,6 +543,14 @@ impl Action {
             Action::RepairConfig => "repair-config",
             Action::InstallConverter => "install-converter",
             Action::RemoveConverter => "remove-converter",
+            Action::StockStart => "stock-start",
+            Action::RebuildHashtable => "rebuild-hashtable",
+            Action::XoviDebug => "xovi-debug",
+            Action::SleepScreen => "sleep-screen",
+            Action::SleepScreenReset => "sleep-screen-reset",
+            Action::VellumReenable => "vellum-reenable",
+            Action::VellumUninstall => "vellum-uninstall",
+            Action::VellumUninstallAll => "vellum-uninstall-all",
         }
     }
 
@@ -559,6 +602,14 @@ impl Action {
             Action::UpdatesOff | Action::UpdatesOn => 20,
             Action::RepairConfig => CONFIGS_DISPATCHER,
             Action::InstallConverter | Action::RemoveConverter => 23,
+            Action::StockStart
+            | Action::RebuildHashtable
+            | Action::XoviDebug
+            | Action::SleepScreen
+            | Action::SleepScreenReset
+            | Action::VellumReenable
+            | Action::VellumUninstall
+            | Action::VellumUninstallAll => TOOLS_DISPATCHER,
         }
     }
 
@@ -679,6 +730,52 @@ impl Action {
                     ],
                 }
             }
+            Action::StockStart => Plan {
+                action: self.name(),
+                steps: vec![Step::Restart { what: "the interface starts without the mods, through xovi's stock start, until it restarts; refused while it fails by itself".into() }],
+            },
+            Action::RebuildHashtable => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Run { command: "/home/root/xovi/rebuild_hashtable".into(), what: "qt-resource-rebuilder's hash table built for the software that runs; the tablet asks for its passcode, and it can take minutes".into() },
+                    Step::Restart { what: "the interface starts again through xovi's start; refused while it fails by itself".into() },
+                ],
+            },
+            Action::XoviDebug => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Run { command: "/home/root/xovi/debug".into(), what: "xovi's debug start for 30 seconds; its output is shown here".into() },
+                    Step::Restart { what: "the interface starts again through xovi's start; refused while it fails by itself".into() },
+                ],
+            },
+            Action::SleepScreen | Action::SleepScreenReset => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Write { path: format!("{CONF_BACKUPS}/xochitl.conf.<time>"), what: "a copy of the tablet's settings as they are".into() },
+                    if self == Action::SleepScreen {
+                        Step::Write { path: SLEEP_SCREEN.into(), what: "the picture, a PNG of at most 8 MiB".into() }
+                    } else {
+                        Step::Remove { path: SLEEP_SCREEN.into(), what: "the picture set here before".into() }
+                    },
+                    Step::Restart { what: "the interface stops while the line changes, as it keeps its settings in memory, and starts again through xovi's start; refused while it fails by itself".into() },
+                    Step::Write { path: XOCHITL_CONF.into(), what: if self == Action::SleepScreen { "one line, SleepScreenPath under [General]".into() } else { "the SleepScreenPath line taken away".into() } },
+                ],
+            },
+            Action::VellumReenable => Plan {
+                action: self.name(),
+                steps: vec![Step::Run { command: "vellum reenable".into(), what: "Vellum sets up its mods on the system partition again after an OS update".into() }],
+            },
+            Action::VellumUninstall | Action::VellumUninstallAll => Plan {
+                action: self.name(),
+                steps: vec![Step::Run {
+                    command: if self == Action::VellumUninstallAll { "vellum self uninstall --all -y".into() } else { "vellum self uninstall -y".into() },
+                    what: if self == Action::VellumUninstallAll {
+                        "Vellum and every package it installed are removed, xovi and the mods with them".into()
+                    } else {
+                        "Vellum is removed; the packages it installed stay on the tablet".into()
+                    },
+                }],
+            },
             Action::InstallPaprika => Plan {
                 action: self.name(),
                 steps: clients::RMPAPRIKA_APP
@@ -2286,6 +2383,70 @@ impl Links {
                     }
                     Ok(serde_json::json!({ "client": client, "restarted": true, "mods": mods, "sum": held.sum, "url": held.url }))
                 }
+                Action::StockStart => {
+                    steady(&mut conn).await?;
+                    let out = conn.run("stock", b"").await?;
+                    match (out.code, out.stdout.trim().strip_prefix("homecloud-link stock ")) {
+                        (Some(0), Some(ui)) => Ok(serde_json::json!({ "running": ui.starts_with("running") })),
+                        (Some(3), _) => Err(LinkError::Failing),
+                        _ => Err(LinkError::Failed(format!("the tablet did not start its interface without the mods: {}", said_err(&out)))),
+                    }
+                }
+                Action::RebuildHashtable | Action::XoviDebug => {
+                    steady(&mut conn).await?;
+                    let (command, limit) = if action == Action::RebuildHashtable { ("hashtab-rebuild", HASHTAB_LIMIT) } else { ("xovi-debug", ACTION) };
+                    let out = conn.run_for(command, b"", limit).await?;
+                    match out.code {
+                        Some(0) => {
+                            let (output, last) = split_last(&out.stdout);
+                            let said = last.strip_prefix(&format!("homecloud-link {command} ")).ok_or_else(|| LinkError::Failed(format!("the tablet did not say how {command} went")))?;
+                            let code = said.split_whitespace().find_map(|w| w.strip_prefix("code=")).and_then(|c| c.parse::<i64>().ok()).unwrap_or(-1);
+                            let mods = said.split_whitespace().nth(1).unwrap_or("");
+                            Ok(serde_json::json!({ "code": code, "output": output, "mods": mods == "yes" }))
+                        }
+                        Some(3) => Err(LinkError::Failing),
+                        Some(6) => Err(LinkError::Refused(said_err(&out))),
+                        _ => Err(LinkError::Failed(format!("the tablet did not run {command}: {}", said_err(&out)))),
+                    }
+                }
+                Action::SleepScreen | Action::SleepScreenReset => {
+                    let word = if action == Action::SleepScreen {
+                        if input.picture.len() > SLEEP_SCREEN_LARGEST || !input.picture.starts_with(b"\x89PNG\r\n\x1a\n") {
+                            return Err(LinkError::Refused("the sleep screen is a PNG of at most 8 MiB".into()));
+                        }
+                        proxy::sha256(&input.picture)
+                    } else {
+                        "reset".to_string()
+                    };
+                    steady(&mut conn).await?;
+                    let out = conn.run(&format!("sleep-screen {word}"), &input.picture).await?;
+                    match (out.code, out.stdout.trim().lines().last().and_then(|l| l.strip_prefix("homecloud-link sleep-screen "))) {
+                        (Some(0), Some(said)) => Ok(serde_json::json!({ "set": action == Action::SleepScreen, "mods": said.split_whitespace().nth(1) == Some("yes") })),
+                        (Some(3), _) => Err(LinkError::Failing),
+                        _ => Err(LinkError::Failed(format!("the tablet did not change its sleep screen: {}", said_err(&out)))),
+                    }
+                }
+                Action::VellumReenable | Action::VellumUninstall | Action::VellumUninstallAll => {
+                    steady(&mut conn).await?;
+                    let command = match action {
+                        Action::VellumReenable => "vellum-reenable",
+                        Action::VellumUninstall => "vellum-uninstall keep",
+                        _ => "vellum-uninstall all",
+                    };
+                    let out = conn.run_for(command, b"", VELLUM_WRITE).await?;
+                    match out.code {
+                        Some(0) => {
+                            let (output, last) = split_last(&out.stdout);
+                            let code = last.split_whitespace().find_map(|w| w.strip_prefix("code=")).and_then(|c| c.parse::<i64>().ok()).unwrap_or(-1);
+                            let status = output.lines().rev().find_map(|l| l.strip_prefix("homecloud-link reenable ")).unwrap_or("").to_string();
+                            Ok(serde_json::json!({ "code": code, "output": output, "reenable": status }))
+                        }
+                        Some(3) => Err(LinkError::Failing),
+                        Some(5) => Err(LinkError::Busy),
+                        Some(6) => Err(LinkError::Refused("Vellum is not installed".into())),
+                        _ => Err(LinkError::Failed(format!("the tablet did not run {command}: {}", said_err(&out)))),
+                    }
+                }
                 Action::Restart => {
                     // checked here first, and again by the dispatcher just before it restarts
                     steady(&mut conn).await?;
@@ -2578,6 +2739,20 @@ async fn restart(conn: &mut Conn, done: &str) -> Result<bool, LinkError> {
         },
         Some(3) => Err(LinkError::Failing),
         _ => Err(LinkError::Failed(format!("the tablet did not restart its interface: {}", out.stderr.trim()))),
+    }
+}
+
+/// What the dispatcher said on its standard error, without its own prefix.
+fn said_err(out: &Output) -> String {
+    out.stderr.trim().trim_start_matches("homecloud-link: ").to_string()
+}
+
+/// A tool's output and the dispatcher's own last line after it.
+fn split_last(stdout: &str) -> (String, &str) {
+    let trimmed = stdout.trim_end();
+    match trimmed.rsplit_once('\n') {
+        Some((output, last)) => (output.to_string(), last),
+        None => (String::new(), trimmed),
     }
 }
 
