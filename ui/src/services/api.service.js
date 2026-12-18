@@ -244,7 +244,7 @@ class ApiServices {
   tabletImages(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/os/images`); }
   installTabletVersion(device, version, confirm) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/install`, { version, confirm, confirmed: "os-install" }); }
   cancelTabletInstall(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/install/cancel`); }
-  rebootTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/reboot?confirmed=os-reboot`); }
+  rebootTablet(device, slot) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/reboot/${slot}?confirmed=os-reboot`); }
   installTabletImage(device, file, downgrade) {
     return fetch(`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/os/image?name=${encodeURIComponent(file.name)}&confirmed=os-install${downgrade ? "&downgrade=yes" : ""}`, { method: "PUT", body: file })
       .then(async (r) => {

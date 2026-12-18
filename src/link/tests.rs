@@ -3206,7 +3206,8 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     assert!(run("os-state").1.contains(" install=running "));
     assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4), "one at a time");
     assert_eq!(run(&sw2).0, Some(4), "no switch while it writes");
-    let (code, _, log) = run("os-reboot");
+    let reboot2 = format!("os-reboot 2 3.28.0.2/{sum0}");
+    let (code, _, log) = run(&reboot2);
     assert!(code == Some(4) && !log.contains("reboot"), "no restart while it writes: {log}");
     assert_eq!(run("os-done").0, Some(4), "not before it ends");
     set("unitsub", "exited");
@@ -3216,15 +3217,38 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     assert!(said.starts_with("log Software updated") && !at("home/root/.homecloud/os/image.swu").exists());
     assert!(run("os-state").1.contains(" install=none "));
     assert_eq!(run(&sw2).0, Some(4), "not while an installed update waits for the restart");
-    // the restart that boots it, on its own press: through the crash guard, whose masks stay for the shutdown
-    assert_eq!(run("os-reboot now").0, Some(2));
-    let (code, said, log) = run("os-reboot");
+    // the restart that boots it, on its own press: only into the slot that waits, as the server saw it working, sound,
+    // with a bootloader and enough battery; never after a failed install
+    for words in ["os-reboot", "os-reboot now", "os-reboot 2"] {
+        assert_eq!(run(words).0, Some(2), "{words}");
+    }
+    let refused = |words: &str, why: &str| {
+        let (code, _, log) = run(words);
+        assert!(code == Some(4) && !log.contains("systemctl reboot") && !log.contains("mask"), "{why}: {log}");
+    };
+    refused(&format!("os-reboot 3 3.29.1.0/{sum1}"), "not into the running slot");
+    refused(&format!("os-reboot 2 3.28.0.1/{sum0}"), "not into a slot holding another version than was seen");
+    refused(&format!("os-reboot 2 3.28.0.2/{sum1}"), "nor with another boot partition");
+    set("fsck", "4");
+    refused(&reboot2, "nor into a slot whose filesystem has errors");
+    set("fsck", "0");
+    std::fs::write(at("dev/mmcblk0boot0"), vec![0u8; 65536]).unwrap();
+    refused(&format!("os-reboot 2 3.28.0.2/{}", super::proxy::sha256(&vec![0u8; 65536])), "nor with no bootloader there");
+    std::fs::write(at("dev/mmcblk0boot0"), &boot0).unwrap();
+    set("sys/class/power_supply/battery/capacity", "30");
+    refused(&reboot2, "nor on a low battery");
+    set("sys/class/power_supply/battery/capacity", "80");
+    set("unitstate", "failed");
+    refused(&reboot2, "nor after a failed install");
+    std::fs::remove_file(at("unitstate")).unwrap();
+    // through the crash guard, whose masks stay for the shutdown
+    let (code, said, log) = run(&reboot2);
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link os-reboot yes"));
     assert!(log.contains("systemctl mask --runtime remarkable-fail.service") && log.contains("systemctl reboot") && !log.contains("unmask"), "{log}");
     // as the restart empties /run
     std::fs::remove_file(at("run/homecloud-link.guard")).unwrap();
     set("sys/devices/platform/lpgpr/swu_status", "0");
-    let (code, _, log) = run("os-reboot");
+    let (code, _, log) = run(&reboot2);
     assert!(code == Some(4) && !log.contains("reboot") && !log.contains("mask"), "nothing waits for a restart: {log}");
     // the switch: only to a sound slot that holds a version, read back, and nothing restarts
     set("fsck", "4");
@@ -3522,7 +3546,7 @@ const ACTION_WORDS: &[(&str, u8, u8, &str)] = &[
     ("tripletap", 1, 1, "v1.1.1"), ("tripletap-version", 0, 0, ""), ("client-file", 1, 2, "rmpaprika/config.qml"),
     ("client-remove", 1, 1, "rmobsidian/archive-cloud.svg"), ("converter-remove", 0, 0, ""), ("updates", 1, 1, "on"),
     ("tailnet-ssh", 1, 1, "state"), ("os-state", 0, 0, ""), ("os-check", 1, 1, "2"), ("os-install", 1, 2, "1024"),
-    ("os-done", 0, 0, ""), ("os-reboot", 0, 0, ""), ("os-switch", 1, 2, "2"), ("files-list", 0, 0, ""), ("files-get", 0, 0, ""),
+    ("os-done", 0, 0, ""), ("os-reboot", 2, 2, "2"), ("os-switch", 1, 2, "2"), ("files-list", 0, 0, ""), ("files-get", 0, 0, ""),
     ("files-put", 1, 2, "1"), ("files-mkdir", 0, 0, ""), ("files-rename", 0, 0, ""), ("files-delete", 0, 0, ""),
     ("backup-size", 0, 0, ""), ("backup", 0, 0, ""), ("restore", 2, 2, "1024"), ("replaced-list", 0, 0, ""),
     ("swap-finish", 0, 0, ""), ("replaced-restore", 1, 1, "20261201T000000Z.1"), ("conf-read", 0, 0, ""),

@@ -533,12 +533,36 @@ press, and once a new slot waits, **Reboot** restarts the tablet as a press of i
   confirmation dialog that names its version, the model and the host; the page sends those words back, and the
   server checks them word for word.
 - An install switches nothing and restarts nothing. Once it has ended, **Reboot to finish the install** offers
-  **Reboot**, a confirmed press of its own: `os-reboot` (dispatcher 71) restarts the tablet with `systemctl reboot`
-  only while a new slot waits (`swu_status` is 1, or the next boot is not the running slot) and no install writes.
-  It holds the crash guard (see [Actions](#actions)) through the shutdown, as its masks in `/run` go with the
-  restart. While a restart waits, the versions and the switch to the other slot are hidden; after a switch,
-  choosing the running slot undoes it, which reManager does not offer. The server refuses a switch and a restart
-  while an install runs.
+  **Reboot**, a confirmed press of its own: `os-reboot N VERSION/SHA256` (dispatcher 71) restarts the tablet with
+  `systemctl reboot` only into a slot `os-switch` would boot. The slot must be the one that is not running, and a
+  new slot must wait (`swu_status` is 1, or the next boot is not the running slot). Its last install must not have
+  failed, and its filesystem must pass the check. It must hold 3.22 or later, and still hold the version and boot
+  partition the server saw working. Its boot partition must hold a bootloader, and the battery must be at 50% or
+  more. It runs only on the Paper Pro Move, whose boot partitions were read. It holds the crash guard (see
+  [Actions](#actions)) through the shutdown, as its masks in `/run` go with the restart.
+- What brings the tablet back from a slot that does not start, as read on a Paper Pro Move from its own units and
+  scripts (read only):
+  - Verified: `systemctl reboot` reaches `reboot.target`, which runs `rm-apply-ota.service` ("Switch partitions if
+    OTA update has been installed and device reboots gracefully"). When `swu_status` is 1 it switches the boot
+    partition to the new slot if that is not done yet, and sets `swu_applied` to 1.
+  - Verified: on the first boot after that, `rm-emergency.service`, which `emergency.target` starts (as the
+    interface's `OnFailure=` does when it fails), runs `rm-emergency.sh`: with `swu_applied` at 1 it enables the
+    old slot's boot partition again (`mmc bootpart enable`) and restarts, so the tablet returns to the slot it came
+    from. Without `swu_applied` it only restarts.
+  - Verified: `rm-reset-boot-count.service` sets the running slot's `root{a,b}_errcnt` to 0 when it stops at a
+    shutdown, unless the emergency service ran. Inferred, not read: the bootloader counts failed boots in these and
+    falls back to the other slot at some count. The bootloader itself is not read here.
+  - So after an install, a new slot whose interface fails is left by the tablet itself. After a switch by hand, which
+    sets no `swu_applied`, only the bootloader's count could bring it back, and that is not verified. A slot whose
+    kernel does not start reaches none of these scripts.
+  - When none of this brings it back, reMarkable's support restores the tablet
+    ([support.remarkable.com](https://support.remarkable.com)).
+- The checks before a restart stand between a slot that is not sound and the restart, as the boot switch's health
+  check does in reManager.
+- While a restart waits, the versions and the switch to the other slot are hidden; after a switch, choosing the
+  running slot undoes it, which reManager does not offer. The server refuses a switch and a restart while it
+  downloads or sends an image, which it knows only until it restarts; while the tablet's updater writes, the tablet
+  refuses them itself.
 - Before it sends an image, the server reads the image's
   [sw-description](https://sbabic.github.io/swupdate/sw-description.html), the first member of its cpio archive,
   and requires `sw-description.sig` as the second, so an unsigned image is not sent. The description's `version`

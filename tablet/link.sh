@@ -534,7 +534,7 @@ case $action in
     code | installer | proxy | tripletap | client-remove | updates | tailnet-ssh | os-check | replaced-restore | \
         conf-restore | vellum-del | trial | dispatcher-put | vellum-uninstall | sleep-screen) least=1 most=1 ;;
     patch | client-file | os-install | os-switch | files-put | vellum-add | vellum-upgrade | rs-proxy) least=1 most=2 ;;
-    tripletap-file | restore | conf-set) least=2 most=2 ;;
+    tripletap-file | restore | conf-set | os-reboot) least=2 most=2 ;;
     *) echo "homecloud-link: not an action of the link" >&2; exit 2 ;;
 esac
 if [ $(($# - 1)) -lt "$least" ] || [ $(($# - 1)) -gt "$most" ]; then
@@ -640,6 +640,12 @@ case $action in
     os-switch)
         case $arg in 2 | 3) ;; *) nope ;; esac
         case $want in "" | [0-9]*/[0-9a-z]*) ;; *) nope ;; esac
+        ;;
+    os-reboot)
+        # the slot and what the server saw of it working: a version and a sha256
+        case $arg in 2 | 3) ;; *) nope ;; esac
+        case $want in [0-9]*.[0-9]*/????????????????????????????????????????????????????????????????) ;; *) nope ;; esac
+        case $want in *[!0-9./a-f]*) nope ;; esac
         ;;
     os-install) { size_word "$arg" && sum_word "$want"; } || nope ;;
     files-put)
@@ -1094,11 +1100,11 @@ HOOK
     os-state | os-check | os-install | os-done | os-switch | os-reboot)
         # the words first, before the slots are looked at
         case "$action $arg" in
-            "os-check 2" | "os-check 3" | "os-switch 2" | "os-switch 3" | "os-install "[0-9]* | "os-state " | "os-done " | "os-reboot ") ;;
+            "os-check 2" | "os-check 3" | "os-switch 2" | "os-switch 3" | "os-install "[0-9]* | "os-state " | "os-done " | "os-reboot 2" | "os-reboot 3") ;;
             *) echo "homecloud-link: $action takes other words" >&2; exit 2 ;;
         esac
         case $arg in *[!0-9]*) echo "homecloud-link: $action takes other words" >&2; exit 2 ;; esac
-        if [ "$action" = os-switch ]; then
+        if [ "$action" = os-switch ] || [ "$action" = os-reboot ]; then
             case $want in "" | [0-9]*/[0-9a-z]*) ;; *) echo "homecloud-link: $action takes other words" >&2; exit 2 ;; esac
         fi
         # the tablet's two system slots, for the OS tools of a Paper Pro on 3.22 or later. os-state and os-check only
@@ -1270,13 +1276,34 @@ HOOK
                 [ "$now" = "/dev/mmcblk0p$arg" ] || exit 4
                 ;;
             os-reboot)
-                # the restart that boots the slot an install or a switch made next, on the owner's own press; refused
-                # while an install writes the other slot, and when nothing waits for a restart. The crash guard holds
-                # through the shutdown, so the interface's stop on the way down starts nothing else: its masks are in
-                # /run, which the restart empties, and a restart that does not come leaves them to the next call's
-                # clearing of a run that is gone
+                # the restart that boots slot N, the one an install or a switch made next, on the owner's own press.
+                # It runs only on what os-switch would boot: the slot that is not running, whose last install did not
+                # fail, whose filesystem is sound, which holds 3.22 or later, and which still holds the version and the
+                # boot partition the server saw working (os-reboot N VERSION/SHA256); refused while an install writes,
+                # when nothing waits for a restart, and on a battery below 50%. The crash guard holds through the
+                # shutdown, so the interface's stop on the way down starts nothing else: its masks are in /run, which
+                # the restart empties, and a restart that does not come leaves them to the next call's clearing of a
+                # run that is gone
                 [ "$install" = running ] && { echo "homecloud-link: an install is writing the other slot" >&2; exit 4; }
+                [ "$install" = failed ] && { echo "homecloud-link: the last install into slot $other failed, so the tablet is not restarted into it" >&2; exit 4; }
                 if [ "$pending" != 1 ] && [ "$active" = "$next" ]; then echo "homecloud-link: nothing waits for a restart" >&2; exit 4; fi
+                [ "$arg" = "$other" ] || { echo "homecloud-link: the restart boots slot $other, not $arg" >&2; exit 4; }
+                recent "$os" || { echo "homecloud-link: the tablet is restarted here only on 3.22 or later" >&2; exit 4; }
+                idle "$arg" || { echo "homecloud-link: that slot is mounted or held open, or fuser is missing to tell" >&2; exit 4; }
+                slot "$arg"
+                if [ "$fsck" != ok ] || [ "$version" = none ] || ! recent "$version"; then
+                    echo "homecloud-link: slot $arg did not pass its check (filesystem $fsck, version $version), so nothing restarts" >&2
+                    exit 4
+                fi
+                [ "$want" = "$version/$(bootsum "$arg")" ] ||
+                    { echo "homecloud-link: slot $arg is not as it was seen working, so nothing restarts" >&2; exit 4; }
+                bdev=$(bootdev "$arg")
+                bootable "$bdev" || { echo "homecloud-link: ${bdev##*/} holds no bootloader image the link knows, so nothing restarts" >&2; exit 4; }
+                # the dispatcher runs with globbing off: it is on for this one read
+                set +f
+                battery=$(cat /sys/class/power_supply/*/capacity 2>/dev/null | head -n 1 | tr -dc 0-9)
+                set -f
+                if [ -n "$battery" ] && [ "$battery" -lt 50 ]; then echo "homecloud-link: the battery is at $battery%; charge it to 50% first" >&2; exit 4; fi
                 guard
                 systemctl reboot >/dev/null 2>&1 || { echo "homecloud-link: the tablet did not restart" >&2; exit 4; }
                 guarded=

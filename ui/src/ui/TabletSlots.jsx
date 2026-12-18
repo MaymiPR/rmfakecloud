@@ -177,15 +177,15 @@ export default function TabletSlots({ device, name, busy }) {
       .finally(() => setWorking(""));
   };
   const reboot = async () => {
-    const version = versionOf(slots.next);
+    const version = versionOf(slots.other);
     if (!await confirm({
       title: `Reboot ${name} now?`,
-      text: `The tablet restarts now and boots slot ${letter(slots.next)}${version ? `, ${version}` : ""}. Writing that is not saved yet in an open document may be lost. ${AFTER}`,
+      text: `The tablet checks slot ${letter(slots.other)} once more (the last install's result, its filesystem, its version and its boot partition, as seen working), then restarts now and boots ${version || "it"} from slot ${letter(slots.other)}. Writing that is not saved yet in an open document may be lost. If it does not start: ${slots.pending ? `after an install, the tablet's own emergency service switches back to slot ${letter(slots.running)} and restarts when the interface fails (read from its scripts).` : `this is a switch by hand, so the tablet's own return to slot ${letter(slots.running)} after an install does not apply; only its bootloader's boot count could bring it back, and that is not verified.`} A slot whose system does not start at all reaches neither; then reMarkable's support restores the tablet. ${AFTER}`,
       action: "Reboot",
       danger: true,
     })) return;
     setWorking("reboot");
-    tabletWork(apiService.rebootTablet(device))
+    tabletWork(apiService.rebootTablet(device, slots.other))
       .then(() => { toast.success(`${name} restarts`); setSlots(null); setOffer(null); })
       .catch((e) => toast.error(reason(e)))
       .finally(() => setWorking(""));
@@ -224,7 +224,7 @@ export default function TabletSlots({ device, name, busy }) {
         </StateRow>
       )}
       {waiting && !installing && (
-        <StateRow name={slots.pending ? "Reboot to finish the install" : `Reboot to start slot ${letter(slots.next)}`} desc={`Slot ${letter(slots.next)}${versionOf(slots.next) ? `, ${versionOf(slots.next)},` : ""} boots at the next restart.`}>
+        <StateRow name={slots.pending ? "Reboot to finish the install" : `Reboot to start slot ${letter(other)}`} desc={`Slot ${letter(other)}${versionOf(other) ? `, ${versionOf(other)},` : ""} boots at the next restart. Reboot checks it once more first.`}>
           <button className="btn" disabled={!!busy || !!working} onClick={reboot}>{working === "reboot" ? "Rebooting…" : "Reboot"}</button>
         </StateRow>
       )}

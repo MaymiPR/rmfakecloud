@@ -366,6 +366,8 @@ impl Links {
     /// The install of an image from reMarkable stopped while it downloads or sends, and what it had removed. Once the
     /// tablet has the whole image, its updater writes the slot and nothing stops it.
     pub fn os_install_cancel(&self, device: &str) -> Result<(), LinkError> {
+        // `downloads` before `jobs`, as an install takes them: the other order could stop both for good
+        let mut downloads = self.downloads.lock().unwrap();
         let mut jobs = self.jobs.lock().unwrap();
         let Some(job) = jobs.get_mut(device).filter(|j| j.kind == "os-install" && j.ended.is_empty()) else {
             return Err(LinkError::Refused("no install runs".into()));
@@ -373,9 +375,10 @@ impl Links {
         if !job.cancellable {
             return Err(LinkError::Refused("the tablet has the whole image and its updater writes the slot: that is not stopped".into()));
         }
-        let Some((path, task)) = self.downloads.lock().unwrap().remove(device) else {
+        let Some((path, task)) = downloads.remove(device) else {
             return Err(LinkError::Refused("no install runs".into()));
         };
+        drop(downloads);
         // the task's hold of the tablet goes with it; the tablet removes what it had of the image when the link drops
         task.abort();
         let _ = std::fs::remove_file(&path);
@@ -385,10 +388,13 @@ impl Links {
         Ok(())
     }
 
-    /// Removes the downloads kept in the tablet's folder but `keep`, the one running: those a restart cut off.
+    /// Removes the downloads kept in the tablet's folder but `keep`, the one running: those a restart cut off, and a
+    /// ready image an earlier server kept, with its note and the second name it sent it by.
     fn remove_downloads(&self, device: &str, keep: Option<&Path>) {
         for e in std::fs::read_dir(self.folder(device)).into_iter().flatten().flatten() {
-            if e.file_name().to_string_lossy().starts_with(".download-") && keep != Some(e.path().as_path()) {
+            let name = e.file_name().to_string_lossy().to_string();
+            let left = name.starts_with(".download-") || name.starts_with(".installing-") || name == ".os-ready.swu" || name == "os-ready.json";
+            if left && keep != Some(e.path().as_path()) {
                 let _ = std::fs::remove_file(e.path());
             }
         }
@@ -579,6 +585,30 @@ mod tests {
         assert_eq!(left(&links), 0);
         assert_eq!(links.jobs.lock().unwrap().get(device).unwrap().ended, "cancelled");
         assert!(matches!(links.os_install_cancel(device), Err(LinkError::Refused(_))));
+        // an Install and a Cancel at the same moment, from two pages, take the locks in one order: neither stops the
+        // other for good
+        let pressed = async {
+            for _ in 0..50 {
+                let other = links.clone();
+                let cancel = tokio::task::spawn_blocking(move || {
+                    for _ in 0..200 {
+                        let _ = other.os_install_cancel(device);
+                    }
+                });
+                let _ = links.os_get_install(device, "3.91.0.2", "").await;
+                cancel.await.unwrap();
+                let _ = links.os_install_cancel(device);
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), pressed).await.expect("an Install and a Cancel at once do not lock each other out");
+        // what an earlier server kept as a ready image goes at the start of the next one
+        for name in [".os-ready.swu", "os-ready.json", ".installing-0011223344556677"] {
+            std::fs::write(links.folder(device).join(name), b"left").unwrap();
+        }
+        links.os_images(device).await.unwrap();
+        for name in [".os-ready.swu", "os-ready.json", ".installing-0011223344556677"] {
+            assert!(!links.folder(device).join(name).exists(), "{name}");
+        }
         *FAKE.lock().unwrap() = None;
     }
 

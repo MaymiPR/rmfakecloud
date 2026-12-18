@@ -306,15 +306,27 @@ impl Links {
         self.jobs.lock().unwrap().get(device).is_some_and(|j| j.kind == "os-install" && j.ended.is_empty())
     }
 
-    /// The tablet restarted to boot the slot an install or a switch made next, through the crash guard; refused while
-    /// an install runs and when nothing waits for a restart. Only on the owner's confirmed press.
-    pub async fn os_reboot(&self, device: &str) -> Result<Value, LinkError> {
+    /// The tablet restarted to boot `slot`, the one an install or a switch made next, through the crash guard: only
+    /// into a slot a switch would boot (seen working here, or its last install ended well, and still as it was then,
+    /// which the tablet checks with the slot's filesystem). Refused while the server sends an image and when nothing
+    /// waits for a restart; while the tablet writes, the tablet refuses. Only on the owner's confirmed press.
+    pub async fn os_reboot(&self, device: &str, slot: u32) -> Result<Value, LinkError> {
+        if slot != 2 && slot != 3 {
+            return Err(LinkError::Refused("a slot is 2 or 3".into()));
+        }
         if self.installing(device) {
             return Err(LinkError::Refused("an OS install runs: the tablet restarts once it has ended".into()));
         }
+        let info = self.info(device).ok_or(LinkError::NotLinked)?;
+        if !switch_supported(&info.board) {
+            return Err(LinkError::Refused("restarting into another slot is not supported on this model".into()));
+        }
+        let Some(seen) = info.slots.get(&slot.to_string()).and_then(|how| trusted(how)) else {
+            return Err(LinkError::Refused(format!("slot {slot} was not seen running here, and no install into it ended well, so the tablet is not restarted into it")));
+        };
         let _held = self.hold(device)?;
         let mut conn = self.os_conn_at(device, OS_REBOOT_DISPATCHER).await?;
-        let out = conn.run_for("os-reboot", b"", CHECK).await;
+        let out = conn.run_for(&format!("os-reboot {slot} {seen}"), b"", CHECK).await;
         conn.close().await;
         // the restart may close the link before the answer arrives
         let result = match out {

@@ -41,7 +41,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/os/switch/{slot}", post(os_switch))
         .route("/ui/api/tablets/{device}/os/images", get(os_images))
         .route("/ui/api/tablets/{device}/os/install", post(os_get_install))
-        .route("/ui/api/tablets/{device}/os/reboot", post(os_reboot))
+        .route("/ui/api/tablets/{device}/os/reboot/{slot}", post(os_reboot))
         .route("/ui/api/tablets/{device}/os/install/cancel", post(os_install_cancel))
         .route("/ui/api/tablets/{device}/os/image", put(os_install))
         .route("/ui/api/tablets/{device}/backups", get(backups).post(backup_make))
@@ -781,15 +781,16 @@ async fn os_switch(State(app): State<S>, admin: Admin, Path((device, slot)): Pat
     }
 }
 
-/// POST ?confirmed=os-reboot: the tablet restarted to boot the slot that waits; only as the owner's confirmed press.
-async fn os_reboot(State(app): State<S>, admin: Admin, Path(device): Path<String>, Query(q): Query<ActQuery>) -> Response {
+/// POST ?confirmed=os-reboot: the tablet restarted to boot that slot, the one that waits; only as the owner's
+/// confirmed press.
+async fn os_reboot(State(app): State<S>, admin: Admin, Path((device, slot)): Path<(String, u32)>, Query(q): Query<ActQuery>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
     if q.confirmed != "os-reboot" {
         return failed(&LinkError::Refused("restarting the tablet runs only once confirmed on the tablet's page".into()));
     }
-    match app.links.os_reboot(&device).await {
+    match app.links.os_reboot(&device, slot).await {
         Ok(v) => {
             audit(&admin, "os reboot", &device, "");
             Json(v).into_response()

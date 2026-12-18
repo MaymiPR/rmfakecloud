@@ -1342,7 +1342,7 @@ with sync_playwright() as p:
     reboot_text = page.locator("dialog[open]").last.inner_text()
     page.locator("dialog[open]").last.get_by_role("button", name="Reboot").click()
     page.wait_for_timeout(500)
-    check(any(u.endswith("/os/done") for m, u in os_calls) and "restarts now and boots slot A" in reboot_text and any(m == "POST" and u.endswith("/os/reboot?confirmed=os-reboot") for m, u in os_calls),
+    check(any(u.endswith("/os/done") for m, u in os_calls) and "checks slot A once more" in reboot_text and "boots 3.28.0.2 from slot A" in reboot_text and "switches back to slot B" in reboot_text and any(m == "POST" and u.endswith("/os/reboot/2?confirmed=os-reboot") for m, u in os_calls),
           "an install that ended is read once, and Reboot asks first and is sent confirmed: %s" % reboot_text)
     # From a file: the same steps from the send on
     slots.update({"pending": False, "next": 3, "install": "none", "job": None})
