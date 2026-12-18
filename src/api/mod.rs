@@ -110,6 +110,7 @@ impl App {
         let hub = Hub::new();
         let obsidian = crate::obsidian::Manager::new(st.clone(), hub.clone(), db.clone());
         let paprika = crate::paprika::Manager::new(st.clone());
+        crate::link::home::set_listed(cfg.home_networks.clone());
         let links = Arc::new(crate::link::Links::new(&cfg.data_dir));
         let mods = crate::mods::Manager::new(&cfg.data_dir, crate::mods::Manager::link_runner(links.clone()));
         Ok(Arc::new(App {

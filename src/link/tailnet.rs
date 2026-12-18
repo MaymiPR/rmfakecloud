@@ -10,6 +10,16 @@ pub const TAILNET_PORT: u16 = 2222;
 /// The dispatcher that starts it.
 pub const TAILNET_DISPATCHER: u32 = 29;
 
+/// Whether Tailscale SSH itself is on, as `tailnet-ssh` says from dispatcher 59: yes, no, or unknown.
+fn tssh_of(stdout: &str) -> &'static str {
+    let said = stdout.lines().last().and_then(|l| l.strip_prefix("homecloud-link tailnet-ssh ")).unwrap_or("");
+    match said.split_whitespace().find_map(|kv| kv.strip_prefix("tssh=")) {
+        Some("yes") => "yes",
+        Some("no") => "no",
+        _ => "unknown",
+    }
+}
+
 /// What `tailnet-ssh` says: whether its hook is there, whether its unit runs, and the address it serves.
 pub(super) fn state_of(stdout: &str) -> Option<(bool, String, String)> {
     let said = stdout.lines().last()?.strip_prefix("homecloud-link tailnet-ssh ")?;
@@ -19,6 +29,26 @@ pub(super) fn state_of(stdout: &str) -> Option<(bool, String, String)> {
         // the tests' stand-in tablets listen on the loopback address
         || cfg!(test) && ip == "127.0.0.1");
     Some((f.get("hook") == Some(&"yes"), f.get("unit").copied().unwrap_or("").to_string(), if valid { address.to_string() } else { String::new() }))
+}
+
+/// The address this server would send to `ip` from: nothing is sent, a UDP socket only picks its route.
+pub fn route_from(ip: std::net::IpAddr) -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind(if ip.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).ok()?;
+    socket.connect((ip, TAILNET_PORT)).ok()?;
+    socket.local_addr().ok().map(|l| l.ip())
+}
+
+/// Tailscale's own IPv6 network, which every node's Tailscale interface holds an address in, beside its 100.x one.
+const TAILSCALE_V6: u128 = 0xfd7a_115c_a1e0 << 80;
+
+/// Whether one of this machine's interfaces holds a Tailscale IPv6 address (fd7a:115c:a1e0::/48), as a Tailscale
+/// interface does: Linux's `/proc/net/if_inet6`.
+pub fn has_tailnet_address() -> bool {
+    std::fs::read_to_string("/proc/net/if_inet6").is_ok_and(|t| tailnet_in_if_inet6(&t))
+}
+
+pub(super) fn tailnet_in_if_inet6(table: &str) -> bool {
+    table.lines().filter_map(|l| u128::from_str_radix(l.split_whitespace().next()?, 16).ok()).any(|a| a >> 80 == TAILSCALE_V6 >> 80)
 }
 
 impl Links {
@@ -69,7 +99,7 @@ impl Links {
             info.tailnet = keep;
             self.save(device, &info)?;
         }
-        Ok(json!({"on": hooked, "running": unit == "active", "address": address, "reached": reached}))
+        Ok(json!({"on": hooked, "running": unit == "active", "address": address, "reached": reached, "tssh": tssh_of(&out.stdout)}))
     }
 }
 
