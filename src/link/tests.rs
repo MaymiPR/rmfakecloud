@@ -2961,6 +2961,7 @@ async fn settings_and_backups_go_through_the_link() {
     assert_eq!((list["job"]["kind"].as_str(), list["job"]["error"].as_str(), list["job"]["total"].as_u64()), (Some("backup"), Some(""), Some(4096)));
     let name = list["backups"][0]["name"].as_str().unwrap().to_string();
     assert!(super::backup::backup_name(&name) && list["job"]["ended"] == name.as_str(), "{list}");
+    assert!(list["job"]["files"].as_u64().is_some_and(|f| f > 0), "a kept backup says how many files its check read: {list}");
     let kept = links.backup_path(DEVICE, &name, ACCOUNT).unwrap();
     assert_eq!(std::fs::read_dir(kept.parent().unwrap()).unwrap().count(), 2, "nothing but the backup and its record is left");
     #[cfg(unix)]
@@ -2976,6 +2977,7 @@ async fn settings_and_backups_go_through_the_link() {
     let sent: Vec<String> = super::tar::files(input.as_bytes()).into_iter().map(|(n, _)| n).collect();
     assert_eq!(command, format!("restore {} {}", input.len(), super::proxy::sha256(input.as_bytes())), "the size and the sha256 of what is sent");
     assert_eq!(sent, [".local/share/remarkable/xochitl/aaaa-1111.metadata".to_string(), format!(".homecloud/backup/xochitl.conf.{}.0", name.trim_end_matches(".tar"))]);
+    assert_eq!(list["job"]["files"].as_u64(), Some(sent.len() as u64), "a put back says how many files it sends: {list}");
     assert_eq!(std::fs::read_dir(kept.parent().unwrap()).unwrap().count(), 2, "the stream sent is not kept");
     // a restore on software it was not tested on is refused, and says so in the job
     state.lock().unwrap().version = Some("3.30.0.1".into());
