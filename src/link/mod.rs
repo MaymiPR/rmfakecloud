@@ -1879,11 +1879,11 @@ impl Links {
         if found.is_empty() || !found.iter().all(|a| tailscale(a.ip()) || cfg!(test) && a.ip().is_loopback()) {
             return Err(LinkError::Refused(NOT_TAILSCALE.into()));
         }
-        // 100.64.0.0/10 is also a carrier's shared address space: a typed address is taken from a server on a tailnet
-        // itself, or when the tailnet's own resolver names it; a typed name is the tailnet's, as the owner's DNS gave it
-        let typed_address = host.parse::<IpAddr>().is_ok();
+        // 100.64.0.0/10 is also a carrier's shared address space: a node there is taken from a server on a tailnet
+        // itself, by a full MagicDNS name typed, or when the tailnet's own resolver names the address the name or the
+        // typed address came to; a short name any DNS turns into such an address is not enough
         let ip = found[0].ip();
-        if typed_address && !(cfg!(test) && ip.is_loopback()) && !address_taken(&host, ip, tailnet::RESOLVER).await {
+        if !(cfg!(test) && ip.is_loopback()) && !address_taken(&host, ip, tailnet::RESOLVER).await {
             tracing::info!(target: "audit", "tablet link: device {device}: {ip} is not named by the tailnet's resolver");
             return Err(LinkError::Refused(TYPE_THE_NAME.into()));
         }
@@ -3219,8 +3219,9 @@ pub fn tailnet_node(typed: &str, ip: IpAddr, from: Option<IpAddr>, tailnet_inter
     tailscale(ip) && (magic || tailnet_interface && from.is_some_and(tailscale))
 }
 
-/// Whether a typed 100.x address is a tailnet node's: this server is on the tailnet itself, or the tailnet's own
-/// resolver (`resolver`, Tailscale's 100.100.100.100) names it with a MagicDNS name, which a carrier's network does not.
+/// Whether the 100.x address a typed name or address came to is a tailnet node's: this server is on the tailnet
+/// itself, the name typed is a full MagicDNS name, or the tailnet's own resolver (`resolver`, Tailscale's
+/// 100.100.100.100) names the address with one, which a carrier's network does not.
 pub async fn address_taken(typed: &str, ip: IpAddr, resolver: SocketAddr) -> bool {
     tailnet_node(typed, ip, tailnet::route_from(ip), tailnet::has_tailnet_address())
         || tailscale(ip) && tailnet::reverse_name(ip, resolver).await.as_deref().is_some_and(magic_name)

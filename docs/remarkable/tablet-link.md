@@ -109,13 +109,13 @@ nodes may be reached at all. When the rules ask for a
 Tailscale gives, to approve once, and the server does not follow it. The link's own port needs xovi and developer
 mode on the tablet.
 
-A name, short or the full [MagicDNS](https://tailscale.com/kb/1081/magicdns) name ending in `.ts.net`, is taken when
-it resolves on this server to a `100.64.0.0/10` address (with or without the node's address in
-`fd7a:115c:a1e0::/48`), as it does in a container on a host that is on the tailnet. `100.64.0.0/10` is also the shared
-address space carriers use, so a typed address is taken only when this server is on a tailnet itself (it reaches the
-node from a `100.64.0.0/10` address of its own, on a machine with a Tailscale interface), or when Tailscale's own
-resolver, `100.100.100.100`, names the address with a MagicDNS name (a PTR lookup, which a carrier's network does not
-answer that way). Otherwise the dialog says **Type the tablet's Tailscale name instead.** A name that does not resolve
+A name must resolve on this server to a `100.64.0.0/10` address (the node's address in `fd7a:115c:a1e0::/48` beside it
+is set aside). `100.64.0.0/10` is also the shared address space carriers use, so that address is taken only when this
+server is on a tailnet itself (it reaches the node from a `100.64.0.0/10` address of its own, on a machine with a
+Tailscale interface), when the name typed is the full [MagicDNS](https://tailscale.com/kb/1081/magicdns) name ending
+in `.ts.net`, or when Tailscale's own resolver, `100.100.100.100`, names the address with such a name (a PTR lookup,
+which a carrier's network does not answer that way). A short name works in a container on a host on the tailnet, as
+that resolver names the address; a typed address is taken the same way. Otherwise the dialog says **Type the tablet's Tailscale name instead.** A name that does not resolve
 on this server says so, apart from a node that does not answer.
 
 ### Link again

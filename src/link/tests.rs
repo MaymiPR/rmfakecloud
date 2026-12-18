@@ -4967,6 +4967,7 @@ fn a_rust_proxy_install_that_fails_midway_is_taken_back() {
     assert_eq!(code, Some(0), "{said}");
     assert!(said.starts_with("homecloud-link rs-proxy rmfakecloud-proxy installed upstream=https://other.example.com restart=no"), "{said}");
     assert_eq!(std::fs::read_to_string(at("calls")).unwrap(), "install https://other.example.com\n");
+}
 
 /// A stand-in for the tailnet's resolver: it answers one PTR query with `name`, with "no such name" for None, or not at
 /// all when `silent`; it says the name it was asked.
@@ -5019,6 +5020,14 @@ async fn a_tailscale_address_is_taken_when_the_tailnet_resolver_names_it() {
         let (at, _) = resolver(name, silent).await;
         assert!(!super::address_taken("100.101.102.103", node, at).await, "{name:?} {silent}");
     }
+    // a short name any DNS turned into a 100.x address: taken only when the tailnet's resolver names the address
+    let (at, _) = resolver(Some("remarkable.example.ts.net"), false).await;
+    assert!(super::address_taken("remarkable", node, at).await);
+    let (at, _) = resolver(None, false).await;
+    assert!(!super::address_taken("remarkable", node, at).await, "a carrier's DNS");
+    // a full MagicDNS name typed needs no resolver
+    let (at, _) = resolver(None, true).await;
+    assert!(super::address_taken("remarkable.example.ts.net", node, at).await);
     // never an address outside 100.64.0.0/10, whatever the resolver says
     let (at, _) = resolver(Some("remarkable.example.ts.net"), false).await;
     assert!(!super::address_taken("192.0.2.10", "192.0.2.10".parse().unwrap(), at).await);
