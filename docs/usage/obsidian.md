@@ -51,7 +51,8 @@ changes until **Save**. A vault folder is listed once it holds a note, since Liv
 | Part | What it does |
 |---|---|
 | Status | A dot before the page's name: filled while it runs, a ring when paused, a square when the last sync failed or something waits for you, dashed while it starts (its words are in its tooltip). Below it: why a sync failed; when it last synced and its last line; how many notebooks and notes sync; the recent activity. **Sync now** starts a pass at once |
-| Removals waiting | More than five removals at once wait for **Allow these removals**: so many can be a fault (a vault briefly empty) rather than your doing |
+| Removals waiting | More than five removals at once wait for **Allow these removals**: so many can be a fault (a vault briefly empty) rather than your doing. A folder that is switched off counts: its notes' copies on the reMarkable, or its notebooks' notes in the vault, are removals too |
+| Waiting for the settings file | After a start, nothing is sent, brought in or removed until the vault's settings file is read: without it the server does not know which folders are chosen. **Recent activity** says so once; it goes on by itself when the file syncs, or when the settings are saved again |
 | Changed in both places | Notes changed on the reMarkable and in the vault before the two met. **Compare** shows both; keep one, or keep both (every line of either version, once, in order) |
 | Settings | **Pause everything**; the vault folders to send and the reMarkable folders to bring in (a folder follows its parent until you choose for it); **Show the vault under Import files** |
 | Notes and notebooks | Text size of the PDFs; whether handwriting comes back; whether edits in the vault change the reMarkable; whether typed pages get an image; whether the plugin shows list numbers as the reMarkable does |

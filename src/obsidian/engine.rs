@@ -63,6 +63,10 @@ pub enum Removal {
     DropNotebook(String),
     /// a notebook whose notes were deleted in the vault: deleted too
     DeleteNotebook { id: String, path: String },
+    /// a note whose folder is no longer sent: its copy leaves the reMarkable, a notebook goes to Archive
+    Unsend(String),
+    /// a notebook whose folder is no longer imported: its notes leave the vault
+    Unimport { id: String, dir: String },
 }
 
 /// What passes remember of vault files between each other, each keyed by the file's revision in the database.
@@ -95,6 +99,11 @@ pub struct Engine {
     pub settings: Settings,
     pub settings_raw: Value,
     pub settings_from_file: bool,
+    /// the settings file was read (or written) since this start. Until then nothing is sent, imported or removed:
+    /// what is chosen is not known, and "nothing chosen" would take every note and notebook off the other side
+    pub settings_known: bool,
+    /// the wait for the settings file was said
+    settings_wait_said: bool,
     pub state: State,
     /// the sent notes: one record each in the server's note records
     pub notes: Notes,
@@ -196,6 +205,8 @@ impl Engine {
         let vault = Vault::open(link).await?;
         let mut notes = Notes::open(Notes::file(&st.user_path(uid)?), CLIENT);
         let state = load_state(&state_path, &mut notes, uid)?;
+        // what the settings file last held, until it is read again
+        let last = state.settings.clone().filter(|v| v.is_object());
         Ok(Engine {
             state_on_disk: std::sync::Mutex::new(std::fs::read(&state_path).ok()),
             state_writes: Default::default(),
@@ -211,9 +222,11 @@ impl Engine {
             vault,
             index: BTreeMap::new(),
             since: String::new(),
-            settings: Settings::default(),
-            settings_raw: json!({}),
+            settings: last.as_ref().map(Settings::from_json).unwrap_or_default(),
+            settings_raw: last.unwrap_or_else(|| json!({})),
             settings_from_file: false,
+            settings_known: false,
+            settings_wait_said: false,
             state,
             notes,
             state_path,
@@ -519,8 +532,10 @@ impl Engine {
                     self.say(if s.paused { "Settings: paused" } else { "Settings: no longer paused" });
                 }
                 self.settings = s;
+                self.state.settings = Some(v.clone());
                 self.settings_raw = v;
                 self.settings_from_file = true;
+                self.settings_known = true;
                 self.seen.lock().unwrap().settings = rev;
             }
             _ => self.say(format!("{SETTINGS_FILE} cannot be read (not a JSON object); keeping the last settings")),
@@ -534,8 +549,10 @@ impl Engine {
         data.push(b'\n');
         self.write(SETTINGS_FILE, &data).await?;
         self.settings = s;
+        self.state.settings = Some(v.clone());
         self.settings_raw = v;
         self.settings_from_file = true;
+        self.settings_known = true;
         Ok(())
     }
 
@@ -563,6 +580,8 @@ impl Engine {
             "ok": self.ok,
             "paused": self.settings.paused,
             "settingsFrom": if self.settings_from_file { "file" } else { "note" },
+            // true while a start waits for the settings file: nothing is sent, imported or removed until then
+            "waitingForSettings": !self.settings_known,
             "remarkableFolders": rm,
             "vaultFolders": vault_folders,
             "choices": {"send": explicit(&self.settings.send), "import": explicit(&self.settings.import)},
@@ -721,6 +740,27 @@ impl Engine {
             Removal::DeleteNotebook { id, path } => {
                 self.notes.notebooks.remove(&id);
                 self.remove_remarkable_doc(&path, false)
+            }
+            Removal::Unsend(rel) => {
+                let Some(known) = self.notes.get(&rel).cloned() else { return Ok("no longer sent".into()) };
+                let path = known.path.clone();
+                let said = if known.notebook() && self.listing.docs.contains_key(&path) {
+                    // a notebook may hold edits that have not reached the note: never removed
+                    let folder = path[SEND_ROOT.len().min(path.len())..].rsplit_once('/').map(|x| x.0).unwrap_or("").trim_matches('/').to_string();
+                    let moved = self.remarkable_move(&path, &join(ARCHIVE, &folder))?;
+                    format!("no longer sent; its notebook is now in {}", parent_of(&moved))
+                } else if path.is_empty() {
+                    "no longer sent; the reMarkable copy: nothing on the reMarkable".to_string()
+                } else {
+                    format!("no longer sent; the reMarkable copy: {}", self.remove_remarkable_doc(&path, true)?)
+                };
+                self.notes.remove(&rel);
+                Ok(said)
+            }
+            Removal::Unimport { id, dir } => {
+                let w = self.remove_vault_path(&dir).await?;
+                self.notes.notebooks.remove(&id);
+                Ok(format!("its folder is no longer imported; the notes: {w}"))
             }
         }
     }
@@ -1279,6 +1319,20 @@ impl Engine {
             self.write_status().await;
             return Ok(());
         }
+        if !self.settings_known {
+            // a start that has not read the settings file does not know what is chosen. Going on with nothing
+            // chosen would take every sent note off the reMarkable and every imported notebook's notes out of the
+            // vault, so the pass ends here until the file is read
+            if !self.settings_wait_said {
+                self.say(format!("Settings: waiting for the settings file ({SETTINGS_FILE}); nothing is sent, imported or removed until it is read"));
+                self.settings_wait_said = true;
+            }
+            self.save_state();
+            self.ok = true;
+            self.write_status().await;
+            return Ok(());
+        }
+        self.settings_wait_said = false;
         // once: the earlier PDFs kept so far, of which only the ones with something of their own stay
         if !self.state.earlier_sorted {
             for rel in self.notes.keys().cloned().collect::<Vec<_>>() {

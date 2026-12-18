@@ -403,6 +403,10 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 ### Fixed
 
 - The fields of signed blob URLs are delimited, and ids are checked.
+- **Obsidian** waits for the vault's settings file after a start. A start that could not read the file took every
+  folder for switched off, and took the sent notes off the reMarkable and the imported notebooks' notes out of the
+  vault. Now nothing is sent, brought in or removed until the file is read, and switching a folder off with more
+  than five notes or notebooks waits for **Allow these removals** like any other removal.
 - A change of settings is judged by the interface alone, a stale lock is taken over in one step, a cut-off trial is
   put back only under the lock, and Files keeps a process's open files back. Dispatcher 41: Link again.
 - Wi-Fi passwords stay on the tablet: a backup leaves its Wi-Fi networks out, and Files keeps `xochitl.conf` back.
