@@ -72,6 +72,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 russh = { version = "0.66", default-features = false, features = ["ring"] }
 zeroize = "1"
 ruzstd = "0.9"
+fs4 = "1.1.1"
 
 [dev-dependencies]
 tempfile = "3"
