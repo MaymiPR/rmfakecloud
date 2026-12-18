@@ -341,6 +341,13 @@ The patches stay under **Cloud**: **Reinstall patches** reapplies the Home cloud
 pairing, with the page's `config.qml` and a new token. It never installs, repairs or updates an optional piece; the
 cloud proxy (hosts, service, certificate) is its own **Re-apply**.
 
+When a read finds the tablet on another software version than the last read did, and it has the patches or the cloud
+proxy, **Cloud** shows one line: **Software changed to** the new version, from the one before, with one **Re-apply**
+button. Nothing runs by itself. Its press, once confirmed, reinstalls the patches, then re-applies the cloud proxy,
+whose installer restarts the interface and so loads them; without the proxy, the interface restarts on its own step.
+The line stays until both are set up again, by it or by their own buttons, and goes when the tablet is back on the
+version it came from. A proxy that rmfakecloud-proxy-rs runs is left to its own repair.
+
 ## Convert
 
 **Convert** (in **Interface**, **Optional pieces**) installs [rm-convert](../usage/convert.md), the converter that runs on the tablet

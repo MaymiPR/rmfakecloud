@@ -1470,6 +1470,40 @@ with sync_playwright() as p:
     page.wait_for_function("() => [...(%s)()].every((b) => !b.disabled)" % link_buttons, timeout=10000)
     check(True, "the buttons come back once the action ends")
     page.unroute("**/actions/reapply")
+    # the software changed since the patches and proxy went on: one line with one button, run on the owner's press
+    # only: asked first, then the patches, then the proxy, whose installer restarts the interface
+    redone = []
+    page.route(re.compile(r".*/actions/(install-patches|reapply|restart)(\?.*)?$"), lambda r: (redone.append(r.request.url.split("/actions/")[1]) if r.request.method == "POST" else None, r.fulfill(status=200, content_type="application/json", body="{}")))
+    mine["softwareChanged"] = {"from": "3.22.0.64", "to": "3.29.1.0", "left": ["patches", "proxy"]}
+    cloud = folder("Cloud")
+    changed_row = cloud.locator(".ob-row", has_text="Software changed to 3.29.1.0")
+    changed_row.wait_for(timeout=15000)
+    check([b.strip() for b in changed_row.get_by_role("button").all_inner_texts()] == ["Re-apply"] and "Re-apply the cloud connection and patches" in changed_row.inner_text() and "From 3.22.0.64." in changed_row.inner_text(),
+          "a changed software is one line with one Re-apply button: %s" % changed_row.inner_text())
+    page.wait_for_timeout(500)
+    check(redone == [], "nothing is re-applied by itself: %s" % redone)
+    changed_row.get_by_role("button", name="Re-apply").click()
+    asked = page.locator("dialog[open]").inner_text()
+    page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
+    check("Re-apply after the update to 3.29.1.0?" in asked and "reinstalls the patches" in asked and "re-applies the cloud proxy" in asked and redone == [], "Re-apply asks first and names both, and runs nothing when declined")
+    changed_row.get_by_role("button", name="Re-apply").click()
+    page.locator("dialog[open]").get_by_role("button", name="Re-apply").click()
+    page.get_by_text("The cloud connection and patches are set up again").wait_for(timeout=10000)
+    check(redone == ["install-patches?replace=true", "reapply?replace=true"], "the patches first, then the proxy: %s" % redone)
+    # only the patches left: they are written, and the interface restarts to load them
+    redone.clear()
+    mine["softwareChanged"] = {"from": "3.22.0.64", "to": "3.29.1.0", "left": ["patches"]}
+    cloud = folder("Cloud")
+    changed_row = cloud.locator(".ob-row", has_text="Software changed to 3.29.1.0")
+    changed_row.get_by_role("button", name="Re-apply").click()
+    page.locator("dialog[open]").get_by_role("button", name="Re-apply").click()
+    page.get_by_text("The cloud connection and patches are set up again").wait_for(timeout=10000)
+    check(redone == ["install-patches?replace=true", "restart"], "without the proxy, the interface restarts on its own step: %s" % redone)
+    del mine["softwareChanged"]
+    folder("Cloud")
+    page.wait_for_timeout(300)
+    check(page.locator(".ob-row", has_text="Software changed to").count() == 0, "once nothing waits, the line is gone")
+    page.unroute(re.compile(r".*/actions/(install-patches|reapply|restart)(\?.*)?$"))
     page.unroute("**/ui/api/tablets/*/check*")
     page.unroute("**/ui/api/tablets")
     page.get_by_role("link", name="Devices").first.click()
