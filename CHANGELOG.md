@@ -682,6 +682,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - Integrations with an address (WebDAV, FTP, a NAS, a webhook, a calendar) reach this server's own network only for
   an administrator's account or a host `RM_OUTBOUND_ALLOW` names; each redirect is checked and a request has a total
   time limit.
+- **Share a copy** is for administrators, and for every account when `RM_SHARING` is `all`; the list of accounts to
+  share with is shown only to those who may share.
 - A root must be a stored root index. A missing root comes back from its history instead of an empty one, a
   device's root that takes away every document, or nearly all, waits for the owner, and `root history`,
   `root rollback` and `root allow` list the roots and bring one back.

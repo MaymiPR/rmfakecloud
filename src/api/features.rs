@@ -193,6 +193,12 @@ async fn archive_delete(State(app): State<S>, web: Web, Path(id): Path<String>) 
     }
 }
 
+/// Who may hand a copy to another account and see the other accounts' names: an administrator, and every account
+/// when `RM_SHARING` is `all`.
+fn may_share(web: &Web) -> bool {
+    web.admin || std::env::var("RM_SHARING").is_ok_and(|v| v.trim().eq_ignore_ascii_case("all"))
+}
+
 #[derive(Deserialize)]
 struct ShareRequest {
     #[serde(default)]
@@ -203,6 +209,9 @@ struct ShareRequest {
 async fn share_document(State(app): State<S>, web: Web, Path(id): Path<String>, body: Bytes) -> Response {
     if let Err(r) = needs_sync15(&web) {
         return r;
+    }
+    if !may_share(&web) {
+        return (StatusCode::FORBIDDEN, "sharing is for administrators on this server").into_response();
     }
     let req: ShareRequest = match parse_json(&body) {
         Ok(r) => r,
@@ -235,8 +244,11 @@ async fn shares(State(app): State<S>, web: Web) -> Response {
     db_list(app.db.shares(&web.uid, 100))
 }
 
-/// The accounts a document can be shared with (ids only).
+/// The accounts a document can be shared with (ids only); none for an account that may not share.
 async fn share_targets(State(app): State<S>, web: Web) -> Response {
+    if !may_share(&web) {
+        return Json(Vec::<String>::new()).into_response();
+    }
     match app.st.get_users() {
         Ok(users) => Json(users.into_iter().filter(|u| u.id != web.uid && u.sync15).map(|u| u.id).collect::<Vec<_>>()).into_response(),
         Err(e) => err500(e),
@@ -384,5 +396,34 @@ async fn search_text(State(app): State<S>, web: Web, axum::extract::Query(q): ax
     match crate::search::search(&app.db, &web.uid, &q.q) {
         Ok(found) => Json(json!({"handwriting": crate::search::handwriting_enabled(&app.cfg), "documents": found})).into_response(),
         Err(e) => bad_req(e),
+    }
+}
+
+#[cfg(test)]
+mod sharing_tests {
+    use super::*;
+
+    /// An account that is not an administrator neither sends a copy to another account nor learns its name, unless
+    /// the administrator lets every account share.
+    #[tokio::test]
+    async fn sharing_is_for_administrators() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        for id in ["alice", "bob"] {
+            let mut u = crate::user::User::new(id, "CHANGE_ME").unwrap();
+            u.sync15 = true;
+            app.st.update_user(&u).unwrap();
+        }
+        let web = |uid: &str, admin| Web { uid: uid.into(), browser_id: "b".into(), admin, sync15: true };
+        let targets = |r: Response| async { serde_json::from_slice::<Vec<String>>(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap() };
+        assert!(targets(share_targets(State(app.clone()), web("alice", false)).await).await.is_empty());
+        let r = share_document(State(app.clone()), web("alice", false), Path("doc".into()), Bytes::from(r#"{"userid":"bob"}"#)).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        assert_eq!(targets(share_targets(State(app.clone()), web("alice", true)).await).await, ["bob"]);
+        // an administrator gets past the switch to the document itself
+        let r = share_document(State(app.clone()), web("alice", true), Path("doc".into()), Bytes::from(r#"{"userid":"bob"}"#)).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     }
 }
