@@ -181,6 +181,7 @@ pub fn select(w: &World, pieces: &BTreeMap<&'static str, crate::link::pieces::Pi
                 }
                 sel.items.push(*it);
             }
+            None if name.starts_with(PREFIX) => sel.plan.problems.push(format!("{name} is not one of this server's pieces")),
             None if super::valid_name(name) => {
                 if !wanted.contains(name) {
                     wanted.push(name.clone());

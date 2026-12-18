@@ -538,7 +538,8 @@ fn several_names_make_one_plan() {
     assert_eq!(sel.items.iter().map(|i| i.name).collect::<Vec<_>>(), ["homecloud-obsidian", "homecloud-tripletap"]);
     assert!(!sel.offer_tripletap);
     // an installed item is said, a mod already there means no offer, and a name that is no package is refused
-    let sel = items::select(&w, &pieces(&["obsidian"]), &["homecloud-obsidian".to_string(), "homecloud-pages".to_string(), "../x".to_string()], false);
+    let sel = items::select(&w, &pieces(&["obsidian"]), &["homecloud-obsidian".to_string(), "homecloud-pages".to_string(), "../x".to_string(), "homecloud-x".to_string()], false);
+    assert!(sel.plan.problems.iter().any(|p| p == "homecloud-x is not one of this server's pieces"), "{:?}", sel.plan.problems);
     assert!(sel.plan.problems.iter().any(|p| p == "Send to vault is installed"), "{:?}", sel.plan.problems);
     assert!(sel.plan.problems.iter().any(|p| p.contains("not a package name")), "{:?}", sel.plan.problems);
     assert!(!sel.offer_tripletap);
