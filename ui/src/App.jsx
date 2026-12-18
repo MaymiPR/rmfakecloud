@@ -25,6 +25,7 @@ import Mods from "./pages/Mods";
 import Account from "./pages/Account";
 import Admin from "./pages/Admin";
 import ScreenShare from "./pages/ScreenShare";
+import Design from "./pages/Design";
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorker;
 
@@ -79,6 +80,7 @@ export default function App() {
           <Private path="/account" component={Account} />
           <Redirect from="/profile" to="/account" />
           <Private path="/admin" roles={[Role.Admin]} component={Admin} />
+          <Private path="/design" roles={[Role.Admin]} component={Design} />
           <Route path="/login" component={Login} />
           <Private component={NotFound} />
         </Switch>

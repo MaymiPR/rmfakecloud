@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rmfakecloud</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="ui.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).has("light") ? "light" : (sessionStorage.getItem("c3theme") || "dark");</script>
+</head>
+<body>
+<script src="core.js"></script>
+<script src="screens-tablet.js"></script>
+<script src="screens-more.js"></script>
+<script>frame(); render();</script>
+</body>
+</html>

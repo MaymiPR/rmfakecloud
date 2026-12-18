@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · rmfakecloud</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="ui.css">
+<style>
+  .si { min-height: 100vh; display: grid; place-items: center; padding: var(--s-6) var(--s-4); }
+  .si-card { width: 100%; max-width: 380px; }
+  .si-brand { display: flex; align-items: center; gap: 10px; font-weight: var(--fw-strong); font-size: var(--fs-lg); margin-bottom: var(--s-6); }
+  .si-brand i { width: 28px; height: 28px; border-radius: 8px; background: var(--c-accent); }
+  .si h1 { font-size: var(--fs-xl); margin: 0 0 var(--s-1); }
+  .si .lead { margin-bottom: var(--s-5); }
+  .si .btn.wide { margin-top: var(--s-2); }
+  .si-alt { margin-top: var(--s-6); font-size: var(--fs-sm); color: var(--c-muted); }
+</style>
+</head>
+<body>
+<main class="si" id="main"></main>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<details class="proto"><summary>Prototype ▾</summary><div class="pr"><b>Page</b>
+  <button onclick="show('signin')">Sign in</button><button onclick="show('wrong')">Wrong password</button><button onclick="show('busy')">Signing in</button>
+  <button onclick="show('down')">Server not answering</button><button onclick="show('first')">First account</button><button onclick="show('out')">Signed out</button></div>
+  <div class="pr"><b>Theme</b><button onclick="document.documentElement.dataset.theme='dark'">Dark</button><button onclick="document.documentElement.dataset.theme='light'">Light</button></div>
+  <div class="pr"><b>Pages</b><a href="app.html#overview">The site</a><a href="notes.html">Notes</a></div></details>
+<script>
+const field = (l, v, o = {}) => `<label class="field${o.error ? " error" : ""}"><span>${l}</span><input class="input" ${o.type ? `type="${o.type}"` : ""} value="${v || ""}" placeholder="${o.ph || ""}" ${o.auto ? `autocomplete="${o.auto}"` : ""}${o.dis ? " disabled" : ""}>${o.help || o.error ? `<small>${o.error || o.help}</small>` : ""}</label>`;
+const brand = `<div class="si-brand"><i aria-hidden="true"></i>rmfakecloud</div>`;
+const P = {
+  signin: () => `${brand}<h1>Sign in</h1><p class="lead">To your tablets, documents and connections.</p>
+    <form onsubmit="event.preventDefault();show('busy')">${field("User name", "", { auto: "username" })}${field("Password", "", { type: "password", auto: "current-password" })}
+    <button class="btn primary wide">Sign in</button></form>
+    <p class="si-alt">Forgot it? An admin can set a new one under Settings, Users.</p>`,
+  wrong: () => `${brand}<h1>Sign in</h1><p class="lead">To your tablets, documents and connections.</p>
+    <form onsubmit="event.preventDefault();show('busy')">${field("User name", "sam", { auto: "username" })}${field("Password", "", { type: "password", error: "That user name and password do not match. Check Caps Lock." })}
+    <button class="btn primary wide">Sign in</button></form>`,
+  busy: () => `${brand}<h1>Sign in</h1><p class="lead">To your tablets, documents and connections.</p>
+    ${field("User name", "sam", { dis: 1 })}${field("Password", "••••••••", { type: "password", dis: 1 })}
+    <button class="btn primary wide" disabled aria-busy="true">Signing in</button><div class="bar indet" style="margin-top:12px"><i></i></div>
+    <script>setTimeout(()=>location.href='app.html#overview',1600)<\/script>`,
+  down: () => `${brand}<div class="notice bad"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 7v6M12 16.5v.5" stroke="currentColor" stroke-width="1.7"/></svg><div class="main"><b>The server is not answering.</b> It may be restarting after an update. This page tries again every few seconds.</div></div>
+    <div style="height:16px"></div><button class="btn wide" onclick="show('signin')">Try now</button>`,
+  first: () => `${brand}<h1>Make the first account</h1><p class="lead">It is the admin: it adds the other people and looks after the server.</p>
+    <form onsubmit="event.preventDefault();location.href='app.html#welcome'">${field("Setup code", "", { ph: "From the server's log", help: "The server prints it in its log when it starts with no accounts. It stops working once this account exists." })}
+    ${field("User name", "", { ph: "admin", auto: "username" })}${field("Email", "", { ph: "you@example.com", help: "Optional. The sender when you email from the tablet." })}${field("Password", "", { type: "password", auto: "new-password", help: "At least 8 characters." })}
+    <button class="btn primary wide">Make the account</button></form>`,
+  out: () => `${brand}<h1>Signed out</h1><p class="lead">Your tablets keep syncing. Signing out only ends this browser's visit.</p>
+    <button class="btn primary wide" onclick="show('signin')">Sign in again</button>`,
+};
+function show(k) {
+  const m = document.getElementById("main");
+  m.innerHTML = `<div class="si-card">${P[k]()}</div>`;
+  m.querySelectorAll("script").forEach((s) => eval(s.textContent));
+  const f = m.querySelector("input:not([disabled])"); if (f) f.focus();
+  document.querySelectorAll(".proto button").forEach((b) => b.classList.toggle("on", (b.getAttribute("onclick") || "").includes(`'${k}'`)));
+  history.replaceState(null, "", "#" + k);
+}
+if (new URLSearchParams(location.search).has("light")) document.documentElement.dataset.theme = "light";
+show(P[location.hash.slice(1)] ? location.hash.slice(1) : "signin");
+</script>
+</body>
+</html>

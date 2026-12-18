@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import "./tokens.css";
 import "./styles.css";
 
 // versions before kept the sign-in token in the page; it lives in the HttpOnly cookie only
