@@ -402,8 +402,6 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Fixed
 
-- Search reads each page on its own thread within a size and time limit, and a page that cannot be read is not
-  read again at every start. Deleted text on a page is laid out within a fixed budget.
 - **Obsidian** waits for the vault's settings file after a start. A start that could not read the file took every
   folder for switched off, and took the sent notes off the reMarkable and the imported notebooks' notes out of the
   vault. Now nothing is sent, brought in or removed until the file is read, and switching a folder off with more
@@ -662,6 +660,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - **Obsidian:** nested numbered lists in sent notes are numbered 1., a., i., as the reMarkable numbers them.
 - **Obsidian:** notes are sent to the reMarkable when the data folder is on another disk than the container's
   temporary folder (a Docker volume); a file is copied where it can not be moved there (os error 18).
+- Search reads each page on its own thread within a size and time limit, and a page that cannot be read is not
+  read again at every start. Deleted text on a page is laid out within a fixed budget.
 
 ## 1.1.0 (2026-12-12)
 
