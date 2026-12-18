@@ -24,11 +24,6 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### New
 
-- **Link a tablet** offers three ways side by side: **Home network** and **USB** with the root password, sent once
-  and only from a server on the tablet's own network to a device that offers root a password login, and
-  **Tailscale** with no password. The command stays under **Other ways**. First links are limited to a few a minute.
-  A tablet that answers with another host key says **Host key changed** and offers **Forget this tablet**.
-
 - **Load a backup** on the Backups row: a backup downloaded before is uploaded, checked by the rules of a backup the
   server makes, and listed to put back. It keeps the time in its file name.
 - **A library held back** shows on the documents page: when a device sends a library with far fewer documents, the
@@ -450,8 +445,6 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Fixed
 
-- **Connect** in the link dialog no longer unlinks a tablet linked before: it keeps its link and changes only its
-  address, and only when the pinned host key answers there.
 - **Put back** no longer hangs when the tablet refuses it: the server reads the tablet's answer while it sends, so
   the page shows the tablet's reason and the tablet is free again. A transfer that stops for two minutes ends with
   an error, and the next backup or put back clears what an interrupted one left on the server.
