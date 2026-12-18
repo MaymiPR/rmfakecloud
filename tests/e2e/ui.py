@@ -80,7 +80,9 @@ with sync_playwright() as p:
     page.locator("input[type=password]").fill("testpass")
     page.locator("button[type=submit]").click()
     page.wait_for_selector("text=My files", timeout=15000)
-    check(page.evaluate("() => !!localStorage.getItem('authToken')"), "sign-in stores the session")
+    stored = page.evaluate("() => JSON.stringify(Object.assign({}, localStorage))")
+    check(page.evaluate("() => !!localStorage.getItem('currentUser')") and "eyJ" not in stored and "authToken" not in stored,
+          "sign-in keeps who signed in but no token in the page: %s" % stored[:200])
     check("/documents" in page.url, "sign-in lands on the documents")
     page.wait_for_selector(".side .brand svg.logo", timeout=15000)
     check(page.locator(".side .brand svg.logo").is_visible(), "the logo is next to the name at the top left")
@@ -1526,6 +1528,16 @@ with sync_playwright() as p:
     row("Books").click()
     check(page.locator("dialog input[name=password]").input_value() == "" and "Saved" in (page.locator("dialog input[name=password]").get_attribute("placeholder") or ""),
           "the edit dialog says the password is saved without showing it")
+    page.locator("dialog").get_by_role("button", name="Cancel").click()
+    # saved for another share with the password left empty: refused, so the saved one never goes to another place
+    import json as _json
+    books = [i for i in _json.loads(nas_listed) if i.get("Name") == "Books"][0]
+    moved = {k.lower(): v for k, v in books.items() if isinstance(v, (str, bool))}
+    moved.update({"share": "elsewhere", "password": ""})
+    r = page.request.put(base + "/ui/api/integrations/" + books["ID"], data=_json.dumps(moved), headers={"Content-Type": "application/json", "X-RM-Request": "test"})
+    check(r.status == 400 and "type the password" in r.text(), "a NAS saved for another share with an empty password is refused: %s %s" % (r.status, r.text()[:200]))
+    # the row opens the settings again, where Remove is
+    row("Books").click()
     page.locator("dialog").get_by_role("button", name="Remove").click()
     page.get_by_text('Remove "Books"?').wait_for(timeout=15000)
     page.locator("dialog").get_by_role("button", name="Remove").last.click()

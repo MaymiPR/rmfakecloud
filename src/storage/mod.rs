@@ -91,6 +91,9 @@ pub struct Storage {
     /// Former user names and the account each one belongs to now (`users/.renamed.json`). Tokens are
     /// signed with the name an account had at the time, so paired tablets keep working after a rename.
     renamed: std::sync::RwLock<HashMap<String, String>>,
+    /// Names of removed accounts (`users/.deleted.json`): never given to a new account, so a tablet paired with the
+    /// removed one does not sync into it.
+    deleted: std::sync::RwLock<std::collections::BTreeSet<String>>,
     /// One lock per user guards the refresh of the `.tree` cache, and holds the tree as it was last read or written,
     /// with the size and modification time the file had then.
     tree_locks: Mutex<HashMap<String, Arc<Mutex<KeptTree>>>>,
@@ -175,6 +178,7 @@ impl Upload<'_> {
 }
 
 const RENAMED_FILE: &str = ".renamed.json";
+const DELETED_FILE: &str = ".deleted.json";
 
 /// A file's size and modification time: while both are unchanged, a copy read from it is still the file.
 pub(crate) type FileStamp = (u64, std::time::SystemTime);
@@ -267,7 +271,7 @@ fn mkdir_private(p: &Path) -> Result<()> {
 
 impl Storage {
     pub fn new(cfg: Arc<Config>) -> Result<Storage> {
-        let s = Storage { cfg, mirror: Default::default(), root_locks: Mutex::new(HashMap::new()), renamed: Default::default(), tree_locks: Default::default(), libraries: Default::default(), crcs: Default::default(),
+        let s = Storage { cfg, mirror: Default::default(), root_locks: Mutex::new(HashMap::new()), renamed: Default::default(), deleted: Default::default(), tree_locks: Default::default(), libraries: Default::default(), crcs: Default::default(),
             #[cfg(test)]
             fake_free: Default::default(),
             #[cfg(test)]
@@ -277,6 +281,9 @@ impl Storage {
         mkdir_private(&users).with_context(|| format!("cannot create the user path {}", users.display()))?;
         if let Ok(data) = std::fs::read(users.join(RENAMED_FILE)) {
             *s.renamed.write().unwrap() = serde_json::from_slice(&data).context("users/.renamed.json is damaged")?;
+        }
+        if let Ok(data) = std::fs::read(users.join(DELETED_FILE)) {
+            *s.deleted.write().unwrap() = serde_json::from_slice(&data).context("users/.deleted.json is damaged")?;
         }
         Ok(s)
     }
@@ -337,7 +344,7 @@ impl Storage {
 
     /// True for a name an account used to have: it stays reserved, or old tokens would open the wrong account.
     pub fn is_former_name(&self, uid: &str) -> bool {
-        self.renamed.read().unwrap().keys().any(|k| k.eq_ignore_ascii_case(uid))
+        self.renamed.read().unwrap().keys().any(|k| k.eq_ignore_ascii_case(uid)) || self.deleted.read().unwrap().iter().any(|k| k.eq_ignore_ascii_case(uid))
     }
 
     /// Tells the S3 mirror (when there is one) that a file was written.
@@ -411,7 +418,7 @@ impl Storage {
             bail!("empty id");
         }
         if self.is_former_name(&u.id) {
-            bail!("the name {} belonged to an account that was renamed and can not be used again", u.id);
+            bail!("the name {} belonged to an account that was renamed or removed and can not be used again", u.id);
         }
         mkdir_private(&self.blob_dir(&u.id)?)?;
         let p = self.path_from_user(&u.id, PROFILE_NAME)?;
@@ -449,7 +456,7 @@ impl Storage {
         }
         // going back to a name the same account had before is fine, taking somebody else's old name is not
         let mut names = self.renamed.read().unwrap().clone();
-        if names.iter().any(|(k, v)| k.eq_ignore_ascii_case(new) && *v != old) {
+        if names.iter().any(|(k, v)| k.eq_ignore_ascii_case(new) && *v != old) || self.deleted.read().unwrap().iter().any(|k| k.eq_ignore_ascii_case(new)) {
             bail!("the name {new} belonged to another account and can not be used again");
         }
         std::fs::rename(&from, &to)?;
@@ -475,6 +482,14 @@ impl Storage {
             bail!("empty id");
         }
         let p = self.user_path(uid)?;
+        // the name is kept first: a removal that stops halfway still leaves it reserved
+        let mut names = self.deleted.read().unwrap().clone();
+        if names.insert(sanitize_uid(uid)) {
+            let file = self.cfg.data_dir.join(USER_DIR).join(DELETED_FILE);
+            write_atomic(&file, &serde_json::to_vec_pretty(&names)?)?;
+            self.mirrored(&file);
+            *self.deleted.write().unwrap() = names;
+        }
         if p.exists() {
             std::fs::remove_dir_all(p)?;
         }
