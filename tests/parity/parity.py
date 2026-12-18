@@ -457,7 +457,8 @@ def scenario(base, log):
     s.req("integration create localfs refused", "POST", "/ui/api/integrations", body={"provider": "localfs", "name": "Local", "path": "/"}, headers=W, mode="shape")
     s.req("integration get", "GET", "/ui/api/integrations/" + int_id, headers=W)
     s.req("integration get unknown", "GET", "/ui/api/integrations/nope", headers=W)
-    s.req("integration update", "PUT", "/ui/api/integrations/" + int_id, body={"provider": "webdav", "name": "Renamed Dav", "address": "http://127.0.0.1:9/dav", "insecure": True}, headers=W)
+    # the whole integration, as the web ui sends it: a password left empty is kept only for the same address and user
+    s.req("integration update", "PUT", "/ui/api/integrations/" + int_id, body={"provider": "webdav", "name": "Renamed Dav", "address": "http://127.0.0.1:9/dav", "username": "u", "insecure": True}, headers=W)
     s.req("integration list (ui)", "GET", "/ui/api/integrations", headers=W)
     s.req("integration list (tablet 3.29)", "GET", "/integrations/v2/instances", headers=dict(A, **{"User-Agent": "xochitl/3.29.1.0"}))
     s.req("integration list (tablet 3.20)", "GET", "/integrations/v1/", headers=dict(A, **{"User-Agent": "xochitl/3.20.0.92"}))
@@ -590,6 +591,7 @@ KNOWN = {
     "root v3": "same as above",
     "root after edits": "same as above",
     "integration create": "passwords and tokens are not sent back to the web ui, only whether one is set",
+    "integration create ics": "same as above",
     "integration get": "same as above",
     "integration update": "same as above; a password left empty keeps the saved one",
     "integration list (ui)": "same as above",
