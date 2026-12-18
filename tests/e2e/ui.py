@@ -7,6 +7,7 @@ Expects the admin account test / testpass (first login on an empty data director
 and a document named "paper" uploaded beforehand (see run.sh). Needs `pip install playwright`
 and a Chrome/Chromium on the machine.
 """
+import hashlib
 import json
 import os
 import re
@@ -444,20 +445,22 @@ with sync_playwright() as p:
     check(page.evaluate("navigator.clipboard.readText()") == shown, "Copy puts the code on the clipboard")
     page.get_by_role("button", name="Set up from a computer").click()
     check(page.locator(".way-row[aria-expanded=true]").count() == 1 and page.locator("output").count() == 0, "one way is open at a time")
-    page.wait_for_function("() => /\\s[a-z]{8}\\s*$/.test(document.querySelector('[aria-label=\"Commands to add a tablet\"]')?.innerText || '')", timeout=15000)
+    page.wait_for_function("() => /\\s[a-z]{8}\"\\s*$/.test(document.querySelector('[aria-label=\"Commands to add a tablet\"]')?.innerText || '')", timeout=15000)
+    page.get_by_text(re.compile("sha256 before it runs it: [0-9a-f]{64}")).wait_for(timeout=15000)
     setup = page.get_by_label("Commands to add a tablet").inner_text()
     order = page.evaluate("() => { const f = document.querySelector('.way.open input'), c = document.querySelector('[aria-label=\"Commands to add a tablet\"]'); return !!f && !!(f.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING); }")
     check(order, "the tablet's address comes before the commands that use it")
-    shown = setup.rstrip().rsplit(" ", 1)[1]
     page.locator(".way.open").get_by_role("button", name="Copy").first.click()
     page.wait_for_timeout(300)
     copied = page.evaluate("navigator.clipboard.readText()")
     check(copied.replace("\r\n", "\n").strip() == setup.strip(), "Copy puts the commands on the clipboard: %r" % copied)
-    check("homecloud-setup.sh" in setup and setup.rstrip().endswith(" " + shown), "Add a tablet shows the commands with the pairing code")
+    check("homecloud-setup.sh" in setup and re.search(r' [a-z]{8}"$', setup.rstrip()), "Add a tablet shows the commands with the pairing code: %s" % setup)
     check(page.get_by_role("link", name="homecloud-setup.sh").get_attribute("href") == "/tablet/setup.sh", "Set up from a computer downloads the setup script")
     check(page.get_by_label("Command to repair after an update").inner_text().strip().endswith("--repair"), "Repair after update is one command")
     served = page.request.get(base + "/tablet/setup.sh")
     check(served.ok and served.text().startswith("#!/bin/sh") and "#==> pairing-3.29.qmd" in served.text(), "the setup script is served with its patches")
+    check("echo '%s  /home/root/homecloud-setup.sh' | sha256sum -c && sh " % hashlib.sha256(served.body()).hexdigest() in setup,
+          "the reMarkable checks the served script's sha256 before it runs it: %s" % setup)
     page.goto(base + "/devices")
     page.locator("button.device-row").first.wait_for(timeout=15000)
     check(True, "devices page lists the paired client")

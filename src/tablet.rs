@@ -109,7 +109,17 @@ fn sidebar_parts(zip: &[u8]) -> anyhow::Result<Parts> {
 }
 
 pub fn routes() -> Router<S> {
-    Router::new().route("/tablet/setup.sh", get(setup_script))
+    Router::new().route("/tablet/setup.sh", get(setup_script)).route("/ui/api/tablet/setup.sha256", get(setup_sum))
+}
+
+/// GET /ui/api/tablet/setup.sha256, signed in: the sha256 of the script /tablet/setup.sh serves to this same page, which
+/// the commands the page copies check on the reMarkable before the script runs there as root, so a script changed on
+/// its way from the server does not run.
+async fn setup_sum(State(app): State<S>, _web: crate::api::Web, headers: HeaderMap) -> impl IntoResponse {
+    use sha2::{Digest, Sha256};
+    let sidebar = rmpaprika_sidebar(true).await;
+    let script = setup(&upstream(&app, &headers), sidebar.as_deref());
+    ([(header::CACHE_CONTROL, "no-store")], axum::Json(serde_json::json!({"sha256": hex::encode(Sha256::digest(script.as_bytes()))})))
 }
 
 /// GET /tablet/setup.sh: public, as it holds nothing of an account; the pairing code is given to it on the reMarkable.
