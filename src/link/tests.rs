@@ -3788,3 +3788,12 @@ async fn a_tablets_backups_stay_through_unlink_and_a_new_link() {
     links.backup_delete(DEVICE, &name).unwrap();
     assert!(links.backup_list(DEVICE)["backups"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn a_backup_brings_at_most_a_quarter_more_than_the_tablet_said() {
+    use super::backup::{backup_cap, LARGEST_BACKUP};
+    assert_eq!(backup_cap(4 << 30), (5 << 30) + (64 << 20));
+    assert_eq!(backup_cap(1024), 1024 + 256 + (64 << 20));
+    assert_eq!(backup_cap(0), LARGEST_BACKUP, "nothing said: the ceiling");
+    assert_eq!(backup_cap(u64::MAX / 2), LARGEST_BACKUP, "never past the ceiling");
+}
