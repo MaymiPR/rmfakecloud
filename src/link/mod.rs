@@ -116,8 +116,8 @@ pub const VELLUM_TRIAL_DISPATCHER: u32 = 61;
 /// an earlier action that did not finish is taken back first; a failed take back is said (`back=failed`); and the
 /// interface keeps one of its 4 starts in 10 minutes for a crash restart. The server runs Vellum's writing actions only from it.
 pub const VELLUM_UNIT_DISPATCHER: u32 = 63;
-/// From dispatcher 65 `vellum-del` takes up to 16 names joined by commas as one action.
-pub const VELLUM_MANY_DISPATCHER: u32 = 65;
+/// From dispatcher 66 `vellum-del` takes up to 16 names joined by commas as one action.
+pub const VELLUM_MANY_DISPATCHER: u32 = 66;
 /// The most names one `vellum-del` takes.
 pub const VELLUM_MANY_NAMES: usize = 16;
 
