@@ -3581,3 +3581,47 @@ fn an_uploaded_backup_is_named_by_the_time_in_its_file_name() {
         assert_eq!(uploaded_name(none), None, "{none}");
     }
 }
+
+#[tokio::test]
+async fn a_tablets_backups_stay_through_unlink_and_a_new_link() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Arc::new(Links::new(data.path()));
+    let (address, _state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    links.backup_start(DEVICE, None).unwrap();
+    let name = job_end(&links, Duration::from_secs(20)).await["job"]["ended"].as_str().unwrap().to_string();
+    let kept = std::fs::read(links.backup_path(DEVICE, &name).unwrap()).unwrap();
+    // unlinked: the link is gone, its backup is listed and can be downloaded
+    assert_eq!(links.unlink(DEVICE).await, Ok(true));
+    assert!(links.info(DEVICE).is_none() && links.all().is_empty());
+    assert_eq!(links.backup_list(DEVICE)["backups"][0]["name"], name.as_str());
+    assert_eq!(std::fs::read(links.backup_path(DEVICE, &name).unwrap()).unwrap(), kept);
+    let folder = data.path().join("tablets").join(DEVICE);
+    let left: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(left, ["backups"], "nothing of the link is left");
+    // linked again: the backup is there, puts back, and a downloaded one loads at once
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(links.backup_list(DEVICE)["backups"][0]["name"], name.as_str());
+    links.backup_start(DEVICE, Some(name.clone())).unwrap();
+    assert_eq!(job_end(&links, Duration::from_secs(20)).await["job"]["ended"], "restored");
+    links.backup_delete(DEVICE, &name).unwrap();
+    let upload = folder.join(".transfer-test");
+    std::fs::write(&upload, &kept).unwrap();
+    assert_eq!(links.backup_import(DEVICE, &format!("tablet-{name}"), &upload).await.unwrap(), name);
+    // added again with a pairing code: the new link takes the place of the old one, and the backup stays
+    let id = links.create("admin").unwrap();
+    links.probe(&id, &address).await.unwrap();
+    links.link(&id, Secret::new(PASSWORD)).await.unwrap();
+    let mut info = links.info(&id).unwrap();
+    info.pair_code = "abcdefgh".into();
+    links.save(&id, &info).unwrap();
+    assert!(links.paired("abcdefgh", DEVICE));
+    assert!(links.info(&id).is_none() && links.check(DEVICE).await.unwrap().linked, "the new link works");
+    assert_eq!(links.backup_list(DEVICE)["backups"][0]["name"], name.as_str());
+    // only Delete removes it; then nothing is left of a tablet that is not linked
+    assert_eq!(links.unlink(DEVICE).await, Ok(true));
+    links.backup_delete(DEVICE, &name).unwrap();
+    assert!(links.backup_list(DEVICE)["backups"].as_array().unwrap().is_empty());
+}
