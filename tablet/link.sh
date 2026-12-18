@@ -62,7 +62,7 @@ etc_units=/etc/systemd/system
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=70
+dispatcher=71
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -530,7 +530,7 @@ case $action in
     status | proof | templates | program | token | installed | tripletap-version | converter-remove | os-state | \
         os-done | files-list | files-get | files-mkdir | files-rename | files-delete | backup-size | backup | \
         replaced-list | swap-finish | conf-read | system | pieces | configs | vellum-state | vellum-log | clients | guard | \
-        steady | restart | unlink | stock | hashtab-rebuild | xovi-debug | vellum-reenable | unpair) least=0 most=0 ;;
+        steady | restart | unlink | stock | hashtab-rebuild | xovi-debug | vellum-reenable | unpair | keep-awake) least=0 most=0 ;;
     code | installer | proxy | tripletap | client-remove | updates | tailnet-ssh | os-check | replaced-restore | \
         conf-restore | vellum-del | trial | dispatcher-put | vellum-uninstall | sleep-screen) least=1 most=1 ;;
     patch | client-file | os-install | os-switch | files-put | vellum-add | vellum-upgrade | rs-proxy) least=1 most=2 ;;
@@ -683,7 +683,8 @@ esac
 case "$action $arg" in
     "status "* | "proof "* | "templates "* | "program "* | "token "* | "installed "* | "tripletap-version "* | "os-state "* | \
         "files-list "* | "files-get "* | "backup-size "* | "conf-read "* | "system "* | "pieces "* | "configs "* | \
-        "vellum-state "* | "vellum-log "* | "clients "* | "guard "* | "steady "* | "tailnet-ssh state" | "replaced-list "*) ;;
+        "vellum-state "* | "vellum-log "* | "clients "* | "guard "* | "steady "* | "tailnet-ssh state" | "replaced-list "* | \
+        "keep-awake "*) ;;
     *)
         if [ -n "$worker" ]; then take_over "${HOMECLOUD_PARENT:-}"; else take_lock; fi
         # a trial the tablet's restart cut off (a patch can power the tablet off) is put back by the first action
@@ -2065,6 +2066,45 @@ HOOK
             left=cleared
         fi
         echo "homecloud-link guard $left"
+        ;;
+    keep-awake)
+        # the pen comes into range and goes again, which the interface counts as use, so the tablet does not go to
+        # sleep: a few input events into the pen's own input device, no file written and nothing kept. Beside
+        # anything, as it changes nothing. The pen's device is the first whose key bitmap has BTN_TOOL_PEN (bit 320):
+        # the bitmap is in words of the kernel's long, most significant first, so bit 320 is the lowest bit of the
+        # sixth word from the end (64 bits) or the eleventh (32 bits); an input_event is its time (two longs, left 0, as
+        # the kernel stamps it), its type and code (two bytes each) and its value (four), little-endian
+        case $(uname -m) in
+            aarch64) nth=6 size=24 t='\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000' ;;
+            *) nth=11 size=16 t='\000\000\000\000\000\000\000\000' ;;
+        esac
+        pen=
+        set +f
+        for d in /sys/class/input/event*; do
+            [ -r "$d/device/capabilities/key" ] || continue
+            if awk -v nth="$nth" '{ i = NF - nth + 1; if (i < 1) exit 1; c = substr($i, length($i)); exit (index("13579bdf", c) ? 0 : 1) }' \
+                "$d/device/capabilities/key"; then
+                pen=/dev/input/${d##*/}
+                break
+            fi
+        done
+        set -f
+        [ -n "$pen" ] && [ -c "$pen" ] || { echo "homecloud-link: no pen input device" >&2; exit 4; }
+        # a pen in range or on the page sends events all the time and keeps the tablet awake by itself; a poke then
+        # would say the pen is gone in the middle of a stroke, so none is sent when the pen's device says anything
+        # within 2 seconds (a reader of its own, which takes nothing from the interface's)
+        heard=$(timeout 2 dd if="$pen" bs="$size" count=1 2>/dev/null | wc -c)
+        if [ "${heard:-0}" -gt 0 ]; then
+            echo "homecloud-link keep-awake busy ${pen##*/}"
+            exit 0
+        fi
+        # BTN_TOOL_PEN 1, ABS_DISTANCE 100, SYN_REPORT, then BTN_TOOL_PEN 0, SYN_REPORT
+        near="$t\001\000\100\001\001\000\000\000$t\003\000\031\000\144\000\000\000$t\000\000\000\000\000\000\000\000"
+        away="$t\001\000\100\001\000\000\000\000$t\000\000\000\000\000\000\000\000"
+        # the events are octal escapes of this file's own, never a word from outside
+        # shellcheck disable=SC2059
+        printf "$near$away" > "$pen" || { echo "homecloud-link: the pen input device took no events" >&2; exit 4; }
+        echo "homecloud-link keep-awake ${pen##*/}"
         ;;
     steady)
         # whether the interface runs without failing by itself, so the link may start it

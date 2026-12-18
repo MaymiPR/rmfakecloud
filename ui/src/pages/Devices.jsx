@@ -772,6 +772,26 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
       .then(() => toast.success("The interface restarts"))
       .catch((e) => toast.error(e.message));
   };
+  // Keep awake: the switch is the owner's, as the server keeps it; while it is on, its line says when the tablet is not
+  // awake now, as the server's last poke says, never assumed. After a press it waits a few seconds for the first poke
+  const [awake, setAwake] = useState(null);
+  const awakeRead = link?.keepAwake;
+  useEffect(() => { setAwake((a) => (a?.waiting ? a : awakeRead ?? null)); }, [awakeRead]);
+  const switchAwake = async (on) => {
+    setAwake((a) => ({ ...a, on, awake: false, error: "", waiting: on }));
+    try {
+      let now = await apiService.setKeepAwake(device.id, on);
+      for (let i = 0; on && i < 10 && !now.awake && !now.error; i++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        now = await apiService.keepAwake(device.id);
+      }
+      setAwake(now);
+      if (on && !now.awake) toast.error(`The tablet is not kept awake yet: ${now.error || "it does not answer"}`);
+    } catch (e) {
+      setAwake(awakeRead ?? null);
+      toast.error(`Keep awake stays ${on ? "off" : "on"}: ${e.message}`);
+    }
+  };
   // automatic updates: the tablet's own setting and its update service, only on this press and once confirmed. The
   // switch moves at once and holds there until a read of the tablet says the same; a failure puts it back.
   const [wantOff, setWantOff] = useState(null);
@@ -988,6 +1008,12 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
     ),
     tools: (
       <Group>
+        {link.current && (
+          <Row name="Keep awake" desc={awake?.on && !awake.awake && !awake.waiting ? `Not awake now: ${awake.error || "the tablet does not answer."}` : "The tablet does not go to sleep. Uses more battery. No sleep screen, so no passcode prompt."}>
+            <input type="checkbox" className="ob-switch" role="switch" aria-label="Keep awake" checked={!!awake?.on} disabled={!!awake?.waiting}
+              onChange={(e) => switchAwake(e.target.checked)} />
+          </Row>
+        )}
         <StateRow name="Settings" desc={link.tested === false ? `Not tested on ${link.version}.` : "The tablet's own settings. Secrets stay hidden."}>
           <button className="btn" disabled={busy || !link.current || link.tested === false} onClick={() => setConfiguring(true)}>Open</button>
         </StateRow>
