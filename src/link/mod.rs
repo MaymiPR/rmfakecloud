@@ -40,7 +40,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 48;
+pub const DISPATCHER_VERSION: u32 = 49;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -76,8 +76,13 @@ pub const DISPATCHER_VERSION: u32 = 48;
 /// Link again needs no password, and 46 refuses a word of the command that is not plain or an extra word before
 /// anything runs, and 47 runs Vellum in its own unit, keeps what it had and takes an action back that installed
 /// another version than planned or left the interface unsettled, and says Vellum's sources and keys, and 48 says
-/// whether the cloud proxy's system files are still there.
-pub const CURRENT_DISPATCHER: u32 = 48;
+/// whether the cloud proxy's system files are still there, and 49 starts the interface without the mods, builds the
+/// hash table again, runs xovi's debug start, sets the sleep screen, runs Vellum's reenable, check-os and uninstall,
+/// and says whether Tailscale SSH is on.
+pub const CURRENT_DISPATCHER: u32 = 49;
+
+/// From dispatcher 49 the Interface and Tools folders' own actions (see [`CURRENT_DISPATCHER`]).
+pub const TOOLS_DISPATCHER: u32 = 49;
 
 /// From dispatcher 47 Vellum's actions take a planned version, are taken back when they fail it, and run in their
 /// own unit, whose output `vellum-log` reads; `vellum-state` says the sources, the keys' sums, `stale=` and the snapshot.

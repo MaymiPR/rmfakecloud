@@ -1242,6 +1242,8 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         ),
     );
     script("bin/pidof", "echo 123");
+    // never the machine's own Tailscale
+    script("bin/tailscale", "exit 1");
     // systemd-run runs the command here and now, its output appended where StandardOutput= says
     script(
         "bin/systemd-run",
@@ -1744,11 +1746,65 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert!(said.ends_with("code=0 ui=restored") && log.contains("vellum fix guarded"), "{said}\n{log}");
     assert!(!at("down").exists(), "the interface runs");
     assert_eq!(std::fs::read_to_string(v("etc/apk/world")).unwrap(), world);
+    // the system partition's mods again after an OS update, which mods work on a version, Vellum taken off
+    let (code, said, log) = run("vellum-reenable", "");
+    assert_eq!(code, Some(0));
+    assert!(said.contains("vellum says reenable\n") && said.contains("vellum says reenable status") && said.ends_with("code=0 ui=running"), "{said}");
+    assert!(log.contains("vellum reenable guarded"), "{log}");
+    assert!(run("vellum-check-os 3.30.0.1", "").1.contains("vellum says check-os 3.30.0.1"));
+    assert!(run("vellum-uninstall all", "").2.contains("vellum self uninstall --all -y guarded"));
+    assert!(run("vellum-uninstall keep", "").2.contains("vellum self uninstall -y guarded"));
+    for bad in ["vellum-check-os 3.x", "vellum-check-os latest", "vellum-uninstall some", "vellum-reenable now"] {
+        let (code, _, log) = run(bad, "");
+        assert_eq!((code, log.contains("vellum ")), (Some(2), false), "{bad}");
+    }
     assert_eq!(run("vellum-add demo", "failed").0, Some(3), "not while the interface fails by itself");
     std::fs::remove_file(at("state")).unwrap();
     std::fs::remove_file(v("bin/vellum")).unwrap();
     assert_eq!(run("vellum-add demo", "").0, Some(6));
     assert_eq!(run("vellum-state", "").1, "homecloud-link vellum-state present=no");
+    // the interface without the mods: xovi's stock start under the guard, its start limit reset first
+    std::fs::write(at("state"), "active").unwrap();
+    script("home/root/xovi/stock", &format!("{guarded}\necho \"xovi-stock$(guarded)\" >> \"{root}/log\""));
+    let (code, said, log) = run("stock", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link stock running"));
+    assert!(log.contains(&format!("systemctl stop xochitl.service guarded\n{reset}xovi-stock guarded")) && log.ends_with(unmask), "{log}");
+    std::fs::remove_file(at("home/root/xovi/stock")).unwrap();
+    assert!(run("stock", "").2.contains("systemctl start xochitl.service"), "without xovi's stock, the plain start");
+    assert_eq!(run("stock", "failed").0, Some(3), "not while the interface fails by itself");
+    // the hash table built again, and xovi's debug start: their output, then the interface with the mods
+    assert_eq!(run("hashtab-rebuild", "").0, Some(6), "not without qt-resource-rebuilder's script");
+    script("home/root/xovi/rebuild_hashtable", &format!("{guarded}\necho \"rebuild$(guarded)\" >> \"{root}/log\"\nread -r x && echo \"read $x\"\necho \"hash table written\""));
+    let (code, said, log) = run("hashtab-rebuild", "");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("hash table written") && !said.contains("read ") && said.ends_with("homecloud-link hashtab-rebuild code=0 mods=yes"), "no input: {said}");
+    assert!(log.contains("rebuild guarded") && log.contains("xovi-start guarded") && log.ends_with(unmask), "{log}");
+    assert!(!at("home/root/.homecloud/hashtab-rebuild.log").exists());
+    script("home/root/xovi/debug", &format!("{guarded}\necho \"debug$(guarded)\" >> \"{root}/log\"\necho \"xovi: loaded\""));
+    let (code, said, log) = run("xovi-debug", "");
+    assert!(code == Some(0) && said.contains("xovi: loaded") && said.ends_with("code=0 mods=yes") && log.contains("debug guarded"), "{said}");
+    // the sleep screen: a PNG with its sum, named under [General] while the interface is stopped; reset takes it away
+    let conf = at("home/root/.config/remarkable/xochitl.conf");
+    std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
+    std::fs::write(&conf, "[General]\nAirplaneMode=false\n[Wifi]\nx=1\n").unwrap();
+    let png = [&b"\x89PNG\r\n\x1a\n"[..], b"made up picture"].concat();
+    let (code, said, log) = run_with(&format!("sleep-screen {}", super::proxy::sha256(&png)), "", &png);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.starts_with("homecloud-link sleep-screen ") && said.contains("/home/root/.homecloud/sleep-screen.png mods=yes"), "{said}");
+    let set_conf = std::fs::read_to_string(&conf).unwrap();
+    assert!(set_conf.starts_with("[General]\nAirplaneMode=false\nSleepScreenPath=") && set_conf.ends_with("/home/root/.homecloud/sleep-screen.png\n[Wifi]\nx=1\n"), "{set_conf}");
+    assert_eq!(std::fs::read(at("home/root/.homecloud/sleep-screen.png")).unwrap(), png);
+    assert!(log.contains("systemctl stop xochitl.service guarded") && log.contains("xovi-start guarded"), "{log}");
+    let text = b"not a picture".to_vec();
+    assert_eq!(run_with(&format!("sleep-screen {}", super::proxy::sha256(&text)), "", &text).0, Some(4));
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), set_conf, "nothing changes for a file that is not a PNG");
+    assert_eq!(run_with(&format!("sleep-screen {}", "0".repeat(64)), "", &png).0, Some(4), "a picture that did not arrive whole");
+    assert_eq!(run("sleep-screen reset", "").0, Some(0));
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), "[General]\nAirplaneMode=false\n[Wifi]\nx=1\n");
+    assert!(!at("home/root/.homecloud/sleep-screen.png").exists());
+    assert_eq!(run("sleep-screen picture", "").0, Some(2));
+    let _ = std::fs::remove_dir_all(at("home/root/.homecloud/backup"));
+    std::fs::remove_file(&conf).unwrap();
     // automatic updates: one line of xochitl.conf, a copy kept first, the service stopped or started, and read back
     let conf = at("home/root/.config/remarkable/xochitl.conf");
     std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
@@ -2812,7 +2868,7 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     set("sys/devices/platform/lpgpr/secboot", "unlocked");
     let (code, said, log) = run("tailnet-ssh on");
     assert_eq!(code, Some(0), "{said}");
-    assert!(said.starts_with("homecloud-link tailnet-ssh hook=yes unit=") && said.ends_with(" address=100.100.1.2:2222"), "{said}");
+    assert!(said.starts_with("homecloud-link tailnet-ssh hook=yes unit=") && said.ends_with(" address=100.100.1.2:2222 tssh=unknown"), "{said}");
     let hook = get("home/root/xovi/scripts/post-start/homecloud-ssh.sh");
     assert!(hook.contains("dropbear -F -E -s -G root -p \"$ip:2222\"") && hook.contains("--unit=homecloud-ssh"), "keys only, on the tailnet address: {hook}");
     assert!(log.contains("systemd-run --unit=homecloud-ssh"), "started now: {log}");
@@ -2823,6 +2879,12 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     assert_eq!((code, said.contains("hook=no")), (Some(0), true));
     assert!(!at("home/root/xovi/scripts/post-start/homecloud-ssh.sh").exists());
     assert_eq!(run("tailnet-ssh maybe").0, Some(2));
+    // whether Tailscale SSH answers port 22 itself, from Tailscale's own settings
+    script("bin/tailscale", &format!("[ \"$1 $2\" = \"debug prefs\" ] && cat \"{root}/prefs\""));
+    set("prefs", "{\n  \"RunSSH\": true,\n  \"WantRunning\": true\n}\n");
+    assert!(run("tailnet-ssh state").1.ends_with(" tssh=yes"));
+    set("prefs", "{\n  \"RunSSH\": false\n}\n");
+    assert!(run("tailnet-ssh state").1.ends_with(" tssh=no"));
     // a tablet without the slot tools
     std::fs::remove_file(at("usr/sbin/rootdev")).unwrap();
     assert_eq!(run("os-state").0, Some(6));
@@ -3038,7 +3100,8 @@ const ACTION_WORDS: &[(&str, u8, u8, &str)] = &[
     ("swap-finish", 0, 0, ""), ("replaced-restore", 1, 1, "20261201T000000Z.1"), ("conf-read", 0, 0, ""),
     ("conf-set", 2, 2, "General"), ("conf-restore", 1, 1, "xochitl.conf.20261201T000000Z.1"), ("system", 0, 0, ""),
     ("pieces", 0, 0, ""), ("configs", 0, 0, ""), ("vellum-state", 0, 0, ""), ("vellum-add", 1, 2, "demo"),
-    ("vellum-del", 1, 1, "demo"), ("vellum-upgrade", 1, 2, "demo"), ("vellum-log", 0, 0, ""), ("clients", 0, 0, ""), ("guard", 0, 0, ""),
+    ("vellum-del", 1, 1, "demo"), ("vellum-upgrade", 1, 2, "demo"), ("vellum-log", 0, 0, ""), ("stock", 0, 0, ""), ("hashtab-rebuild", 0, 0, ""), ("xovi-debug", 0, 0, ""),
+    ("vellum-reenable", 0, 0, ""), ("vellum-check-os", 1, 1, "3.29.1.0"), ("vellum-uninstall", 1, 1, "keep"), ("sleep-screen", 1, 1, "reset"), ("clients", 0, 0, ""), ("guard", 0, 0, ""),
     ("steady", 0, 0, ""), ("trial", 1, 1, "begin"), ("restart", 0, 0, ""), ("unlink", 0, 0, ""),
 ];
 
