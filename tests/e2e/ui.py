@@ -557,6 +557,14 @@ with sync_playwright() as p:
     page.get_by_text("Version 66f8b58b.").wait_for(timeout=15000)
     check(linkgroup.locator(".ob-row", has_text="Patches").get_by_role("button").count() == 0 and marks("Patches") == ["Installed"] and page.locator(".ob-row", has_text="Patches").locator(".mark.good").count() == 1, "installed at the pinned version: Installed in green, no button")
     check(linkgroup.locator(".ob-row", has_text="Cloud proxy").locator("button.quiet", has_text="Re-apply").count() == 1, "the cloud proxy keeps a quiet Re-apply for after a software update")
+    # an OS update took the proxy's system files: Gone in red, and Re-apply as the row's own button
+    mine["pieces"]["proxy"]["state"] = "gone"
+    page.reload()
+    page.get_by_text("The software update removed it").wait_for(timeout=15000)
+    proxyrow = page.locator(".state-row:not(.folder-row)", has_text="Cloud proxy")
+    gone = (marks("Cloud proxy"), proxyrow.locator(".mark.bad").count(), proxyrow.locator("button:not(.quiet)", has_text="Re-apply").count())
+    check(gone == (["Gone"], 1, 1), "a proxy an OS update took says Gone, with Re-apply: %s" % (gone,))
+    mine["pieces"]["proxy"]["state"] = "current"
     # each client's config.qml, checked against the token the server keeps: Connected, or Token refused with Repair
     mine["configs"] = {"homecloud": {"state": "ok"}, "rmpaprika": {"state": "refused"}}
     page.reload()

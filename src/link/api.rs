@@ -146,7 +146,14 @@ fn info_of(app: &S, device: &str, i: &LinkInfo) -> Value {
 }
 
 fn info_json(device: &str, i: &LinkInfo) -> Value {
-    let pieces = super::pieces::states(&i.installed, i.dispatcher);
+    let mut pieces = super::pieces::states(&i.installed, i.dispatcher);
+    // an OS update takes the cloud proxy's system files (from dispatcher 48 the tablet says so): until they are set
+    // up again the tablet does not sync here
+    if i.system.get("proxy").is_some_and(|p| p == "gone") {
+        if let Some(p) = pieces.get_mut("proxy").filter(|p| p.state != "none") {
+            p.state = "gone";
+        }
+    }
     json!({
         // the templates and fonts the server holds, fetched from a tablet or added in the web ui
         "templatesHeld": held(&crate::pages::templates_dir(), |f| f.ends_with(".template")),
@@ -973,6 +980,20 @@ mod tests {
         i.version = "3.30.0.1".into();
         assert_eq!(info_json("RM03B0000000000", &i)["fits"].as_bool(), Some(false), "the patches are not for this software");
         assert_eq!((v["templatesFetched"].as_bool(), v["fontsFetched"].as_bool()), (Some(true), Some(false)));
+    }
+
+    #[test]
+    fn a_cloud_proxy_an_os_update_took_says_it_is_gone() {
+        let mut i = LinkInfo { linked: true, version: "3.29.1.0".into(), dispatcher: CURRENT_DISPATCHER, ..LinkInfo::default() };
+        i.installed.insert("installer".into(), super::super::proxy::INSTALLERS[0].1.into());
+        assert_eq!(info_json("RM03B0000000000", &i)["pieces"]["proxy"]["state"], "current");
+        i.system = super::super::system_of("homecloud-link system os=3.30.0.1 proxy=gone").unwrap();
+        assert_eq!(info_json("RM03B0000000000", &i)["pieces"]["proxy"]["state"], "gone");
+        i.system = super::super::system_of("homecloud-link system os=3.30.0.1 proxy=active").unwrap();
+        assert_eq!(info_json("RM03B0000000000", &i)["pieces"]["proxy"]["state"], "current");
+        i.installed.clear();
+        i.system = super::super::system_of("homecloud-link system os=3.30.0.1 proxy=gone").unwrap();
+        assert_ne!(info_json("RM03B0000000000", &i)["pieces"]["proxy"]["state"], "gone", "a proxy never installed is not gone");
     }
 
     #[test]

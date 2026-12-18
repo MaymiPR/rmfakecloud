@@ -34,7 +34,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=47
+dispatcher=48
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -1381,12 +1381,22 @@ HOOK
         db=/home/root/.vellum/lib/apk/db/installed
         ver() { [ -f "$db" ] && awk -v n="$1" '/^P:/ { p = substr($0, 3) } /^V:/ && p == n { print substr($0, 3); exit }' "$db" | clean; }
         vellumos=$(clean < /home/root/.vellum/state/osver 2>/dev/null)
+        # the cloud proxy, when it is on the tablet: its unit's state, or gone when an OS update took its system files
+        # (the hosts block and the unit, which live on the root partition)
+        cloudproxy=none
+        if [ -x /home/root/rmfakecloud/rmfakecloud-proxy ]; then
+            if grep -q '^# rmfake_start' /etc/hosts 2>/dev/null && [ -f /etc/systemd/system/rmfakecloud-proxy.service ]; then
+                cloudproxy=$(systemctl is-active rmfakecloud-proxy.service 2>/dev/null | clean)
+            else
+                cloudproxy=gone
+            fi
+        fi
         echo "homecloud-link system os=${os:-none} active=${active:-none} next=${next:-none} pending=${pending:-none}" \
             "autoupdate=$auto engine=${engine:-none} engineboot=${enabled:-none} mods=$running xovi=$(has /home/root/xovi/xovi.so)" \
             "xoviversion=$(ver xovi) qrr=$(has /home/root/xovi/extensions.d/qt-resource-rebuilder.so)" \
             "qrrversion=$(ver qt-resource-rebuilder) appload=$(has /home/root/xovi/extensions.d/appload.so)" \
             "apploadversion=$(ver appload) hashtab=$(has "$xovi/hashtab") vellum=$(has /home/root/.vellum/bin/vellum)" \
-            "vellumversion=$(ver vellum) vellumos=${vellumos:-} hashtabhead=$head" \
+            "vellumversion=$(ver vellum) vellumos=${vellumos:-} hashtabhead=$head proxy=${cloudproxy:-none}" \
             "converter=$(systemctl is-active rm-convert 2>/dev/null || true) webui=$(sed -n 's/^WebInterfaceEnabled=//p' "$conf" 2>/dev/null | head -n 1)"
         ;;
     pieces)

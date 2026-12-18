@@ -1263,6 +1263,8 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         .replace("/run/homecloud-vellum", &format!("{root}/run/homecloud-vellum"))
         .replace("\"/proc/", &format!("\"{root}/proc/"))
         .replace("/usr/share/remarkable/templates", &format!("{root}/usr/share/remarkable/templates"))
+        .replace("/etc/hosts", &format!("{root}/etc/hosts"))
+        .replace("/etc/systemd/system/rmfakecloud-proxy.service", &format!("{root}/etc/systemd/system/rmfakecloud-proxy.service"))
         // a trial watches the interface for a second here, not 15
         .replace("settle_for=15", "settle_for=1");
     std::fs::write(at("link.sh"), dispatcher).unwrap();
@@ -1616,6 +1618,21 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
             }
         }
     }
+    // the cloud proxy: none without it; its unit's state with its system files; gone once an OS update took them
+    let proxy_of = |said: String| said.split_whitespace().find_map(|w| w.strip_prefix("proxy=")).unwrap_or("").to_string();
+    assert_eq!(proxy_of(run("system", "").1), "none");
+    script("home/root/rmfakecloud/rmfakecloud-proxy", "exit 0");
+    std::fs::write(at("state"), "active").unwrap();
+    assert_eq!(proxy_of(run("system", "").1), "gone", "no hosts block and no unit");
+    std::fs::create_dir_all(at("etc/systemd/system")).unwrap();
+    std::fs::write(at("etc/hosts"), "127.0.0.1 localhost\n# rmfake_start\n127.0.0.1 internal.cloud.remarkable.com\n# rmfake_end\n").unwrap();
+    assert_eq!(proxy_of(run("system", "").1), "gone", "the hosts block without its unit");
+    std::fs::write(at("etc/systemd/system/rmfakecloud-proxy.service"), "[Unit]\n").unwrap();
+    let (code, said, log) = run("system", "");
+    assert_eq!((code, proxy_of(said)), (Some(0), "active".to_string()));
+    assert!(!log.contains("systemctl start") && !log.contains("systemctl stop"), "only read: {log}");
+    std::fs::remove_file(at("state")).unwrap();
+    std::fs::remove_file(at("home/root/rmfakecloud/rmfakecloud-proxy")).unwrap();
     // Vellum's state, read from its files without running it: the packages, the world file, each file with its sha1
     let v = |p: &str| at(&format!("home/root/.vellum/{p}"));
     for d in ["lib/apk/db", "etc/apk", "state", "hooks/post-os-upgrade", "licenses/demo"] {
