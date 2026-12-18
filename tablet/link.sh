@@ -28,7 +28,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=41
+dispatcher=42
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -73,6 +73,9 @@ alive() {
 # through it; it writes nothing to the output, which may be gone.
 finish() {
     if [ -n "${stopped:-}" ]; then
+        # a swap this run left open (it was cut off) is finished first, so the interface never starts on a
+        # document half swapped
+        [ -n "${locked:-}" ] && [ -f "$journal" ] && resume_swap
         stopped=
         reset
         if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service >/dev/null 2>&1; fi
@@ -240,24 +243,31 @@ swap() {
     sync
 }
 # a swap a lost run left: finished as it was meant to go, the interface stopped for it and started again
-finish_swap() {
-    [ -f "$journal" ] || return 0
+# a swap a run left open, finished: the rest of its documents swapped, and its folders tidied; the interface is
+# stopped, under the guard. Returns 1 when there was none.
+resume_swap() {
+    [ -f "$journal" ] || return 1
     src=$(sed -n 's/^src //p' "$journal" | head -n 1)
     dest=$(sed -n 's/^dest //p' "$journal" | head -n 1)
     case $src in /home/root/.homecloud/restore/staged/* | /home/root/.homecloud/replaced/*) ;; *) src= ;; esac
     case $dest in /home/root/.homecloud/replaced/*) ;; *) dest= ;; esac
     if [ -z "$src" ] || [ -z "$dest" ] || [ ! -d "$src" ]; then
         rm -f "$journal" "$journal.keys"
-        return 0
+        return 1
     fi
     mkdir -p "$dest"
-    guard
-    stop_ui
-    reset
     swap "$src" "$dest"
     case $src in /home/root/.homecloud/restore/*) rm -rf /home/root/.homecloud/restore ;; *) rmdir "$src" 2>/dev/null ;; esac
     rmdir "$dest" 2>/dev/null
     sync
+}
+# the same, from a run of its own: the interface stopped under the guard for it, and started again after
+finish_swap() {
+    [ -f "$journal" ] || return 0
+    guard
+    stop_ui
+    reset
+    resume_swap
     if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
     started_ui
 }
@@ -321,6 +331,8 @@ case "$action $arg" in
             putback
             rm -rf "$trial"
         fi
+        # and a put back cut off (a battery gone flat, a run killed) is finished before anything else
+        finish_swap
         ;;
 esac
 
@@ -1067,8 +1079,10 @@ HOOK
         echo "homecloud-link restore code=$code replaced=${replaced##*/} mods=$started$crashed"
         ;;
     replaced-list)
-        # the folders of documents put backs replaced, newest first: name, documents, KB
+        # the folders of documents put backs replaced, newest first: name, documents, KB; "swap pending" when a put
+        # back was cut off, which the next action that writes finishes
         echo "homecloud-link replaced"
+        [ -f "$journal" ] && echo "swap pending"
         set +f
         for d in /home/root/.homecloud/replaced/*; do
             [ -d "$d" ] || continue
@@ -1077,6 +1091,10 @@ HOOK
             echo "r ${d##*/} $n $(du -sk "$d" 2>/dev/null | cut -f1)"
         done | sort -r
         set -f
+        ;;
+    swap-finish)
+        # a put back that was cut off, finished: the lock taken above does it
+        echo "homecloud-link swap-finish done"
         ;;
     replaced-restore)
         # the documents a put back replaced, taken back: swapped in the same way, and the ones they replace now
