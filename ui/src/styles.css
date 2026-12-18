@@ -856,6 +856,47 @@ html.moving-rows * {
   color: var(--ink-soft);
 }
 
+/* the OS tab's two slot cards, side by side */
+.slot-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.slot-card {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 9rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--paper);
+  text-align: left;
+  cursor: pointer;
+}
+
+.slot-card.running {
+  border-color: var(--pen);
+}
+
+.slot-card:disabled {
+  cursor: default;
+}
+
+.slot-card span,
+.choices button:disabled span {
+  color: var(--ink-soft);
+}
+
+.choices button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.os-versions {
+  margin: 0 0 1rem;
+}
+
 /* the link's three ways side by side, one under another on a narrow screen */
 .link-ways {
   grid-template-columns: repeat(3, 1fr);

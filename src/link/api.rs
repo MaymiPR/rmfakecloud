@@ -40,10 +40,9 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/os/done", post(os_done))
         .route("/ui/api/tablets/{device}/os/switch/{slot}", post(os_switch))
         .route("/ui/api/tablets/{device}/os/images", get(os_images))
-        .route("/ui/api/tablets/{device}/os/download", post(os_download))
-        .route("/ui/api/tablets/{device}/os/download/cancel", post(os_download_cancel))
-        .route("/ui/api/tablets/{device}/os/ready", delete(os_ready_remove))
-        .route("/ui/api/tablets/{device}/os/ready/install", post(os_ready_install))
+        .route("/ui/api/tablets/{device}/os/install", post(os_get_install))
+        .route("/ui/api/tablets/{device}/os/reboot/{slot}", post(os_reboot))
+        .route("/ui/api/tablets/{device}/os/install/cancel", post(os_install_cancel))
         .route("/ui/api/tablets/{device}/os/image", put(os_install))
         .route("/ui/api/tablets/{device}/backups", get(backups).post(backup_make))
         .route("/ui/api/tablets/{device}/backups/upload", post(backup_upload))
@@ -782,6 +781,24 @@ async fn os_switch(State(app): State<S>, admin: Admin, Path((device, slot)): Pat
     }
 }
 
+/// POST ?confirmed=os-reboot: the tablet restarted to boot that slot, the one that waits; only as the owner's
+/// confirmed press.
+async fn os_reboot(State(app): State<S>, admin: Admin, Path((device, slot)): Path<(String, u32)>, Query(q): Query<ActQuery>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    if q.confirmed != "os-reboot" {
+        return failed(&LinkError::Refused("restarting the tablet runs only once confirmed on the tablet's page".into()));
+    }
+    match app.links.os_reboot(&device, slot).await {
+        Ok(v) => {
+            audit(&admin, "os reboot", &device, "");
+            Json(v).into_response()
+        }
+        Err(e) => failed(&e),
+    }
+}
+
 /// PUT ?name=&confirmed=os-install with the image as the body: sent to the tablet and installed into the other slot
 /// by its own updater, on its own; only as the owner's confirmed press.
 async fn os_install(State(app): State<S>, admin: Admin, Path(device): Path<String>, Query(q): Query<OsImage>, body: axum::body::Body) -> Response {
@@ -842,64 +859,33 @@ struct OsDownload {
     confirmed: String,
 }
 
-/// POST {version, confirmed: "os-download"}: the image downloaded by the server from reMarkable and checked, then kept
-/// ready; on the owner's confirmed press. Nothing is sent to the tablet.
-async fn os_download(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(req): Json<OsDownload>) -> Response {
-    if let Err(r) = own_device(&app, &admin, &device) {
-        return r;
-    }
-    if req.confirmed != "os-download" {
-        return failed(&LinkError::Refused("downloading an OS image runs only once confirmed on the tablet's page".into()));
-    }
-    match app.links.os_download_start(&device, &req.version).await {
-        Ok(version) => {
-            audit(&admin, "os download", &device, &format!("{version} from {}", super::download::IMAGE_HOST));
-            (StatusCode::ACCEPTED, Json(json!({"version": version}))).into_response()
-        }
-        Err(e) => failed(&e),
-    }
-}
-
-/// POST {version, confirm, confirmed: "os-install"}: the ready image sent and installed as an uploaded one; only as the
-/// owner's confirmed press, and an older one with its second confirmation.
-async fn os_ready_install(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(req): Json<OsDownload>) -> Response {
+/// POST {version, confirm, confirmed: "os-install"}: reManager's one press. The image downloaded from reMarkable,
+/// checked, sent and written into the slot that is not running; nothing switches or restarts. Only as the owner's
+/// confirmed press, and an older one with its second confirmation.
+async fn os_get_install(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(req): Json<OsDownload>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
     if req.confirmed != "os-install" {
         return failed(&LinkError::Refused("installing an OS image runs only once confirmed on the tablet's page".into()));
     }
-    match app.links.os_ready_install(&device, &req.version, &req.confirm).await {
+    match app.links.os_get_install(&device, &req.version, &req.confirm).await {
         Ok(version) => {
-            audit(&admin, "os install", &device, &format!("{version}, downloaded from {}", super::download::IMAGE_HOST));
+            audit(&admin, "os install", &device, &format!("{version} from {}", super::download::IMAGE_HOST));
             (StatusCode::ACCEPTED, Json(json!({"version": version}))).into_response()
         }
         Err(e) => failed(&e),
     }
 }
 
-/// DELETE: the ready image removed.
-async fn os_ready_remove(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+/// POST: the install of an image from reMarkable stopped while it downloads or sends; not once the tablet has it.
+async fn os_install_cancel(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
-    match app.links.os_ready_remove(&device) {
+    match app.links.os_install_cancel(&device) {
         Ok(()) => {
-            audit(&admin, "os ready remove", &device, "");
-            Json(json!({"removed": true})).into_response()
-        }
-        Err(e) => failed(&e),
-    }
-}
-
-/// POST: the running OS image download stopped and removed; nothing is sent to the tablet.
-async fn os_download_cancel(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
-    if let Err(r) = own_device(&app, &admin, &device) {
-        return r;
-    }
-    match app.links.os_download_cancel(&device) {
-        Ok(()) => {
-            audit(&admin, "os download cancel", &device, "");
+            audit(&admin, "os install cancel", &device, "");
             Json(json!({"cancelled": true})).into_response()
         }
         Err(e) => failed(&e),

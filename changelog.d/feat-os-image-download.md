@@ -1,9 +1,9 @@
 ### New
 
-- **From reMarkable** in a tablet's OS row: on the owner's press, the server lists reMarkable's images for the
-  tablet's model from reMarkable's two hosts over https, downloads the one chosen (at most 2 GB) and checks it
-  against the checksum reMarkable's list gives. The checked image waits on the server; **Install** is a press of its
-  own, with the same checks and confirmations as an uploaded image.
+- **OS versions** in a tablet's OS folder: reMarkable's images for the tablet's model, read from reMarkable's two
+  hosts over https. **Install** is one press, as in reManager: the server downloads the image (at most 2 GB), checks
+  it against the checksum reMarkable's list gives, sends it, and the tablet's own updater writes the slot that is not
+  running, with the same checks and confirmations as an uploaded image.
 
 ### Improved
 
