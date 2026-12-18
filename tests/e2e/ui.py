@@ -483,6 +483,22 @@ with sync_playwright() as p:
     page.locator("button.folder-row", has_text="Manage").click()
     check(page.get_by_role("button", name="Link").count() == 1 and page.get_by_role("button", name="Fetch templates").count() == 0, "an unlinked tablet offers Link only")
     shot("device")
+    # a tablet unlinked keeps its backups here: listed to download or delete, put back only once it is linked again
+    page.route("**/ui/api/tablets/*/backups", lambda r: r.fulfill(status=200, content_type="application/json",
+               body=json.dumps({"backups": [{"name": "20261217T180000Z.tar", "size": 104857600}], "job": None})))
+    page.reload()
+    kept_row = page.locator(".state-row", has_text="Link the tablet to put one back.")
+    kept_row.wait_for(timeout=15000)
+    check(kept_row.get_by_role("button", name="Back up now").count() == 0 and kept_row.get_by_role("button", name="Load a backup").count() == 0,
+          "an unlinked tablet's backups are listed, with nothing that needs the link")
+    kept_row.get_by_role("button", name="Open").click()
+    sheet = page.locator("dialog[open]")
+    check(sheet.get_by_role("link", name="Download").count() == 1 and sheet.get_by_role("button", name="Delete").count() == 1 and sheet.get_by_role("button", name="Put back").count() == 0,
+          "they can be downloaded or deleted, not put back")
+    sheet.get_by_role("button", name="Close").click()
+    page.unroute("**/ui/api/tablets/*/backups")
+    page.reload()
+    page.get_by_role("button", name="Link").wait_for(timeout=15000)
     # the tablet link, for an admin: the address comes first; an address outside the private networks is refused
     # before anything is sent, and an address where nothing answers says so
     page.get_by_role("button", name="Link").click()
