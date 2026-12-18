@@ -500,7 +500,12 @@ with sync_playwright() as p:
     dialog.get_by_role("button", name="Connect").click()
     dialog.get_by_role("alert").wait_for(timeout=15000)
     check("not on a private network" in dialog.get_by_role("alert").inner_text(), "the link refuses an address outside the private networks")
-    dialog.get_by_label("Tablet address").fill("127.0.0.1:1")
+    dialog.get_by_label("Tablet address").fill("127.0.0.1:2222")
+    dialog.get_by_role("button", name="Connect").click()
+    page.wait_for_function("() => /port is 22/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=15000)
+    check(True, "the form tries the tablet's SSH port only")
+    # nothing, a closed port and another SSH server get one answer, whatever answers on port 22 here
+    dialog.get_by_label("Tablet address").fill("127.0.0.1")
     dialog.get_by_role("button", name="Connect").click()
     page.wait_for_function("() => /no reMarkable answered/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=15000)
     check("Tailscale, USB or the command" in dialog.get_by_role("alert").inner_text(), "the link says no tablet answered, and what to do next")
