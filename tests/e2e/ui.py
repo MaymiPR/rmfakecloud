@@ -196,6 +196,42 @@ with sync_playwright() as p:
     check("?page=1" in page.url, "a match opens the notebook at its page")
     page.goto(base + "/documents")
     page.wait_for_selector("tr:has-text('Typed in the browser')", timeout=15000)
+    # uploading it again replaces it: the new copy goes in first, and only then the old one to the trash
+    def choose_rmdoc():
+        with page.expect_file_chooser() as chooser:
+            page.get_by_role("button", name="Upload").click()
+        chooser.value.set_files({"name": "Typed in the browser.rmdoc", "mimeType": "application/zip", "buffer": buf.getvalue()})
+        page.locator("dialog[open]").get_by_text("goes to the trash").wait_for(timeout=15000)
+    def failed_copy(route):
+        # the first upload is the plain one (the server answers 409); the copy fails
+        if "copy" in (route.request.post_data_buffer or b"").decode("latin-1"):
+            route.fulfill(status=500, content_type="application/json", body='{"error": "disk full"}')
+        else:
+            route.continue_()
+    page.route("**/ui/api/documents/upload", failed_copy)
+    choose_rmdoc()
+    page.locator("dialog[open]").get_by_role("button", name="Replace").click()
+    page.wait_for_selector("text=the one in the cloud is unchanged", timeout=15000)
+    page.unroute("**/ui/api/documents/upload")
+    tree = page.evaluate("async () => await (await fetch('/ui/api/documents')).json()")
+    check([e["id"] for e in tree["Entries"] if e["name"] == "Typed in the browser"] == [nb] and not any(e["name"] == "Typed in the browser" for e in tree.get("Trash") or []),
+          "a replace whose upload fails leaves the old document where it was")
+    choose_rmdoc()
+    page.locator("dialog[open]").get_by_role("button", name="Replace").click()
+    # the page uploads the copy and then moves the old one: wait for both before leaving the page
+    for _ in range(60):
+        tree = page.request.get(base + "/ui/api/documents").json()
+        if any(e["id"] == nb for e in tree.get("Trash") or []) and any(e["name"] == "Typed in the browser" and e["id"] != nb for e in tree["Entries"]):
+            break
+        page.wait_for_timeout(250)
+    check(any(e["id"] == nb for e in tree.get("Trash") or []) and any(e["name"] == "Typed in the browser" and e["id"] != nb for e in tree["Entries"]),
+          "a replace uploads the new copy and moves the old document to the trash: %s" % {k: [(e.get("id", "")[:8], e.get("name")) for e in tree.get(k) or []] for k in ("Entries", "Trash")})
+    page.goto(base + "/trash")
+    row_action("Typed in the browser", "Delete forever")
+    page.locator("dialog").get_by_role("button", name="Delete forever").click()
+    page.wait_for_selector("text=The trash is empty", timeout=15000)
+    page.goto(base + "/documents")
+    page.wait_for_selector("tr:has-text('Typed in the browser')", timeout=15000)
     row_action("Typed in the browser", "Move to trash")
     page.wait_for_function("() => ![...document.querySelectorAll('tbody tr')].some(r => r.innerText.includes('Typed in the browser'))", timeout=15000)
     page.goto(base + "/trash")
@@ -1923,16 +1959,19 @@ with sync_playwright() as p:
 
     # refused on purpose above: a local folder from the web ui, a wrong Obsidian setup URI, a wrong Paprika password,
     # a tablet link to a public address and to an address where nothing answers, an action on a tablet that is not
-    # linked and an action the link does not have, Sync now on a tablet that is asleep and the updates switch on a
-    # tablet that does not answer
+    # linked and an action the link does not have, Sync now on a tablet that is asleep, the updates switch on a
+    # tablet that does not answer, an upload over a document of that name (409) and the replace whose copy is made to
+    # fail (500)
     linked = "/ui/api/tablets/"
-    unexpected = [b for b in bad if "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b and "400 " + base + "/ui/api/obsidian/connect" not in b and "400 " + base + "/ui/api/paprika/connect" not in b
+    upload = base + "/ui/api/documents/upload"
+    unexpected = [b for b in bad if b not in ("409 " + upload, "500 " + upload) and "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b and "400 " + base + "/ui/api/obsidian/connect" not in b and "400 " + base + "/ui/api/paprika/connect" not in b
                   and not (b.startswith(("400 ", "502 ")) and linked in b and b.endswith(("/probe", "/relink", "/tailscale")))
                   and not (b.startswith("404 ") and linked in b and "/actions/" in b)
                   and not (b.startswith("409 ") and "/ui/api/devices/" in b and b.endswith("/sync"))
                   and not (b.startswith("502 ") and linked in b and "/actions/updates-" in b)]
     check(not unexpected, "no failed requests: %s" % unexpected[:5])
-    errors = [e for e in errors if "status of 403" not in e and "status of 401" not in e and "status of 400" not in e and "status of 502" not in e and "status of 404" not in e and "status of 409" not in e]
+    errors = [e for e in errors if "status of 403" not in e and "status of 401" not in e and "status of 400" not in e and "status of 502" not in e and "status of 404" not in e
+              and "status of 409" not in e and "status of 500" not in e]
     check(not errors, "no script errors: %s" % errors[:5])
     browser.close()
 
