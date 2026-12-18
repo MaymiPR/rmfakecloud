@@ -1219,10 +1219,11 @@ with sync_playwright() as p:
     check(sheet.get_by_role("button", name="Upload").is_disabled() and "Read only here" in sheet.inner_text() and sheet.get_by_role("button", name="Delete").count() == 0, "outside /home/root it is read only, and says so")
     sheet.get_by_role("button", name="Close").click()
     page.unroute("**/ui/api/tablets/*/files**")
-    # OS: the slots read, the other one checked before the next boot can be switched to it, and an image installed
-    # into it; each change names what it does and asks first, and the request names it again
+    # OS, as reManager has it: the two slot cards, the other slot checked before it boots next, reMarkable's versions
+    # with one Install press that names every step it runs, one progress bar with Cancel until the tablet has the
+    # image, and Reboot as a press of its own; each change asks first, and the request names it again
     os_calls = []
-    slots = {"os": "3.29.1.0", "running": 3, "next": 3, "other": 2, "pending": False, "install": "none", "job": None, "bootable": [3], "switch": "supported"}
+    slots = {"os": "3.29.1.0", "running": 3, "next": 3, "other": 2, "pending": False, "install": "none", "job": None, "bootable": [3], "switch": "supported", "versions": {"3": "3.29.1.0"}}
     def answer_os(r):
         url = r.request.url
         os_calls.append((r.request.method, url))
@@ -1236,124 +1237,147 @@ with sync_playwright() as p:
                 {"version": "3.30.0.1", "size": 524288000, "older": False, "confirm": None},
                 {"version": "3.29.1.0", "size": 524288000, "older": False, "confirm": None},
                 {"version": "3.29.0.9", "size": 524288000, "older": True, "confirm": "3.29.0.9 chiappa images.example.com"}]}
-        elif url.endswith("/os/download"):
+        elif url.endswith("/os/install"):
             os_calls.append(("BODY", r.request.post_data))
-            slots["job"] = {"kind": "os-download", "done": 262144000, "total": 524288000, "ended": "", "error": ""}
+            slots["job"] = {"kind": "os-install", "done": 262144000, "total": 524288000, "ended": "", "error": "", "step": 1, "steps": 3, "step_name": "download", "cancellable": True}
             body = {"version": json.loads(r.request.post_data)["version"]}
-        elif url.endswith("/os/download/cancel"):
-            slots["job"] = dict(slots["job"], ended="cancelled")
+        elif url.endswith("/os/install/cancel"):
+            slots["job"] = dict(slots["job"], ended="cancelled", cancellable=False)
             body = {"cancelled": True}
-        elif url.endswith("/os/ready/install"):
-            os_calls.append(("BODY", r.request.post_data))
-            slots["ready"] = None
-            slots["install"] = "running"
-            body = {"version": json.loads(r.request.post_data)["version"]}
-        elif url.endswith("/os/ready"):
-            slots["ready"] = None
-            body = {"removed": True}
+        elif "/os/reboot" in url:
+            body = {"restarting": True}
         elif "/os/image" in url:
             slots["install"] = "running"
             body = {"version": "3.30.0.1"}
         elif url.endswith("/os/done"):
-            slots["install"] = "none"
+            # as the server does: the slot the install wrote, with the version it holds, is remembered
+            slots.update({"install": "none", "pending": True, "next": 2, "versions": {"2": "3.28.0.2", "3": "3.29.1.0"}})
             body = {"worked": True, "pending": True, "log": ["Software updated"]}
         else:
             body = slots
         r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
     page.route("**/ui/api/tablets/*/os**", answer_os)
+    # whether the installed mods fit a version, as Mods answers it: demo fits no 3.30
+    def answer_fit(r):
+        version = r.request.url.rsplit("/", 1)[1]
+        state = "none" if version == "3.30.0.1" else "works"
+        r.fulfill(status=200, content_type="application/json", body=json.dumps({"os": version, "now": "3.29.1.0", "rows": [{"name": "demo", "installed": "1.0", "state": state, "version": "", "why": ""}]}))
+    page.route("**/ui/api/mods/tablets/*/check-os/*", answer_fit)
+    # the rows show at once, saying the tablet is being read, while the first read waits
+    held = []
+    def answer_slow(r):
+        if held is not None and r.request.url.endswith("/os"):
+            held.append(r)
+            return
+        answer_os(r)
+    page.unroute("**/ui/api/tablets/*/os**")
+    page.route("**/ui/api/tablets/*/os**", answer_slow)
     page.reload()
     osgroup = folder("OS")
+    osgroup.get_by_text("Reading the tablet…").wait_for(timeout=15000)
+    waiting, held = held, None
+    for r in waiting:
+        answer_os(r)
     slotrow = lambda name: osgroup.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^%s$" % name)))
-    slotrow("Slots").get_by_text("Runs 3.29.1.0 from slot 3. The next restart boots the same.").wait_for(timeout=15000)
-    check(slotrow("Slots").get_by_role("button", name="Boot slot 2 next").count() == 0, "the other slot is booted only after it is checked")
-    slotrow("Slots").get_by_role("button", name="Check slot 2").click()
-    slotrow("Slots").get_by_text("Slot 2: 3.28.0.2, sound.").wait_for(timeout=15000)
-    check(slotrow("Slots").get_by_role("button", name="Boot slot 2 next").count() == 0, "a sound slot never seen running, nor installed here, is not offered for the next boot")
-    # a model whose bootloader the link does not know: said so, with no switch offered
+    card = lambda letter: slotrow("Slots").get_by_role("button", name=re.compile("^Slot %s:" % letter))
+    card("B").wait_for(timeout=15000)
+    check(card("B").get_attribute("aria-label") == "Slot B: 3.29.1.0, running, next boot" and card("B").is_disabled()
+          and card("A").get_attribute("aria-label") == "Slot A: version not read, standby" and card("A").is_enabled(),
+          "the cards name each slot's version and whether it runs, boots next or stands by; the one that boots next is not chosen")
+    # the other slot is checked first, and a sound slot never seen running, nor installed here, is not booted
+    card("A").click()
+    page.get_by_text("it was not seen running here").wait_for(timeout=15000)
+    check(any("/os/check/2" in u for m, u in os_calls) and not any("/os/switch/" in u for m, u in os_calls), "a slot not seen working is checked, then not switched to")
+    # a model whose bootloader the link does not know: said so, and no card is chosen
     slots["switch"] = "unsupported"
     page.reload()
-    slotrow("Slots").get_by_text("Switching slots is not supported on this model").wait_for(timeout=15000)
-    check(slotrow("Slots").get_by_role("button", name="Boot slot 3 next").count() == 0, "a model the link cannot check offers no switch, and says so")
+    slotrow("Slots").get_by_text("Switching slots is not supported on this model.").wait_for(timeout=15000)
+    check(card("A").is_disabled(), "a model the link cannot check offers no switch, and says so")
     slots["switch"] = "supported"
     slots["bootable"] = [2, 3]
     page.reload()
-    slotrow("Slots").get_by_role("button", name="Check slot 2").click()
-    slotrow("Slots").get_by_text("Slot 2: 3.28.0.2, sound.").wait_for(timeout=15000)
-    slotrow("Slots").get_by_role("button", name="Boot slot 2 next").click()
+    card("A").click()
+    page.locator("dialog[open]").get_by_role("button", name="Switch boot slot").wait_for(timeout=15000)
     confirm_text = page.locator("dialog[open]").inner_text()
     page.locator("dialog[open]").get_by_role("button", name="Switch boot slot").click()
-    page.get_by_text("Slot 2 boots at the next restart").wait_for(timeout=15000)
-    check("starts 3.28.0.2 from slot 2" in confirm_text and "Nothing restarts now" in confirm_text and any(u.endswith("/os/switch/2?confirmed=os-switch") for m, u in os_calls),
-          "Boot slot 2 next names the version, says nothing restarts, and is sent confirmed: %s" % os_calls)
-    slotrow("Slots").get_by_role("button", name="Boot slot 3 next").wait_for(timeout=15000)
-    check(slotrow("Install OS image").get_by_role("button", name="From a file").is_disabled(), "no install while another slot boots next")
+    page.get_by_text("Slot A boots at the next restart").wait_for(timeout=15000)
+    check("starts 3.28.0.2 from slot A" in confirm_text and "Nothing restarts now" in confirm_text and any(u.endswith("/os/switch/2?confirmed=os-switch") for m, u in os_calls),
+          "choosing slot A names its version, says nothing restarts, and is sent confirmed: %s" % os_calls)
+    # while a restart waits: Reboot is offered, the versions are not, and choosing the running slot undoes the switch
+    slotrow("Reboot to start slot A").wait_for(timeout=15000)
+    check(slotrow("OS versions").count() == 0 and card("B").is_enabled() and card("A").is_disabled(), "a waiting restart hides the versions and offers going back")
     slots["next"] = 3
     page.reload()
-    slotrow("Install OS image").get_by_role("button", name="From a file").wait_for(timeout=15000)
-    # From reMarkable: reMarkable's images for this model, listed by the server; a download is checked and kept ready,
-    # and sends nothing to the tablet
-    slotrow("Install OS image").get_by_role("button", name="From reMarkable").click()
-    listing = page.locator("dialog[open]")
-    listing.get_by_role("button", name=re.compile("^3.29.0.9")).wait_for(timeout=15000)
-    check("3.30.0.1 · Newest" in listing.inner_text() and "3.29.1.0 · Runs now" in listing.inner_text(), "the list marks the newest and the one that runs now: %s" % listing.inner_text())
-    # Cancel in the confirmation sends nothing and leaves the list open
-    listing.get_by_role("button", name=re.compile("^3.30.0.1")).click()
+    # reMarkable's versions, newest first, each with whether the installed mods fit it
+    versions = osgroup.locator(".os-versions")
+    versions.get_by_role("button", name=re.compile("^Install 3.29.0.9")).wait_for(timeout=15000)
+    check("Install anyway 3.30.0.1 · Newest" in versions.inner_text() and "Mods that do not fit it: demo" in versions.inner_text()
+          and "Install 3.29.1.0 · Runs now" in versions.inner_text() and "The installed mods fit it" in versions.inner_text()
+          and "Mods fit" in card("B").inner_text(),
+          "the list marks the newest, the one that runs now, and the mods that do not fit: %s" % versions.inner_text())
+    # one press names every step it runs, and the mods that do not fit; Cancel sends nothing
+    versions.get_by_role("button", name=re.compile("^Install anyway 3.30.0.1")).click()
+    first = page.locator("dialog[open]").last.inner_text()
+    check(page.locator("dialog[open]").last.get_by_role("button", name="Install anyway").count() == 1, "a version the mods do not fit is installed anyway, by that name")
     page.locator("dialog[open]").last.get_by_role("button", name="Cancel").click()
     page.wait_for_timeout(300)
-    check(not any(m == "BODY" for m, u in os_calls) and page.locator("dialog[open]").get_by_role("button", name=re.compile("^3.29.0.9")).count() == 1,
-          "Cancel sends nothing and keeps the list")
-    page.locator("dialog[open]").get_by_role("button", name=re.compile("^3.29.0.9")).click()
-    first = page.locator("dialog[open]").last.inner_text()
-    page.locator("dialog[open]").last.get_by_role("button", name="Download").click()
-    page.wait_for_timeout(500)
-    sent = [json.loads(u) for m, u in os_calls if m == "BODY"]
-    check("Downloads 3.29.0.9 (500 MB) from images.example.com" in first and "Nothing is sent to the tablet" in first
-          and sent == [{"version": "3.29.0.9", "confirmed": "os-download"}] and page.locator("dialog[open]").count() == 0,
-          "a download names its size and host, says nothing is sent, and closes the list: %s" % sent)
-    # the download says how far it is, and the owner can cancel it
-    slotrow("Install OS image").get_by_text("Downloading the image: 50% of 500 MB").wait_for(timeout=15000)
-    slotrow("Install OS image").get_by_role("button", name="Cancel download").click()
-    slotrow("Install OS image").get_by_role("button", name="Cancel download").wait_for(state="detached", timeout=15000)
-    check(any(m == "POST" and u.endswith("/os/download/cancel") for m, u in os_calls), "Cancel download stops it: %s" % os_calls)
-    # a ready image is installed by its own press, an older one confirmed again by the server's words; Remove drops it
-    slots["job"] = {"kind": "os-download", "done": 524288000, "total": 524288000, "ended": "ready", "error": ""}
-    slots["ready"] = {"version": "3.29.0.9", "size": 524288000, "older": True, "confirm": "3.29.0.9 chiappa images.example.com"}
-    page.reload()
-    slotrow("Install OS image").get_by_text("3.29.0.9 (500 MB) is downloaded from reMarkable and checked").wait_for(timeout=15000)
-    slotrow("Install OS image").get_by_role("button", name="Install 3.29.0.9").click()
-    first = page.locator("dialog[open]").last.inner_text()
-    page.locator("dialog[open]").last.get_by_role("button", name="Install into slot 2").click()
+    check(all(w in first for w in ["One press runs these steps", "downloads 3.30.0.1 (500 MB) from images.example.com", "reMarkable's checksum", "writes slot A", "Cancel works during steps 1 to 3", "Nothing switches or restarts by itself", "Not every installed mod fits 3.30.0.1: demo"])
+          and not any(m == "BODY" for m, u in os_calls), "the confirmation names every step and sends nothing when cancelled: %s" % first)
+    # an older version is confirmed again, by the server's words
+    versions.get_by_role("button", name=re.compile("^Install 3.29.0.9")).click()
+    page.locator("dialog[open]").last.get_by_role("button", name="Install", exact=True).click()
     second = page.locator("dialog[open]").last.inner_text()
     page.locator("dialog[open]").last.get_by_role("button", name="Install the older version").click()
     page.wait_for_timeout(500)
-    sent = [json.loads(u) for m, u in os_calls if m == "BODY"][1:]
-    check("Writes the downloaded 3.29.0.9 (500 MB) into slot 2" in first and "an older version" in second
-          and sent == [{"version": "3.29.0.9", "confirm": "3.29.0.9 chiappa images.example.com", "confirmed": "os-install"}],
-          "Install of the ready image is its own press, confirmed again when older: %s" % sent)
-    slots.update({"install": "none", "job": None, "ready": {"version": "3.30.0.1", "size": 524288000, "older": False, "confirm": None}})
+    sent = [json.loads(u) for m, u in os_calls if m == "BODY"]
+    check("an older version" in second and sent == [{"version": "3.29.0.9", "confirm": "3.29.0.9 chiappa images.example.com", "confirmed": "os-install"}],
+          "an older version is confirmed again, and the press is sent with its words: %s" % sent)
+    # one bar: the download is its first half; Cancel stops it
+    slotrow("Installing into slot A").get_by_text("Step 1 of 3: downloading from reMarkable, 50% of 500 MB").wait_for(timeout=15000)
+    slotrow("Installing into slot A").get_by_role("button", name="Cancel").click()
+    slotrow("OS versions").get_by_text("The last install was cancelled before the tablet had the image.").wait_for(timeout=15000)
+    check(any(m == "POST" and u.endswith("/os/install/cancel") for m, u in os_calls), "Cancel stops it: %s" % os_calls)
+    # once the tablet has the whole image, nothing stops it
+    slots["job"] = {"kind": "os-install", "done": 524288000, "total": 524288000, "ended": "", "error": "", "step": 2, "steps": 3, "step_name": "send", "cancellable": False}
     page.reload()
-    slotrow("Install OS image").get_by_role("button", name="Remove").click()
-    slotrow("Install OS image").get_by_role("button", name="Remove").wait_for(state="detached", timeout=15000)
-    check(any(m == "DELETE" and u.endswith("/os/ready") for m, u in os_calls), "Remove drops the ready image")
+    slotrow("Installing into slot A").get_by_text("Step 2 of 3: sending to the tablet, 100% of 500 MB").wait_for(timeout=15000)
+    check(slotrow("Installing into slot A").get_by_role("button", name="Cancel").count() == 0, "no Cancel once the tablet has the image")
+    slots.update({"job": dict(slots["job"], ended="started"), "install": "running"})
+    page.reload()
+    slotrow("Installing into slot A").get_by_text("Step 3 of 3: the tablet's updater writes slot A.").wait_for(timeout=15000)
+    # ended: read once, then Reboot to finish the install, a press of its own
+    slots["install"] = "done"
+    page.get_by_text("Installed into slot A. Reboot to finish the install.").wait_for(timeout=15000)
+    slots["job"] = None
+    slotrow("Reboot to finish the install").get_by_role("button", name="Reboot").click()
+    # the confirmation's text, once its dialog shows it whole
+    page.locator("dialog[open] .sheet-text").last.wait_for(timeout=15000)
+    reboot_text = page.locator("dialog[open]").last.inner_text()
+    page.locator("dialog[open]").last.get_by_role("button", name="Reboot").click()
+    page.wait_for_timeout(500)
+    check(any(u.endswith("/os/done") for m, u in os_calls) and "checks slot A once more" in reboot_text and "boots 3.28.0.2 from slot A" in reboot_text and "switches back to slot B" in reboot_text and any(m == "POST" and u.endswith("/os/reboot/2?confirmed=os-reboot") for m, u in os_calls),
+          "an install that ended is read once, and Reboot asks first and is sent confirmed: %s" % reboot_text)
+    # From a file: the same steps from the send on
+    slots.update({"pending": False, "next": 3, "install": "none", "job": None})
+    page.reload()
+    slotrow("OS versions").get_by_role("button", name="From a file").wait_for(timeout=15000)
     osgroup.get_by_label("OS image").set_input_files({"name": "update.swu", "mimeType": "application/octet-stream", "buffer": b"x"})
     page.get_by_text("is not a reMarkable image").wait_for(timeout=15000)
     # an image older than the running one is asked for a second time, on its own, and sent only then
     osgroup.get_by_label("OS image").set_input_files({"name": "remarkable-production-image-3.29.0.9-chiappa-public.swu", "mimeType": "application/octet-stream", "buffer": b"image"})
-    page.locator("dialog[open]").get_by_role("button", name="Install into slot 2").click()
+    page.locator("dialog[open]").get_by_role("button", name="Install into slot A").click()
     older_text = page.locator("dialog[open]").last.inner_text()
     page.locator("dialog[open]").last.get_by_role("button", name="Cancel").click()
     check("Install an older version?" in older_text and "older than 3.29.1.0" in older_text and not any(m == "PUT" for m, u in os_calls),
           "an older image is asked for again on its own, and not sent when declined: %s" % older_text)
     osgroup.get_by_label("OS image").set_input_files({"name": "remarkable-production-image-3.30.0.1-chiappa-public.swu", "mimeType": "application/octet-stream", "buffer": b"image"})
     confirm_text = page.locator("dialog[open]").inner_text()
-    page.locator("dialog[open]").get_by_role("button", name="Install into slot 2").click()
-    slotrow("Install OS image").get_by_text("Installing into slot 2.").wait_for(timeout=15000)
-    check("Install 3.30.0.1 into slot 2?" in confirm_text and "cannot be stopped" in confirm_text and "cannot be undone here" in confirm_text and "link the tablet again" in confirm_text and "downgrade" not in "".join(u for m, u in os_calls) and any(m == "PUT" and "/os/image?name=remarkable-production-image-3.30.0.1-chiappa-public.swu&confirmed=os-install" in u for m, u in os_calls),
+    page.locator("dialog[open]").get_by_role("button", name="Install into slot A").click()
+    slotrow("Installing into slot A").wait_for(timeout=15000)
+    check("Install 3.30.0.1 into slot A?" in confirm_text and "cannot be stopped once it writes" in confirm_text and "link the tablet again" in confirm_text and "downgrade" not in "".join(u for m, u in os_calls) and any(m == "PUT" and "/os/image?name=remarkable-production-image-3.30.0.1-chiappa-public.swu&confirmed=os-install" in u for m, u in os_calls),
           "an image is installed only once confirmed, with its version and that it cannot be stopped: %s" % os_calls)
-    slots["install"] = "done"
-    page.get_by_text("Installed. Slot 2 boots at the next restart.").wait_for(timeout=15000)
-    check(any(u.endswith("/os/done") for m, u in os_calls), "an install that ended is read once")
     page.unroute("**/ui/api/tablets/*/os**")
+    page.unroute("**/ui/api/mods/tablets/*/check-os/*")
     # Over Tailscale: asked first, saying what it starts; then the server says the address it reaches
     tailnet_calls = []
     def answer_tailnet(r):
