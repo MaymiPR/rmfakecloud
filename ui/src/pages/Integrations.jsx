@@ -23,7 +23,7 @@ const providers = {
   ics: "Calendar (ICS)",
   obsidian: "Obsidian vault",
   paprika: "Paprika (pantry and groceries)",
-  mods: "Package manager (tablet mods)",
+  mods: "Mods (for the tablet)",
 };
 
 // set up once per account, with a page of their own instead of a name and an Edit button
@@ -196,7 +196,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, onRemove, tak
     if (p === "obsidian") return connectObsidian();
     if (p === "paprika") return connectPaprika();
     if (p === "mods") return addMods();
-    if (!form.name.trim()) return setError("Give the integration a name. It is shown on the tablet.");
+    if (!form.name.trim()) return setError("Give the connection a name. It is shown on the tablet.");
     try {
       if (editing) await apiService.updateintegration({ id: integration.ID, ...form });
       else await apiService.createintegration(form);
@@ -254,7 +254,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, onRemove, tak
     setBusy(true);
     try {
       await apiService.modsAdd();
-      toast.success("The package manager is added.");
+      toast.success("Mods are added.");
       onClose();
       history.push("/mods");
     } catch (e) {
@@ -264,7 +264,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, onRemove, tak
   };
   // off to the provider's sign-in; it sends the browser back to the integrations page
   const connect = async () => {
-    if (!form.name.trim()) return setError("Give the integration a name. It is shown on the tablet.");
+    if (!form.name.trim()) return setError("Give the connection a name. It is shown on the tablet.");
     setBusy(true);
     try {
       const { url } = await apiService.startOAuth(p, { name: form.name.trim(), origin: window.location.origin, integration: editing ? integration.ID : "" });
@@ -276,7 +276,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, onRemove, tak
   };
   const onSubmit = p === "obsidian" ? connectObsidian : p === "paprika" ? connectPaprika : p === "mods" ? addMods : isCloud && !editing ? connect : save;
   return (
-    <Dialog title={editing ? `Edit "${integration.Name}"` : "Add an integration"} onClose={onClose} onSubmit={onSubmit}
+    <Dialog title={editing ? `Edit "${integration.Name}"` : "Add a connection"} onClose={onClose} onSubmit={onSubmit}
       footer={<>
         {editing && <button type="button" className="btn danger" style={{ marginRight: "auto" }} onClick={onRemove}>Remove</button>}
         <button type="button" className="btn" onClick={onClose}>Cancel</button>
@@ -287,10 +287,10 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, onRemove, tak
           : p === "paprika"
             ? <button type="submit" className="btn primary" disabled={busy}>{busy ? "Signing in..." : "Connect Paprika"}</button>
           : p === "mods"
-            ? <button type="submit" className="btn primary" disabled={busy}>Add the package manager</button>
+            ? <button type="submit" className="btn primary" disabled={busy}>Add mods</button>
           : isCloud && !editing
             ? <button type="submit" className="btn primary" disabled={busy || !ready[p]}>Connect {providers[p]}</button>
-            : <button type="submit" className="btn primary">{editing ? "Save changes" : "Add integration"}</button>}
+            : <button type="submit" className="btn primary">{editing ? "Save changes" : "Add a connection"}</button>}
       </>}>
       {error && <div className="notice error" role="alert">{error}</div>}
       {editing && isCloud ? (
@@ -307,7 +307,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, onRemove, tak
       {!own.includes(p) && text("name", "Name")}
       {p === "obsidian" && <ObsidianFields form={form} set={set} />}
       {p === "paprika" && <PaprikaFields form={form} set={set} />}
-      {p === "mods" && <p className="muted">Installs, upgrades and removes Vellum's mods on a linked tablet. This server reads Vellum's package list; nothing about your tablets is sent.</p>}
+      {p === "mods" && <p className="muted">Installs, upgrades and removes Vellum's mods on a linked tablet. This server reads Vellum's mod list; nothing about your tablets is sent.</p>}
       {p === "ics" && text("address", "Calendar address", { placeholder: "https://example.com/calendar.ics" })}
       {(p === "webdav" || p === "ftp") && text("address", "Server address", { placeholder: p === "ftp" ? "ftp.example.com:21" : "https://example.com/dav" })}
       {(p === "webdav" || p === "ftp") && text("username", "User name", { autoComplete: "off" })}
@@ -377,7 +377,7 @@ export default function Integrations() {
     apiService.listintegration().then((l) => {
       setList(l || []);
       (l || []).filter((i) => i.Provider === "smb").forEach((i) => checkNas(i.ID));
-    }).catch((e) => toast.error(`Could not load the integrations: ${reason(e)}`));
+    }).catch((e) => toast.error(`Could not load the connections: ${reason(e)}`));
   }, [checkNas]);
   useEffect(load, [load]);
   const loadObsidian = useCallback(() => {
@@ -423,15 +423,15 @@ export default function Integrations() {
     <div className="page">
       <div className="page-head">
         <div>
-          <h1>Integrations</h1>
+          <h1>Connections</h1>
           <p>Storage, messaging and calendars for your tablet, and Obsidian and Paprika.</p>
         </div>
         <div className="actions">
-          <button className="btn primary" onClick={() => setDialog({})}><Icon name="plus" />Add integration</button>
+          <button className="btn primary" onClick={() => setDialog({})}><Icon name="plus" />Add a connection</button>
         </div>
       </div>
       {list && list.length === 0 && !obsidian?.connected && !paprika?.connected && !mods?.added && (
-        <div className="empty"><strong>No integrations yet</strong>Add one and it shows up in the tablet's menu.</div>
+        <div className="empty"><strong>No connections yet</strong>Add one and it shows up in the tablet's menu.</div>
       )}
       {list && (list.length > 0 || obsidian?.connected || paprika?.connected || mods?.added) && (
         <table className="ruled">
@@ -446,7 +446,7 @@ export default function Integrations() {
                 state={paprikaState(paprika)} updates={waiting.paprika} onOpen={() => history.push("/connections/paprika")} />
             )}
             {mods?.added && (
-              <IntegrationRow className="mods-open" to="/mods" icon="folder" name="Package manager" kind="Vellum's mods for the linked tablets"
+              <IntegrationRow className="mods-open" to="/mods" icon="folder" name="Mods" kind="Vellum's mods for the linked tablets"
                 state={modsState(mods)} updates={mods.tablets.reduce((n, t) => n + t.upgrades, 0)} onOpen={() => history.push("/mods")} />
             )}
             {list.filter((i) => i.Provider !== "obsidianfiles").map((i) => (

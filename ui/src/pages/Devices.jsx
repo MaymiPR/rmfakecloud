@@ -330,8 +330,8 @@ function PairDialog({ link, onClose, onLinks }) {
 
 // The cloud proxy again, after a software update undid it.
 async function reapplyProxy(id, replace, done) {
-  if (!replace && !await confirm({ title: "Re-apply the cloud proxy?", text: SYSTEM, action: "Re-apply and restart" })) return;
-  toast.info("Re-applying, this takes a minute");
+  if (!replace && !await confirm({ title: "Reconnect the cloud proxy?", text: SYSTEM, action: "Reconnect and restart" })) return;
+  toast.info("Reconnecting, this takes a minute");
   apiService.runTabletAction(id, "reapply", replace)
     .then(() => toast.success("The cloud proxy is set up again"))
     .catch((e) => toast.error(e.message))
@@ -406,8 +406,8 @@ function UnpairedPage({ link, onLinks, onPair }) {
 // manager's. `client`: the piece's config.qml, which Repair writes again; `remove`: the action that takes it off.
 const OPTIONAL = [
   { field: "tripletap", name: "Triple-tap", action: "install-tripletap", desc: "Brings the mods back after a restart: press the power button three times.", rust: "xovi-tripletap repair" },
-  { field: "obsidian", name: "Send to vault", action: "install-obsidian", client: "rmobsidian", desc: "The Obsidian entry in a document's menu. Needs the Obsidian integration.", tried: true },
-  { field: "paprika", name: "rMPaprika app", action: "install-paprika", client: "rmpaprika", desc: "Recipes, pantry and groceries from Paprika. Needs the Paprika integration.", tried: true },
+  { field: "obsidian", name: "Send to vault", action: "install-obsidian", client: "rmobsidian", desc: "The Obsidian entry in a document's menu. Needs the Obsidian connection.", tried: true },
+  { field: "paprika", name: "rMPaprika app", action: "install-paprika", client: "rmpaprika", desc: "Recipes, pantry and groceries from Paprika. Needs the Paprika connection.", tried: true },
   { field: "converter", name: "Convert", action: "install-converter", remove: "remove-converter", desc: "Turns a PDF into a notebook, and back, from a document's More menu.", tried: true },
 ];
 
@@ -502,7 +502,7 @@ const linkMark = (link) => ({
 
 // A piece the owner's Rust tool does on the tablet: shown at its own version, never replaced with the original from
 // here; after an OS update its own repair command puts its system files back.
-const rustTool = (piece, repair) => !piece?.tool ? "" : `By ${piece.tool}.${piece.repair ? ` An OS update took its system files: run ${repair} on the tablet.` : ""}`;
+const rustTool = (piece, repair) => !piece?.tool ? "" : `By ${piece.tool}.${piece.repair ? ` A software update took its system files: run ${repair} on the tablet.` : ""}`;
 
 const asSummary = (rows) => rows.map((r) => [r.tone, r.word, r.name, r.brief]);
 
@@ -535,7 +535,7 @@ function DeviceRow({ device, updates, onOpen }) {
 export const SECTIONS = {
   cloud: { name: "Cloud", icon: "sync", desc: "Sync, patches, repairs" },
   interface: { name: "Interface", icon: "screen", desc: "The reMarkable UI and its mods" },
-  os: { name: "OS", icon: "tablet", desc: "Updates and boot slots" },
+  os: { name: "Software", icon: "tablet", desc: "Updates and your way back" },
   tools: { name: "Tools", icon: "gear", desc: "Settings, files" },
   manage: { name: "Manage", icon: "user", desc: "Rename, unlink, unpair" },
 };
@@ -556,7 +556,7 @@ function CheckOs({ device, now, onClose }) {
       .finally(() => setWorking(false));
   };
   return (
-    <Dialog title="Check OS" onClose={onClose} onSubmit={check}
+    <Dialog title="Check software" onClose={onClose} onSubmit={check}
       footer={<><button type="button" className="btn" onClick={onClose}>Close</button>
         <button type="submit" className="btn primary" disabled={!version.trim() || working}>Check</button></>}>
       <label className="field">
@@ -603,7 +603,7 @@ function UninstallVellum({ onClose, onUninstall }) {
       <Options label="What goes" stacked value={all ? "all" : "keep"} order={["keep", "all"]} onChange={(v) => setAll(v === "all")}
         options={{
           keep: <span className="ob-row-text"><strong>Keep the mods</strong><small>Only Vellum goes. The mods stay and keep working.</small></span>,
-          all: <span className="ob-row-text"><strong>Remove the mods too</strong><small>Vellum and every package it installed, xovi and AppLoad among them.</small></span>,
+          all: <span className="ob-row-text"><strong>Remove the mods too</strong><small>Vellum and every mod it installed, xovi and AppLoad among them.</small></span>,
         }} />
     </Dialog>
   );
@@ -715,7 +715,7 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
   const debugXovi = () => runTool("xovi-debug",
     { title: "Start with xovi's debug output?", text: "The interface runs 30 seconds in debug mode, then restarts with the mods.", action: "Start debug" }, "xovi debug");
   const reenable = () => runTool("vellum-reenable",
-    { title: "Re-enable the system partition mods?", text: "After an OS update: puts back what the mods keep on the system partition.", action: "Re-enable" }, "System partition mods");
+    { title: "Re-enable the system partition mods?", text: "After a software update: puts back what the mods keep on the system partition.", action: "Re-enable" }, "System partition mods");
   // the sleep screen: a PNG the owner picks, or the tablet's own again
   const setSleepScreen = async (file) => {
     if (!file) return;
@@ -787,12 +787,12 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
     const steps = [
       left.includes("patches") && "reinstalls the patches (the Home cloud page and pairing)",
       vellum && "re-enables the system partition mods (Vellum's packages, such as Tailscale)",
-      left.includes("proxy") && "re-applies the cloud proxy: /etc/hosts, its service and certificates",
+      left.includes("proxy") && "reconnects the cloud proxy: /etc/hosts, its service and certificates",
       "restarts the interface",
     ].filter(Boolean);
-    const title = slotOnly ? `Reconnect in slot ${slotLetter(changed.slot)}?` : `Re-apply after the update to ${changed.to}?`;
-    if (!await confirm({ title, text: `The tablet ${steps.join(", then ")}. The screen goes blank for a moment.`, action: slotOnly ? "Reconnect" : "Re-apply" })) return;
-    toast.info(slotOnly ? "Reconnecting, this takes a minute" : "Re-applying, this takes a minute");
+    const title = slotOnly ? `Reconnect in slot ${slotLetter(changed.slot)}?` : `Reconnect after the update to ${changed.to}?`;
+    if (!await confirm({ title, text: `The tablet ${steps.join(", then ")}. The screen goes blank for a moment.`, action: "Reconnect" })) return;
+    toast.info("Reconnecting, this takes a minute");
     try {
       if (left.includes("patches")) await tabletWork(apiService.runTabletAction(device.id, "install-patches", true));
       if (vellum) await tabletWork(apiService.runTabletAction(device.id, "vellum-reenable"));
@@ -974,8 +974,8 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
                 <button className="btn" disabled={busy || !link.current} onClick={redoAfterUpdate}>Reconnect</button>
               </StateRow>
             ) : (
-            <StateRow name={`Software changed to ${changed.to}`} desc={`From ${changed.from}. Re-apply the cloud connection and patches: an update undoes them.`} tone="warn" word="Re-apply">
-              <button className="btn" disabled={busy || !link.current} onClick={redoAfterUpdate}>Re-apply</button>
+            <StateRow name={`Software changed to ${changed.to}`} desc={`From ${changed.from}. Reconnect to put the cloud connection and patches back: an update undoes them.`} tone="warn" word="Reconnect">
+              <button className="btn" disabled={busy || !link.current} onClick={redoAfterUpdate}>Reconnect</button>
             </StateRow>
             )}
           </Group>
@@ -985,8 +985,8 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
             untested={link.tested === false && link.anyway ? link.version : undefined} tried={link.tries?.patches}
             extra={[link.pieces?.patches?.state === "current" ? "Reinstall reapplies the Home cloud patches only." : "", link.tested === false ? misfit(link) : ""].filter(Boolean).join(" ")} config={configs.homecloud} onRepair={link.current ? () => repair("homecloud", "the Home cloud page") : undefined}
             onRun={link.current && (link.tested !== false || link.anyway) ? installPatches : undefined} />
-          <PieceRow name="Cloud proxy" piece={link.pieces?.proxy} desc="Set it up again after a software update." button="Re-apply" busy={busy}
-            current="Re-apply" extra={rustTool(link.pieces?.proxy, "rmfakecloud-proxy repair")}
+          <PieceRow name="Cloud proxy" piece={link.pieces?.proxy} desc="Set it up again after a software update." button="Reconnect" busy={busy}
+            current="Reconnect" extra={rustTool(link.pieces?.proxy, "rmfakecloud-proxy repair")}
             onRun={link.current && !link.pieces?.proxy?.tool ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
         </Group>
       </>
@@ -1011,7 +1011,7 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
           </StateRow>
         )}
       </Group>
-      <Group heading="Optional pieces">
+      <Group heading="Extras">
         {link.current && updatable.length > 0 && link.tested !== false && (
           <StateRow name="Update all" desc={updatable.map((p) => p.name).join(", ")}>
             <button className="btn" disabled={busy} onClick={updateAll}>Update all</button>
@@ -1070,12 +1070,12 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
           <button className="btn" disabled={busy || !link.current} onClick={() => setBrowsing(true)}>Open</button>
         </StateRow>
         {link.system?.vellum === "yes" && (
-          <StateRow name="Check OS" desc="Before an update: which mods work on it.">
+          <StateRow name="Check software" desc="Before an update: which mods work on it.">
             <button className="btn" onClick={() => setCheckingOs(true)}>Check</button>
           </StateRow>
         )}
         {link.current && link.system?.vellum === "yes" && (
-          <StateRow name="System partition mods" desc="After an OS update, sets them up again.">
+          <StateRow name="System partition mods" desc="After a software update, sets them up again.">
             <button className="btn" disabled={busy} onClick={reenable}>Re-enable</button>
           </StateRow>
         )}
@@ -1085,7 +1085,7 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
           </StateRow>
         )}
         {link.current && link.system?.vellum === "yes" && (
-          <StateRow name="Vellum" desc="The package manager the mods come from.">
+          <StateRow name="Vellum" desc="Where the mods come from.">
             <button className="btn danger" disabled={busy} onClick={() => setUninstalling(true)}>Uninstall</button>
           </StateRow>
         )}

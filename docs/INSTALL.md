@@ -101,9 +101,9 @@ docker compose logs rmfakecloud | grep "setup code"
 
 [`docker compose logs`](https://docs.docker.com/reference/cli/docker/compose/logs/) prints the service's log. The
 code works once: after the first account, the page signs in.
-That account administers the server. Every other account is added under **Users and server**.
+That account administers the server. Every other account is added under **Settings**, **Users and server**.
 
-**Check:** the sidebar shows **Users and server**.
+**Check:** **Settings** shows **Users and server**.
 
 ## Step 5 `[reMarkable]` Send the cloud traffic to your server
 
@@ -130,11 +130,11 @@ the installer changes.
 
 ## Step 6 `[reMarkable]` Pair the reMarkable
 
-1. In the web ui on the `[computer]`, open **Devices**. It shows a one-time code of eight letters.
+1. In the web ui on the `[computer]`, open **Settings**, **Devices and apps**. It shows a one-time code of eight letters.
 2. On the reMarkable, open **Settings**, then **Account** (on older software: **General**, then **Account**), choose
    to pair or connect, and type the code.
 
-**Check:** **Devices** lists the reMarkable with a green dot before its name; its page says **Connected now**.
+**Check:** **Devices and apps** lists the reMarkable with a green dot before its name; its page says **Connected now**.
 
 ## Page templates
 
@@ -149,15 +149,15 @@ scp 'root@10.11.99.1:/usr/share/remarkable/templates/*.template' .
 ```
 
 [`scp`](https://man.openbsd.org/scp) copies the files over SSH; `10.11.99.1` is the reMarkable's address over USB.
-With the [tablet link](remarkable/tablet-link.md), **Users and server**, **Fonts and templates**, **From a tablet** does the same from the web ui.
-Then, in the web ui, open **Users and server**, **Fonts and templates**, choose **Add templates** and pick every file it
+With the [tablet link](remarkable/tablet-link.md), **Settings**, **Users and server**, **Fonts and templates**, **From a tablet** does the same from the web ui.
+Then, in the web ui, open **Settings**, **Users and server**, **Fonts and templates**, choose **Add templates** and pick every file it
 copied. The tab shows the templates and the fonts as two folders, each opening to its whole list sorted by name. They
 are kept in the `templates` folder of the data folder, and they are reMarkable's: keep them to yourself.
 
 ## Fonts
 
 Typed text in PDFs is set in free fonts that come with the server. The server's owner may add their own copies of the
-reMarkable's fonts as `.ttf`, `.otf` or `.ttc` files in the web ui, under **Users and server**, **Fonts and templates**: typed text
+reMarkable's fonts as `.ttf`, `.otf` or `.ttc` files in the web ui, under **Settings**, **Users and server**, **Fonts and templates**: typed text
 is then set in them, and so are the PDFs of notes sent from an Obsidian vault. The tab says which face each file sets,
 refuses a font that is none of the faces typed text uses, and removes a file; the change holds from the next PDF on.
 With the [tablet link](remarkable/tablet-link.md), **From a tablet** in the same tab fetches them from the tablet
@@ -197,8 +197,8 @@ docker compose pull && docker compose up -d
 restarts the server with it. `latest` is the newest build of `main` that passed every test. To stay on a release,
 replace `latest` in `compose.yml` with its version.
 
-The server says when there is something to update: **Users and server**, **Updates** shows the version that runs, a
-newer one when there is one with these two commands and **Copy**, and **Check for updates**; the sidebar shows one
+The server says when there is something to update: **Settings**, **Users and server**, **Updates** shows the version that runs, a
+newer one when there is one with these two commands and **Copy**, and **Check for updates**; the top bar shows one
 line under the version until it is installed. A release image looks for a newer release, a `latest` image also for a
 newer commit on `main`. With **Check automatically** on (the default) it checks about once a day. It reads two
 public pages of this repository (where its latest release redirects to, and the branch heads git lists), sends

@@ -288,7 +288,7 @@ export default function Obsidian() {
   const act = (a, done) => run(apiService.obsidianAction(a), done || ((r) => r.message || "Done"));
 
   if (o === null) return <div className="page"><span className="spinner" /></div>;
-  if (!o.connected) return <NotConnected title="Obsidian" heading="No vault connected" text="Connect your Obsidian vault in Integrations: Add integration, then Obsidian vault." />;
+  if (!o.connected) return <NotConnected title="Obsidian" heading="No vault connected" text="Connect your Obsidian vault in Connections: Add a connection, then Obsidian vault." />;
   const s = o.settings;
   const st = o.status && o.status.version ? o.status : null;
   const explicitOf = (kind) => Object.fromEntries((o.folders?.[kind] || []).filter((r) => r.own).map((r) => [r.path, r.on]));
