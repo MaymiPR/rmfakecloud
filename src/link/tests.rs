@@ -1319,10 +1319,19 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     // the masks of a run still going stay: the same pid, in this boot, started at the same time
     std::fs::create_dir_all(at("proc/sys/kernel/random")).unwrap();
     std::fs::write(at("proc/sys/kernel/random/boot_id"), "boot-1\n").unwrap();
-    let going = Command::new("sh").args(["-c", "sleep 60 >/dev/null 2>&1 & echo $!"]).output().unwrap();
-    let pid = String::from_utf8_lossy(&going.stdout).trim().to_string();
-    let started = Command::new("sh").args(["-c", &format!("sed 's/.*) //' /proc/{pid}/stat | cut -d' ' -f20")]).output().unwrap();
-    let started = String::from_utf8_lossy(&started.stdout).trim().to_string();
+    // a shell that notes its own pid and start time, as the dispatcher's me() does, and goes on: not a process left
+    // behind by a shell's `&` (BusyBox's sh gave $! of one whose /proc entry was gone by the time it was read)
+    let noted = at("going");
+    let mut going = Command::new("sh")
+        .arg("-c")
+        .arg(format!("echo \"$$ $(sed 's/.*) //' /proc/$$/stat | cut -d' ' -f20)\" > \"{}\"; sleep 60; true", noted.display()))
+        .spawn()
+        .unwrap();
+    while std::fs::read_to_string(&noted).map_or(true, |s| s.trim().split(' ').count() < 2) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let said = std::fs::read_to_string(&noted).unwrap();
+    let (pid, started) = said.trim().split_once(' ').map(|(p, s)| (p.to_string(), s.to_string())).unwrap();
     assert!(!started.is_empty());
     let run_note = format!("{pid} boot-1 {started}\n");
     std::fs::write(at("run/homecloud-link.guard"), &run_note).unwrap();
@@ -1348,7 +1357,8 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert!(!at("run/homecloud-link.lock").exists(), "let go at the end");
     let strays: Vec<_> = std::fs::read_dir(at("run")).unwrap().filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("homecloud-link.lock.")).collect();
     assert!(strays.is_empty(), "the fresh lock was renamed onto the stale one: {strays:?}");
-    let _ = Command::new("sh").args(["-c", &format!("kill {pid}")]).output();
+    let _ = going.kill();
+    let _ = going.wait();
     // a run ended by a signal while the interface is stopped (a dropped link is PIPE) starts it again, lifts the
     // masks and lets the lock go
     for signal in ["TERM", "PIPE", "HUP"] {
