@@ -34,7 +34,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=52
+dispatcher=59
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -406,7 +406,7 @@ case $action in
         case $want in *[!0-9a-f]*) echo "homecloud-link: not a sha256" >&2; exit 2 ;; esac
         ;;
 esac
-# the exact form of the words of the actions from dispatcher 52, checked before the lock and before anything put back
+# the exact form of the words of the actions from dispatcher 59, checked before the lock and before anything put back
 case $action in
     sleep-screen)
         # reset, or the picture's sha256
@@ -667,6 +667,15 @@ case $action in
         # entry, which the Home cloud patch draws itself now
         case $arg in
             rmobsidian/archive-cloud.svg | rmobsidian/archive-server.svg) rm -f "/home/root/.config/$arg" ;;
+            # rMPaprika's AppLoad copy, where its own sidebar entry opens the app (3.29.1 and later): moved aside
+            # into the backup folder, the one copy before it replaced, so it can be put back by hand
+            rmpaprika/appload)
+                if [ -d "$appload/rmpaprika" ]; then
+                    mkdir -p /home/root/.homecloud/backup
+                    rm -rf /home/root/.homecloud/backup/appload-rmpaprika
+                    mv "$appload/rmpaprika" /home/root/.homecloud/backup/appload-rmpaprika
+                fi
+                ;;
             *) echo "homecloud-link: not a file the link removes" >&2; exit 2 ;;
         esac
         echo "homecloud-link removed $arg"
@@ -798,7 +807,7 @@ HOOK
         hooked=no
         [ -f "$hook" ] && hooked=yes
         address=$(tailnet)
-        # whether Tailscale SSH itself answers port 22 on the tailnet, from Tailscale's own settings (from dispatcher 52)
+        # whether Tailscale SSH itself answers port 22 on the tailnet, from Tailscale's own settings (from dispatcher 59)
         tssh=unknown
         if command -v tailscale >/dev/null 2>&1 && prefs=$(timeout 10 tailscale debug prefs 2>/dev/null); then
             tssh=no
@@ -1524,7 +1533,7 @@ HOOK
     vellum-add | vellum-del | vellum-upgrade | vellum-reenable | vellum-uninstall)
         # one Vellum action on one package, or upgrade all; Vellum's own output passes through, and the last line
         # says its exit code. A recipe's hooks may stop and start the interface, so it runs under the guard, and the
-        # interface is started again when it is down at the end. From dispatcher 52 also: the system partition's mods
+        # interface is started again when it is down at the end. From dispatcher 59 also: the system partition's mods
         # set up again after an OS update (vellum-reenable, then its status), and Vellum taken off, with its packages
         # (vellum-uninstall all) or keeping them (keep); their words were checked before the lock.
         case $action in
