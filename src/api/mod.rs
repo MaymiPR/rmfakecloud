@@ -639,7 +639,8 @@ async fn per_proxied_client(State(app): State<S>, req: axum::extract::Request, n
     if !app.cfg.is_trusted_proxy(peer.ip()) {
         return next.run(req).await;
     }
-    let client: std::net::IpAddr = ui::client_ip(&app, &peer, req.headers()).parse().unwrap_or(peer.ip());
+    // an IPv6 client counts by its /64, as on the listener
+    let client = crate::listen::address_key(ui::client_ip(&app, &peer, req.headers()).parse().unwrap_or(peer.ip()));
     {
         let mut open = app.proxied.lock().unwrap();
         let n = open.entry(client).or_insert(0);

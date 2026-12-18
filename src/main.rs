@@ -110,7 +110,10 @@ async fn run(cfg: Arc<config::Config>) -> Result<()> {
     if let Some(w) = mqtt::loopback_warning(mqtt_tls.is_some(), mqtt_address) {
         tracing::warn!("{w}");
     }
-    if let Err(e) = app.mqtt.clone().listen(mqtt_address, &cfg.mqtt_port, mqtt_tls).await {
+    let proxies = cfg.clone();
+    let is_proxy: listen::IsProxy = Arc::new(move |ip| proxies.is_trusted_proxy(ip));
+    let mqtt_limits = Limits { max_connections: mqtt::MAX_CONNECTIONS, per_address: cfg.max_connections_per_address, header_read: std::time::Duration::from_secs(15), ..Limits::default() };
+    if let Err(e) = app.mqtt.clone().listen(mqtt_address, &cfg.mqtt_port, mqtt_tls, &mqtt_limits, is_proxy.clone()).await {
         tracing::error!("Failed to start MQTT broker: {e}");
     }
 
@@ -125,8 +128,7 @@ async fn run(cfg: Arc<config::Config>) -> Result<()> {
         h.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
     });
     let limits = Limits { max_connections: cfg.max_connections, per_address: cfg.max_connections_per_address, ..Limits::default() };
-    let proxies = cfg.clone();
-    serve(api::router(app), addr, tls, handle, limits, Arc::new(move |ip| proxies.is_trusted_proxy(ip))).await.with_context(|| format!("cannot serve on {addr}"))?;
+    serve(api::router(app), addr, tls, handle, limits, is_proxy).await.with_context(|| format!("cannot serve on {addr}"))?;
     tracing::info!("Stopped");
     Ok(())
 }
@@ -261,6 +263,11 @@ mod tests {
         let router = axum::Router::new()
             .route("/", axum::routing::get(|| async { "hello" }))
             .route("/echo", axum::routing::post(|body: axum::body::Bytes| async move { format!("{} bytes", body.len()) }))
+            // 1 GiB, made as it is sent
+            .route(
+                "/big",
+                axum::routing::get(|| async { axum::body::Body::from_stream(futures::stream::iter((0..16384).map(|_| Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![0u8; 65536]))))) }),
+            )
             .route(
                 "/ws",
                 axum::routing::get(|ws: axum::extract::WebSocketUpgrade| async move {
@@ -459,6 +466,49 @@ mod tests {
         let _ = tokio::time::timeout(Duration::from_secs(10), c.read_to_end(&mut answer)).await.expect("an answer");
         assert!(String::from_utf8_lossy(&answer).ends_with("8 bytes"), "{}", String::from_utf8_lossy(&answer));
         handle.shutdown();
+    }
+
+    /// A client that takes nothing of its answer has its connection closed after the write limit.
+    #[tokio::test]
+    async fn a_client_that_reads_nothing_is_closed() {
+        let (addr, handle) = start_with(None, Limits { header_read: Duration::from_secs(30), write_stall: Duration::from_secs(1), ..quick() }).await;
+        let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+        c.write_all(b"GET /big HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        // what was sent before the limit is still in the buffers; then the connection ends short of the whole answer
+        let mut got = 0u64;
+        let mut buf = vec![0u8; 1 << 16];
+        let ended = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                match c.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got += n as u64,
+                }
+            }
+        })
+        .await;
+        assert!(ended.is_ok(), "the connection is still open");
+        assert!(got < 1 << 30, "the whole answer came through: {got} bytes");
+        handle.shutdown();
+    }
+
+    /// The MQTT listener takes a connection's slot before its TLS handshake, which has a time limit.
+    #[tokio::test]
+    async fn mqtt_takes_the_slot_before_the_handshake() {
+        let broker = mqtt::Broker::new(Box::new(|_: &str| None), state::RoomManager::new(), vec![]);
+        let limits = Limits { max_connections: 2, loopback_reserve: 0, header_read: Duration::from_secs(1), ..Limits::default() };
+        let addr = broker.listen("127.0.0.1".parse().unwrap(), "0", Some(self_signed()), &limits, listen::no_proxies()).await.unwrap();
+        let connect = || tokio::net::TcpStream::connect(addr);
+        let (mut first, _second) = (connect().await.unwrap(), connect().await.unwrap());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut third = connect().await.unwrap();
+        assert!(closed_after(&mut third).await < Duration::from_millis(800), "past the cap, closed at once");
+        let took = closed_after(&mut first).await;
+        assert!(took < Duration::from_secs(3), "a handshake that never starts ends: {took:?}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut next = connect().await.unwrap();
+        let mut b = [0u8; 1];
+        assert!(tokio::time::timeout(Duration::from_millis(300), next.read(&mut b)).await.is_err(), "the slots are free again");
     }
 
     /// Past the cap a new connection is closed at once; a slot freed is taken again.
