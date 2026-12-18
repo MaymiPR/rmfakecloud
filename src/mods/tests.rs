@@ -191,6 +191,22 @@ fn a_preview_lists_every_version_with_what_it_needs_of_the_tablet() {
 }
 
 #[test]
+fn a_plan_says_whether_the_interface_has_to_start_again() {
+    let p = packages();
+    let w = world_of(&p, "3.29.1.0", &base(), &[]);
+    let mut plan = w.install("appload");
+    w.mark_restart(&mut plan);
+    assert!(plan.restart, "appload loads into the interface through xovi");
+    let mut plan = w.install("tailscale");
+    w.mark_restart(&mut plan);
+    assert!(!plan.restart, "a command-line tool needs no restart: {:?}", plan.steps);
+    let w = world_of(&p, "3.29.1.0", &appload_stack(), &["appload"]);
+    let mut plan = w.remove("appload");
+    w.mark_restart(&mut plan);
+    assert!(!plan.restart, "a removal starts nothing");
+}
+
+#[test]
 fn a_removal_takes_what_needs_it_first() {
     let p = packages();
     let w = world_of(&p, "3.29.1.0", &appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);
