@@ -505,9 +505,9 @@ function FetchRow({ row, busy, disabled, onFetch }) {
   );
 }
 
-// A piece the owner's Rust tool does on the tablet: shown at its own version, never replaced with the original from
-// here; after an OS update its own repair command puts its system files back.
-const rustTool = (piece, repair) => !piece?.tool ? "" : `By ${piece.tool}.${piece.repair ? ` An OS update took its system files: run ${repair} on the tablet.` : ""}`;
+// A piece the owner's Rust tool does on the tablet: named under its row; this server installs, repairs and removes it
+// by the tool's own commands, never replacing it with the original.
+const rustTool = (piece) => (piece?.tool ? `By ${piece.tool}.` : "");
 
 const asSummary = (rows) => rows.map((r) => [r.tone, r.word, r.name, r.brief]);
 
@@ -600,11 +600,18 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
   };
   // xovi-tripletap: triple-pressing the power button starts xovi again
   const installTripletap = async () => {
-    if (!await confirm({ title: "Install triple-tap?", text: "Adds its service to the system and restarts the interface.", action: "Install and restart" })) return;
+    if (!await confirm({ title: "Install triple-tap?", text: "Adds its service to the system. The interface keeps running.", action: "Install" })) return;
     toast.info("Installing triple-tap, this takes a minute");
     apiService.runTabletAction(device.id, "install-tripletap")
       .then((r) => { toast.success(`Triple-tap ${r.tripletap} installed`); onLinks(); })
       .catch((e) => toast.error(e.message));
+  };
+  const removeTripletap = async () => {
+    if (!await confirm({ title: "Remove triple-tap?", text: "Takes its service and its settings off the tablet. The interface keeps running.", action: "Remove", danger: true })) return;
+    apiService.runTabletAction(device.id, "remove-tripletap")
+      .then(() => toast.success("Triple-tap removed"))
+      .catch((e) => toast.error(e.message))
+      .finally(onLinks);
   };
   const installConverter = async () => {
     if (!await confirm({ title: "Install Convert?", text: "Adds Convert to a document's More menu and restarts the interface.", action: "Install and restart" })) return;
@@ -775,8 +782,8 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
                   config={link.configs?.homecloud} onRepair={link.current ? () => repair("homecloud", "the Home cloud page") : undefined}
                   onRun={link.current && (link.tested !== false || link.anyway) ? installPatches : undefined} />
                 <PieceRow name="Cloud proxy" piece={link.pieces?.proxy} desc="Set it up again after a software update." button="Re-apply" busy={busy}
-                  current="Re-apply" extra={rustTool(link.pieces?.proxy, "rmfakecloud-proxy repair")}
-                  onRun={link.current && !link.pieces?.proxy?.tool ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
+                  current="Re-apply" extra={rustTool(link.pieces?.proxy)}
+                  onRun={link.current ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
                 {refused.map((c) => (
                   <PieceRow key={c.client} name={c.name} piece={{ state: "current" }} config={link.configs[c.client]} busy={busy}
                     onRepair={link.current ? () => repair(c.client, c.name) : undefined} />
@@ -791,8 +798,9 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
                     onRemove={link.current && link.pieces.converter.state !== "none" ? removeConverter : undefined} />
                 )}
                 <PieceRow name="Triple-tap" piece={link.pieces?.tripletap} desc="Triple-press the power button to bring the mods back." button="Install triple-tap" busy={busy}
-                  extra={rustTool(link.pieces?.tripletap, "xovi-tripletap repair")}
-                  onRun={link.current && !link.pieces?.tripletap?.tool ? installTripletap : undefined} />
+                  extra={rustTool(link.pieces?.tripletap)}
+                  onRun={link.current ? installTripletap : undefined}
+                  onRemove={link.current && link.pieces?.tripletap?.tool ? removeTripletap : undefined} />
               </Folder>
               <Folder name="Fonts and templates" open={isOpen("Fonts and templates")} onToggle={() => toggle("Fonts and templates")}
                 tone={toFetch ? "warn" : "good"} word={toFetch ? `${toFetch} to fetch` : "On the server"}>

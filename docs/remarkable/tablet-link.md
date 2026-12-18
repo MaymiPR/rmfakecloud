@@ -16,8 +16,8 @@ A tablet is linked before it is paired, so a new tablet needs no setup by hand.
 In the web ui, open **Devices** and choose **Add a tablet**. Its dialog has three steps:
 
 1. **Link:** one of the ways under Link a tablet.
-2. **Pair:** the server writes its two interface patches (when xovi is there), a pairing code and the cloud proxy's
-   installer, then runs the installer, which changes the system files below and restarts the tablet's interface.
+2. **Pair:** the server writes its two interface patches (when xovi is there), a pairing code and the cloud proxy,
+   then runs the proxy's own install, which changes the system files below, and restarts the tablet's interface.
 3. **On the tablet:** **Settings**, **Account**, then pair; the pairing page fills in the code by itself. A tablet
    unpaired only here still holds its device token and shows as connected: the step then says to disconnect first.
    The token never leaves the tablet. Without xovi, the step shows the code to type.
@@ -139,31 +139,40 @@ Each action first says what it reads and writes, and runs only once that is conf
 
 | Action | What it does |
 |---|---|
-| **Pair** | For a tablet added with **Add a tablet**: the patches and their `config.qml`, a pairing code into `/home/root/.config/homecloud/pair-code`, the cloud proxy's installer, then the installer run (below) |
-| **Re-apply** | Runs the cloud proxy's installer again, after a software update replaced the hosts file and the trust store |
+| **Pair** | For a tablet added with **Add a tablet**: the patches and their `config.qml`, a pairing code into `/home/root/.config/homecloud/pair-code`, the cloud proxy, then its own install (below) |
+| **Re-apply** | After a software update replaced the hosts file and the trust store: the cloud proxy's own `repair` when it says it needs one, else its install again at this server's address |
 | **Install patches** | Writes this server's two interface patches (the Home cloud page with **Archive to server**, and pairing) into `/home/root/xovi/exthome/qt-resource-rebuilder/` and their own settings into `/home/root/.config/homecloud/config.qml` (0600): this server's address and a new token for the tablet, then asks whether to restart the interface, which loads them. The token is good for the Home cloud page and **Archive to server** only; the server keeps only its sha256, the one before stops working, it stops working when the tablet is removed from the account, and **Unlink** deletes the file |
 | **Fetch fonts** | Reads the tablet's interface (`/usr/bin/xochitl`, about 25 MB) into memory, takes the fonts out of its Qt resources and keeps each one typed text uses in this server's fonts folder, as **Users and server**, **Fonts and templates** does; the program itself is never written or logged. A program whose resources are laid out otherwise is refused. Nothing on the tablet changes |
 | **Fetch templates** | Reads the tablet's page templates (`/usr/share/remarkable/templates/*.template`) and keeps each valid one in this server's templates folder, as **Users and server**, **Fonts and templates** does. Nothing on the tablet changes |
-| **Install triple-tap** | Installs [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) v1.1.1 (GPL-3.0): pressing the power button three times starts xovi again, so the mods come back. Its files are downloaded from the pinned commit, each checked against its sha256 by this server and again by the dispatcher, into `/home/root/xovi-tripletap/`; its own `enable.sh` then copies `/etc/systemd/system/xovi-tripletap.service` and enables it, Vellum's mount-restore makes the system partition read-only again, and xovi's start loads the mods. The tablet's page shows its version once installed |
+| **Install triple-tap** | Installs [xovi-tripletap-rs](https://github.com/MaymiPR/xovi-tripletap-rs) 1.0.0: pressing the power button three times starts xovi again, so the mods come back. Its program is downloaded from its release (below) and runs its own `install`, which puts `/etc/systemd/system/xovi-tripletap.service` in place, enabled and started, also in place of the shell [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) on a tablet that has it. It never restarts the interface. After a software update its row says **Update**, which runs its own `repair`. **Remove** runs its own `uninstall`. The tablet's page shows its version once installed |
 | **Turn off** / **Turn on** (OS, **Automatic updates**) | Keeps a copy of `/home/root/.config/remarkable/xochitl.conf` in `/home/root/.homecloud/backup/` (the five newest stay), then stops the interface under the guard, writes the file with only its `AutoUpdate=` line under `[General]` changed (beside it, then renamed over it, after what the interface wrote on its way out; refused before anything stops when the file has no `[General]`), stops or starts `update-engine.service`, reads both back, and starts the interface again through xovi's start. The interface keeps its settings in memory, so it shows the new value only once it starts again; a change the file did not keep puts the copy back. Refused while the interface fails by itself. Nothing is disabled or enabled, so `/etc` is not written: the line lasts, and the service runs again after the tablet restarts, as with the tablet's own switch. It runs only on the owner's press, once confirmed |
 | **Unlink** | Takes the key off the tablet (see below) |
 
-The cloud proxy's installer is a release of [ddvk/rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy)
-(MIT): `installer-rmpro.sh` for the Paper Pro family, `installer-rm12.sh` for reMarkable 1 and 2. The server
-downloads it from that release when the tablet does not have it, checks it against the sha256 pinned in
-[`src/link/proxy.rs`](../../src/link/proxy.rs), and the dispatcher checks the same sums before it keeps it as
-`/home/root/rmfakecloud/install.sh`. Neither this repository nor the image carries it. A server without internet
-says so, and the installer is put on the tablet by hand, as under **Set up from a computer** (**Devices**, **Other ways to connect**) in
-[Setup](setup.md).
+The cloud proxy is [rmfakecloud-proxy-rs](https://github.com/MaymiPR/rmfakecloud-proxy-rs) and triple-tap is
+[xovi-tripletap-rs](https://github.com/MaymiPR/xovi-tripletap-rs), each one program that is its own installer, at release 1.0.0:
+`-aarch64` for the Paper Pro family, `-armv7` for reMarkable 1 and 2. The server downloads the build from its GitHub
+release through its outbound guard when the tablet has neither that version nor a newer one, checks it against the
+sha256 pinned in [`src/link/rstools.rs`](../../src/link/rstools.rs), and the dispatcher checks the same sums before it
+keeps it in `/home/root/.homecloud/rs/`. The tool's own `install` copies itself into its place, and the link's copy is
+removed. A Rust tool newer than the pinned one is never taken back: the one in place runs instead. Neither this
+repository nor the image carries them. The server reads only the lines each tool's `docs/INTERFACE.md` keeps stable
+(the last line of a command, the `status` line), and only the keys it knows.
 
-Pair and **Re-apply** run `/home/root/rmfakecloud/install.sh install <address>`, with the address the web ui is
-opened at; the dispatcher refuses an address the proxy answers for itself. It writes `/etc/hosts`, `/etc/systemd/system/rmfakecloud-proxy.service`,
-`/usr/local/share/ca-certificates/ca.crt` and the trust store in `/etc/ssl/certs/`, and restarts the interface; where
-Vellum is installed, `/home/root/.vellum/bin/mount-restore` then makes the system partition read-only again.
+Pair and **Re-apply** run [`rmfakecloud-proxy install <address>`](https://github.com/MaymiPR/rmfakecloud-proxy-rs/blob/main/docs/INTERFACE.md),
+with the address the web ui is opened at, and `--allow-http` when that address is `http://`; the dispatcher refuses an
+address the proxy answers for itself. On a tablet with ddvk's Go proxy the install takes its place, with its own program,
+`proxy.yml` and certificates in `/home/root/rmfakecloud/`. It writes
+`/etc/hosts`, `/etc/systemd/system/rmfakecloud-proxy.service` and the link that enables it,
+`/usr/local/share/ca-certificates/ca.crt` and the trust store in `/etc/ssl/certs/`, and restarts the interface once,
+through xovi's start, only when the names it resolves or the authorities it trusts changed. Pair starts the interface
+again when the proxy did not, as the patches load at a start. A tablet whose link is older than dispatcher 59 keeps
+ddvk's [rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy) installer and the shell triple-tap until it is
+linked again.
 
 The interface restarts only when its question is answered. Where xovi is installed it starts through xovi's own
 `/home/root/xovi/start`, so the mods load again, also after the cloud proxy's installer, whose own start leaves them
-out; the result says when the mods did not load. The interface's service reboots the tablet after more than four
+out; the result says when the mods did not load. The cloud proxy's install counts against that limit as one start:
+it runs under the guard below, with the counter reset first. The interface's service reboots the tablet after more than four
 starts in 10 minutes, so the dispatcher runs
 [`systemctl reset-failed xochitl.service`](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html#reset-failed%20PATTERN%E2%80%A6),
 which also resets the start rate counter, before each start it causes: before the installer, before xovi's start
@@ -226,15 +235,12 @@ the sha256 of the piece's main file on the tablet (triple-tap's version, the dis
 | **Update** (yellow), *installed* to *pinned* | **Update** | the tablet has a version this server pinned before |
 | **Changed** (yellow) | **Reinstall** | the file matches no pin this server ever had: it was changed by hand. Reinstall asks first; the server refuses to replace it otherwise |
 
-The owner's Rust tools take the place of the Go proxy and the shell triple-tap where they are installed:
-[rmfakecloud-proxy-rs](https://github.com/MaymiPR/rmfakecloud-proxy-rs) and
-[xovi-tripletap-rs](https://github.com/MaymiPR/xovi-tripletap-rs). The dispatcher knows each by its own files (the
-proxy's `/home/root/rmfakecloud/proxy.yml` beside its program, which the Go installer never writes; triple-tap's
-program `/home/root/xovi-tripletap/xovi-tripletap`, which the shell version does not have) and reads its version from
-its `status` line. Its row says **Installed** at that version with no button, and **Re-apply**, **Pair** and
-**Install triple-tap** are refused there, by the server and again by the dispatcher, so the Go installer and the shell
-triple-tap never replace them. When its status line says `repair=needed` after a software update, the row says to run
-the tool's own `repair` on the tablet.
+The dispatcher knows each Rust tool by its own files (the proxy's `/home/root/rmfakecloud/proxy.yml` beside its
+program, which the Go installer never writes; triple-tap's program `/home/root/xovi-tripletap/xovi-tripletap`, which
+the shell version does not have) and reads its version from its `status` line. The Go proxy and the shell triple-tap
+are the update to them, as is an older Rust tool and one whose `status` line says `repair=needed` after a software
+update; a newer one shows as installed. On a link older than dispatcher 59 the Go installer and the shell triple-tap
+are refused over a Rust tool, by the server and again by the dispatcher.
 
 While an update waits, a small dot marks the tablet's row in **Devices** and the integration's entry under
 **Integrations**.
@@ -476,8 +482,8 @@ action does not take. A test runs every action with hostile words and checks tha
   and link again, after making sure it is the same tablet.
 - **Whole files:** a file written through the link is kept only when its sha256 is the one this server sent; one
   that did not arrive whole leaves the file before in place, and the action stops before any restart.
-- **Writes:** an action writes only under `/home/root/`, the cloud proxy's installer only its files above,
-  triple-tap's `enable.sh` only its service and the link that enables it, and a restart only the two runtime masks
+- **Writes:** an action writes only under `/home/root/`, the cloud proxy only its files above, triple-tap only its
+  service and the link that enables it, and a restart only the two runtime masks
   in `/run/systemd/system/` while it lasts. Apart from the **Slots** actions above, which change the slot the next
   restart boots and install into the other slot through the tablet's own tools, nothing is written under the paths of
   the bootloader, the partitions, the A/B slots, the update mechanism or the firmware. A plan with

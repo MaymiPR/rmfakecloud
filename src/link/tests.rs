@@ -69,6 +69,12 @@ struct State {
     backup_pad: usize,
     /// the tablet takes a put back's input this many bytes at a time and then stops reading
     restore_stops_after: Option<usize>,
+    /// the Rust tools' versions as their status lines say them (`1.0.0`, `1.0.0+repair`), empty when not there; the
+    /// builds the link kept, by name; and every rs-proxy and rs-tripletap command run
+    proxyrs: String,
+    tripletaprs: String,
+    rs_files: Vec<String>,
+    rs_ran: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -318,11 +324,54 @@ impl Tablet {
                     let st = self.state.lock().unwrap();
                     let homecloud = st.patches.iter().rev().find(|(n, _)| n == "homecloud-3.29.qmd").map_or("none".to_string(), |(_, b)| super::proxy::sha256(b.as_bytes()));
                     let entry = st.clients.iter().rev().find(|(n, _)| n == "rmobsidian/rmobsidian-3.29.qmd").map_or("none".to_string(), |(_, b)| super::proxy::sha256(b));
-                    let mut said = format!("homecloud-link pieces homecloud={homecloud} pairing=none rmobsidian={entry} rmpaprika=none sidebar=none installer=none tripletap=none");
+                    let or_none = |v: &str| if v.is_empty() { "none".to_string() } else { v.to_string() };
+                    let mut said = format!(
+                        "homecloud-link pieces homecloud={homecloud} pairing=none rmobsidian={entry} rmpaprika=none sidebar=none installer=none tripletap=none proxyrs={} tripletaprs={}",
+                        or_none(&st.proxyrs),
+                        or_none(&st.tripletaprs)
+                    );
                     for (k, v) in &st.hand {
                         said = said.split(' ').map(|w| if w.starts_with(&format!("{k}=")) { format!("{k}={v}") } else { w.to_string() }).collect::<Vec<_>>().join(" ");
                     }
                     (0, said + "\n", String::new())
+                }
+                c if c.starts_with("rs-file ") => {
+                    let name = c.split(' ').nth(1).unwrap_or("").to_string();
+                    let mut st = self.state.lock().unwrap();
+                    if st.lose_input || input.is_empty() {
+                        return (4, String::new(), format!("homecloud-link: /home/root/.homecloud/rs/{name} did not arrive whole; the old file stays\n"));
+                    }
+                    st.rs_files.push(name.clone());
+                    (0, format!("homecloud-link written /home/root/.homecloud/rs/{name}\n"), String::new())
+                }
+                c if c.starts_with("rs-proxy ") || c.starts_with("rs-tripletap ") => {
+                    let mut st = self.state.lock().unwrap();
+                    let proxy = c.starts_with("rs-proxy ");
+                    if proxy && st.failing {
+                        return (3, String::new(), "homecloud-link: the interface is failing by itself\n".into());
+                    }
+                    st.rs_ran.push(c.to_string());
+                    let verb = c.split(' ').nth(1).unwrap_or("");
+                    let kept = st.rs_files.contains(&(if proxy { "rmfakecloud-proxy" } else { "xovi-tripletap" }).to_string());
+                    let had = if proxy { st.proxyrs.clone() } else { st.tripletaprs.clone() };
+                    let now = match verb {
+                        "install" if kept => "1.0.0".to_string(),
+                        "install" | "repair" if !had.is_empty() => had.trim_end_matches("+repair").to_string(),
+                        "uninstall" if !had.is_empty() => String::new(),
+                        _ => return (1, String::new(), "homecloud-link: the Rust tool is not on the tablet\n".into()),
+                    };
+                    let word = match verb { "install" => "installed", "repair" => "repaired", _ => "uninstalled" };
+                    if proxy {
+                        st.proxyrs = now;
+                        if verb == "install" {
+                            st.proxy = c.split(' ').nth(2).unwrap_or("").to_string();
+                        }
+                        st.restarted += 1;
+                        (0, format!("homecloud-link rs-proxy rmfakecloud-proxy {word} restart=done mods={}\n", if st.mods.is_empty() { "yes" } else { st.mods }), String::new())
+                    } else {
+                        st.tripletaprs = now;
+                        (0, format!("homecloud-link rs-tripletap xovi-tripletap {word} restart=no\n"), String::new())
+                    }
                 }
                 c if c.starts_with("client-remove ") => {
                     let name = c.split(' ').nth(1).unwrap_or("").to_string();
@@ -985,7 +1034,10 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     let bad = Input { upstream: "https://local.appspot.com".into(), ..Input::default() };
     assert!(matches!(links.run(&id, Action::Pair, &bad).await, Err(LinkError::Refused(_))));
     assert!(state.lock().unwrap().code.is_empty());
-    // a patch that does not arrive whole stops Pair before the proxy and any restart
+    // the Rust proxy's pinned build, as if downloaded (the tests reach no network)
+    let (_, sum) = super::rstools::PROXY.for_board("reMarkable Chiappa").unwrap();
+    super::rstools::preload(sum, b"made up proxy");
+    // a file that does not arrive whole stops Pair before the proxy and any restart
     state.lock().unwrap().lose_input = true;
     let err = links.run(&id, Action::Pair, &input).await.unwrap_err();
     assert!(err.to_string().contains("did not arrive whole"), "{err}");
@@ -999,17 +1051,19 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     assert_eq!(links.run(&id, Action::Pair, &input).await.unwrap_err(), LinkError::Failing);
     assert!(state.lock().unwrap().code.is_empty() && state.lock().unwrap().patches.is_empty());
     state.lock().unwrap().failing = false;
-    // the tablet has the pinned installer already: it is not downloaded or written again
-    state.lock().unwrap().installer = super::proxy::for_board("reMarkable Chiappa").unwrap().1.to_string();
+    // the tablet has the Rust proxy at the pinned version already: it is not written again, only installed for this
+    // server by itself, which restarts the interface once
+    state.lock().unwrap().proxyrs = super::rstools::PROXY.version.into();
     let result = links.run(&id, Action::Pair, &input).await.unwrap();
     assert_eq!(result["written"].as_array().unwrap().len(), 3, "the patches and their config.qml");
     assert_eq!(result["installer"], false);
     assert_eq!(result["token"], true, "Pair says the tablet still holds a device token");
     {
         let st = state.lock().unwrap();
-        assert!(!st.installer_written);
+        assert!(!st.installer_written && st.rs_files.is_empty());
         assert_eq!(st.code, "abcdefgh");
-        assert_eq!((st.proxy.as_str(), st.restarted), ("http://192.0.2.10:3000", 2));
+        assert_eq!(st.rs_ran, ["rs-proxy install http://192.0.2.10:3000"]);
+        assert_eq!((st.proxy.as_str(), st.restarted), ("http://192.0.2.10:3000", 1));
     }
     // the page waits for the tablet while the code works
     let waiting = links.info(&id).unwrap();
@@ -1025,7 +1079,7 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     assert_eq!((result["again"].as_bool(), result["token"].as_bool()), (Some(true), Some(true)));
     {
         let mut st = state.lock().unwrap();
-        assert_eq!((st.code.as_str(), st.restarted, st.patches.len()), ("ijklmnop", 2, 0));
+        assert_eq!((st.code.as_str(), st.restarted, st.patches.len()), ("ijklmnop", 1, 0));
         st.failing = false;
     }
     assert!(!links.paired("abcdefgh", "RM03A0000000000"), "the code before is not this link's any more");
@@ -1035,8 +1089,14 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     links.save(&id, &old).unwrap();
     assert!(links.info(&id).unwrap().pairing_left().is_none());
     let input = Input { code: "abcdefgh".into(), ..input };
-    links.run(&id, Action::Pair, &input).await.unwrap();
-    assert_eq!(state.lock().unwrap().restarted, 4);
+    // and on a tablet with the Go proxy, the Rust one is written and installs itself over it
+    state.lock().unwrap().proxyrs.clear();
+    let result = links.run(&id, Action::Pair, &input).await.unwrap();
+    assert_eq!(result["installer"], true);
+    {
+        let st = state.lock().unwrap();
+        assert_eq!((st.rs_files.as_slice(), st.proxyrs.as_str(), st.restarted), (&["rmfakecloud-proxy".to_string()][..], "1.0.0", 2));
+    }
 
     // the tablet pairs with that code: the link is the device's now, and its key keeps its first tag
     assert!(!links.paired("zzzzzzzz", "RM03A0000000000"), "another code is not this link's");
@@ -1127,23 +1187,42 @@ async fn triple_tap_is_installed_from_its_pinned_files_and_shows_its_version() {
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
     assert_eq!(links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap().tripletap, "", "not installed yet");
-    for (from, _, _) in super::tripletap::FILES {
-        super::tripletap::preload(from, b"made up");
-    }
-    // refused while the interface fails by itself, before anything is written
+    // xovi-tripletap-rs's pinned build, as if downloaded (the tests reach no network)
+    let (_, sum) = super::rstools::TRIPLETAP.for_board("reMarkable Chiappa").unwrap();
+    super::rstools::preload(sum, b"made up triple-tap");
+    // it never stops the interface, so a failing one does not hold it back, and nothing restarts
     state.lock().unwrap().failing = true;
-    assert_eq!(links.run(DEVICE, Action::InstallTripletap, &Input::default()).await.unwrap_err(), LinkError::Failing);
-    assert!(state.lock().unwrap().tripletap_files.is_empty());
-    state.lock().unwrap().failing = false;
     let done = links.run(DEVICE, Action::InstallTripletap, &Input::default()).await.unwrap();
-    assert_eq!((done["tripletap"].as_str(), done["mods"].as_bool()), (Some("v1.1.1"), Some(true)));
+    assert_eq!((done["tripletap"].as_str(), done["mods"].as_bool()), (Some("1.0.0"), Some(true)));
+    {
+        let mut st = state.lock().unwrap();
+        assert_eq!((st.rs_files.as_slice(), st.rs_ran.as_slice()), (&["xovi-tripletap".to_string()][..], &["rs-tripletap install".to_string()][..]));
+        assert!(st.tripletap_files.is_empty() && st.restarted == 0, "no file of the shell triple-tap, no restart");
+        st.failing = false;
+        // after a software update it wants its repair: Update runs it, and nothing is written
+        st.tripletaprs = "1.0.0+repair".into();
+        st.rs_files.clear();
+    }
+    assert_eq!(links.info(DEVICE).unwrap().tripletap, "1.0.0");
+    links.run(DEVICE, Action::InstallTripletap, &Input::default()).await.unwrap();
+    {
+        let mut st = state.lock().unwrap();
+        assert_eq!((st.rs_ran.last().unwrap().as_str(), st.rs_files.len(), st.tripletaprs.as_str()), ("rs-tripletap repair", 0, "1.0.0"));
+        // a newer one by hand is never taken back: it installs itself again
+        st.tripletaprs = "9.0.0".into();
+    }
+    let done = links.run(DEVICE, Action::InstallTripletap, &Input::default()).await.unwrap();
+    assert_eq!(done["tripletap"].as_str(), Some("9.0.0"));
+    assert!(state.lock().unwrap().rs_files.is_empty());
+    // Remove takes it off by its own uninstall
+    let plan = Action::RemoveTripletap.plan();
+    assert!(plan.check().is_ok() && Action::from_name("remove-tripletap") == Some(Action::RemoveTripletap) && !plan.steps.iter().any(|s| matches!(s, Step::Restart { .. })), "{plan:?}");
+    links.run(DEVICE, Action::RemoveTripletap, &Input::default()).await.unwrap();
     {
         let st = state.lock().unwrap();
-        // the Paper Pro's own evtest, one of each file
-        assert_eq!(st.tripletap_files, ["main.sh", "config.default", "enable.sh", "uninstall.sh", "xovi-tripletap.service", "evtest"]);
-        assert_eq!(st.restarted, 1);
+        assert_eq!((st.rs_ran.last().unwrap().as_str(), st.tripletaprs.as_str()), ("rs-tripletap uninstall", ""));
     }
-    assert_eq!(links.info(DEVICE).unwrap().tripletap, "v1.1.1");
+    assert_eq!(links.info(DEVICE).unwrap().tripletap, "");
     // Check link reads it from the tablet
     state.lock().unwrap().tripletap.clear();
     assert_eq!(links.check(DEVICE).await.unwrap().tripletap, "");
@@ -1257,7 +1336,7 @@ async fn the_integrations_clients_are_installed_with_a_new_token_kept_once_the_t
 fn the_proxy_writes_only_its_own_system_files() {
     let plan = Action::Reapply.plan_for("http://192.0.2.10:3000");
     assert!(plan.check().is_ok(), "{plan:?}");
-    assert_eq!(plan.steps.iter().filter(|s| matches!(s, Step::Write { path, .. } if !path.starts_with("/home/root/"))).count(), 4);
+    assert_eq!(plan.steps.iter().filter(|s| matches!(s, Step::Write { path, .. } if !path.starts_with("/home/root/"))).count(), 5);
     assert!(Action::Pair.plan_for("http://192.0.2.10:3000").check().is_ok());
     let tripletap = Action::InstallTripletap.plan();
     assert!(tripletap.check().is_ok(), "{tripletap:?}");
@@ -3040,7 +3119,7 @@ const ACTION_WORDS: &[(&str, u8, u8, &str)] = &[
     ("patch", 1, 2, "homecloud-3.29.qmd"), ("code", 1, 1, "abcdefgh"),
     ("installer", 1, 1, "837fef38dacebf196b0ff012b59c10440f3ff23a2270d7c70b4f01aa6a608535"), ("token", 0, 0, ""),
     ("installed", 0, 0, ""), ("proxy", 1, 1, "http://192.0.2.10:3000"), ("tripletap-file", 2, 2, "main.sh"),
-    ("tripletap", 1, 1, "v1.1.1"), ("tripletap-version", 0, 0, ""), ("client-file", 1, 2, "rmpaprika/config.qml"),
+    ("tripletap", 1, 1, "v1.1.1"), ("rs-file", 2, 2, "rmfakecloud-proxy"), ("rs-proxy", 1, 2, "repair"), ("rs-tripletap", 1, 1, "repair"), ("tripletap-version", 0, 0, ""), ("client-file", 1, 2, "rmpaprika/config.qml"),
     ("client-remove", 1, 1, "rmobsidian/archive-cloud.svg"), ("converter-remove", 0, 0, ""), ("updates", 1, 1, "on"),
     ("tailnet-ssh", 1, 1, "state"), ("os-state", 0, 0, ""), ("os-check", 1, 1, "2"), ("os-install", 1, 2, "1024"),
     ("os-done", 0, 0, ""), ("os-switch", 1, 2, "2"), ("files-list", 0, 0, ""), ("files-get", 0, 0, ""),
@@ -3436,7 +3515,7 @@ fn the_dispatcher_tells_the_rust_tools_from_the_originals_and_never_runs_an_orig
     assert_eq!((had["proxyrs"].as_str(), had["tripletaprs"].as_str()), ("1.0.0", "1.0.0+repair"));
     let st = super::pieces::states(&had, super::CURRENT_DISPATCHER);
     assert_eq!((st["proxy"].state, st["proxy"].tool, st["proxy"].installed.as_str()), ("current", super::pieces::RUST_PROXY, "1.0.0"));
-    assert_eq!((st["tripletap"].state, st["tripletap"].tool, st["tripletap"].repair), ("current", super::pieces::RUST_TRIPLETAP, true));
+    assert_eq!((st["tripletap"].state, st["tripletap"].tool, st["tripletap"].repair), ("update", super::pieces::RUST_TRIPLETAP, true), "its repair is the update");
     // and the originals' actions refuse to go over them, before anything is written or run
     let before = tablet.listing();
     for command in ["proxy https://cloud.example.com", "tripletap v1.1.1", &format!("installer {}", super::proxy::INSTALLERS[0].1), &format!("tripletap-file main.sh {}", super::tripletap::FILES[0].2)] {
@@ -3447,6 +3526,54 @@ fn the_dispatcher_tells_the_rust_tools_from_the_originals_and_never_runs_an_orig
     assert!(!ran.exists(), "the Go installer was run");
     let after = tablet.listing();
     assert_eq!(after.iter().filter(|e| !e.0.starts_with("run/")).collect::<Vec<_>>(), before.iter().filter(|e| !e.0.starts_with("run/")).collect::<Vec<_>>());
+
+    // the Rust tools' own commands: each the tool's program, its last line passed on as it said it. The interface
+    // runs steadily here: systemctl says no unit failed.
+    script("bin/systemctl", &format!("echo \"systemctl $*\" >> \"{}/tools.log\"\n[ \"$1\" != is-failed ]", tablet.root));
+    let said_by = |name: &str| format!("echo \"{name} $*\" >> {ran_unix}\ncase $1 in\n  status) echo '{name} status version=1.0.0 repair=no' ;;\n  install) echo working; echo '{name} installed restart=done' ;;\n  repair) echo '{name} repaired restart=no' ;;\n  uninstall) echo '{name} uninstalled restart=no' ;;\nesac");
+    script("home/root/rmfakecloud/rmfakecloud-proxy", &said_by("rmfakecloud-proxy"));
+    script("home/root/xovi-tripletap/xovi-tripletap", &said_by("xovi-tripletap"));
+    let (code, said, tools) = tablet.run("rmfakecloud-link-test", "rs-proxy install http://192.0.2.10:3000");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.starts_with("homecloud-link rs-proxy rmfakecloud-proxy installed restart=done mods="), "{said}");
+    assert!(tools.contains("systemctl mask --runtime") && tools.contains("systemctl reset-failed xochitl.service"), "under the guard, the start limit reset: {tools}");
+    let log = std::fs::read_to_string(&ran).unwrap();
+    assert!(log.contains("rmfakecloud-proxy install http://192.0.2.10:3000 --allow-http"), "an http address is the server's own choice: {log}");
+    // triple-tap installs only beside xovi, whose start it brings back
+    assert_eq!(tablet.run("rmfakecloud-link-test", "rs-tripletap install").0, Some(1));
+    script("home/root/xovi/start", "exit 0");
+    for (command, line) in [("rs-proxy repair", "rmfakecloud-proxy repaired restart=no"), ("rs-tripletap install", "xovi-tripletap installed restart=done"), ("rs-tripletap repair", "xovi-tripletap repaired restart=no")] {
+        let (code, said, _) = tablet.run("rmfakecloud-link-test", command);
+        assert!(code == Some(0) && said.contains(line), "{command}: {code:?} {said}");
+    }
+    std::fs::remove_file(at("home/root/xovi/start")).unwrap();
+    // refused before anything runs: an address the proxy answers for itself, an address after repair, a verb not its own
+    let _ = std::fs::remove_file(&ran);
+    for command in ["rs-proxy install https://local.appspot.com", "rs-proxy repair http://192.0.2.10:3000", "rs-proxy status", "rs-tripletap run", "rs-tripletap status"] {
+        assert_eq!(tablet.run("rmfakecloud-link-test", command).0, Some(2), "{command}");
+    }
+    assert!(!ran.exists(), "nothing ran");
+    // a tool that does not end with its documented line is not taken for done
+    script("home/root/xovi-tripletap/xovi-tripletap", "echo something else");
+    assert_eq!(tablet.run("rmfakecloud-link-test", "rs-tripletap repair").0, Some(4));
+    // a build the link keeps only at a pinned sum, and whole; one kept that is not pinned is never run
+    assert_eq!(tablet.run("rmfakecloud-link-test", &format!("rs-file rmfakecloud-proxy {}", "0".repeat(64))).0, Some(2));
+    assert_eq!(tablet.run("rmfakecloud-link-test", &format!("rs-file xovi-tripletap {}", super::rstools::PROXY.builds[0].1)).0, Some(2), "another tool's sum");
+    assert_eq!(tablet.run("rmfakecloud-link-test", &format!("rs-file rmfakecloud-proxy {}", super::rstools::PROXY.builds[0].1)).0, Some(4), "no input is not the build");
+    script("home/root/.homecloud/rs/rmfakecloud-proxy", &format!("echo staged-not-pinned >> {ran_unix}"));
+    assert_eq!(tablet.run("rmfakecloud-link-test", "rs-proxy install https://cloud.example.com").0, Some(0));
+    let log = std::fs::read_to_string(&ran).unwrap();
+    assert!(!log.contains("staged-not-pinned") && log.contains("rmfakecloud-proxy install https://cloud.example.com"), "{log}");
+    // uninstall by the tool in place; without it, refused
+    assert_eq!(tablet.run("rmfakecloud-link-test", "rs-proxy uninstall").0, Some(0));
+    std::fs::remove_file(at("home/root/rmfakecloud/proxy.yml")).unwrap();
+    assert_eq!(tablet.run("rmfakecloud-link-test", "rs-proxy repair").0, Some(1));
+    // rMPaprika's AppLoad copy is one more thing client-remove takes off, and nothing beside it
+    std::fs::create_dir_all(at("home/root/xovi/exthome/appload/rmpaprika")).unwrap();
+    std::fs::write(at("home/root/xovi/exthome/appload/rmpaprika/manifest.json"), "{}").unwrap();
+    std::fs::create_dir_all(at("home/root/xovi/exthome/appload/other")).unwrap();
+    assert_eq!(tablet.run("rmfakecloud-link-test", "client-remove rmpaprika/appload").0, Some(0));
+    assert!(!at("home/root/xovi/exthome/appload/rmpaprika").exists() && at("home/root/xovi/exthome/appload/other").exists());
 }
 
 /// A job of the Backups row, followed until it ends, as the page follows it.
