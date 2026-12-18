@@ -139,47 +139,53 @@ impl Conn {
 mod tests {
     use super::*;
 
-    fn view(nets: &[(&str, u8)], container: bool) -> NetView {
-        NetView { onlink: Some(nets.iter().map(|(n, l)| (n.parse().unwrap(), *l)).collect()), container }
+    /// A network written as `address/length`.
+    fn net(n: &str) -> (IpAddr, u8) {
+        let (ip, len) = n.split_once('/').unwrap();
+        (ip.parse().unwrap(), len.parse().unwrap())
+    }
+
+    fn view(nets: &[&str], container: bool) -> NetView {
+        NetView { onlink: Some(nets.iter().map(|n| net(n)).collect()), container }
     }
 
     #[test]
     fn only_a_private_address_on_the_servers_own_network_takes_the_password() {
-        let lan = view(&[("192.168.1.0", 24), ("fd12:3456::", 64)], false);
-        let mine = |ip: IpAddr| ip == "192.168.1.5".parse::<IpAddr>().unwrap();
+        let lan = view(&["192.168.0.0/16", "fd12:3456::/64"], false);
+        let mine = |ip: IpAddr| ip == "192.168.1.2".parse::<IpAddr>().unwrap();
         let check = |ip: &str, v: &NetView| home_address(ip.parse().unwrap(), v, mine);
         assert_eq!(check("192.168.1.20", &lan), Ok(Checked::SameNetwork));
         assert_eq!(check("::ffff:192.168.1.20", &lan), Ok(Checked::SameNetwork));
         assert_eq!(check("fd12:3456::20", &lan), Ok(Checked::SameNetwork));
         // public, loopback, unspecified, Tailscale, the server itself, another private network: refused
-        for bad in ["192.0.2.10", "8.8.8.8", "2001:db8::1", "127.0.0.1", "::1", "0.0.0.0", "::", "fe80::1", "192.168.1.5", "10.0.0.20", "172.16.0.2"] {
+        for bad in ["192.0.2.10", "8.8.8.8", "2001:db8::1", "127.0.0.1", "::1", "0.0.0.0", "::", "fe80::1", "192.168.1.2", "10.0.0.20", "172.16.0.2"] {
             assert!(matches!(check(bad, &lan), Err(LinkError::NotHome(_))), "{bad}");
         }
         assert_eq!(check("100.100.1.2", &lan), Err(LinkError::Tailscale));
         // link-local IPv4 is private; on no network of the server's it is refused all the same
         assert!(matches!(check("169.254.1.1", &lan), Err(LinkError::NotHome(_))));
-        assert_eq!(check("169.254.1.1", &view(&[("169.254.0.0", 16)], false)), Ok(Checked::SameNetwork));
+        assert_eq!(check("169.254.1.1", &view(&["169.254.0.0/16"], false)), Ok(Checked::SameNetwork));
         // in a container (Docker's own network) or with no route table, the server cannot see the home network
-        let docker = view(&[("172.17.0.0", 16)], true);
+        let docker = view(&["172.17.0.0/16"], true);
         assert_eq!(check("192.168.1.20", &docker), Ok(Checked::PrivateOnly));
         assert_eq!(check("172.17.0.9", &docker), Ok(Checked::SameNetwork));
         assert!(matches!(check("192.0.2.10", &docker), Err(LinkError::NotHome(_))));
         assert_eq!(check("10.0.0.20", &NetView::default()), Ok(Checked::PrivateOnly));
-        assert!(matches!(check("192.168.1.5", &NetView::default()), Err(LinkError::NotHome(_))));
+        assert!(matches!(check("192.168.1.2", &NetView::default()), Err(LinkError::NotHome(_))));
     }
 
     #[test]
     fn the_route_tables_give_the_networks_reached_directly() {
         let v4 = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
                   eth0\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n\
-                  eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n\
+                  eth0\t0000A8C0\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n\
                   docker0\t000011AC\t00000000\t0000\t0\t0\t0\t0000FFFF\t0\t0\t0\n\
                   lo\t0000007F\t00000000\t0001\t0\t0\t0\t000000FF\t0\t0\t0\n";
-        assert_eq!(onlink_v4(v4), vec![("192.168.1.0".parse().unwrap(), 24)], "the default route, a down link and the loopback are left out");
+        assert_eq!(onlink_v4(v4), vec![net("192.168.0.0/16")], "the default route, a down link and the loopback are left out");
         let v6 = "fd123456000000000000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000001 00000000 00000001     eth0\n\
                   fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000001 00000000 00000001     eth0\n\
                   00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000400 00000001 00000000 00000003     eth0\n";
-        assert_eq!(onlink_v6(v6), vec![("fd12:3456::".parse().unwrap(), 64)]);
+        assert_eq!(onlink_v6(v6), vec![net("fd12:3456::/64")]);
         assert!(onlink_v4("").is_empty() && onlink_v6("garbage line").is_empty());
     }
 
