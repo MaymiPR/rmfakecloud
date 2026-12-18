@@ -2042,7 +2042,16 @@ with sync_playwright() as p:
     with open(broken, "w") as f:
         f.write("not a template")
     page.locator("input[type=file][accept='.template']").set_input_files([good, broken])
+    # templates and fonts show as folders that open, view only: a template's folder is the first word of its name
+    # after the tablet's orientation mark, a font's the face it sets
+    page.wait_for_selector("button.ob-nav:has-text('E2E')", timeout=15000)
+    check("1 template" in page.locator("button.ob-nav", has_text="E2E").inner_text() and page.locator("tr", has_text="E2E Lines").count() == 0, "an added template is listed in its folder, closed")
+    page.locator("button.ob-nav", has_text="E2E").click()
     page.wait_for_selector("tr:has-text('E2E Lines')", timeout=15000)
+    check(page.locator(".folder-head").get_by_role("button", name="Page templates").count() == 1, "an opened folder lists its templates, with the way back")
+    page.locator(".folder-head").get_by_role("button", name="Page templates").click()
+    page.wait_for_selector("tr:has-text('E2E Lines')", state="detached", timeout=15000)
+    page.locator("button.ob-nav", has_text="E2E").click()
     check(True, "an added template is listed")
     page.wait_for_selector("text=Broken.template", timeout=15000)
     check(page.locator("tr", has_text="Broken").count() == 0, "a file that is not a template is refused and named")
@@ -2066,6 +2075,7 @@ with sync_playwright() as p:
         return hint;
     }""", open(good).read())
     check(dropped, "dragging over the templates tab shows where to drop")
+    page.locator("button.ob-nav", has_text="E2E").click()
     page.wait_for_selector("tr:has-text('E2E Grid')", timeout=15000)
     page.wait_for_selector("tr:has-text('E2E Dots')", timeout=15000)
     listed = page.evaluate("async () => (await (await fetch('/ui/api/templates')).json()).templates.map(t => t.name)")
@@ -2087,6 +2097,8 @@ with sync_playwright() as p:
     shutil.copy(plex, own)
     shutil.copy(plex, other)
     page.locator("input[type=file][accept='.ttf,.otf,.ttc']").set_input_files([own, other])
+    page.wait_for_selector("button.ob-nav:has-text('Sans')", timeout=15000)
+    page.locator("button.ob-nav", has_text="Sans").click()
     page.wait_for_selector("tr:has-text('reMarkableSans-Regular.ttf')", timeout=15000)
     check("Sans" in row("reMarkableSans-Regular.ttf").inner_text(), "an added font says which face it sets")
     page.wait_for_selector("text=Other-Regular.ttf: not a font of reMarkable", timeout=15000)
