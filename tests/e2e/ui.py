@@ -521,7 +521,9 @@ with sync_playwright() as p:
     shot("devices")
     page.locator("button.device-row", has_text="desktop").click()
     page.wait_for_url("**/tablet/*", timeout=15000)
-    check("desktop" in page.locator(".tablet-head .tablet-name").inner_text() and page.locator(".tablet-tabs a.on").inner_text() == "Overview", "a tablet's page has its name over its tabs")
+    # the head names the tablet once its list is read
+    page.locator(".tablet-head .tablet-name", has_text="desktop").wait_for(timeout=15000)
+    check(page.locator(".tablet-tabs a.on").inner_text() == "Overview", "a tablet's page has its name over its tabs")
     check(page.get_by_role("link", name="Devices").count() >= 1 and page.locator(".crumbs", has_text="desktop").count() == 1, "a device opens its own page, under Devices")
     firsts = [t.strip() for t in page.locator(".ob-row .ob-row-text strong").all_inner_texts()[:2]]
     check(firsts[0].startswith("desktop") and firsts[1] == "Tablet link" and page.get_by_text("Paired", exact=True).count() == 0, "the device page opens with a header line and its link state: %s" % firsts)
