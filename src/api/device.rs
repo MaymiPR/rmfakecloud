@@ -1278,6 +1278,7 @@ async fn integration_message(State(app): State<S>, d: Device, Path(integration):
         let field = match form.next_field().await {
             Ok(Some(f)) => f,
             Ok(None) => break,
+            Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return status(e.status()),
             Err(_) => return bad_req("not multiform"),
         };
         let name = field.name().unwrap_or("").to_string();
@@ -1286,7 +1287,11 @@ async fn integration_message(State(app): State<S>, d: Device, Path(integration):
             None => name.clone(),
         });
         match name.as_str() {
-            "attachment" if attachment.is_none() => attachment = field.bytes().await.ok(),
+            "attachment" if attachment.is_none() => match field.bytes().await {
+                Ok(b) => attachment = Some(b),
+                Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return status(e.status()),
+                Err(_) => {}
+            },
             "data" if data.is_none() => data = field.text().await.ok(),
             _ => {}
         }
@@ -1456,6 +1461,10 @@ mod tests {
             ..Default::default()
         };
         let token = crate::auth::sign(&claims, &app.cfg.jwt_secret_key).unwrap();
+        // an account with a messaging integration, so the page is read rather than refused for a missing one
+        let mut user = crate::user::User::new("u", "CHANGE_ME").unwrap();
+        user.integrations.push(crate::user::IntegrationConfig { id: "i".into(), provider: crate::integrations::WEBHOOK.into(), endpoint: "http://192.0.2.1/hook".into(), ..Default::default() });
+        app.st.update_user(&user).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let router = super::super::router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
