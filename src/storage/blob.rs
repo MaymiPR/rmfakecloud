@@ -45,18 +45,42 @@ const CACHED_TREE: &str = ".tree";
 pub const READ_SCOPE: &str = "read";
 pub const WRITE_SCOPE: &str = "write";
 const HISTORY_LINE: i64 = 86;
+/// A device's root waiting for the owner's OK: `<hash> <documents before> <documents after> <time>`.
+const HELD_FILE: &str = ".root.held";
+
+/// A root hash: 64 lowercase hex characters, as every client and this server write it.
+pub fn is_root_hash(h: &[u8]) -> bool {
+    h.len() == 64 && h.iter().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+}
+
+/// Whether a root that goes from `before` to `after` documents waits for the owner: one that takes away every
+/// document of five or more, or nine in ten of fifty or more.
+pub fn root_drop_held(before: usize, after: usize) -> bool {
+    (after == 0 && before >= 5) || (before >= 50 && after * 10 < before)
+}
+
+/// One line of the root history.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryLine {
+    pub generation: i64,
+    pub time: String,
+    pub hash: String,
+}
 
 #[derive(Debug, PartialEq)]
 pub enum BlobError {
     NotFound,
     /// The root moved on; carries the current generation.
     WrongGeneration(i64),
+    /// A device's root that would take away every document, or nearly every one, waits for the owner.
+    Held { before: usize, after: usize },
 }
 impl std::fmt::Display for BlobError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             BlobError::NotFound => write!(f, "not found"),
             BlobError::WrongGeneration(g) => write!(f, "wrong generation, current is {g}"),
+            BlobError::Held { before, after } => write!(f, "a root that keeps {after} of {before} documents waits for the owner's OK"),
         }
     }
 }
@@ -189,9 +213,119 @@ impl Storage {
         let generation = self.history_generation(uid)?;
         match self.read_blob(uid, ROOT_BLOB) {
             Ok(b) => Ok((String::from_utf8_lossy(&b).trim().to_string(), generation)),
-            Err(e) if e.downcast_ref::<BlobError>() == Some(&BlobError::NotFound) => Ok((String::new(), generation)),
+            Err(e) if e.downcast_ref::<BlobError>() == Some(&BlobError::NotFound) => Ok((self.restore_root_locked(uid)?.unwrap_or_default(), generation)),
             Err(e) => Err(e),
         }
+    }
+
+    /// The root history, oldest first.
+    pub fn root_history(&self, uid: &str) -> Result<Vec<HistoryLine>> {
+        let p = self.blob_dir(uid)?.join(HISTORY_FILE);
+        let text = match std::fs::read_to_string(&p) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        Ok(text
+            .lines()
+            .enumerate()
+            .filter_map(|(i, l)| {
+                let (time, hash) = l.split_once(' ')?;
+                Some(HistoryLine { generation: i as i64 + 1, time: time.to_string(), hash: hash.trim().to_string() })
+            })
+            .collect())
+    }
+
+    /// When `root` is missing but its history is not: points `root` at the newest root of the history whose index is
+    /// still stored, and logs it. None when there is no such root. Called with the root lock held.
+    fn restore_root_locked(&self, uid: &str) -> Result<Option<String>> {
+        let found = self.root_history(uid)?.into_iter().rev().find(|l| is_root_hash(l.hash.as_bytes()) && self.blob_exists(uid, &l.hash));
+        let Some(line) = found else { return Ok(None) };
+        let root_path = self.blob_dir(uid)?.join(ROOT_BLOB);
+        write_atomic(&root_path, line.hash.as_bytes())?;
+        self.mirrored(&root_path);
+        tracing::warn!("the root of {uid} was missing: restored the root of generation {} ({}) from its history", line.generation, line.time);
+        Ok(Some(line.hash))
+    }
+
+    /// Whether the account has a root history (a root was ever stored).
+    pub fn has_root_history(&self, uid: &str) -> Result<bool> {
+        Ok(self.history_generation(uid)? > 0)
+    }
+
+    /// The number of documents in a stored root index; an error when it is not a readable index.
+    pub fn root_documents(&self, uid: &str, hash: &str) -> Result<usize> {
+        Ok(self.root_rows(uid, hash)?.len())
+    }
+
+    /// The rows of the root index `hash`: (document id, its index's hash).
+    fn root_rows(&self, uid: &str, hash: &str) -> Result<Vec<(String, String)>> {
+        let data = self.read_blob(uid, hash)?;
+        let index = rmapi::sync::Index::parse(&data).map_err(|e| anyhow!("the root index {hash} can not be read: {e}"))?;
+        Ok(index.entries.into_iter().map(|e| (e.id, e.hash)).collect())
+    }
+
+    /// Whether the document whose index is `doc_hash` is in the trash, as its metadata says.
+    fn in_trash(&self, uid: &str, doc_hash: &str) -> bool {
+        let Ok(index) = self.read_blob(uid, doc_hash).map_err(|_| ()).and_then(|d| rmapi::sync::Index::parse(&d).map_err(|_| ())) else { return false };
+        index.entries.iter().filter(|e| e.id.ends_with(".metadata")).any(|e| {
+            self.read_blob(uid, &e.hash).ok().and_then(|m| serde_json::from_slice::<serde_json::Value>(&m).ok()).is_some_and(|v| v["parent"] == "trash")
+        })
+    }
+
+    /// Holds a device's new root when it takes away every document or nearly all ([`root_drop_held`]): it is kept
+    /// in `.root.held` for the owner (the `root allow` command) and logged.
+    pub fn check_device_root(&self, uid: &str, hash: &str) -> Result<()> {
+        if !is_root_hash(hash.as_bytes()) {
+            bail!("'{hash}' is not a root hash");
+        }
+        let after_rows = self.root_rows(uid, hash)?;
+        let (old, _) = self.read_root(uid)?;
+        let old_rows = if old.is_empty() { Vec::new() } else { self.root_rows(uid, &old).unwrap_or_default() };
+        // the documents outside the trash, before and among them those still there: emptying the trash takes away
+        // nothing that counts here (documents are read only when the plain counts would hold the root)
+        if !root_drop_held(old_rows.len(), after_rows.len()) {
+            return Ok(());
+        }
+        let kept: std::collections::HashSet<&str> = after_rows.iter().map(|(id, _)| id.as_str()).collect();
+        let live: Vec<&(String, String)> = old_rows.iter().filter(|(_, h)| !self.in_trash(uid, h)).collect();
+        let (before, after) = (live.len(), live.iter().filter(|(id, _)| kept.contains(id.as_str())).count());
+        if root_drop_held(before, after) {
+            let held = self.blob_dir(uid)?.join(HELD_FILE);
+            write_atomic(&held, format!("{hash} {before} {after} {}\n", Utc::now().format("%Y-%m-%dT%H:%M:%SZ")).as_bytes())?;
+            tracing::warn!("a device of {uid} sent a root that keeps {after} of {before} documents: held; `root allow {uid}` takes it, `root history {uid}` lists the roots");
+            return Err(BlobError::Held { before, after }.into());
+        }
+        Ok(())
+    }
+
+    /// The held root, if any: (hash, documents before, documents after, time).
+    pub fn held_root(&self, uid: &str) -> Result<Option<(String, usize, usize, String)>> {
+        let p = self.blob_dir(uid)?.join(HELD_FILE);
+        let Ok(text) = std::fs::read_to_string(&p) else { return Ok(None) };
+        let f: Vec<&str> = text.split_whitespace().collect();
+        match f[..] {
+            [h, b, a, t] => Ok(Some((h.to_string(), b.parse().unwrap_or(0), a.parse().unwrap_or(0), t.to_string()))),
+            _ => Ok(None),
+        }
+    }
+
+    /// Forgets the held root: the current one stays.
+    pub fn discard_held_root(&self, uid: &str) -> Result<()> {
+        match std::fs::remove_file(self.blob_dir(uid)?.join(HELD_FILE)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Makes a root of the history, or the held one, the current root: a new generation, so every device syncs it.
+    pub fn set_root(&self, uid: &str, hash: &str) -> Result<i64> {
+        let generation = self.root_generation(uid)?;
+        let g = self.store_root(uid, hash.as_bytes(), generation)?;
+        if self.held_root(uid)?.is_some_and(|h| h.0 == hash) {
+            let _ = std::fs::remove_file(self.blob_dir(uid)?.join(HELD_FILE));
+        }
+        Ok(g)
     }
 
     pub fn load_blob(&self, uid: &str, id: &str) -> Result<LoadedBlob> {
@@ -262,11 +396,23 @@ impl Storage {
     /// Compare-and-set of the root hash. `last_gen` is the generation the client based its change on.
     /// Returns the new generation, or `BlobError::WrongGeneration` when somebody else synced in between.
     pub fn store_root(&self, uid: &str, root_hash: &[u8], last_gen: i64) -> Result<i64> {
+        if !is_root_hash(root_hash) {
+            bail!("'{}' is not a root hash", String::from_utf8_lossy(root_hash));
+        }
+        let hash = std::str::from_utf8(root_hash)?;
+        if !self.blob_exists(uid, hash) {
+            bail!("the root index {hash} is not stored");
+        }
         let lock = self.root_lock(uid);
         let _g = lock.lock().unwrap();
         let dir = self.blob_dir(uid)?;
         std::fs::create_dir_all(&dir)?;
         let history_path = dir.join(HISTORY_FILE);
+        // a root that went missing comes back from its history first, so a device can not start over from nothing
+        // (before the history file is locked, which its reading would meet)
+        if !dir.join(ROOT_BLOB).exists() && self.history_generation(uid)? > 0 {
+            self.restore_root_locked(uid)?;
+        }
         // read access as well: on Windows, locking a handle opened only for appending is refused (os error 5)
         let mut hist = std::fs::OpenOptions::new().read(true).append(true).create(true).open(&history_path)?;
         // cross process lock, other tools (and the Go server) lock the history file too
@@ -358,6 +504,8 @@ mod tests {
         let (_d, s) = storage();
         let h1 = "a".repeat(64);
         let h2 = "b".repeat(64);
+        s.store_blob("u", &h1, b"one").unwrap();
+        s.store_blob("u", &h2, b"two").unwrap();
         assert_eq!(s.root_generation("u").unwrap(), 0);
         // first write: any generation is accepted, even a stale non-zero one
         assert_eq!(s.store_root("u", h1.as_bytes(), 0).unwrap(), 1);
@@ -375,10 +523,49 @@ mod tests {
     #[test]
     fn history_exists_but_root_missing_accepts_generation_zero() {
         // upstream #429: a root that vanished must not lock the account out
+        // (when no root of its history is stored any more)
         let (_d, s) = storage();
-        s.store_root("u", "a".repeat(64).as_bytes(), 0).unwrap();
+        let (a, c) = ("a".repeat(64), "c".repeat(64));
+        s.store_blob("u", &a, b"a").unwrap();
+        s.store_blob("u", &c, b"c").unwrap();
+        s.store_root("u", a.as_bytes(), 0).unwrap();
         std::fs::remove_file(s.blob_dir("u").unwrap().join(ROOT_BLOB)).unwrap();
-        assert_eq!(s.store_root("u", "c".repeat(64).as_bytes(), 0).unwrap(), 2);
+        std::fs::remove_file(s.blob_path("u", &a).unwrap()).unwrap();
+        assert_eq!(s.store_root("u", c.as_bytes(), 0).unwrap(), 2);
+    }
+
+    /// A root that went missing comes back from its history, so a device syncs it instead of starting over.
+    #[test]
+    fn a_missing_root_comes_back_from_its_history() {
+        let (_d, s) = storage();
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        s.store_blob("u", &a, b"a").unwrap();
+        s.store_blob("u", &b, b"b").unwrap();
+        s.store_root("u", a.as_bytes(), 0).unwrap();
+        s.store_root("u", b.as_bytes(), 1).unwrap();
+        std::fs::remove_file(s.blob_dir("u").unwrap().join(ROOT_BLOB)).unwrap();
+        // the newest root whose index is stored
+        std::fs::remove_file(s.blob_path("u", &b).unwrap()).unwrap();
+        assert_eq!(s.read_root("u").unwrap(), (a.clone(), 2));
+        assert!(s.blob_dir("u").unwrap().join(ROOT_BLOB).is_file());
+        // a device that starts from generation 0 is told to sync first
+        std::fs::remove_file(s.blob_dir("u").unwrap().join(ROOT_BLOB)).unwrap();
+        s.store_blob("u", &b, b"b").unwrap();
+        assert_eq!(wrong_gen(s.store_root("u", b.as_bytes(), 0)), Some(2));
+        assert_eq!(s.root_history("u").unwrap().iter().map(|l| l.generation).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    /// Only a stored root index of 64 hex characters becomes the root.
+    #[test]
+    fn a_root_is_a_stored_hash() {
+        let (_d, s) = storage();
+        let a = "a".repeat(64);
+        for bad in ["", "abc", &"A".repeat(64), &format!("{a}\n"), &"g".repeat(64)] {
+            assert!(s.store_root("u", bad.as_bytes(), 0).is_err(), "{bad:?}");
+        }
+        assert!(s.store_root("u", a.as_bytes(), 0).unwrap_err().to_string().contains("not stored"));
+        assert_eq!(s.root_generation("u").unwrap(), 0, "nothing was written");
+        assert!(root_drop_held(5, 0) && !root_drop_held(4, 0) && root_drop_held(50, 4) && !root_drop_held(50, 5) && !root_drop_held(20, 1));
     }
 
     #[test]
