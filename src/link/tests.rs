@@ -1723,7 +1723,12 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         run("updates off", "");
         run("updates on", "");
     }
-    assert_eq!(std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().count(), 5);
+    let mut copies: Vec<String> = std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(copies.len(), 5);
+    // the names sort in the order the copies were made, also within one second: the last one is the newest
+    copies.sort();
+    assert!(copies.iter().all(|c| c.rsplit('.').next().is_some_and(|n| n.len() == 6)), "{copies:?}");
+    assert!(std::fs::read_to_string(at(&format!("home/root/.homecloud/backup/{}", copies[4]))).unwrap().contains("AutoUpdate=false"), "the newest copy is the one made before the last change, Updates on");
     // the Config tool: the settings read with their secrets left out, and the copies
     let settings = "[General]\nAutoUpdate=true\nDeveloperPassword=CHANGE_ME\nUserToken=CHANGE_ME\ndevicetoken=CHANGE_ME\nShareEmailAddresses=a@example.com\nWebInterfaceEnabled=false\nLastOpen=x y\nBlob=@ByteArray(CHANGE_ME)\n[Weird Section]\nA=1\n[Wifi]\nwifiEnabledBeforeAirplaneMode=true\nnetwork=@Variant(CHANGE_ME)\n[wifinetworks]\nhome=CHANGE_ME\n";
     std::fs::write(&conf, settings).unwrap();
