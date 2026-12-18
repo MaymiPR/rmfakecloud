@@ -560,8 +560,8 @@ function UninstallVellum({ onClose, onUninstall }) {
         <button type="submit" className="btn danger">{all ? "Remove Vellum and its mods" : "Remove Vellum"}</button></>}>
       <Options label="What goes" stacked value={all ? "all" : "keep"} order={["keep", "all"]} onChange={(v) => setAll(v === "all")}
         options={{
-          keep: <span><strong>Keep the mods</strong><small>Only Vellum goes. The mods stay and keep working.</small></span>,
-          all: <span><strong>Remove the mods too</strong><small>Vellum and every package it installed, xovi and AppLoad among them.</small></span>,
+          keep: <span className="ob-row-text"><strong>Keep the mods</strong><small>Only Vellum goes. The mods stay and keep working.</small></span>,
+          all: <span className="ob-row-text"><strong>Remove the mods too</strong><small>Vellum and every package it installed, xovi and AppLoad among them.</small></span>,
         }} />
     </Dialog>
   );
