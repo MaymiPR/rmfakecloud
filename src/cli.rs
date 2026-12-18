@@ -184,6 +184,36 @@ fn root(st: &Storage, args: &[String], out: &mut dyn std::io::Write) -> i32 {
     }
 }
 
+/// `blobs report USER [KEEP]`: how many blobs none of the last KEEP roots (10 by default) reaches. A report only:
+/// nothing is removed.
+fn blobs(st: &Storage, args: &[String], out: &mut dyn std::io::Write) -> i32 {
+    let (Some("report"), Some(uid)) = (args.first().map(String::as_str), args.get(1)) else {
+        tracing::error!("usage: blobs report USER [KEEP]");
+        return 2;
+    };
+    let keep = args.get(2).and_then(|k| k.parse().ok()).unwrap_or(10);
+    if st.get_user(uid).is_err() {
+        tracing::error!("no user {uid}");
+        return 1;
+    }
+    match st.unreachable_blobs(uid, keep) {
+        Ok(r) => {
+            let mb = |b: u64| b as f64 / 1048576.0;
+            let _ = writeln!(out, "{uid}: {} blobs, {:.1} MB; looked at {} roots", r.blobs, mb(r.bytes), r.roots);
+            if r.unreadable > 0 {
+                let _ = writeln!(out, "{} roots or document indexes can not be read: every blob counts as used", r.unreadable);
+            } else {
+                let _ = writeln!(out, "not reached from the last {keep} roots: {} blobs, {:.1} MB (nothing was removed)", r.unreachable, mb(r.unreachable_bytes));
+            }
+            0
+        }
+        Err(e) => {
+            tracing::error!("{e}");
+            1
+        }
+    }
+}
+
 /// Runs a cli command; returns the process exit code.
 pub fn handle(cfg: &Arc<Config>, args: &[String]) -> i32 {
     let st = match Storage::new(cfg.clone()) {
@@ -235,6 +265,7 @@ pub fn handle(cfg: &Arc<Config>, args: &[String]) -> i32 {
             }
         }
         "root" => root(&st, &args[1..], &mut std::io::stdout()),
+        "blobs" => blobs(&st, &args[1..], &mut std::io::stdout()),
         other => {
             tracing::warn!("unknown command: {other}");
             2
@@ -291,5 +322,28 @@ mod tests {
         assert_eq!(root(&st, &args("rollback dora 9"), &mut Vec::new()), 1);
         assert_eq!(root(&st, &args("history nobody"), &mut Vec::new()), 1);
         assert_eq!(root(&st, &args("history"), &mut Vec::new()), 2);
+    }
+
+    #[test]
+    fn the_blob_report_removes_nothing() {
+        let (_d, st) = crate::storage::testutil::storage();
+        assert_eq!(set_user(&st, &args("-u erin -p one")), 0);
+        st.create_empty_root("erin").unwrap();
+        let tmp = st.temp_path("erin").unwrap();
+        std::fs::write(&tmp, b"%PDF one").unwrap();
+        let doc = st.create_blob_document("erin", "a.pdf", "", &tmp).unwrap();
+        let r0 = st.unreachable_blobs("erin", 10).unwrap();
+        st.store_blob("erin", &"9".repeat(64), b"stray").unwrap();
+        let before = std::fs::read_dir(st.blob_dir("erin").unwrap()).unwrap().count();
+        let r = st.unreachable_blobs("erin", 10).unwrap();
+        assert_eq!((r.unreachable - r0.unreachable, r.unreachable_bytes - r0.unreachable_bytes, r.unreadable), (1, 5, 0), "{r:?}");
+        // once the document is gone, its blobs are still reached from the roots kept
+        st.delete_blob_document("erin", &doc.id).unwrap();
+        assert_eq!(st.unreachable_blobs("erin", 10).unwrap().unreachable, r.unreachable);
+        assert!(st.unreachable_blobs("erin", 0).unwrap().unreachable > r.unreachable);
+        let mut out = Vec::new();
+        assert_eq!(blobs(&st, &args("blobs report erin 10").split_off(1), &mut out), 0);
+        assert!(String::from_utf8(out).unwrap().contains("(nothing was removed)"));
+        assert_eq!(std::fs::read_dir(st.blob_dir("erin").unwrap()).unwrap().count(), before);
     }
 }
