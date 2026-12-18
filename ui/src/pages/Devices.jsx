@@ -658,7 +658,7 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
   const unpairDesc = tells ? "It stops syncing until it is paired again. The tablet is told now; its link and backups stay."
     : "It stops syncing until it is paired again. On the tablet it will show as disconnected at its next sync.";
   const unpair = async () => {
-    const text = tells ? `${unpairDesc} Its interface restarts.` : unpairDesc;
+    const text = tells ? `${unpairDesc} Its interface restarts once.` : unpairDesc;
     if (!await confirm({ title: `Unpair ${name}?`, text, action: "Unpair", danger: true })) return;
     setUnpairing(true);
     setUnpairFailed("");

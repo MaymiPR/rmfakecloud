@@ -154,6 +154,11 @@ async fn remove_device(State(app): State<S>, web: Web, Path(id): Path<String>) -
     if let Err(e) = app.st.update_user(&user) {
         return err500(e);
     }
+    // what the device has open now ends with it: its notifications websocket and its MQTT sessions
+    let closed = app.hub.close_device(&web.uid, &id) + app.mqtt.close_device(&web.uid, &id);
+    if closed > 0 {
+        tracing::info!("device {id}: {closed} open connections closed at its unpair");
+    }
     let removed = match app.db.remove_device(&web.uid, &id) {
         Ok(removed) => removed,
         Err(e) => return err500(e),
@@ -593,6 +598,11 @@ mod device_tests {
         let http = reqwest::Client::new();
         let sync = |t: String| http.get(format!("{base}/sync/v3/root")).bearer_auth(t).send();
         assert_ne!(sync(old.clone()).await.unwrap().status(), StatusCode::UNAUTHORIZED, "paired: it syncs");
+        let mqtt = |t: &str| super::super::validate_mqtt_token(t, &app.cfg.jwt_secret_key, &app.st);
+        assert_eq!(mqtt(&old), Some(("alice".into(), "tablet1".into())), "paired: MQTT lets it in");
+        // its notifications websocket, open while it is unpaired
+        let (_, mut socket) = app.hub.connect("alice", "tablet1");
+        let (_, mut other) = app.hub.connect("alice", "phone");
         // the admin's own linked tablet, which does not answer: unpaired here, the page told the tablet was not
         std::fs::create_dir_all(dir.path().join("tablets/tablet1/backups")).unwrap();
         app.links.save("tablet1", &crate::link::LinkInfo { linked: true, address: "192.0.2.1:1".into(), ..Default::default() }).unwrap();
@@ -602,14 +612,19 @@ mod device_tests {
         let said: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(answer.into_body(), 1 << 16).await.unwrap()).unwrap();
         assert_eq!(said["tablet"], "not-told", "{said}");
         assert!(app.links.info("tablet1").is_some_and(|i| i.linked) && dir.path().join("tablets/tablet1/backups").is_dir(), "the link and the backups stay");
-        // the old token is refused, again and again, and the device does not come back
+        // the old token is refused, again and again, by the http api and by MQTT, and the device does not come back
         for _ in 0..2 {
             assert_eq!(sync(old.clone()).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(mqtt(&old), None);
         }
+        // what it had open closed with the unpair; the account's other devices stay
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(1), socket.recv()).await.expect("closed at once").is_none(), "its websocket ends");
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(200), other.recv()).await.is_err(), "another device's stays open");
         assert!(app.db.devices("alice").unwrap().is_empty(), "no device appears");
         // a token made after the unpair works, and still adds no device: only pairing does
         let user = app.st.get_user("alice").unwrap();
         assert_ne!(sync(token(user.device_token_iat("tablet1"))).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert!(mqtt(&token(user.device_token_iat("tablet1"))).is_some(), "and MQTT takes it too");
         assert!(app.db.devices("alice").unwrap().is_empty(), "a sync makes no device");
         // not linked, or not the admin's: the page says the tablet shows it at its next sync
         app.db.device_paired("alice", "tablet2", "reMarkable").unwrap();
@@ -617,6 +632,12 @@ mod device_tests {
         let answer = remove_device(State(app.clone()), web, Path("tablet2".into())).await;
         let said: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(answer.into_body(), 1 << 16).await.unwrap()).unwrap();
         assert_eq!(said["tablet"], "next-sync");
+        // an account that is gone lets no token of it into MQTT, as into the http api
+        let fresh = token(app.st.get_user("alice").unwrap().device_token_iat("tablet1"));
+        assert!(mqtt(&fresh).is_some());
+        app.st.remove_user("alice").unwrap();
+        assert_eq!(mqtt(&fresh), None);
+        assert_eq!(sync(fresh).await.unwrap().status(), StatusCode::UNAUTHORIZED);
     }
 
     /// Sync now reaches the caller's own connected device, and that device alone.

@@ -23,11 +23,14 @@ pub(crate) const MAX_CONNECTIONS: usize = 256;
 /// Signed-in connections of one account at once.
 const MAX_PER_ACCOUNT: usize = 16;
 
-type Validator = dyn Fn(&str) -> Option<String> + Send + Sync;
+/// A token's account and device (empty for the web ui's), or None when it does not let its client in.
+type Validator = dyn Fn(&str) -> Option<(String, String)> + Send + Sync;
 
 struct Client {
     client_id: String,
     user_id: String,
+    /// the device the token was made for: a tablet or app, empty for the web ui
+    device_id: String,
     subs: Vec<String>,
     tx: mpsc::Sender<(String, Vec<u8>, QoS)>,
 }
@@ -324,6 +327,18 @@ impl Broker {
         }
     }
 
+    /// Closes the connections of one device of an account, as when it is unpaired: its queue goes, so its session
+    /// ends at once. How many it closed.
+    pub fn close_device(&self, user_id: &str, device_id: &str) -> usize {
+        if device_id.is_empty() {
+            return 0;
+        }
+        let mut clients = self.clients.lock().unwrap();
+        let before = clients.len();
+        clients.retain(|_, c| !(c.user_id == user_id && c.device_id == device_id));
+        before - clients.len()
+    }
+
     /// Runs one client connection to its end.
     pub async fn serve(self: Arc<Self>, mut t: Transport) -> Result<()> {
         let Ok(_slot) = self.slots.clone().try_acquire_owned() else {
@@ -335,7 +350,7 @@ impl Broker {
         let c = tokio::time::timeout(Duration::from_secs(15), self.read_connect(&mut t, &mut buf)).await.map_err(|_| anyhow!("CONNECT timeout"))??;
         // the token travels as the password (tablet) or as the username (web ui)
         let token = if c.password.is_empty() { &c.username } else { &c.password };
-        let Some(user_id) = (self.validate)(token).filter(|u| !u.is_empty()) else {
+        let Some((user_id, device_id)) = (self.validate)(token).filter(|(u, _)| !u.is_empty()) else {
             tracing::warn!("MQTT: authentication failed client_id={}", c.client_id);
             t.write(connack(c.v5, false)?).await?;
             t.close().await;
@@ -353,7 +368,7 @@ impl Broker {
 
         let (tx, mut rx) = mpsc::channel(OUT_QUEUE);
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        self.clients.lock().unwrap().insert(id, Client { client_id: client_id.clone(), user_id: user_id.clone(), subs: vec![], tx });
+        self.clients.lock().unwrap().insert(id, Client { client_id: client_id.clone(), user_id: user_id.clone(), device_id, subs: vec![], tx });
         let res = self.session(&mut t, &mut buf, &mut rx, id, &c, &client_id, &user_id).await;
         t.close().await;
         self.clients.lock().unwrap().remove(&id);
@@ -594,7 +609,12 @@ mod tests {
     }
 
     fn broker() -> Arc<Broker> {
-        Broker::new(Box::new(|t: &str| t.strip_prefix("token-").map(String::from)), RoomManager::new(), vec![json!({"url": "stun:x"})])
+        // "token-alice" lets alice in from the web ui, "token-alice@tablet1" from her device tablet1
+        Broker::new(
+            Box::new(|t: &str| t.strip_prefix("token-").map(|u| u.split_once('@').map_or((u.to_string(), String::new()), |(u, d)| (u.to_string(), d.to_string())))),
+            RoomManager::new(),
+            vec![json!({"url": "stun:x"})],
+        )
     }
 
     async fn connect(b: &Arc<Broker>, client_id: &str, token: &str, v5proto: bool) -> tokio::io::DuplexStream {
@@ -632,6 +652,30 @@ mod tests {
         let mut out = BytesMut::new();
         f(&mut out);
         c.write_all(&out).await.unwrap();
+    }
+
+    /// Unpaired: the device's open connections close at once; the account's other devices and its web ui stay.
+    #[tokio::test]
+    async fn closing_a_device_ends_its_sessions_only() {
+        let b = broker();
+        let mut gone = connect(&b, "tablet", "token-alice@tablet1", false).await;
+        let mut other = connect(&b, "app", "token-alice@phone", false).await;
+        let mut web = connect(&b, "web", "token-alice", false).await;
+        let mut bob = connect(&b, "bob", "token-bob@tablet1", false).await;
+        for c in [&mut gone, &mut other, &mut web, &mut bob] {
+            let mut buf = BytesMut::new();
+            assert!(matches!(next_v4(c, &mut buf).await, v4::Packet::ConnAck(a) if a.code == v4::ConnectReturnCode::Success));
+        }
+        assert_eq!(b.close_device("alice", ""), 0, "no device: nothing closes");
+        assert_eq!(b.close_device("alice", "tablet1"), 1);
+        let mut buf = [0u8; 16];
+        let n = tokio::time::timeout(Duration::from_secs(5), gone.read(&mut buf)).await.expect("closed at once").unwrap();
+        assert_eq!(n, 0, "the unpaired device's connection ends");
+        for c in [&mut other, &mut web, &mut bob] {
+            send(c, |o| { v4::PingReq.write(o).unwrap(); }).await;
+            let mut buf = BytesMut::new();
+            assert!(matches!(next_v4(c, &mut buf).await, v4::Packet::PingResp), "the others stay");
+        }
     }
 
     /// A connection of another account that uses the same client id leaves a room's participant alone when it ends.
