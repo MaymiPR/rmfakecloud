@@ -52,6 +52,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/replaced", get(replaced_list))
         .route("/ui/api/tablets/{device}/replaced/finish", post(swap_finish))
         .route("/ui/api/tablets/{device}/replaced/{name}/restore", post(replaced_restore))
+        .merge(super::health::routes())
 }
 
 fn audit(admin: &Admin, action: &str, device: &str, result: &str) {
@@ -148,7 +149,7 @@ fn config_states(i: &LinkInfo, storage_url: &str, obsidian: Option<String>, papr
 }
 
 /// A link as the pages show it, with its clients' config.qml checked.
-fn info_of(app: &S, device: &str, i: &LinkInfo) -> Value {
+pub(super) fn info_of(app: &S, device: &str, i: &LinkInfo) -> Value {
     let mut v = info_json(device, i);
     v["configs"] = configs_json(app, i);
     // the link's own port on the tailnet is on: the server reaches the tablet there when its address does not answer
@@ -287,7 +288,7 @@ fn account_key(app: &S, admin: &Admin) -> Result<String, Response> {
 }
 
 /// The device is one of the admin's own paired devices, or a link the admin made for a tablet not paired yet.
-fn own_device(app: &S, admin: &Admin, device: &str) -> Result<(), Response> {
+pub(super) fn own_device(app: &S, admin: &Admin, device: &str) -> Result<(), Response> {
     let known = super::valid_device(device)
         && if unpaired(device) {
             app.links.info(device).is_some_and(|i| i.owner == admin.0.uid)

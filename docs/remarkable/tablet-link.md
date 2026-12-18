@@ -670,6 +670,24 @@ of the web ui:
 Vellum's output comes back as it is, and its last line says the action's exit code, the interface after it and
 whether it was taken back.
 
+## Health check
+
+`POST /ui/api/tablets/<device>/health` makes one pass over one of the caller's tablets with the read **Check link**
+makes, which writes nothing on the tablet, and answers what it found wrong: each problem with an id, a title, its
+cause in plain words and the one existing action that fixes it (`fix: { action, label }`, with `args` for
+`repair-config`), or `fix: null` where the owner fixes it elsewhere. An empty list means all is well. It never runs
+a fix. It looks at:
+
+- the link software, against this server's;
+- the patches (changed on the tablet, an update, software they were not tested on), the cloud proxy (changed, an
+  update, or the system files rmfakecloud-proxy-rs repairs itself), and the software changed since they were set up;
+- each client's settings: a token this server refuses, or another address;
+- each extra the link installs (triple-tap, rMObsidian, rMPaprika, rm-convert): changed or with an update; a Rust
+  tool in a piece's place is left to its own repair;
+- the interface and the mods: stopped, running without the mods, or a hash table missing or built for other software.
+
+A tablet that does not answer, or needs **Link again**, is one problem.
+
 ## What is kept, and where
 
 | On the tablet | What it is |
