@@ -3,6 +3,7 @@
 //! Groceries, grocery lists and aisles are under `/v2/sync/`; Paprika 4 keeps the pantry under `/v3/sync/`. A write
 //! is a gzip-compressed JSON array in the multipart field `data`.
 
+use crate::integrations::net;
 use base64::Engine;
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -39,6 +40,9 @@ pub struct Client {
     /// where the session token is kept between starts; None: not kept
     token_file: Option<PathBuf>,
     http: reqwest::Client,
+    /// the photos' addresses come from the recipes: only what the account's integrations may reach
+    photos: Result<reqwest::Client, String>,
+    reach: net::Reach,
     /// the wait before a failed request is tried again, times the attempt's number
     pub retry: Duration,
 }
@@ -49,6 +53,20 @@ const MAX_ANSWER: usize = 32 << 20;
 const MAX_PLAIN: u64 = 64 << 20;
 /// The most of a recipe's photo that is read.
 const MAX_PHOTO: usize = 20 << 20;
+/// The longest a photo may take.
+const PHOTO_TIME: Duration = Duration::from_secs(60);
+
+/// A failed request's words and those of its causes (the network check's refusal is one), without the address.
+fn reasons(e: reqwest::Error) -> String {
+    let e = e.without_url();
+    let mut out = e.to_string();
+    let mut cause = std::error::Error::source(&e);
+    while let Some(c) = cause {
+        out = format!("{out}: {c}");
+        cause = c.source();
+    }
+    out
+}
 
 /// Why a body was not read whole.
 enum Cut {
@@ -86,9 +104,11 @@ fn decode(raw: &[u8]) -> Option<Value> {
 }
 
 impl Client {
-    pub fn new(api: &str, email: &str, password: &str, token_file: Option<PathBuf>) -> Client {
+    /// `api` is the operator's (RM_PAPRIKA_API or Paprika's own); `reach` is what the account's integrations may
+    /// reach, for the photos' addresses.
+    pub fn new(api: &str, email: &str, password: &str, token_file: Option<PathBuf>, reach: net::Reach) -> Client {
         let token = token_file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-        Client { api: api.trim_end_matches('/').to_string(), email: email.to_string(), password: password.to_string(), token: Mutex::new(token), token_file, http: reqwest::Client::new(), retry: Duration::from_secs(5) }
+        Client { api: api.trim_end_matches('/').to_string(), email: email.to_string(), password: password.to_string(), token: Mutex::new(token), token_file, http: reqwest::Client::new(), photos: net::client(false, reach, PHOTO_TIME).map_err(|e| e.to_string()), reach, retry: Duration::from_secs(5) }
     }
 
     /// One request: the status and the decoded body. A server error, no answer or an answer cut short is tried again
@@ -260,7 +280,9 @@ impl Client {
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return Err(Error::Other("a photo address that is not http".into()));
         }
-        let resp = self.http.get(url).timeout(Duration::from_secs(60)).send().await.map_err(|e| Error::Other(format!("the photo did not come: {}", e.without_url())))?;
+        net::check_url(url, self.reach).map_err(|e| Error::Other(format!("the photo was not fetched: {e}")))?;
+        let http = self.photos.as_ref().map_err(|e| Error::Other(format!("the photo was not fetched: {e}")))?;
+        let resp = http.get(url).send().await.map_err(|e| Error::Other(format!("the photo did not come: {}", reasons(e))))?;
         if resp.status().as_u16() != 200 {
             return Err(Error::Other(format!("the photo answered HTTP {}", resp.status().as_u16())));
         }
