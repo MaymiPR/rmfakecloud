@@ -679,6 +679,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - An imported `.rmdoc` is checked before anything is stored: one document with a plain id, its files only, and
   limits on its entries and unpacked size; its files are unpacked to the store one at a time.
 - The fields of signed blob URLs are delimited, and ids are checked.
+- **Share a copy** is for administrators, and for every account when `RM_SHARING` is `all`; the list of accounts to
+  share with is shown only to those who may share.
 
 ## 1.1.0 (2026-12-12)
 
