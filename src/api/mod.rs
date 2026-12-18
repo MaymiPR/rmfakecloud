@@ -125,6 +125,10 @@ impl App {
             _ => None,
         };
         links.sweep_transfers();
+        // the tablets whose Keep awake switch is on are kept awake again, once there is a runtime to do it in
+        if tokio::runtime::Handle::try_current().is_ok() {
+            links.start_keepers();
+        }
         links.settle_backups(sole.as_deref(), |name, written| name_record_key(&st, &db, name, written));
         let mods = crate::mods::Manager::new(&cfg.data_dir, crate::mods::Manager::link_runner(links.clone()));
         Ok(Arc::new(App {

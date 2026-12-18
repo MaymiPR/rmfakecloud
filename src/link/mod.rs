@@ -22,6 +22,7 @@ pub mod converter;
 pub mod tripletap;
 pub mod pieces;
 pub mod rstools;
+pub mod awake;
 pub mod qrc;
 mod tar;
 #[cfg(test)]
@@ -43,7 +44,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 70;
+pub const DISPATCHER_VERSION: u32 = 71;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -98,8 +99,12 @@ pub const DISPATCHER_VERSION: u32 = 70;
 /// name of a `vellum-del` list as it checks one name, and 69 holds off the reboot on a crash also where
 /// emergency.target's own file is in /etc (masking rm-emergency.service, which it requires) and refuses to stop the
 /// interface when the masks cannot hold, and 70 takes back the Rust proxy's settings when its install fails midway,
-/// by its own install with the address it passed on to before.
-pub const CURRENT_DISPATCHER: u32 = 70;
+/// by its own install with the address it passed on to before, and 71 keeps the tablet awake with the pen's input
+/// events (see [`KEEP_AWAKE_DISPATCHER`]).
+pub const CURRENT_DISPATCHER: u32 = 71;
+
+/// From dispatcher 71 the link keeps a tablet awake (`keep-awake`): the pen comes into range and goes again.
+pub const KEEP_AWAKE_DISPATCHER: u32 = 71;
 
 /// From dispatcher 67 Unpair tells a linked tablet (`unpair`): it takes its tokens out of xochitl.conf.
 pub const UNPAIR_DISPATCHER: u32 = 67;
@@ -1600,6 +1605,8 @@ pub struct Links {
     busy: std::sync::Mutex<std::collections::HashSet<String>>,
     /// the OS image downloads running, by device: their file and how to stop them; one at a time on each
     pub(crate) downloads: Mutex<std::collections::HashMap<String, (PathBuf, tokio::task::AbortHandle)>>,
+    /// the tablets kept awake now, by device (see [`awake`])
+    pub(crate) keepers: std::sync::Mutex<std::collections::HashMap<String, awake::Keeper>>,
     /// The free space tests pretend the data disk has, one reading after another; the last stays.
     #[cfg(test)]
     pub fake_free: std::sync::Mutex<Vec<u64>>,
@@ -1642,6 +1649,7 @@ impl Links {
             jobs: Mutex::default(),
             busy: std::sync::Mutex::new(std::collections::HashSet::new()),
             downloads: Mutex::default(),
+            keepers: std::sync::Mutex::default(),
             #[cfg(test)]
             fake_free: std::sync::Mutex::new(Vec::new()),
         }
@@ -1690,6 +1698,8 @@ impl Links {
     /// The link's own files of a tablet removed: its key, its record, its transfers. The tablet's backups stay, as
     /// the files someone needs most once a tablet is wiped, replaced or linked again; only Delete removes one.
     pub(crate) fn clear_link(&self, device: &str) -> std::io::Result<()> {
+        // a tablet no longer linked is not kept awake: its switch goes with the link
+        self.stop_keeper(device);
         let folder = self.folder(device);
         let entries = match std::fs::read_dir(&folder) {
             Ok(d) => d,
@@ -1715,6 +1725,7 @@ impl Links {
 
     /// Forgets a link here, without reaching the tablet.
     pub fn forget(&self, device: &str) {
+        self.stop_keeper(device);
         let _ = std::fs::remove_dir_all(self.folder(device));
     }
 

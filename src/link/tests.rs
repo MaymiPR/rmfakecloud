@@ -84,6 +84,12 @@ struct State {
     backup_pad: usize,
     /// the tablet takes a put back's input this many bytes at a time and then stops reading
     restore_stops_after: Option<usize>,
+    /// logins with the link's key, the pen's comings into range, whether the tablet has no pen device, and whether
+    /// the next keep-awake's session ends without an exit status, as a connection that dropped
+    logins: u32,
+    pokes: u32,
+    no_pen: bool,
+    drop_poke: bool,
 }
 
 #[derive(Clone)]
@@ -232,6 +238,14 @@ impl Tablet {
                         }
                         _ => (0, format!("removed\nhomecloud-link vellum vellum-uninstall {} code=0 ui=running\n", &command[17..]), String::new()),
                     }
+                }
+                "keep-awake" => {
+                    let mut st = self.state.lock().unwrap();
+                    if st.no_pen {
+                        return (4, String::new(), "homecloud-link: no pen input device\n".into());
+                    }
+                    st.pokes += 1;
+                    (0, "homecloud-link keep-awake event2\n".into(), String::new())
                 }
                 "unpair" => {
                     self.state.lock().unwrap().ran.push((command.to_string(), String::new()));
@@ -469,6 +483,9 @@ impl server::Handler for Tablet {
     async fn auth_publickey(&mut self, user: &str, key: server::VerifiedPublicKey<'_>) -> Result<Auth, Self::Error> {
         let known = user == "root" && self.state.lock().unwrap().keys.iter().any(|k| k.key_data() == key.public_key.key_data());
         self.by_key = known;
+        if known {
+            self.state.lock().unwrap().logins += 1;
+        }
         Ok(if known { Auth::Accept } else { Auth::reject() })
     }
 
@@ -518,6 +535,10 @@ impl server::Handler for Tablet {
         }
         if command == "vellum-log" {
             self.state.lock().unwrap().vellum_logs += 1;
+        }
+        if command == "keep-awake" && std::mem::take(&mut self.state.lock().unwrap().drop_poke) {
+            session.close(channel)?;
+            return Ok(());
         }
         let (code, out, err) = self.answer(&command, &input);
         if !out.is_empty() {
@@ -1425,6 +1446,10 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         .replace("\"/proc/", &format!("\"{root}/proc/"))
         .replace("/usr/share/remarkable/templates", &format!("{root}/usr/share/remarkable/templates"))
         .replace("etc_units=/etc/systemd/system", &format!("etc_units={root}/etc/systemd/system"))
+        // the input devices are folders and files here: the pen's device a plain file, not a character device
+        .replace("/sys/class/input/event*", &format!("\"{root}/sys/class/input/\"event*"))
+        .replace("pen=/dev/input/", &format!("pen=\"{root}/dev/input/\""))
+        .replace("[ -c \"$pen\" ]", "[ -f \"$pen\" ]")
         // a trial watches the interface for a second here, not 15
         .replace("settle_for=15", "settle_for=1");
     std::fs::write(at("link.sh"), dispatcher).unwrap();
@@ -2067,6 +2092,44 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!(run("unpair", "failed").0, Some(3), "not while the interface fails by itself");
     assert_eq!(std::fs::read_to_string(&conf).unwrap(), paired);
     assert_eq!(run("unpair now", "").0, Some(2), "no word");
+    // keep awake: the pen in range and out again, written into the first input device that has a pen, sized for the
+    // tablet's kernel; nothing else is written, no lock taken and the interface left alone
+    let input = |n: u32, key: &str| {
+        std::fs::create_dir_all(at(&format!("sys/class/input/event{n}/device/capabilities"))).unwrap();
+        std::fs::write(at(&format!("sys/class/input/event{n}/device/capabilities/key")), format!("{key}\n")).unwrap();
+    };
+    std::fs::create_dir_all(at("dev/input")).unwrap();
+    // event0 the buttons, event1 a touch screen (BTN_TOUCH, bit 330, but no pen), event2 the pen: words of 64 bits
+    input(0, "1c000000000000 0");
+    input(1, "400 0 0 0 0 0");
+    input(2, "1c03 1 0 0 0 0 0");
+    for n in 0..3 {
+        std::fs::write(at(&format!("dev/input/event{n}")), "").unwrap();
+    }
+    script("bin/uname", "echo aarch64");
+    let (code, said, log) = run("keep-awake", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link keep-awake event2"), "{log}");
+    let ev = |t: u16, c: u16, v: i32, time: usize| [vec![0u8; time], t.to_le_bytes().to_vec(), c.to_le_bytes().to_vec(), v.to_le_bytes().to_vec()].concat();
+    let burst = |time| [ev(1, 0x140, 1, time), ev(3, 0x19, 100, time), ev(0, 0, 0, time), ev(1, 0x140, 0, time), ev(0, 0, 0, time)].concat();
+    assert_eq!(std::fs::read(at("dev/input/event2")).unwrap(), burst(16), "five 24-byte events into the pen's device");
+    assert!(std::fs::read(at("dev/input/event0")).unwrap().is_empty() && std::fs::read(at("dev/input/event1")).unwrap().is_empty(), "nothing into the others");
+    assert!(!log.contains("systemctl") && !at("run/homecloud-link.lock").exists(), "no lock, no restart: {log}");
+    // a 32-bit kernel: words of 32 bits, so the pen's bit is in the tenth word from the end, and 16-byte events
+    script("bin/uname", "echo armv7l");
+    input(2, "0");
+    input(1, "1c03 1 0 0 0 0 0 0 0 0 0 0");
+    std::fs::write(at("dev/input/event1"), "").unwrap();
+    let (code, said, _) = run("keep-awake", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link keep-awake event1"));
+    assert_eq!(std::fs::read(at("dev/input/event1")).unwrap(), burst(8));
+    // no pen: refused, and nothing written anywhere
+    input(1, "0");
+    std::fs::write(at("dev/input/event1"), "").unwrap();
+    assert_eq!(run("keep-awake", "").0, Some(4));
+    assert!(std::fs::read(at("dev/input/event1")).unwrap().is_empty());
+    assert_eq!(run("keep-awake now", "").0, Some(2), "no word");
+    std::fs::remove_file(at("bin/uname")).unwrap();
+    let _ = std::fs::remove_dir_all(at("sys/class/input"));
     let _ = std::fs::remove_dir_all(at("home/root/.homecloud/backup"));
     std::fs::remove_file(&conf).unwrap();
     // automatic updates: one line of xochitl.conf, a copy kept first, the service stopped or started, and read back
@@ -3434,7 +3497,7 @@ const ACTION_WORDS: &[(&str, u8, u8, &str)] = &[
     ("vellum-del", 1, 1, "demo"), ("vellum-upgrade", 1, 2, "demo"), ("vellum-log", 0, 0, ""), ("clients", 0, 0, ""), ("guard", 0, 0, ""),
     ("steady", 0, 0, ""), ("trial", 1, 1, "begin"), ("restart", 0, 0, ""), ("unlink", 0, 0, ""),
     ("stock", 0, 0, ""), ("hashtab-rebuild", 0, 0, ""), ("xovi-debug", 0, 0, ""), ("vellum-reenable", 0, 0, ""),
-    ("vellum-uninstall", 1, 1, "keep"), ("sleep-screen", 1, 1, "reset"), ("unpair", 0, 0, ""),
+    ("vellum-uninstall", 1, 1, "keep"), ("sleep-screen", 1, 1, "reset"), ("unpair", 0, 0, ""), ("keep-awake", 0, 0, ""),
 ];
 
 /// Words no action takes: each must be refused before anything runs or changes.
@@ -5114,4 +5177,86 @@ fn link_refusals_are_one_sentence_without_the_command() {
         // one sentence, or the two short ones of a wrong password
         assert!(said.starts_with(char::is_uppercase) && said.ends_with('.') && (said.matches(". ").count() == 0 || said == "Wrong password. Try again."), "one sentence: {said}");
     }
+}
+
+/// Waits up to five seconds for what the fake tablet keeps to come true.
+async fn until(state: &Arc<Mutex<State>>, what: impl Fn(&State) -> bool) -> bool {
+    for _ in 0..100 {
+        if what(&state.lock().unwrap()) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn keep_awake_holds_one_connection_says_the_tablet_s_real_state_and_stops_at_once() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Arc::new(Links::new(data.path()));
+    let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let off = links.keep_awake_state(DEVICE);
+    assert_eq!((off["on"].as_bool(), off["awake"].as_bool()), (Some(false), Some(false)));
+    // a link older than the action is refused before anything is kept or sent
+    let mut info = links.info(DEVICE).unwrap();
+    let was = info.dispatcher;
+    info.dispatcher = KEEP_AWAKE_DISPATCHER - 1;
+    links.save(DEVICE, &info).unwrap();
+    assert_eq!(links.set_keep_awake(DEVICE, true).unwrap_err(), LinkError::Outdated);
+    assert!(!links.keep_awake_on(DEVICE));
+    info.dispatcher = was;
+    links.save(DEVICE, &info).unwrap();
+    // on: one login, then a poke every interval on that one connection
+    let logins = state.lock().unwrap().logins;
+    links.set_keep_awake(DEVICE, true).unwrap();
+    assert!(until(&state, |s| s.pokes >= 5).await, "pokes: {}", state.lock().unwrap().pokes);
+    assert_eq!(state.lock().unwrap().logins, logins + 1, "one connection for every poke");
+    let on = links.keep_awake_state(DEVICE);
+    assert_eq!((on["on"].as_bool(), on["awake"].as_bool(), on["pen"].as_str(), on["error"].as_str()), (Some(true), Some(true), Some("event2"), Some("")), "{on}");
+    // a connection that drops is opened again by itself
+    state.lock().unwrap().drop_poke = true;
+    let pokes = state.lock().unwrap().pokes;
+    assert!(until(&state, |s| s.pokes >= pokes + 3).await);
+    assert_eq!(state.lock().unwrap().logins, logins + 2, "one new login after the drop");
+    // a tablet without a pen device: the switch stays on and says why, and is not awake once the last poke is old
+    state.lock().unwrap().no_pen = true;
+    tokio::time::sleep(Duration::from_millis(2600)).await;
+    let none = links.keep_awake_state(DEVICE);
+    assert_eq!((none["on"].as_bool(), none["awake"].as_bool(), none["error"].as_str()), (Some(true), Some(false), Some("The tablet has no pen input device.")), "{none}");
+    let tries = state.lock().unwrap().logins;
+    assert!(tries - logins < 12, "it waits longer after each failure, not in a tight loop: {} logins", tries - logins);
+    state.lock().unwrap().no_pen = false;
+    assert!(until(&state, |s| s.pokes > pokes + 3).await);
+    // off: no poke after it, and the switch is gone from the tablet's folder
+    links.set_keep_awake(DEVICE, false).unwrap();
+    let pokes = state.lock().unwrap().pokes;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(state.lock().unwrap().pokes, pokes, "off stops at once");
+    assert!(!links.keep_awake_on(DEVICE) && links.keep_awake_state(DEVICE)["on"] == false);
+    // the switch is kept per tablet: a server that starts again keeps the tablet awake again
+    links.set_keep_awake(DEVICE, true).unwrap();
+    links.stop_keeper(DEVICE);
+    let again = Arc::new(Links::new(data.path()));
+    let pokes = state.lock().unwrap().pokes;
+    again.start_keepers();
+    assert!(until(&state, |s| s.pokes >= pokes + 2).await);
+    // the same over Tailscale: its home address does not answer, so the one connection goes to its tailnet address,
+    // as every action's does
+    again.stop_keeper(DEVICE);
+    let mut info = again.info(DEVICE).unwrap();
+    info.tailnet = info.address.clone();
+    info.address = "127.0.0.1:1".into();
+    again.save(DEVICE, &info).unwrap();
+    let (logins, pokes) = { let s = state.lock().unwrap(); (s.logins, s.pokes) };
+    again.start_keepers();
+    assert!(until(&state, |s| s.pokes >= pokes + 3).await);
+    assert_eq!(state.lock().unwrap().logins, logins + 1, "one connection at the tailnet address");
+    // unlinked: no longer kept awake, and its switch goes with the link
+    again.clear_link(DEVICE).unwrap();
+    let pokes = state.lock().unwrap().pokes;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(state.lock().unwrap().pokes, pokes);
+    assert!(!again.keep_awake_on(DEVICE));
 }

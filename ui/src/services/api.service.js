@@ -214,6 +214,9 @@ class ApiServices {
     return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/${action}${q ? `?${q}` : ""}`);
   }
   // a client's config.qml written again with a new token, the interface restarted, the file checked
+  // Keep awake: the switch, and whether the tablet is awake now as the server's last poke says
+  keepAwake(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/keep-awake`); }
+  setKeepAwake(device, on) { return this.tabletLink("PUT", `/${encodeURIComponent(device)}/keep-awake`, { on }); }
   // the tablet's settings without their secrets; one changed, or all put back from a copy (each restarts the interface)
   tabletConfig(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/config`); }
   setTabletConfig(device, section, key, value) { return this.tabletLink("PUT", `/${encodeURIComponent(device)}/config`, { section, key, value }); }
