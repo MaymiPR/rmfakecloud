@@ -209,8 +209,9 @@ class ApiServices {
   tabletActionPlan(device, action) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/actions/${action}`); }
   // `replace`: Reinstall, which replaces a file changed on the tablet
   // `anyway`: Install anyway, on software the install was not tested on, named again as the owner's confirmation
-  runTabletAction(device, action, replace, anyway) {
-    const q = [replace && "replace=true", anyway && `anyway=${action}`].filter(Boolean).join("&");
+  // `later`: Update all writes a piece without restarting the interface; the run's last action restarts it once
+  runTabletAction(device, action, replace, anyway, later) {
+    const q = [replace && "replace=true", anyway && `anyway=${action}`, later && "later=true"].filter(Boolean).join("&");
     return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/${action}${q ? `?${q}` : ""}`);
   }
   // a client's config.qml written again with a new token, the interface restarted, the file checked

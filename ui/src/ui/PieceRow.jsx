@@ -41,10 +41,11 @@ const detail = (p, desc) => ({
 // button while the state is not known; `current` is a quiet button kept once it is installed (none by default).
 // Without `onRun` (the link is older than this server's) the row shows its state only. `untested` is the tablet's
 // software when the piece was not tested on it: its button says "anyway" and asks first; `tried` is how it went.
-export default function PieceRow({ name, piece, desc, extra, busy, onRun, button, current, config, onRepair, onRemove, untested, tried }) {
+// `optional`: a piece the tablet does without, so Not installed is grey, not a fault.
+export default function PieceRow({ name, piece, desc, extra, busy, onRun, button, current, config, onRepair, onRemove, untested, tried, optional }) {
   const cfg = piece?.state === "current" || piece?.state === "changed" ? CONFIG[config?.state] : null;
   const broken = cfg && cfg[0] === "bad";
-  const mark = cfg && (broken || piece?.state === "current") ? cfg : MARK[piece?.state];
+  const mark = cfg && (broken || piece?.state === "current") ? cfg : optional && piece?.state === "none" ? ["unknown", "Not installed"] : MARK[piece?.state];
   const text = broken ? cfg[2] : piece ? detail(piece, desc) : desc;
   const plain = !piece ? button : piece.state === "current" ? current : BUTTON[piece.state];
   const quiet = piece?.state === "current";

@@ -1323,6 +1323,16 @@ async fn the_integrations_clients_are_installed_with_a_new_token_kept_once_the_t
     let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
     assert_eq!((done["appload"].as_bool(), done["sidebar"].as_bool()), (Some(false), Some(true)));
     assert_eq!(*kept.lock().unwrap(), 6, "once more for the Reinstall");
+    // Update all: each piece written without its restart, which the run's last action makes once
+    for a in [Action::InstallObsidian, Action::InstallPaprika] {
+        let restarted = state.lock().unwrap().restarted;
+        let done = links.run(DEVICE, a, &Input { later: true, replace: true, ..input.clone() }).await.unwrap();
+        assert_eq!(done["restarted"], false, "{a:?}");
+        assert_eq!(state.lock().unwrap().restarted, restarted, "{a:?}: the interface is not restarted");
+    }
+    let restarted = state.lock().unwrap().restarted;
+    assert_eq!(links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap()["restarted"], true);
+    assert_eq!(state.lock().unwrap().restarted, restarted + 1, "without later, the one restart");
     // Check link reads what is on the tablet: a menu entry of another commit, and the app
     let check = links.check(DEVICE).await.unwrap();
     assert_eq!((check.obsidian.as_str(), check.paprika.as_str()), ("another version", "another version"));

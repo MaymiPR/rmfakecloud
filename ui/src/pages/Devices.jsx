@@ -158,7 +158,7 @@ function LinkDialog({ device, title, steps, onClose, onLinked }) {
   };
   const done = (info) => {
     // in Add a tablet the next step says it
-    if (!steps) toast.success(`Linked, software ${info.version}`);
+    if (!steps) toast.success(info.fingerprint ? `Linked, software ${info.version}. Tablet key ${info.fingerprint}, pinned` : `Linked, software ${info.version}`);
     onLinked(info);
   };
   // the key first, then the password once; a wrong password keeps the form
@@ -267,6 +267,12 @@ function nextStep(pairing) {
 
 // Pair through the link (the patches, a pairing code and the cloud proxy), then wait for the tablet to pair while its
 // code works. Opened again while it waits, it shows the wait.
+// The tablet's key, pinned at Link: it stays to read after the link, where the page goes on to Pair.
+function PinnedKey({ fingerprint }) {
+  if (!fingerprint) return null;
+  return <p className="pinned-key">Tablet key <code aria-label="The tablet's key">{fingerprint}</code>, pinned</p>;
+}
+
 function PairDialog({ link, onClose, onLinks }) {
   const id = link.device;
   const [phase, setPhase] = useState(link.pairing ? "waiting" : "ready");
@@ -308,6 +314,7 @@ function PairDialog({ link, onClose, onLinks }) {
   return (
     <Dialog title="Add a tablet" onClose={onClose} onSubmit={phase === "paired" ? onClose : pair} footer={footer}>
       <Steps at={at} />
+      <PinnedKey fingerprint={link.fingerprint} />
       <div className="step-body" data-step={at === 1 ? "pair" : "tablet"} aria-live="polite">
         {phase === "ready" && <p>{SYSTEM}</p>}
         {phase === "pairing" && <p><span className="spinner" /> Pairing, this takes a minute.</p>}
@@ -383,6 +390,7 @@ function UnpairedPage({ link, onLinks, onPair }) {
         )}
         <Row name="Model" desc={link.product} />
         <Row name="Linked" desc={`Software ${link.version}`} />
+        {link.fingerprint && <Row name="Tablet's key" desc={<><code aria-label="The tablet's key">{link.fingerprint}</code>, pinned</>} />}
         <Row name="Remove" desc="Takes this server's key off the tablet.">
           <button className="btn danger" disabled={busy} onClick={forget}>Remove</button>
         </Row>
@@ -391,11 +399,14 @@ function UnpairedPage({ link, onLinks, onPair }) {
   );
 }
 
-// The clients whose config.qml the link writes, by the name the pages give them, each in the group it belongs to.
-const CLIENTS = [
-  { client: "homecloud", name: "Home cloud page", group: "Cloud connection" },
-  { client: "rmobsidian", name: "Send to vault", group: "Obsidian" },
-  { client: "rmpaprika", name: "rMPaprika app", group: "Paprika" },
+// The optional pieces this server puts on a tablet itself, by the names the Integrations pages give them: each with
+// its state and its own Install, Update, Repair or Remove, on the tablet's page. Vellum's packages are the package
+// manager's. `client`: the piece's config.qml, which Repair writes again; `remove`: the action that takes it off.
+const OPTIONAL = [
+  { field: "tripletap", name: "Triple-tap", action: "install-tripletap", desc: "Brings the mods back after a restart: press the power button three times.", rust: "xovi-tripletap repair" },
+  { field: "obsidian", name: "Send to vault", action: "install-obsidian", client: "rmobsidian", desc: "The Obsidian entry in a document's menu. Needs the Obsidian integration.", tried: true },
+  { field: "paprika", name: "rMPaprika app", action: "install-paprika", client: "rmpaprika", desc: "Recipes, pantry and groceries from Paprika. Needs the Paprika integration.", tried: true },
+  { field: "converter", name: "Convert", action: "install-converter", remove: "remove-converter", desc: "Turns a PDF into a notebook, and back, from a document's More menu.", tried: true },
 ];
 
 // A client's config.qml, checked by the server against the token it accepts.
@@ -526,22 +537,6 @@ export const SECTIONS = {
   tools: { name: "Tools", icon: "gear", desc: "Settings, backups, files" },
   manage: { name: "Manage", icon: "user", desc: "Rename, unlink, unpair" },
 };
-
-// A client's config.qml and its Repair, which writes it again with a new token and restarts the interface: one click
-// while it is broken, asked first while it works.
-function ConfigRow({ name, config, busy, onRepair }) {
-  const [tone, word, why] = CONFIG[config?.state] || ["unknown", "", ""];
-  const broken = tone === "bad";
-  const repair = async () => {
-    if (!broken && !await confirm({ title: `Repair ${name}?`, text: "Writes its token again and restarts the interface.", action: "Repair and restart" })) return;
-    onRepair();
-  };
-  return (
-    <StateRow name={name} desc={why} tone={tone} word={word}>
-      {onRepair && <button type="button" className={`btn${broken ? "" : " small quiet"}`} disabled={busy} onClick={repair}>Repair</button>}
-    </StateRow>
-  );
-}
 
 // Check OS: whether the mods on the tablet work on another software, from the package list; nothing on the tablet is
 // asked or changed.
@@ -807,6 +802,45 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
       .catch((e) => toast.error(e.message))
       .finally(onLinks);
   };
+  // an optional piece installed or updated on its own row: asked first, as its install restarts the interface
+  const installPiece = async (p, replace, anyway) => {
+    const verb = pieces[p.field]?.state === "update" ? "Update" : "Install";
+    const token = p.client ? " A new token replaces the one before." : "";
+    if (!replace && !anyway && !await confirm({ title: `${verb} ${p.name}?`, text: `Writes its files on the tablet and restarts the interface.${token}`, action: `${verb} and restart` })) return;
+    toast.info(`${verb === "Update" ? "Updating" : "Installing"} ${p.name}, this takes a minute`);
+    apiService.runTabletAction(device.id, p.action, replace, anyway)
+      .then(() => toast.success(`${p.name} ${verb === "Update" ? "updated" : "installed"}`))
+      .catch((e) => toast.error(e.message))
+      .finally(onLinks);
+  };
+  const removePiece = async (p) => {
+    if (!await confirm({ title: `Remove ${p.name}?`, text: "Takes its files off the tablet and restarts the interface.", action: "Remove and restart", danger: true })) return;
+    apiService.runTabletAction(device.id, p.remove)
+      .then(() => toast.success(`${p.name} removed`))
+      .catch((e) => toast.error(e.message))
+      .finally(onLinks);
+  };
+  // Update all: every installed piece with an update in one run, the interface restarted once by the last one
+  // (triple-tap restarts it by itself, so it goes last)
+  const updateAll = async () => {
+    const list = updatable.map((p) => `${p.name} ${pieces[p.field].installed || ""} to ${pieces[p.field].pinned}`.replace("  ", " ")).join(", ");
+    if (!await confirm({ title: "Update all?", text: `Updates ${list}. The interface restarts once.`, action: "Update all and restart" })) return;
+    const order = [...updatable.filter((p) => p.field !== "tripletap"), ...updatable.filter((p) => p.field === "tripletap")];
+    toast.info(`Updating ${order.map((p) => p.name).join(", ")}, this takes a few minutes`);
+    let held = false;
+    try {
+      for (const [i, p] of order.entries()) {
+        const later = i < order.length - 1;
+        await apiService.runTabletAction(device.id, p.action, false, false, later);
+        held = later;
+      }
+      toast.success(`Updated ${order.map((p) => p.name).join(", ")}`);
+    } catch (e) {
+      toast.error(held ? `${e.message}. Restart the interface to load what was updated.` : e.message);
+    } finally {
+      onLinks();
+    }
+  };
   // another host key answered: only this deliberate step links the tablet from the start
   const forget = async () => {
     if (!await confirm({ title: `Forget ${name}?`, text: "Another device may be answering at its address. Forget it only if this tablet was reset or replaced; then link it again.", action: "Forget", danger: true })) return;
@@ -837,23 +871,22 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
   }
   // each client's config.qml, in the group it belongs to; the Home cloud page's is the patches' own
   const configs = link?.configs || {};
-  const clients = CLIENTS.filter((c) => c.client !== "homecloud" && configs[c.client]);
-  const configMark = (c) => (CONFIG[configs[c.client]?.state] || ["unknown", ""]).slice(0, 2);
   const patchesBroken = configs.homecloud && configs.homecloud.state !== "ok";
-  const cloud = link ? [[...sync, "Sync"], patchesBroken ? ["bad", "token refused", "Patches"] : [...pieceMark(link.pieces?.patches), "Patches"], [...pieceMark(link.pieces?.proxy), "Cloud proxy"],
-    ...clients.map((c) => [...configMark(c), c.name])] : [];
+  const cloud = link ? [[...sync, "Sync"], patchesBroken ? ["bad", "token refused", "Patches"] : [...pieceMark(link.pieces?.patches), "Patches"], [...pieceMark(link.pieces?.proxy), "Cloud proxy"]] : [];
   const iface = link ? interfaceRows(link) : [];
   const ifaceFine = iface.some((r) => r.name === "Mods" && r.word === "Running") ? "Running" : "All set";
   const os = link ? osRows(link) : [];
   const shownOff = wantOff ?? updates?.off;
-  // the optional pieces on the tablet (from the package manager), each with its state; one not installed says nothing
-  const optional = link ? [["Triple-tap", link.pieces?.tripletap, "xovi-tripletap repair"], ["Convert", link.pieces?.converter]].filter(([, p]) => p && p.state !== "none") : [];
-  const optionalMarks = optional.map(([n, p]) => [...pieceMark(p), n]);
-  const optionalMark = optional.length ? summarize(optionalMarks, optional.map(([n]) => n).join(", ")) : ["unknown", "None"];
-  const optionalNote = [
-    ...optional.map(([n, p, repair]) => repair && p.repair ? `${n}: an OS update took its system files, run ${repair} on the tablet.` : ""),
-    link?.pieces?.converter && link.pieces.converter.state !== "none" && link.system?.webui === "false" ? "Convert needs the USB web interface on, in the tablet's Storage settings." : "",
-  ].filter(Boolean).join(" ");
+  // the optional pieces: the ones this server has for the tablet (all, before the link's first read); an installed
+  // one counts in Interface's state, a refused token as red
+  const pieces = link?.pieces || {};
+  const offered = OPTIONAL.filter((p) => !Object.keys(pieces).length || pieces[p.field]);
+  const optionalMarks = offered.filter((p) => pieces[p.field] && pieces[p.field].state !== "none").map((p) => {
+    const cfg = p.client && CONFIG[configs[p.client]?.state];
+    return cfg && cfg[0] === "bad" ? [cfg[0], cfg[1], p.name] : [...pieceMark(pieces[p.field]), p.name];
+  });
+  // Update all: the installed pieces with an update, never one that is not installed
+  const updatable = offered.filter((p) => pieces[p.field]?.state === "update" && !pieces[p.field].tool);
   const ifaceRows = [...asSummary(iface), ...optionalMarks];
   // each folder's state in a few words, from its worst row
   const marks = !link ? {} : {
@@ -884,20 +917,16 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
         <Group heading="Cloud connection">
           <PieceRow name="Patches" piece={link.pieces?.patches} desc="The Home cloud page and pairing." button="Install patches" current="Reinstall patches" busy={busy}
             untested={link.tested === false && link.anyway ? link.version : undefined} tried={link.tries?.patches}
-            extra={link.tested === false ? misfit(link) : ""} config={configs.homecloud} onRepair={link.current ? () => repair("homecloud", "the Home cloud page") : undefined}
+            extra={[link.pieces?.patches?.state === "current" ? "Reinstall reapplies the Home cloud patches only." : "", link.tested === false ? misfit(link) : ""].filter(Boolean).join(" ")} config={configs.homecloud} onRepair={link.current ? () => repair("homecloud", "the Home cloud page") : undefined}
             onRun={link.current && (link.tested !== false || link.anyway) ? installPatches : undefined} />
           <PieceRow name="Cloud proxy" piece={link.pieces?.proxy} desc="Set it up again after a software update." button="Re-apply" busy={busy}
             current="Re-apply" extra={rustTool(link.pieces?.proxy, "rmfakecloud-proxy repair")}
             onRun={link.current && !link.pieces?.proxy?.tool ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
         </Group>
-        {clients.map((c) => (
-          <Group key={c.client} heading={c.group}>
-            <ConfigRow name={c.name} config={configs[c.client]} busy={busy} onRepair={link.current ? () => repair(c.client, c.name) : undefined} />
-          </Group>
-        ))}
       </>
     ),
     interface: (
+      <>
       <Group>
         {iface.map((r) => (
           <StateRow key={r.name} name={r.name} desc={r.desc} tone={r.tone} word={r.word}>
@@ -915,10 +944,31 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
               onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; setSleepScreen(f); }} />
           </StateRow>
         )}
-        <StateRow name="Optional pieces" desc={optionalNote || "Triple-tap, Convert, the Obsidian and Paprika entries and more, in the package manager."} tone={optionalMark[0]} word={optionalMark[1]}>
-          <Link className="btn" to={`/integrations/mods/discover?filter=homecloud&device=${encodeURIComponent(device.id)}`}>Choose</Link>
-        </StateRow>
       </Group>
+      <Group heading="Optional pieces">
+        {link.current && updatable.length > 0 && link.tested !== false && (
+          <StateRow name="Update all" desc={updatable.map((p) => p.name).join(", ")}>
+            <button className="btn" disabled={busy} onClick={updateAll}>Update all</button>
+          </StateRow>
+        )}
+        {offered.map((p) => {
+          const piece = pieces[p.field];
+          const untried = p.tried && link.tested === false;
+          const extra = [
+            p.rust ? rustTool(piece, p.rust) : "",
+            untried && !link.anyway ? `Not tested on ${link.version}.` : "",
+            p.field === "converter" && piece && piece.state !== "none" && link.system?.webui === "false" ? "Needs the USB web interface on, in the tablet's Storage settings." : "",
+          ].filter(Boolean).join(" ");
+          return (
+            <PieceRow key={p.field} name={p.name} piece={piece} desc={p.desc} button="Install" busy={busy} extra={extra} optional
+              config={p.client ? configs[p.client] : undefined} onRepair={link.current && p.client ? () => repair(p.client, p.name) : undefined}
+              untested={untried && link.anyway ? link.version : undefined} tried={link.tries?.[p.field]}
+              onRemove={link.current && p.remove && piece && piece.state !== "none" ? () => removePiece(p) : undefined}
+              onRun={link.current && !piece?.tool && !(untried && !link.anyway) ? (replace, anyway) => installPiece(p, replace, anyway) : undefined} />
+          );
+        })}
+      </Group>
+      </>
     ),
     os: (
       <>

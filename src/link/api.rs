@@ -484,6 +484,10 @@ struct ActQuery {
     /// Put back: "other", a backup made before the tablet was reset or replaced, as the owner confirmed it again.
     #[serde(default)]
     tablet: String,
+    /// Update all: an optional piece's files are written and the interface is not restarted, as a later action of the
+    /// same run restarts it once.
+    #[serde(default)]
+    later: bool,
 }
 
 /// The actions that change the tablet's own system, each run only on the owner's own confirmed press.
@@ -1119,6 +1123,7 @@ async fn act(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::Sock
         replace: q.replace,
         client: q.client.clone(),
         anyway: !q.anyway.is_empty() && q.anyway == a.name(),
+        later: q.later,
         ..Input::default()
     };
     if a == Action::Pair {
