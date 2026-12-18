@@ -1179,6 +1179,7 @@ async fn act(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::Sock
                 Action::StockStart => "done: the interface runs without the mods".to_string(),
                 Action::SleepScreen => "done: the sleep screen set".to_string(),
                 Action::SleepScreenReset => "done: the sleep screen is the tablet's own again".to_string(),
+                Action::Unpair => "done: the tablet shows itself as not paired".to_string(),
                 Action::RebuildHashtable | Action::XoviDebug | Action::VellumReenable | Action::VellumUninstall | Action::VellumUninstallAll => format!("done: exit code {}", result["code"]),
             };
             // what Vellum has changed: the package manager reads it again

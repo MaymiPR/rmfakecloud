@@ -42,7 +42,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 64;
+pub const DISPATCHER_VERSION: u32 = 65;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -88,8 +88,12 @@ pub const DISPATCHER_VERSION: u32 = 64;
 /// says Vellum's sources and keys, and 62 checks its key's tag first and every action's words in their exact form
 /// before the lock, so a word it does not take starts no recovery, and 63 runs a whole Vellum action in its own unit
 /// (see [`VELLUM_UNIT_DISPATCHER`]), and 64 installs an OS image only when the tablet's updater names the key it
-/// checks the image's signature with (`-k` in `09-swupdate-args`).
-pub const CURRENT_DISPATCHER: u32 = 64;
+/// checks the image's signature with (`-k` in `09-swupdate-args`), and 65 takes the interface's device and user
+/// tokens away when the tablet is unpaired here, so it shows itself as not paired (see [`UNPAIR_DISPATCHER`]).
+pub const CURRENT_DISPATCHER: u32 = 65;
+
+/// From dispatcher 65 Unpair tells a linked tablet (`unpair`): it takes its tokens out of xochitl.conf.
+pub const UNPAIR_DISPATCHER: u32 = 65;
 
 /// From dispatcher 58 the link moves rMPaprika's AppLoad copy aside (`client-remove rmpaprika/appload`).
 pub const SIDEBAR_ONLY_DISPATCHER: u32 = 58;
@@ -425,6 +429,9 @@ pub enum Action {
     VellumUninstall,
     /// Vellum taken off the tablet with every package it installed. Only on the owner's own confirmed press.
     VellumUninstallAll,
+    /// The tablet unpaired on this server: the devicetoken and usertoken lines taken out of xochitl.conf, so it shows
+    /// itself as not paired. Only with Unpair, never on its own, so it has no name `from_name` knows.
+    Unpair,
 }
 
 /// The tablet's own settings, whose AutoUpdate line the updates switch changes.
@@ -567,6 +574,7 @@ impl Action {
             Action::VellumReenable => "vellum-reenable",
             Action::VellumUninstall => "vellum-uninstall",
             Action::VellumUninstallAll => "vellum-uninstall-all",
+            Action::Unpair => "unpair",
         }
     }
 
@@ -624,6 +632,7 @@ impl Action {
             | Action::SleepScreen
             | Action::SleepScreenReset => TOOLS_DISPATCHER,
             Action::VellumReenable | Action::VellumUninstall | Action::VellumUninstallAll => VELLUM_UNIT_DISPATCHER,
+            Action::Unpair => UNPAIR_DISPATCHER,
         }
     }
 
@@ -773,6 +782,14 @@ impl Action {
                     },
                     Step::Restart { what: "the interface stops while the line changes, as it keeps its settings in memory, and starts again through xovi's start; refused while it fails by itself".into() },
                     Step::Write { path: XOCHITL_CONF.into(), what: if self == Action::SleepScreen { "one line, SleepScreenPath under [General]".into() } else { "the SleepScreenPath line taken away".into() } },
+                ],
+            },
+            Action::Unpair => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Write { path: format!("{CONF_BACKUPS}/xochitl.conf.<time>"), what: "a copy of the tablet's settings as they are".into() },
+                    Step::Restart { what: "the interface stops while the lines go, as it keeps its settings in memory, and starts again through xovi's start; only when it holds a token, and refused while it fails by itself".into() },
+                    Step::Write { path: XOCHITL_CONF.into(), what: "the devicetoken and usertoken lines taken away, their values never read".into() },
                 ],
             },
             Action::VellumReenable => Plan {
@@ -2626,6 +2643,14 @@ impl Links {
                         Some(3) => Err(LinkError::Failing),
                         Some(6) => Err(LinkError::Refused(said_err(&out))),
                         _ => Err(LinkError::Failed(format!("the tablet did not run {command}: {}", said_err(&out)))),
+                    }
+                }
+                Action::Unpair => {
+                    let out = conn.run("unpair", b"").await?;
+                    match (out.code, out.stdout.trim().lines().last().and_then(|l| l.strip_prefix("homecloud-link unpaired"))) {
+                        (Some(0), Some(said)) => Ok(serde_json::json!({ "restarted": said.trim() != "already" })),
+                        (Some(3), _) => Err(LinkError::Failing),
+                        _ => Err(LinkError::Failed(format!("the tablet did not take its tokens away: {}", said_err(&out)))),
                     }
                 }
                 Action::SleepScreen | Action::SleepScreenReset => {

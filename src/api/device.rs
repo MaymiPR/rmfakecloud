@@ -246,6 +246,8 @@ async fn new_user_token(State(app): State<S>, headers: HeaderMap) -> Response {
     jti.extend(rand::random::<[u8; 3]>());
     jti.extend(b"/E");
     let now = Utc::now();
+    // after the latest unpair, so a token of a tablet paired again in the same second is not taken for an old one
+    let iat = user.device_token_iat(&device.device_id);
     let claims = UserClaims {
         profile: Auth0Profile {
             user_id: device.user_id.clone(),
@@ -267,7 +269,7 @@ async fn new_user_token(State(app): State<S>, headers: HeaderMap) -> Response {
         tectonic: "eu".into(),
         exp: (now + chrono::Duration::hours(3)).timestamp(),
         jti: b64(&jti),
-        iat: now.timestamp(),
+        iat,
         iss: "rM WebApp".into(),
         nbf: now.timestamp(),
         sub: device.user_id,

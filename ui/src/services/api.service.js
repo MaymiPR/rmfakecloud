@@ -317,7 +317,11 @@ class ApiServices {
     });
   }
   renameDevice(id, name) { return this.send("PATCH", `devices/${encodeURIComponent(id)}`, { name }); }
-  removeDevice(id) { return this.send("DELETE", `devices/${encodeURIComponent(id)}`); }
+  // Unpair: says whether a linked tablet was told ("told", or "not-told" with the reason) or shows it at its next sync
+  removeDevice(id) {
+    return fetch(`${constants.ROOT_URL}/devices/${encodeURIComponent(id)}`, { method: "DELETE", headers: this.header() })
+      .then((r) => (r.ok ? r.json().catch(() => ({})) : handleError(r)));
+  }
   // Sync now: the server tells that device to sync; an asleep one is refused with words that say so
   syncDevice(id) { return this.send("POST", `devices/${encodeURIComponent(id)}/sync`); }
   serverLog() { return this.getJson("admin/logs"); }
