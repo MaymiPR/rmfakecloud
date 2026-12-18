@@ -1,5 +1,4 @@
 import constants from "../common/constants";
-import { jwtDecode } from "jwt-decode";
 import { tabletWork } from "../ui/tabletBusy";
 import { toast } from "../ui/toast";
 
@@ -21,21 +20,20 @@ class ApiServices {
   }
 
   login(loginData) {
+    // the answer is who signed in; the session itself is the HttpOnly cookie, which the page never reads
     return fetch(`${constants.ROOT_URL}/login`, {
       method: "POST",
-      headers: this.header(),
+      headers: { ...this.header(), Accept: "application/json" },
       body: JSON.stringify(loginData),
     })
       .then((r) => {
         if (!r.ok) {
           throw new Error(r.statusText);
         }
-        return r.text();
+        return r.json();
       })
-      .then((text) => {
-        let user = jwtDecode(text);
+      .then((user) => {
         localStorage.setItem("currentUser", JSON.stringify(user));
-        localStorage.setItem("authToken", text);
         return user;
       });
   }
@@ -476,6 +474,7 @@ class ApiServices {
 
 function removeUser(){
   localStorage.removeItem("currentUser");
+  // left by versions that kept the token in the page
   localStorage.removeItem("authToken");
 }
 function handleError(r) {

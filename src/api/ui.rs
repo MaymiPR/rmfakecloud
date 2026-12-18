@@ -67,6 +67,55 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/users/{userid}", get(get_user).delete(delete_user))
 }
 
+/// Failed sign-ins in the last window, by address and by account. An address gets 10 tries in 15 minutes; an account
+/// 50 from all addresses together, which slows guessing from many places without letting one place lock its owner
+/// out. A good sign-in clears the account's count and its address's.
+#[derive(Default)]
+pub struct LoginLimits {
+    failed: std::sync::Mutex<HashMap<String, (u32, std::time::Instant)>>,
+}
+
+const LOGIN_WINDOW: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+const TRIES_PER_ADDRESS: u32 = 10;
+const TRIES_PER_ACCOUNT: u32 = 50;
+
+impl LoginLimits {
+    fn keys(ip: &str, account: &str) -> [(String, u32); 2] {
+        [(format!("ip {ip}"), TRIES_PER_ADDRESS), (format!("account {}", crate::user::sanitize_email(account).to_lowercase()), TRIES_PER_ACCOUNT)]
+    }
+
+    /// How long until a new try is taken, when one of the two is used up.
+    pub fn wait(&self, ip: &str, account: &str) -> Option<std::time::Duration> {
+        let failed = self.failed.lock().unwrap_or_else(|p| p.into_inner());
+        Self::keys(ip, account)
+            .iter()
+            .filter_map(|(k, most)| failed.get(k).filter(|(n, since)| n >= most && since.elapsed() < LOGIN_WINDOW).map(|(_, since)| LOGIN_WINDOW.saturating_sub(since.elapsed())))
+            .max()
+    }
+
+    pub fn failed(&self, ip: &str, account: &str) {
+        let mut failed = self.failed.lock().unwrap_or_else(|p| p.into_inner());
+        // a full table drops what is past its window first; past that, the oldest
+        if failed.len() > 50_000 {
+            failed.retain(|_, (_, since)| since.elapsed() < LOGIN_WINDOW);
+        }
+        for (k, _) in Self::keys(ip, account) {
+            let e = failed.entry(k).or_insert((0, std::time::Instant::now()));
+            if e.1.elapsed() >= LOGIN_WINDOW {
+                *e = (0, std::time::Instant::now());
+            }
+            e.0 += 1;
+        }
+    }
+
+    pub fn succeeded(&self, ip: &str, account: &str) {
+        let mut failed = self.failed.lock().unwrap_or_else(|p| p.into_inner());
+        for (k, _) in Self::keys(ip, account) {
+            failed.remove(&k);
+        }
+    }
+}
+
 fn err_json(code: StatusCode, msg: impl std::fmt::Display) -> Response {
     (code, Json(json!({ "error": msg.to_string() }))).into_response()
 }
@@ -170,6 +219,11 @@ async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
         tracing::warn!("[ui] the first account needs the setup code from the log, login failed ip: {ip}");
         return err_json(StatusCode::FORBIDDEN, "setup code");
     }
+    if let Some(wait) = app.logins.wait(&ip, &form.email) {
+        tracing::warn!("[ui] too many failed sign-ins, login failed ip: {ip}");
+        let secs = wait.as_secs().max(1).to_string();
+        return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, secs)], Json(json!({"error": "too many failed sign-ins: try again later"}))).into_response();
+    }
     if app.create_first_user.compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
         tracing::info!("Creating an admin user");
         let created = User::new(&form.email, &form.password).and_then(|mut u| {
@@ -197,6 +251,9 @@ async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
             } else {
                 tracing::error!("[ui] {e:#} cannot load user, login failed ip: {ip}");
             }
+            let pw = form.password.clone();
+            let _ = tokio::task::spawn_blocking(move || User::check_no_account(&pw)).await;
+            app.logins.failed(&ip, &form.email);
             return status(StatusCode::UNAUTHORIZED);
         }
     };
@@ -205,26 +262,50 @@ async fn login(State(app): State<S>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
     let ok = tokio::task::spawn_blocking(move || u.check_password(&pw)).await.ok().and_then(|r| r.ok()).unwrap_or(false);
     if !ok {
         tracing::warn!("[ui] wrong password for: {}, login failed ip: {ip}", user.id);
+        app.logins.failed(&ip, &form.email);
         return status(StatusCode::UNAUTHORIZED);
     }
+    app.logins.succeeded(&ip, &form.email);
+    // a password stored with older parameters is stored again with the current ones, now that it is known
+    if user.needs_rehash() {
+        let (st, id, pw) = (app.st.clone(), user.id.clone(), form.password.clone());
+        // read again: what changed in the profile meanwhile is kept
+        let stored = tokio::task::spawn_blocking(move || st.get_user(&id).and_then(|mut u| u.set_password(&pw).and_then(|()| st.update_user(&u)))).await;
+        if !matches!(stored, Ok(Ok(()))) {
+            tracing::warn!("[ui] the password of {} is kept with its older parameters", user.id);
+        }
+    }
+    let (claims, token, cookie) = match session(&app, &user, uuid::Uuid::new_v4().to_string()) {
+        Ok(s) => s,
+        Err(e) => return err500(e),
+    };
+    // the web ui asks for JSON and gets the claims only: the token stays in the HttpOnly cookie, out of the page's
+    // reach; other clients get the token, as from the Go server
+    let wants_json = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("application/json"));
+    if wants_json {
+        return ([(header::SET_COOKIE, cookie)], Json(claims)).into_response();
+    }
+    ([(header::SET_COOKIE, cookie)], token).into_response()
+}
+
+/// A web ui session for the account, for 24 hours: its claims, its token and the cookie that carries it.
+fn session(app: &S, user: &User, browser_id: String) -> anyhow::Result<(WebUserClaims, String, String)> {
     let lifetime = chrono::Duration::hours(24);
     let claims = WebUserClaims {
         user_id: user.id.clone(),
-        browser_id: uuid::Uuid::new_v4().to_string(),
+        browser_id,
         email: user.email.clone(),
         scopes: if user.sync15 { "sync15".into() } else { String::new() },
         roles: vec![if user.is_admin { auth::ADMIN_ROLE.to_string() } else { "User".to_string() }],
         iss: "rmFake WEB".into(),
         aud: Audience::Many(vec![auth::WEB_USAGE.into()]),
         exp: (Utc::now() + lifetime).timestamp(),
+        iat: user.session_iat(),
     };
-    let token = match auth::sign(&claims, &app.cfg.jwt_secret_key) {
-        Ok(t) => t,
-        Err(e) => return err500(e),
-    };
+    let token = auth::sign(&claims, &app.cfg.jwt_secret_key)?;
     let secure = if app.cfg.https_cookie { "; Secure" } else { "" };
     let cookie = format!("{COOKIE_NAME}={token}; Path=/; Max-Age={}; HttpOnly{secure}; SameSite=Strict", lifetime.num_seconds());
-    ([(header::SET_COOKIE, cookie)], token).into_response()
+    Ok((claims, token, cookie))
 }
 
 async fn logout(State(app): State<S>) -> Response {
@@ -254,12 +335,23 @@ async fn change_password(State(app): State<S>, web: Web, body: Bytes) -> Respons
     if !user.check_password(&req.current_password).unwrap_or(false) {
         return bad_req("Invalid email or password");
     }
-    if !req.new_password.is_empty() && user.set_password(&req.new_password).is_err() {
-        return status(StatusCode::INTERNAL_SERVER_ERROR);
+    let changed = !req.new_password.is_empty();
+    if changed {
+        if user.set_password(&req.new_password).is_err() {
+            return status(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        // every other session ends; this browser gets a new one
+        user.end_sessions();
     }
     user.updated_at = Utc::now().fixed_offset();
-    match app.st.update_user(&user) {
-        Ok(()) => Json(user.to_ui_json()).into_response(),
+    if let Err(e) = app.st.update_user(&user) {
+        return err500(e);
+    }
+    if !changed {
+        return Json(user.to_ui_json()).into_response();
+    }
+    match session(&app, &user, web.browser_id) {
+        Ok((_, _, cookie)) => ([(header::SET_COOKIE, cookie)], Json(user.to_ui_json())).into_response(),
         Err(e) => err500(e),
     }
 }
@@ -633,20 +725,13 @@ async fn create_document(State(app): State<S>, web: Web, mut form: Multipart) ->
     };
     let mut parent = String::new();
     let mut copy = false;
-    let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
-    let cleanup = |files: &[(String, std::path::PathBuf)]| {
-        for (_, p) in files {
-            let _ = std::fs::remove_file(p);
-        }
-    };
+    // each file is removed when its guard goes, also when the request is dropped half way (an HTTP/2 stream reset)
+    let mut files: Vec<(String, super::TempFile)> = Vec::new();
     loop {
         let field = match form.next_field().await {
             Ok(Some(f)) => f,
             Ok(None) => break,
-            Err(_) => {
-                cleanup(&files);
-                return bad_req("not multiform");
-            }
+            Err(_) => return bad_req("not multiform"),
         };
         match field.name().unwrap_or("") {
             "parent" => {
@@ -659,11 +744,10 @@ async fn create_document(State(app): State<S>, web: Web, mut form: Multipart) ->
             "file" => {
                 let name = crate::util::base_name(field.file_name().unwrap_or(""));
                 let tmp = match app.st.temp_path(&web.uid) {
-                    Ok(p) => p,
+                    Ok(p) => super::TempFile::new(p),
                     Err(e) => return err500(e),
                 };
                 if let Err(r) = super::receive_counted(&mut upload, field, &tmp, refused).await {
-                    cleanup(&files);
                     return r;
                 }
                 files.push((name, tmp));
@@ -672,22 +756,20 @@ async fn create_document(State(app): State<S>, web: Web, mut form: Multipart) ->
         }
     }
     let mut docs: Vec<Document> = Vec::new();
-    for (i, (name, tmp)) in files.iter().enumerate() {
+    for (name, tmp) in files {
         tracing::info!("[ui] Uploading {name}");
         let st = app.st.clone();
-        let (uid, n, par, path, sync15) = (web.uid.clone(), name.clone(), parent.clone(), tmp.clone(), web.sync15);
+        let (uid, n, par, sync15) = (web.uid.clone(), name, parent.clone(), web.sync15);
+        // the guard goes with the work, so a request dropped meanwhile does not remove a file still being read
         let res = tokio::task::spawn_blocking(move || {
+            let path: &std::path::Path = &tmp;
             if sync15 && copy && n.to_ascii_lowercase().ends_with(".rmdoc") {
                 // read from its file as it is unpacked, not into memory
-                let r = std::fs::File::open(&path).map_err(anyhow::Error::from).and_then(|f| st.import_rmdoc(&uid, &par, std::io::BufReader::new(f), Some(&uuid::Uuid::new_v4().to_string())));
-                let _ = std::fs::remove_file(&path);
-                r
+                std::fs::File::open(path).map_err(anyhow::Error::from).and_then(|f| st.import_rmdoc(&uid, &par, std::io::BufReader::new(f), Some(&uuid::Uuid::new_v4().to_string())))
             } else if sync15 {
-                st.create_blob_document(&uid, &n, &par, &path)
+                st.create_blob_document(&uid, &n, &par, path)
             } else {
-                let r = st.create_document(&uid, &n, &par, &path);
-                let _ = std::fs::remove_file(&path);
-                r
+                st.create_document(&uid, &n, &par, path)
             }
         })
         .await
@@ -702,7 +784,6 @@ async fn create_document(State(app): State<S>, web: Web, mut form: Multipart) ->
                 docs.push(doc);
             }
             Err(e) => {
-                cleanup(&files[i..]);
                 if !docs.is_empty() && web.sync15 {
                     app.hub.notify_sync(&web.uid, &uuid::Uuid::new_v4().to_string());
                 }
@@ -774,8 +855,12 @@ async fn update_user(State(app): State<S>, a: Admin, body: Bytes) -> Response {
         userid = new_id.to_string();
     }
     let Ok(mut user) = app.st.get_user(&userid) else { return status(StatusCode::INTERNAL_SERVER_ERROR) };
-    if !req.newpassword.is_empty() && user.set_password(&req.newpassword).is_err() {
-        return status(StatusCode::INTERNAL_SERVER_ERROR);
+    if !req.newpassword.is_empty() {
+        if user.set_password(&req.newpassword).is_err() {
+            return status(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        // a password set by an administrator signs the account out everywhere
+        user.end_sessions();
     }
     if !req.email.is_empty() {
         user.email = req.email;
@@ -784,6 +869,10 @@ async fn update_user(State(app): State<S>, a: Admin, body: Bytes) -> Response {
         // an admin can not demote themselves, so there is always one left
         if !admin && user.id == a.0.uid {
             return bad_req("you can not remove your own admin role");
+        }
+        if user.is_admin && !admin {
+            // the administrator's sessions end with the role
+            user.end_sessions();
         }
         user.is_admin = admin;
     }
@@ -919,11 +1008,13 @@ async fn update_integration(State(app): State<S>, web: Web, Path(intid): Path<St
         int.accesstoken = std::mem::take(&mut slot.accesstoken);
         integrations::cloud::forget(&web.uid, &int.id);
     }
-    if int.provider == integrations::SMB {
-        // the web ui never has the password: an empty one keeps the saved one
-        if int.password.is_empty() && slot.provider == integrations::SMB {
-            int.password = std::mem::take(&mut slot.password);
+    // the web ui never has a password or token: an empty one keeps the saved one
+    if integrations::cloud::Kind::of(&slot.provider).is_none() {
+        if let Err(e) = int.keep_secrets_of(slot) {
+            return bad_req(e);
         }
+    }
+    if int.provider == integrations::SMB {
         if let Err(e) = crate::smb::validate(&int) {
             return bad_req(e);
         }
@@ -1146,6 +1237,56 @@ mod tests {
         assert_eq!(leftovers(), 0, "the files of an upload cut off are removed");
     }
 
+    /// An upload cancelled over HTTP/2 (its stream reset) leaves no file behind either.
+    #[tokio::test]
+    async fn an_upload_cancelled_over_http2_leaves_no_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        let handle = axum_server::Handle::new();
+        let h = handle.clone();
+        let router = super::super::router(app.clone());
+        tokio::spawn(async move { crate::listen::serve(router, "127.0.0.1:0".parse().unwrap(), None, h, crate::listen::Limits::default(), crate::listen::no_proxies()).await.unwrap() });
+        let addr = handle.listening().await.unwrap();
+        let token = reqwest::Client::new().post(format!("http://{addr}/ui/api/login")).json(&json!({"email": "owner", "password": "a-test-password"})).send().await.unwrap().text().await.unwrap();
+        let leftovers = || std::fs::read_dir(app.st.blob_dir("owner").unwrap()).map(|d| d.filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".tmp-")).count()).unwrap_or(0);
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (client, conn) = h2::client::handshake(tcp).await.unwrap();
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let mut client = client.ready().await.unwrap();
+        let req = http::Request::post(format!("http://{addr}/ui/api/documents/upload"))
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "multipart/form-data; boundary=b")
+            .body(())
+            .unwrap();
+        let (_answer, mut body) = client.send_request(req, false).unwrap();
+        let mut part = Vec::new();
+        part.extend_from_slice(b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"One.pdf\"\r\n\r\n%PDF-1.4\n");
+        part.extend(std::iter::repeat_n(b' ', 64 << 10));
+        part.extend_from_slice(b"\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"Two.pdf\"\r\n\r\n%PDF-1.4\n");
+        part.extend(std::iter::repeat_n(b' ', 32 << 10));
+        body.send_data(part.into(), false).unwrap();
+        for _ in 0..400 {
+            if leftovers() == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(leftovers(), 2, "the upload is under way");
+        body.send_reset(h2::Reason::CANCEL);
+        for _ in 0..400 {
+            if leftovers() == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(leftovers(), 0, "the files of an upload whose stream was reset are removed");
+        handle.shutdown();
+    }
+
     /// The first account is made only with the setup code from the log, once.
     #[tokio::test]
     async fn the_first_account_needs_the_setup_code() {
@@ -1291,6 +1432,33 @@ mod tests {
         assert_eq!((names("Entries"), names("Trash")), (vec![new_id.clone()], vec![id.to_string()]));
     }
 
+    /// The web ui's sign-in answer is the claims, never the token; other clients still get the token.
+    #[tokio::test]
+    async fn the_page_gets_no_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = super::super::router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        let form = json!({"email": "owner", "password": "a-test-password"});
+        let tool = http.post(format!("{base}/ui/api/login")).json(&form).send().await.unwrap().text().await.unwrap();
+        assert_eq!(tool.split('.').count(), 3, "a script still gets the token: {tool}");
+        let page = http.post(format!("{base}/ui/api/login")).header("accept", "application/json").json(&form).send().await.unwrap();
+        let cookie = page.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+        let body = page.text().await.unwrap();
+        assert!(!body.contains("eyJ") && !cookie.ends_with('='), "{body}");
+        let claims: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(claims["UserID"], "owner");
+        assert_eq!(claims["Roles"][0], "Admin");
+        // the cookie alone signs the page's requests in
+        let docs = http.get(format!("{base}/ui/api/documents")).header(header::COOKIE, cookie).send().await.unwrap();
+        assert_eq!(docs.status(), 200);
+    }
+
     #[test]
     fn the_client_is_the_rightmost_untrusted_address() {
         let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
@@ -1346,6 +1514,222 @@ mod tests {
         assert_eq!(r.status(), StatusCode::FORBIDDEN, "a client from elsewhere through the proxy on this machine");
         let r = register(State(app.clone()), ConnectInfo(proxy), HeaderMap::new(), body.clone()).await;
         assert_eq!(r.status(), StatusCode::OK, "this machine");
+    }
+
+    #[test]
+    fn sign_ins_are_limited_by_address_and_by_account() {
+        let l = LoginLimits::default();
+        for _ in 0..TRIES_PER_ADDRESS {
+            assert!(l.wait("192.0.2.1", "owner").is_none());
+            l.failed("192.0.2.1", "owner");
+        }
+        assert!(l.wait("192.0.2.1", "owner").is_some(), "the address is out of tries");
+        assert!(l.wait("192.0.2.1", "someone-else").is_some(), "for every account");
+        assert!(l.wait("198.51.100.2", "owner").is_none(), "another address still signs in to the account");
+        // from many addresses the account itself runs out, its name as typed or as saved
+        for i in 0..TRIES_PER_ACCOUNT {
+            l.failed(&format!("203.0.113.{}", i % 200), "Owner");
+        }
+        assert!(l.wait("198.51.100.3", "owner").is_some());
+        let left = l.wait("198.51.100.3", "owner").unwrap();
+        assert!(left <= LOGIN_WINDOW && left > LOGIN_WINDOW - std::time::Duration::from_secs(60));
+        l.succeeded("198.51.100.3", "owner");
+        assert!(l.wait("198.51.100.3", "owner").is_none(), "a good sign-in clears the account");
+    }
+
+    /// After 10 failures from one address the next try is refused before any password is checked, with Retry-After;
+    /// a password stored with the Go server's parameters is stored again with the current ones at a good sign-in.
+    #[tokio::test]
+    async fn the_login_limits_and_rehashes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        app.create_first_user.store(false, Ordering::SeqCst);
+        let mut user = User::new("owner", "a-test-password").unwrap();
+        user.password = crate::user::go_hash("a-test-password");
+        assert!(user.needs_rehash());
+        app.st.register_user(&user).unwrap();
+        let try_login = |pw: &str, ip: &str| {
+            let app = app.clone();
+            let body = Bytes::from(serde_json::to_vec(&json!({"email": "owner", "password": pw})).unwrap());
+            let addr: SocketAddr = format!("{ip}:5000").parse().unwrap();
+            async move { login(State(app), ConnectInfo(addr), HeaderMap::new(), body).await }
+        };
+        assert_eq!(try_login("a-test-password", "192.0.2.9").await.status(), StatusCode::OK);
+        let stored = app.st.get_user("owner").unwrap();
+        assert!(!stored.needs_rehash() && stored.password.contains("m=19456,t=2,p=1") && stored.check_password("a-test-password").unwrap());
+        for _ in 0..TRIES_PER_ADDRESS {
+            assert_eq!(try_login("wrong", "192.0.2.10").await.status(), StatusCode::UNAUTHORIZED);
+        }
+        let limited = try_login("a-test-password", "192.0.2.10").await;
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(limited.headers().contains_key(header::RETRY_AFTER));
+        assert_eq!(try_login("a-test-password", "192.0.2.11").await.status(), StatusCode::OK, "another address");
+        // a name with no account counts too
+        for _ in 0..TRIES_PER_ADDRESS {
+            let body = Bytes::from_static(br#"{"email": "nobody", "password": "x"}"#);
+            assert_eq!(login(State(app.clone()), ConnectInfo("192.0.2.12:5000".parse().unwrap()), HeaderMap::new(), body).await.status(), StatusCode::UNAUTHORIZED);
+        }
+        assert_eq!(try_login("a-test-password", "192.0.2.12").await.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    /// Sessions and device tokens follow the account as it is now: a demoted administrator, a password change, a
+    /// removed account and a removed device each end what was issued before, and a removed name is not given again.
+    #[tokio::test]
+    async fn sessions_follow_the_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let key = cfg.jwt_secret_key.clone();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        app.create_first_user.store(false, Ordering::SeqCst);
+        for (name, admin) in [("owner", true), ("helper", true), ("reader", false)] {
+            let mut u = User::new(name, "a-test-password").unwrap();
+            u.is_admin = admin;
+            app.st.register_user(&u).unwrap();
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = super::super::router(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        let login = |name: &str, pw: &str| {
+            let (http, base, body) = (http.clone(), base.clone(), json!({"email": name, "password": pw}));
+            async move { http.post(format!("{base}/ui/api/login")).json(&body).send().await.unwrap().text().await.unwrap() }
+        };
+        let get = |path: &str, token: &str| {
+            let (http, url, token) = (http.clone(), format!("{base}{path}"), token.to_string());
+            async move { http.get(url).bearer_auth(token).send().await.unwrap().status().as_u16() }
+        };
+        let owner = login("owner", "a-test-password").await;
+        let helper = login("helper", "a-test-password").await;
+        assert_eq!(get("/ui/api/users", &helper).await, 200);
+
+        // a demoted administrator's session ends at once; signed in again, it is a user's
+        let r = http.put(format!("{base}/ui/api/users")).bearer_auth(&owner).json(&json!({"userid": "helper", "isAdmin": false})).send().await.unwrap();
+        assert_eq!(r.status(), 202);
+        assert_eq!(get("/ui/api/users", &helper).await, 401);
+        let helper = login("helper", "a-test-password").await;
+        assert_eq!((get("/ui/api/documents", &helper).await, get("/ui/api/users", &helper).await), (200, 403));
+
+        // a password change ends the account's other sessions and keeps the browser that made it signed in
+        let other = login("owner", "a-test-password").await;
+        let r = http.post(format!("{base}/ui/api/profile")).bearer_auth(&owner)
+            .json(&json!({"userid": "owner", "currentPassword": "a-test-password", "newPassword": "another-test-password"})).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        let cookie = r.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().to_string();
+        let renewed = cookie.split(';').next().unwrap().split_once('=').unwrap().1.to_string();
+        assert_eq!((get("/ui/api/documents", &other).await, get("/ui/api/documents", &owner).await), (401, 401));
+        assert_eq!(get("/ui/api/users", &renewed).await, 200);
+        assert_eq!(get("/ui/api/documents", &login("owner", "another-test-password").await).await, 200);
+
+        // a removed account's session ends, and its name is not given to a new account
+        let reader = login("reader", "a-test-password").await;
+        assert_eq!(get("/ui/api/documents", &reader).await, 200);
+        assert_eq!(http.delete(format!("{base}/ui/api/users/reader")).bearer_auth(&renewed).send().await.unwrap().status(), 202);
+        assert_eq!(get("/ui/api/documents", &reader).await, 401);
+        let again = http.post(format!("{base}/ui/api/users")).bearer_auth(&renewed).json(&json!({"userid": "reader", "newpassword": "a-test-password", "email": "reader@example.com"})).send().await.unwrap();
+        assert_eq!(again.status(), 400);
+        assert!(again.text().await.unwrap().contains("removed"));
+        assert!(app.st.get_user("reader").is_err());
+
+        // a device's user token is refused once the device is removed
+        let now = Utc::now().timestamp() - 5;
+        let claims = crate::auth::UserClaims {
+            profile: crate::auth::Auth0Profile { user_id: "auth0|owner".into(), ..Default::default() },
+            device_id: "dev-1".into(),
+            device_desc: "remarkable".into(),
+            scopes: "intgr sync:default".into(),
+            version: crate::auth::TOKEN_VERSION,
+            exp: now + 3600,
+            iat: now,
+            ..Default::default()
+        };
+        let device = crate::auth::sign(&claims, &key).unwrap();
+        // an account with no library yet has no root (404): the token itself is taken
+        assert_eq!(get("/sync/v3/root", &device).await, 404);
+        let mut u = app.st.get_user("owner").unwrap();
+        u.revoke_device("dev-1");
+        app.st.update_user(&u).unwrap();
+        assert_eq!(get("/sync/v3/root", &device).await, 401);
+    }
+
+    /// No integration answer carries a password or token, and saving one left empty keeps the stored one.
+    #[tokio::test]
+    async fn integration_secrets_stay_on_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = super::super::router(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        let token = http.post(format!("{base}/ui/api/login")).json(&json!({"email": "owner", "password": "a-test-password"})).send().await.unwrap().text().await.unwrap();
+        let url = format!("{base}/ui/api/integrations");
+        let dav = json!({"provider": "webdav", "name": "Dav", "address": "https://dav.example.com", "username": "u", "password": "dav-secret-CHANGE_ME"});
+        let slack = json!({"provider": "slack", "name": "Team", "accesstoken": "xoxb-secret-CHANGE_ME", "channel": "C1"});
+        let mut answers = Vec::new();
+        for body in [&dav, &slack] {
+            let r = http.post(&url).bearer_auth(&token).json(body).send().await.unwrap();
+            assert_eq!(r.status(), 200);
+            answers.push(r.text().await.unwrap());
+        }
+        let ids: Vec<String> = answers.iter().map(|a| serde_json::from_str::<Value>(a).unwrap()["ID"].as_str().unwrap().to_string()).collect();
+        // saved again from the page, which has neither: the stored ones stay
+        let mut dav2 = dav.clone();
+        dav2["password"] = "".into();
+        dav2["name"] = "Dav renamed".into();
+        let mut slack2 = slack.clone();
+        slack2["accesstoken"] = "".into();
+        for (id, body) in ids.iter().zip([&dav2, &slack2]) {
+            let r = http.put(format!("{url}/{id}")).bearer_auth(&token).json(body).send().await.unwrap();
+            assert_eq!(r.status(), 200);
+            answers.push(r.text().await.unwrap());
+        }
+        answers.push(http.get(&url).bearer_auth(&token).send().await.unwrap().text().await.unwrap());
+        answers.push(http.get(format!("{url}/{}", ids[0])).bearer_auth(&token).send().await.unwrap().text().await.unwrap());
+        for a in &answers {
+            assert!(!a.contains("secret-CHANGE_ME"), "{a}");
+        }
+        let listed: Value = serde_json::from_str(&answers[4]).unwrap();
+        assert_eq!(listed[0]["PasswordSet"], true);
+        assert_eq!(listed[1]["AccesstokenSet"], true);
+        let user = app.st.get_user("owner").unwrap();
+        assert_eq!(user.integrations[0].name, "Dav renamed");
+        assert_eq!(user.integrations[0].password, "dav-secret-CHANGE_ME");
+        assert_eq!(user.integrations[1].accesstoken, "xoxb-secret-CHANGE_ME");
+        // a new one replaces it
+        let mut dav3 = dav.clone();
+        dav3["password"] = "another-CHANGE_ME".into();
+        assert_eq!(http.put(format!("{url}/{}", ids[0])).bearer_auth(&token).json(&dav3).send().await.unwrap().status(), 200);
+        assert_eq!(app.st.get_user("owner").unwrap().integrations[0].password, "another-CHANGE_ME");
+        // another server with an empty password: refused, so the saved one never goes there
+        let mut moved = dav.clone();
+        moved["password"] = "".into();
+        moved["address"] = "https://other.example.com".into();
+        assert_eq!(http.put(format!("{url}/{}", ids[0])).bearer_auth(&token).json(&moved).send().await.unwrap().status(), 400);
+        let kept = app.st.get_user("owner").unwrap();
+        assert_eq!((kept.integrations[0].address.as_str(), kept.integrations[0].password.as_str()), ("https://dav.example.com", "another-CHANGE_ME"));
+        // a NAS: the same host, share and user keep it; another host or share asks again
+        let nas = json!({"provider": "smb", "name": "NAS", "address": "192.0.2.10", "share": "docs", "username": "u", "password": "nas-secret-CHANGE_ME"});
+        let r = http.post(&url).bearer_auth(&token).json(&nas).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        let nas_id = r.json::<Value>().await.unwrap()["ID"].as_str().unwrap().to_string();
+        let put = |body: Value| http.put(format!("{url}/{nas_id}")).bearer_auth(&token).json(&body).send();
+        let mut same = nas.clone();
+        same["password"] = "".into();
+        same["name"] = "NAS at home".into();
+        assert_eq!(put(same.clone()).await.unwrap().status(), 200);
+        for (field, value) in [("address", "198.51.100.20"), ("share", "other"), ("username", "someone")] {
+            let mut changed = same.clone();
+            changed[field] = value.into();
+            assert_eq!(put(changed).await.unwrap().status(), 400, "{field}");
+        }
+        let saved = app.st.get_user("owner").unwrap().integrations.into_iter().find(|i| i.id == nas_id).unwrap();
+        assert_eq!((saved.address.as_str(), saved.share.as_str(), saved.password.as_str()), ("192.0.2.10", "docs", "nas-secret-CHANGE_ME"));
     }
 
     #[test]

@@ -85,11 +85,26 @@ impl Pieces {
     }
 }
 
-/// The memory the system says is free for new work (Linux's MemAvailable).
+/// The memory that is free for new work: what is left under the limit of the container the server runs in (its
+/// control group: version 2's `memory.max`, then version 1's `memory.limit_in_bytes`), and what the system says is
+/// free (Linux's MemAvailable), whichever is less. A container with no limit of its own has the system's.
 fn memory_available() -> Option<u64> {
-    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let kb: u64 = info.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
-    Some(kb << 10)
+    memory_available_in(std::path::Path::new("/sys/fs/cgroup"), std::path::Path::new("/proc/meminfo"))
+}
+
+fn memory_available_in(group: &std::path::Path, meminfo: &std::path::Path) -> Option<u64> {
+    let number = |file: &str| std::fs::read_to_string(group.join(file)).ok()?.trim().parse::<u64>().ok();
+    // version 1 names a limit near the largest number where there is none
+    let left = |limit: &str, used: &str| Some(number(limit).filter(|l| *l < 1 << 60)?.saturating_sub(number(used).unwrap_or(0)));
+    let container = left("memory.max", "memory.current").or_else(|| left("memory/memory.limit_in_bytes", "memory/memory.usage_in_bytes"));
+    let system = std::fs::read_to_string(meminfo).ok().and_then(|info| {
+        let kb: u64 = info.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
+        Some(kb << 10)
+    });
+    match (container, system) {
+        (Some(c), Some(s)) => Some(c.min(s)),
+        (c, s) => c.or(s),
+    }
 }
 
 /// An answer that says only whether something changed or was written.
@@ -488,21 +503,35 @@ impl Vault {
         Ok((out, seq))
     }
 
-    async fn chunks(&self, ids: &[String]) -> Result<Vec<String>> {
+    /// The pieces of a file in their order, or nothing where they come to more than `most` bytes together: the
+    /// bytes that arrive are counted, a piece as often as the file names it, and the fetching ends at the limit.
+    async fn chunks(&self, ids: &[String], most: u64) -> Result<Option<Vec<String>>> {
+        let mut times: HashMap<&str, u64> = HashMap::new();
+        for i in ids {
+            *times.entry(i).or_default() += 1;
+        }
+        let mut bytes = 0u64;
+        let mut count = |id: &str, piece: &str| {
+            bytes = bytes.saturating_add((piece.len() as u64).saturating_mul(times.get(id).copied().unwrap_or(0)));
+            bytes <= most
+        };
         // what this file is made of is held here until it is put together: the remembered pieces may go meanwhile
         let mut have: HashMap<String, String> = HashMap::new();
-        let missing: Vec<String> = {
+        let mut missing: Vec<String> = Vec::new();
+        {
             let mut cache = self.chunks.lock().unwrap();
-            let mut missing = Vec::new();
-            for i in ids {
+            for i in times.keys() {
                 match cache.get(i) {
-                    Some(piece) => drop(have.insert(i.clone(), piece)),
-                    None if !missing.contains(i) => missing.push(i.clone()),
-                    None => {}
+                    Some(piece) => {
+                        if !count(i, &piece) {
+                            return Ok(None);
+                        }
+                        have.insert(i.to_string(), piece);
+                    }
+                    None => missing.push(i.to_string()),
                 }
             }
-            missing
-        };
+        }
         // some at a time, and fewer where an answer passes its limit: one piece alone that does is an error
         let (mut at, mut some) = (0, PIECES);
         while at < missing.len() {
@@ -532,6 +561,9 @@ impl Vault {
             }
             let mut cache = self.chunks.lock().unwrap();
             for (id, piece) in got {
+                if !count(&id, &piece) {
+                    return Ok(None);
+                }
                 cache.put(id.clone(), piece.clone());
                 have.insert(id, piece);
             }
@@ -542,7 +574,8 @@ impl Vault {
                     .cloned()
                     .ok_or_else(|| anyhow!("a piece of the file is missing in the vault ({i})"))
             })
-            .collect()
+            .collect::<Result<Vec<String>>>()
+            .map(Some)
     }
 
     /// The content of a file.
@@ -554,7 +587,11 @@ impl Vault {
         if e.size.max(0) as u64 > limit {
             bail!("{}: too large for this server ({} MB; it reads files up to {} MB with the memory it has)", e.path, e.size >> 20, limit >> 20);
         }
-        let pieces = self.chunks(&e.children).await?;
+        // the size is what the vault says; what it sends is counted too (a binary file comes as base64, a third more)
+        let most = if e.kind == "plain" { limit } else { limit / 3 * 4 + 4 * e.children.len() as u64 };
+        let Some(pieces) = self.chunks(&e.children, most).await? else {
+            bail!("{}: too large for this server (the vault sent more than the {} MB it reads with the memory it has)", e.path, limit >> 20);
+        };
         if e.kind == "plain" {
             return Ok(pieces.concat().into_bytes());
         }
@@ -882,6 +919,31 @@ mod tests {
         assert_eq!(file_limit(Some(2 << 30)), 512 << 20);
         assert_eq!(file_limit(Some(32 << 20)), 16 << 20);
         assert_eq!(file_limit(Some(64 << 30)), 1 << 30);
+        // what the vault sends is counted, whatever size the entry names: the same file under a small size, and a file
+        // that names its pieces again and again
+        let said = v.read(&Entry { size: 10, ..of("Media/big.bin") }).await.map(|d| format!("read {} bytes", d.len())).unwrap_or_else(|e| e.to_string());
+        assert_eq!(said, "Media/big.bin: too large for this server (the vault sent more than the 1 MB it reads with the memory it has)");
+        let again = Entry { size: 10, children: std::iter::repeat_n(of("Media/several.bin").children, 3).flatten().collect(), ..of("Media/several.bin") };
+        assert!(v.read(&again).await.unwrap_err().to_string().contains("the vault sent more than the 1 MB"));
+        // the memory: the container's limit before the system's, and the lesser of the two
+        let dir = tempfile::tempdir().unwrap();
+        let (group, meminfo) = (dir.path().join("group"), dir.path().join("meminfo"));
+        std::fs::create_dir_all(group.join("memory")).unwrap();
+        assert_eq!(memory_available_in(&group, &meminfo), None);
+        std::fs::write(&meminfo, "MemTotal:  8000000 kB\nMemAvailable:    4194304 kB\n").unwrap();
+        assert_eq!(memory_available_in(&group, &meminfo), Some(4 << 30));
+        std::fs::write(group.join("memory/memory.limit_in_bytes"), "9223372036854771712\n").unwrap();
+        assert_eq!(memory_available_in(&group, &meminfo), Some(4 << 30), "version 1 with no limit");
+        std::fs::write(group.join("memory/memory.limit_in_bytes"), "1073741824\n").unwrap();
+        std::fs::write(group.join("memory/memory.usage_in_bytes"), "268435456\n").unwrap();
+        assert_eq!(memory_available_in(&group, &meminfo), Some(768 << 20), "version 1");
+        std::fs::write(group.join("memory.max"), "max\n").unwrap();
+        assert_eq!(memory_available_in(&group, &meminfo), Some(768 << 20), "version 2 with no limit");
+        std::fs::write(group.join("memory.max"), "536870912\n").unwrap();
+        std::fs::write(group.join("memory.current"), "134217728\n").unwrap();
+        assert_eq!(memory_available_in(&group, &meminfo), Some(384 << 20), "version 2 before version 1");
+        std::fs::write(&meminfo, "MemAvailable:    102400 kB\n").unwrap();
+        assert_eq!(memory_available_in(&group, &meminfo), Some(100 << 20), "the system has less");
         assert!(memory_available().is_none_or(|m| m > 0));
         assert_eq!((Pieces::new(None).cap, Pieces::new(Some(2 << 30)).cap, Pieces::new(Some(1 << 20)).cap), (64 << 20, 128 << 20, 4 << 20));
 

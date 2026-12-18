@@ -23,7 +23,7 @@ use futures::StreamExt;
 use serde_json::json;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::io::AsyncWriteExt;
 
 /// Largest upload the tablet is told it may send.
@@ -62,6 +62,10 @@ pub struct App {
     pub links: Arc<crate::link::Links>,
     /// The package manager for the tablets' mods.
     pub mods: Arc<crate::mods::Manager>,
+    /// Failed sign-ins, by address and by account, for the limits on new tries.
+    pub logins: ui::LoginLimits,
+    /// The requests open at once from each client behind a trusted proxy.
+    pub proxied: Mutex<std::collections::HashMap<std::net::IpAddr, usize>>,
 }
 
 pub type S = Arc<App>;
@@ -73,7 +77,8 @@ impl App {
         let no_users = no_accounts(&cfg.data_dir.join(crate::storage::USER_DIR));
         let setup_code = new_setup_code();
         if no_users {
-            tracing::warn!("No account yet: create the first one, the administrator, on the sign-in page with the setup code {setup_code}");
+            // straight to stderr, so no log level hides it; once there is an account it is never written again
+            eprintln!("No account yet: create the first one, the administrator, on the sign-in page with the setup code {setup_code}");
         }
         let db = Arc::new(crate::db::Db::open(&cfg.data_dir.join("rmfakecloud.db"))?);
         let events = crate::events::Events::new(db.clone(), std::env::var("RM_NATS_URL").ok());
@@ -130,6 +135,7 @@ impl App {
             paprika,
             links,
             mods,
+            proxied: Default::default(),
             codes: CodeConnector::default(),
             passcodes: PasscodeStore::default(),
             rooms,
@@ -139,6 +145,7 @@ impl App {
             s3,
             create_first_user: AtomicBool::new(no_users),
             setup_code,
+            logins: ui::LoginLimits::default(),
         }))
     }
 }
@@ -236,6 +243,38 @@ pub fn bytes_response(data: Vec<u8>, content_type: &str) -> Response {
     ([(header::CONTENT_TYPE, content_type.to_string())], data).into_response()
 }
 
+/// A temporary file that is removed when it goes out of scope: when its request ends, is refused, or is dropped half
+/// way (a client that resets its HTTP/2 stream). What took the file away (stored, renamed) leaves nothing to remove.
+pub struct TempFile(std::path::PathBuf);
+
+impl TempFile {
+    pub fn new(path: std::path::PathBuf) -> Self {
+        TempFile(path)
+    }
+}
+
+impl std::ops::Deref for TempFile {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempFile {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        match std::fs::remove_file(&self.0) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => tracing::warn!("a temporary file was not removed: {}: {e}", self.0.display()),
+            _ => {}
+        }
+    }
+}
+
 /// Removes the temporary files of uploads and imports that a server stopped in the middle of (killed, or past its
 /// shutdown wait) left in the accounts' blob folders; run at start, before anything listens. Returns how many.
 pub fn sweep_temp_files(st: &Storage) -> usize {
@@ -330,6 +369,12 @@ impl FromRequestParts<S> for Device {
         let sync15 = claims.scopes.split_whitespace().any(|s| s == auth::SYNC_NEW || s == auth::SYNC_NEW_LIMITED);
         // the account may have been renamed since the token was signed
         let uid = app.st.current_uid(&sanitize_uid(claims.profile.user_id.trim_start_matches("auth0|")));
+        // the account still exists, and the device was not removed after this token was issued
+        let Ok(user) = app.st.get_user(&uid) else { return Err(unauthorized()) };
+        if user.is_device_token_revoked(&claims.device_id, claims.iat) {
+            tracing::info!("a token of the removed device {} is refused", claims.device_id);
+            return Err(unauthorized());
+        }
         seen(app, &uid, &claims.device_id, &claims.device_desc);
         Ok(Device { uid, device_id: claims.device_id, device_desc: claims.device_desc, sync15 })
     }
@@ -390,12 +435,14 @@ impl FromRequestParts<S> for Web {
         if !claims.aud.contains(auth::WEB_USAGE) {
             return Err(unauthorized());
         }
-        Ok(Web {
-            uid: app.st.current_uid(&sanitize_uid(&claims.user_id)),
-            browser_id: claims.browser_id,
-            admin: claims.roles.iter().any(|r| r == auth::ADMIN_ROLE),
-            sync15: claims.scopes.split_whitespace().any(|s| s == "sync15"),
-        })
+        // the account as it is now: removed, signed out by a password change or no longer an administrator is
+        // seen at the next request, not when the token ends
+        let uid = app.st.current_uid(&sanitize_uid(&claims.user_id));
+        let Ok(user) = app.st.get_user(&uid) else { return Err(unauthorized()) };
+        if !user.session_valid(claims.iat) {
+            return Err(unauthorized());
+        }
+        Ok(Web { uid, browser_id: claims.browser_id, admin: user.is_admin, sync15: user.sync15 })
     }
 }
 
@@ -575,8 +622,47 @@ async fn request_origin(State(app): State<S>, req: axum::extract::Request, next:
     resp
 }
 
+/// One open request of a client behind a trusted proxy; given back when it ends.
+struct ProxiedRequest(S, std::net::IpAddr);
+
+impl Drop for ProxiedRequest {
+    fn drop(&mut self) {
+        let mut open = self.0.proxied.lock().unwrap();
+        if let Some(n) = open.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                open.remove(&self.1);
+            }
+        }
+    }
+}
+
+/// A trusted proxy's connections count toward the listener's cap only, so each client behind it has a cap of its own
+/// here, on the requests it has open at once (`RM_MAX_CONNECTIONS_PER_ADDRESS`), by its forwarded address. A request
+/// past it is answered 429.
+async fn per_proxied_client(State(app): State<S>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let Some(peer) = req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|c| c.0) else { return next.run(req).await };
+    if !app.cfg.is_trusted_proxy(peer.ip()) {
+        return next.run(req).await;
+    }
+    let client: std::net::IpAddr = ui::client_ip(&app, &peer, req.headers()).parse().unwrap_or(peer.ip());
+    {
+        let mut open = app.proxied.lock().unwrap();
+        let n = open.entry(client).or_insert(0);
+        if *n >= app.cfg.max_connections_per_address {
+            drop(open);
+            tracing::debug!("{client} behind the proxy has RM_MAX_CONNECTIONS_PER_ADDRESS requests open; one more is refused");
+            return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "5")], Json(json!({"error": "too many requests at once from this address"}))).into_response();
+        }
+        *n += 1;
+    }
+    let _open = ProxiedRequest(app.clone(), client);
+    next.run(req).await
+}
+
 pub fn router(app: S) -> axum::Router {
     let guard = axum::middleware::from_fn_with_state(app.clone(), request_origin);
+    let per_client = axum::middleware::from_fn_with_state(app.clone(), per_proxied_client);
     axum::Router::new()
         .route("/health", axum::routing::get(health))
         .route("/ui/api/version", axum::routing::get(version))
@@ -598,6 +684,7 @@ pub fn router(app: S) -> axum::Router {
             tower_http::compression::DefaultPredicate::new().and(tower_http::compression::predicate::NotForContentType::const_new("application/octet-stream")),
         ))
         .layer(guard)
+        .layer(per_client)
         .layer(axum::middleware::from_fn(access_log))
         .with_state(app)
 }
@@ -721,6 +808,55 @@ mod tests {
         assert_eq!(sweep_temp_files(&st), 2);
         assert!(!tmp.exists() && blobs.join("abcdef").exists());
         assert_eq!(sweep_temp_files(&st), 0);
+    }
+
+    /// Behind a trusted proxy each client has its own cap on the requests it has open; another client is not held up.
+    #[tokio::test]
+    async fn a_client_behind_the_proxy_has_a_cap_of_its_own() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        cfg.trust_proxy = true;
+        cfg.trusted_proxies = vec![("127.0.0.1".parse().unwrap(), 32)];
+        cfg.max_connections_per_address = 2;
+        let app = App::new(Arc::new(cfg)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let svc = router(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, svc).await.unwrap() });
+        let token = reqwest::Client::new().post(format!("http://{addr}/ui/api/login")).json(&json!({"email": "owner", "password": "a-test-password"})).send().await.unwrap().text().await.unwrap();
+        // two uploads from one client that stay open, their bodies half sent
+        let mut open = Vec::new();
+        for _ in 0..2 {
+            let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let head = format!("POST /ui/api/documents/upload HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 198.51.100.1\r\nAuthorization: Bearer {token}\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: 100000\r\n\r\n--b\r\n");
+            c.write_all(head.as_bytes()).await.unwrap();
+            open.push(c);
+        }
+        for _ in 0..100 {
+            if app.proxied.lock().unwrap().values().sum::<usize>() == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let health = |client: &'static str| async move {
+            let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+            c.write_all(format!("GET /health HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: {client}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+            let mut answer = Vec::new();
+            c.read_to_end(&mut answer).await.unwrap();
+            String::from_utf8_lossy(&answer).split_whitespace().nth(1).unwrap_or("").to_string()
+        };
+        assert_eq!(health("198.51.100.1").await, "429", "the third request at once from that client");
+        assert_eq!(health("198.51.100.2").await, "200", "another client behind the proxy");
+        drop(open);
+        for _ in 0..100 {
+            if app.proxied.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(health("198.51.100.1").await, "200", "its requests ended, the client is let in again");
     }
 
     #[test]
