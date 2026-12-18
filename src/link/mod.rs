@@ -41,7 +41,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 59;
+pub const DISPATCHER_VERSION: u32 = 60;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -81,8 +81,9 @@ pub const DISPATCHER_VERSION: u32 = 59;
 /// most 12 digits, so its arithmetic cannot overflow, and 58 moves rMPaprika's AppLoad copy aside into the backup
 /// folder where its sidebar entry opens it, and 59 starts the interface without the mods, builds the hash table again,
 /// runs xovi's debug start, sets the sleep screen, runs Vellum's reenable and uninstall, and says whether Tailscale
-/// SSH is on.
-pub const CURRENT_DISPATCHER: u32 = 59;
+/// SSH is on, and 60 names the sleep screen's copy of the settings as the other copies are, keeps the five newest,
+/// and puts the old picture back when the settings are not written.
+pub const CURRENT_DISPATCHER: u32 = 60;
 
 /// From dispatcher 58 the link moves rMPaprika's AppLoad copy aside (`client-remove rmpaprika/appload`).
 pub const SIDEBAR_ONLY_DISPATCHER: u32 = 58;
