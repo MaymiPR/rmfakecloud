@@ -94,8 +94,11 @@ categories, developers, release dates and maintenance come from Vellum's package
 statistics; both are unsigned, so they only sort and filter the list.
 
 A tablet whose interface was started several times in the last 10 minutes holds Vellum back, as Vellum may start it
-again. The page then says when the tablet lets it through, and **Run it then** keeps the action on the server and runs
-it at that time, unless **Cancel** drops it first; a restart of the server drops it too.
+again. The page then says when the tablet lets it through. Where the tablet's link waits for that guard,
+**Run it then** keeps the action on the server and runs it at the time the page shows, when the tablet's interface
+stops while Vellum works. Before it runs, the server checks again that the administrator who asked still is one and
+that the tablet is still theirs. **Cancel** drops it; pressed while it runs, that run finishes and nothing runs after
+it. A newer request replaces the waiting one, and a restart of the server drops it.
 
 The server reads Vellum's package list itself and uses it only when its signature checks out against Vellum's key,
 which is pinned in the server, and when it is not older than the list read before. Each plan reads the list again,
