@@ -73,6 +73,9 @@ pub struct Plan {
     pub problems: Vec<String>,
     /// what the owner should know, but does not stop it
     pub notes: Vec<String>,
+    /// a package it adds or upgrades loads into the tablet's interface (it needs xovi), so the interface has to start
+    /// again to load it; a command-line tool such as jq does not
+    pub restart: bool,
 }
 
 impl<'a> World<'a> {
@@ -128,6 +131,28 @@ impl<'a> World<'a> {
             return Some(format!("not for the {mine}"));
         }
         Some("not for this tablet".into())
+    }
+
+    /// Whether a package loads into the tablet's interface: it is xovi, or needs xovi through what it depends on.
+    pub fn loads_in_ui(&self, name: &str) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![name.to_string()];
+        while let Some(n) = todo.pop() {
+            if n == "xovi" {
+                return true;
+            }
+            if !seen.insert(n.clone()) {
+                continue;
+            }
+            let Some(p) = self.best(&n, None).or_else(|| self.record(&n)).or_else(|| self.newest(&n)) else { continue };
+            todo.extend(p.depends.iter().filter(|d| !d.not && !system_name(&d.name)).map(|d| d.name.clone()));
+        }
+        false
+    }
+
+    /// Sets the plan's `restart`: whether a package it adds or upgrades loads into the interface.
+    pub fn mark_restart(&self, plan: &mut Plan) {
+        plan.restart = plan.steps.iter().any(|s| s.verb != "remove" && self.loads_in_ui(&s.name));
     }
 
     /// Every version of a name, newest first.
