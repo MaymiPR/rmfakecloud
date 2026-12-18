@@ -131,11 +131,14 @@ const WAYS = [
   ["usb", "USB", "Cabled to this server. Root password, once."],
 ];
 const NOT_HERE = "This server is not on the tablet's home network or cabled to it, so the root password is not sent. Link over Tailscale, cable the tablet to this server's machine, or run this command on the tablet.";
+const UNKNOWN_HOME = "This server runs where it cannot see your home network (in a container), so it takes any private address as home. Set RM_HOME_NETWORKS to your home network (as 192.168.1.0/24), or link over USB or Tailscale. To link here anyway, compare the fingerprint over USB first.";
 function LinkDialog({ device, title, steps, again, onClose, onLinked }) {
   const [way, setWay] = useState(again ? "command" : null);
   const [address, setAddress] = useState(again?.address || "");
   const [probed, setProbed] = useState(again ? { password: false, pasteCommand: again.pasteCommand } : null);
   const [password, setPassword] = useState("");
+  // the owner says the key shown is their tablet's: only then is the password asked
+  const [mine, setMine] = useState(false);
   const [error, setError] = useState(null);
   const [approve, setApprove] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -158,7 +161,10 @@ function LinkDialog({ device, title, steps, again, onClose, onLinked }) {
     setAddress(w === "usb" ? "10.11.99.1" : "");
     setError(null);
   };
-  const probe = () => run(async () => setProbed(await apiService.probeTablet(device.id, address)));
+  const probe = () => run(async () => {
+    setMine(false);
+    setProbed(await apiService.probeTablet(device.id, address));
+  });
   const done = (info) => {
     // in Add a tablet the next step says it
     if (!steps) toast.success(`Linked, software ${info.version}`);
@@ -167,14 +173,14 @@ function LinkDialog({ device, title, steps, again, onClose, onLinked }) {
   const link = () => run(async () => {
     const pw = password;
     setPassword("");
-    done(await apiService.linkTablet(device.id, pw));
+    done(await apiService.linkTablet(device.id, pw, probed.fingerprint));
   });
   const tailscale = () => run(async () => done(await apiService.linkTabletOverTailscale(device.id, address)));
   const check = () => run(async () => done(await apiService.checkTablet(device.id)));
   const step = !way ? "way" : !probed ? "address" : paste || way === "command" || !probed.password ? "paste" : "password";
   const command = paste || probed?.pasteCommand;
   const submit = { way: null, address: way === "tailscale" ? tailscale : probe, password: link, paste: check }[step];
-  const primary = { address: [way === "tailscale" ? "Link" : "Connect", !address.trim()], password: ["Link", !password], paste: ["Check link", false] }[step];
+  const primary = { address: [way === "tailscale" ? "Link" : "Connect", !address.trim()], password: ["Link", !password || !mine], paste: ["Check link", false] }[step];
   const back = () => {
     setError(null);
     setApprove(null);
@@ -226,13 +232,26 @@ function LinkDialog({ device, title, steps, again, onClose, onLinked }) {
       )}
       {step === "password" && (
         <>
+          {probed.home === "unknown" && <div className="notice" role="status">{UNKNOWN_HOME}</div>}
+          <div className="field link-key">
+            <span>The tablet's key</span>
+            <code aria-label="Fingerprint of the key that answered">{probed.fingerprint}</code>
+            <small>
+              The fingerprint of the SSH host key that answered at this address. The server pins it: every later connection must show the
+              same key. A device in the tablet's place on this Wi-Fi shows its own, so compare it where this network cannot reach: cable the
+              tablet to this server and Connect over USB (10.11.99.1), which shows the same fingerprint for the same tablet.
+            </small>
+          </div>
+          <label className="check">
+            <input type="checkbox" checked={mine} onChange={(e) => setMine(e.target.checked)} />
+            <span>This is my tablet</span>
+          </label>
           <label className="field">
             <span>Root password</span>
-            <input type="password" value={password} autoFocus autoComplete="off" onChange={(e) => setPassword(e.target.value)} />
+            <input type="password" value={password} disabled={!mine} autoComplete="off" onChange={(e) => setPassword(e.target.value)} />
             <small>On the tablet: Settings, Help, About, Copyrights and licenses. Used once, never kept.</small>
           </label>
           <button type="button" className="btn quiet small" onClick={() => setPaste(probed.pasteCommand)}>Use a command instead</button>
-          {probed.fingerprint && <p><small>The tablet's key: <code>{probed.fingerprint}</code></small></p>}
         </>
       )}
       {step === "paste" && (

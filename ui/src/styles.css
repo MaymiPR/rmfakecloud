@@ -271,6 +271,11 @@ input[type="radio"] {
   color: var(--ink-soft);
 }
 
+/* the host key's fingerprint the owner compares before the password */
+.link-key code {
+  overflow-wrap: anywhere;
+}
+
 .check {
   display: flex;
   align-items: center;
