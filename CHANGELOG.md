@@ -426,6 +426,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   folder for switched off, and took the sent notes off the reMarkable and the imported notebooks' notes out of the
   vault. Now nothing is sent, brought in or removed until the file is read, and switching a folder off with more
   than five notes or notebooks waits for **Allow these removals** like any other removal.
+- An OS image older than the running software is installed only after its own confirmation, Boot slot next names
+  an older slot, and the install's confirmation says what to set up again after the restart.
 - A put back that was cut off is finished before the interface starts again, and the Backups row says so with
   **Finish it** until it is. Dispatcher 42: Link again.
 - A change of settings is judged by the interface alone, a stale lock is taken over in one step, a cut-off trial is

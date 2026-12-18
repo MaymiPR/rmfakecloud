@@ -856,11 +856,18 @@ with sync_playwright() as p:
     slotrow("Install OS image").get_by_role("button", name="Choose image").wait_for(timeout=15000)
     osgroup.get_by_label("OS image").set_input_files({"name": "update.swu", "mimeType": "application/octet-stream", "buffer": b"x"})
     page.get_by_text("is not a reMarkable image").wait_for(timeout=15000)
+    # an image older than the running one is asked for a second time, on its own, and sent only then
+    osgroup.get_by_label("OS image").set_input_files({"name": "remarkable-production-image-3.29.0.9-chiappa-public.swu", "mimeType": "application/octet-stream", "buffer": b"image"})
+    page.locator("dialog[open]").get_by_role("button", name="Install into slot 2").click()
+    older_text = page.locator("dialog[open]").last.inner_text()
+    page.locator("dialog[open]").last.get_by_role("button", name="Cancel").click()
+    check("Install an older version?" in older_text and "older than 3.29.1.0" in older_text and not any(m == "PUT" for m, u in os_calls),
+          "an older image is asked for again on its own, and not sent when declined: %s" % older_text)
     osgroup.get_by_label("OS image").set_input_files({"name": "remarkable-production-image-3.30.0.1-chiappa-public.swu", "mimeType": "application/octet-stream", "buffer": b"image"})
     confirm_text = page.locator("dialog[open]").inner_text()
     page.locator("dialog[open]").get_by_role("button", name="Install into slot 2").click()
     slotrow("Install OS image").get_by_text("Installing into slot 2.").wait_for(timeout=15000)
-    check("Install 3.30.0.1 into slot 2?" in confirm_text and "cannot be stopped" in confirm_text and "cannot be undone here" in confirm_text and any(m == "PUT" and "/os/image?name=remarkable-production-image-3.30.0.1-chiappa-public.swu&confirmed=os-install" in u for m, u in os_calls),
+    check("Install 3.30.0.1 into slot 2?" in confirm_text and "cannot be stopped" in confirm_text and "cannot be undone here" in confirm_text and "link the tablet again" in confirm_text and "downgrade" not in "".join(u for m, u in os_calls) and any(m == "PUT" and "/os/image?name=remarkable-production-image-3.30.0.1-chiappa-public.swu&confirmed=os-install" in u for m, u in os_calls),
           "an image is installed only once confirmed, with its version and that it cannot be stopped: %s" % os_calls)
     slots["install"] = "done"
     page.get_by_text("Installed. Slot 2 boots at the next restart.").wait_for(timeout=15000)

@@ -550,6 +550,9 @@ struct OsImage {
     name: String,
     #[serde(default)]
     confirmed: String,
+    /// "yes": an image older than the running software, confirmed on its own
+    #[serde(default)]
+    downgrade: String,
 }
 
 /// GET: the tablet's slots and an install's state. Read only.
@@ -610,9 +613,13 @@ async fn os_install(State(app): State<S>, admin: Admin, Path(device): Path<Strin
     if q.confirmed != "os-install" {
         return failed(&LinkError::Refused("installing an OS image runs only once confirmed on the tablet's page".into()), None);
     }
-    let board = app.links.info(&device).map(|i| i.board).unwrap_or_default();
-    if super::os::image_version(&q.name, &board).is_none() {
+    let (board, running) = app.links.info(&device).map(|i| (i.board, i.version)).unwrap_or_default();
+    let Some(version) = super::os::image_version(&q.name, &board) else {
         return failed(&LinkError::Refused(format!("{} is not a reMarkable image for this tablet, of 3.22 or later", q.name)), None);
+    };
+    let downgrade = q.downgrade == "yes";
+    if !downgrade && super::os::older(&version, &running) {
+        return failed(&super::os::downgrade_refused(&version, &running), None);
     }
     let upload = transfer_file(&app, &device);
     let kept = async {
@@ -629,7 +636,7 @@ async fn os_install(State(app): State<S>, admin: Admin, Path(device): Path<Strin
         let _ = std::fs::remove_file(&upload);
         return failed(&LinkError::Failed(format!("the image did not arrive whole: {e}")), None);
     }
-    match app.links.os_install_start(&device, &q.name, upload) {
+    match app.links.os_install_start(&device, &q.name, upload, downgrade) {
         Ok(version) => (StatusCode::ACCEPTED, Json(json!({"version": version}))).into_response(),
         Err(e) => failed(&e, None),
     }
