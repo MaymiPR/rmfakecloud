@@ -1700,17 +1700,20 @@ with sync_playwright() as p:
     def mods_row(name, state, installed=""):
         return {"name": name, "description": name + " for the tablet", "version": "2.0-r0", "installed": installed, "state": state, "license": "MIT",
                 "url": "", "size": 1, "needs": ["xovi"] if name == "appload" else [], "notWith": [], "fits": True, "why": "", "chosen": True, "kept": False,
-                "categories": ["launchers"] if name == "appload" else ["utilities"]}
+                "categories": ["launchers"] if name == "appload" else ["utilities"], "downloads": 40, "added": 1765000000, "framework": name == "xovi"}
     convert_row = {**mods_row("homecloud-converter", "none"), "source": "homecloud", "title": "Convert", "description": "Turns a PDF into a notebook", "license": "", "version": "", "categories": [], "needs": ["xovi", "qt-resource-rebuilder"]}
     mods_tab = {"device": "RM03B0000000000", "model": "Paper Pro Move", "os": "3.29.1.0", "osver": "3.29.1.0", "vellum": True, "reenable": "unneeded", "readAt": "",
-                "error": "", "busy": False, "rows": [mods_row("appload", "none"), mods_row("xovi", "installed", "2.0-r0"), mods_row("tailscale", "update", "1.0-r0"), mods_row("tripletap", "changed", "2.0-r0"), convert_row]}
+                "error": "", "busy": False, "rows": [mods_row("appload", "none"), mods_row("xovi", "installed", "2.0-r0"), mods_row("tailscale", "update", "1.0-r0"), mods_row("tripletap", "changed", "2.0-r0"), convert_row], "starred": []}
     mods_plan = {"steps": [{"verb": "add", "name": "xovi-extensions", "to": "19.0.1-r1", "why": "appload needs it"}, {"verb": "add", "name": "appload", "to": "2.0-r0"}], "problems": [], "notes": []}
     mods_selection = {**mods_plan, "vellum": ["appload"], "offerTripletap": True,
                       "items": [{"name": "homecloud-converter", "title": "Convert", "install": "install-converter"}]}
-    mods_ran, mods_offers, link_ran = [], [], []
+    mods_ran, mods_offers, link_ran, mods_stars = [], [], [], []
     def answer_mods(r):
         u = r.request.url.split("/ui/api/mods")[1]
-        if u.endswith("/selection"):
+        if u.startswith("/stars/"):
+            mods_stars.append((u, json.loads(r.request.post_data)["starred"]))
+            body = {"starred": ["appload"]}
+        elif u.endswith("/selection"):
             body = mods_selection
         elif u.endswith("/offer"):
             mods_offers.append(json.loads(r.request.post_data)["tripletap"])
@@ -1730,6 +1733,19 @@ with sync_playwright() as p:
     page.goto(base + "/integrations/mods")
     page.locator(".ob-nav", has_text="Discover").click()
     page.wait_for_url("**/integrations/mods/discover", timeout=15000)
+    # Discover opens on the Overview: Vellum's popular and new packages not on the tablet, and this server's pieces
+    page.wait_for_selector(".mods-section", timeout=15000)
+    popular = page.locator("section[aria-label='Popular this month']").inner_text()
+    check("appload" in popular and "tailscale" not in popular and "Convert" in page.locator("section[aria-label='Home cloud']").inner_text(),
+          "the Overview lists the popular packages not on the tablet, and the Home cloud pieces")
+    shot("mods-overview")
+    page.locator("section[aria-label='Popular this month']").get_by_role("button", name="Star appload").click()
+    page.wait_for_selector("button[aria-label='Unstar appload']", timeout=15000)
+    page.locator(".mods-filters").get_by_role("button", name="Starred", exact=True).click()
+    page.wait_for_url("**/integrations/mods/discover?filter=starred", timeout=15000)
+    check(mods_stars == [("/stars/appload", True)] and page.locator(".ob-row").count() == 1 and "appload" in page.locator(".ob-row").inner_text(),
+          "a star is kept on the server and the Starred filter lists it: %s" % mods_stars)
+    page.locator(".mods-filters").get_by_role("button", name="All", exact=True).click()
     page.wait_for_selector(".ob-row:has-text('tripletap')", timeout=15000)
     marks = {n: page.locator(".ob-row", has_text=n + " for the tablet").locator(".mark").inner_text() for n in ["appload", "xovi", "tailscale", "tripletap"]}
     check(marks == {"appload": "Not installed", "xovi": "Installed", "tailscale": "Update available", "tripletap": "Changed on the tablet"}, "Discover marks each package with its state in a word: %s" % marks)
