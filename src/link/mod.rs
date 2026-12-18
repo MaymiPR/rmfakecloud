@@ -126,6 +126,8 @@ pub const VELLUM_TRIAL_DISPATCHER: u32 = 61;
 pub const VELLUM_UNIT_DISPATCHER: u32 = 63;
 /// From dispatcher 66 `vellum-del` takes up to 16 names joined by commas as one action.
 pub const VELLUM_MANY_DISPATCHER: u32 = 66;
+/// From dispatcher 69 a crash of the interface on its way out reboots no tablet: the guard also holds off emergency.target.
+pub const CRASH_GUARD_DISPATCHER: u32 = 69;
 /// The most names one `vellum-del` takes.
 pub const VELLUM_MANY_NAMES: usize = 16;
 
