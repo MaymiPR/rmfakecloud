@@ -275,6 +275,12 @@ def scenario(base, log):
     st, h, data = s.req("pair 2", "POST", "/token/json/2/device/new", body={"code": json.loads(data), "deviceDesc": "desktop-windows", "deviceID": "dev2"}, mode="status")
     st, h, data = s.req("user token 2", "POST", "/token/json/2/user/new", headers={"Authorization": "Bearer " + data.decode()}, mode="status")
     A2 = {"Authorization": "Bearer " + data.decode()}
+    s.req("user token of an unpaired device", "GET", "/sync/v3/root", headers=A, mode="status")
+    # the first device is unpaired: the tablet steps go on as a third device, so the socket above sees its changes
+    st, h, data = s.req("newcode 3", "GET", "/ui/api/newcode", headers=W, mode="status")
+    st, h, data = s.req("pair 3", "POST", "/token/json/2/device/new", body={"code": json.loads(data), "deviceDesc": "remarkable", "deviceID": "dev3"}, mode="status")
+    st, h, data = s.req("user token 3", "POST", "/token/json/2/user/new", headers={"Authorization": "Bearer " + data.decode()}, mode="status")
+    A = {"Authorization": "Bearer " + data.decode()}
     ws = Ws(s.host, s.port, "/notifications/ws/json/1", A2)
     s.note("ws status", ws.status)
     s.note("ws without token", Ws(s.host, s.port, "/notifications/ws/json/1", {}).status)
@@ -499,8 +505,8 @@ def scenario(base, log):
     s.req("screenshare direct", "POST", "/screenshare/v1/rooms/%s/messages/direct" % room, body={"targetClientId": "dev2", "payload": {"type": "webtrc", "payload": {"type": "offer", "sdp": "x"}}}, headers=A)
     ws_event("direct")
     s.req("screenshare broadcast unknown room", "POST", "/screenshare/v1/rooms/nope/messages/broadcast", body={}, headers=A)
-    s.req("screenshare answer", "POST", "/ui/api/screenshare/room/%s/answer" % room, body={"targetClientId": "dev1", "payload": {"type": "answer", "sdp": "y"}}, headers=W)
-    s.req("screenshare answer bad payload", "POST", "/ui/api/screenshare/room/%s/answer" % room, body={"targetClientId": "dev1", "payload": "nope"}, headers=W, mode="status")
+    s.req("screenshare answer", "POST", "/ui/api/screenshare/room/%s/answer" % room, body={"targetClientId": "dev3", "payload": {"type": "answer", "sdp": "y"}}, headers=W)
+    s.req("screenshare answer bad payload", "POST", "/ui/api/screenshare/room/%s/answer" % room, body={"targetClientId": "dev3", "payload": "nope"}, headers=W, mode="status")
     s.req("screenshare delete", "DELETE", "/screenshare/v1/rooms/" + room, headers=A)
     s.req("screenshare get deleted", "GET", "/screenshare/v1/rooms/" + room, headers=A)
     ws.close()
@@ -584,6 +590,7 @@ KNOWN = {
     "web token has iat": "the web ui's token carries an issue time, so a password change or a demotion ends the sessions issued before it",
     "device token has iat": "device tokens carry an issue time, needed to revoke them (upstream PR #517)",
     "user token after unpair": "unpairing revokes the device token (upstream PR #517, issue #502)",
+    "user token of an unpaired device": "the user tokens of an unpaired device end with it",
     "root v4 new account": "a new account gets a real empty root (upstream PR #512)",
     "doc v2 options": "the CORS preflight is answered without a token (upstream issue #384)",
     "email unconfigured": "an email without email set up is refused (400): the tablet retries a 500 for ever",
