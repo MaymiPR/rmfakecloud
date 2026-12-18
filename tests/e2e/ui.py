@@ -612,6 +612,18 @@ with sync_playwright() as p:
     page.get_by_text("Version 66f8b58b.").wait_for(timeout=15000)
     check(linkgroup.locator(".ob-row", has_text="Patches").get_by_role("button").count() == 0 and marks("Patches") == ["Installed"] and page.locator(".ob-row", has_text="Patches").locator(".mark.good").count() == 1, "installed at the pinned version: Installed in green, no button")
     check(linkgroup.locator(".ob-row", has_text="Cloud proxy").locator("button.quiet", has_text="Re-apply").count() == 1, "the cloud proxy keeps a quiet Re-apply for after a software update")
+    # the owner's Rust tools in their place: installed at their own version, with no Re-apply, Update or Install that
+    # would put the Go proxy or the shell triple-tap over them
+    original = dict(mine["pieces"])
+    mine["pieces"].update({"proxy": {"state": "current", "installed": "1.0.0", "pinned": "1.0.0", "tool": "rmfakecloud-proxy-rs"},
+                           "tripletap": {"state": "current", "installed": "1.0.0", "pinned": "1.0.0", "tool": "xovi-tripletap-rs", "repair": True}})
+    page.reload()
+    page.get_by_text("By rmfakecloud-proxy-rs.").wait_for(timeout=15000)
+    rows = {n: linkgroup.locator(".ob-row", has_text=n) for n in ["Cloud proxy", "Triple-tap"]}
+    check(all(r.get_by_role("button").count() == 0 for r in rows.values()) and all("Version 1.0.0." in r.text_content() for r in rows.values()),
+          "a Rust tool shows its own version and no button that would replace it")
+    check("run xovi-tripletap repair on the tablet" in rows["Triple-tap"].text_content(), "a Rust tool that wants its repair says so")
+    mine["pieces"] = original
     # each client's config.qml, checked against the token the server keeps: Connected, or Token refused with Repair
     mine["configs"] = {"homecloud": {"state": "ok"}, "rmpaprika": {"state": "refused"}}
     page.reload()

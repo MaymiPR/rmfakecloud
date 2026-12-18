@@ -446,6 +446,9 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - **Connect** in the link dialog no longer unlinks a tablet linked before: it keeps its link and changes only its
   address, and only when the pinned host key answers there.
 
+- The tablet's page knows rmfakecloud-proxy-rs and xovi-tripletap-rs: it shows them installed at their own version,
+  with no Update, and the Go proxy and the shell triple-tap are never installed over them (dispatcher 49).
+
 - The tablet link refuses a word of a command that is not plain, an extra word and an unknown action before it does
   anything (dispatcher 46).
 

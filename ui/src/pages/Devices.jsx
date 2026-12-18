@@ -505,6 +505,10 @@ function FetchRow({ row, busy, disabled, onFetch }) {
   );
 }
 
+// A piece the owner's Rust tool does on the tablet: shown at its own version, never replaced with the original from
+// here; after an OS update its own repair command puts its system files back.
+const rustTool = (piece, repair) => !piece?.tool ? "" : `By ${piece.tool}.${piece.repair ? ` An OS update took its system files: run ${repair} on the tablet.` : ""}`;
+
 const asSummary = (rows) => rows.map((r) => [r.tone, r.word, r.name, r.brief]);
 
 // After a software update the patches may not fit: the link's actions wait for a server made for that software.
@@ -770,7 +774,8 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
                   config={link.configs?.homecloud} onRepair={link.current ? () => repair("homecloud", "the Home cloud page") : undefined}
                   onRun={link.current && (link.tested !== false || link.anyway) ? installPatches : undefined} />
                 <PieceRow name="Cloud proxy" piece={link.pieces?.proxy} desc="Set it up again after a software update." button="Re-apply" busy={busy}
-                  current="Re-apply" onRun={link.current ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
+                  current="Re-apply" extra={rustTool(link.pieces?.proxy, "rmfakecloud-proxy repair")}
+                  onRun={link.current && !link.pieces?.proxy?.tool ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
                 {refused.map((c) => (
                   <PieceRow key={c.client} name={c.name} piece={{ state: "current" }} config={link.configs[c.client]} busy={busy}
                     onRepair={link.current ? () => repair(c.client, c.name) : undefined} />
@@ -785,7 +790,8 @@ function DevicePage({ device, admin, link, onLinks, onChanged }) {
                     onRemove={link.current && link.pieces.converter.state !== "none" ? removeConverter : undefined} />
                 )}
                 <PieceRow name="Triple-tap" piece={link.pieces?.tripletap} desc="Triple-press the power button to bring the mods back." button="Install triple-tap" busy={busy}
-                  onRun={link.current ? installTripletap : undefined} />
+                  extra={rustTool(link.pieces?.tripletap, "xovi-tripletap repair")}
+                  onRun={link.current && !link.pieces?.tripletap?.tool ? installTripletap : undefined} />
               </Folder>
               <Folder name="Fonts and templates" open={isOpen("Fonts and templates")} onToggle={() => toggle("Fonts and templates")}
                 tone={toFetch ? "warn" : "good"} word={toFetch ? `${toFetch} to fetch` : "On the server"}>

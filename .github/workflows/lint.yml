@@ -39,6 +39,9 @@ jobs:
       - name: Nothing secret or personal is committed
         run: scripts/check_secrets.sh
 
+      - name: The tablet's scripts use only what its BusyBox has
+        run: scripts/check_tablet_shell.sh
+
       - name: Markdown
         run: npx --yes markdownlint-cli2@0.24.1
 
