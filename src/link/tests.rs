@@ -3834,7 +3834,7 @@ async fn a_backup_is_its_accounts_and_survives_a_reset() {
     assert_eq!(links.unlink(DEVICE).await, Ok(true));
     let (address, _reset) = tablet_with(host_key(9), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     assert_ne!(links.info(DEVICE).unwrap().host_key, pinned);
     // the owner still has it, with the note, and downloads it; put back asks once more, then runs
     assert_eq!((listed(ACCOUNT)[0]["name"].as_str(), listed(ACCOUNT)[0]["otherTablet"].as_bool()), (Some(name.as_str()), Some(true)));
