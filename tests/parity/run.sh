@@ -12,7 +12,7 @@ WORK=$(mktemp -d)
 trap 'kill $GO_PID $RS_PID 2>/dev/null || true; [ -n "${KEEP:-}" ] && echo "kept $WORK" || rm -rf "$WORK"' EXIT
 
 start() { # binary port mqttport datadir logfile
-    export JWT_SECRET_KEY=parity-secret LISTEN_ADDRESS=127.0.0.1 DATADIR="$4" PORT="$2" MQTT_PORT="$3" STORAGE_URL="http://localhost:$2"
+    export JWT_SECRET_KEY=parity-only-key-of-at-least-thirty-two-bytes LISTEN_ADDRESS=127.0.0.1 DATADIR="$4" PORT="$2" MQTT_PORT="$3" STORAGE_URL="http://localhost:$2"
     "$1" setuser -u test -p testpass -a >/dev/null 2>&1
     "$1" setuser -u old -p oldpass -s=false >/dev/null 2>&1
     "$1" >"$5" 2>&1 &

@@ -40,7 +40,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 41;
+pub const DISPATCHER_VERSION: u32 = 46;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -70,8 +70,15 @@ pub const DISPATCHER_VERSION: u32 = 41;
 /// each slot's boot partition sum and switches only to a slot that is still as it was seen working, and 39 takes an
 /// image's size and no more and removes one a cut-off run leaves, and 40 keeps the Wi-Fi networks out of a backup and
 /// xochitl.conf out of Files downloads, and 41 judges settings by the interface alone, takes over a stale lock in one
-/// step and keeps a process's open files back.
-pub const CURRENT_DISPATCHER: u32 = 41;
+/// step and keeps a process's open files back, and 42 finishes a put back that was cut off before any other action,
+/// and 43 gives back the paste command's one-time secret, which proves the tablet before its key is trusted, and 44
+/// unlinks only when the other keys were written whole, and 45 takes a newer dispatcher over the link's own key, so
+/// Link again needs no password, and 46 refuses a word of the command that is not plain or an extra word before
+/// anything runs.
+pub const CURRENT_DISPATCHER: u32 = 46;
+
+/// From dispatcher 45 the dispatcher replaces itself with a newer one sent over the link's key (`dispatcher-put`).
+pub const DISPATCHER_PUT: u32 = 45;
 /// The dispatcher that runs Vellum.
 pub const VELLUM_DISPATCHER: u32 = 22;
 /// How long a Vellum action that writes may take: a package of some MB over the tablet's Wi-Fi.
@@ -836,6 +843,8 @@ pub struct Conn {
     locked: bool,
     /// a start of the interface said it crashed on its way out (and was started again)
     crashed: bool,
+    /// this server's own end of the connection
+    local: Option<SocketAddr>,
 }
 
 /// What a command printed and how it ended.
@@ -936,6 +945,7 @@ impl Conn {
             .await
             .map_err(|_| LinkError::Unreachable)?
             .map_err(|_| LinkError::Unreachable)?;
+        let local = socket.local_addr().ok();
         let (said, head) = tokio::time::timeout(CONNECT, greeting(&mut socket)).await.unwrap_or((Greeting::Missing, Vec::new()));
         let locked = match said {
             Greeting::Id(id, locked) if id.starts_with(SSH_SERVER) => locked,
@@ -957,10 +967,15 @@ impl Conn {
         }
         let handle = connected.map_err(|_| LinkError::Unreachable)?.map_err(|e| LinkError::Failed(format!("SSH: {e}")))?;
         let host_key = host_key.ok_or_else(|| LinkError::Failed("SSH: the tablet sent no host key".into()))?;
-        Ok(Conn { handle, host_key, locked, crashed: false })
+        Ok(Conn { handle, host_key, locked, crashed: false, local })
     }
 
     pub async fn password(&mut self, password: &Secret) -> Result<(), LinkError> {
+        // only over this server's own USB network: an address alone can lead anywhere (on a server with no cable
+        // to the tablet, 10.11.99.1 goes to the default gateway)
+        if !self.local.is_some_and(|l| usb_local(l.ip())) {
+            return Err(LinkError::Refused(format!("the root password is used only over a USB cable from this server ({USB_ADDRESS}): link with the command")));
+        }
         let res = self.handle.authenticate_password("root", password.0.as_str()).await;
         match res {
             Ok(r) if r.success() => Ok(()),
@@ -1111,6 +1126,13 @@ pub struct LinkInfo {
     pub host_key: String,
     /// Linked once the key is on the tablet and the dispatcher answered; before that, pending.
     pub linked: bool,
+    /// The one-time secret the paste command leaves on the tablet, which the tablet's first answer must prove before
+    /// its host key is trusted; empty once linked.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub proof: String,
+    /// The host key was proven: by linking over USB with the root password, or by the paste command's secret.
+    #[serde(default)]
+    pub proven: bool,
     #[serde(default)]
     pub linked_at: String,
     #[serde(default)]
@@ -1384,9 +1406,13 @@ impl Links {
         let host_key = conn.host_key.to_openssh().map_err(|e| LinkError::Failed(e.to_string()))?;
         conn.close().await;
         self.key(device)?;
-        // a link made before pairing keeps who made it and its tag
+        // a link made before pairing keeps who made it and its tag; the key that answered is only a candidate until
+        // the tablet proves it with the paste command's secret, or the root password is given over USB
         let old = self.info(device).unwrap_or_default();
-        let info = LinkInfo { address: address.trim().to_string(), host_key, owner: old.owner, tag_id: old.tag_id, ..LinkInfo::default() };
+        let mut secret = [0u8; 32];
+        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut secret);
+        let proof = secret.iter().map(|b| format!("{b:02x}")).collect();
+        let info = LinkInfo { address: address.trim().to_string(), host_key, owner: old.owner, tag_id: old.tag_id, proof, ..LinkInfo::default() };
         self.save(device, &info)?;
         Ok(info)
     }
@@ -1407,9 +1433,13 @@ impl Links {
     }
 
     /// Links with the root password: puts the dispatcher and the key on the tablet, then checks the link with the
-    /// key alone. The password is used for this one connection.
+    /// key alone. The password is used for this one connection, and only over USB, where the tablet is the one at the
+    /// end of the cable; over Wi-Fi the paste command links it.
     pub async fn link(&self, device: &str, password: Secret) -> Result<LinkInfo, LinkError> {
-        let info = self.info(device).ok_or(LinkError::NotLinked)?;
+        let mut info = self.info(device).ok_or(LinkError::NotLinked)?;
+        if !over_usb(&info.address) {
+            return Err(LinkError::Refused(format!("the root password is used only over USB ({USB_ADDRESS}): plug in the cable, or link with the command")));
+        }
         let line = self.key_line(device)?;
         let _held = self.hold(device)?;
         {
@@ -1419,6 +1449,8 @@ impl Links {
             let authed = conn.password(&password).await;
             drop(password);
             authed?;
+            info.proven = true;
+            self.save(device, &info)?;
             // any software: the link's own files depend on none
             for (command, input) in install_commands(&self.tag_id(device), &line) {
                 let out = conn.run(&command, input.as_bytes()).await?;
@@ -1428,6 +1460,43 @@ impl Links {
                 }
             }
             conn.close().await;
+        }
+        self.check_held(device).await
+    }
+
+    /// Link again, with the link's own key and the pinned host key: a tablet that still takes the key gets this
+    /// server's dispatcher over it (from dispatcher 45), with no password. An older dispatcher that cannot take one is
+    /// Outdated: the command links it once. A key refused or a host key that changed is said as it is.
+    pub async fn relink(&self, device: &str) -> Result<LinkInfo, LinkError> {
+        let info = self.info(device).filter(|i| i.linked && !i.host_key.is_empty()).ok_or(LinkError::NotLinked)?;
+        let key = self.key(device)?;
+        let _held = self.hold(device)?;
+        {
+            let mut conn = Self::reach(&info).await?;
+            conn.key(&key).await?;
+            let dispatcher = match status(&mut conn).await {
+                Ok((_, d, _)) => d,
+                Err(e) => {
+                    conn.close().await;
+                    return Err(e);
+                }
+            };
+            if dispatcher < CURRENT_DISPATCHER {
+                if dispatcher < DISPATCHER_PUT {
+                    conn.close().await;
+                    return Err(LinkError::Outdated);
+                }
+                let sum = proxy::sha256(DISPATCHER.as_bytes());
+                let out = conn.run(&format!("dispatcher-put {sum}"), DISPATCHER.as_bytes()).await;
+                conn.close().await;
+                let out = out?;
+                if out.code != Some(0) {
+                    return Err(LinkError::Failed(format!("the tablet did not take the new dispatcher: {}", out.stderr.trim())));
+                }
+                tracing::info!(target: "audit", "tablet link: device {device}: dispatcher {dispatcher} replaced over the link's key");
+            } else {
+                conn.close().await;
+            }
         }
         self.check_held(device).await
     }
@@ -1443,6 +1512,23 @@ impl Links {
         let key = self.key(device)?;
         let mut conn = Self::reach(&info).await?;
         conn.key(&key).await?;
+        // a key not proven yet is proven first, before anything else is asked or sent: the tablet gives back the
+        // sha256 of the secret the paste command left; another answer pins nothing
+        if !info.linked && !info.proven {
+            let said = conn.run("proof", b"").await;
+            let want = format!("homecloud-link proof {}", proxy::sha256(format!("{}\n", info.proof).as_bytes()));
+            let proven = !info.proof.is_empty() && said.as_ref().is_ok_and(|o| o.code == Some(0) && o.stdout.trim() == want);
+            if !proven {
+                conn.close().await;
+                info.host_key.clear();
+                info.proof.clear();
+                self.save(device, &info)?;
+                tracing::info!(target: "audit", "tablet link: device {device}: the first answer did not prove the tablet; nothing pinned");
+                return Err(LinkError::Refused("the tablet did not answer with the command's secret, so nothing was linked: connect again and run the new command on the tablet".into()));
+            }
+            info.proven = true;
+            info.proof.clear();
+        }
         let (version, dispatcher, board) = match status(&mut conn).await {
             Ok(v) => v,
             Err(e) => {
@@ -2296,19 +2382,51 @@ fn install_commands(device: &str, line: &str) -> Vec<(String, String)> {
             DISPATCHER.to_string(),
         ),
         (
-            format!("umask 077; mkdir -p /home/root/.ssh && touch {KEYS_PATH} && {{ grep -v ' {tag}$' {KEYS_PATH} || true; cat; }} > {KEYS_PATH}.homecloud && chmod 600 {KEYS_PATH}.homecloud && mv {KEYS_PATH}.homecloud {KEYS_PATH}"),
+            format!("umask 077; mkdir -p /home/root/.ssh && touch {KEYS_PATH} && {{ grep -v ' {tag}$' {KEYS_PATH}; [ $? -le 1 ] && cat; }} > {KEYS_PATH}.homecloud && chmod 600 {KEYS_PATH}.homecloud && mv {KEYS_PATH}.homecloud {KEYS_PATH}"),
             format!("{line}\n"),
         ),
     ]
 }
 
 /// Without the password: one command to paste in a root shell on the tablet, which writes what linking writes.
-pub fn paste_command(device: &str, line: &str) -> String {
+pub fn paste_command(device: &str, line: &str, proof: &str) -> String {
     let tag = tag(device);
+    // the proof is hex digits only, so it needs no quoting beyond this
+    let proof: String = proof.chars().filter(char::is_ascii_hexdigit).collect();
     format!(
-        "umask 077; mkdir -p /home/root/.homecloud /home/root/.ssh && cat > {DISPATCHER_PATH} <<'HOMECLOUD_LINK'\n{}HOMECLOUD_LINK\nchmod 700 {DISPATCHER_PATH} && touch {KEYS_PATH} && {{ grep -v ' {tag}$' {KEYS_PATH} || true; echo '{line}'; }} > {KEYS_PATH}.homecloud && chmod 600 {KEYS_PATH}.homecloud && mv {KEYS_PATH}.homecloud {KEYS_PATH}\n",
+        "umask 077; mkdir -p /home/root/.homecloud /home/root/.ssh && cat > {DISPATCHER_PATH} <<'HOMECLOUD_LINK'\n{}HOMECLOUD_LINK\nchmod 700 {DISPATCHER_PATH} && echo '{proof}' > /home/root/.homecloud/link-proof && touch {KEYS_PATH} && {{ grep -v ' {tag}$' {KEYS_PATH}; [ $? -le 1 ] && echo '{line}'; }} > {KEYS_PATH}.homecloud && chmod 600 {KEYS_PATH}.homecloud && mv {KEYS_PATH}.homecloud {KEYS_PATH}\n",
         DISPATCHER
     )
+}
+
+/// The tablet's address over USB, where the root password may be used.
+pub const USB_ADDRESS: &str = "10.11.99.1";
+
+/// Whether this server's own address is in the tablet's USB network (10.11.99.0/29), as it is when the tablet is
+/// cabled to it.
+pub fn usb_local(ip: std::net::IpAddr) -> bool {
+    // the tests' stand-in tablets listen on the loopback address
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            (o[0], o[1], o[2]) == (10, 11, 99) && o[3] < 8 || cfg!(test) && v4.is_loopback()
+        }
+        std::net::IpAddr::V6(_) => false,
+    }
+}
+
+/// Whether this server has the tablet's USB network: the address it would reach 10.11.99.1 from is in it. Nothing is
+/// sent; a UDP socket only picks its route.
+pub fn usb_network() -> bool {
+    let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") else { return false };
+    socket.connect((USB_ADDRESS, 22)).is_ok() && socket.local_addr().is_ok_and(|l| usb_local(l.ip()) && !l.ip().is_loopback())
+}
+
+/// Whether an address is the tablet's over USB (with or without the SSH port).
+pub fn over_usb(address: &str) -> bool {
+    let a = address.trim();
+    // the tests' stand-in tablets listen on the loopback address
+    a == USB_ADDRESS || a == format!("{USB_ADDRESS}:22") || (cfg!(test) && a.starts_with("127.0.0.1:"))
 }
 
 /// The host key as people compare it: `SHA256:...`.

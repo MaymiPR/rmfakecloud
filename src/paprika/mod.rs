@@ -19,6 +19,7 @@ pub mod recipes;
 pub mod scale;
 
 use crate::api::{Web, S};
+use crate::integrations::net;
 use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -112,6 +113,8 @@ fn sha256(s: &str) -> String {
 
 pub struct Runner {
     uid: String,
+    /// what the account's integrations may reach: the heartbeat's address and the photos' are held to it
+    reach: net::Reach,
     client: Client,
     core: Mutex<Core>,
     cfg: Mutex<Config>,
@@ -393,9 +396,14 @@ impl Runner {
             let due = self.beat.lock().unwrap().is_none_or(|b| b.elapsed() >= Duration::from_secs(60));
             if !url.is_empty() && due {
                 *self.beat.lock().unwrap() = Some(std::time::Instant::now());
+                let reach = self.reach;
                 tokio::spawn(async move {
-                    if let Err(e) = reqwest::Client::new().get(&url).timeout(Duration::from_secs(10)).send().await {
-                        tracing::warn!("paprika: the heartbeat address did not answer: {}", e.without_url());
+                    let sent = match net::check_url(&url, reach).and_then(|()| net::client(false, reach, Duration::from_secs(10))) {
+                        Ok(http) => http.get(&url).send().await.map(|_| ()).map_err(|e| e.without_url().to_string()),
+                        Err(e) => Err(e.to_string()),
+                    };
+                    if let Err(e) = sent {
+                        tracing::warn!("paprika: the heartbeat address did not answer: {e}");
                     }
                 });
             }
@@ -437,6 +445,11 @@ impl Manager {
         Ok(())
     }
 
+    /// What the integrations of the account may reach; an account that can not be read reaches only public addresses.
+    fn reach(&self, uid: &str) -> net::Reach {
+        self.st.get_user(uid).map(|u| net::Reach::of(&u)).unwrap_or(net::Reach::PUBLIC)
+    }
+
     fn runner(&self, uid: &str) -> Option<Arc<Runner>> {
         self.runners.lock().unwrap().get(uid).cloned()
     }
@@ -473,9 +486,11 @@ impl Manager {
 
     fn launch(self: &Arc<Self>, uid: &str, cfg: Config) {
         let dir = self.dir(uid).unwrap_or_default();
-        let client = Client::new(&self.api.lock().unwrap(), &cfg.email, &cfg.password, Some(dir.join("session")));
+        let reach = self.reach(uid);
+        let client = Client::new(&self.api.lock().unwrap(), &cfg.email, &cfg.password, Some(dir.join("session")), reach);
         let r = Arc::new(Runner {
             uid: uid.to_string(),
+            reach,
             client,
             core: Mutex::new(Core::load(dir.join("state.json"))),
             cfg: Mutex::new(cfg),
@@ -922,7 +937,7 @@ async fn connect(State(app): State<S>, web: Web, body: Bytes) -> Response {
     }
     let m = &app.paprika;
     let api = m.api.lock().unwrap().clone();
-    match Client::new(&api, email, &c.password, None).login().await {
+    match Client::new(&api, email, &c.password, None, m.reach(&web.uid)).login().await {
         Ok(()) => {}
         Err(Error::Login(e)) => return err(StatusCode::BAD_REQUEST, format!("{e}. It is the login of Paprika's cloud sync, the one its apps use.")),
         Err(e) => return err(StatusCode::BAD_GATEWAY, e),
@@ -1009,8 +1024,13 @@ async fn put_settings(State(app): State<S>, web: Web, body: Bytes) -> Response {
     let Some(mut cfg) = m.config(&web.uid) else { return err(StatusCode::CONFLICT, "Paprika is not set up") };
     if let Some(url) = s.heartbeat {
         let url = url.trim().to_string();
-        if !url.is_empty() && !(url.starts_with("http://") || url.starts_with("https://")) {
-            return err(StatusCode::BAD_REQUEST, "the address starts with http:// or https://");
+        if !url.is_empty() {
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return err(StatusCode::BAD_REQUEST, "the address starts with http:// or https://");
+            }
+            if let Err(e) = net::check_url(&url, m.reach(&web.uid)) {
+                return err(StatusCode::BAD_REQUEST, e);
+            }
         }
         cfg.heartbeat = url;
     }

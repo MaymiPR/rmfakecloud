@@ -3,6 +3,7 @@
 //! Groceries, grocery lists and aisles are under `/v2/sync/`; Paprika 4 keeps the pantry under `/v3/sync/`. A write
 //! is a gzip-compressed JSON array in the multipart field `data`.
 
+use crate::integrations::net;
 use base64::Engine;
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -39,21 +40,75 @@ pub struct Client {
     /// where the session token is kept between starts; None: not kept
     token_file: Option<PathBuf>,
     http: reqwest::Client,
+    /// the photos' addresses come from the recipes: only what the account's integrations may reach
+    photos: Result<reqwest::Client, String>,
+    reach: net::Reach,
     /// the wait before a failed request is tried again, times the attempt's number
     pub retry: Duration,
 }
 
-/// The JSON of an answer, gzip-compressed or not. None when it cannot be read.
+/// The most of an answer that is read, as it comes and once unpacked. A library of a few thousand recipes is a
+/// small part of this.
+const MAX_ANSWER: usize = 32 << 20;
+const MAX_PLAIN: u64 = 64 << 20;
+/// The most of a recipe's photo that is read.
+const MAX_PHOTO: usize = 20 << 20;
+/// The longest a photo may take.
+const PHOTO_TIME: Duration = Duration::from_secs(60);
+
+/// A failed request's words and those of its causes (the network check's refusal is one), without the address.
+fn reasons(e: reqwest::Error) -> String {
+    let e = e.without_url();
+    let mut out = e.to_string();
+    let mut cause = std::error::Error::source(&e);
+    while let Some(c) = cause {
+        out = format!("{out}: {c}");
+        cause = c.source();
+    }
+    out
+}
+
+/// Why a body was not read whole.
+enum Cut {
+    /// it passed the cap; reading stopped there
+    TooLarge,
+    /// the connection ended or timed out before the end
+    Short(reqwest::Error),
+}
+
+/// Reads a body as it comes and stops as soon as it passes `cap` bytes, so an endless answer costs no more memory
+/// than the cap. The request's timeout bounds the time it takes.
+async fn read_capped(mut resp: reqwest::Response, cap: usize) -> Result<Vec<u8>, Cut> {
+    if resp.content_length().is_some_and(|n| n > cap as u64) {
+        return Err(Cut::TooLarge);
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(Cut::Short)? {
+        if out.len() + chunk.len() > cap {
+            return Err(Cut::TooLarge);
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// The JSON of an answer, gzip-compressed or not. None when it cannot be read or unpacks to more than the cap.
 fn decode(raw: &[u8]) -> Option<Value> {
-    let mut plain = Vec::new();
-    let raw = if raw.starts_with(&[0x1f, 0x8b]) && flate2::read::GzDecoder::new(raw).read_to_end(&mut plain).is_ok() { &plain[..] } else { raw };
+    if raw.starts_with(&[0x1f, 0x8b]) {
+        let mut plain = Vec::new();
+        if flate2::read::GzDecoder::new(raw).take(MAX_PLAIN + 1).read_to_end(&mut plain).is_ok() {
+            return (plain.len() as u64 <= MAX_PLAIN).then(|| serde_json::from_slice(&plain).ok()).flatten();
+        }
+    }
     serde_json::from_slice(raw).ok()
 }
 
 impl Client {
-    pub fn new(api: &str, email: &str, password: &str, token_file: Option<PathBuf>) -> Client {
+    /// `api` is the operator's (RM_PAPRIKA_API or Paprika's own); `reach` is what the account's integrations may
+    /// reach, for the photos' addresses.
+    pub fn new(api: &str, email: &str, password: &str, token_file: Option<PathBuf>, reach: net::Reach) -> Client {
         let token = token_file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-        Client { api: api.trim_end_matches('/').to_string(), email: email.to_string(), password: password.to_string(), token: Mutex::new(token), token_file, http: reqwest::Client::new(), retry: Duration::from_secs(5) }
+        Client { api: api.trim_end_matches('/').to_string(), email: email.to_string(), password: password.to_string(), token: Mutex::new(token), token_file, http: reqwest::Client::new(), photos: net::client(false, reach, PHOTO_TIME).map_err(|e| e.to_string()), reach, retry: Duration::from_secs(5) }
     }
 
     /// One request: the status and the decoded body. A server error, no answer or an answer cut short is tried again
@@ -73,14 +128,16 @@ impl Client {
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     if status < 500 || attempt == 4 {
-                        match resp.bytes().await {
+                        match read_capped(resp, MAX_ANSWER).await {
                             Ok(raw) if status == 200 => match decode(&raw) {
                                 Some(value) => return Ok((status, value)),
                                 None => return Err(Error::Other(format!("Paprika's answer for {path} could not be read"))),
                             },
                             Ok(raw) => return Ok((status, serde_json::json!({"error": String::from_utf8_lossy(&raw).chars().take(300).collect::<String>()}))),
-                            Err(e) if attempt == 4 => return Err(Error::Other(format!("Paprika's answer for {path} was cut short: {}", e.without_url()))),
-                            Err(e) => e.without_url().to_string(),
+                            // asking again would only read as much again
+                            Err(Cut::TooLarge) => return Err(Error::Other(format!("Paprika's answer for {path} is larger than {} MB", MAX_ANSWER >> 20))),
+                            Err(Cut::Short(e)) if attempt == 4 => return Err(Error::Other(format!("Paprika's answer for {path} was cut short: {}", e.without_url()))),
+                            Err(Cut::Short(e)) => e.without_url().to_string(),
                         }
                     } else {
                         format!("HTTP {status}")
@@ -223,15 +280,17 @@ impl Client {
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return Err(Error::Other("a photo address that is not http".into()));
         }
-        let resp = self.http.get(url).timeout(Duration::from_secs(60)).send().await.map_err(|e| Error::Other(format!("the photo did not come: {}", e.without_url())))?;
+        net::check_url(url, self.reach).map_err(|e| Error::Other(format!("the photo was not fetched: {e}")))?;
+        let http = self.photos.as_ref().map_err(|e| Error::Other(format!("the photo was not fetched: {e}")))?;
+        let resp = http.get(url).send().await.map_err(|e| Error::Other(format!("the photo did not come: {}", reasons(e))))?;
         if resp.status().as_u16() != 200 {
             return Err(Error::Other(format!("the photo answered HTTP {}", resp.status().as_u16())));
         }
-        let bytes = resp.bytes().await.map_err(|e| Error::Other(format!("the photo was cut short: {}", e.without_url())))?;
-        if bytes.len() > 20 << 20 {
-            return Err(Error::Other("the photo is larger than 20 MB".into()));
+        match read_capped(resp, MAX_PHOTO).await {
+            Ok(bytes) => Ok(bytes),
+            Err(Cut::TooLarge) => Err(Error::Other(format!("the photo is larger than {} MB", MAX_PHOTO >> 20))),
+            Err(Cut::Short(e)) => Err(Error::Other(format!("the photo was cut short: {}", e.without_url()))),
         }
-        Ok(bytes.to_vec())
     }
 
     /// Asks Paprika's apps to fetch changes now instead of at their next sync.

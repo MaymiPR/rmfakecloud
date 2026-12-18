@@ -8,8 +8,9 @@ image:
 existingSecret: # if there is an existingSecret, ignore the next rmfakecloud section and use everything from the existingSecret
 
 rmfakecloud:
-  # The secret key used to sign the authentication token. Generate with : openssl rand -base64 48
-  jwt_secret_key: "CHANGE_ME"
+  # The key that signs every login and paired device, at least 32 bytes; the chart refuses to install without one.
+  # Make one with: openssl rand -base64 48
+  jwt_secret_key: ""
   # To use the handwriting recognition feature, you need first to create a free account on https://developer.myscript.com/ (up to 2000 free recognitions per month).
   rmapi_hwr_applicationkey:
   rmapi_hwr_hmac:
@@ -20,6 +21,7 @@ rmfakecloud:
   rm_smtp_server:
   rm_smtp_username:
   rm_trust_proxy:
+  rm_trusted_proxies:
   rm_smtp_helo:
   rm_smtp_notls:
   rm_smtp_starttls:
@@ -39,8 +41,17 @@ imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
 podAnnotations: {}
-podSecurityContext: {}
-securityContext: {}
+# the image's own user, a read-only root and no capabilities
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+securityContext:
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
 nodeSelector: {}
 tolerations: []
 affinity: {}

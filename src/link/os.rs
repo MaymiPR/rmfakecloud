@@ -35,6 +35,28 @@ pub fn image_version(name: &str, board: &str) -> Option<String> {
     (model == tablet && !tablet.is_empty() && recent).then(|| version.to_string())
 }
 
+/// Whether version `a` ("3.24.0.147") is older than `b`, part by part; a version that is not one is never older.
+pub fn older(a: &str, b: &str) -> bool {
+    let parts = |v: &str| v.split('.').map(|p| p.parse::<u32>().ok()).collect::<Option<Vec<_>>>();
+    matches!((parts(a), parts(b)), (Some(a), Some(b)) if !b.is_empty() && a < b)
+}
+
+/// Whether installing `version` needs the downgrade confirmed: it is older than what the tablet runs, or what the
+/// tablet runs cannot be read, so it may be.
+pub fn needs_downgrade(version: &str, running: Option<&str>) -> bool {
+    let readable = |v: &str| v.split('.').count() > 1 && v.split('.').all(|p| p.parse::<u32>().is_ok());
+    match running {
+        Some(r) if readable(r) => older(version, r),
+        _ => true,
+    }
+}
+
+/// Why an image older than the running software is not installed without its own confirmation: an older interface
+/// may not open what a newer one wrote, and once installed it boots at the next restart.
+pub fn downgrade_refused(version: &str, running: &str) -> LinkError {
+    LinkError::Refused(format!("{version} is older than {running}, which the tablet runs; installing it needs the downgrade confirmed"))
+}
+
 /// From dispatcher 35 the tablet says its board's revision, and an image is sent only once its sw-description fits it.
 pub const OS_IMAGE_DISPATCHER: u32 = 35;
 
@@ -296,7 +318,7 @@ impl Links {
 
     /// An uploaded image checked by its name against the tablet, then sent and installed on its own, holding the
     /// tablet until the updater has started; `upload` is removed at the end. Only on the owner's confirmed press.
-    pub fn os_install_start(self: &Arc<Self>, device: &str, name: &str, upload: PathBuf) -> Result<String, LinkError> {
+    pub fn os_install_start(self: &Arc<Self>, device: &str, name: &str, upload: PathBuf, downgrade: bool) -> Result<String, LinkError> {
         let refuse = |e: LinkError| {
             let _ = std::fs::remove_file(&upload);
             Err(e)
@@ -312,6 +334,9 @@ impl Links {
         if description_version(&description).as_deref() != Some(version.as_str()) {
             return refuse(LinkError::Refused(format!("{name} says inside it is not {version}, so it is not sent")));
         }
+        if !downgrade && needs_downgrade(&version, Some(&info.version)) {
+            return refuse(downgrade_refused(&version, &info.version));
+        }
         if !self.busy.lock().unwrap().insert(device.to_string()) {
             return refuse(LinkError::Busy);
         }
@@ -326,9 +351,9 @@ impl Links {
         let job = Job { kind: "os-install", bytes: Arc::default(), done: 0, total: 0, started: chrono::Utc::now().to_rfc3339(), ended: String::new(), error: String::new() };
         let bytes = job.bytes.clone();
         self.jobs.lock().unwrap().insert(device.to_string(), job);
-        let (links, device) = (self.clone(), device.to_string());
+        let (links, device, version_sent) = (self.clone(), device.to_string(), version.clone());
         tokio::spawn(async move {
-            let ended = links.os_send(&device, &upload, &bytes).await;
+            let ended = links.os_send(&device, &upload, &bytes, (!downgrade).then_some(version_sent)).await;
             drop(held);
             tracing::info!(target: "audit", "tablet link: os-install of device {device}: {}", if ended.is_ok() { "started" } else { "failed" });
             if let Some(j) = links.jobs.lock().unwrap().get_mut(&device) {
@@ -344,7 +369,8 @@ impl Links {
         Ok(version)
     }
 
-    async fn os_send(&self, device: &str, upload: &Path, bytes: &AtomicU64) -> Result<String, LinkError> {
+    /// `not_older`: the image's version, when it may not be older than what the tablet runs as it is sent.
+    async fn os_send(&self, device: &str, upload: &Path, bytes: &AtomicU64, not_older: Option<String>) -> Result<String, LinkError> {
         let (size, sum) = super::file_sum(upload).await.map_err(|e| LinkError::Failed(format!("the image could not be read: {e}")))?;
         if let Some(j) = self.jobs.lock().unwrap().get_mut(device) {
             j.total = size;
@@ -356,6 +382,12 @@ impl Links {
             let f = fields(said.stdout.trim().strip_prefix("homecloud-link os-state ").unwrap_or(""));
             let hw = f.get("hw").cloned().unwrap_or_default();
             let description = sw_description(upload).unwrap_or_default();
+            // and is not older than the software the tablet runs now, unless the downgrade was confirmed
+            if let Some(version) = &not_older {
+                if needs_downgrade(version, f.get("os").map(String::as_str)) {
+                    return Err(downgrade_refused(version, f.get("os").map_or("a version it does not say", String::as_str)));
+                }
+            }
             if description_fits(&description, &hw) {
                 Ok(())
             } else {

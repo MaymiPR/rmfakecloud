@@ -123,7 +123,13 @@ jobs:
 
       - name: The image starts, creates the first user and serves the web ui
         run: |
-          docker run -d --name smoke -p 3000:3000 -e JWT_SECRET_KEY=smoke "$IMAGE:build-$SHA-$ARCH"
+          # as the example runs it: its own user, a read-only system, no capabilities
+          user=$(docker image inspect -f '{{.Config.User}}' "$IMAGE:build-$SHA-$ARCH")
+          [ "$user" = "65532:65532" ] || { echo "::error::the image runs as '$user', not 65532"; exit 1; }
+          # the example settings unchanged are refused (JWT_SECRET_KEY=CHANGE_ME)
+          if docker run --rm --env-file deploy/env.example "$IMAGE:build-$SHA-$ARCH" >refused.log 2>&1; then echo "::error::the example settings started"; exit 1; fi
+          grep -q CHANGE_ME refused.log
+          docker run -d --name smoke -p 3000:3000 --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges "$IMAGE:build-$SHA-$ARCH"
           for _ in $(seq 1 30); do curl -fs http://localhost:3000/health >/dev/null && break; sleep 1; done
           curl -fs http://localhost:3000/health
           # Output is captured before grep -q reads it: piped, grep -q can end the writer early (SIGPIPE) and pipefail
@@ -133,6 +139,12 @@ jobs:
           docker exec smoke /rmfakecloud-rs setuser -u smoke -p smoke-pass -a
           users=$(docker exec smoke /rmfakecloud-rs listusers)
           grep -q smoke <<< "$users"
+          docker exec smoke /rmfakecloud-rs health
+          # the database and the data folder are the server's alone
+          modes=$(docker cp smoke:/data - | tar -tvf - | awk '$6 == "data/" || $6 ~ /^data\/rmfakecloud\.db/ {print $1, $6}')
+          printf '%s\n' "$modes"
+          grep -q '^drwx------ data/$' <<< "$modes"
+          grep -q '^-rw------- data/rmfakecloud.db$' <<< "$modes"
           logs=$(docker logs smoke 2>&1)
           if grep -qiE 'level=error|panicked' <<< "$logs"; then printf '%s\n' "$logs"; exit 1; fi
           docker rm -f smoke

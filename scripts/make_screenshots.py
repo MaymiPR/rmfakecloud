@@ -298,8 +298,10 @@ def shoot(page):
 def main():
     os.makedirs(OUT, exist_ok=True)
     with tempfile.TemporaryDirectory() as work:
-        env = dict(os.environ, JWT_SECRET_KEY="screenshots", LISTEN_ADDRESS="127.0.0.1", DATADIR=os.path.join(work, "data"), PORT=str(PORT),
+        env = dict(os.environ, JWT_SECRET_KEY="screenshots-only-key-of-at-least-32-bytes", LISTEN_ADDRESS="127.0.0.1", DATADIR=os.path.join(work, "data"), PORT=str(PORT),
                    MQTT_PORT=str(PORT + 1000), STORAGE_URL=BASE)
+        # the first account made beforehand, as an administrator would on the command line
+        subprocess.run([BIN, "setuser", "-u", "demo", "-p", "example-pass", "-a"], env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         server = subprocess.Popen([BIN], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             for _ in range(50):
@@ -309,7 +311,7 @@ def main():
                 except OSError:
                     time.sleep(0.2)
             api = Api()
-            api.login("demo", "example-pass")  # the first sign-in on an empty data directory creates the admin
+            api.login("demo", "example-pass")
             fill(api)
             with sync_playwright() as p:
                 browser = p.chromium.launch(channel="chrome", headless=True, args=["--no-sandbox"])

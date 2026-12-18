@@ -66,7 +66,9 @@ and pair the reMarkable again.
 - **A lost user folder:** if a user's folder is deleted by mistake, unpair the reMarkable and pair it again, so it
   uploads everything again.
 - **A new `JWT_SECRET_KEY`** signs everybody out and every reMarkable has to be paired again. Keep the key from `.env`
-  with your backups.
+  with your backups, or `jwt.key` in the data folder when the key is not set.
+- **The server does not start and names `JWT_SECRET_KEY`:** it is still `CHANGE_ME` or shorter than 32 bytes. Make
+  one with `openssl rand -base64 48`.
 
 ## Upgrading very old data folders
 
