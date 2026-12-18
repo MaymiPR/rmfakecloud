@@ -8,6 +8,9 @@ use std::path::PathBuf;
 pub const DEFAULT_PORT: &str = "3000";
 /// Connections open at once on the HTTP listener unless `RM_MAX_CONNECTIONS` says otherwise.
 pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
+/// Connections open at once from one address, and requests at once from one client behind a trusted proxy, unless
+/// `RM_MAX_CONNECTIONS_PER_ADDRESS` says otherwise.
+pub const DEFAULT_MAX_CONNECTIONS_PER_ADDRESS: usize = 64;
 pub const DEFAULT_DATA_DIR: &str = "data";
 pub const STORAGE_EXPIRATION_MINUTES: i64 = 5;
 pub const DEFAULT_HOST: &str = "local.appspot.com";
@@ -61,6 +64,8 @@ pub struct Config {
     pub mqtt_port: String,
     /// `RM_MAX_CONNECTIONS`: connections open at once on the HTTP listener.
     pub max_connections: usize,
+    /// `RM_MAX_CONNECTIONS_PER_ADDRESS`: connections at once from one address, requests at once from one proxied client.
+    pub max_connections_per_address: usize,
     /// `MQTT_LISTEN_ADDRESS`: where MQTT listens when it is set; see [`Config::mqtt_address`].
     pub mqtt_listen_address: Option<std::net::IpAddr>,
     pub ice_servers: Vec<Value>,
@@ -251,11 +256,11 @@ fn listen_address(v: &str) -> Result<std::net::IpAddr> {
     }
 }
 
-/// `RM_MAX_CONNECTIONS`: a positive number, or the default when it is empty.
-fn max_connections(v: &str) -> Result<usize> {
+/// A count setting: a positive number, or `default` when it is empty.
+fn count(name: &str, v: &str, default: usize) -> Result<usize> {
     match v.trim() {
-        "" => Ok(DEFAULT_MAX_CONNECTIONS),
-        n => n.parse::<usize>().ok().filter(|n| *n > 0).with_context(|| format!("RM_MAX_CONNECTIONS must be a number above 0, got: {n}")),
+        "" => Ok(default),
+        n => n.parse::<usize>().ok().filter(|n| *n > 0).with_context(|| format!("{name} must be a number above 0, got: {n}")),
     }
 }
 
@@ -403,7 +408,8 @@ impl Config {
             trusted_proxies: proxies(&env("RM_TRUSTED_PROXIES"))?,
             home_networks: home_networks(&env("RM_HOME_NETWORKS"))?,
             mqtt_port,
-            max_connections: max_connections(&env("RM_MAX_CONNECTIONS"))?,
+            max_connections: count("RM_MAX_CONNECTIONS", &env("RM_MAX_CONNECTIONS"), DEFAULT_MAX_CONNECTIONS)?,
+            max_connections_per_address: count("RM_MAX_CONNECTIONS_PER_ADDRESS", &env("RM_MAX_CONNECTIONS_PER_ADDRESS"), DEFAULT_MAX_CONNECTIONS_PER_ADDRESS)?,
             mqtt_listen_address: mqtt_listen_address(&env("MQTT_LISTEN_ADDRESS"))?,
             listen_address,
             ice_servers,
@@ -502,6 +508,8 @@ General:
 	RM_LOGFILE	Write logs to file
 	RM_HTTPS_COOKIE Send auth cookie only via https
 	RM_MAX_CONNECTIONS	Connections open at once on the HTTP listener (default: {DEFAULT_MAX_CONNECTIONS})
+	RM_MAX_CONNECTIONS_PER_ADDRESS	Connections at once from one address, requests at once from one client
+			behind a trusted proxy (default: {DEFAULT_MAX_CONNECTIONS_PER_ADDRESS})
 	RM_TRUST_PROXY	Take the client's address from X-Forwarded-For/X-Real-IP set by a trusted proxy
 	RM_TRUSTED_PROXIES	The proxies' addresses or networks, comma separated (default: this machine only)
 	RM_HOME_NETWORKS	The home networks a tablet is linked on with its root password, comma separated (as 192.168.1.0/24)
@@ -574,6 +582,7 @@ impl Config {
             home_networks: Vec::new(),
             mqtt_port: String::new(),
             max_connections: DEFAULT_MAX_CONNECTIONS,
+            max_connections_per_address: DEFAULT_MAX_CONNECTIONS_PER_ADDRESS,
             mqtt_listen_address: None,
             listen_address: std::net::Ipv4Addr::LOCALHOST.into(),
             ice_servers: Vec::new(),
@@ -729,9 +738,9 @@ mod tests {
 
     #[test]
     fn max_connections_is_a_positive_number() {
-        assert_eq!(max_connections("").unwrap(), DEFAULT_MAX_CONNECTIONS);
-        assert_eq!(max_connections(" 64 ").unwrap(), 64);
-        assert!(max_connections("0").is_err() && max_connections("many").is_err());
+        assert_eq!(count("RM_MAX_CONNECTIONS", "", DEFAULT_MAX_CONNECTIONS).unwrap(), DEFAULT_MAX_CONNECTIONS);
+        assert_eq!(count("RM_MAX_CONNECTIONS", " 64 ", 1).unwrap(), 64);
+        assert!(count("RM_MAX_CONNECTIONS", "0", 1).is_err() && count("RM_MAX_CONNECTIONS_PER_ADDRESS", "many", 1).unwrap_err().to_string().contains("PER_ADDRESS"));
     }
 
     #[test]

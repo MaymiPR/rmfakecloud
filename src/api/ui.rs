@@ -1145,7 +1145,7 @@ mod tests {
         let handle = axum_server::Handle::new();
         let h = handle.clone();
         let router = super::super::router(app.clone());
-        tokio::spawn(async move { crate::serve(router, "127.0.0.1:0".parse().unwrap(), None, h, crate::Limits::default()).await.unwrap() });
+        tokio::spawn(async move { crate::listen::serve(router, "127.0.0.1:0".parse().unwrap(), None, h, crate::listen::Limits::default(), crate::listen::no_proxies()).await.unwrap() });
         let addr = handle.listening().await.unwrap();
         let token = reqwest::Client::new().post(format!("http://{addr}/ui/api/login")).json(&json!({"email": "owner", "password": "a-test-password"})).send().await.unwrap().text().await.unwrap();
         let leftovers = || std::fs::read_dir(app.st.blob_dir("owner").unwrap()).map(|d| d.filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".tmp-")).count()).unwrap_or(0);
