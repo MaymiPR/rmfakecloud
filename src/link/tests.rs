@@ -1804,17 +1804,21 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert!(said.ends_with("code=0 ui=running") && log.contains("vellum upgrade -y guarded") && !log.contains("upgrade -y all"), "{log}");
     assert!(run("vellum-upgrade demo", "").2.contains("vellum upgrade -y demo guarded"));
     // the system partition's mods set up again after an OS update, its status said after; Vellum taken off
+    let vellum_stand_in = std::fs::read(at("home/root/.vellum/bin/vellum")).unwrap();
     script("home/root/.vellum/bin/vellum", &format!("{guarded}\necho \"vellum $*$(guarded)\" >> \"{root}/log\"\nif [ \"$1 $2\" = \"reenable status\" ]; then echo ok; else echo \"vellum says $*\"; fi"));
     let (code, said, log) = run("vellum-reenable", "");
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("vellum says reenable\nhomecloud-link reenable ok\n") && said.ends_with("homecloud-link vellum vellum-reenable  code=0 ui=running"), "{said}");
-    assert!(log.contains("vellum reenable guarded\nvellum reenable status guarded"), "{log}");
+    // each Vellum run in its own unit, the status after the reenable
+    let (first, second) = (log.find("vellum reenable guarded\n"), log.find("vellum reenable status guarded"));
+    assert!(first.is_some_and(|f| second.is_some_and(|s| f < s)) && log.matches("systemd-run --unit=homecloud-vellum").count() == 2, "{log}");
     assert!(run("vellum-uninstall all", "").2.contains("vellum self uninstall --all -y guarded"));
     assert!(run("vellum-uninstall keep", "").2.contains("vellum self uninstall -y guarded"));
     for bad in ["vellum-uninstall some", "vellum-uninstall", "vellum-uninstall all extra", "vellum-reenable now", "vellum-uninstall ALL"] {
         let (code, _, log) = run(bad, "");
         assert_eq!((code, log.contains("vellum ")), (Some(2), false), "{bad}");
     }
+    std::fs::write(at("home/root/.vellum/bin/vellum"), vellum_stand_in).unwrap();
     // names checked again; all is for upgrade only; another run holding the lock; a failing interface; no Vellum
     for bad in ["vellum-add -x", "vellum-add a/b", "vellum-del all", "vellum-add", "vellum-add demo -1", "vellum-add demo 1/2", "vellum-del demo 1.0", "vellum-upgrade all 1.0", "vellum-add $(reboot)"] {
         let (code, _, log) = run(bad, "");
@@ -2526,7 +2530,7 @@ async fn vellum_actions_run_through_the_link_with_their_names_checked_first() {
     // a planned version and the log need dispatcher 60
     let (before, before_state) = tablet_with(host_key(5), "SSH-2.0-dropbear_2025.89", false, VELLUM_TRIAL_DISPATCHER - 1).await;
     other.probe("RM02B0000000003", &before).await.unwrap();
-    other.link("RM02B0000000003", Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&other, "RM02B0000000003", Secret::new(PASSWORD)).await.unwrap();
     assert_eq!(other.vellum_planned("RM02B0000000003", "vellum-add", "demo", "1.0.0-r1").await.unwrap_err(), LinkError::Outdated);
     assert_eq!(other.vellum_planned("RM02B0000000003", "vellum-log", "", "").await.unwrap_err(), LinkError::Outdated);
     assert!(before_state.lock().unwrap().vellum.is_empty(), "nothing ran");
