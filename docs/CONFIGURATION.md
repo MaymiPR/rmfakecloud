@@ -120,11 +120,12 @@ The reMarkable shows its screen in the web ui's **Screen share** page, over WebR
 | Variable | Default | What it does |
 |---|---|---|
 | `ICE_SERVERS` | Google's public STUN server | WebRTC servers as JSON: `[{"urls":["stun:stun.l.google.com:19302"]}]`, or with TURN, `[{"urls":["turn:turn.example.com:3478"],"username":"CHANGE_ME","credential":"CHANGE_ME"}]`. A TURN server is needed when the reMarkable and the browser are on different networks |
-| `MQTT_PORT` | `8883` | The MQTT port, for software before 3.27 |
+| `MQTT_PORT` | `8883` | The MQTT port, for software before 3.27. It takes 256 connections at once, 16 for one account |
 
 - **Software 3.27 and later** start a session over the normal HTTPS connection. Nothing to set up.
-- **Software before 3.27** uses MQTT, which needs `TLS_CERT` and `TLS_KEY`, the port in `MQTT_PORT` reachable from
-  the reMarkable, and `vernemq-prod.cloud.remarkable.engineering` pointed at the server. A reverse proxy has to pass
+- **Software before 3.27** uses MQTT, which needs `TLS_CERT` and `TLS_KEY` (without them it is plain TCP, and the
+  tablet's token crosses the network readable), the port in `MQTT_PORT` reachable from the reMarkable (the Compose
+  example does not publish it: add `- "8883:8883"` under `ports` for it), and `vernemq-prod.cloud.remarkable.engineering` pointed at the server. A reverse proxy has to pass
   it as TCP, not HTTP:
 
   ```nginx

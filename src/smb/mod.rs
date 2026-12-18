@@ -555,6 +555,41 @@ async fn test_connection(State(app): State<S>, web: Web, body: Bytes) -> Respons
     Json(json!(checked)).into_response()
 }
 
+/// Checks the saved NAS integration `id` of `user` with its saved settings, as the tablet would reach it, and notes the
+/// result for the row's dot. None when the user has no such integration.
+pub async fn check_saved(user: &crate::user::User, id: &str) -> Option<Checked> {
+    let cfg = user.integrations.iter().find(|i| i.id == id && i.provider == PROVIDER)?;
+    let checked = match Source::from_config(cfg) {
+        Ok(s) => s.with_reach(crate::integrations::net::Reach::of(user)).check().await,
+        Err(e) => Checked::failed(&e),
+    };
+    checks().lock().unwrap().insert(cfg.id.clone(), checked.clone());
+    Some(checked)
+}
+
+#[derive(Deserialize)]
+struct CheckForm {
+    #[serde(default)]
+    id: String,
+}
+
+/// POST /ui/api/smb/check: checks a saved NAS, when the page opens and after a save, so its dot says how it is doing
+/// without a press on Test connection.
+async fn check_connection(State(app): State<S>, web: Web, body: Bytes) -> Response {
+    let f: CheckForm = match parse_json(&body) {
+        Ok(f) => f,
+        Err(r) => return r,
+    };
+    let Ok(user) = app.st.get_user(&web.uid) else { return axum::http::StatusCode::NOT_FOUND.into_response() };
+    match check_saved(&user, &crate::util::sanitize(&f.id)).await {
+        Some(checked) => {
+            tracing::info!("[ui] {} checked a saved NAS: {}", web.uid, if checked.ok { "it works" } else { checked.message.as_str() });
+            Json(json!(checked)).into_response()
+        }
+        None => axum::http::StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 pub fn routes() -> Router<S> {
-    Router::new().route("/ui/api/smb/test", post(test_connection))
+    Router::new().route("/ui/api/smb/test", post(test_connection)).route("/ui/api/smb/check", post(check_connection))
 }
