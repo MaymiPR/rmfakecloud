@@ -21,6 +21,26 @@ pub(super) fn state_of(stdout: &str) -> Option<(bool, String, String)> {
     Some((f.get("hook") == Some(&"yes"), f.get("unit").copied().unwrap_or("").to_string(), if valid { address.to_string() } else { String::new() }))
 }
 
+/// The address this server would send to `ip` from: nothing is sent, a UDP socket only picks its route.
+pub fn route_from(ip: std::net::IpAddr) -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind(if ip.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).ok()?;
+    socket.connect((ip, TAILNET_PORT)).ok()?;
+    socket.local_addr().ok().map(|l| l.ip())
+}
+
+/// Tailscale's own IPv6 network, which every node's Tailscale interface holds an address in, beside its 100.x one.
+const TAILSCALE_V6: u128 = 0xfd7a_115c_a1e0 << 80;
+
+/// Whether one of this machine's interfaces holds a Tailscale IPv6 address (fd7a:115c:a1e0::/48), as a Tailscale
+/// interface does: Linux's `/proc/net/if_inet6`.
+pub fn has_tailnet_address() -> bool {
+    std::fs::read_to_string("/proc/net/if_inet6").is_ok_and(|t| tailnet_in_if_inet6(&t))
+}
+
+pub(super) fn tailnet_in_if_inet6(table: &str) -> bool {
+    table.lines().filter_map(|l| u128::from_str_radix(l.split_whitespace().next()?, 16).ok()).any(|a| a >> 80 == TAILSCALE_V6 >> 80)
+}
+
 impl Links {
     /// Switches the link's own port on the tailnet on or off, or reads it (`on`, `off`, `state`). Switched on, the
     /// server reaches the tablet there with its own key and the pinned host key before it keeps the address.

@@ -63,6 +63,8 @@ struct State {
     passwords: u32,
     /// root has no password login, as on a device that only takes keys
     keys_only: bool,
+    /// a Tailscale node that is not a reMarkable: another model, no xochitl
+    not_a_tablet: bool,
     /// the dispatcher refuses a put back at once, before it reads its input, with this message
     refuse_restore: Option<&'static str>,
     /// the backup's one document holds this many bytes, more than an SSH window
@@ -361,6 +363,9 @@ impl Tablet {
         if command == "cat /etc/os-release" {
             return (0, "ID=remarkable\nIMG_VERSION=\"3.29.1.0\"\n".into(), String::new());
         }
+        if command == super::NODE_CHECK {
+            return (0, if st.not_a_tablet { "Raspberry Pi 4 Model B Rev 1.4\n".into() } else { "reMarkable Ferrari\nhomecloud-xochitl\n".into() }, String::new());
+        }
         if command.contains("tailnet-ssh on") {
             return (0, st.tailnet_on.clone(), String::new());
         }
@@ -487,6 +492,12 @@ async fn tablet_on(host: PrivateKey, greeting: &'static str, unforced: bool, dis
     (address, state)
 }
 
+/// Links as the owner does: with the fingerprint of the key Connect showed, ticked as theirs.
+async fn confirm_link(links: &Links, device: &str, password: Secret) -> Result<LinkInfo, LinkError> {
+    let shown = links.info(device).map(|i| fingerprint(&i.host_key)).unwrap_or_default();
+    links.link(device, password, &shown).await
+}
+
 fn host_key(seed: u8) -> PrivateKey {
     PrivateKey::from(russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&[seed; 32]))
 }
@@ -506,7 +517,7 @@ async fn a_tablet_is_linked_checked_and_unlinked() {
     assert_eq!(fingerprint(&pending.host_key), host_key(1).public_key().fingerprint(HashAlg::Sha256).to_string());
     assert!(state.lock().unwrap().ran.is_empty(), "first contact writes nothing");
 
-    let linked = links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let linked = confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     assert!(linked.linked && linked.version == "3.29.1.0", "{linked:?}");
     let ran = state.lock().unwrap().ran.clone();
     assert_eq!(ran.len(), 2, "the dispatcher and the key line, on any software");
@@ -544,7 +555,7 @@ async fn a_changed_host_key_is_refused() {
     let (other, state) = tablet(host_key(2), "SSH-2.0-dropbear_2025.89", false).await;
     info.address = other;
     links.save(DEVICE, &info).unwrap();
-    assert_eq!(links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::HostKeyChanged);
+    assert_eq!(confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::HostKeyChanged);
     assert_eq!(links.check(DEVICE).await.unwrap_err(), LinkError::HostKeyChanged);
     assert!(state.lock().unwrap().ran.is_empty(), "nothing is sent to a tablet whose key changed");
 }
@@ -569,7 +580,7 @@ async fn a_key_that_runs_any_command_is_not_a_link() {
     let links = Links::new(data.path());
     let (address, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", true).await;
     links.probe(DEVICE, &address).await.unwrap();
-    assert_eq!(links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::NotForced);
+    assert_eq!(confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::NotForced);
     assert!(!links.info(DEVICE).unwrap().linked);
 }
 
@@ -589,7 +600,7 @@ async fn the_password_is_never_logged() {
     let (address, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     links.probe(DEVICE, &address).await.unwrap();
     let typed = "a-wrong-password-7c1e";
-    let e = links.link(DEVICE, Secret::new(typed)).await.unwrap_err();
+    let e = confirm_link(&links, DEVICE, Secret::new(typed)).await.unwrap_err();
     assert_eq!(e, LinkError::PasswordRefused);
     tracing::info!("after the refusal: {e} {:?}", Secret::new(typed));
     let logged = String::from_utf8(logged.lock().unwrap().clone()).unwrap();
@@ -610,7 +621,7 @@ async fn link_again_with_a_valid_key_over_a_non_usb_address_succeeds_without_a_p
     let links = Links::new(data.path());
     let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let before = state.lock().unwrap().passwords;
     // Link again over Wi-Fi: the link's own key and the pinned host key, no password
     let again = links.relink(DEVICE).await.unwrap();
@@ -646,7 +657,7 @@ async fn a_tablet_proves_itself_before_its_key_is_trusted() {
     let mut info = links.info(DEVICE).unwrap();
     info.address = "192.0.2.10".into();
     links.save(DEVICE, &info).unwrap();
-    assert_eq!(links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::NotPrivate);
+    assert_eq!(confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::NotPrivate);
     assert!(state.lock().unwrap().ran.is_empty(), "nothing reached the tablet");
     assert!(super::over_usb("10.11.99.1") && super::over_usb(" 10.11.99.1:22 ") && !super::over_usb("192.168.1.2") && !super::over_usb("10.11.99.10"));
     // the paste command's way: an answer without the command's secret (another machine at the address) links
@@ -761,7 +772,7 @@ async fn the_tablet_s_templates_are_fetched() {
     let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     assert_eq!(links.run(DEVICE, Action::FetchTemplates, &Input { templates: templates.clone(), ..Input::default() }).await.unwrap_err(), LinkError::NotLinked);
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let written = state.lock().unwrap().ran.len();
     let result = links.run(DEVICE, Action::FetchTemplates, &Input { templates: templates.clone(), ..Input::default() }).await.unwrap();
     assert_eq!(result["saved"], serde_json::json!(["Lines"]));
@@ -782,7 +793,7 @@ async fn an_older_dispatcher_asks_for_the_link_again() {
     let links = Links::new(data.path());
     let (address, _) = tablet_with(host_key(1), "SSH-2.0-dropbear_2025.89", false, 1).await;
     links.probe(DEVICE, &address).await.unwrap();
-    assert_eq!(links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::Outdated);
+    assert_eq!(confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::Outdated);
 }
 
 #[test]
@@ -830,7 +841,7 @@ async fn a_tablet_that_says_unlocked_first_is_linked() {
     let (inner, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     let address = saying("unlocked\r\n", Some(inner)).await;
     links.probe(DEVICE, &address).await.unwrap();
-    assert!(links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap().linked);
+    assert!(confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap().linked);
 }
 
 #[tokio::test]
@@ -867,7 +878,7 @@ async fn the_patches_are_installed_and_the_interface_restarts_only_within_the_li
     let links = Links::new(data.path());
     let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let ran = state.lock().unwrap().ran.len();
 
     let plan = Action::InstallPatches.plan();
@@ -975,7 +986,7 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     assert!(unpaired(&id) && valid_device(&id) && links.info(&id).unwrap().owner == "admin");
     links.probe(&id, &address).await.unwrap();
     assert_eq!(links.info(&id).unwrap().owner, "admin", "first contact keeps who began the link");
-    let linked = links.link(&id, Secret::new(PASSWORD)).await.unwrap();
+    let linked = confirm_link(&links, &id, Secret::new(PASSWORD)).await.unwrap();
     assert!(linked.linked && linked.dispatcher == DISPATCHER_VERSION);
 
     let plan = Action::Pair.plan_for("http://192.0.2.10:3000");
@@ -1056,12 +1067,12 @@ async fn a_tablet_added_again_takes_the_place_of_its_link_before() {
     // the tablet's link before, made on its device page
     let (address, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let before = links.key_line(DEVICE).unwrap();
     // added again and paired with a code: the new link is the device's
     let id = links.create("admin").unwrap();
     links.probe(&id, &address).await.unwrap();
-    links.link(&id, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, &id, Secret::new(PASSWORD)).await.unwrap();
     let mut info = links.info(&id).unwrap();
     info.pair_code = "abcdefgh".into();
     links.save(&id, &info).unwrap();
@@ -1076,7 +1087,7 @@ async fn one_action_runs_on_a_tablet_at_a_time_and_a_reboot_mid_action_is_said()
     let links = Links::new(data.path());
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     // while an action holds the tablet, a second one is refused at once, and nothing runs on the tablet
     let held = links.hold(DEVICE).unwrap();
     let ran = state.lock().unwrap().ran.len();
@@ -1106,7 +1117,7 @@ async fn a_link_with_the_older_dispatcher_keeps_working_and_asks_again_for_the_n
     let links = Links::new(data.path());
     let (address, state) = tablet_with(host_key(1), "SSH-2.0-dropbear_2025.89", false, 2).await;
     links.probe(DEVICE, &address).await.unwrap();
-    let linked = links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let linked = confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     assert!(linked.linked && linked.dispatcher == 2);
     let templates = data.path().join("templates");
     assert!(links.run(DEVICE, Action::FetchTemplates, &Input { templates, ..Input::default() }).await.is_ok());
@@ -1115,7 +1126,7 @@ async fn a_link_with_the_older_dispatcher_keeps_working_and_asks_again_for_the_n
     // dispatcher 3 to 9 listed no templates: linking again is asked for
     let (address, _) = tablet_with(host_key(2), "SSH-2.0-dropbear_2025.89", false, 9).await;
     links.probe("RM03B0000000000", &address).await.unwrap();
-    links.link("RM03B0000000000", Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, "RM03B0000000000", Secret::new(PASSWORD)).await.unwrap();
     let templates = data.path().join("templates");
     assert_eq!(links.run("RM03B0000000000", Action::FetchTemplates, &Input { templates, ..Input::default() }).await.unwrap_err(), LinkError::Outdated);
 }
@@ -1126,7 +1137,7 @@ async fn triple_tap_is_installed_from_its_pinned_files_and_shows_its_version() {
     let links = Links::new(data.path());
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    assert_eq!(links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap().tripletap, "", "not installed yet");
+    assert_eq!(confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap().tripletap, "", "not installed yet");
     for (from, _, _) in super::tripletap::FILES {
         super::tripletap::preload(from, b"made up");
     }
@@ -1170,7 +1181,7 @@ async fn the_integrations_clients_are_installed_with_a_new_token_kept_once_the_t
     let links = Links::new(data.path());
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    let linked = links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let linked = confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     assert_eq!((linked.obsidian.as_str(), linked.paprika.as_str()), ("", ""), "nothing installed yet");
     super::clients::preload(b"made up entry");
     crate::tablet::preload_sidebar(vec![("rmpaprika-sidebar-3.29.qmd", "made up entry".into()), ("rmpaprika.qml", "made up app".into())]);
@@ -2197,7 +2208,7 @@ async fn the_fonts_in_the_tablets_interface_are_kept_and_the_program_is_not() {
     let links = Links::new(data.path());
     let (address, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let plan = Action::FetchFonts.plan();
     assert!(plan.check().is_ok() && !plan.steps.iter().any(|s| matches!(s, Step::Write { .. })), "nothing on the tablet changes");
     assert_eq!(Action::from_name("fetch-fonts"), Some(Action::FetchFonts));
@@ -2213,7 +2224,7 @@ async fn the_fonts_in_the_tablets_interface_are_kept_and_the_program_is_not() {
     // an older dispatcher is asked to link again
     let (address, _) = tablet_with(host_key(2), "SSH-2.0-dropbear_2025.89", false, 7).await;
     links.probe("RM03B0000000000", &address).await.unwrap();
-    links.link("RM03B0000000000", Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, "RM03B0000000000", Secret::new(PASSWORD)).await.unwrap();
     assert_eq!(links.run("RM03B0000000000", Action::FetchFonts, &Input { fonts, ..Input::default() }).await.unwrap_err(), LinkError::Outdated);
 }
 
@@ -2269,7 +2280,7 @@ async fn repair_writes_a_clients_config_again_restarts_and_checks_it() {
     let links = Links::new(data.path());
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     // the Home cloud page's config: a new token, written, the interface restarted, the file read back
     let cloud = Input { cloud_url: "https://cloud.example.com".into(), uid: "admin".into(), client: "homecloud".into(), ..Input::default() };
     let done = links.run(DEVICE, Action::RepairConfig, &cloud).await.unwrap();
@@ -2317,7 +2328,7 @@ async fn vellum_actions_run_through_the_link_with_their_names_checked_first() {
     assert_eq!(links.vellum(DEVICE, "vellum-state", "").await.unwrap_err(), LinkError::NotLinked);
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let read = links.vellum(DEVICE, "vellum-state", "").await.unwrap();
     assert!(read.code == Some(0) && read.stdout.contains("installed demo 1.0.0-r1"));
     let added = links.vellum(DEVICE, "vellum-add", "demo").await.unwrap();
@@ -2333,7 +2344,7 @@ async fn vellum_actions_run_through_the_link_with_their_names_checked_first() {
     let (older, _) = tablet_with(host_key(4), "SSH-2.0-dropbear_2025.89", false, VELLUM_DISPATCHER - 1).await;
     let other = Links::new(data.path());
     other.probe("RM02B0000000002", &older).await.unwrap();
-    other.link("RM02B0000000002", Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&other, "RM02B0000000002", Secret::new(PASSWORD)).await.unwrap();
     assert_eq!(other.vellum("RM02B0000000002", "vellum-state", "").await.unwrap_err(), LinkError::Outdated);
 }
 
@@ -2343,7 +2354,7 @@ async fn the_converter_is_installed_from_the_image_and_removed() {
     let links = Links::new(data.path());
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     // an image without the program refuses before anything is written
     super::converter::set_program(Some(data.path().join("no-such-program")));
     assert!(matches!(links.run(DEVICE, Action::InstallConverter, &Input::default()).await.unwrap_err(), LinkError::Refused(e) if e.contains("no rm-convert")));
@@ -2480,7 +2491,7 @@ async fn settings_and_backups_go_through_the_link() {
     let links = Arc::new(Links::new(data.path()));
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     // Settings: read without the secret's value, copies newest first and only by their own names
     let conf = links.conf_read(DEVICE).await.unwrap();
     assert_eq!(conf["sections"][0]["settings"][1], serde_json::json!({"key": "UserToken", "hidden": true}));
@@ -2564,7 +2575,7 @@ async fn files_go_through_the_link_with_the_path_on_the_input() {
     let links = Links::new(data.path());
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let items = links.files_list(DEVICE, "/home/root").await.unwrap();
     let names: Vec<(&str, &str)> = items.iter().map(|i| (i["name"].as_str().unwrap(), i["kind"].as_str().unwrap())).collect();
     assert_eq!(names, [("alpha", "folder"), ("Zeta", "folder"), ("b.txt", "file"), ("out", "link")], "folders first, by name; a name with a slash is left out");
@@ -2920,7 +2931,7 @@ async fn the_os_tools_go_through_the_link_and_name_the_image_they_take() {
     let links = Arc::new(Links::new(data.path()));
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let st = links.os_state(DEVICE).await.unwrap();
     assert_eq!((st["running"].as_u64(), st["next"].as_u64(), st["other"].as_u64(), st["pending"].as_bool()), (Some(3), Some(3), Some(2), Some(false)));
     let check = links.os_check(DEVICE, 2).await.unwrap();
@@ -3004,7 +3015,7 @@ async fn the_link_falls_back_to_its_tailnet_port_when_the_address_does_not_answe
     let links = Links::new(data.path());
     let (address, _state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     // switched on, the tablet's tailnet address is tried for real before it is kept: here it does not answer
     assert!(links.tailnet(DEVICE, "on").await.is_err());
     assert_eq!(links.info(DEVICE).unwrap().tailnet, "", "an address not reached is not kept");
@@ -3279,12 +3290,12 @@ async fn the_password_goes_only_to_a_device_that_offers_root_a_password_login() 
     let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     state.lock().unwrap().keys_only = true;
     links.probe(DEVICE, &address).await.unwrap();
-    let e = links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap_err();
-    assert!(matches!(&e, LinkError::NotHome(w) if w.contains("does not answer like a reMarkable")), "{e}");
+    let e = confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap_err();
+    assert_eq!(e, LinkError::NoTablet, "one answer, as for no tablet at all: what answered is not told apart");
     assert!(e.to_string().contains("the command"), "the refusal says what to do next: {e}");
     assert!(state.lock().unwrap().passwords == 0 && state.lock().unwrap().ran.is_empty());
     state.lock().unwrap().keys_only = false;
-    let linked = links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let linked = confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     assert!(linked.linked && linked.proven && linked.proof.is_empty(), "the password proved it: no secret kept");
     // only the tablet's SSH port is tried
     assert!(links.probe("other", "192.168.1.20:2222").await.is_err_and(|e| e.to_string().contains("port is 22")));
@@ -3314,7 +3325,7 @@ async fn a_probe_never_unlinks_a_linked_tablet() {
     let links = Links::new(data.path());
     let (address, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     // at the same host key, a probe changes only the address the link uses
     let again = links.probe(DEVICE, &address).await.unwrap();
     assert!(again.linked && again.password);
@@ -3468,7 +3479,7 @@ async fn a_put_back_the_tablet_refuses_ends_at_once_with_its_reason() {
     let links = Arc::new(Links::new(data.path()));
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     // a backup larger than an SSH window, so the put back cannot be sent in one go
     state.lock().unwrap().backup_pad = 4 << 20;
     links.backup_start(DEVICE, None).unwrap();
@@ -3491,7 +3502,7 @@ async fn tablet_with_a_backup(data: &Path) -> (Arc<Links>, Arc<Mutex<State>>, St
     let links = Arc::new(Links::new(data));
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     state.lock().unwrap().backup_pad = 4 << 20;
     links.backup_start(DEVICE, None).unwrap();
     let list = job_end(&links, Duration::from_secs(20)).await;
@@ -3617,7 +3628,7 @@ async fn a_tablets_backups_stay_through_unlink_and_a_new_link() {
     let links = Arc::new(Links::new(data.path()));
     let (address, _state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     links.backup_start(DEVICE, None).unwrap();
     let name = job_end(&links, Duration::from_secs(20)).await["job"]["ended"].as_str().unwrap().to_string();
     let kept = std::fs::read(links.backup_path(DEVICE, &name).unwrap()).unwrap();
@@ -3631,7 +3642,7 @@ async fn a_tablets_backups_stay_through_unlink_and_a_new_link() {
     assert_eq!(left, ["backups"], "nothing of the link is left");
     // linked again: the backup is there, puts back, and a downloaded one loads at once
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     assert_eq!(links.backup_list(DEVICE)["backups"][0]["name"], name.as_str());
     links.backup_start(DEVICE, Some(name.clone())).unwrap();
     assert_eq!(job_end(&links, Duration::from_secs(20)).await["job"]["ended"], "restored");
@@ -3642,7 +3653,7 @@ async fn a_tablets_backups_stay_through_unlink_and_a_new_link() {
     // added again with a pairing code: the new link takes the place of the old one, and the backup stays
     let id = links.create("admin").unwrap();
     links.probe(&id, &address).await.unwrap();
-    links.link(&id, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, &id, Secret::new(PASSWORD)).await.unwrap();
     let mut info = links.info(&id).unwrap();
     info.pair_code = "abcdefgh".into();
     links.save(&id, &info).unwrap();
@@ -3653,4 +3664,139 @@ async fn a_tablets_backups_stay_through_unlink_and_a_new_link() {
     assert_eq!(links.unlink(DEVICE).await, Ok(true));
     links.backup_delete(DEVICE, &name).unwrap();
     assert!(links.backup_list(DEVICE)["backups"].as_array().unwrap().is_empty());
+}
+
+/// A failed lookup, a closed port, silence and another device's SSH get one answer, after one fixed wait.
+#[tokio::test]
+async fn a_connect_that_finds_no_tablet_says_the_same_after_the_same_wait() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    // a listener that takes the connection and says nothing
+    let quiet = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent = quiet.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = quiet.accept().await {
+            held.push(socket);
+        }
+    });
+    let (other_ssh, _) = tablet(host_key(1), "SSH-2.0-OpenSSH_9.6", false).await;
+    let not_ssh = saying("HTTP/1.1 400 Bad Request\r\n\r\n", None).await;
+    let mut answers = Vec::new();
+    for address in [closed.as_str(), silent.as_str(), "nothing.invalid", other_ssh.as_str(), not_ssh.as_str()] {
+        let began = std::time::Instant::now();
+        let e = links.probe(DEVICE, address).await.unwrap_err();
+        let took = began.elapsed();
+        assert!(took >= super::PROBE_WAIT && took < super::PROBE_WAIT + Duration::from_millis(1500), "{address}: {took:?}");
+        answers.push(e.to_string());
+    }
+    assert!(answers.iter().all(|a| *a == LinkError::NoTablet.to_string()), "{answers:?}");
+    assert!(links.info(DEVICE).is_none(), "nothing kept");
+    // a typed address outside the private networks is judged at once, before anything is sent
+    let began = std::time::Instant::now();
+    assert_eq!(links.probe(DEVICE, "192.0.2.10").await.unwrap_err(), LinkError::NotPrivate);
+    assert!(began.elapsed() < Duration::from_secs(1));
+}
+
+/// A tablet not linked yet keeps the host key its first Connect saw: another key answering a few minutes later is said,
+/// with both fingerprints, and replaces nothing; after the window a new Connect starts afresh.
+#[tokio::test]
+async fn a_new_connect_to_another_key_is_said_not_taken() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (first, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    let (other, _) = tablet(host_key(2), "SSH-2.0-dropbear_2025.89", false).await;
+    let kept = links.probe(DEVICE, &first).await.unwrap();
+    let e = links.probe(DEVICE, &other).await.unwrap_err();
+    let (a, b) = (fingerprint(&kept.host_key), host_key(2).public_key().fingerprint(HashAlg::Sha256).to_string());
+    assert_eq!(e, LinkError::CandidateChanged { first: a.clone(), now: b.clone() });
+    assert!(e.to_string().contains(&a) && e.to_string().contains(&b), "{e}");
+    assert_eq!(links.info(DEVICE).unwrap().host_key, kept.host_key, "the first key stays");
+    // the same key again is the same tablet
+    assert_eq!(links.probe(DEVICE, &first).await.unwrap().host_key, kept.host_key);
+    // the window over: a new Connect takes the key that answers
+    let record = data.path().join("tablets").join(DEVICE).join("link.json");
+    std::fs::File::options().write(true).open(&record).unwrap().set_modified(std::time::SystemTime::now() - super::CANDIDATE_KEPT - Duration::from_secs(1)).unwrap();
+    let now = links.probe(DEVICE, &other).await.unwrap();
+    assert_eq!(fingerprint(&now.host_key), b);
+    // off the home network the fingerprints are not shown
+    let hidden = LinkError::CandidateChanged { first: String::new(), now: String::new() }.to_string();
+    assert!(!hidden.contains("SHA256") && hidden.contains("nothing was kept"));
+}
+
+#[test]
+fn the_tries_count_by_the_address_a_name_was_looked_up_to() {
+    for _ in 0..5 {
+        super::address_tries_left("192.168.1.20".parse().unwrap()).unwrap();
+    }
+    // the same address in its IPv6 form, as a name could resolve to it
+    assert!(super::address_tries_left("::ffff:192.168.1.20".parse().unwrap()).is_err_and(|e| e.to_string().contains("too many")));
+    assert!(super::address_tries_left("192.168.1.20".parse().unwrap()).is_err());
+}
+
+/// Before the link writes anything on a Tailscale node as root, the node shows it is a reMarkable.
+#[tokio::test]
+async fn nothing_is_written_on_a_tailscale_node_that_is_not_a_remarkable() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (tailscale, state) = tablet(host_key(9), "SSH-2.0-Tailscale", false).await;
+    {
+        let mut st = state.lock().unwrap();
+        st.none = true;
+        st.not_a_tablet = true;
+    }
+    let e = links.link_tailscale(DEVICE, &tailscale).await.unwrap_err();
+    assert!(matches!(&e, LinkError::Refused(w) if w.contains("not a reMarkable")), "{e}");
+    let st = state.lock().unwrap();
+    assert_eq!(st.ran.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), [super::NODE_CHECK], "only the read-only look ran");
+    assert!(st.keys.is_empty() && st.passwords == 0);
+    assert!(links.info(DEVICE).is_none_or(|i| !i.linked && i.host_key.is_empty()));
+}
+
+#[test]
+fn a_tailscale_node_is_a_remarkable_only_by_its_model_xochitl_and_root_home() {
+    assert!(super::remarkable_node("reMarkable Ferrari\nhomecloud-xochitl\n"));
+    assert!(super::remarkable_node("reMarkable 2.0\nhomecloud-xochitl\n"));
+    assert!(!super::remarkable_node("reMarkable Ferrari\n\n"), "no xochitl or no /home/root");
+    assert!(!super::remarkable_node("Raspberry Pi 4 Model B Rev 1.4\nhomecloud-xochitl\n"));
+    assert!(!super::remarkable_node("\nhomecloud-xochitl\n"), "no model");
+}
+
+#[test]
+fn a_carrier_address_is_not_taken_for_a_tailnet_node() {
+    let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+    let node = ip("100.101.102.103");
+    // a server on the tailnet itself: its own tailnet address, on a machine with a Tailscale interface
+    assert!(super::tailnet_node("100.101.102.103", node, Some(ip("100.64.0.7")), true));
+    // a 100.x address on the server without a Tailscale interface is a carrier's
+    assert!(!super::tailnet_node("100.101.102.103", node, Some(ip("100.64.0.7")), false));
+    // a server off the tailnet (in a container, say): only a MagicDNS name, which only the tailnet answers
+    assert!(!super::tailnet_node("100.101.102.103", node, Some(ip("172.17.0.2")), true));
+    assert!(!super::tailnet_node("remarkable", node, Some(ip("172.17.0.2")), true));
+    assert!(super::tailnet_node("remarkable.example.ts.net", node, Some(ip("172.17.0.2")), false));
+    assert!(super::tailnet_node("REMARKABLE.example.ts.net.", node, None, false));
+    // never an address outside 100.64.0.0/10
+    assert!(!super::tailnet_node("remarkable.example.ts.net", ip("192.0.2.10"), None, true));
+    let table = "fd7a115ca1e0000000000000000000a1 05 80 00 80   tailscale0\n00000000000000000000000000000001 01 80 10 80       lo\n";
+    assert!(super::tailnet::tailnet_in_if_inet6(table));
+    assert!(!super::tailnet::tailnet_in_if_inet6("fd12345600000000000000000000000a 02 40 00 80 eth0\n"));
+}
+
+/// The password goes only to the key the owner confirmed: none ticked, or another key's fingerprint, sends nothing.
+#[tokio::test]
+async fn the_password_goes_only_to_the_key_the_owner_confirmed() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    let other = host_key(2).public_key().fingerprint(HashAlg::Sha256).to_string();
+    for ticked in ["", other.as_str(), "SHA256:CHANGE_ME"] {
+        let e = links.link(DEVICE, Secret::new(PASSWORD), ticked).await.unwrap_err();
+        assert!(matches!(&e, LinkError::Refused(w) if w.contains("This is my tablet")), "{ticked}: {e}");
+    }
+    assert!(state.lock().unwrap().passwords == 0 && state.lock().unwrap().ran.is_empty(), "nothing reached the tablet");
+    let shown = fingerprint(&links.info(DEVICE).unwrap().host_key);
+    assert!(links.link(DEVICE, Secret::new(PASSWORD), &shown).await.unwrap().linked);
+    assert!(!super::key_confirmed(&LinkInfo::default(), &shown), "no key seen yet");
 }
