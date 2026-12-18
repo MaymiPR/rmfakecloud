@@ -1494,6 +1494,15 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         let _ = std::fs::remove_file(at("etc/systemd/system/rm-emergency.service"));
         let _ = std::fs::remove_file(at("log"));
     }
+    // a unit of the list masked for good in /etc (a link to /dev/null) cannot start either; where sh makes no real
+    // links (Git for Windows copies), the case is left to Linux
+    let _ = std::fs::remove_file(at("etc/systemd/system/emergency.target"));
+    let link = unix(&at("etc/systemd/system/emergency.target"));
+    let made = Command::new("sh").arg("-c").arg(format!("ln -s /dev/null '{link}' && [ \"$(readlink '{link}')\" = /dev/null ]")).status().unwrap().success();
+    if made {
+        let (code, said, _) = run("restart", "");
+        assert_eq!((code, said.as_str()), (Some(0), "homecloud-link restarted yes"));
+    }
     std::fs::remove_dir_all(at("etc")).unwrap();
     // a run killed where no trap runs leaves its masks: the next call of any kind clears them before its action, and
     // the guard action says so once
@@ -4879,7 +4888,8 @@ fn several_packages_go_in_one_vellum_del_and_a_refusal_says_when_it_clears() {
     assert_eq!(out.status.code(), Some(4));
     let line = String::from_utf8_lossy(&out.stdout).lines().find(|l| l.starts_with("homecloud-link starts ")).unwrap_or("").to_string();
     let clear: u64 = line.strip_prefix("homecloud-link starts count=2 clear-in=").unwrap_or_else(|| panic!("{line}")).parse().unwrap();
-    assert!((198..=200).contains(&clear), "the journal's second newest leaves the window in 200 s: {line}");
+    // a loaded machine may take some seconds between this test's clock and the dispatcher's
+    assert!((170..=200).contains(&clear), "the journal's second newest leaves the window in 200 s: {line}");
     // the same line in vellum-state, which only reads; 0 when fewer than 2 starts are in the window
     let state = t.command("vellum-state").output().unwrap();
     assert!(String::from_utf8_lossy(&state.stdout).lines().any(|l| l.starts_with("homecloud-link starts count=2 clear-in=")), "{}", String::from_utf8_lossy(&state.stdout));

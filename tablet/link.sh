@@ -241,11 +241,14 @@ take_over() {
     fi
     locked=1
 }
-# whether the masks hold: a unit of the list whose own file is in /etc/systemd/system is held off only when it requires
+# whether the masks hold: a unit of the list whose own file is in /etc/systemd/system (not a link to /dev/null, which
+# masks it for good) is held off only when it requires
 # at least one unit, and every unit it requires is in the list too and has no file there
 held() {
     for u in $onfailure; do
         [ -e "$etc_units/$u" ] || continue
+        # masked there for good: it cannot start either
+        [ "$(readlink "$etc_units/$u" 2>/dev/null)" = /dev/null ] && continue
         req=$(sed -n 's/^[[:space:]]*Requires=//p' "$etc_units/$u" | tr ' ' '\n' | grep -v '^$')
         [ -n "$req" ] || return 1
         for r in $req; do
