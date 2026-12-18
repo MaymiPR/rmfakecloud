@@ -2673,12 +2673,18 @@ pub(crate) async fn pieces(conn: &mut Conn) -> Result<std::collections::BTreeMap
 
 /// What the dispatcher's `system` says, by name; values the tablet could not read are left out.
 /// The hash table's head is read here into `hashtabos`, the software it was built for.
+/// The words of `system` the server keeps, each at most 64 characters (the hash table's head is read and dropped):
+/// what a tablet says beyond them is not kept in its link.
+const SYSTEM_KEYS: &[&str] = &[
+    "os", "active", "next", "pending", "autoupdate", "engine", "engineboot", "mods", "xovi", "xoviversion", "qrr", "qrrversion", "appload", "apploadversion", "hashtab", "vellum", "vellumversion", "vellumos", "hashtabhead", "converter", "webui",
+];
+
 pub(crate) fn system_of(said: &str) -> Option<std::collections::BTreeMap<String, String>> {
     let said = said.trim().strip_prefix("homecloud-link system")?;
     let mut sys: std::collections::BTreeMap<String, String> = said
         .split_whitespace()
         .filter_map(|kv| kv.split_once('='))
-        .filter(|(_, v)| !v.is_empty() && *v != "none")
+        .filter(|(k, v)| SYSTEM_KEYS.contains(k) && !v.is_empty() && *v != "none" && (*k == "hashtabhead" || v.len() <= 64))
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     if let Some(os) = sys.remove("hashtabhead").and_then(|h| hashtab_software(&h)) {
@@ -2898,14 +2904,15 @@ pub fn keep_templates(dir: &Path, tar: &[u8]) -> serde_json::Value {
 /// The fonts in a program's Qt resources, each checked as an upload in the Fonts tab is and kept in `dir` when it is
 /// one typed text uses. Only names and counts are returned; the program is never written or logged.
 pub fn keep_fonts(dir: &Path, program: &[u8]) -> Result<serde_json::Value, String> {
-    let fonts = qrc::files(program, |path| crate::pages::font_file_name(path.rsplit('/').next().unwrap_or("")))?;
-    let (mut saved, mut other) = (Vec::new(), 0usize);
+    // each font name once, before anything is unpacked
     let mut seen = std::collections::HashSet::new();
+    let fonts = qrc::files(program, |path| {
+        let file = path.rsplit('/').next().unwrap_or("");
+        crate::pages::font_file_name(file) && seen.insert(file.to_string())
+    })?;
+    let (mut saved, mut other) = (Vec::new(), 0usize);
     for (path, data) in fonts {
         let file = path.rsplit('/').next().unwrap_or("").to_string();
-        if !seen.insert(file.clone()) {
-            continue;
-        }
         match crate::pages::add_font_in(dir, &file, &data) {
             Ok(faces) => saved.push(serde_json::json!({"file": file, "faces": faces.into_iter().map(crate::pages::face_name).collect::<Vec<_>>()})),
             Err(_) => other += 1,
