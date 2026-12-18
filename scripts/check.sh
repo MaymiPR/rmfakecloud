@@ -34,7 +34,7 @@ if command -v shellcheck >/dev/null 2>&1; then
     echo "== shellcheck $here here, $pinned in CI"
     [ "$here" = "$pinned" ] || results+=("shellcheck=$here-not-$pinned")
 fi
-run ui pnpm sh -c 'cd ui && pnpm install --frozen-lockfile && pnpm build'
+run ui pnpm sh -c 'cd ui && pnpm install --frozen-lockfile && pnpm test && pnpm build'
 # cargo-deny is built inside CI only (nothing is installed here for it): where it is missing the step says "ci"
 if command -v cargo-deny >/dev/null 2>&1; then run deny cargo cargo deny check; else results+=("deny=ci"); fi
 run ui-audit pnpm sh -c 'cd ui && pnpm audit'
