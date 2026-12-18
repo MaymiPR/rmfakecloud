@@ -696,6 +696,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   share with is shown only to those who may share.
 - **Test connection** for a NAS uses the saved password only with the address, share and user it was saved for.
 - A page the tablet shares to a messaging integration is decoded within size and memory limits.
+- Removing a device drops the tablet link's Home cloud token only for a device of the account, and a pairing that
+  names another account's device leaves that device's tablet link as it is.
 - Replies from integrations, calendars and the S3 mirror are read with a size cap as they arrive, and an email, an
   export to an integration and a shared page from the tablet have caps of their own (128 MB, 512 MB, 32 MB).
 
