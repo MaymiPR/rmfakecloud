@@ -101,6 +101,18 @@ pub struct State {
     /// changes Paprika has not confirmed yet
     pub pending_groceries: Vec<Value>,
     pub pending_pantry: Vec<Value>,
+    /// for each change not sent yet, the record as Paprika had it when the change was made: `{"uid", "base"}`, with
+    /// a null base for a record made here
+    pub pending_bases: Vec<Value>,
+}
+
+/// What `merge` made of the queued changes of one kind.
+#[derive(Debug, Default, PartialEq)]
+pub struct Merged {
+    /// the records to upload: Paprika's fresh copy with only the fields changed here set
+    pub send: Vec<Value>,
+    /// changes dropped because Paprika's copy changed or went since they were made
+    pub dropped: usize,
 }
 
 pub type Mark = (String, String);
@@ -110,6 +122,10 @@ pub struct Core {
     data: HashMap<&'static str, Vec<Value>>,
     seen: HashMap<&'static str, Vec<Value>>,
     pending: HashMap<&'static str, Map<String, Value>>,
+    /// per kind and uid: the record as Paprika had it before the first change here (Null: made here)
+    bases: HashMap<&'static str, Map<String, Value>>,
+    /// the changes read back from `state.json` at the start, not made in this run
+    restored: HashSet<String>,
     /// when the oldest change that is not sent yet was made
     pub pending_since: Option<f64>,
     pub state: State,
@@ -328,10 +344,15 @@ impl Core {
             let map = core.pending.entry(part).or_default();
             for r in records {
                 map.insert(s(r, "uid").to_string(), r.clone());
+                core.restored.insert(s(r, "uid").to_string());
             }
             if !map.is_empty() {
                 core.pending_since = Some(now());
             }
+        }
+        for b in &state.pending_bases {
+            let part = if b["part"] == "pantry" { "pantry" } else { "groceries" };
+            core.bases.entry(part).or_default().insert(s(b, "uid").to_string(), b["base"].clone());
         }
         core.state = state;
         // what is on disk already need not be written again
@@ -343,6 +364,10 @@ impl Core {
     pub fn unsaved(&mut self) -> Option<Unsaved> {
         self.state.pending_groceries = self.pending.get("groceries").map(|m| m.values().cloned().collect()).unwrap_or_default();
         self.state.pending_pantry = self.pending.get("pantry").map(|m| m.values().cloned().collect()).unwrap_or_default();
+        self.state.pending_bases = ["groceries", "pantry"]
+            .iter()
+            .flat_map(|part| self.bases.get(part).into_iter().flat_map(move |m| m.iter().map(move |(uid, base)| json!({"part": part, "uid": uid, "base": base}))))
+            .collect();
         let file = self.state_file.clone()?;
         let data = serde_json::to_vec_pretty(&self.state).map_err(|e| tracing::warn!("paprika: the state could not be saved: {e}")).ok()?;
         if self.saved.as_ref() == Some(&data) {
@@ -422,12 +447,120 @@ impl Core {
         if records.is_empty() {
             return;
         }
+        // the record as Paprika had it, kept at the first change of it here: what changed here is told from it
+        for r in &records {
+            let uid = s(r, "uid");
+            if !self.pending.get(part).is_some_and(|p| p.contains_key(uid)) {
+                let base = self.part(part).iter().find(|x| s(x, "uid") == uid).cloned().unwrap_or(Value::Null);
+                self.bases.entry(part).or_default().insert(uid.to_string(), base);
+            }
+        }
         self.overlay(part, &records);
         let pending = self.pending.entry(part).or_default();
         for r in records {
             pending.insert(s(&r, "uid").to_string(), r);
         }
         self.pending_since.get_or_insert_with(now);
+    }
+
+    /// Lays the changes queued here over Paprika's copy as it is now, just before they are sent, so a change made on
+    /// a phone meanwhile is not written back over:
+    ///   - a record changed here goes out as Paprika's fresh copy with only the fields changed here set;
+    ///   - a change is dropped when Paprika's copy is gone, when a field changed here was changed in Paprika too, or
+    ///     when it was kept from an earlier run and Paprika's copy changed at all since;
+    ///   - a record made here goes out unless Paprika has it already.
+    ///
+    /// The queue holds what is sent, so `sent` takes it off; the local copy shows Paprika's version of a dropped one.
+    pub fn merge(&mut self, part: &'static str, fresh: &[Value]) -> Merged {
+        let mut out = Merged::default();
+        let Some(pending) = self.pending.get(part).cloned() else { return out };
+        let by_uid: HashMap<&str, &Value> = fresh.iter().map(|r| (s(r, "uid"), r)).collect();
+        let bases = self.bases.entry(part).or_default();
+        let mut drop = Vec::new();
+        for (uid, mine) in &pending {
+            let now = by_uid.get(uid.as_str()).copied();
+            let merged = match (bases.get(uid).filter(|b| !b.is_null()), now) {
+                // made here; Paprika has it already
+                (None, Some(_)) => None,
+                (None, None) => Some(mine.clone()),
+                (Some(_), None) => None,
+                (Some(base), Some(now)) => {
+                    let keys: BTreeSet<&String> = mine.as_object().into_iter().chain(base.as_object()).flat_map(|o| o.keys()).collect();
+                    let changed: Vec<&String> = keys.into_iter().filter(|k| mine.get(k.as_str()) != base.get(k.as_str())).collect();
+                    let clash = changed.iter().any(|k| now.get(k.as_str()) != base.get(k.as_str()));
+                    if clash || (self.restored.contains(uid) && now != base) {
+                        None
+                    } else {
+                        let mut r = now.clone();
+                        for k in changed {
+                            match mine.get(k.as_str()) {
+                                Some(v) => r[k.as_str()] = v.clone(),
+                                None => {
+                                    if let Some(o) = r.as_object_mut() {
+                                        o.remove(k.as_str());
+                                    }
+                                }
+                            }
+                        }
+                        Some(r)
+                    }
+                }
+            };
+            match merged {
+                Some(r) => {
+                    // what goes out now is the new starting point of this record
+                    if let Some(now) = now {
+                        bases.insert(uid.clone(), now.clone());
+                    }
+                    self.restored.remove(uid);
+                    out.send.push(r);
+                }
+                None => drop.push(uid.clone()),
+            }
+        }
+        for uid in &drop {
+            self.forget(part, uid);
+            let list = self.data.entry(part).or_default();
+            let at = list.iter().position(|x| s(x, "uid") == uid);
+            match (at, by_uid.get(uid.as_str())) {
+                (Some(i), Some(now)) => list[i] = (*now).clone(),
+                (Some(i), None) => {
+                    list.remove(i);
+                }
+                (None, Some(now)) => list.push((*now).clone()),
+                (None, None) => {}
+            }
+        }
+        out.dropped = drop.len();
+        let pending = self.pending.entry(part).or_default();
+        for r in &out.send {
+            pending.insert(s(r, "uid").to_string(), r.clone());
+        }
+        if self.pending_count() == 0 {
+            self.pending_since = None;
+        }
+        out
+    }
+
+    /// Takes a change off the queue without sending it.
+    fn forget(&mut self, part: &str, uid: &str) {
+        if let Some(p) = self.pending.get_mut(part) {
+            p.shift_remove(uid);
+        }
+        if let Some(b) = self.bases.get_mut(part) {
+            b.remove(uid);
+        }
+        self.restored.remove(uid);
+    }
+
+    /// Drops every change not sent yet, after Paprika refused them too often. Returns how many.
+    pub fn give_up(&mut self) -> usize {
+        let n = self.pending_count();
+        self.pending.clear();
+        self.bases.clear();
+        self.restored.clear();
+        self.pending_since = None;
+        n
     }
 
     /// The records waiting to be sent: groceries, then the pantry.
@@ -442,6 +575,9 @@ impl Core {
             for r in records {
                 if pending.get(s(r, "uid")) == Some(r) {
                     pending.shift_remove(s(r, "uid"));
+                    if let Some(b) = self.bases.get_mut(part) {
+                        b.remove(s(r, "uid"));
+                    }
                 }
             }
         }

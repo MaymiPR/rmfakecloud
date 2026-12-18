@@ -33,15 +33,23 @@ a new code and **Remove**.
 1. In the web ui, open **Devices**, choose the tablet, then **Link**.
 2. Type the tablet's address: `10.11.99.1` over USB, or its address on home Wi-Fi, and choose **Connect**. The server
    keeps the host key that answered, but trusts it only once the tablet proves itself in the next step.
-3. Over USB, type the tablet's root password (under **Settings**, **Help**, **About**, **Copyrights and licenses**)
-   and choose **Link**. The server uses it once to write the dispatcher and its key, then checks the link with the key
-   alone. Over USB the tablet is the one at the end of the cable, so the key that answered is pinned.
+3. When the tablet is cabled to this server over USB, type the tablet's root password (under **Settings**, **Help**,
+   **About**, **Copyrights and licenses**) and choose **Link**. The server uses it once to write the dispatcher and
+   its key, then checks the link with the key alone. The password is sent only when the server's own end of the
+   connection is in the USB network (10.11.99.0/29), so the tablet is the one at the end of the cable and the key
+   that answered is pinned.
 
 **Check:** the tablet's page says **Linked** in green, with its software version. **Manage** shows the pinned key's
 SHA256 fingerprint, the one `ssh` shows on a computer the first time it connects to the tablet.
 
-Over Wi-Fi the root password is never asked: someone else on the network could answer in the tablet's place. The
-dialog shows one command instead (over USB, **Use a command instead** shows it too): run it in an SSH session on the
+**Link again**, for a tablet linked before, needs no password: the server reaches it with the link's own key and the
+pinned host key and sends its newer dispatcher over that key (from dispatcher 45). A dispatcher older than 45 cannot
+take one, so the dialog shows the command once. A key the tablet no longer takes, or a host key that changed, links
+from the start.
+
+On a server that is not cabled to the tablet, such as one on the home network, the root password is never asked:
+someone else on the network could answer in the tablet's place. The dialog shows one command instead (over USB,
+**Use a command instead** shows it too): run it in an SSH session on the
 tablet, which writes what linking writes and a one-time code. The server's first connection must get that code back
 from the tablet before it pins the key or sends anything else; an answer without it links nothing, and **Connect**
 then makes a new command. The command also shows when the tablet refuses the password.
@@ -392,6 +400,11 @@ Vellum's output comes back as it is, and its last line says Vellum's exit code a
 
 The password is never written or logged. The log has one audit line for each action: who, which device, which action
 and how it ended, without addresses, keys or passwords.
+
+The dispatcher is the forced command of the server's key, so it reads the command as words and runs none of them.
+From dispatcher 46 it refuses, before it takes its lock or runs anything, a word that is not plain (letters, digits
+and `._/:+-`, not starting with `-`, at most 256 bytes), an action it does not have, and a count of words its
+action does not take. A test runs every action with hostile words and checks that nothing ran and nothing changed.
 
 ## Limits
 

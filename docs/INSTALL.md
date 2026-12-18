@@ -18,13 +18,16 @@ The machines are named `[server]` (the machine that runs Docker), `[computer]` (
 ## Step 1 `[server]` The folder and its settings
 
 ```sh
-mkdir -p ~/rmfakecloud && cd ~/rmfakecloud
+mkdir -p ~/rmfakecloud/data && cd ~/rmfakecloud
+sudo chown 65532:65532 data
 curl -fsSLo compose.yml https://raw.githubusercontent.com/MaymiPR/rmfakecloud-rs/main/deploy/compose.example.yml
 curl -fsSLo .env https://raw.githubusercontent.com/MaymiPR/rmfakecloud-rs/main/deploy/env.example
 chmod 600 .env
 openssl rand -base64 48
 ```
 
+- The server runs as its own user, 65532, with a read-only system and no privileges; [`chown`](https://www.gnu.org/software/coreutils/chown)
+  gives it the `data` folder, where it keeps everything.
 - The two downloads are [`deploy/compose.example.yml`](../deploy/compose.example.yml) and
   [`deploy/env.example`](../deploy/env.example): the service and its settings.
 - [`chmod 600`](https://www.gnu.org/software/coreutils/chmod) makes `.env`
@@ -37,7 +40,22 @@ Open `.env` and set:
   fewer than 32 characters. Keep it: a new key signs everybody out and every reMarkable has to be paired again.
 - `STORAGE_URL` to your HTTPS address, without a port, for example `https://rmfakecloud.example.com`.
 
-**Check:** `grep -c CHANGE_ME .env` prints `0`.
+Open `compose.yml` and set the image's version in place of `CHANGE_ME`: the newest on the
+[releases page](https://github.com/MaymiPR/rmfakecloud-rs/releases), for example `1.2.0`. Keep the port on this
+machine (`127.0.0.1`) or your private network, with the HTTPS proxy of Step 3 in front of it.
+
+An installation made before the image ran as its own user has a `data` folder that belongs to root: the server then
+stops at start and says so. Give it the folder once, in the folder that holds `compose.yml`:
+
+```sh
+docker compose down
+sudo chown -R 65532:65532 data
+docker compose up -d
+```
+
+[`docker compose down`](https://docs.docker.com/reference/cli/docker/compose/down/) stops the server first.
+
+**Check:** `grep -c CHANGE_ME .env compose.yml` prints `0` for both files.
 
 ## Step 2 `[server]` Start the server
 

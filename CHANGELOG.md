@@ -42,8 +42,11 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   files uploaded, folders made, and files or empty folders renamed or deleted. Keys, passwords, Wi-Fi settings and
   the link's own files are kept back; a file that holds a cloud token downloads after a confirmation. Dispatcher
   30: Link again.
-- **Package manager** under Integrations (admins): Vellum's mods for a linked tablet in three folders, Discover,
-  Installed and Upgrades, each package marked Not installed, Installed, Update available or Changed on the tablet.
+- **Package manager** under Integrations (admins): Vellum's mods and this server's own pieces for a linked tablet
+  (the Home cloud pages and pairing, triple-tap, Send to vault, rMPaprika, Convert), in Discover, with filters for
+  Installed, Home cloud and Vellum's categories, and Upgrades. Each is marked Not installed, Installed, Update
+  available or Changed on the tablet. Several chosen install in one plan: Vellum's packages, what the pieces need,
+  then the pieces, and the first mod offers triple-tap once.
   Install, Upgrade and Remove show what they bring or take with them first: dependencies, the newest version for the
   tablet's software and model, packages that exclude each other. The server reads Vellum's package list itself and
   uses it only when its signature checks out against Vellum's key, pinned in the server; a daily check (a switch) and
@@ -242,14 +245,26 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### Improved
 
+- **Package manager:** each plan reads Vellum's package list again, and a list older than the one read before is
+  not taken.
+- **Behind a proxy:** with `RM_TRUST_PROXY` on and no `RM_TRUSTED_PROXIES`, only a proxy on this machine is trusted;
+  the server says so at start and names the address to add at the first forwarded request from another one.
+- **The image:** the server runs as its own user (65532) on a pinned base image, with a health check
+  (`rmfakecloud-rs health`); the Compose example adds a read-only system, no capabilities, limits, log rotation and a
+  version in place of `latest`. The data folder is 0700 and the database 0600. **An installation whose `data` folder
+  belongs to root needs `sudo chown -R 65532:65532 data` once** (docs/INSTALL.md); the server says so when it stops.
+- **Database:** the server is built with rusqlite 0.44, which bundles SQLite 3.55.0.
 - **Updates** is a tab of its own under **Users and server**, before **Server log**, in place of the box above the
   tabs. The sidebar's **Update available** line opens it, and the address keeps the tab through a reload.
 - **Fonts and templates** is one tab under **Users and server**: they serve every tablet and account, so they are
   fetched there from a linked tablet (chosen when several are linked) or added by hand, in place of the two tabs
   **Page templates** and **Fonts**.
 - **Client addresses behind a proxy:** a forwarded address is taken only from a trusted proxy (`RM_TRUSTED_PROXIES`,
-  by default this machine and the private networks), as the rightmost address that is not a proxy. The example
+  by default this machine only), as the rightmost address that is not a proxy. The example
   settings leave `RM_TRUST_PROXY` off, and `OPEN_REGISTRATION` is judged by the connection.
+- **Web ui requests:** a change sent with the sign-in cookie is taken only from the web ui's own page, every answer
+  says not to be framed or sniffed, and the page carries a content security policy. Package actions on a tablet run
+  only as the press confirmed on its page.
 
 - Linking a tablet: the root password is used over USB only; over Wi-Fi the link is made with the command, which
   holds a one-time code the tablet must give back before its key is trusted. **Manage** shows the tablet's key
@@ -421,6 +436,23 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   `scripts/device/automagic.sh`. Nothing ran them; the Go server the parity check builds is unchanged.
 
 ### Fixed
+
+- The tablet link refuses a word of a command that is not plain, an extra word and an unknown action before it does
+  anything (dispatcher 46).
+
+- Linking with the password believes a proxy's word that the page came over HTTPS only from a proxy listed in
+  `RM_TRUSTED_PROXIES`.
+
+- **Unlink** and linking leave the tablet's `authorized_keys` as it was when the other keys cannot be written whole,
+  for example on a full `/home`, instead of replacing it with a shorter file.
+
+- **Link again** works over Wi-Fi with no password: the server uses the link's own key and sends the tablet its newer
+  link software over it. Link software older than this needs the command once. The root password is used only on a
+  server cabled to the tablet over USB, and the command is offered otherwise. An OS image is asked for a second
+  time when the tablet's running version cannot be read.
+
+- **Back up now** takes a tablet whose documents have a path over 100 characters: the tablet's tar writes it as a
+  long-name entry, which the server now reads, checks like any other name and sends back on a put back.
 
 - **Obsidian** keeps a note's document when the note is renamed or moved in the vault: the document on the
   reMarkable takes the new name or folder with everything written on it, instead of being deleted and sent anew. A
@@ -703,6 +735,11 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 - A page the tablet shares to a messaging integration is decoded within size and memory limits.
 - Removing a device drops the tablet link's Home cloud token only for a device of the account, and a pairing that
   names another account's device leaves that device's tablet link as it is.
+- A root must be a stored root index. A missing root comes back from its history instead of an empty one, and a
+  device's root that takes away every document outside the trash, or nearly all, waits for the owner, who takes it
+  or keeps the library (`/ui/api/root/held`, or the `root` commands, which also list the roots and bring one back).
+- `quick-xml` 0.42 and `suppaftp` 13; a path, name or login sent to an FTP server may not hold a control character.
+- An uploaded blob must hold what its name says, and a stored blob that does is kept.
 
 ## 1.1.0 (2026-12-12)
 
