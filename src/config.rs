@@ -47,6 +47,9 @@ pub struct Config {
     pub hwr_lang_override: String,
     pub hwr_host: String,
     pub https_cookie: bool,
+    /// The first account needs the setup code from the log: always, except in the tests of other areas, which sign
+    /// in to an empty server.
+    pub first_account_needs_code: bool,
     pub trust_proxy: bool,
     pub mqtt_port: String,
     pub ice_servers: Vec<Value>,
@@ -272,6 +275,7 @@ impl Config {
             hwr_lang_override: env("RMAPI_HWR_LANG_OVERRIDE"),
             hwr_host: env("RMAPI_HWR_HOST"),
             https_cookie: env_bool("RM_HTTPS_COOKIE"),
+            first_account_needs_code: true,
             trust_proxy: env_bool("RM_TRUST_PROXY"),
             mqtt_port,
             listen_address,
@@ -425,6 +429,7 @@ impl Config {
             hwr_lang_override: String::new(),
             hwr_host: String::new(),
             https_cookie: false,
+            first_account_needs_code: false,
             trust_proxy: false,
             mqtt_port: String::new(),
             listen_address: std::net::Ipv4Addr::LOCALHOST.into(),
