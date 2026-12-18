@@ -10,6 +10,12 @@ const PASSWORD: &str = "correct-horse-battery";
 
 #[derive(Default)]
 struct State {
+    /// Tailscale SSH: lets root in with no credentials
+    none: bool,
+    /// what the SSH server says before a login (Tailscale's approval link)
+    banner: Option<String>,
+    /// what `tailnet-ssh on` says when run from a root shell
+    tailnet_on: String,
     /// the input of a write is lost on the way, as BusyBox's head without -c lost it
     lose_input: bool,
     /// what the dispatcher says of xovi after a start: "" for yes, or "no", or "none"
@@ -55,6 +61,8 @@ struct State {
     proof: Option<String>,
     /// password logins tried
     passwords: u32,
+    /// root has no password login, as on a device that only takes keys
+    keys_only: bool,
     /// the dispatcher refuses a put back at once, before it reads its input, with this message
     refuse_restore: Option<&'static str>,
     /// the backup's one document holds this many bytes, more than an SSH window
@@ -318,7 +326,7 @@ impl Tablet {
                 }
                 c if c.starts_with("client-remove ") => {
                     let name = c.split(' ').nth(1).unwrap_or("").to_string();
-                    if !["rmobsidian/archive-cloud.svg", "rmobsidian/archive-server.svg"].contains(&name.as_str()) {
+                    if !["rmobsidian/archive-cloud.svg", "rmobsidian/archive-server.svg", "rmpaprika/appload"].contains(&name.as_str()) {
                         return (2, String::new(), "homecloud-link: not a file the link removes\n".into());
                     }
                     self.state.lock().unwrap().removed.push(name.clone());
@@ -353,6 +361,9 @@ impl Tablet {
         if command == "cat /etc/os-release" {
             return (0, "ID=remarkable\nIMG_VERSION=\"3.29.1.0\"\n".into(), String::new());
         }
+        if command.contains("tailnet-ssh on") {
+            return (0, st.tailnet_on.clone(), String::new());
+        }
         if command.contains(KEYS_PATH) {
             for line in input.lines() {
                 let key: Vec<&str> = line.split_whitespace().skip_while(|w| *w != "ssh-ed25519").take(2).collect();
@@ -367,6 +378,18 @@ impl Tablet {
 
 impl server::Handler for Tablet {
     type Error = russh::Error;
+
+    async fn auth_none(&mut self, user: &str) -> Result<Auth, Self::Error> {
+        let st = self.state.lock().unwrap();
+        if user == "root" && st.none {
+            return Ok(Auth::Accept);
+        }
+        Ok(Auth::Reject { proceed_with_methods: st.keys_only.then(|| russh::MethodSet::from(&[russh::MethodKind::PublicKey][..])), partial_success: false })
+    }
+
+    async fn authentication_banner(&mut self) -> Result<Option<String>, Self::Error> {
+        Ok(self.state.lock().unwrap().banner.clone())
+    }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         self.state.lock().unwrap().passwords += 1;
@@ -439,7 +462,12 @@ async fn tablet(host: PrivateKey, greeting: &'static str, unforced: bool) -> (St
 }
 
 async fn tablet_with(host: PrivateKey, greeting: &'static str, unforced: bool, dispatcher: u32) -> (String, Arc<Mutex<State>>) {
-    let state = Arc::new(Mutex::new(State::default()));
+    tablet_on(host, greeting, unforced, dispatcher, Arc::new(Mutex::new(State::default()))).await
+}
+
+/// A tablet on a port of this machine that shares what it keeps with another: Tailscale SSH and the tablet's own
+/// SSH server on the same tablet.
+async fn tablet_on(host: PrivateKey, greeting: &'static str, unforced: bool, dispatcher: u32, state: Arc<Mutex<State>>) -> (String, Arc<Mutex<State>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let config = Arc::new(server::Config {
@@ -526,9 +554,12 @@ async fn another_ssh_server_is_refused() {
     let data = tempfile::tempdir().unwrap();
     let links = Links::new(data.path());
     let (address, _) = tablet(host_key(1), "SSH-2.0-Tailscale", false).await;
+    // one answer for another SSH server, a closed port or nothing: the form does not map the network
     let e = links.probe(DEVICE, &address).await.unwrap_err();
-    assert_eq!(e, LinkError::NotDropbear("SSH-2.0-Tailscale".into()));
-    assert!(e.to_string().contains("Wi-Fi or USB address"));
+    assert_eq!(e, LinkError::NoTablet);
+    assert!(e.to_string().contains("Tailscale, USB or the command"));
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    assert_eq!(links.probe(DEVICE, &closed).await.unwrap_err(), LinkError::NoTablet);
     assert!(links.info(DEVICE).is_none());
 }
 
@@ -610,12 +641,12 @@ async fn a_tablet_proves_itself_before_its_key_is_trusted() {
     let data = tempfile::tempdir().unwrap();
     let links = Links::new(data.path());
     let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
-    // the root password is used over USB only: at a Wi-Fi address it is refused before anything is sent
+    // the root password goes only to a private address: a public one is refused before anything is sent
     links.probe(DEVICE, &address).await.unwrap();
     let mut info = links.info(DEVICE).unwrap();
     info.address = "192.0.2.10".into();
     links.save(DEVICE, &info).unwrap();
-    assert!(matches!(links.link(DEVICE, Secret::new(PASSWORD)).await, Err(LinkError::Refused(e)) if e.contains("USB")));
+    assert_eq!(links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::NotPrivate);
     assert!(state.lock().unwrap().ran.is_empty(), "nothing reached the tablet");
     assert!(super::over_usb("10.11.99.1") && super::over_usb(" 10.11.99.1:22 ") && !super::over_usb("192.168.1.2") && !super::over_usb("10.11.99.10"));
     // the paste command's way: an answer without the command's secret (another machine at the address) links
@@ -765,7 +796,7 @@ async fn a_tailscale_address_is_refused_before_anything_is_sent() {
     let links = Links::new(data.path());
     let e = links.probe(DEVICE, "100.64.0.1").await.unwrap_err();
     assert_eq!(e, LinkError::Tailscale);
-    assert!(e.to_string().contains("home over Wi-Fi or USB"));
+    assert!(e.to_string().contains("choose Tailscale"));
     assert!(links.info(DEVICE).is_none());
 }
 
@@ -1180,15 +1211,33 @@ async fn the_integrations_clients_are_installed_with_a_new_token_kept_once_the_t
     let reinstall = Input { replace: true, ..input.clone() };
     links.run(DEVICE, Action::InstallObsidian, &reinstall).await.unwrap();
     state.lock().unwrap().hand.clear();
-    // rMPaprika: the app for AppLoad, the sidebar entry and config.qml
+    // rMPaprika before 3.29.1: the app for AppLoad, the sidebar entry and config.qml
+    state.lock().unwrap().version = Some("3.29.0.85".into());
     let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
     assert_eq!((done["appload"].as_bool(), done["sidebar"].as_bool(), done["paprika"].as_str()), (Some(true), Some(true), Some(crate::tablet::RMPAPRIKA_VERSION)));
     assert_eq!(state.lock().unwrap().clients.len(), 2 + 6);
+    assert!(!state.lock().unwrap().removed.iter().any(|r| r == "rmpaprika/appload"), "the AppLoad copy stays before 3.29.1");
+    // from 3.29.1 on the sidebar entry alone: no AppLoad file is written, and the copy there is moved aside before
+    // the restart, on an install and on a repair alike
+    state.lock().unwrap().version = Some("3.29.1.0".into());
+    for _ in 0..2 {
+        let before = state.lock().unwrap().clients.len();
+        let restarted = state.lock().unwrap().restarted;
+        let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
+        assert_eq!((done["appload"].as_bool(), done["sidebar"].as_bool()), (Some(false), Some(true)));
+        let st = state.lock().unwrap();
+        let written: Vec<_> = st.clients[before..].iter().map(|(n, _)| n.as_str()).collect();
+        assert!(written.iter().all(|n| !["rmpaprika/manifest.json", "rmpaprika/icon.png", "rmpaprika/resources.rcc"].contains(n)), "{written:?}");
+        assert_eq!(st.removed.last().map(String::as_str), Some("rmpaprika/appload"));
+        assert_eq!(st.restarted, restarted + 1);
+    }
+    assert_eq!(state.lock().unwrap().removed.iter().filter(|r| *r == "rmpaprika/appload").count(), 2);
     // without AppLoad the sidebar entry alone opens the app
+    state.lock().unwrap().version = Some("3.29.0.85".into());
     state.lock().unwrap().no_appload = true;
     let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
     assert_eq!((done["appload"].as_bool(), done["sidebar"].as_bool()), (Some(false), Some(true)));
-    assert_eq!(*kept.lock().unwrap(), 4, "once more for the Reinstall");
+    assert_eq!(*kept.lock().unwrap(), 6, "once more for the Reinstall");
     // Check link reads what is on the tablet: a menu entry of another commit, and the app
     let check = links.check(DEVICE).await.unwrap();
     assert_eq!((check.obsidian.as_str(), check.paprika.as_str()), ("another version", "another version"));
@@ -1602,7 +1651,18 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!(run("client-remove rmobsidian/archive-cloud.svg", "").1, "homecloud-link removed rmobsidian/archive-cloud.svg");
     assert!(!at("home/root/.config/rmobsidian/archive-cloud.svg").exists());
     assert_eq!(run("client-remove rmobsidian/archive-server.svg", "").0, Some(0), "one that is not there is no error");
-    for name in ["rmobsidian/config.qml", "rmobsidian/../../.ssh/authorized_keys", "../link.sh"] {
+    // rMPaprika's AppLoad copy is moved aside into the backup folder, the one before it replaced; none is no error
+    std::fs::create_dir_all(at("home/root/xovi/exthome/appload/rmpaprika")).unwrap();
+    std::fs::write(at("home/root/xovi/exthome/appload/rmpaprika/manifest.json"), "new").unwrap();
+    std::fs::create_dir_all(at("home/root/.homecloud/backup/appload-rmpaprika")).unwrap();
+    std::fs::write(at("home/root/.homecloud/backup/appload-rmpaprika/manifest.json"), "older").unwrap();
+    assert_eq!(run("client-remove rmpaprika/appload", "").1, "homecloud-link removed rmpaprika/appload");
+    assert!(!at("home/root/xovi/exthome/appload/rmpaprika").exists());
+    assert_eq!(std::fs::read_to_string(at("home/root/.homecloud/backup/appload-rmpaprika/manifest.json")).unwrap(), "new");
+    assert_eq!(run("client-remove rmpaprika/appload", "").0, Some(0), "none there is no error");
+    assert!(at("home/root/.homecloud/backup/appload-rmpaprika/manifest.json").exists(), "and keeps the copy set aside");
+    std::fs::remove_dir_all(at("home/root/.homecloud/backup")).unwrap();
+    for name in ["rmobsidian/config.qml", "rmobsidian/../../.ssh/authorized_keys", "../link.sh", "rmpaprika/appload/../../..", "rmpaprika/", "rmpaprika"] {
         assert_eq!(run(&format!("client-remove {name}"), "").0, Some(2), "{name}");
     }
     assert!(at("home/root/.config/rmpaprika/config.qml").exists());
@@ -1751,7 +1811,12 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         run("updates off", "");
         run("updates on", "");
     }
-    assert_eq!(std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().count(), 5);
+    let mut copies: Vec<String> = std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(copies.len(), 5);
+    // the names sort in the order the copies were made, also within one second: the last one is the newest
+    copies.sort();
+    assert!(copies.iter().all(|c| c.rsplit('.').next().is_some_and(|n| n.len() == 6)), "{copies:?}");
+    assert!(std::fs::read_to_string(at(&format!("home/root/.homecloud/backup/{}", copies[4]))).unwrap().contains("AutoUpdate=false"), "the newest copy is the one made before the last change, Updates on");
     // the Config tool: the settings read with their secrets left out, and the copies
     let settings = "[General]\nAutoUpdate=true\nDeveloperPassword=CHANGE_ME\nUserToken=CHANGE_ME\ndevicetoken=CHANGE_ME\nShareEmailAddresses=a@example.com\nWebInterfaceEnabled=false\nLastOpen=x y\nBlob=@ByteArray(CHANGE_ME)\n[Weird Section]\nA=1\n[Wifi]\nwifiEnabledBeforeAirplaneMode=true\nnetwork=@Variant(CHANGE_ME)\n[wifinetworks]\nhome=CHANGE_ME\n";
     std::fs::write(&conf, settings).unwrap();
@@ -3194,6 +3259,127 @@ fn the_dispatcher_refuses_every_hostile_word_before_anything_runs() {
 }
 
 #[test]
+fn the_root_password_goes_only_to_the_home_network_this_server_is_on() {
+    // the rules themselves, with a route table given, are tested in home.rs; whatever this machine's networks are,
+    // a public address, Tailscale and this server's own address never take the password
+    let at = |l: &str, p: &str| super::home_network(l.parse().unwrap(), p.parse().unwrap());
+    assert!(!at("192.168.1.20:5000", "192.0.2.10:22"));
+    assert!(!at("192.168.1.20:5000", "100.100.1.2:22"));
+    assert!(!at("172.17.0.2:5000", "100.100.1.2:22"));
+    assert!(!at("[fd00:1:2:3::5]:5000", "[2001:db8::9]:22"));
+    assert!(!at("192.168.1.20:5000", "127.0.0.1:22"));
+}
+
+/// The device is looked at before the password: one that offers root no password login is not a reMarkable, and gets
+/// nothing.
+#[tokio::test]
+async fn the_password_goes_only_to_a_device_that_offers_root_a_password_login() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    state.lock().unwrap().keys_only = true;
+    links.probe(DEVICE, &address).await.unwrap();
+    let e = links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap_err();
+    assert!(matches!(&e, LinkError::NotHome(w) if w.contains("does not answer like a reMarkable")), "{e}");
+    assert!(e.to_string().contains("the command"), "the refusal says what to do next: {e}");
+    assert!(state.lock().unwrap().passwords == 0 && state.lock().unwrap().ran.is_empty());
+    state.lock().unwrap().keys_only = false;
+    let linked = links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    assert!(linked.linked && linked.proven && linked.proof.is_empty(), "the password proved it: no secret kept");
+    // only the tablet's SSH port is tried
+    assert!(links.probe("other", "192.168.1.20:2222").await.is_err_and(|e| e.to_string().contains("port is 22")));
+    // a linked tablet's record is never replaced over Tailscale
+    let before = links.info(DEVICE).unwrap();
+    assert!(links.link_tailscale(DEVICE, &address).await.is_err_and(|e| e.to_string().contains("linked already")));
+    assert_eq!(links.info(DEVICE).unwrap(), before);
+}
+
+#[test]
+fn a_few_tries_a_minute_per_account_and_per_tablet() {
+    for _ in 0..5 {
+        super::tries_left("account-a", "192.168.1.10").unwrap();
+    }
+    assert!(matches!(super::tries_left("account-a", "192.168.1.2"), Err(LinkError::Refused(e)) if e.contains("too many")));
+    // the same tablet from another account, with or without its port
+    for _ in 0..5 {
+        super::tries_left("account-b", "192.168.1.100").unwrap();
+    }
+    assert!(super::tries_left("account-c", "192.168.1.100:22").is_err());
+    super::tries_left("account-c", "192.168.1.1").unwrap();
+}
+
+#[tokio::test]
+async fn a_probe_never_unlinks_a_linked_tablet() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    // at the same host key, a probe changes only the address the link uses
+    let again = links.probe(DEVICE, &address).await.unwrap();
+    assert!(again.linked && again.password);
+    assert!(links.info(DEVICE).unwrap().linked);
+    // another host key at the address takes nothing: the link stays as it was until Unlink
+    let (other, state) = tablet(host_key(2), "SSH-2.0-dropbear_2025.89", false).await;
+    assert_eq!(links.probe(DEVICE, &other).await.unwrap_err(), LinkError::HostKeyChanged);
+    let kept = links.info(DEVICE).unwrap();
+    assert!(kept.linked && kept.address == address);
+    assert!(state.lock().unwrap().ran.is_empty() && state.lock().unwrap().passwords == 0);
+    // Unlink forgets it here even when the tablet that answers is another
+    let mut moved = kept.clone();
+    moved.address = other;
+    links.save(DEVICE, &moved).unwrap();
+    assert!(!links.unlink(DEVICE).await.unwrap());
+    assert!(links.info(DEVICE).is_none());
+}
+
+#[tokio::test]
+async fn a_tablet_links_over_tailscale_with_no_password() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let state = Arc::new(Mutex::new(State::default()));
+    // the tablet's own SSH server, as the link's port on the tailnet starts it, and Tailscale SSH beside it
+    let (own, _) = tablet_on(host_key(1), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION, state.clone()).await;
+    let (tailscale, _) = tablet_on(host_key(9), "SSH-2.0-Tailscale", false, DISPATCHER_VERSION, state.clone()).await;
+    let name = tailscale.split(':').next().unwrap().to_string();
+    let port_of = |a: &str| a.rsplit(':').next().unwrap().to_string();
+    // the stand-in answers on another port than 22: the tests reach it through its own port
+    let typed = format!("{name}:{}", port_of(&tailscale));
+    // the tailnet's rules let this server in: no password, the key and the dispatcher are written
+    state.lock().unwrap().none = true;
+    state.lock().unwrap().tailnet_on = format!("homecloud-link tailnet-ssh hook=yes unit=active address={own}\n");
+    let linked = links.link_tailscale(DEVICE, &typed).await.unwrap();
+    assert!(linked.linked && linked.proven);
+    {
+        let st = state.lock().unwrap();
+        assert_eq!(st.passwords, 0, "no password is ever sent");
+        assert!(st.ran.iter().any(|(c, i)| c.contains(DISPATCHER_PATH) && i == DISPATCHER));
+    }
+    let info = links.info(DEVICE).unwrap();
+    assert_eq!((info.address.as_str(), info.tailnet.as_str()), (own.as_str(), own.as_str()));
+    assert_eq!(info.host_key.split_whitespace().nth(1), host_key(1).public_key().to_openssh().unwrap().split_whitespace().nth(1), "the tablet's own host key is pinned, not Tailscale's");
+    // later connections use the key alone
+    assert!(links.check(DEVICE).await.unwrap().linked);
+    // the rules ask for an approval: its link is said, not followed, and nothing is written
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let before = state.lock().unwrap().ran.len();
+    state.lock().unwrap().none = false;
+    state.lock().unwrap().banner = Some("# Tailscale SSH requires an additional check.\n# To authenticate, visit: https://login.tailscale.com/a/CHANGE_ME\n".into());
+    let e = links.link_tailscale(DEVICE, &typed).await.unwrap_err();
+    assert_eq!(e, LinkError::TailscaleApproval("https://login.tailscale.com/a/CHANGE_ME".into()));
+    assert!(e.to_string().starts_with("Tailscale wants you to approve this once"));
+    // not allowed at all: what to do next
+    state.lock().unwrap().banner = None;
+    assert!(matches!(links.link_tailscale(DEVICE, &typed).await, Err(LinkError::Refused(e)) if e.contains("SSH rules")));
+    assert_eq!(state.lock().unwrap().ran.len(), before);
+    // a home address is not a Tailscale one, and the tablet's own SSH server is not Tailscale SSH
+    assert!(matches!(links.link_tailscale(DEVICE, "192.168.1.10").await, Err(LinkError::Refused(e)) if e.contains("not a Tailscale address")));
+    assert_eq!(links.link_tailscale(DEVICE, &format!("{name}:{}", port_of(&own))).await.unwrap_err(), LinkError::NoTablet);
+    assert!(super::tailscale_approval("visit https://example.com/a/1").is_none());
+}
+
+#[test]
 fn the_dispatcher_tells_the_rust_tools_from_the_originals_and_never_runs_an_original_over_them() {
     if std::process::Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
         eprintln!("no sh here: skipped");
@@ -3423,4 +3609,48 @@ fn an_uploaded_backup_is_named_by_the_time_in_its_file_name() {
     for none in ["", "x.tar", "tablet-2026121xT180000Z.tar", "tablet-20261217T180000Z.tar.gz", "tablet-20261217T180000Z (1).tar"] {
         assert_eq!(uploaded_name(none), None, "{none}");
     }
+}
+
+#[tokio::test]
+async fn a_tablets_backups_stay_through_unlink_and_a_new_link() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Arc::new(Links::new(data.path()));
+    let (address, _state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    links.backup_start(DEVICE, None).unwrap();
+    let name = job_end(&links, Duration::from_secs(20)).await["job"]["ended"].as_str().unwrap().to_string();
+    let kept = std::fs::read(links.backup_path(DEVICE, &name).unwrap()).unwrap();
+    // unlinked: the link is gone, its backup is listed and can be downloaded
+    assert_eq!(links.unlink(DEVICE).await, Ok(true));
+    assert!(links.info(DEVICE).is_none() && links.all().is_empty());
+    assert_eq!(links.backup_list(DEVICE)["backups"][0]["name"], name.as_str());
+    assert_eq!(std::fs::read(links.backup_path(DEVICE, &name).unwrap()).unwrap(), kept);
+    let folder = data.path().join("tablets").join(DEVICE);
+    let left: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(left, ["backups"], "nothing of the link is left");
+    // linked again: the backup is there, puts back, and a downloaded one loads at once
+    links.probe(DEVICE, &address).await.unwrap();
+    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(links.backup_list(DEVICE)["backups"][0]["name"], name.as_str());
+    links.backup_start(DEVICE, Some(name.clone())).unwrap();
+    assert_eq!(job_end(&links, Duration::from_secs(20)).await["job"]["ended"], "restored");
+    links.backup_delete(DEVICE, &name).unwrap();
+    let upload = folder.join(".transfer-test");
+    std::fs::write(&upload, &kept).unwrap();
+    assert_eq!(links.backup_import(DEVICE, &format!("tablet-{name}"), &upload).await.unwrap(), name);
+    // added again with a pairing code: the new link takes the place of the old one, and the backup stays
+    let id = links.create("admin").unwrap();
+    links.probe(&id, &address).await.unwrap();
+    links.link(&id, Secret::new(PASSWORD)).await.unwrap();
+    let mut info = links.info(&id).unwrap();
+    info.pair_code = "abcdefgh".into();
+    links.save(&id, &info).unwrap();
+    assert!(links.paired("abcdefgh", DEVICE));
+    assert!(links.info(&id).is_none() && links.check(DEVICE).await.unwrap().linked, "the new link works");
+    assert_eq!(links.backup_list(DEVICE)["backups"][0]["name"], name.as_str());
+    // only Delete removes it; then nothing is left of a tablet that is not linked
+    assert_eq!(links.unlink(DEVICE).await, Ok(true));
+    links.backup_delete(DEVICE, &name).unwrap();
+    assert!(links.backup_list(DEVICE)["backups"].as_array().unwrap().is_empty());
 }

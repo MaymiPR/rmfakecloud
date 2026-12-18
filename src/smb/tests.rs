@@ -22,8 +22,15 @@ fn share() -> tempfile::TempDir {
     d
 }
 
+/// Short waits, for a NAS that goes quiet: the test sees the request given up in seconds.
 fn quick() -> Limits {
     Limits { message: Duration::from_millis(500), connect: Duration::from_secs(4), list: Duration::from_secs(10), download: Duration::from_secs(10), max_file: 64 * 1024 * 1024 }
+}
+
+/// Waits long enough for a fake NAS that answers, also while the whole suite loads the machine (a 20 MB read is many
+/// messages, and one slow answer must not end it).
+fn roomy() -> Limits {
+    Limits { message: Duration::from_secs(10), connect: Duration::from_secs(20), list: Duration::from_secs(60), download: Duration::from_secs(120), max_file: 64 * 1024 * 1024 }
 }
 
 async fn nas(mode: Mode, root: &std::path::Path) -> FakeSmb {
@@ -31,7 +38,7 @@ async fn nas(mode: Mode, root: &std::path::Path) -> FakeSmb {
 }
 
 fn source(fake: &FakeSmb, share: &str, folder: &str, password: &str) -> Source {
-    Source::new(&fake.addr.to_string(), share, folder, USER, password).unwrap().with_reach(crate::integrations::net::Reach::ANY).with_limits(quick())
+    Source::new(&fake.addr.to_string(), share, folder, USER, password).unwrap().with_reach(crate::integrations::net::Reach::ANY).with_limits(roomy())
 }
 
 fn names(list: &[DirEntry]) -> Vec<(String, bool)> {
@@ -104,6 +111,40 @@ async fn test_connection_says_what_it_found() {
     assert_eq!(bad.message, "The NAS did not accept the user name or password.");
 }
 
+/// A saved NAS is checked with its saved settings by its id: the row's dot turns green without a press on Test
+/// connection, says why when it cannot connect, and only for the user's own NAS.
+#[tokio::test]
+async fn a_saved_nas_is_checked_by_its_id() {
+    let d = share();
+    let fake = nas(Mode::Smb2, d.path()).await;
+    let mut user = crate::user::User::new("owner", "CHANGE_ME").unwrap();
+    user.is_admin = true; // the fake NAS listens on this machine, in the server's own network
+    let saved = |id: &str, password: &str| crate::user::IntegrationConfig {
+        id: id.into(),
+        provider: PROVIDER.into(),
+        name: "NAS".into(),
+        address: fake.addr.to_string(),
+        share: "books".into(),
+        path: "docs".into(),
+        username: USER.into(),
+        password: password.into(),
+        ..Default::default()
+    };
+    user.integrations = vec![saved("nas-saved-ok", PASSWORD), saved("nas-saved-bad", "wrong")];
+    assert!(last_check("nas-saved-ok").is_none(), "nothing known before the first check");
+    let ok = check_saved(&user, "nas-saved-ok").await.unwrap();
+    assert!(ok.ok, "{ok:?}");
+    assert_eq!(ok.message, "Connected. 1 folder and 2 files to import here.");
+    assert_eq!(last_check("nas-saved-ok"), Some(ok), "the row's dot reads it");
+    let bad = check_saved(&user, "nas-saved-bad").await.unwrap();
+    assert_eq!((bad.ok, bad.message.as_str()), (false, "The NAS did not accept the user name or password."));
+    assert!(check_saved(&user, "someone-else-s").await.is_none());
+    // an account that is not an administrator does not reach a NAS in the server's own network, and is told so
+    user.is_admin = false;
+    let inside = check_saved(&user, "nas-saved-ok").await.unwrap();
+    assert!(!inside.ok, "{inside:?}");
+}
+
 #[tokio::test]
 async fn a_nas_with_only_smb1_is_refused() {
     let d = share();
@@ -116,7 +157,7 @@ async fn a_nas_that_never_answers_does_not_hold_the_request() {
     let d = share();
     let fake = nas(Mode::Silent, d.path()).await;
     let started = Instant::now();
-    let r = source(&fake, "books", "docs", PASSWORD).read_dir("/").await;
+    let r = source(&fake, "books", "docs", PASSWORD).with_limits(quick()).read_dir("/").await;
     assert_eq!(r.unwrap_err(), Failure::NoAnswer(fake.addr.to_string()));
     assert!(started.elapsed() < Duration::from_secs(6), "gave up after {:?}", started.elapsed());
 }
@@ -141,7 +182,7 @@ async fn every_refusal_says_what_to_do() {
     let http = nas(Mode::NotSmb, d.path()).await;
     assert_eq!(source(&http, "books", "docs", PASSWORD).read_dir("/").await.unwrap_err(), Failure::NotSmb(at(&http)));
     let ok = nas(Mode::Smb2, d.path()).await;
-    let guest = Source::new(&at(&ok), "books", "docs", "", "").unwrap().with_reach(crate::integrations::net::Reach::ANY).with_limits(quick());
+    let guest = Source::new(&at(&ok), "books", "docs", "", "").unwrap().with_reach(crate::integrations::net::Reach::ANY).with_limits(roomy());
     assert_eq!(guest.read_dir("/").await.unwrap_err(), Failure::GuestRefused);
     // the words the owner reads
     let said: Vec<String> = [Failure::Login, Failure::ShareMissing("films".into()), Failure::Smb1Only, Failure::NoAnswer("192.0.2.10".into()), Failure::FolderMissing("/nothing".into())]
@@ -185,7 +226,7 @@ async fn a_large_file_comes_whole_and_a_too_large_one_is_refused() {
     let fake = nas(Mode::Smb2, d.path()).await;
     let got = source(&fake, "books", "", PASSWORD).download("/scan.pdf").await.unwrap();
     assert!(got == data, "20 MB read back the same");
-    let small = Limits { max_file: 1024 * 1024, ..quick() };
+    let small = Limits { max_file: 1024 * 1024, ..roomy() };
     let s = Source::new(&fake.addr.to_string(), "books", "", USER, PASSWORD).unwrap().with_reach(crate::integrations::net::Reach::ANY).with_limits(small);
     assert_eq!(s.download("/scan.pdf").await, Err(Failure::TooBig));
 }
