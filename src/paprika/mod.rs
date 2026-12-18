@@ -787,21 +787,26 @@ impl Runner {
     }
 }
 
-/// Who holds a tablet awake for a running timer (see `link::awake`).
-const TIMER_HOLD: &str = "a Paprika timer";
+/// Who holds a tablet awake for a running timer of the account (see `link::awake`): one holder per account, so one
+/// account letting go never ends another's hold.
+fn timer_holder(uid: &str) -> String {
+    format!("a Paprika timer of {uid}")
+}
 
-/// While a timer of the account runs, the tablets the account has linked are kept awake until it ends and a minute
-/// more, the way the tablet's Keep awake does; with none running they are let go. When the hold ends, in seconds since
-/// 1970, or 0 when no tablet is held (none linked, or none whose dispatcher can): the app then says nothing.
+/// While a timer of the account runs, the tablets linked for the account are kept awake until it ends and a minute
+/// more, the way the tablet's Keep awake does, at most four hours from when the hold began; with none running they are
+/// let go. A tablet is held only when its link is for this account, not because a device of the account has its id.
+/// When the hold ends, in seconds since 1970, or 0 when no tablet is held: the app then says nothing.
 fn keep_awake_for_timers(app: &S, r: &Runner) -> u64 {
     let end = r.timers.lock().unwrap().latest_end(cook::now_ms());
+    let holder = timer_holder(&r.uid);
     let devices = app.db.devices(&r.uid).unwrap_or_default();
     let mut held = 0;
     for id in devices.iter().filter_map(|d| d["id"].as_str()) {
         match end {
-            Some(e) if app.links.hold_awake(id, TIMER_HOLD, (e as u64).div_ceil(1000) + 60) => held = held.max(app.links.held_until(id)),
+            Some(e) if app.links.hold_awake(id, &r.uid, &holder, (e as u64).div_ceil(1000) + 60) => held = held.max(app.links.held_until(id)),
             Some(_) => {}
-            None => app.links.release_awake(id, TIMER_HOLD),
+            None => app.links.release_awake(id, &holder),
         }
     }
     held
@@ -809,9 +814,10 @@ fn keep_awake_for_timers(app: &S, r: &Runner) -> u64 {
 
 /// Lets go of every tablet of the account held for a timer: Paprika turned off.
 fn release_timer_holds(app: &S, uid: &str) {
+    let holder = timer_holder(uid);
     for d in app.db.devices(uid).unwrap_or_default() {
         if let Some(id) = d["id"].as_str() {
-            app.links.release_awake(id, TIMER_HOLD);
+            app.links.release_awake(id, &holder);
         }
     }
 }

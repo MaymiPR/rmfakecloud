@@ -1199,11 +1199,13 @@ async fn a_running_timer_keeps_the_account_s_linked_tablets_awake_until_none_run
     // no tablet linked: nothing is held and nothing fails; the app is told 0, so it says nothing
     let id = b.ok("timers/add", json!({"name": "Bake", "seconds": 600})).await["timers"][0]["id"].as_u64().unwrap();
     assert_eq!(b.ok("timers/start", json!({"id": id})).await["awake"], 0);
-    // the account's tablet, linked; another account's tablet, linked too
+    // the account's tablet, linked for it; another account's tablet, linked for that account, whose id this account
+    // has paired a device under too
     b.app.db.device_paired("cook", "RM-COOK", "reMarkable").unwrap();
     b.app.db.device_paired("someone", "RM-OTHER", "reMarkable").unwrap();
-    for d in ["RM-COOK", "RM-OTHER"] {
-        let info = crate::link::LinkInfo { address: "192.0.2.1:22".into(), linked: true, ..Default::default() };
+    b.app.db.device_paired("cook", "RM-OTHER", "reMarkable").unwrap();
+    for (d, account) in [("RM-COOK", "cook"), ("RM-OTHER", "someone")] {
+        let info = crate::link::LinkInfo { address: "192.0.2.1:22".into(), linked: true, cloud_uid: account.into(), ..Default::default() };
         std::fs::create_dir_all(b._dir.path().join("tablets").join(d)).unwrap();
         b.app.links.save(d, &info).unwrap();
     }
@@ -1211,7 +1213,7 @@ async fn a_running_timer_keeps_the_account_s_linked_tablets_awake_until_none_run
     let t = now();
     assert!((t + 600..=t + 662).contains(&held), "until the timer ends and a minute more: {held} at {t}");
     assert_eq!(b.app.links.held_until("RM-COOK"), held);
-    assert_eq!(b.app.links.held_until("RM-OTHER"), 0, "only the tablets of the timer's own account");
+    assert_eq!(b.app.links.held_until("RM-OTHER"), 0, "only a tablet linked for the timer's own account, not one under its id");
     assert_eq!(b.app.links.keep_awake_state("RM-COOK")["on"], false, "the tablet's own switch stays as it was");
     assert_eq!(b.get("state").await.1["timers"]["awake"], held);
     // paused: let go at once; started again and removed: let go at once

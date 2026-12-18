@@ -1649,8 +1649,9 @@ pub struct Links {
     pub(crate) downloads: Mutex<std::collections::HashMap<String, (PathBuf, tokio::task::AbortHandle)>>,
     /// the tablets kept awake now, by device (see [`awake`])
     pub(crate) keepers: std::sync::Mutex<std::collections::HashMap<String, awake::Keeper>>,
-    /// holds that keep a tablet awake for a while apart from its switch, by device, then by holder (see [`awake`])
-    pub(crate) holds: std::sync::Mutex<std::collections::HashMap<String, std::collections::HashMap<String, u64>>>,
+    /// holds that keep a tablet awake for a while apart from its switch, by device, then by holder: when each was made
+    /// and when it ends (see [`awake`])
+    pub(crate) holds: std::sync::Mutex<awake::Holds>,
     /// The free space tests pretend the data disk has, one reading after another; the last stays.
     #[cfg(test)]
     pub fake_free: std::sync::Mutex<Vec<u64>>,

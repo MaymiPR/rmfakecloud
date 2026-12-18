@@ -7,9 +7,10 @@
 //! the tablet awake again.
 //!
 //! A hold keeps a tablet awake the same way for a while, apart from its switch: a Paprika timer running holds the
-//! tablets of its account until the timer ends. Holds are counted by holder, kept only in memory (a server that stops
-//! lets go of them) and end at their own time, at most `LONGEST_HOLD` from when they are made; neither a hold nor the
-//! switch turns the other off.
+//! tablets linked for its account until the timer ends. Holds are counted by holder, kept only in memory (a server
+//! that stops lets go of them) and end at their own time, at most `LONGEST_HOLD` from when they were first made: asked
+//! again, a hold never goes past that, and one that ended starts again only after its holder let go of it. Only the
+//! account the tablet's link is for (its `cloud_uid`) may hold it. Neither a hold nor the switch turns the other off.
 
 use super::{Conn, LinkError, Links, KEEP_AWAKE_DISPATCHER};
 use std::sync::{Arc, Mutex};
@@ -28,6 +29,9 @@ const AWAKE_WITHIN: u64 = if cfg!(test) { 1 } else { 60 };
 const LONGEST_HOLD: u64 = 4 * 3600;
 /// The file in the tablet's folder that says its switch is on.
 const SWITCH: &str = "keep-awake";
+
+/// The holds on tablets, by device, then by holder: when each was first made and when it ends, in seconds since 1970.
+pub(crate) type Holds = std::collections::HashMap<String, std::collections::HashMap<String, (u64, u64)>>;
 
 /// How keeping a tablet awake goes, for its page.
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -70,7 +74,7 @@ impl Links {
     /// When the tablet's longest hold that has not ended ends, in seconds since 1970, or 0 without one.
     pub fn held_until(&self, device: &str) -> u64 {
         let t = now();
-        self.holds.lock().unwrap().get(device).and_then(|h| h.values().copied().filter(|u| *u > t).max()).unwrap_or(0)
+        self.holds.lock().unwrap().get(device).and_then(|h| h.values().map(|(_, until)| *until).filter(|u| *u > t).max()).unwrap_or(0)
     }
 
     /// Whether the tablet is to be kept awake: its switch is on, or a hold has not ended.
@@ -78,21 +82,45 @@ impl Links {
         self.keep_awake_on(device) || self.held_until(device) > 0
     }
 
-    /// `holder` keeps a linked tablet awake until `until` (seconds since 1970), at most `LONGEST_HOLD` from now; asked
-    /// again, the hold moves to the new time. False, and nothing held, for a tablet that is not linked or whose
-    /// dispatcher cannot keep it awake.
-    pub fn hold_awake(self: &Arc<Self>, device: &str, holder: &str, until: u64) -> bool {
+    /// `holder`, for `account`, keeps a linked tablet awake until `until` (seconds since 1970), at most `LONGEST_HOLD`
+    /// from when its hold was first made; asked again, the hold moves to the new time within that. False, and nothing
+    /// held, for a tablet that is not linked, whose link is not for `account`, whose dispatcher cannot keep it awake,
+    /// or whose hold by `holder` reached its limit (until `release_awake`).
+    pub fn hold_awake(self: &Arc<Self>, device: &str, account: &str, holder: &str, until: u64) -> bool {
         let Some(info) = self.info(device).filter(|i| i.linked) else { return false };
+        if account.is_empty() || info.cloud_uid != account {
+            return false;
+        }
         if info.dispatcher != 0 && info.dispatcher < KEEP_AWAKE_DISPATCHER {
             return false;
         }
-        let until = until.min(now() + LONGEST_HOLD);
-        let before = self.holds.lock().unwrap().entry(device.to_string()).or_default().insert(holder.to_string(), until);
-        if before.is_none() {
+        let t = now();
+        let (made, until) = {
+            let mut holds = self.holds.lock().unwrap();
+            let mine = holds.entry(device.to_string()).or_default();
+            let made = mine.get(holder).map(|(made, _)| *made);
+            let first = made.unwrap_or(t);
+            let until = until.min(first + LONGEST_HOLD);
+            mine.insert(holder.to_string(), (first, until));
+            (made, until)
+        };
+        if made.is_none() {
             tracing::info!(target: "audit", "tablet link: device {device}: kept awake by {holder}");
+        }
+        if until <= t {
+            return false;
         }
         self.start_keeper(device);
         true
+    }
+
+    /// Makes `holder`'s hold on the tablet as if it was made `secs` earlier: the limit, without waiting four hours.
+    #[cfg(test)]
+    pub(crate) fn age_hold(&self, device: &str, holder: &str, secs: u64) {
+        if let Some((made, until)) = self.holds.lock().unwrap().get_mut(device).and_then(|h| h.get_mut(holder)) {
+            *made -= secs;
+            *until = (*until).min(*made + LONGEST_HOLD);
+        }
     }
 
     /// `holder` lets go of the tablet; with no hold left and the switch off, the tablet is no longer kept awake, at once.

@@ -388,8 +388,10 @@ not ask for its passcode. The switch has no time limit: it stays on until it is 
 the server.
 
 A running Paprika timer keeps the tablets of its own account awake the same way, apart from the switch, which stays as
-it is: a hold from when the timer starts until it ends and a minute more, at most 4 hours. Pausing or removing the last
-running timer, or disconnecting Paprika, lets go at once. Holds are kept only in memory, so a server that starts
+it is: a hold from when the timer starts until it ends and a minute more. A tablet is held only when its link is for
+that account (the account its Home cloud page is set up for), never because a device of the account has its id. A hold
+lasts at most 4 hours from when it began, however often the app asks again; after that it begins again only once it
+was let go. Pausing or removing the last running timer, or disconnecting Paprika, lets go at once. Holds are kept only in memory, so a server that starts
 again has none until the app on the tablet asks again. While one holds, **Tools** shows a line under **Keep awake**:
 "Kept awake by a Paprika timer until" the time it ends. A tablet that is not linked, or not reachable, is not held, and
 nothing fails.
