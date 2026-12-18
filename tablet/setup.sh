@@ -124,7 +124,12 @@ fi
 
 say ""
 say "2. The cloud proxy: reMarkable's cloud names in /etc/hosts and its certificate authority in the trust store"
-if [ ! -x "$PROXY/install.sh" ]; then
+if [ -x "$PROXY/rmfakecloud-proxy" ] && [ -f "$PROXY/proxy.yml" ]; then
+    # rmfakecloud-proxy-rs took the Go proxy's place: its own commands look after it, and the Go installer never goes
+    # over it
+    say "   rmfakecloud-proxy-rs is installed: the Go installer is not run over it. After a software update run"
+    say "   $PROXY/rmfakecloud-proxy repair; to point it at another server, $PROXY/rmfakecloud-proxy setcloud URL."
+elif [ ! -x "$PROXY/install.sh" ]; then
     say "   $PROXY/install.sh is not there. Install rmfakecloud-proxy first, as docs/remarkable/setup.md says, then run"
     say "   this again."
 else
