@@ -11,6 +11,10 @@ own host names, addresses, tokens and documents.
 
 Fixes go into `main` and the next release; only the newest image is supported.
 
+After a report: an answer within 7 days, and a fix or a plan within 30. A fix is released before its details are
+made public; the advisory then names the fixed version and credits the reporter, if they want that. How a fix is
+made is in [CONTRIBUTING.md](CONTRIBUTING.md#security-fixes).
+
 The image is `ghcr.io/maymipr/rmfakecloud-rs`, and each published image carries a GitHub build provenance attestation:
 `gh attestation verify oci://ghcr.io/maymipr/rmfakecloud-rs:latest --repo MaymiPR/rmfakecloud-rs`. No other image and no
 other download location is the project's.
