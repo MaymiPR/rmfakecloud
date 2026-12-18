@@ -94,9 +94,6 @@ pub struct Queued {
 /// The most names one action takes, and the most times a queued action waits again for the start guard.
 pub const MOST_NAMES: usize = 16;
 const QUEUE_TRIES: u32 = 3;
-/// The dispatcher that removes several packages as one Vellum action (`vellum-del a,b,c`).
-const JOINED_REMOVALS: u32 = 65;
-
 /// Whether a joined removal was refused before anything ran because the link or the tablet takes one name at a time.
 fn one_at_a_time(e: &LinkError) -> bool {
     matches!(e, LinkError::Outdated) || matches!(e, LinkError::Refused(m) if m == "not a Vellum action of the link")
@@ -129,16 +126,12 @@ impl Manager {
     }
 
     /// The link's Vellum actions, through the tablet link (dispatcher 22). Several removals as one action need
-    /// dispatcher [`JOINED_REMOVALS`]: below it the answer is [`LinkError::Outdated`] and nothing runs.
+    /// dispatcher [`crate::link::VELLUM_MANY_DISPATCHER`]: below it the link answers [`LinkError::Outdated`] and
+    /// nothing runs.
     pub fn link_runner(links: Arc<crate::link::Links>) -> Runner {
         Arc::new(move |device, action, arg| {
             let links = links.clone();
-            Box::pin(async move {
-                if action == tablet::DEL && arg.contains(',') && links.info(&device).map_or(0, |i| i.dispatcher) < JOINED_REMOVALS {
-                    return Err(LinkError::Outdated);
-                }
-                links.vellum(&device, action, &arg).await
-            })
+            Box::pin(async move { links.vellum(&device, action, &arg).await })
         })
     }
 
