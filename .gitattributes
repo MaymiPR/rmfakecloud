@@ -9,3 +9,6 @@
 *.rmdoc binary
 *.woff2 binary
 *.ttf binary
+
+# Blobs named by their bytes: stored exactly as they are
+tests/fixtures/blobs/** binary

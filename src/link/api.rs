@@ -308,12 +308,17 @@ struct LinkForm {
 /// Whether the password reaches the server privately: over HTTPS, or from a private network (the LAN, or a VPN
 /// such as Tailscale).
 fn private_origin(app: &S, addr: &SocketAddr, headers: &HeaderMap) -> bool {
-    let forwarded_https = app.cfg.trust_proxy
-        && headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).is_some_and(|p| p.split(',').next().map(str::trim) == Some("https"));
-    if app.cfg.tls_cert.is_some() || forwarded_https {
+    if app.cfg.tls_cert.is_some() || forwarded_https(&app.cfg, addr, headers) {
         return true;
     }
     crate::api::ui::client_ip(app, addr, headers).parse::<IpAddr>().is_ok_and(private)
+}
+
+/// Whether a proxy in front says the page came over HTTPS: only a proxy this server trusts (`RM_TRUSTED_PROXIES`)
+/// is believed, as anyone else can send the header.
+fn forwarded_https(cfg: &crate::config::Config, addr: &SocketAddr, headers: &HeaderMap) -> bool {
+    cfg.is_trusted_proxy(addr.ip())
+        && headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).is_some_and(|p| p.split(',').next().map(str::trim) == Some("https"))
 }
 
 /// Links with the root password, used once. The body is read here, not by the usual JSON reader, so no parse error
@@ -973,6 +978,23 @@ mod tests {
         i.version = "3.30.0.1".into();
         assert_eq!(info_json("RM03B0000000000", &i)["fits"].as_bool(), Some(false), "the patches are not for this software");
         assert_eq!((v["templatesFetched"].as_bool(), v["fontsFetched"].as_bool()), (Some(true), Some(false)));
+    }
+
+    #[test]
+    fn only_a_trusted_proxy_says_the_page_came_over_https() {
+        let mut cfg = crate::config::Config::for_tests();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-proto", "https".parse().unwrap());
+        let proxy: SocketAddr = "192.0.2.10:40000".parse().unwrap();
+        let other: SocketAddr = "198.51.100.7:40000".parse().unwrap();
+        assert!(!forwarded_https(&cfg, &proxy, &headers), "no proxy trusted");
+        cfg.trust_proxy = true;
+        assert!(!forwarded_https(&cfg, &proxy, &headers), "trust on, but this proxy is not listed");
+        cfg.trusted_proxies = vec![("192.0.2.0".parse().unwrap(), 24)];
+        assert!(forwarded_https(&cfg, &proxy, &headers));
+        assert!(!forwarded_https(&cfg, &other, &headers), "a client that sends the header itself");
+        headers.insert("x-forwarded-proto", "http".parse().unwrap());
+        assert!(!forwarded_https(&cfg, &proxy, &headers));
     }
 
     #[test]

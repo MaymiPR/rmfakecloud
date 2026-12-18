@@ -9,6 +9,7 @@ import { toast, reason } from "../ui/toast";
 import { useLiveReload } from "../ui/live";
 import { ago, fullDate, size } from "../ui/time";
 import Reader from "./documents/Reader";
+import HeldLibrary from "./documents/HeldLibrary";
 import { DownloadDialog, MoveDialog, NameDialog, ShareDialog } from "./documents/dialogs";
 import { guardTouch, pressRow } from "./documents/drag";
 
@@ -448,6 +449,7 @@ export default function Documents() {
           onChange={(e) => { upload(Array.from(e.target.files)); e.target.value = ""; }} />
       </div>
 
+      <HeldLibrary onChanged={load} />
       {busy && <div className="notice"><span className="spinner" /> {busy}</div>}
 
       {rows.length === 0 && textDocs.length > 0 ? null : rows.length === 0 ? (
