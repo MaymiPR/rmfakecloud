@@ -114,7 +114,11 @@ asks as little as it can:
 - A login Paprika refuses is not tried again until it is entered again or **Check now** is chosen.
 
 A change made on the reMarkable shows there at once and is kept on the server until Paprika has taken it, also
-through a restart of the server.
+through a restart of the server. Just before sending, the server reads the list from Paprika again and changes only
+the fields changed on the reMarkable, so a rename on a phone meanwhile is kept. A change is dropped when Paprika
+changed the same field or deleted the item since, or, for a change kept through a restart, when Paprika changed the
+item at all. Sending that keeps failing is tried again later and later; after about four hours the changes are
+dropped and the Paprika page says so.
 
 ### Recipes
 

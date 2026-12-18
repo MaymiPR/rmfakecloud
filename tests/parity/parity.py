@@ -236,7 +236,8 @@ def scenario(base, log):
     s.note("web token lifetime h", round((claims["exp"] - time.time()) / 3600))
     cookie = h.get("set-cookie", "")
     s.note("cookie attrs", sorted(a.strip().split("=")[0].lower() for a in cookie.split(";")[1:]))
-    W = {"Cookie": cookie.split(";")[0]}
+    # the web ui marks its changes as its own (Go ignores the header)
+    W = {"Cookie": cookie.split(";")[0], "X-RM-Request": "parity"}
     WB = {"Authorization": "Bearer " + web}
     s.req("head ui", "HEAD", "/ui/api/", headers=W)
     s.req("head ui bearer", "HEAD", "/ui/api/", headers=WB)

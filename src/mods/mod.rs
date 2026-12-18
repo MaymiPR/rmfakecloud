@@ -679,9 +679,19 @@ async fn plan(State(app): State<S>, admin: Admin, Path((device, verb, name)): Pa
     }
 }
 
-async fn act(State(app): State<S>, admin: Admin, Path((device, verb, name)): Path<(String, String, String)>) -> Response {
+#[derive(serde::Deserialize, Default)]
+struct Confirmed {
+    #[serde(default)]
+    confirmed: String,
+}
+
+/// POST ?confirmed=<verb>: a package action runs only as the press the owner confirmed on its page.
+async fn act(State(app): State<S>, admin: Admin, Path((device, verb, name)): Path<(String, String, String)>, axum::extract::Query(q): axum::extract::Query<Confirmed>) -> Response {
     if let Err(r) = own(&app, &admin, &device) {
         return r;
+    }
+    if q.confirmed != verb {
+        return refuse(StatusCode::BAD_REQUEST, format!("{verb} changes the tablet and runs only once confirmed on its page"));
     }
     let what = format!("{verb} {name}");
     match app.mods.act(&device, &verb, &name).await {
