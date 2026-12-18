@@ -24,6 +24,8 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
 
 ### New
 
+- **A library held back** shows on the documents page: when a device sends a library with far fewer documents, the
+  page asks **Take** or **Keep**, with the numbers, and **Take** asks once more before anything changes.
 - **Settings** on a tablet's page, under **Tools**: the tablet's own settings, changed one at a time, or all put
   back from one of the copies kept before each change. Tokens, passwords and e-mail addresses stay hidden.
 - **Backups** on a tablet's page, under **Tools**: its documents and settings kept on this server with one press,

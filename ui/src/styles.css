@@ -285,6 +285,20 @@ input[type="radio"] {
   margin-bottom: 0.9rem;
 }
 
+/* the held library: its question, then the two answers at the right */
+.notice.held-library {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.notice.held-library .actions {
+  margin-left: auto;
+  display: flex;
+  gap: 0.4rem;
+}
+
 .setup {
   padding: 0.8rem;
   border-radius: var(--radius);
