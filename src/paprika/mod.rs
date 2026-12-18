@@ -364,9 +364,13 @@ impl Runner {
     /// from Paprika again first, and only the fields changed here are written over its fresh copy (`Core::merge`).
     async fn flush(&self) -> Result<(), Error> {
         let _net = self.net.lock().await;
-        let (groceries, pantry) = self.core.lock().unwrap().take_pending();
+        // a new list goes first, so the items on it find it
+        let queued_now: Vec<(&'static str, Vec<Value>)> = {
+            let core = self.core.lock().unwrap();
+            ["grocery_lists", "groceries", "pantry"].into_iter().map(|part| (part, core.pending_of(part))).collect()
+        };
         let mut sent_any = false;
-        for (part, queued) in [("groceries", groceries), ("pantry", pantry)] {
+        for (part, queued) in queued_now {
             if queued.is_empty() {
                 continue;
             }
@@ -378,10 +382,10 @@ impl Runner {
                 self.publish(&mut core);
             }
             if !merged.send.is_empty() {
-                if part == "pantry" {
-                    self.client.save_pantry(&merged.send).await?;
-                } else {
-                    self.client.save_groceries(&merged.send).await?;
+                match part {
+                    "pantry" => self.client.save_pantry(&merged.send).await?,
+                    "grocery_lists" => self.client.save_grocery_lists(&merged.send).await?,
+                    _ => self.client.save_groceries(&merged.send).await?,
                 }
                 self.core.lock().unwrap().sent(part, &merged.send);
                 sent_any = true;
@@ -696,10 +700,13 @@ impl Runner {
                 let chosen: BTreeSet<usize> = body["items"].as_array().ok_or_else(|| refuse(StatusCode::BAD_REQUEST, "\"items\" is missing"))?.iter().filter_map(|v| v.as_u64()).map(|v| v as usize).collect();
                 let (name, lines) = self.library.lock().unwrap().grocery_lines(uid, factor, units).ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no such recipe"))?;
                 let mut core = self.lists()?;
-                let list = list_of(&core, body, "list")?.to_string();
+                // "newList": a list named after the recipe, made when there is none, instead of a chosen one
+                let list = if body["newList"] == true { core.list_named(&cut(&name, 120)) } else { list_of(&core, body, "list")?.to_string() };
                 let picked: Vec<(String, String)> = lines.into_iter().filter(|(i, ..)| chosen.contains(i)).map(|(_, line, ing)| (cut(&line, 120), ing)).collect();
                 let summary = core.add_lines(&list, &picked, (&name, uid));
-                Ok(self.done(&mut core, &summary))
+                let mut v = self.done(&mut core, &summary);
+                v["list"] = list.into();
+                Ok(v)
             }
             "add" => {
                 let mut core = self.lists()?;

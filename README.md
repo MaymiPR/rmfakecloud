@@ -252,7 +252,8 @@ image itself; the tablet's own updater checks reMarkable's signature before it i
 **What you do.** Set a long random `JWT_SECRET_KEY` (`openssl rand -base64 48`) and keep it, or keep the
 `jwt.key` the server made with the data folder. Keep the server on your home network or a
 tailnet, behind an HTTPS reverse proxy. Keep `.env` and the data folder readable by their owner only, and back the
-data folder up. Link a tablet over USB the first time.
+data folder up. Link a tablet over USB or Tailscale the first time; on the home network, compare the fingerprint under
+**Manage** with the one `ssh` shows over USB.
 
 A way to reach another account's documents or a file outside the data folder is a security bug: please report it
 privately, as [SECURITY.md](SECURITY.md) describes, not in a public issue.
