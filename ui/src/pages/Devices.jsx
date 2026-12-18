@@ -442,6 +442,10 @@ const linkMark = (link) => ({
   error: ["bad", "Error", ""],
 }[link.reach] || ["unknown", "Reading", ""]);
 
+// A piece the owner's Rust tool does on the tablet: shown at its own version, never replaced with the original from
+// here; after an OS update its own repair command puts its system files back.
+const rustTool = (piece, repair) => !piece?.tool ? "" : `By ${piece.tool}.${piece.repair ? ` An OS update took its system files: run ${repair} on the tablet.` : ""}`;
+
 const asSummary = (rows) => rows.map((r) => [r.tone, r.word, r.name, r.brief]);
 
 // After a software update the patches may not fit: the link's actions wait for a server made for that software.
@@ -751,7 +755,8 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
             config={configs.homecloud} onRepair={link.current ? () => repair("homecloud", "the Home cloud page") : undefined}
             onRun={link.current && (link.tested !== false || link.anyway) ? installPatches : undefined} />
           <PieceRow name="Cloud proxy" piece={link.pieces?.proxy} desc="Set it up again after a software update." button="Re-apply" busy={busy}
-            current="Re-apply" onRun={link.current ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
+            current="Re-apply" extra={rustTool(link.pieces?.proxy, "rmfakecloud-proxy repair")}
+            onRun={link.current && !link.pieces?.proxy?.tool ? (r) => reapplyProxy(device.id, r, onLinks) : undefined} />
         </Group>
         {clients.map((c) => (
           <Group key={c.client} heading={c.group}>
@@ -775,7 +780,8 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged }) {
             onRemove={link.current && link.pieces.converter.state !== "none" ? removeConverter : undefined} />
         )}
         <PieceRow name="Triple-tap" piece={link.pieces?.tripletap} desc="Triple-press the power button to bring the mods back." button="Install triple-tap" busy={busy}
-          onRun={link.current ? installTripletap : undefined} />
+          extra={rustTool(link.pieces?.tripletap, "xovi-tripletap repair")}
+          onRun={link.current && !link.pieces?.tripletap?.tool ? installTripletap : undefined} />
       </Group>
     ),
     os: (

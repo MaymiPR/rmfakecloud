@@ -617,6 +617,19 @@ with sync_playwright() as p:
     page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
     check("Reinstall the patches?" in asked and not any(m == "POST" for m, u in patch_calls), "Reinstall patches asks first, and runs nothing when declined")
     page.unroute("**/actions/install-patches*")
+    # the owner's Rust tools in their place: installed at their own version, with no Re-apply, Update or Install that
+    # would put the Go proxy or the shell triple-tap over them
+    original = dict(mine["pieces"])
+    mine["pieces"].update({"proxy": {"state": "current", "installed": "1.0.0", "pinned": "1.0.0", "tool": "rmfakecloud-proxy-rs"},
+                           "tripletap": {"state": "current", "installed": "1.0.0", "pinned": "1.0.0", "tool": "xovi-tripletap-rs", "repair": True}})
+    proxyrow = folder("Cloud").locator(".ob-row", has_text="Cloud proxy")
+    page.get_by_text("By rmfakecloud-proxy-rs.").wait_for(timeout=15000)
+    check(proxyrow.get_by_role("button").count() == 0 and "Version 1.0.0." in proxyrow.text_content(), "the Rust proxy shows its own version and no button that would replace it")
+    taprow = folder("Interface").locator(".ob-row", has_text="Triple-tap")
+    page.get_by_text("By xovi-tripletap-rs.").wait_for(timeout=15000)
+    check(taprow.get_by_role("button").count() == 0 and "Version 1.0.0." in taprow.text_content() and "run xovi-tripletap repair on the tablet" in taprow.text_content(),
+          "the Rust triple-tap shows its own version, no button, and says when it wants its repair")
+    mine["pieces"] = original
     # each client's config.qml, checked against the token the server keeps, in the group it belongs to
     mine["configs"] = {"homecloud": {"state": "ok"}, "rmobsidian": {"state": "ok"}, "rmpaprika": {"state": "refused"}}
     cloud = folder("Cloud")
