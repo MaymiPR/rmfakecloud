@@ -51,6 +51,8 @@ struct State {
     /// the sha256 of the proxy's installer on the tablet, and whether one was written
     installer: String,
     installer_written: bool,
+    /// the secret a pasted command left on the tablet, which `proof` gives back once as its sha256
+    proof: Option<String>,
 }
 
 #[derive(Clone)]
@@ -101,6 +103,10 @@ impl Tablet {
     fn answer_text(&mut self, command: &str, input: &[u8]) -> (u32, String, String) {
         if self.by_key && !self.unforced {
             return match command {
+                "proof" => match self.state.lock().unwrap().proof.take() {
+                    Some(p) => (0, format!("homecloud-link proof {}\n", super::proxy::sha256(format!("{p}\n").as_bytes())), String::new()),
+                    None => (0, "homecloud-link proof none\n".into(), String::new()),
+                },
                 "status" => {
                     let version = self.state.lock().unwrap().version.clone().unwrap_or_else(|| "3.29.1.0".into());
                     (0, format!("homecloud-link ok {version} {} reMarkable Chiappa\n", self.dispatcher), String::new())
@@ -530,8 +536,47 @@ async fn the_password_is_never_logged() {
     assert!(logged.contains("after the refusal"), "the log is captured");
     assert!(!logged.contains(typed) && !e.to_string().contains(typed), "{logged}");
     assert!(!format!("{e:?}").contains(typed));
-    let paste = paste_command(DEVICE, &links.key_line(DEVICE).unwrap());
+    let proof = links.info(DEVICE).unwrap().proof;
+    let paste = paste_command(DEVICE, &links.key_line(DEVICE).unwrap(), &proof);
     assert!(paste.contains("HOMECLOUD_LINK") && !paste.contains(typed));
+    assert!(proof.len() == 64 && paste.contains(&format!("echo '{proof}' > /home/root/.homecloud/link-proof")), "{paste}");
+}
+
+#[tokio::test]
+async fn a_tablet_proves_itself_before_its_key_is_trusted() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    // the root password is used over USB only: at a Wi-Fi address it is refused before anything is sent
+    links.probe(DEVICE, &address).await.unwrap();
+    let mut info = links.info(DEVICE).unwrap();
+    info.address = "192.0.2.10".into();
+    links.save(DEVICE, &info).unwrap();
+    assert!(matches!(links.link(DEVICE, Secret::new(PASSWORD)).await, Err(LinkError::Refused(e)) if e.contains("USB")));
+    assert!(state.lock().unwrap().ran.is_empty(), "nothing reached the tablet");
+    assert!(super::over_usb("10.11.99.1") && super::over_usb(" 10.11.99.1:22 ") && !super::over_usb("192.168.1.2") && !super::over_usb("10.11.99.10"));
+    // the paste command's way: an answer without the command's secret (another machine at the address) links
+    // nothing and forgets the key that answered
+    links.probe(DEVICE, &address).await.unwrap();
+    let key = links.key(DEVICE).unwrap().public_key().clone();
+    state.lock().unwrap().keys.push(key);
+    state.lock().unwrap().proof = Some("0".repeat(64));
+    assert!(matches!(links.check(DEVICE).await, Err(LinkError::Refused(e)) if e.contains("secret")));
+    let after = links.info(DEVICE).unwrap();
+    assert!(!after.linked && after.host_key.is_empty() && after.proof.is_empty(), "nothing pinned");
+    assert!(links.check(DEVICE).await.is_err(), "and nothing to reach without connecting again");
+    // no secret at all is no proof either
+    links.probe(DEVICE, &address).await.unwrap();
+    state.lock().unwrap().proof = None;
+    assert!(matches!(links.check(DEVICE).await, Err(LinkError::Refused(_))));
+    // the tablet the command ran on gives back its secret: then, and only then, the key is trusted
+    links.probe(DEVICE, &address).await.unwrap();
+    let proof = links.info(DEVICE).unwrap().proof;
+    state.lock().unwrap().proof = Some(proof);
+    let linked = links.check(DEVICE).await.unwrap();
+    assert!(linked.linked && linked.proven && linked.proof.is_empty() && !linked.host_key.is_empty());
+    // once linked, no proof is asked again
+    assert!(links.check(DEVICE).await.unwrap().linked);
 }
 
 struct Writer(Arc<Mutex<Vec<u8>>>);
@@ -2682,17 +2727,26 @@ async fn the_os_tools_go_through_the_link_and_name_the_image_they_take() {
     let upload = data.path().join("image");
     let name = "remarkable-production-image-3.30.0.1-chiappa-public.swu";
     std::fs::write(&upload, b"made up image").unwrap();
-    assert!(matches!(links.os_install_start(DEVICE, "image.swu", upload.clone()), Err(LinkError::Refused(_))));
+    assert!(matches!(links.os_install_start(DEVICE, "image.swu", upload.clone(), false), Err(LinkError::Refused(_))));
     assert!(!upload.exists(), "a refused upload is not kept");
     // an image is read before it is sent: it starts with a sw-description that gives the version its name says
     std::fs::write(&upload, b"made up image").unwrap();
-    assert!(matches!(links.os_install_start(DEVICE, name, upload.clone()), Err(LinkError::Refused(e)) if e.contains("sw-description")));
+    assert!(matches!(links.os_install_start(DEVICE, name, upload.clone(), false), Err(LinkError::Refused(e)) if e.contains("sw-description")));
     std::fs::write(&upload, swu("software = { version = \"3.29.1.0\"; hardware-compatibility: [ \"1.0\" ]; };")).unwrap();
-    assert!(matches!(links.os_install_start(DEVICE, name, upload.clone()), Err(LinkError::Refused(e)) if e.contains("not 3.30.0.1")));
+    assert!(matches!(links.os_install_start(DEVICE, name, upload.clone(), false), Err(LinkError::Refused(e)) if e.contains("not 3.30.0.1")));
     assert!(!upload.exists());
     let image = swu("software =\n{\n    version = \"3.30.0.1\";\n    chiappa = {\n        hardware-compatibility: [ \"1.0\", \"#RE:^2\\.[0-9]$\" ];\n    };\n};\n");
     std::fs::write(&upload, &image).unwrap();
-    assert_eq!(links.os_install_start(DEVICE, name, upload.clone()).unwrap(), "3.30.0.1");
+    // an image older than the running 3.29.1.0 only with the downgrade confirmed on its own
+    let old_name = "remarkable-production-image-3.29.0.9-chiappa-public.swu";
+    std::fs::write(&upload, swu("software =\n{\n    version = \"3.29.0.9\";\n    chiappa = {\n        hardware-compatibility: [ \"1.0\" ];\n    };\n};\n")).unwrap();
+    assert!(matches!(links.os_install_start(DEVICE, old_name, upload.clone(), false), Err(LinkError::Refused(e)) if e.contains("older than 3.29.1.0")));
+    assert!(!upload.exists());
+    for (a, b, is) in [("3.29.0.9", "3.29.1.0", true), ("3.29.1.0", "3.29.1.0", false), ("3.30.0.1", "3.29.1.0", false), ("3.9.0.0", "3.10.0.0", true), ("x", "3.29.1.0", false), ("3.29.0.9", "", false)] {
+        assert_eq!(super::os::older(a, b), is, "{a} {b}");
+    }
+    std::fs::write(&upload, &image).unwrap();
+    assert_eq!(links.os_install_start(DEVICE, name, upload.clone(), false).unwrap(), "3.30.0.1");
     for _ in 0..100 {
         if links.os_state(DEVICE).await.ok().and_then(|s| s["job"]["ended"].as_str().map(str::to_string)).is_some_and(|e| !e.is_empty()) {
             break;

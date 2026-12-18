@@ -140,8 +140,13 @@ async fn new_device(State(app): State<S>, body: Bytes) -> Response {
         return status(StatusCode::BAD_REQUEST);
     };
     tracing::info!("pairing device {} ({}) for {uid}", req.device_id, req.device_desc);
-    // a tablet set up by the link's Pair: its link is this device's now
-    app.links.paired(&req.code.to_lowercase(), &req.device_id);
+    // a tablet set up by the link's Pair: its link is this device's now, unless the id is another account's device,
+    // whose link stays as it is
+    if let Some(other) = device_of_another(&app, &uid, &req.device_id) {
+        tracing::warn!("pairing: the device id {} is a device of the account {other}: its tablet link is left as it is", req.device_id);
+    } else {
+        app.links.paired(&req.code.to_lowercase(), &req.device_id);
+    }
     let iat = app.st.get_user(&uid).map(|u| u.device_token_iat(&req.device_id)).unwrap_or_else(|_| Utc::now().timestamp());
     if let Err(e) = app.db.device_paired(&uid, &req.device_id, &req.device_desc) {
         tracing::error!("cannot record device: {e}");
@@ -152,6 +157,15 @@ async fn new_device(State(app): State<S>, body: Bytes) -> Response {
         Ok(t) => t.into_response(),
         Err(e) => err500(e),
     }
+}
+
+/// The account other than `uid` that the device `device` belongs to: the account its tablet link's cloud token is for,
+/// or one that has paired it.
+fn device_of_another(app: &S, uid: &str, device: &str) -> Option<String> {
+    if let Some(owner) = app.links.info(device).map(|i| i.cloud_uid).filter(|o| !o.is_empty() && o != uid) {
+        return Some(owner);
+    }
+    app.st.get_users().ok()?.into_iter().map(|u| u.id).filter(|o| o != uid).find(|o| app.db.devices(o).is_ok_and(|ds| ds.iter().any(|d| d["id"] == device)))
 }
 
 fn device_claims(app: &S, headers: &HeaderMap) -> Option<DeviceClaims> {
@@ -180,8 +194,10 @@ async fn delete_device(State(app): State<S>, headers: HeaderMap) -> StatusCode {
         tracing::error!("device delete: cannot save user {uid}: {e}");
         return StatusCode::INTERNAL_SERVER_ERROR;
     }
-    let _ = app.db.remove_device(uid, &c.device_id);
-    app.links.drop_cloud_token(&c.device_id);
+    // the tablet's Home cloud token goes only with a device of this account
+    if app.db.remove_device(uid, &c.device_id).unwrap_or(false) || app.links.info(&c.device_id).is_some_and(|i| i.cloud_uid == uid) {
+        app.links.drop_cloud_token(&c.device_id);
+    }
     app.events.publish(uid, "device.unpaired", json!({ "device": c.device_id }));
     tracing::info!("Logging out: {}, revoked device token for device: {}", c.user_id, c.device_id);
     StatusCode::NO_CONTENT
@@ -542,10 +558,28 @@ fn is_blob_err(e: &anyhow::Error, f: impl Fn(&BlobError) -> bool) -> bool {
     e.downcast_ref::<BlobError>().map(f).unwrap_or(false)
 }
 
+/// A device's new root must name a stored root index; one that takes away every document, or nearly all, is held
+/// for the owner and answered as a generation mismatch (412), which the tablet already meets and answers by syncing
+/// again from the server's root.
+fn check_device_root(app: &S, uid: &str, hash: &str) -> Result<(), Response> {
+    app.st.check_device_root(uid, hash).map_err(|e| {
+        if is_blob_err(&e, |b| matches!(b, BlobError::Held { .. })) {
+            app.events.publish(uid, "root.held", json!({}));
+            status(StatusCode::PRECONDITION_FAILED)
+        } else {
+            tracing::warn!("a device of {uid} sent a root that is refused: {e}");
+            bad_req(e)
+        }
+    })
+}
+
 async fn sync_update_root_v3(State(app): State<S>, d: Device, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<SyncRootRequest>(&body) else { return status(StatusCode::BAD_REQUEST) };
     let stored = {
         let _w = app.hub.writing(&d.uid);
+        if let Err(r) = check_device_root(&app, &d.uid, &req.hash) {
+            return r;
+        }
         app.st.store_root(&d.uid, req.hash.as_bytes(), req.generation)
     };
     match stored {
@@ -659,7 +693,8 @@ async fn store_upload(app: &S, uid: &str, blob_id: &str, headers: &HeaderMap, bo
     let _w = app.hub.writing(uid);
     if blob_id == ROOT_BLOB {
         let bytes = axum::body::to_bytes(body, 4096).await.map_err(|_| status(StatusCode::BAD_REQUEST))?;
-        return app.st.store_root(uid, &bytes, generation).map_err(|e| {
+        check_device_root(app, uid, String::from_utf8_lossy(&bytes).trim())?;
+        return app.st.store_root(uid, String::from_utf8_lossy(&bytes).trim().as_bytes(), generation).map_err(|e| {
             if is_blob_err(&e, |b| matches!(b, BlobError::WrongGeneration(_))) {
                 status(StatusCode::PRECONDITION_FAILED)
             } else {
@@ -1287,7 +1322,7 @@ async fn integration_message(State(app): State<S>, d: Device, Path(integration):
     tracing::info!("the reMarkable shared a page to the {} integration with the fields: {}; data keys: {}", cfg.provider, seen.join(", "), if keys.is_empty() { "none".to_string() } else { keys.join(", ") });
     let Some(attachment) = attachment else { return bad_req("no attachment") };
     // the screenshot is forwarded as png, whatever (decodable) image the tablet sent
-    let png = match image::load_from_memory(&attachment) {
+    let png = match decode_page(&attachment) {
         Ok(img) => {
             let mut out = std::io::Cursor::new(Vec::new());
             if img.write_to(&mut out, image::ImageFormat::Png).is_err() {
@@ -1307,6 +1342,21 @@ async fn integration_message(State(app): State<S>, d: Device, Path(integration):
             bad_req("unable to send the message")
         }
     }
+}
+
+/// The largest side of a page image the tablet shares; its screens are under 2200 pixels.
+const PAGE_SIDE: u32 = 8192;
+
+/// A page image the tablet shared, decoded within limits: a file that says it is larger, or needs more memory, is
+/// refused before anything is allocated for it.
+fn decode_page(data: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(PAGE_SIDE);
+    limits.max_image_height = Some(PAGE_SIDE);
+    limits.max_alloc = Some(PAGE_SIDE as u64 * PAGE_SIDE as u64 * 4);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()?;
+    reader.limits(limits);
+    reader.decode()
 }
 
 async fn integration_calendar(State(app): State<S>, d: Device, Path(integration): Path<String>) -> Response {
@@ -1430,6 +1480,63 @@ mod tests {
         assert_eq!(missing_blobs(&st, "u", &req.files), ["cd".repeat(32), "../x".to_string()]);
         let none: CheckFiles = serde_json::from_str(r#"{"files":null}"#).unwrap();
         assert!(missing_blobs(&st, "u", &none.files).is_empty());
+    }
+
+    /// A pairing that names a device of another account pairs, but leaves that device's tablet link as it is.
+    #[tokio::test]
+    async fn a_pairing_leaves_another_account_s_link_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        for id in ["alice", "bob"] {
+            app.st.update_user(&crate::user::User::new(id, "CHANGE_ME").unwrap()).unwrap();
+        }
+        app.db.device_paired("alice", "tablet1", "reMarkable").unwrap();
+        std::fs::create_dir_all(dir.path().join("tablets/tablet1")).unwrap();
+        app.links.save("tablet1", &crate::link::LinkInfo { host_key: "alice's".into(), ..Default::default() }).unwrap();
+        assert_eq!(device_of_another(&app, "bob", "tablet1").as_deref(), Some("alice"));
+        assert_eq!(device_of_another(&app, "alice", "tablet1"), None);
+        assert_eq!(device_of_another(&app, "bob", "tablet2"), None);
+        // bob's pairing names alice's tablet, with the code of a link made for a new tablet
+        let new = app.links.create("bob").unwrap();
+        let code = app.codes.new_code("bob");
+        let mut info = app.links.info(&new).unwrap();
+        info.pair_code = code.to_lowercase();
+        app.links.save(&new, &info).unwrap();
+        let body = Bytes::from(format!(r#"{{"code":"{code}","deviceDesc":"reMarkable","deviceID":"tablet1"}}"#));
+        assert_eq!(new_device(State(app.clone()), body).await.status(), StatusCode::OK);
+        assert_eq!(app.links.info("tablet1").unwrap().host_key, "alice's", "alice's link is still hers");
+        assert!(app.links.info(&new).is_some(), "the new link waits for its own tablet");
+    }
+
+    /// A shared page whose image says it is huge is refused without decoding it; a real page decodes.
+    #[test]
+    fn a_page_image_is_decoded_within_limits() {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut c = !0u32;
+            for &b in data {
+                c ^= b as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+                }
+            }
+            !c
+        }
+        let mut png = Vec::new();
+        image::DynamicImage::new_luma8(1404, 1872).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        assert!(decode_page(&png).is_ok());
+        // the same file with its header saying a larger size, its checksum made right again: refused by the limits,
+        // also where the decoder's own default (512 MB) would have allocated for it
+        for side in [9_000u32, 100_000] {
+            let mut huge = png.clone();
+            huge[16..20].copy_from_slice(&side.to_be_bytes());
+            huge[20..24].copy_from_slice(&side.to_be_bytes());
+            let crc = crc32(&huge[12..29]);
+            huge[29..33].copy_from_slice(&crc.to_be_bytes());
+            assert!(matches!(decode_page(&huge), Err(image::ImageError::Limits(_))), "{side}");
+        }
+        assert!(decode_page(b"not an image").is_err());
     }
 
     /// The web ui's pages under /integrations/ are pages, not the reMarkable's API: only what is under
