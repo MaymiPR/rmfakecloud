@@ -144,23 +144,40 @@ async fn sync_device(State(app): State<S>, web: Web, Path(id): Path<String>) -> 
     }
 }
 
-/// Unpairs a device from the web: its token stops working, the tablet has to pair again.
+/// Unpairs a device from the web: its device token and every user token made from it stop working, so the tablet's
+/// next request is refused and can not bring the device back; only pairing again does. A tablet this admin linked is
+/// told through the link, so it shows itself as not paired; any other shows it at its next sync. Its link and its
+/// backups stay.
 async fn remove_device(State(app): State<S>, web: Web, Path(id): Path<String>) -> Response {
     let Ok(mut user) = app.st.get_user(&web.uid) else { return status(StatusCode::UNAUTHORIZED) };
     user.revoke_device(&id);
     if let Err(e) = app.st.update_user(&user) {
         return err500(e);
     }
-    match app.db.remove_device(&web.uid, &id) {
-        Ok(removed) => {
-            // the tablet's Home cloud token goes only with a device of this account
-            if removed || app.links.info(&id).is_some_and(|i| i.cloud_uid == web.uid) {
-                app.links.drop_cloud_token(&id);
-            }
-            app.events.publish(&web.uid, "device.unpaired", json!({ "device": id }));
-            status(StatusCode::OK)
+    let removed = match app.db.remove_device(&web.uid, &id) {
+        Ok(removed) => removed,
+        Err(e) => return err500(e),
+    };
+    // the tablet's Home cloud token goes only with a device of this account
+    let linked = app.links.info(&id).filter(|i| i.linked);
+    if removed || linked.as_ref().is_some_and(|i| i.cloud_uid == web.uid) {
+        app.links.drop_cloud_token(&id);
+    }
+    app.events.publish(&web.uid, "device.unpaired", json!({ "device": id }));
+    tracing::info!(target: "audit", "device {id} of {} unpaired from the web: its tokens no longer work", web.uid);
+    // only the admin's own linked tablet is told, the link's one way to it
+    if !(web.admin && removed && linked.is_some()) {
+        return Json(json!({ "tablet": "next-sync" })).into_response();
+    }
+    match app.links.run(&id, crate::link::Action::Unpair, &crate::link::Input::default()).await {
+        Ok(_) => {
+            tracing::info!(target: "audit", "tablet link: unpair of device {id} by {}: done: the tablet shows itself as not paired", web.uid);
+            Json(json!({ "tablet": "told" })).into_response()
         }
-        Err(e) => err500(e),
+        Err(e) => {
+            tracing::info!(target: "audit", "tablet link: unpair of device {id} by {}: {e}", web.uid);
+            Json(json!({ "tablet": "not-told", "reason": e.to_string() })).into_response()
+        }
     }
 }
 
@@ -544,6 +561,62 @@ mod device_tests {
         assert_eq!(app.links.info("tablet1").unwrap().cloud_token, "CHANGE_ME", "another account's removal leaves the token");
         assert_eq!(remove_device(State(app.clone()), web("alice"), Path("tablet1".into())).await.status(), StatusCode::OK);
         assert!(app.links.info("tablet1").unwrap().cloud_token.is_empty(), "the owner's removal drops it");
+    }
+
+    /// Unpaired from the web, a tablet's user token is refused at once, and its sync brings no device back: only
+    /// pairing makes a device. A linked tablet that can not be reached is unpaired all the same, its link kept.
+    #[tokio::test]
+    async fn an_unpaired_tablet_s_old_token_brings_nothing_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        app.st.update_user(&crate::user::User::new("alice", "CHANGE_ME").unwrap()).unwrap();
+        app.db.device_paired("alice", "tablet1", "reMarkable").unwrap();
+        let token = |iat: i64| {
+            let claims = crate::auth::UserClaims {
+                profile: crate::auth::Auth0Profile { user_id: "auth0|alice".into(), ..Default::default() },
+                device_id: "tablet1".into(),
+                device_desc: "reMarkable".into(),
+                version: crate::auth::TOKEN_VERSION,
+                scopes: "sync:tortoise".into(),
+                iat,
+                ..Default::default()
+            };
+            crate::auth::sign(&claims, &app.cfg.jwt_secret_key).unwrap()
+        };
+        let old = token(chrono::Utc::now().timestamp() - 60);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = super::super::router(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        let sync = |t: String| http.get(format!("{base}/sync/v3/root")).bearer_auth(t).send();
+        assert_ne!(sync(old.clone()).await.unwrap().status(), StatusCode::UNAUTHORIZED, "paired: it syncs");
+        // the admin's own linked tablet, which does not answer: unpaired here, the page told the tablet was not
+        std::fs::create_dir_all(dir.path().join("tablets/tablet1/backups")).unwrap();
+        app.links.save("tablet1", &crate::link::LinkInfo { linked: true, address: "192.0.2.1:1".into(), ..Default::default() }).unwrap();
+        let admin = Web { uid: "alice".into(), browser_id: "b".into(), admin: true, sync15: true };
+        let answer = remove_device(State(app.clone()), admin, Path("tablet1".into())).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        let said: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(answer.into_body(), 1 << 16).await.unwrap()).unwrap();
+        assert_eq!(said["tablet"], "not-told", "{said}");
+        assert!(app.links.info("tablet1").is_some_and(|i| i.linked) && dir.path().join("tablets/tablet1/backups").is_dir(), "the link and the backups stay");
+        // the old token is refused, again and again, and the device does not come back
+        for _ in 0..2 {
+            assert_eq!(sync(old.clone()).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        }
+        assert!(app.db.devices("alice").unwrap().is_empty(), "no device appears");
+        // a token made after the unpair works, and still adds no device: only pairing does
+        let user = app.st.get_user("alice").unwrap();
+        assert_ne!(sync(token(user.device_token_iat("tablet1"))).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert!(app.db.devices("alice").unwrap().is_empty(), "a sync makes no device");
+        // not linked, or not the admin's: the page says the tablet shows it at its next sync
+        app.db.device_paired("alice", "tablet2", "reMarkable").unwrap();
+        let web = Web { uid: "alice".into(), browser_id: "b".into(), admin: false, sync15: true };
+        let answer = remove_device(State(app.clone()), web, Path("tablet2".into())).await;
+        let said: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(answer.into_body(), 1 << 16).await.unwrap()).unwrap();
+        assert_eq!(said["tablet"], "next-sync");
     }
 
     /// Sync now reaches the caller's own connected device, and that device alone.

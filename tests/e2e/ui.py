@@ -522,6 +522,32 @@ with sync_playwright() as p:
     page.get_by_role("button", name="Unpair", exact=True).wait_for(timeout=5000)
     check(page.locator(".ob-row-pair .ob-row-text").count() == 2 and page.get_by_role("button", name="Rename", exact=True).count() == 1, "Manage opens to the name, Model and Device id side by side, and Unpair: %d %d" % (page.locator(".ob-row-pair .ob-row-text").count(), page.get_by_role("button", name="Rename", exact=True).count()))
     check([t.split("\n")[0] for t in page.locator("button.ob-nav").all_inner_texts()] == [] and page.locator(".crumbs", has_text="Manage").count() == 1, "an unlinked tablet's Manage is a page of its own")
+    # Unpair: an unlinked tablet shows it at its next sync; a failure stays on the row, a success takes the row away
+    manage = page.url
+    gone = manage.split("/devices/")[1].split("/")[0]
+    unpair_row = page.locator(".state-row", has_text="Unpair")
+    check("On the tablet it will show as disconnected at its next sync." in unpair_row.inner_text(), "an unlinked tablet's Unpair says the tablet shows it at its next sync")
+    page.route("**/ui/api/devices/*", lambda r: r.fulfill(status=500, content_type="application/json", body='{"error": "the disk is full"}') if r.request.method == "DELETE" else r.fallback())
+    unpair_row.get_by_role("button", name="Unpair").click()
+    page.locator("dialog[open]").get_by_role("button", name="Unpair").click()
+    unpair_row.get_by_role("alert").wait_for(timeout=5000)
+    check("Could not unpair: the disk is full" in unpair_row.get_by_role("alert").inner_text() and unpair_row.get_by_role("button", name="Unpair").is_enabled(), "a failed Unpair says why on its row, and can be pressed again")
+    page.unroute("**/ui/api/devices/*")
+    # the device as the server lists it once unpaired: gone, and the tablet's next sync can not bring it back
+    with page.expect_response(lambda r: r.url.endswith("/ui/api/devices")) as listed:
+        page.reload()
+    kept = json.dumps([d for d in listed.value.json() if d["id"] != gone])
+    page.route("**/ui/api/devices/*", lambda r: r.fulfill(status=200, content_type="application/json", body='{"tablet": "next-sync"}') if r.request.method == "DELETE" else r.fallback())
+    page.route("**/ui/api/devices", lambda r: r.fulfill(status=200, content_type="application/json", body=kept))
+    unpair_row.get_by_role("button", name="Unpair").click()
+    page.locator("dialog[open]").get_by_role("button", name="Unpair").click()
+    page.wait_for_url("**/devices", timeout=10000)
+    page.get_by_text("Unpaired desktop").first.wait_for(timeout=5000)
+    check(page.locator("button.device-row", has_text="desktop").count() == 0, "an unpaired device's row leaves the list")
+    page.unroute("**/ui/api/devices/*")
+    page.unroute("**/ui/api/devices")
+    page.goto(manage)
+    page.get_by_role("button", name="Unpair", exact=True).wait_for(timeout=10000)
     page.get_by_role("button", name="Back").click()
     check([t.split("\n")[0] for t in page.locator(".tablet-page button.ob-nav").all_inner_texts()] == ["Manage"], "an unlinked tablet has Manage only")
     check(page.get_by_role("button", name="Link", exact=True).count() == 1 and "unlink" not in page.locator("button.ob-nav", has_text="Manage").inner_text() and page.get_by_role("button", name="Fetch templates").count() == 0, "an unlinked tablet offers Link only")
@@ -2129,14 +2155,15 @@ with sync_playwright() as p:
     # a tablet link to a public address and to an address where nothing answers, the stand-in answer to the confirmed
     # password (a 400, so nothing links), an action on a tablet that is not
     # linked and an action the link does not have, Sync now on a tablet that is asleep, the updates switch on a
-    # tablet that does not answer, an upload over a document of that name (409) and the replace whose copy is made to
-    # fail (500)
+    # tablet that does not answer, an upload over a document of that name (409), the replace whose copy is made to
+    # fail (500) and the Unpair made to fail (500)
     linked = "/ui/api/tablets/"
     upload = base + "/ui/api/documents/upload"
     unexpected = [b for b in bad if b not in ("409 " + upload, "500 " + upload) and "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b and "400 " + base + "/ui/api/obsidian/connect" not in b and "400 " + base + "/ui/api/paprika/connect" not in b
                   and not (b.startswith(("400 ", "502 ")) and linked in b and b.endswith(("/probe", "/relink", "/tailscale", "/link")))
                   and not (b.startswith("404 ") and linked in b and "/actions/" in b)
                   and not (b.startswith("409 ") and "/ui/api/devices/" in b and b.endswith("/sync"))
+                  and not (b.startswith("500 ") and "/ui/api/devices/" in b and b.count("/") == base.count("/") + 4)
                   and not (b.startswith("502 ") and linked in b and "/actions/updates-" in b)]
     check(not unexpected, "no failed requests: %s" % unexpected[:5])
     errors = [e for e in errors if "status of 403" not in e and "status of 401" not in e and "status of 400" not in e and "status of 502" not in e and "status of 404" not in e

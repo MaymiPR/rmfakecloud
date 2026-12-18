@@ -58,7 +58,7 @@ onfailure="remarkable-fail.service emergency.target"
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=66
+dispatcher=67
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -509,7 +509,7 @@ case $action in
     status | proof | templates | program | token | installed | tripletap-version | converter-remove | os-state | \
         os-done | files-list | files-get | files-mkdir | files-rename | files-delete | backup-size | backup | \
         replaced-list | swap-finish | conf-read | system | pieces | configs | vellum-state | vellum-log | clients | guard | \
-        steady | restart | unlink | stock | hashtab-rebuild | xovi-debug | vellum-reenable) least=0 most=0 ;;
+        steady | restart | unlink | stock | hashtab-rebuild | xovi-debug | vellum-reenable | unpair) least=0 most=0 ;;
     code | installer | proxy | tripletap | client-remove | updates | tailnet-ssh | os-check | replaced-restore | \
         conf-restore | vellum-del | trial | dispatcher-put | vellum-uninstall | sleep-screen) least=1 most=1 ;;
     patch | client-file | os-install | os-switch | files-put | vellum-add | vellum-upgrade | rs-proxy) least=1 most=2 ;;
@@ -2166,6 +2166,37 @@ HOOK
         start_ui
         [ "$changed" = yes ] || { echo "homecloud-link: xochitl.conf did not come out as one changed line, so it stays as it was" >&2; exit 4; }
         echo "homecloud-link sleep-screen ${value:-reset} $(loaded)$crashed"
+        ;;
+    unpair)
+        # the tablet unpaired on this server: the devicetoken and usertoken lines of xochitl.conf taken away, so it
+        # shows itself as not paired; their values are never read or said. A copy of the file is kept first, and the
+        # lines go while the interface is stopped, as it keeps its settings in memory. A tablet that holds neither is
+        # left as it is, its interface not restarted.
+        [ -f "$conf" ] || { echo "homecloud-link: the tablet has no xochitl.conf" >&2; exit 4; }
+        if ! grep -Eq '^(devicetoken|usertoken)=.' "$conf"; then
+            echo "homecloud-link unpaired already"
+        else
+            steady
+            mkdir -p /home/root/.homecloud/backup
+            kept=$(copy_name /home/root/.homecloud/backup)
+            cp -p "$conf" "$kept" || { echo "homecloud-link: the copy of xochitl.conf could not be kept, so nothing was changed" >&2; exit 4; }
+            chmod 600 "$kept"
+            prune_copies /home/root/.homecloud/backup
+            guard
+            stop_ui
+            reset
+            # every other line as it was, the file whole before it takes the old one's place
+            changed=no
+            if cp -p "$conf" "$conf.homecloud" && grep -Ev '^(devicetoken|usertoken)=' "$conf" >"$conf.homecloud" &&
+                [ "$(grep -c '' "$conf.homecloud")" = "$(grep -Evc '^(devicetoken|usertoken)=' "$conf")" ] && sync; then
+                mv -f "$conf.homecloud" "$conf" && changed=yes
+                sync
+            fi
+            [ "$changed" = yes ] || rm -f "$conf.homecloud"
+            start_ui
+            [ "$changed" = yes ] || { echo "homecloud-link: xochitl.conf could not be written, so it stays as it was" >&2; exit 4; }
+            echo "homecloud-link unpaired $(loaded)$crashed"
+        fi
         ;;
     restart)
         # the interface restarts, through xovi's start when xovi is there, so the mods load
