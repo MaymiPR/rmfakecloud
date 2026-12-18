@@ -216,19 +216,27 @@ impl S3 {
 pub fn parse_list(xml: &str) -> Result<(Vec<String>, Option<String>)> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(xml);
-    let (mut keys, mut token, mut tag) = (Vec::new(), None, String::new());
+    let (mut keys, mut token, mut tag, mut text) = (Vec::new(), None, String::new(), String::new());
     loop {
-        match reader.read_event()? {
-            Event::Start(e) => tag = String::from_utf8_lossy(e.local_name().as_ref()).into_owned(),
-            Event::Text(t) => {
-                let text = t.unescape().map(|c| c.into_owned()).unwrap_or_default();
+        let event = reader.read_event()?;
+        if let Some(t) = crate::integrations::xml_text(&event) {
+            text.push_str(&t);
+            continue;
+        }
+        match event {
+            Event::Start(e) => {
+                tag = e.local_name().as_ref().to_string();
+                text.clear();
+            }
+            Event::End(_) => {
                 match tag.as_str() {
-                    "Key" => keys.push(text),
-                    "NextContinuationToken" => token = Some(text),
+                    "Key" => keys.push(std::mem::take(&mut text)),
+                    "NextContinuationToken" => token = Some(std::mem::take(&mut text)),
                     _ => {}
                 }
+                tag.clear();
+                text.clear();
             }
-            Event::End(_) => tag.clear(),
             Event::Eof => break,
             _ => {}
         }
