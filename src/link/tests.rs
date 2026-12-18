@@ -577,7 +577,8 @@ async fn a_changed_host_key_is_refused() {
     info.address = other;
     links.save(DEVICE, &info).unwrap();
     assert_eq!(confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::HostKeyChanged);
-    assert_eq!(links.check(DEVICE).await.unwrap_err(), LinkError::HostKeyChanged);
+    // a Check before the tablet proved itself gives its one answer, whatever went wrong
+    assert_eq!(links.check(DEVICE).await.unwrap_err(), LinkError::Refused(super::NOT_PROVEN.into()));
     assert!(state.lock().unwrap().ran.is_empty(), "nothing is sent to a tablet whose key changed");
 }
 
@@ -4208,4 +4209,70 @@ async fn off_the_home_network_a_connect_reads_nothing_and_the_command_links() {
     assert_eq!(links.probe(DEVICE, &stranger).await.unwrap_err(), LinkError::NoTablet);
     assert!(links.probe(DEVICE, &address).await.unwrap().linked);
     super::OFF_HOME.with(|o| o.set(false));
+}
+
+/// A Check before the tablet proved itself, off the home network: counted, after the same wait as Connect, one answer
+/// whatever went wrong; a wrong proof pins nothing and forgets the secret, and then nothing is connected to at all.
+#[tokio::test]
+async fn off_the_home_network_a_wrong_proof_links_nothing_and_a_check_says_one_thing() {
+    super::OFF_HOME.with(|o| o.set(true));
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    // nothing answers yet: the command has not run
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    links.probe(DEVICE, &closed).await.unwrap();
+    let began = std::time::Instant::now();
+    let nothing = links.check(DEVICE).await.unwrap_err();
+    assert!(began.elapsed() >= super::PROBE_WAIT, "{:?}", began.elapsed());
+    assert_eq!(nothing, LinkError::Refused(super::NOT_PROVEN.into()));
+    assert!(!links.info(DEVICE).unwrap().proof.is_empty(), "nothing answered: the command may still run");
+    // another SSH server: the same answer, and its identification is not passed on
+    let (other, _) = tablet(host_key(3), "SSH-2.0-OpenSSH_9.6 a-host-name", false).await;
+    let mut info = links.info(DEVICE).unwrap();
+    info.address = other;
+    links.save(DEVICE, &info).unwrap();
+    let e = links.check(DEVICE).await.unwrap_err();
+    assert_eq!(e, nothing);
+    assert!(!e.to_string().contains("a-host-name") && !e.to_string().contains("OpenSSH"));
+    // a tablet that takes the key but gives back another secret: the same answer, nothing pinned, the secret gone
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    let mut info = links.info(DEVICE).unwrap();
+    info.address = address.clone();
+    links.save(DEVICE, &info).unwrap();
+    let key = links.key(DEVICE).unwrap().public_key().clone();
+    state.lock().unwrap().keys.push(key);
+    state.lock().unwrap().proof = Some("0".repeat(64));
+    assert_eq!(links.check(DEVICE).await.unwrap_err(), nothing);
+    let after = links.info(DEVICE).unwrap();
+    assert!(!after.linked && !after.proven && after.host_key.is_empty() && after.proof.is_empty(), "{after:?}");
+    // with no secret left, a Check connects to nothing
+    let watched = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut info = links.info(DEVICE).unwrap();
+    info.address = watched.local_addr().unwrap().to_string();
+    links.save(DEVICE, &info).unwrap();
+    assert_eq!(links.check(DEVICE).await.unwrap_err(), nothing);
+    assert!(tokio::time::timeout(Duration::from_millis(100), watched.accept()).await.is_err(), "no connection was made");
+    super::OFF_HOME.with(|o| o.set(false));
+}
+
+/// A key a Connect on the home network kept stays through an off-home Connect a few minutes later, with its secret:
+/// the proof is then checked against that key.
+#[tokio::test]
+async fn an_off_home_connect_keeps_the_key_a_home_connect_kept() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    let home = links.probe(DEVICE, &address).await.unwrap();
+    assert!(!home.host_key.is_empty());
+    super::OFF_HOME.with(|o| o.set(true));
+    let off = links.probe(DEVICE, &address).await.unwrap();
+    super::OFF_HOME.with(|o| o.set(false));
+    let kept = links.info(DEVICE).unwrap();
+    assert_eq!((kept.host_key.as_str(), kept.proof.as_str()), (home.host_key.as_str(), home.proof.as_str()));
+    assert!(!off.password && off.host_key == home.host_key);
+    // the command's secret, from the tablet with that key, links it
+    let key = links.key(DEVICE).unwrap().public_key().clone();
+    state.lock().unwrap().keys.push(key);
+    state.lock().unwrap().proof = Some(kept.proof);
+    assert!(links.check(DEVICE).await.unwrap().linked);
 }

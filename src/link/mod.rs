@@ -1795,12 +1795,21 @@ impl Links {
             info.home = home;
             return Ok(info);
         }
-        // off the home network no key was read: the command's secret proves the tablet at its first answer
+        // off the home network no key was read: the command's secret proves the tablet at its first answer. A key a
+        // Connect on the home network kept a few minutes ago stays, with its secret: the proof is then checked
+        // against it
+        let window = !old.host_key.is_empty() && self.age(device).is_some_and(|a| a < CANDIDATE_KEPT);
+        if host_key.is_none() && window {
+            let mut info = old;
+            info.address = address.trim().to_string();
+            self.save(device, &info)?;
+            return Ok(info);
+        }
         let host_key = host_key.unwrap_or_default();
         // a tablet not linked yet keeps the key its first Connect saw for a while: another key answering then is said,
         // with both fingerprints, and replaces nothing
         let same = old.host_key.split_whitespace().take(2).eq(host_key.split_whitespace().take(2));
-        if !old.host_key.is_empty() && !host_key.is_empty() && !same && self.age(device).is_some_and(|a| a < CANDIDATE_KEPT) {
+        if window && !host_key.is_empty() && !same {
             tracing::info!(target: "audit", "tablet link: device {device}: a new Connect answered with another host key than the first");
             return Err(LinkError::CandidateChanged { first: fingerprint(&old.host_key), now: fingerprint(&host_key) });
         }
@@ -1898,12 +1907,10 @@ impl Links {
     /// A connection to a linked tablet, its host key checked against the pinned one: at its address, or, when that
     /// does not answer, at its tailnet address, where the link has its own SSH port.
     pub(crate) async fn reach(info: &LinkInfo) -> Result<Conn, LinkError> {
-        // a tablet reached off the home network has no key yet: its first answer must give back the command's secret
-        // (`check_held`) before the key it answered with is pinned
-        let pin = if info.host_key.is_empty() && !info.linked && !info.proof.is_empty() { None } else { Some(Self::pinned(info)?) };
-        let lan = async { Conn::open(resolve(&info.address).await?, pin.as_ref()).await }.await;
+        let pin = Self::pinned(info)?;
+        let lan = async { Conn::open(resolve(&info.address).await?, Some(&pin)).await }.await;
         match lan {
-            Err(LinkError::Unreachable) if !info.tailnet.is_empty() => Conn::open(resolve(&info.tailnet).await?, pin.as_ref()).await,
+            Err(LinkError::Unreachable) if !info.tailnet.is_empty() => Conn::open(resolve(&info.tailnet).await?, Some(&pin)).await,
             other => other,
         }
     }
@@ -2004,6 +2011,53 @@ impl Links {
         self.check_held(device).await
     }
 
+    /// A tablet not proven yet, at the first Check after the command: counted against the tries of its address,
+    /// answered after the same fixed wait as Connect, and every failure is one answer, so a Check says no more about
+    /// the network than a Connect does.
+    async fn first_answer(&self, device: &str, info: &mut LinkInfo, key: &PrivateKey) -> Result<Conn, LinkError> {
+        let began = tokio::time::Instant::now();
+        let tried = tokio::time::timeout(PROBE_WAIT, self.prove(device, info, key)).await.unwrap_or(Err(LinkError::NoTablet));
+        tokio::time::sleep_until(began + PROBE_WAIT).await;
+        tried.map_err(|e| match e {
+            LinkError::Refused(w) if w.starts_with("too many tries") => LinkError::Refused(w),
+            _ => LinkError::Refused(NOT_PROVEN.into()),
+        })
+    }
+
+    /// The tablet that answers gives back the sha256 of the secret the paste command left: then, and only then, the
+    /// key it answered with is trusted. Without a secret to prove nothing is connected to; a wrong answer pins nothing
+    /// and forgets the secret.
+    async fn prove(&self, device: &str, info: &mut LinkInfo, key: &PrivateKey) -> Result<Conn, LinkError> {
+        if info.proof.is_empty() {
+            return Err(LinkError::NoTablet);
+        }
+        let addr = resolve(&info.address).await?;
+        address_tries_left(addr.ip())?;
+        // a Connect on the home network kept the key that answered; off it, none, and the proof decides
+        let pin = if info.host_key.is_empty() { None } else { Some(Self::pinned(info)?) };
+        let mut conn = Conn::open(addr, pin.as_ref()).await?;
+        if let Err(e) = conn.key(key).await {
+            conn.close().await;
+            return Err(e);
+        }
+        let said = conn.run("proof", b"").await;
+        let want = format!("homecloud-link proof {}", proxy::sha256(format!("{}\n", info.proof).as_bytes()));
+        if !said.as_ref().is_ok_and(|o| o.code == Some(0) && o.stdout.trim() == want) {
+            conn.close().await;
+            info.host_key.clear();
+            info.proof.clear();
+            self.save(device, info)?;
+            tracing::info!(target: "audit", "tablet link: device {device}: the first answer did not prove the tablet; nothing pinned");
+            return Err(LinkError::Refused(NOT_PROVEN.into()));
+        }
+        info.proven = true;
+        info.proof.clear();
+        if info.host_key.is_empty() {
+            info.host_key = conn.host_key.to_openssh().map_err(|e| LinkError::Failed(e.to_string()))?;
+        }
+        Ok(conn)
+    }
+
     /// Checks the link with the key alone: the dispatcher answers, and the key runs nothing else.
     pub async fn check(&self, device: &str) -> Result<LinkInfo, LinkError> {
         let _held = self.hold(device)?;
@@ -2013,28 +2067,14 @@ impl Links {
     async fn check_held(&self, device: &str) -> Result<LinkInfo, LinkError> {
         let mut info = self.info(device).ok_or(LinkError::NotLinked)?;
         let key = self.key(device)?;
-        let mut conn = Self::reach(&info).await?;
-        conn.key(&key).await?;
-        // a key not proven yet is proven first, before anything else is asked or sent: the tablet gives back the
-        // sha256 of the secret the paste command left; another answer pins nothing
-        if !info.linked && !info.proven {
-            let said = conn.run("proof", b"").await;
-            let want = format!("homecloud-link proof {}", proxy::sha256(format!("{}\n", info.proof).as_bytes()));
-            let proven = !info.proof.is_empty() && said.as_ref().is_ok_and(|o| o.code == Some(0) && o.stdout.trim() == want);
-            if !proven {
-                conn.close().await;
-                info.host_key.clear();
-                info.proof.clear();
-                self.save(device, &info)?;
-                tracing::info!(target: "audit", "tablet link: device {device}: the first answer did not prove the tablet; nothing pinned");
-                return Err(LinkError::Refused("the tablet did not answer with the command's secret, so nothing was linked: connect again and run the new command on the tablet".into()));
-            }
-            info.proven = true;
-            info.proof.clear();
-            if info.host_key.is_empty() {
-                info.host_key = conn.host_key.to_openssh().map_err(|e| LinkError::Failed(e.to_string()))?;
-            }
-        }
+        // a key not proven yet is proven first, before anything else is asked or sent
+        let mut conn = if !info.linked && !info.proven {
+            self.first_answer(device, &mut info, &key).await?
+        } else {
+            let mut conn = Self::reach(&info).await?;
+            conn.key(&key).await?;
+            conn
+        };
         let (version, dispatcher, board) = match status(&mut conn).await {
             Ok(v) => v,
             Err(e) => {
@@ -3043,6 +3083,9 @@ pub fn usb_network() -> bool {
     let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") else { return false };
     socket.connect((USB_ADDRESS, 22)).is_ok() && socket.local_addr().is_ok_and(|l| usb_local(l.ip()) && !l.ip().is_loopback())
 }
+
+/// The one answer of a Check before the tablet proved itself, whatever went wrong.
+pub const NOT_PROVEN: &str = "the tablet did not give back the command's secret, so nothing was linked: run the command on the tablet, then choose Check link; if it ran and this repeats, choose Back and Connect for a new command";
 
 /// Why the root password is not sent, and what to do instead.
 pub const PASSWORD_NOT_HERE: &str = "this server is not on the tablet's home network or cabled to it, so the root password is not sent: link over Tailscale, cable the tablet to this server's machine, or run the command";

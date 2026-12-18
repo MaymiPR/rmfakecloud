@@ -50,8 +50,12 @@ the most, so this is what each way trusts:
 First links are limited to 5 a minute for each account, each address as typed and each address a name is looked up
 to, and only port 22 is tried. Every Connect answers after one fixed wait, a tablet found or not, and one that finds
 no tablet gives one answer whatever the reason. Off the home network a Connect connects to nothing and no host key is
-read, kept or shown: the command's secret proves the tablet, and only then is the key it answered with pinned. The
-page shows a key's fingerprint only at a Connect where the password may go, and once a tablet is linked. A tablet not linked yet keeps the key
-its first Connect saw for 10 minutes. Over Tailscale, the node must show a reMarkable's model, xochitl and root's
+read, kept or shown: the command's secret proves the tablet, and only then is the key it answered with pinned. Until
+then the tablet is connected to only when the owner chooses **Check link**, never by the page's own reads; each such
+Check counts against the same tries, answers after the same fixed wait and gives one answer whatever went wrong, and
+a wrong secret pins nothing and forgets the secret, after which nothing is connected to until a new Connect. The
+page shows a key's fingerprint only at a Connect where the password may go, and once a tablet is linked. A tablet not
+linked yet keeps the key its first Connect on the home network saw for 10 minutes, a later Connect off the home
+network included. Over Tailscale, the node must show a reMarkable's model, xochitl and root's
 home before anything is written, and a `100.64.0.0/10` address is taken only from a server on a tailnet itself or by
 its MagicDNS name.

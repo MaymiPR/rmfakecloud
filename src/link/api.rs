@@ -412,6 +412,16 @@ async fn check(State(app): State<S>, admin: Admin, Path(device): Path<String>, Q
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
+    // a tablet that has not proved itself yet is reached only when the owner chooses Check link after the command: the
+    // page's own reads never connect to it, and each Check counts against the account's tries
+    if let Some(info) = app.links.info(&device).filter(|i| !i.linked && !i.proven) {
+        if q.quiet {
+            return Json(info_of(&app, &device, &info)).into_response();
+        }
+        if let Err(e) = super::tries_left(&admin.0.uid, &info.address) {
+            return failed(&e, None);
+        }
+    }
     if q.quiet {
         let recent = {
             let reads = READS.lock().unwrap_or_else(|p| p.into_inner());
