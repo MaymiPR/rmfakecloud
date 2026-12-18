@@ -120,5 +120,5 @@ and paired reMarkables depend on them.
   only.
 - The local check reports the dependency check as `deny=ci` when `cargo-deny` is not installed, because the
   maintainer's computer gets no tools installed for the checks; CI builds it at a fixed version and runs it.
-- CI also runs once a week, for the two dependency jobs alone, because an advisory can be published against a
-  dependency without any change here.
+- CI also runs once a week, for the two dependency jobs and the fuzz job alone, because an advisory can be published
+  against a dependency without any change here, and to fuzz each target for ten minutes instead of one.
