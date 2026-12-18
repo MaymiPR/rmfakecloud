@@ -482,12 +482,13 @@ function PackageList({ view, tablet, busy, onAsk, onInstall, filter, onFilter })
 }
 
 export default function Mods() {
-  const { page } = useParams();
+  const { page, deviceId } = useParams();
   const history = useHistory();
   const query = new URLSearchParams(useLocation().search);
   const filter = query.get("filter") || "overview";
-  // a tablet named in the address (from its page's Choose) is the one shown, when it is linked
-  const asked = query.get("device") || "";
+  // the tablet of the address (its Mods tab, or a page's Choose) is the one shown, when it is linked
+  const asked = deviceId || query.get("device") || "";
+  const base = deviceId ? `/tablet/${encodeURIComponent(deviceId)}/mods` : "/mods";
   const [installing, setInstalling] = useState(null);
   const [o, setO] = useState(null);
   const [device, setDevice] = useState("");
@@ -504,6 +505,16 @@ export default function Mods() {
     }).catch((e) => toast.error(`Could not load the package manager: ${reason(e)}`));
   }, [asked]);
   useEffect(load, [load]);
+  // another tablet chosen in the tablet's head
+  useEffect(() => {
+    if (!o || !deviceId) return;
+    if (o.tablets.some((t) => t.device === deviceId)) {
+      setDevice((d) => {
+        if (d !== deviceId) setTablet(null);
+        return deviceId;
+      });
+    }
+  }, [o, deviceId]);
 
   const readTablet = useCallback((fresh) => {
     if (!device) return;
@@ -535,7 +546,7 @@ export default function Mods() {
   }, [result]);
 
   // Installed is a filter of Discover now
-  if (page === "installed") return <Redirect to="/integrations/mods/discover?filter=installed" />;
+  if (page === "installed") return <Redirect to={`${base}/discover?filter=installed`} />;
   if (!o) return <div className="page"><p className="muted">Loading...</p></div>;
   if (!o.added) return <NotConnected title="Package manager" heading="The package manager is not added" text="Add it under Integrations to install mods on a linked tablet." />;
 
@@ -554,7 +565,7 @@ export default function Mods() {
   const remove = async () => {
     if (!await confirm({ title: "Remove the package manager?", text: "The tablets keep their packages.", action: "Remove", danger: true })) return;
     await apiService.modsRemove().catch((e) => toast.error(reason(e)));
-    history.push("/integrations");
+    history.push("/connections");
   };
   const done = (r) => {
     setAsk(null);
@@ -570,7 +581,7 @@ export default function Mods() {
   const current = o.tablets.find((t) => t.device === device);
   const upgrades = tablet ? tablet.rows.filter((r) => r.state === "update").length : current?.upgrades || 0;
   const installedCount = tablet ? tablet.rows.filter((r) => !["none", "unknown", "unavailable"].includes(r.state)).length : 0;
-  const trail = [{ to: "/integrations/mods", label: "Package manager" }];
+  const trail = [{ to: base, label: "Package manager" }];
   if (page && VIEWS[page]) trail.push({ label: VIEWS[page] });
   const noVellum = tablet && !tablet.vellum;
 
@@ -609,14 +620,14 @@ export default function Mods() {
       {noVellum && <div className="notice">Vellum is not on this tablet.</div>}
       {!tablet && !tabletError && <p className="muted">Reading the tablet...</p>}
       {tablet && <PackageList view={page} tablet={tablet} busy={busy || tablet.busy} onAsk={setAsk} onInstall={setInstalling}
-        filter={filter} onFilter={(f) => history.replace(`/integrations/mods/discover${f === "overview" ? "" : `?filter=${f}`}`)} />}
+        filter={filter} onFilter={(f) => history.replace(`${base}/discover${f === "overview" ? "" : `?filter=${f}`}`)} />}
     </>
   ) : (
     <>
       <StatusCard mood={state.mood === "warn" ? "warn" : ""} line={o.checkedAt ? `Vellum's package list read ${ago(o.checkedAt)}, ${o.packages} versions.` : "Vellum's package list is not read yet."} error={o.checkError} />
       {waitingNotice}
       <Group heading="Tablet">
-        {o.tablets.length > 1 && <Choice label="Tablet" value={device} options={Object.fromEntries(o.tablets.map((t) => [t.device, t.name || t.model]))} onChange={(d) => { setTablet(null); setDevice(d); }} />}
+        {o.tablets.length > 1 && <Choice label="Tablet" value={device} options={Object.fromEntries(o.tablets.map((t) => [t.device, t.name || t.model]))} onChange={(d) => { if (deviceId) history.push(`/tablet/${encodeURIComponent(d)}/mods`); else { setTablet(null); setDevice(d); } }} />}
         {o.tablets.length === 1 && <Row name={current?.name || current?.model} desc={tablet ? `${tablet.model}, software ${tablet.os}.` : ""} />}
         {tabletError && <div className="notice error">{tabletError}</div>}
         {noVellum && <div className="notice error">Vellum is not installed on this tablet.</div>}
@@ -625,7 +636,7 @@ export default function Mods() {
         {Object.entries(VIEWS).map(([id, name]) => (
           <NavRow key={id} icon="folder" name={name}
             desc={id === "upgrades" ? (upgrades ? `${upgrades} available` : "None") : tablet ? `${installedCount} installed` : ""}
-            onOpen={() => history.push(`/integrations/mods/${id}`)} />
+            onOpen={() => history.push(`${base}/${id}`)} />
         ))}
       </Group>
       {settings}
@@ -634,7 +645,7 @@ export default function Mods() {
 
   return (
     <IntegrationPage title={page && VIEWS[page] ? VIEWS[page] : "Package manager"} status={page ? null : state} trail={trail}
-      onBack={page ? () => history.push("/integrations/mods") : null}
+      onBack={page ? () => history.push(base) : null}
       actions={page && tablet ? <button type="button" className="btn" disabled={busy} onClick={() => readTablet(true)}>Read the tablet</button> : null}>
       {body}
       {ask && <PlanDialog ask={ask} device={device} clearAt={tablet?.startsClearAt} onClose={() => setAsk(null)} onDone={done} />}

@@ -99,63 +99,68 @@ function ServerVersion({ admin }) {
         </Tip>
       </div>
       {v.channel && <div className="server-channel">{when ? `${v.channel}, ${when}` : v.channel}</div>}
-      {update && <Link className="server-update" to="/admin#updates"><span className="update-dot" aria-hidden="true" />Update available: {update}</Link>}
+      {update && <Link className="server-update" to="/settings/server#updates"><span className="update-dot" aria-hidden="true" />Update available: {update}</Link>}
     </div>
   );
 }
 
+// The documents' own tabs, under the top bar on each of their pages.
+const DOCS = [["/documents", "My files"], ["/archive", "Archive"], ["/trash", "Trash"], ["/activity", "Activity"]];
+function DocTabs({ path }) {
+  if (!DOCS.some(([to]) => path === to || path.startsWith(`${to}/`))) return null;
+  return (
+    <nav className="doc-tabs" aria-label="Documents">
+      {DOCS.map(([to, label]) => <NavLink key={to} to={to} activeClassName="on">{label}</NavLink>)}
+    </nav>
+  );
+}
+
+// The four places, in the top bar and, on a phone, in the bar at the bottom (docs/design/spec.html, Decisions).
+const PLACES = [
+  ["/tablet", "tablet", "Tablet", (p) => p.startsWith("/tablet") || p.startsWith("/screenshare")],
+  ["/documents", "files", "Documents", (p) => DOCS.some(([to]) => p === to || p.startsWith(`${to}/`))],
+  ["/connections", "plug", "Connections", (p) => p.startsWith("/connections")],
+  ["/settings", "gear", "Settings", (p) => p.startsWith("/settings") || p.startsWith("/design")],
+];
+
 export default function Shell({ children }) {
   const { state: { user }, dispatch } = useAuthState();
   const [theme, cycleTheme] = useTheme();
-  const [open, setOpen] = useState(false);
   const location = useLocation();
   const history = useHistory();
-  useEffect(() => setOpen(false), [location.pathname]);
+  const path = location.pathname;
   const admin = user && user.Roles && user.Roles[0] === "Admin";
   const signOut = async () => {
     if (await confirm({ title: "Sign out of rmfakecloud?", action: "Sign out" })) logout(dispatch);
   };
-  const item = (to, icon, label) => (
-    <NavLink to={to} activeClassName="active"><Icon name={icon} />{label}</NavLink>
-  );
+  const place = (bottom) => PLACES.map(([to, icon, label, on]) => (
+    <NavLink key={to} to={to} isActive={() => on(path)} activeClassName="on" aria-current={on(path) ? "page" : undefined}>
+      {bottom && <Icon name={icon} />}{label}
+    </NavLink>
+  ));
   return (
     <div className="shell">
-      <div className="topbar">
-        <button className="btn quiet icon" aria-label="Open the menu" onClick={() => setOpen(true)}><Icon name="menu" /></button>
-        <Link className="brand" to="/documents"><Logo />rmfakecloud</Link>
-      </div>
-      {open && <button className="scrim" aria-label="Close the menu" onClick={() => setOpen(false)} />}
-      <aside className={`side ${open ? "open" : ""}`}>
-        <Link className="brand" to="/documents"><Logo />rmfakecloud</Link>
-        <nav aria-label="Documents">
-          {item("/documents", "files", "My files")}
-          {item("/archive", "archive", "Archive")}
-          {item("/trash", "trash", "Trash")}
-          {item("/activity", "activity", "Activity")}
-        </nav>
-        <nav aria-label="Tablet">
-          {item("/devices", "tablet", "Devices")}
-          {item("/screenshare", "screen", "Screen share")}
-          {item("/integrations", "plug", "Integrations")}
-        </nav>
-        {admin && <nav aria-label="Server">{item("/admin", "users", "Users and server")}</nav>}
-        <div className="side-end">
-          <ServerVersion admin={admin} />
-          <div className="who">
-            <Menu up className="btn quiet" label="Account menu" button={<><Icon name="user" />{user.UserID}</>}
-              items={[
-                { label: "Account", onClick: () => history.push("/account") },
-                "-",
-                { label: "Sign out", onClick: signOut },
-              ]} />
-            <Tip text={themeLabel[theme]}><button className="btn quiet icon" onClick={cycleTheme} aria-label={themeLabel[theme]}><Icon name={themeIcon[theme]} /></button></Tip>
-          </div>
+      <header className="top">
+        <Link className="brand" to="/tablet"><Logo />rmfakecloud</Link>
+        <nav className="places" aria-label="Main">{place(false)}</nav>
+        <span className="top-space" />
+        <ServerVersion admin={admin} />
+        <div className="who">
+          <Tip text={themeLabel[theme]}><button className="btn quiet icon" onClick={cycleTheme} aria-label={themeLabel[theme]}><Icon name={themeIcon[theme]} /></button></Tip>
+          <Menu className="btn quiet" label="Account menu" button={<><Icon name="user" /><span className="who-name">{user.UserID}</span></>}
+            items={[
+              { label: "Your account", onClick: () => history.push("/settings/account") },
+              "-",
+              { label: "Sign out", onClick: signOut },
+            ]} />
         </div>
-      </aside>
-      <main className="main">
+      </header>
+      <main className="main" id="main">
         <PasscodeResets />
+        <DocTabs path={path} />
         {children}
       </main>
+      <nav className="bottom-places" aria-label="Main">{place(true)}</nav>
     </div>
   );
 }
