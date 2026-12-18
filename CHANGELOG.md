@@ -667,6 +667,7 @@ Not yet run on a real tablet, only on a stand-in: the OS slot controls, putting 
   temporary folder (a Docker volume); a file is copied where it can not be moved there (os error 18).
 - Search reads each page on its own thread within a size and time limit, and a page that cannot be read is not
   read again at every start. Deleted text on a page is laid out within a fixed budget.
+- The fields of signed blob URLs are delimited, and ids are checked.
 
 ## 1.1.0 (2026-12-12)
 
