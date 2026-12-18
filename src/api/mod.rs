@@ -111,7 +111,8 @@ impl App {
         }
         let rooms = RoomManager::new();
         let key = cfg.jwt_secret_key.clone();
-        let mqtt = Broker::new(Box::new(move |token| validate_mqtt_token(token, &key)), rooms.clone(), cfg.ice_servers.clone());
+        let signed = st.clone();
+        let mqtt = Broker::new(Box::new(move |token| validate_mqtt_token(token, &key, &signed)), rooms.clone(), cfg.ice_servers.clone());
         let hub = Hub::new();
         let obsidian = crate::obsidian::Manager::new(st.clone(), hub.clone(), db.clone());
         let paprika = crate::paprika::Manager::new(st.clone());
@@ -208,18 +209,30 @@ pub(crate) fn setup_code_matches(typed: &str, code: &str) -> bool {
     a.len() == b.len() && !b.is_empty() && a.iter().zip(&b).fold(0u32, |d, (x, y)| d | (*x as u32 ^ *y as u32)) == 0
 }
 
-/// MQTT clients authenticate with either a device user token or the web ui token.
-fn validate_mqtt_token(token: &str, key: &[u8]) -> Option<String> {
+/// MQTT clients authenticate with either a device user token or the web ui token, by the same rule as the http
+/// api: the account still exists, a device's token was not made before the device was unpaired, and a web session
+/// was not ended by a password change. The account and the device (empty for the web ui).
+fn validate_mqtt_token(token: &str, key: &[u8], st: &Storage) -> Option<(String, String)> {
     if token.is_empty() {
         return None;
     }
-    if let Ok(c) = auth::parse::<UserClaims>(token, key) {
-        if !c.profile.user_id.is_empty() && c.version == auth::TOKEN_VERSION {
-            return Some(sanitize_uid(c.profile.user_id.trim_start_matches("auth0|")));
+    // a web ui token parses as UserClaims too, with no profile: only a device token with its profile is one here,
+    // anything else goes on to the web ui's check
+    if let Some(c) = auth::parse::<UserClaims>(token, key).ok().filter(|c| !c.profile.user_id.is_empty() && c.version == auth::TOKEN_VERSION) {
+        let uid = st.current_uid(&sanitize_uid(c.profile.user_id.trim_start_matches("auth0|")));
+        let user = st.get_user(&uid).ok()?;
+        if user.is_device_token_revoked(&c.device_id, c.iat) {
+            tracing::info!("MQTT: a token of the removed device {} is refused", c.device_id);
+            return None;
         }
+        return Some((uid, c.device_id));
     }
     match auth::parse::<WebUserClaims>(token, key) {
-        Ok(c) if !c.user_id.is_empty() && c.aud.contains(auth::WEB_USAGE) => Some(sanitize_uid(&c.user_id)),
+        Ok(c) if !c.user_id.is_empty() && c.aud.contains(auth::WEB_USAGE) => {
+            let uid = st.current_uid(&sanitize_uid(&c.user_id));
+            let user = st.get_user(&uid).ok()?;
+            user.session_valid(c.iat).then_some((uid, String::new()))
+        }
         _ => None,
     }
 }

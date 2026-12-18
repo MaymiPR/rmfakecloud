@@ -198,6 +198,20 @@ impl Hub {
         (id, rx)
     }
 
+    /// Closes the websockets of one device of an account, as when it is unpaired: their queues go, so each ends at
+    /// once. How many it closed.
+    pub fn close_device(&self, uid: &str, device_id: &str) -> usize {
+        let mut all = self.clients.lock().unwrap();
+        let Some(list) = all.get_mut(uid) else { return 0 };
+        let before = list.len();
+        list.retain(|c| c.device_id != device_id);
+        let closed = before - list.len();
+        if list.is_empty() {
+            all.remove(uid);
+        }
+        closed
+    }
+
     pub fn disconnect(&self, uid: &str, id: u64) {
         let mut all = self.clients.lock().unwrap();
         if let Some(list) = all.get_mut(uid) {
