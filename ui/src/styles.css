@@ -276,6 +276,17 @@ input[type="radio"] {
   overflow-wrap: anywhere;
 }
 
+/* the tablet's key after the link, pinned, to read while Pair goes on */
+.pinned-key {
+  margin: 0 0 0.5rem;
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+}
+
+.pinned-key code {
+  overflow-wrap: anywhere;
+}
+
 .link-key details {
   margin-top: 0.3rem;
   font-size: 0.85rem;
