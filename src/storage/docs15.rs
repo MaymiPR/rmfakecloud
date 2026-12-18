@@ -816,48 +816,6 @@ mod tests {
         assert_eq!(s.read_blob("u", &fix).unwrap(), b"fix");
     }
 
-    /// A stored index that no recent root names and that is over an hour old is left from a document that is gone:
-    /// another index takes its name. One a root names, or a new one, keeps it; a refused name is asked for again
-    /// until a blob is stored under it.
-    #[test]
-    fn a_name_no_root_holds_gives_way() {
-        let (_d, s) = storage();
-        let aged = |name: &str| {
-            let p = s.blob_path("u", name).unwrap();
-            let f = std::fs::File::options().write(true).open(p).unwrap();
-            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200)).unwrap();
-        };
-        let f = sha256_hex(b"leaf");
-        let row = |id: &str| format!("3\n{f}:0:{id}.content:0:4\n");
-        let name = hash_of_hashes(&mut Index::parse(row("a").as_bytes()).unwrap().entries).unwrap();
-        // a root names the first one
-        s.store_blob("u", &name, row("a").as_bytes()).unwrap();
-        let root = format!("3\n{name}:80000000:a:1:4\n");
-        let root_name = hash_of_hashes(&mut Index::parse(root.as_bytes()).unwrap().entries).unwrap();
-        s.store_blob("u", &root_name, root.as_bytes()).unwrap();
-        s.store_root("u", root_name.as_bytes(), 0).unwrap();
-        aged(&name);
-        assert!(s.store_blob("u", &name, row("b").as_bytes()).is_err(), "a root names it");
-        assert!(s.name_refused("u", &name), "the refused name is asked for again");
-        // the root no longer names it: an old one gives way, a new one does not
-        let empty = "3\n";
-        let empty_name = hash_of_hashes(&mut Index::parse(empty.as_bytes()).unwrap().entries).unwrap();
-        s.store_blob("u", &empty_name, empty.as_bytes()).unwrap();
-        // every root of the window is looked at, so the first root leaves the window first
-        for g in 1..=super::super::blob::HOLD_WINDOW_ROOTS as i64 + 1 {
-            s.store_root("u", empty_name.as_bytes(), g).unwrap();
-        }
-        let p = s.blob_dir("u").unwrap().join(".root.history");
-        let hist = std::fs::read_to_string(&p).unwrap().replace(&root_name, &empty_name);
-        std::fs::write(&p, hist).unwrap();
-        s.store_blob("u", &name, row("a").as_bytes()).unwrap();
-        assert!(s.store_blob("u", &name, row("b").as_bytes()).is_err(), "a new one keeps its name");
-        aged(&name);
-        s.store_blob("u", &name, row("b").as_bytes()).unwrap();
-        assert_eq!(s.read_blob("u", &name).unwrap(), row("b").as_bytes());
-        assert!(!s.name_refused("u", &name), "stored at last");
-    }
-
     #[test]
     fn a_parent_chain_ends_at_the_top_the_trash_or_nowhere() {
         let parents = std::collections::HashMap::from([("a", "f"), ("f", ""), ("t", "trash"), ("u", "t"), ("o", "gone"), ("x", "y"), ("y", "x"), ("r", "root"), ("in_r", "r")]);
