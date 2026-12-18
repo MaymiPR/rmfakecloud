@@ -48,8 +48,10 @@ the most, so this is what each way trusts:
   Where that risk matters, use USB or the command, and change the root password if in doubt.
 
 First links are limited to 5 a minute for each account, each address as typed and each address a name is looked up
-to, and only port 22 is tried. A Connect that finds no tablet gives one answer after one fixed wait, whatever the
-reason, and shows a fingerprint only for an address the password may go to. A tablet not linked yet keeps the key
+to, and only port 22 is tried. Every Connect answers after one fixed wait, a tablet found or not, and one that finds
+no tablet gives one answer whatever the reason. Off the home network a Connect connects to nothing and no host key is
+read, kept or shown: the command's secret proves the tablet, and only then is the key it answered with pinned. The
+page shows a key's fingerprint only at a Connect where the password may go, and once a tablet is linked. A tablet not linked yet keeps the key
 its first Connect saw for 10 minutes. Over Tailscale, the node must show a reMarkable's model, xochitl and root's
 home before anything is written, and a `100.64.0.0/10` address is taken only from a server on a tailnet itself or by
 its MagicDNS name.

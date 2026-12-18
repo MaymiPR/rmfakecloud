@@ -561,10 +561,14 @@ with sync_playwright() as p:
     dialog.get_by_role("button", name="Connect").click()
     page.wait_for_function("() => /port is 22/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=15000)
     check(True, "the form tries the tablet's SSH port only")
-    # nothing, a closed port and another SSH server get one answer, whatever answers on port 22 here
     dialog.get_by_label("Tablet address").fill("127.0.0.1")
     dialog.get_by_role("button", name="Connect").click()
-    page.wait_for_function("() => /no reMarkable answered/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=15000)
+    page.wait_for_function("() => /this server's own address/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=15000)
+    check(True, "the server's own address is refused before anything is sent")
+    # a failed lookup, a closed port, silence and another SSH server get one answer, after one wait
+    dialog.get_by_label("Tablet address").fill("nothing.invalid")
+    dialog.get_by_role("button", name="Connect").click()
+    page.wait_for_function("() => /no reMarkable answered/.test(document.querySelector('dialog [role=alert]')?.innerText || '')", timeout=20000)
     check("Tailscale, USB or the command" in dialog.get_by_role("alert").inner_text(), "the link says no tablet answered, and what to do next")
     check(dialog.locator("input[type=password]").count() == 0, "the password is asked only once the tablet answered")
     check(dialog.get_by_text("Use a command instead").count() == 0 and dialog.get_by_label("Command that links the tablet").count() == 0, "the paste command is not shown before it is needed")

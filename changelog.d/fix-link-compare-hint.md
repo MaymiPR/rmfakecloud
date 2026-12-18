@@ -5,3 +5,9 @@
   needed.
 - **Link over Tailscale** says when the tablet's name does not resolve on this server, apart from a tablet that does
   not answer.
+
+### Fixed
+
+- **Connect** off the home network reaches nothing and keeps no host key: the command's secret proves the tablet
+  first. Every **Connect** answers after the same wait, a tablet found or not, and **Link** passes on nothing the
+  device's SSH said.

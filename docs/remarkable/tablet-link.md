@@ -60,9 +60,10 @@ alone. The password is never kept or logged, and only an admin can send it. Befo
    only the container's own network, not the home network: without `RM_HOME_NETWORKS` it cannot tell the home
    network, takes any private address, and the dialog says so above the fingerprint and names the setting. Set it to
    the home network (as `192.168.1.0/24`) where the image runs.
-3. **Connect** sends nothing secret: it reads the SSH identification and the host key. The password is asked only
-   when the answer starts with `SSH-2.0-dropbear`, as the tablet's SSH server does, and the address passed the rule
-   above; only then does the dialog show the host key's SHA256 fingerprint.
+3. **Connect** judges the address by the rule above first. Off the home network it connects to nothing, reads and
+   keeps no host key, and the dialog shows the command (below). On it, **Connect** sends nothing secret: it reads the
+   SSH identification and the host key. The password is asked only when the answer starts with `SSH-2.0-dropbear`,
+   as the tablet's SSH server does; only then does the dialog show the host key's SHA256 fingerprint.
 4. The owner confirms that fingerprint: **This is my tablet** must be ticked before the password field opens, and
    the server takes the password only with the fingerprint that was ticked, for that same key. A device in the
    tablet's place on the Wi-Fi shows its own fingerprint, so compare it where the Wi-Fi cannot reach. **How to
@@ -79,9 +80,10 @@ alone. The password is never kept or logged, and only an admin can send it. Befo
    whatever came of them.
 
 A failed lookup, a closed port, silence, another SSH server and a device that is not Dropbear all get one message,
-after the same wait (10 seconds), so the form does not map the network by its words or its time. A typed public or
-Tailscale address is refused at once, before anything is sent. A device that answers at **Link** but does not offer
-root a password login gets that same message. A wrong password says so, as only a key the owner confirmed gets one,
+and every **Connect**, a tablet found included, answers after the same wait (10 seconds), so the form does not map the
+network by its words or its time. A typed public, Tailscale or loopback address is refused at once, before anything is
+sent. At **Link** the network rule comes first; then a device that does not offer root a password login, or whose SSH
+fails, gets that same message, and nothing it said is passed on. A wrong password says so, as only a key the owner confirmed gets one,
 and the tries make guessing slow.
 
 A tablet not linked yet keeps the host key its first **Connect** saw for 10 minutes: a new **Connect** that meets
@@ -125,8 +127,8 @@ tailnet's names, link over the home network instead.
 
 **Run a command on the tablet** shows one command (with the password, **Use a command instead** shows it too): run it
 in an SSH session on the tablet, which writes what linking writes and a one-time code. The server's first connection
-must get that code back from the tablet before it pins the key or sends anything else; an answer without it links
-nothing, and **Connect** then makes a new command. When the password may not be sent from this server, the dialog
+must get that code back from the tablet before it pins the key it answered with, or sends anything else; an answer
+without it links nothing, and **Connect** then makes a new command. When the password may not be sent from this server, the dialog
 says so in one line and shows the command.
 
 **Link again**, for a tablet linked before, needs no password: the server reaches it with the link's own key and the
