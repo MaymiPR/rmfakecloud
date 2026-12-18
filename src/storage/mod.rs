@@ -338,7 +338,7 @@ impl Storage {
         uid.to_string()
     }
 
-    fn user_exists(&self, uid: &str) -> bool {
+    pub(crate) fn user_exists(&self, uid: &str) -> bool {
         self.path_from_user(uid, PROFILE_NAME).map(|p| p.is_file()).unwrap_or(false)
     }
 
