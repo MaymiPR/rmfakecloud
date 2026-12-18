@@ -202,7 +202,7 @@ class ApiServices {
   probeTablet(device, address) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/probe`, { address }); }
   linkTabletOverTailscale(device, address) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/tailscale`, { address }); }
   relinkTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/relink`); }
-  linkTablet(device, password) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/link`, { password }); }
+  linkTablet(device, password, confirmed) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/link`, { password, confirmed }); }
   checkTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/check`); }
   // the same check, made by the tablet's page as it opens: no toast, buttons untouched; a tablet busy with an action
   // answers that it is busy, and the page keeps what it had
