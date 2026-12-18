@@ -883,7 +883,8 @@ fn the_filters_are_read_from_the_metadata() {
     let data = br#"{"generated": "x", "packages": {
         "battery-percentage": {
             "1.10.0-r0": {"categories": ["ui", "utilities"], "upstream_author": "someone", "status": "maintained", "released": "2026-11-17T22:59:31Z", "first_released": "2026-01-27T18:18:23Z",
-                "maintainer": "Example Keeper <keeper@example.com>", "donateurl": "https://example.com/give"},
+                "maintainer": "Example Keeper <keeper@example.com>", "donateurl": "https://example.com/give",
+                "readmeurl": "https://raw.githubusercontent.com/example/battery/0123abcd/README.md", "changelogurl": null},
             "1.9.0-r0": {"categories": ["ui"], "upstream_author": "old name", "status": "unmaintained", "released": "2026-01-27T18:18:23Z"}},
         "odd": {"1.0.0-r0": {"categories": ["Has Spaces", "<b>", "fixes"], "upstream_author": "<script>", "status": "great", "released": "yesterday at noon", "donateurl": "javascript:alert(1)"}},
         "plain": {"1.0.0-r0": {"donateurl": "http://example.com/give"}},
@@ -907,6 +908,7 @@ fn the_filters_are_read_from_the_metadata() {
     );
     assert_eq!((b.maintainer.as_str(), b.donate.as_str()), ("Example Keeper", "https://example.com/give"), "the e-mail address is left out");
     assert_eq!(m["plain"].donate, "", "only https links");
+    assert_eq!((b.readme.as_str(), b.changelog.as_str()), ("https://raw.githubusercontent.com/example/battery/0123abcd/README.md", ""));
     assert_eq!(m["none"], index::Meta::default());
     assert!(!m.contains_key("../bad"));
     assert!(index::metadata(b"[]").is_err() && index::metadata(b"not json").is_err());

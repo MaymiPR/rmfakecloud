@@ -12,6 +12,7 @@
 
 pub mod index;
 pub mod items;
+pub mod readme;
 pub mod resolve;
 pub mod tablet;
 pub mod version;
@@ -72,6 +73,8 @@ pub struct Manager {
     /// per tablet, the one action waiting for its start guard, and how the last such one ended
     queued: Mutex<HashMap<String, Queued>>,
     queue_results: Mutex<HashMap<String, Value>>,
+    /// a package's README and changelog, and their pictures, for its preview
+    pub previews: readme::Previews,
     /// asked again when a queued action comes due; unset (as before the server sets it) refuses every one
     gate: Mutex<Option<Gate>>,
     dispatcher: Mutex<Option<Dispatcher>>,
@@ -146,7 +149,8 @@ impl Manager {
     pub fn with_index(data_dir: &std::path::Path, runner: Runner, base: &str, key: (&str, &str)) -> Arc<Manager> {
         let dir = data_dir.join("mods");
         let settings = std::fs::read(dir.join("settings.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
-        Arc::new(Manager { dir, base: base.to_string(), key: (key.0.to_string(), key.1.to_string()), runner, settings: Mutex::new(settings), index: Mutex::new(HashMap::new()), busy: Mutex::new(HashSet::new()), queued: Mutex::new(HashMap::new()), queue_results: Mutex::new(HashMap::new()), gate: Mutex::new(None), dispatcher: Mutex::new(None) })
+        let previews = readme::Previews::new(dir.join("previews"));
+        Arc::new(Manager { dir, base: base.to_string(), key: (key.0.to_string(), key.1.to_string()), runner, settings: Mutex::new(settings), index: Mutex::new(HashMap::new()), busy: Mutex::new(HashSet::new()), queued: Mutex::new(HashMap::new()), queue_results: Mutex::new(HashMap::new()), previews, gate: Mutex::new(None), dispatcher: Mutex::new(None) })
     }
 
     /// The link's Vellum actions, through the tablet link (dispatcher 22). Several removals as one action need
@@ -881,6 +885,8 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/mods/stars/{name}", put(star))
         .route("/ui/api/mods/tablets/{device}/check-os/{os}", get(check_os))
         .route("/ui/api/mods/tablets/{device}/packages/{name}", get(package))
+        .route("/ui/api/mods/tablets/{device}/packages/{name}/{kind}", get(package_text))
+        .route("/ui/api/mods/tablets/{device}/packages/{name}/{kind}/pictures/{n}", get(package_picture))
         .route("/ui/api/mods/tablets/{device}/{verb}/{name}", get(plan).post(act))
 }
 
@@ -1091,7 +1097,75 @@ async fn package(State(app): State<S>, admin: Admin, Path((device, name)): Path<
         return refuse(StatusCode::NOT_FOUND, format!("Vellum's index has no {name}"));
     };
     let m = app.mods.metadata().remove(&name).unwrap_or_default();
-    Json(json!({"name": name, "versions": versions, "maintainer": m.maintainer, "donate": m.donate})).into_response()
+    // a README or changelog the preview reads, or only its link when it is elsewhere
+    let text = |url: &str| json!({"shown": readme::source(url).is_some(), "link": url});
+    Json(json!({"name": name, "versions": versions, "maintainer": m.maintainer, "donate": m.donate, "readme": text(&m.readme), "changelog": text(&m.changelog)})).into_response()
+}
+
+/// The address of a package's README or changelog that the preview reads: only for an administrator's own tablet, a
+/// package in the signed index of its architecture, and the address Vellum's metadata gives on [`readme::HOST`].
+async fn preview_source(app: &S, admin: &Admin, device: &str, name: &str, kind: &str) -> Result<reqwest::Url, Response> {
+    own(app, admin, device)?;
+    if !valid_name(name) || !matches!(kind, "readme" | "changelog") {
+        return Err(refuse(StatusCode::BAD_REQUEST, "not a package's README or changelog"));
+    }
+    let s = app.mods.tablet(device).ok_or_else(|| refuse(StatusCode::CONFLICT, "what Vellum has on the tablet is not read yet: open Mods once"))?;
+    let packages = app.mods.packages_or_fetch(tablet::apk_arch(&s.arch)).await.map_err(|e| refuse(StatusCode::BAD_GATEWAY, e))?;
+    if !packages.iter().any(|p| p.name == name) {
+        return Err(refuse(StatusCode::NOT_FOUND, format!("Vellum's index has no {name}")));
+    }
+    let m = app.mods.metadata().remove(name).unwrap_or_default();
+    readme::source(if kind == "readme" { &m.readme } else { &m.changelog }).ok_or_else(|| refuse(StatusCode::NOT_FOUND, format!("{name} has no {kind} this server reads")))
+}
+
+/// The page address of picture `n` of a package's README or changelog.
+fn picture_path(device: &str, name: &str, kind: &str, n: usize) -> String {
+    format!("/ui/api/mods/tablets/{}/packages/{name}/{kind}/pictures/{n}", urlencoding::encode(device))
+}
+
+/// GET: a package's README or changelog as HTML for its preview, read by this server (see [`readme`]).
+async fn package_text(State(app): State<S>, admin: Admin, Path((device, name, kind)): Path<(String, String, String)>) -> Response {
+    let url = match preview_source(&app, &admin, &device, &name, &kind).await {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    match app.mods.previews.text(&url).await {
+        Ok(md) => {
+            let (html, _) = readme::render(&md, &url, &|n| picture_path(&device, &name, &kind, n));
+            Json(json!({"html": html, "link": url.as_str()})).into_response()
+        }
+        Err(e) => refuse(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+/// GET: picture `n` of a package's README or changelog, read by this server and checked; the browser never asks
+/// another host for it.
+async fn package_picture(State(app): State<S>, admin: Admin, Path((device, name, kind, n)): Path<(String, String, String, usize)>) -> Response {
+    let url = match preview_source(&app, &admin, &device, &name, &kind).await {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let md = match app.mods.previews.text(&url).await {
+        Ok(md) => md,
+        Err(e) => return refuse(StatusCode::BAD_GATEWAY, e),
+    };
+    let (_, pictures) = readme::render(&md, &url, &|_| String::new());
+    let Some(picture) = pictures.get(n) else {
+        return refuse(StatusCode::NOT_FOUND, "no such picture");
+    };
+    match app.mods.previews.picture(picture).await {
+        Ok((body, kind)) => (
+            [
+                (axum::http::header::CONTENT_TYPE, kind),
+                (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (axum::http::header::CACHE_CONTROL, "private, max-age=86400"),
+                (axum::http::header::CONTENT_SECURITY_POLICY, "default-src 'none'"),
+            ],
+            body,
+        )
+            .into_response(),
+        Err(e) => refuse(StatusCode::BAD_GATEWAY, e),
+    }
 }
 
 /// The link's view of the pieces on a tablet; empty before its first read.

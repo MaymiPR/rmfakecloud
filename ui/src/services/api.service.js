@@ -372,6 +372,7 @@ class ApiServices {
   // Check OS: which of a tablet's mods work on another software, from its last read
   modsCheckOs(device, os) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}/check-os/${encodeURIComponent(os)}`); }
   modsTablet(device, read) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}${read ? "?read=true" : ""}`); }
+  modsPackageText(device, name, kind) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}/packages/${encodeURIComponent(name)}/${kind}`); }
   modsPackage(device, name) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}/packages/${encodeURIComponent(name)}`); }
   modsPlan(device, verb, name) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}/${verb}/${encodeURIComponent(name)}`); }
   // what installing several names does (Vellum's packages and Home cloud items), and the triple-tap answer

@@ -237,15 +237,35 @@ const count = (n) => (n ? n.toLocaleString() : "");
 // a version's tablets in words: all of them, the ones it is for, or the ones it is not for
 const models = (v) => (v.models.length ? v.models.join(", ") : v.notModels.length ? `Not the ${v.notModels.join(" or ")}` : "All");
 
-// A package's preview, opened from its name: what the list's row has, and from the server every version in Vellum's
-// signed index with the software and models it needs and whether it fits this tablet. Nothing here is fetched from
-// outside this server.
+// A README or changelog, as the server read and rendered it: its HTML is the server's own, from a fixed set of tags
+// with every text escaped, and its pictures come through this server. One kept elsewhere is only a link.
+function PackageText({ device, name, kind, text }) {
+  const [html, setHtml] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!text.shown) return;
+    apiService.modsPackageText(device, name, kind).then((t) => setHtml(t.html)).catch((e) => setError(reason(e)));
+  }, [device, name, kind, text.shown]);
+  const link = text.link && <p className="muted">Read it at <a href={text.link} target="_blank" rel="noopener noreferrer">{new URL(text.link).host}</a>.</p>;
+  if (!text.shown) return link;
+  if (error) return <><div className="notice error" role="alert">{error}</div>{link}</>;
+  if (html === null) return <p className="muted">Reading...</p>;
+  return <div className="mods-readme" dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
+const PREVIEW_TABS = { readme: "Readme", changelog: "Changelog", about: "About" };
+
+// A package's preview, opened from its name: its README and changelog as this server read them, what the list's row
+// has, and from the server every version in Vellum's signed index with the software and models it needs and whether
+// it fits this tablet. The browser asks this server only.
 function PreviewDialog({ r, device, onClose, onInstall, onAsk, busy }) {
   const [p, setP] = useState(null);
   const [error, setError] = useState("");
+  const [tab, setTab] = useState("");
   useEffect(() => {
-    apiService.modsPackage(device, r.name).then(setP).catch((e) => setError(reason(e)));
+    apiService.modsPackage(device, r.name).then((x) => { setP(x); setTab((t) => t || (x.readme.link ? "readme" : "about")); }).catch((e) => { setError(reason(e)); setTab("about"); });
   }, [device, r.name]);
+  const tabs = Object.entries(PREVIEW_TABS).filter(([id]) => id === "about" || p?.[id]?.link);
   const fit = p?.versions.find((v) => v.fits);
   const facts = [
     ["Version", r.state === "update" ? `${r.installed}, ${r.version} available` : r.installed || r.version],
@@ -274,12 +294,18 @@ function PreviewDialog({ r, device, onClose, onInstall, onAsk, busy }) {
         <div className={`notice${r.fits ? "" : " error"}`} role="status">
           {r.fits ? `Fits this tablet${fit && fit.version !== r.installed ? `: version ${fit.version} installs` : ""}.` : `Not for this tablet: ${r.why}.`}
         </div>
-        <table className="ruled" aria-label="About"><tbody>
+        {tabs.length > 1 && (
+          <div className="tabs" role="tablist">
+            {tabs.map(([id, name]) => <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{name}</button>)}
+          </div>
+        )}
+        {p && (tab === "readme" || tab === "changelog") && <PackageText key={tab} device={device} name={r.name} kind={tab} text={p[tab]} />}
+        {tab === "about" && <table className="ruled" aria-label="About"><tbody>
           {facts.map(([k, v]) => <tr key={k}><th scope="row">{k}</th><td>{v}</td></tr>)}
-        </tbody></table>
+        </tbody></table>}
         {error && <div className="notice error" role="alert">{error}</div>}
         {!p && !error && <p className="muted">Reading...</p>}
-        {p && (
+        {p && tab === "about" && (
           <table className="ruled" aria-label="Versions">
             <thead><tr><th scope="col">Version</th><th scope="col">Software</th><th scope="col">Tablets</th><th scope="col">This tablet</th></tr></thead>
             <tbody>
@@ -294,7 +320,7 @@ function PreviewDialog({ r, device, onClose, onInstall, onAsk, busy }) {
             </tbody>
           </table>
         )}
-        {(r.url || p?.donate) && (
+        {tab === "about" && (r.url || p?.donate) && (
           <p className="links">
             {r.url && <a href={r.url} target="_blank" rel="noopener noreferrer">Project page</a>}
             {p?.donate && <a href={p.donate} target="_blank" rel="noopener noreferrer">Support the developer</a>}

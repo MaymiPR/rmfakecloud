@@ -2591,6 +2591,30 @@ dialog.sheet.wide {
   font-weight: normal;
   color: var(--ink-soft);
 }
+.mods-readme {
+  max-height: 55vh;
+  overflow: auto;
+  margin-bottom: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.mods-readme img {
+  max-width: 100%;
+  height: auto;
+}
+.mods-readme pre {
+  overflow: auto;
+  padding: 0.5rem;
+  background: var(--rule);
+  border-radius: var(--radius);
+}
+.mods-readme h3,
+.mods-readme h4,
+.mods-readme h5 {
+  margin: 1rem 0 0.4rem;
+}
+.mods-preview .tabs {
+  margin-bottom: 0.9rem;
+}
 .mods-preview .links {
   display: flex;
   gap: 1rem;
