@@ -24,6 +24,16 @@ const RMOBSIDIAN_OLDER: &[(&str, &str)] = &[
     ("2fbf8735d255134120649600cf1fb9c136f066084ed767644dd6c24e16c3cf9c", "402c81e9"),
 ];
 
+/// The Rust tools by their repositories' names.
+pub const RUST_PROXY: &str = "rmfakecloud-proxy-rs";
+pub const RUST_TRIPLETAP: &str = "xovi-tripletap-rs";
+
+/// The Rust tool on the tablet that does a piece's work (`proxy` or `tripletap`), by what the tablet said: the server
+/// never runs the Go proxy's installer or the shell triple-tap over it.
+pub fn rust_tool(installed: &BTreeMap<String, String>, piece: &str) -> Option<&'static str> {
+    states(installed, CURRENT_DISPATCHER).get(piece).map(|p| p.tool).filter(|t| !t.is_empty())
+}
+
 /// One piece on one tablet.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Piece {
@@ -34,11 +44,24 @@ pub struct Piece {
     pub installed: String,
     /// The version this server installs.
     pub pinned: String,
+    /// The Rust tool that does this piece's work on the tablet (rmfakecloud-proxy-rs, xovi-tripletap-rs), when it is
+    /// there: the server never replaces it with the Go proxy or the shell triple-tap.
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub tool: &'static str,
+    /// The Rust tool says an OS update took its system files: its own repair puts them back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub repair: bool,
 }
 
 impl Piece {
     fn new(state: &'static str, installed: &str, pinned: &str) -> Piece {
-        Piece { state, installed: installed.to_string(), pinned: pinned.to_string() }
+        Piece { state, installed: installed.to_string(), pinned: pinned.to_string(), tool: "", repair: false }
+    }
+    /// A Rust tool on the tablet, as its status line says it (`1.0.0`, or `1.0.0+repair`): installed at its own
+    /// version, which is the one shown; the server pins none of its own for it.
+    fn rust(tool: &'static str, said: &str) -> Piece {
+        let (version, repair) = said.strip_suffix("+repair").map_or((said, false), |v| (v, true));
+        Piece { tool, repair, ..Piece::new("current", version, version) }
     }
     /// An update is waiting, or the file was changed on the tablet.
     pub fn waiting(&self) -> bool {
@@ -95,16 +118,26 @@ pub fn states(installed: &BTreeMap<String, String>, dispatcher: u32) -> BTreeMap
         };
         out.insert("patches", both);
     }
-    if let Some(sum) = get("installer") {
+    // a Rust tool, as the dispatcher sees it by its own files (dispatcher 49), comes before what the Go proxy or the
+    // shell triple-tap left beside it: its version is its own, never an update to theirs
+    let rust = |key: &str| get(key).filter(|v| !matches!(*v, "" | "none"));
+    if let Some(v) = rust("proxyrs") {
+        out.insert("proxy", Piece::rust(RUST_PROXY, v));
+    } else if let Some(sum) = get("installer") {
         let current: Vec<&str> = proxy::INSTALLERS.iter().map(|(_, s, _)| *s).collect();
         out.insert("proxy", by_sum(Some(sum), &current, proxy::VERSION, &[]));
     }
-    if let Some(v) = get("tripletap") {
+    if let Some(v) = rust("tripletaprs") {
+        out.insert("tripletap", Piece::rust(RUST_TRIPLETAP, v));
+    } else if let Some(v) = get("tripletap") {
         out.insert(
             "tripletap",
             match v {
                 "none" | "" => Piece::new("none", "", tripletap::VERSION),
                 v if v == tripletap::VERSION => Piece::new("current", v, tripletap::VERSION),
+                // a dispatcher before 49 says only the version.txt: the shell triple-tap's versions start with a v
+                // (its tags), xovi-tripletap-rs writes its bare version
+                v if !v.starts_with('v') && get("tripletaprs").is_none() => Piece::rust(RUST_TRIPLETAP, v),
                 // a version is all the tablet says of it: any other one is the update to this server's
                 v => Piece::new("update", v, tripletap::VERSION),
             },
@@ -214,6 +247,29 @@ mod tests {
         assert_eq!(states(&said(&[("homecloud", &ours), ("pairing", "none")]), CURRENT_DISPATCHER)["patches"].state, "update");
         // the sidebar entry alone is rMPaprika installed
         assert_eq!(states(&said(&[("rmpaprika", "none"), ("sidebar", &"5".repeat(64))]), CURRENT_DISPATCHER)["paprika"].state, "current");
+    }
+
+    #[test]
+    fn a_rust_tool_is_installed_at_its_own_version_never_an_update_to_the_go_or_shell_one() {
+        // the Rust tools beside what the Go installer and the shell triple-tap left: theirs is what is shown
+        let st = states(&said(&[("installer", proxy::INSTALLERS[0].1), ("tripletap", "1.0.0"), ("proxyrs", "1.0.0"), ("tripletaprs", "1.0.0+repair")]), CURRENT_DISPATCHER);
+        assert_eq!(st["proxy"], Piece { tool: RUST_PROXY, ..Piece::new("current", "1.0.0", "1.0.0") });
+        assert_eq!(st["tripletap"], Piece { tool: RUST_TRIPLETAP, repair: true, ..Piece::new("current", "1.0.0", "1.0.0") });
+        assert_eq!(waiting(&st), 0, "nothing to update");
+        assert_eq!(rust_tool(&said(&[("proxyrs", "1.0.0")]), "proxy"), Some(RUST_PROXY));
+        // the originals alone are read as before
+        let st = states(&said(&[("installer", proxy::INSTALLERS[0].1), ("tripletap", tripletap::VERSION), ("proxyrs", "none"), ("tripletaprs", "none")]), CURRENT_DISPATCHER);
+        assert_eq!((st["proxy"].state, st["proxy"].tool, st["tripletap"].state, st["tripletap"].tool), ("current", "", "current", ""));
+        assert_eq!(rust_tool(&said(&[("installer", proxy::INSTALLERS[0].1), ("proxyrs", "none")]), "proxy"), None);
+        // neither
+        let st = states(&said(&[("installer", "none"), ("tripletap", "none"), ("proxyrs", "none"), ("tripletaprs", "none")]), CURRENT_DISPATCHER);
+        assert_eq!((st["proxy"].state, st["tripletap"].state), ("none", "none"));
+        // a dispatcher before 49 says only triple-tap's version.txt: a bare version is the Rust tool's
+        let st = states(&said(&[("installer", proxy::INSTALLERS[0].1), ("tripletap", "1.0.0")]), 46);
+        assert_eq!((st["tripletap"].state, st["tripletap"].tool, st["tripletap"].installed.as_str()), ("current", RUST_TRIPLETAP, "1.0.0"));
+        let json = serde_json::to_value(&st["tripletap"]).unwrap();
+        assert_eq!(json, serde_json::json!({ "state": "current", "installed": "1.0.0", "pinned": "1.0.0", "tool": RUST_TRIPLETAP }));
+        assert!(serde_json::to_value(&st["proxy"]).unwrap().get("tool").is_none());
     }
 
     #[test]
