@@ -7,7 +7,6 @@ import { toast, reason } from "../../ui/toast";
 import { useLiveReload } from "../../ui/live";
 import { BackLink, Empty, Group, Label, PageHead, Row, Status } from "../../ui/kit";
 import useWhileVisible from "../../ui/useWhileVisible";
-import { UpdateDot } from "../../ui/PieceRow";
 import TabletFrame from "../../ui/TabletSwitcher";
 import { SECTION_OF, tabletPath } from "../../routes";
 import { nameOf, status } from "../tablet/shared";
@@ -19,26 +18,17 @@ export const isTablet = (d) => String(d.model || "remarkable").toLowerCase() ===
 const APP_KIND = [[/^desktop/i, "Desktop app"], [/^mobile/i, "Phone app"], [/^browser/i, "Browser extension"]];
 export const appName = (d) => (d.named ? d.description : (APP_KIND.find(([re]) => re.test(d.model || "")) || [null, d.description || d.model || "An app"])[1]);
 
-// One tablet on the list: its name, software, link and last sync, its state, and the way to its page.
-function TabletRow({ device, link, to }) {
+// The one status mark of a row on the list, at its right: the only state the list shows.
+const Mark = ({ device }) => {
   const st = status(device);
-  const sub = [link?.version, link ? "linked" : "", st.title.charAt(0).toLowerCase() + st.title.slice(1)].filter(Boolean).join(" · ");
-  return (
-    <Row icon="tablet" to={to} className="device-row" title={<>{nameOf(device)}{link?.updates > 0 && <UpdateDot count={link.updates} />}</>} sub={sub}
-      meta={<Status mood={st.mood === "ok" ? "ok" : undefined}>{st.mood === "ok" ? "Connected" : "Away"}</Status>} />
-  );
-}
+  return <Status mood={st.mood === "ok" ? "ok" : undefined}>{st.mood === "ok" ? "Connected" : "Away"}</Status>;
+};
 
-// One app: what it is, when it was paired, and the way to its page, where it is renamed or unpaired.
-function AppRow({ device, to }) {
-  const st = status(device);
-  const since = device.pairedAt ? new Date(device.pairedAt) : null;
-  const paired = since && !Number.isNaN(since.getTime()) ? `Paired ${since.toLocaleDateString(undefined, { day: "numeric", month: "short" })}` : "";
-  return (
-    <Row icon="screen" to={to} className="device-row" title={appName(device)} sub={[paired, st.title].filter(Boolean).join(" · ")}
-      meta={<Status mood={st.mood === "ok" ? "ok" : undefined}>{st.mood === "ok" ? "Connected" : "Away"}</Status>} />
-  );
-}
+// One tablet on the list: its name and its status mark, and the way to its page, where everything else is.
+const TabletRow = ({ device, to }) => <Row to={to} className="device-row" title={nameOf(device)} meta={<Mark device={device} />} />;
+
+// One app: what it is and its status mark, and the way to its page, where it is renamed or unpaired.
+const AppRow = ({ device, to }) => <Row to={to} className="device-row" title={appName(device)} meta={<Mark device={device} />} />;
 
 export default function Devices() {
   const { deviceId, section: slug } = useParams();
@@ -135,10 +125,9 @@ export default function Devices() {
           <>
             <Label>Tablets</Label>
             <Group>
-              {tablets.map((d) => <TabletRow key={d.id} device={d} link={links[d.id]} to={tabletPath(d.id)} />)}
+              {tablets.map((d) => <TabletRow key={d.id} device={d} to={tabletPath(d.id)} />)}
               {waiting.map((l) => (
-                <Row key={l.device} icon="tablet" to={tabletPath(l.device)} className="device-row" title={l.product}
-                  sub={l.pairing ? "Waiting for the tablet" : "Not paired yet"} meta={<Status>{l.pairing ? "Pairing" : "Not paired"}</Status>} />
+                <Row key={l.device} to={tabletPath(l.device)} className="device-row" title={l.product} meta={<Status>{l.pairing ? "Pairing" : "Not paired"}</Status>} />
               ))}
             </Group>
           </>

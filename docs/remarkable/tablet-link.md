@@ -108,10 +108,16 @@ with, over the tailnet, and uses only its key from then on. Before it writes any
 that login, without changing any: the model in `/proc/device-tree/model` starts with `reMarkable`, `/usr/bin/xochitl`
 is there and `/home/root` is a folder. Another node, such as a computer or this server's own machine typed by
 mistake, gets nothing written. A node made to answer like a reMarkable passes; the tailnet's SSH rules decide which
-nodes may be reached at all. When the rules ask for a
-[check](https://tailscale.com/kb/1193/tailscale-ssh#configure-tailscale-ssh-with-check-mode), the dialog shows the link
-Tailscale gives, to approve once, and the server does not follow it. The link's own port needs xovi and developer
-mode on the tablet.
+nodes may be reached at all. The link's own port needs xovi and developer mode on the tablet.
+
+When the rules ask for a [check](https://tailscale.com/kb/1193/tailscale-ssh#configure-tailscale-ssh-with-check-mode),
+Tailscale holds the login and gives a link to approve it once. That is a step, not a failure:
+`POST /ui/api/tablets/<device>/tailscale` answers at once with `202` and `{"waiting": true, "approve": "<link>"}`, and
+the login goes on waiting, for at most 10 minutes. `GET` on the same address says how it goes: still waiting, the
+link once it is made, or why not. Under the Tailscale name a box says **Approve it in Tailscale, once**, with the link,
+which opens in a new tab, and **Copy**; the page asks every 2 seconds and goes on by itself once it is approved. The
+link is the one Tailscale's own answer gives, and the page shows it as a link only when it starts with
+`https://login.tailscale.com/`, else as plain text. The server never follows it and never writes it into its log.
 
 A name must resolve on this server to a `100.64.0.0/10` address (the node's address in `fd7a:115c:a1e0::/48` beside it
 is set aside). `100.64.0.0/10` is also the shared address space carriers use, so that address is taken only when this

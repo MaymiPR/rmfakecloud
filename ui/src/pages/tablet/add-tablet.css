@@ -17,3 +17,9 @@
   .add-steps > li::before { position: static; display: inline-grid; margin-bottom: var(--s-2); }
   .add-steps .k-row { flex-wrap: wrap; }
 }
+/* Tailscale's approval: an expected step, said calmly under the Tailscale name, with its link and Copy */
+.tailscale-approve { display: flex; flex-direction: column; gap: var(--s-2); margin-top: var(--s-3); padding: var(--s-3) var(--s-4); border-radius: var(--r-md); background: var(--c-raised); }
+.tailscale-approve-link { display: flex; align-items: center; gap: var(--s-3); min-width: 0; }
+.tailscale-approve-link a, .tailscale-approve-link code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* what step 3 says, in progress or failed, wraps inside its box */
+.add-steps .k-result, .add-steps .k-progress { min-width: 0; overflow-wrap: anywhere; }
