@@ -22,6 +22,7 @@ mod obsidian;
 mod pages;
 mod mods;
 mod paprika;
+mod queue;
 #[cfg(test)]
 mod real_services;
 mod s3;

@@ -112,7 +112,8 @@ again. The page then says when the tablet lets it through. Where the tablet's li
 **Run it then** keeps the action on the server and runs it at the time the page shows, when the tablet's interface
 stops while Vellum works. Before it runs, the server checks again that the administrator who asked still is one and
 that the tablet is still theirs. **Cancel** drops it; pressed while it runs, that run finishes and nothing runs after
-it. A newer request replaces the waiting one, and a restart of the server drops it.
+it. A newer request replaces the waiting one, and a restart of the server drops it. Other actions of a tablet can wait on the
+server too: [tablet-queue.md](tablet-queue.md).
 
 The server reads Vellum's package list itself and uses it only when its signature checks out against Vellum's key,
 which is pinned in the server, and when it is not older than the list read before. Each plan reads the list again,
