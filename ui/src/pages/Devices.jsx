@@ -18,6 +18,8 @@ import { copy, useTablet } from "../ui/clientFiles";
 import { Group, Mark, NavRow, Options, Row, StateRow, StatusDot, summarize, TabletField, TABLET_HELP, TERMINAL_WHERE } from "../ui/integration";
 import useWhileVisible from "../ui/useWhileVisible";
 import PieceRow, { ANYWAY_TEXT, pieceMark, triedText, UpdateDot } from "../ui/PieceRow";
+import TabletFrame from "../ui/TabletSwitcher";
+import { SECTION_OF, SLUG_OF, tabletPath } from "../routes";
 
 // The other ways to connect, tucked away behind one row of the Devices page: pairing with a code, and setting a
 // tablet up from a computer with the setup script. One of the two is open at a time, none at first; opening one makes
@@ -46,7 +48,7 @@ function OtherWays() {
       <div className="page-head">
         <div>
           <div className="crumbs" role="heading" aria-level="1">
-            <Link to="/devices">Devices</Link>
+            <Link to="/settings/devices">Devices</Link>
             <span><i>/</i> Other ways to connect</span>
           </div>
         </div>
@@ -364,7 +366,7 @@ function UnpairedPage({ link, onLinks, onPair }) {
   const forget = async () => {
     if (!await confirm({ title: "Remove this tablet?", text: "Takes this server's key off the tablet.", action: "Remove", danger: true })) return;
     apiService.unlinkTablet(link.device)
-      .then(() => { toast.success("Removed"); history.push("/devices"); })
+      .then(() => { toast.success("Removed"); history.push("/settings/devices"); })
       .catch((e) => toast.error(e.message))
       .finally(onLinks);
   };
@@ -373,7 +375,7 @@ function UnpairedPage({ link, onLinks, onPair }) {
       <div className="page-head">
         <div>
           <div className="crumbs" role="heading" aria-level="1">
-            <Link to="/devices">Devices</Link>
+            <Link to="/settings/devices">Devices</Link>
             <span><i>/</i> {link.product}</span>
           </div>
         </div>
@@ -534,7 +536,7 @@ export const SECTIONS = {
   cloud: { name: "Cloud", icon: "sync", desc: "Sync, patches, repairs" },
   interface: { name: "Interface", icon: "screen", desc: "The reMarkable UI and its mods" },
   os: { name: "OS", icon: "tablet", desc: "Updates and boot slots" },
-  tools: { name: "Tools", icon: "gear", desc: "Settings, backups, files" },
+  tools: { name: "Tools", icon: "gear", desc: "Settings, files" },
   manage: { name: "Manage", icon: "user", desc: "Rename, unlink, unpair" },
 };
 
@@ -621,8 +623,8 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
   const busy = useTabletBusy();
   const name = nameOf(device);
   const state = status(device);
-  const base = `/devices/${encodeURIComponent(device.id)}`;
-  const go = (s) => { history.push(s ? `${base}/${s}` : base); window.scrollTo(0, 0); };
+  const base = tabletPath(device.id);
+  const go = (s) => { history.push(tabletPath(device.id, SLUG_OF[s] || s)); window.scrollTo(0, 0); };
   // Link again for a linked tablet: its own key, no password; the password form when that does not work
   const relink = () => {
     if (!link?.linked) return setLinking(true);
@@ -667,7 +669,7 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
         if (r?.tablet === "not-told") toast.info(`Unpaired ${name}. The tablet was not reached (${r.reason}), so it shows as disconnected at its next sync.`);
         else toast.success(`Unpaired ${name}`);
         onUnpaired(device.id);
-        history.push("/devices");
+        history.push("/settings/devices");
       })
       .catch((e) => { setUnpairFailed(`Could not unpair: ${reason(e)}`); setUnpairing(false); });
   };
@@ -776,17 +778,24 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
   // first, then the cloud proxy, whose installer restarts the interface and so loads them; without it the interface
   // restarts on its own step
   const changed = link?.softwareChanged;
+  // a restart into the other slot on the same software: that slot's system has none of the cloud connection either
+  const slotOnly = !!changed?.slotFrom && changed.from === changed.to;
+  const slotLetter = (n) => (n === 2 ? "A" : n === 3 ? "B" : String(n));
+  const vellum = link?.system?.vellum === "yes";
   const redoAfterUpdate = async () => {
     const left = changed.left;
     const steps = [
       left.includes("patches") && "reinstalls the patches (the Home cloud page and pairing)",
+      vellum && "re-enables the system partition mods (Vellum's packages, such as Tailscale)",
       left.includes("proxy") && "re-applies the cloud proxy: /etc/hosts, its service and certificates",
       "restarts the interface",
     ].filter(Boolean);
-    if (!await confirm({ title: `Re-apply after the update to ${changed.to}?`, text: `The tablet ${steps.join(", then ")}. The screen goes blank for a moment.`, action: "Re-apply" })) return;
-    toast.info("Re-applying, this takes a minute");
+    const title = slotOnly ? `Reconnect in slot ${slotLetter(changed.slot)}?` : `Re-apply after the update to ${changed.to}?`;
+    if (!await confirm({ title, text: `The tablet ${steps.join(", then ")}. The screen goes blank for a moment.`, action: slotOnly ? "Reconnect" : "Re-apply" })) return;
+    toast.info(slotOnly ? "Reconnecting, this takes a minute" : "Re-applying, this takes a minute");
     try {
       if (left.includes("patches")) await tabletWork(apiService.runTabletAction(device.id, "install-patches", true));
+      if (vellum) await tabletWork(apiService.runTabletAction(device.id, "vellum-reenable"));
       await tabletWork(left.includes("proxy") ? apiService.runTabletAction(device.id, "reapply", true) : apiService.runTabletAction(device.id, "restart"));
       toast.success("The cloud connection and patches are set up again");
     } catch (e) {
@@ -939,12 +948,12 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
     manage: ["", ""],
   };
   const shown = admin && link ? Object.keys(SECTIONS) : ["manage"];
-  const open = shown.includes(section) ? section : null;
+  const open = shown.includes(section) || (section === "backups" && admin && link) ? section : null;
 
   const crumbs = (
     <div className="crumbs" role="heading" aria-level="1">
-      <Link to="/devices">Devices</Link>
-      {open ? <><span><i>/</i> <Link to={base}>{name}</Link></span><span><i>/</i> {SECTIONS[open].name}</span></> : <span><i>/</i> {name}</span>}
+      <Link to="/settings/devices">Devices</Link>
+      {open ? <><span><i>/</i> <Link to={base}>{name}</Link></span><span><i>/</i> {(SECTIONS[open] || { name: "Backups" }).name}</span></> : <span><i>/</i> {name}</span>}
     </div>
   );
 
@@ -958,9 +967,17 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
         </Group>
         {changed && (
           <Group>
+            {slotOnly ? (
+              <StateRow name={`Restarted into slot ${slotLetter(changed.slot)}`}
+                desc={`From slot ${slotLetter(changed.slotFrom)}, the same software. Reconnect to put the cloud connection and patches back: Restart brings the mods back, but not the cloud connection's hosts, proxy and certificate${vellum ? ", and Reconnect also re-enables Vellum's packages" : ""}.`}
+                tone="warn" word="Reconnect">
+                <button className="btn" disabled={busy || !link.current} onClick={redoAfterUpdate}>Reconnect</button>
+              </StateRow>
+            ) : (
             <StateRow name={`Software changed to ${changed.to}`} desc={`From ${changed.from}. Re-apply the cloud connection and patches: an update undoes them.`} tone="warn" word="Re-apply">
               <button className="btn" disabled={busy || !link.current} onClick={redoAfterUpdate}>Re-apply</button>
             </StateRow>
+            )}
           </Group>
         )}
         <Group heading="Cloud connection">
@@ -1043,10 +1060,12 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
               onChange={(e) => switchAwake(e.target.checked)} />
           </Row>
         )}
+        {link.current && awake?.heldUntil > Date.now() / 1000 && (
+          <StateRow name="Paprika timer" desc={`Kept awake by a Paprika timer until ${new Date(awake.heldUntil * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`} />
+        )}
         <StateRow name="Settings" desc={link.tested === false ? `Not tested on ${link.version}.` : "The tablet's own settings. Secrets stay hidden."}>
           <button className="btn" disabled={busy || !link.current || link.tested === false} onClick={() => setConfiguring(true)}>Open</button>
         </StateRow>
-        {link.current && <TabletBackups device={device.id} name={name} busy={busy} canRestore={link.tested !== false} />}
         <StateRow name="Files" desc="Browse and download; change what is under /home/root.">
           <button className="btn" disabled={busy || !link.current} onClick={() => setBrowsing(true)}>Open</button>
         </StateRow>
@@ -1070,6 +1089,12 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
             <button className="btn danger" disabled={busy} onClick={() => setUninstalling(true)}>Uninstall</button>
           </StateRow>
         )}
+      </Group>
+    ),
+    backups: (
+      <Group>
+        {link.current ? <TabletBackups device={device.id} name={name} busy={busy} canRestore={link.tested !== false} />
+          : <TabletBackups device={device.id} name={name} busy={busy} unlinked />}
       </Group>
     ),
   } : {};
@@ -1157,7 +1182,9 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
 }
 
 export default function Devices() {
-  const { deviceId, section } = useParams();
+  const { deviceId, section: slug } = useParams();
+  // the software folder is "software" in the address
+  const section = SECTION_OF[slug] || slug;
   const history = useHistory();
   const [devices, setDevices] = useState(null);
   const [links, setLinks] = useState({});
@@ -1177,7 +1204,7 @@ export default function Devices() {
         const now = r.links.filter((l) => l.linked && l.unpaired);
         setWaiting(now);
         const gone = [...waited.current].filter((d) => !now.some((l) => l.device === d));
-        if (gone.includes(deviceId)) history.push("/devices");
+        if (gone.includes(deviceId)) history.push("/settings/devices");
         waited.current = new Set(now.filter((l) => l.pairing).map((l) => l.device));
       })
       .catch(() => { setLinks({}); setWaiting([]); });
@@ -1220,11 +1247,16 @@ export default function Devices() {
       if (!device) {
         return (
           <div className="page">
-            <div className="empty"><strong>This device is not paired</strong><Link to="/devices">All devices</Link></div>
+            <div className="empty"><strong>This device is not paired</strong><Link to="/settings/devices">All devices</Link></div>
           </div>
         );
       }
-      return <DevicePage device={device} admin={admin} link={links[device.id]} section={section} onLinks={loadLinks} onChanged={load} onUnpaired={dropDevice} />;
+      return (
+        <>
+          <TabletFrame device={device.id} section={section} tabs={admin && links[device.id] ? undefined : [""]} />
+          <DevicePage device={device} admin={admin} link={links[device.id]} section={section} onLinks={loadLinks} onChanged={load} onUnpaired={dropDevice} />
+        </>
+      );
     }
 
     return (
@@ -1239,9 +1271,9 @@ export default function Devices() {
         {devices && devices.length === 0 && waiting.length === 0 && <div className="empty"><strong>Nothing is paired yet</strong>{admin ? "Add a tablet to start." : "Pair a tablet with a code, under Other ways to connect."}</div>}
         {devices && (devices.length > 0 || waiting.length > 0) && (
           <Group>
-            {devices.map((d) => <DeviceRow key={d.id} device={d} updates={links[d.id]?.updates || 0} onOpen={() => history.push(`/devices/${encodeURIComponent(d.id)}`)} />)}
+            {devices.map((d) => <DeviceRow key={d.id} device={d} updates={links[d.id]?.updates || 0} onOpen={() => history.push(tabletPath(d.id))} />)}
             {waiting.map((l) => (
-              <button key={l.device} type="button" className="ob-row ob-nav device-row" onClick={() => history.push(`/devices/${encodeURIComponent(l.device)}`)}>
+              <button key={l.device} type="button" className="ob-row ob-nav device-row" onClick={() => history.push(tabletPath(l.device))}>
                 <StatusDot state={{ title: l.pairing ? "Waiting for the tablet" : "Not paired yet" }} still />
                 <span className="ob-row-text"><strong>{l.product}</strong><small>{l.pairing ? "Waiting for the tablet" : "Not paired yet"}</small></span>
                 <Icon name="right" />
@@ -1255,7 +1287,7 @@ export default function Devices() {
 
         <div className="other-ways">
           <Group>
-            <button type="button" className="ob-row ob-nav" onClick={() => history.push(`/devices/${OTHER_WAYS}`)}>
+            <button type="button" className="ob-row ob-nav" onClick={() => history.push(`/settings/devices/${OTHER_WAYS}`)}>
               <span className="ob-row-text"><strong>Other ways to connect</strong></span>
               <Icon name="right" />
             </button>

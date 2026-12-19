@@ -281,7 +281,7 @@ export default function Obsidian() {
   }, [load]);
   // documents and folders made on the reMarkable show up as soon as the server has seen them
   useLiveReload(load);
-  const go = (p) => { history.push(p ? `/integrations/obsidian/${p}` : "/integrations/obsidian"); window.scrollTo(0, 0); };
+  const go = (p) => { history.push(p ? `/connections/obsidian/${p}` : "/connections/obsidian"); window.scrollTo(0, 0); };
 
   const run = (p, done) => p.then((r) => { if (done) toast.success(typeof done === "function" ? done(r) : done); load(); return r; }).catch((e) => toast.error(reason(e)));
   const change = (patch) => run(apiService.obsidianSettings(patch));
@@ -312,7 +312,7 @@ export default function Obsidian() {
     apiService.obsidianDisconnect().then(() => {
       toast.success("Disconnected");
       window.dispatchEvent(new CustomEvent("rmfakecloud:changed", { detail: { kind: "obsidian.disconnected" } }));
-      history.push("/integrations");
+      history.push("/connections");
     }).catch((e) => toast.error(reason(e)));
   };
 
@@ -454,7 +454,7 @@ export default function Obsidian() {
 
   return (
     <IntegrationPage title={page ? PAGES[page] : "Obsidian"} status={page ? null : obsidianState(o)} onBack={page ? () => go(null) : null}
-      trail={page ? [{ to: "/integrations/obsidian", label: "Obsidian" }, { label: PAGES[page] }] : [{ label: "Obsidian" }]}
+      trail={page ? [{ to: "/connections/obsidian", label: "Obsidian" }, { label: PAGES[page] }] : [{ label: "Obsidian" }]}
       actions={!page && <button className="btn" onClick={() => act({ type: "sync" }, "Syncing now")}><Icon name="refresh" />Sync now</button>}>
       {!s && <Status o={o} st={st} />}
       {s && (page ? pages[page] : front)}

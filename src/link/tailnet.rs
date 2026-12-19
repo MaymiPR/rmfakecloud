@@ -135,7 +135,7 @@ impl Links {
         if !matches!(what, "on" | "off" | "state") {
             return Err(LinkError::Refused("on, off or state".into()));
         }
-        let _held = self.hold(device)?;
+        let _held = self.hold_after_reads(device, "a change of the tailnet port").await?;
         let mut info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
         let key = self.key(device)?;
         let mut conn = Self::reach(&info).await?;

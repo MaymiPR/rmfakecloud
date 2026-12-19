@@ -84,19 +84,19 @@ fn find(app: &S, uid: &str, admin: bool, sync15: bool, q: &str, limit: usize) ->
     for d in app.db.devices(uid).unwrap_or_default() {
         let Some(id) = d["id"].as_str() else { continue };
         let name = d["description"].as_str().filter(|n| !n.is_empty()).unwrap_or("Tablet");
-        add("tablet", name, "Tablet", format!("/devices/{id}"));
+        add("tablet", name, "Tablet", format!("/tablet/{}", urlencoding::encode(id)));
     }
     // the account's connections: its integrations, and Obsidian and Paprika once set up
     if let Ok(user) = app.st.get_user(uid) {
         for i in &user.integrations {
-            add("connection", &i.name, &i.provider, "/integrations".into());
+            add("connection", &i.name, &i.provider, "/connections".into());
         }
     }
     if app.obsidian.connected(uid) {
-        add("connection", "Obsidian", "Your vault", "/integrations/obsidian".into());
+        add("connection", "Obsidian", "Your vault", "/connections/obsidian".into());
     }
     if app.paprika.connected(uid) {
-        add("connection", "Paprika", "Your recipes", "/integrations/paprika".into());
+        add("connection", "Paprika", "Your recipes", "/connections/paprika".into());
     }
     // the mods in the index kept here, for an administrator: the package manager is theirs
     if admin {
@@ -104,14 +104,14 @@ fn find(app: &S, uid: &str, admin: bool, sync15: bool, q: &str, limit: usize) ->
         for arch in ["aarch64", "armv7"] {
             for p in app.mods.packages(arch).iter().flat_map(|l| l.iter()) {
                 if seen.insert(p.name.clone()) {
-                    add("mod", &p.name, &p.description, "/integrations/mods".into());
+                    add("mod", &p.name, &p.description, "/mods".into());
                 }
             }
         }
     }
     // the account's own documents and folders, by name only; what is in the trash is left out
     for (id, name, folder, parent) in documents(app, uid, sync15) {
-        add(if folder { "folder" } else { "document" }, &name, &parent, format!("/documents/{id}"));
+        add(if folder { "folder" } else { "document" }, &name, &parent, format!("/documents/{}", urlencoding::encode(&id)));
     }
     hits.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
     hits.into_iter().take(limit).map(|h| h.3).collect()
@@ -224,7 +224,7 @@ mod tests {
         app.db.device_paired("alice", "tablet3", "Paper notes").unwrap();
         let mine = find(&app, "alice", true, true, "paper", 20);
         assert_eq!(titles(&mine), ["Paper notes", "Paper Pro Move"], "{mine:?}");
-        assert_eq!(mine[1]["href"], "/devices/tablet1");
+        assert_eq!(mine[1]["href"], "/tablet/tablet1");
         assert_eq!(mine[1]["kind"], "tablet");
         assert!(find(&app, "alice", true, true, "remarkable 2", 20).is_empty(), "bob's tablet is not alice's");
         for page in ["users", "password", "add a tablet", "back up"] {

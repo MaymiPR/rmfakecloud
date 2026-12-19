@@ -9,6 +9,8 @@
 // <Action label="Back up now" spec={{
 //   title: "Back up Paper Pro Move now?", does: "Copies its documents and settings to this server.",
 //   tablet: "No restart · about 2 minutes", restart: false, go: "Back up",
+//   kind: "backup",  // unlink, unpair, putBack, softwareInstall, slotSwitch and reboot run only on a press
+//   danger: false,   // a dangerous action's dialog opens with Cancel focused
 //   blocked: { why: "It is away. This runs by itself when it is back.", go: "Run when it is back", queue: () => api... },
 //   steps: ["Reading the tablet", "Copying documents"],
 //   run: async (report) => { report(0); ...; report(1, 40); ...; return { done: "Backed up", sub: "1,280 documents" }; },
@@ -17,12 +19,20 @@ import { useState } from "react";
 import { Dialog } from "./Dialog";
 import { Button, Progress, Result, What } from "./kit";
 import { toast, reason } from "./toast";
+import { pressOnly, specProblem } from "./actionRules";
 
 export function Action({ spec, label, variant, small, icon, confirm = true, children }) {
   const [phase, setPhase] = useState("idle"); // idle, asking, running, done, failed, queued
   const [step, setStep] = useState({ at: 0, pct: undefined });
   const [out, setOut] = useState(null);
   const steps = spec.steps || [spec.going || "Working"];
+  const problem = specProblem(spec, confirm);
+  // a spec that breaks a safety rule stops the page in development; built, it still always asks
+  if (problem && import.meta.env.DEV) throw new Error(`Action: ${problem}`);
+  const asks = confirm !== false || !!problem;
+  // an action that runs only on a press is never queued: when the tablet can not do it now, the dialog says why
+  const b = spec.blocked && !pressOnly(spec) ? spec.blocked : null;
+  const held = spec.blocked && pressOnly(spec) ? spec.blocked : null;
 
   const start = async () => {
     setPhase("running");
@@ -60,28 +70,29 @@ export function Action({ spec, label, variant, small, icon, confirm = true, chil
       toast.error(reason(e));
     }
   };
-  const press = () => (confirm === false && !spec.blocked ? start() : setPhase("asking"));
+  const press = () => (!asks && !spec.blocked ? start() : setPhase("asking"));
 
   if (phase === "running") return <Progress step={steps[step.at] || steps[0]} pct={step.pct} steps={steps} at={step.at} detail={spec.detail} />;
   if (phase === "done") return <Result title={out.title} sub={out.sub}>{out.next}</Result>;
   if (phase === "failed") return <Result failed title={out.title}><Button small onClick={press}>Try again</Button></Result>;
   if (phase === "queued") return <Result title={out.title} sub="Kept on this server. Cancel it any time."><Button small variant="quiet" onClick={cancel}>Cancel</Button></Result>;
 
-  const b = spec.blocked;
   return (
     <>
       {children ? children(press) : <Button variant={variant} small={small} icon={icon} onClick={press}>{label}</Button>}
       {phase === "asking" && (
-        <Dialog title={spec.title} onClose={() => setPhase("idle")} onSubmit={() => (b ? queue() : start())}
+        <Dialog title={spec.title} onClose={() => setPhase("idle")} onSubmit={() => (held ? setPhase("idle") : b ? queue() : start())}
           footer={<>
-            <Button onClick={() => setPhase("idle")}>Cancel</Button>
-            {b
-              ? <Button type="submit" variant="primary" autoFocus>{b.go}</Button>
-              : <Button type="submit" variant={spec.danger ? "danger" : "primary"} solid={spec.danger} autoFocus>{spec.go || label}</Button>}
+            {/* on a dangerous action Cancel has the focus, so Enter on a dialog just opened runs nothing */}
+            <Button onClick={() => setPhase("idle")} data-autofocus={spec.danger || held ? "" : undefined}>{held ? "Close" : "Cancel"}</Button>
+            {held ? null : b
+              ? <Button type="submit" variant="primary" data-autofocus={spec.danger ? undefined : ""}>{b.go}</Button>
+              : <Button type="submit" variant={spec.danger ? "danger" : "primary"} solid={spec.danger} data-autofocus={spec.danger ? undefined : ""}>{spec.go || label}</Button>}
           </>}>
           {spec.does && <p className="sheet-text">{spec.does}</p>}
-          <What icon={spec.restart ? "power" : "tablet"}>{spec.tablet || "No restart"}</What>
+          {spec.tablet && <What icon={spec.restart ? "power" : "tablet"}>{spec.tablet}</What>}
           {b && <What icon="clock" warn>{b.why}</What>}
+          {held && <What icon="clock" warn>{held.why} This one runs only on a press, so it waits for you.</What>}
           {spec.extra}
         </Dialog>
       )}

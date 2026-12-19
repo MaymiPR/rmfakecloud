@@ -199,8 +199,25 @@ fn slot_of(dev: &str) -> Option<u32> {
     dev.strip_prefix("/dev/mmcblk0p")?.parse().ok().filter(|n| *n == 2 || *n == 3)
 }
 
+/// The slot an os-state answer says runs.
+pub(super) fn running_slot(said: &str) -> Option<u32> {
+    fields(said.trim().strip_prefix("homecloud-link os-state ")?).get("active").and_then(|d| slot_of(d))
+}
+
 impl Links {
     /// How a slot was last seen: "booted" (it ran), "done" or "failed" (how the last install into it ended).
+    /// The slot a tablet runs from, as read or as a restart the server ran goes to: the page offers Reconnect after a
+    /// change of slot.
+    pub(super) fn note_slot(&self, device: &str, slot: u32) {
+        if let Some(mut info) = self.info(device) {
+            let before = (info.slot.clone(), info.slot_from.clone());
+            super::slot_changed(&mut info, &slot.to_string());
+            if (info.slot.clone(), info.slot_from.clone()) != before {
+                let _ = self.save(device, &info);
+            }
+        }
+    }
+
     fn remember_slot(&self, device: &str, slot: u32, how: &str) {
         if let Some(mut info) = self.info(device) {
             if info.slots.get(&slot.to_string()).map(String::as_str) != Some(how) {
@@ -235,7 +252,11 @@ impl Links {
 
     async fn os_run(&self, device: &str, command: &str, limit: Duration, what: &str) -> Result<Output, LinkError> {
         let least = if command.starts_with("os-switch ") { OS_SWITCH_DISPATCHER } else { OS_DISPATCHER };
-        let _held = self.hold(device)?;
+        let _held = match command.split(' ').next() {
+            Some("os-switch") => self.hold_after_reads(device, "a switch of the next boot").await?,
+            Some("os-check") => self.hold_as(device, "a check of the other slot")?,
+            _ => self.hold_as(device, "a read of the slots")?,
+        };
         let mut conn = self.os_conn_at(device, least).await?;
         let out = conn.run_for(command, b"", limit).await;
         conn.close().await;
@@ -249,14 +270,29 @@ impl Links {
     /// The slots: the software running, the slot that runs and the one the next restart boots, whether an installed
     /// update waits, and an install's state. Read only.
     pub async fn os_state(&self, device: &str) -> Result<Value, LinkError> {
-        let out = self.os_run(device, "os-state", Duration::from_secs(60), "the tablet did not say its slots").await?;
+        // a read beside whatever holds the tablet (os-state reads only, and the tablet runs it beside anything): the
+        // page is never refused its slots, and names what holds the tablet. Only a read that holds it keeps what it saw.
+        let held = self.hold_as(device, "a read of the slots").ok();
+        let holder = if held.is_some() { None } else { self.holder(device) };
+        let out = super::read_within(device, "os-state", super::READ_LIMIT, async {
+            let mut conn = self.os_conn_at(device, OS_DISPATCHER).await?;
+            let out = conn.run_for("os-state", b"", super::READ_LIMIT).await;
+            conn.close().await;
+            out
+        })
+        .await?;
+        if out.code != Some(0) {
+            return Err(Self::os_failed(&out, "the tablet did not say its slots"));
+        }
         let f = fields(out.stdout.trim().strip_prefix("homecloud-link os-state ").unwrap_or(""));
         let slot = |k: &str| f.get(k).and_then(|d| slot_of(d));
         // the running slot ran: remembered with its version and boot partition, so the next boot may be switched back
         // to it later while both are still the same
-        if let Some(running) = slot("active") {
+        if let (Some(running), Some(_)) = (slot("active"), &held) {
             self.remember_slot(device, running, &record("booted", &f));
+            self.note_slot(device, running);
         }
+        drop(held);
         let info = self.info(device);
         let known = info.as_ref().map(|i| i.slots.clone()).unwrap_or_default();
         Ok(json!({
@@ -271,6 +307,10 @@ impl Links {
             "install": f.get("install"),
             // what each slot was last seen holding: the running one as it runs, the other as its check or install left it
             "versions": known.iter().filter_map(|(s, how)| Some((s.clone(), how.split(' ').nth(1)?.to_string()))).collect::<std::collections::BTreeMap<_, _>>(),
+            // what holds the tablet while this was read, in a few words: the page shows it instead of a refusal
+            "heldBy": holder,
+            // the tablet's own battery, as an install and a restart into the other slot check it (dispatcher 74)
+            "battery": f.get("battery").and_then(|b| b.split_once('/')).and_then(|(p, c)| Some(json!({"percent": p.parse::<u8>().ok()?, "charging": c == "1"}))),
             "job": self.jobs.lock().unwrap().get(device).filter(|j| j.kind == "os-install").cloned().map(|mut j| {
                 j.done = j.bytes.load(Ordering::Relaxed);
                 j
@@ -324,7 +364,11 @@ impl Links {
         let Some(seen) = info.slots.get(&slot.to_string()).and_then(|how| trusted(how)) else {
             return Err(LinkError::Refused(format!("slot {slot} was not seen running here, and no install into it ended well, so the tablet is not restarted into it")));
         };
-        let _held = self.hold(device)?;
+        let _held = self.hold_after_reads(device, "a restart into the other slot").await?;
+        // looked at again once held: an install may have started while the press waited for a read
+        if self.installing(device) {
+            return Err(LinkError::Refused("an OS install runs: the tablet restarts once it has ended".into()));
+        }
         let mut conn = self.os_conn_at(device, OS_REBOOT_DISPATCHER).await?;
         let out = conn.run_for(&format!("os-reboot {slot} {seen}"), b"", CHECK).await;
         conn.close().await;
@@ -335,6 +379,10 @@ impl Links {
             Err(LinkError::Dropped) => Ok(json!({"restarting": true})),
             Err(e) => Err(e),
         };
+        // the restart goes into `slot`: the page offers Reconnect at once, before the tablet is read again
+        if result.is_ok() {
+            self.note_slot(device, slot);
+        }
         tracing::info!(target: "audit", "tablet link: os-reboot of device {device}: {}", if result.is_ok() { "restarting" } else { "failed" });
         self.note(device, match &result {
             Ok(_) => super::timeline::Event::new("reboot", format!("Restarted into slot {}", if slot == 2 { "A" } else { "B" }), "You pressed Reboot; the tablet checked the slot first.", "ok"),
@@ -417,8 +465,8 @@ impl Links {
         if !downgrade && needs_downgrade(&version, Some(&info.version)) {
             return refuse(downgrade_refused(&version, &info.version));
         }
-        if !self.busy.lock().unwrap().insert(device.to_string()) {
-            return refuse(LinkError::Busy);
+        if let Err(e) = self.take(device, "a software install") {
+            return refuse(e);
         }
         Ok((Held(self.clone(), device.to_string(), upload), version))
     }
@@ -484,7 +532,7 @@ pub(super) struct Held(Arc<Links>, String, PathBuf);
 
 impl Drop for Held {
     fn drop(&mut self) {
-        self.0.busy.lock().unwrap().remove(&self.1);
+        self.0.give_back(&self.1);
         let _ = std::fs::remove_file(&self.2);
     }
 }

@@ -358,26 +358,28 @@ input[type="radio"] {
 /* ------------------------------------------------------------ shell */
 
 .shell {
-  display: grid;
-  grid-template-columns: 15rem minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   height: 100%;
 }
 
-.side {
+/* the top bar: the name, the four places, the server's version, theme and account */
+.top {
+  flex: none;
   display: flex;
-  flex-direction: column;
-  gap: 1.25rem;
-  padding: 1.25rem 0.75rem 0.75rem;
-  background: var(--panel);
-  overflow-y: auto;
+  align-items: center;
+  gap: var(--s-4);
+  height: 56px;
+  padding: 0 var(--s-4);
+  background: var(--c-surface);
+  border-bottom: 1px solid var(--c-line);
 }
 
 .brand {
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
-  padding: 0 0.6rem;
-  font: 600 1.125rem/1.2 var(--serif);
+  font: var(--fw-strong) var(--fs-lg)/1.2 var(--font);
   color: var(--ink);
   text-decoration: none;
 }
@@ -394,45 +396,116 @@ input[type="radio"] {
   gap: 0.6rem;
 }
 
-.side nav {
-  display: grid;
-  gap: 2px;
+.places {
+  display: flex;
+  align-self: stretch;
 }
 
-.side nav a {
+.places a {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
-  height: 2.125rem;
-  padding: 0 0.6rem;
-  border-radius: var(--radius);
-  color: var(--ink-soft);
-  text-decoration: none;
+  padding: 0 var(--s-3);
+  color: var(--c-muted);
   font-weight: 500;
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
 }
 
-.side nav a:hover {
-  color: var(--ink);
+.places a:hover {
+  color: var(--c-text);
 }
 
-.side nav a.active {
-  background: var(--paper);
-  color: var(--ink);
+.places a.on {
+  color: var(--c-text);
+  border-bottom-color: var(--c-accent);
 }
 
-.side-end {
-  margin-top: auto;
-  display: grid;
-  gap: 0.5rem;
+.top-space {
+  flex: 1;
 }
 
-/* the version line, with a dot before it for the tablet's last sync */
-.server-line {
-  display: grid;
-  gap: 0.2rem;
-  padding-left: 0.6rem;
+.bottom-places {
+  display: none;
 }
 
+/* the tabs of the documents and of a tablet, under the top bar, as wide as the page */
+.doc-tabs,
+.tablet-frame {
+  width: 100%;
+  max-width: 62rem;
+  margin: 0 auto;
+  padding: var(--s-6) 2rem 0;
+}
+
+.doc-tabs,
+.tablet-tabs {
+  display: flex;
+  gap: var(--s-1);
+  box-shadow: inset 0 -1px var(--c-line);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.doc-tabs a,
+.tablet-tabs a {
+  padding: var(--s-2) var(--s-3);
+  color: var(--c-muted);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  border-bottom: 2px solid transparent;
+}
+
+.doc-tabs a:hover,
+.tablet-tabs a:hover {
+  color: var(--c-text);
+}
+
+.doc-tabs a.on,
+.tablet-tabs a.on {
+  color: var(--c-text);
+  border-bottom-color: var(--c-accent);
+}
+
+/* as wide as the page under them */
+.doc-tabs:has(+ .ob),
+.tablet-frame:has(+ .ob) {
+  max-width: 52rem;
+}
+
+.doc-tabs:has(+ .narrow),
+.tablet-frame:has(+ .narrow) {
+  max-width: 34rem;
+}
+
+.doc-tabs + .page,
+.tablet-frame + .page {
+  padding-top: var(--s-6);
+}
+
+.tablet-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  margin-bottom: var(--s-3);
+}
+
+.tablet-name {
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-strong);
+}
+
+.tablet-head .tablet-switch {
+  height: auto;
+  padding: 2px 6px;
+  margin-left: -6px;
+}
+
+.tablet-head > :last-child {
+  margin-left: auto;
+}
+
+/* the server's version, with a dot before it while the server answers */
 .server-top {
   display: flex;
   align-items: center;
@@ -457,17 +530,13 @@ input[type="radio"] {
 .who {
   display: flex;
   align-items: center;
-  gap: 0.25rem;
-  padding-top: 0.5rem;
-  border-top: 1px solid var(--rule);
+  gap: var(--s-1);
 }
 
-.who .btn:first-child {
-  flex: 1;
-  justify-content: flex-start;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.server-line {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
 }
 
 .main {
@@ -512,10 +581,6 @@ input[type="radio"] {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-}
-
-.topbar {
-  display: none;
 }
 
 /* ------------------------------------------------------------ ruled lists */
@@ -1347,38 +1412,51 @@ dialog.sheet .sheet-text {
 /* ------------------------------------------------------------ small screens */
 
 @media (max-width: 760px) {
-  .shell {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
+  .places,
+  .server-line,
+  .who-name {
+    display: none;
   }
 
-  .topbar {
+  .main {
+    padding-bottom: 72px;
+  }
+
+  .bottom-places {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    background: var(--c-surface);
+    border-top: 1px solid var(--c-line);
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+  }
+
+  .bottom-places a {
     display: flex;
+    flex-direction: column;
     align-items: center;
-    gap: 0.5rem;
-    padding: 0.5rem 0.75rem;
-    background: var(--panel);
+    gap: 3px;
+    padding: 4px 0;
+    color: var(--c-muted);
+    font-size: 11.5px;
+    text-decoration: none;
   }
 
-  .side {
-    position: fixed;
-    z-index: 50;
-    inset: 0 auto 0 0;
-    width: 16rem;
-    transform: translateX(-100%);
-    box-shadow: var(--sheet-shadow);
+  .bottom-places a.on {
+    color: var(--c-accent);
   }
 
-  .side.open {
-    transform: none;
+  .toasts {
+    bottom: 80px;
   }
 
-  .scrim {
-    position: fixed;
-    inset: 0;
-    z-index: 45;
-    background: var(--c-scrim);
-    border: 0;
+  .doc-tabs,
+  .tablet-frame {
+    padding: var(--s-4) 1rem 0;
   }
 
   .page {

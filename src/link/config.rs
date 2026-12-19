@@ -70,7 +70,7 @@ pub fn conf_of(stdout: &str) -> Option<Value> {
 impl Links {
     /// A connection to a linked tablet whose dispatcher has the Config tool, under the tablet's hold.
     async fn config_conn(&self, device: &str) -> Result<(super::Held<'_>, Conn), LinkError> {
-        let held = self.hold(device)?;
+        let held = self.hold_after_reads(device, "a change of the tablet's settings").await?;
         let info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
         let key = self.key(device)?;
         let mut conn = Self::reach(&info).await?;

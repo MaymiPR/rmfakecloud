@@ -364,7 +364,7 @@ jobs:
       - name: Build the web ui
         run: |
           npm install --global pnpm@10.28.0
-          cd ui && pnpm install --frozen-lockfile && pnpm build
+          cd ui && pnpm install --frozen-lockfile && pnpm test && pnpm build
 
       - name: Build the server
         run: cargo build --release --locked
