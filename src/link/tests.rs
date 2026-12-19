@@ -4935,6 +4935,24 @@ fn a_vellum_action_finishes_in_its_unit_when_the_link_drops() {
 }
 
 #[test]
+fn an_add_to_an_interface_running_without_the_mods_is_kept() {
+    if no_sh() {
+        return;
+    }
+    let t = VellumTablet::new();
+    // a stock interface: xovi's extensions were removed, and the add brings them back with a mod
+    std::fs::write(t.at("proc/123/maps"), "0000-1000 r-xp 0 00:00 1 /usr/bin/xochitl\n").unwrap();
+    let (code, said, _) = t.run("vellum-add demo");
+    assert_eq!(code, Some(0));
+    assert!(said.ends_with("homecloud-link vellum vellum-add demo code=0 ui=running back=none"), "kept: the mods load at the next start: {said}");
+    assert!(!t.read("log").contains("systemctl stop xochitl.service"), "the interface was not stopped");
+    // one whose hook stops the interface, which then does not start with the mods, is still taken back
+    std::fs::write(t.at("breaks-on-add"), "").unwrap();
+    let (_, said, _) = t.run("vellum-add other");
+    assert!(said.ends_with("code=7 ui=restored back=taken"), "{said}");
+}
+
+#[test]
 fn a_vellum_action_cut_off_is_taken_back_by_the_next_one_first() {
     if no_sh() {
         return;

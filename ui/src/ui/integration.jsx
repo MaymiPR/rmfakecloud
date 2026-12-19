@@ -27,7 +27,7 @@ export function IntegrationPage({ title, status, trail, onBack, actions, childre
   return (
     <div className="page ob">
       <nav className="crumbs" aria-label="You are here">
-        <Link to="/integrations">Integrations</Link>
+        <Link to="/connections">Integrations</Link>
         {trail.map((t, i) => (
           <span key={t.label} className="ig-crumb">
             <Icon name="right" />
@@ -51,12 +51,12 @@ export function IntegrationPage({ title, status, trail, onBack, actions, childre
 export function NotConnected({ title, heading, text }) {
   return (
     <div className="page narrow">
-      <p className="crumbs"><Link to="/integrations">Integrations</Link></p>
+      <p className="crumbs"><Link to="/connections">Integrations</Link></p>
       <h1>{title}</h1>
       <div className="empty">
         <strong>{heading}</strong>
         {text}
-        <div className="ig-empty-action"><Link className="btn primary" to="/integrations">Go to Integrations</Link></div>
+        <div className="ig-empty-action"><Link className="btn primary" to="/connections">Go to Integrations</Link></div>
       </div>
     </div>
   );

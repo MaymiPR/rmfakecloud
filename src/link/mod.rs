@@ -102,8 +102,9 @@ pub const DISPATCHER_VERSION: u32 = 75;
 /// interface when the masks cannot hold, and 70 takes back the Rust proxy's settings when its install fails midway,
 /// by its own install with the address it passed on to before, and 71 keeps the tablet awake with the pen's input
 /// events (see [`KEEP_AWAKE_DISPATCHER`]), and 72 restarts the tablet on the owner's press once a new slot waits for
-/// it (`os-reboot`), through the crash guard, and 75 names the other link keys on the tablet and takes those named
-/// off it (see [`LINK_KEYS_DISPATCHER`]).
+/// it (`os-reboot`), through the crash guard, and 73 judges the interface alone after a Vellum action when it ran
+/// without the mods before and was not started again: what Vellum added loads at its next start, and 75 names the
+/// other link keys on the tablet and takes those named off it (see [`LINK_KEYS_DISPATCHER`]).
 pub const CURRENT_DISPATCHER: u32 = 75;
 
 /// From dispatcher 75 the link names the other link keys in the tablet's authorized_keys by their tags' ids

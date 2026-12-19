@@ -1919,6 +1919,11 @@ HOOK
         restarts() { n=$(systemctl show -p NRestarts --value xochitl.service 2>/dev/null); echo "${n:-0}"; }
         seen=$(when)
         crashes=$(restarts)
+        # whether the interface ran with the mods before the action: one that ran without them (a stock interface, or
+        # the first install of xovi's extensions) does not load what Vellum adds until its next start, so then it is
+        # judged alone
+        modsin=no
+        p=$(pidof xochitl) && grep -q xovi "/proc/$p/maps" 2>/dev/null && modsin=yes
         look() {
             now=$(when)
             c=$(restarts)
@@ -2063,7 +2068,11 @@ HOOK
                         undo=1
                     fi
                 fi
-                if [ -z "$undo" ] && { [ "$ui" = held ] || ! settle; }; then
+                # an interface that was not started again and ran without the mods is judged alone: what Vellum added
+                # loads at its next start
+                judge=
+                [ "$modsin" = no ] && [ "$ui" = running ] && judge=ui
+                if [ -z "$undo" ] && { [ "$ui" = held ] || ! settle "$judge"; }; then
                     echo "homecloud-link: the interface did not settle after $action $arg; it is taken back" >&2
                     code=7
                     undo=1
