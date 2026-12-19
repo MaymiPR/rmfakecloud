@@ -1,61 +1,55 @@
+// Connections (docs/design/spec.html; the prototype's #connections, #conn-add, the setup pages and #storage): the
+// list, Add a connection, each kind's setup, and a page for each connection that is a name and a form. Obsidian,
+// Paprika and Mods have pages of their own.
 import { useCallback, useEffect, useState } from "react";
-import Select from "../../ui/Select";
-import { Link, useHistory, useLocation } from "react-router-dom";
+import { Link, Route, Switch, useHistory, useLocation, useParams } from "react-router-dom";
 import apiService from "../../services/api.service";
 import Icon from "../../ui/Icon";
-import { Dialog, confirm } from "../../ui/Dialog";
+import { Action } from "../../ui/action";
 import { toast, reason } from "../../ui/toast";
 import { useAuthState } from "../../common/useAuthContext";
-import { IntegrationRow, StatusDot } from "../../ui/integration";
-import { PaprikaFields } from "./Paprika";
+import { Button, Check, Empty, ErrorBox, Fold, Group, LinkButton, Loading, Notice, PageHead, Row, Status, Tag } from "../../ui/kit";
 import { modsState, obsidianState, paprikaState } from "./integrationStates";
+import "./connections.css";
 
-const providers = {
-  webdav: "WebDAV",
-  ftp: "FTP",
-  smb: "NAS (SMB share)",
-  dropbox: "Dropbox",
-  google: "Google Drive",
-  onedrive: "OneDrive",
-  localfs: "Folder on the server",
-  slack: "Slack",
-  webhook: "Messaging webhook",
-  ics: "Calendar (ICS)",
-  obsidian: "Obsidian vault",
-  paprika: "Paprika (pantry and groceries)",
-  mods: "Mods (for the tablet)",
-};
-
-// set up once per account, with a page of their own instead of a name and an Edit button
-const own = ["obsidian", "paprika", "mods"];
-
-// A NAS's last check, as a dot and a word: green when it worked, a square when it did not, grey while it is checked
-// and before any.
-function nasState(check, checking) {
-  if (checking) return { mood: "off", title: "Checking the connection", word: "checking" };
-  if (!check) return { mood: "off", title: "Not checked yet", word: "not checked yet" };
-  return check.ok ? { mood: "ok", title: "Works", word: "works" } : { mood: "warn", title: check.message, word: "cannot connect" };
-}
+// The kinds, in the order Add a connection offers them: icon, name, one line, and for the ones set up once per account
+// the page they open.
+const KINDS = [
+  { id: "obsidian", icon: "vault", name: "Obsidian", sub: "Notes and notebooks, both ways", own: "/connections/obsidian" },
+  { id: "paprika", icon: "recipe", name: "Paprika", sub: "Pantry and grocery lists", own: "/connections/paprika" },
+  { id: "smb", icon: "nas", name: "NAS (SMB)", sub: "Books and papers from a shared folder" },
+  { id: "dropbox", icon: "cloud", name: "Dropbox", sub: "Files in the tablet's menu" },
+  { id: "google", icon: "cloud", name: "Google Drive", sub: "Files in the tablet's menu" },
+  { id: "onedrive", icon: "cloud", name: "OneDrive", sub: "Files in the tablet's menu" },
+  { id: "webdav", icon: "disk", name: "WebDAV", sub: "Files from your own server" },
+  { id: "ftp", icon: "disk", name: "FTP", sub: "Files from your own server" },
+  { id: "localfs", icon: "folder", name: "A folder on this server", sub: "Files put next to the server" },
+  { id: "ics", icon: "calendar", name: "Calendar", sub: "A calendar from its link" },
+  { id: "slack", icon: "chat", name: "Slack", sub: "Send a page to a channel" },
+  { id: "webhook", icon: "chat", name: "Messaging webhook", sub: "Send a page to an address" },
+  { id: "mods", icon: "box", name: "Mods", sub: "Vellum's mod list for your tablets", own: "/mods", admin: true },
+];
+const kindOf = (id) => KINDS.find((k) => k.id === id) || { id, icon: "plug", name: id, sub: "" };
 
 // connected by signing in at the provider, not with fields
-const cloud = ["dropbox", "google", "onedrive"];
-const cloudEnv = {
+const CLOUD = ["dropbox", "google", "onedrive"];
+const CLOUD_ENV = {
   dropbox: ["RM_DROPBOX_APP_KEY", "RM_DROPBOX_APP_SECRET"],
   google: ["RM_GOOGLE_CLIENT_ID", "RM_GOOGLE_CLIENT_SECRET"],
   onedrive: ["RM_ONEDRIVE_CLIENT_ID", "RM_ONEDRIVE_CLIENT_SECRET"],
 };
 const callbackAddress = () => `${window.location.origin}/ui/api/integrations/oauth/callback`;
 
-// What an administrator does once per provider: register an app there, then put its two keys in .env.
-// Each step: the text, and a page to open.
-const setup = {
+// What an administrator does once per provider: make an app there, then put its two keys in .env. Each step: the
+// text, and a page to open.
+const CLOUD_SETUP = {
   dropbox: {
     id: "App key",
     secret: "App secret",
     steps: [
-      ["Create an app: Scoped access, Full Dropbox, any name.", "https://www.dropbox.com/developers/apps/create", "Open the Dropbox App Console"],
+      ["Make an app: Scoped access, Full Dropbox, any name.", "https://www.dropbox.com/developers/apps/create", "Open the Dropbox App Console"],
       ["On its Permissions tab, tick files.metadata.read, files.content.read and files.content.write, then Submit."],
-      ["On its Settings tab, add the redirect address below under Redirect URIs."],
+      ["On its Settings tab, add the address below under Redirect URIs."],
       ["Copy the App key and App secret from the Settings tab into the boxes below."],
     ],
   },
@@ -63,10 +57,10 @@ const setup = {
     id: "Client ID",
     secret: "Client secret",
     steps: [
-      ["Create a project, then enable the Google Drive API in it.", "https://console.cloud.google.com/apis/library/drive.googleapis.com", "Open the Drive API"],
+      ["Make a project, then turn on the Google Drive API in it.", "https://console.cloud.google.com/apis/library/drive.googleapis.com", "Open the Drive API"],
       ["Open Google Auth Platform and choose Get started: any app name, your email, audience External.", "https://console.cloud.google.com/auth/overview", "Open Google Auth Platform"],
-      ["Under Audience, choose Publish app (an app left in testing is signed out after 7 days)."],
-      ["Under Clients, create a client of type Web application, with the redirect address below as an authorized redirect URI."],
+      ["Under Audience, choose Publish app: an app left in testing is signed out after 7 days."],
+      ["Under Clients, make a client of type Web application, with the address below as an authorized redirect URI."],
       ["Copy its Client ID and Client secret into the boxes below."],
     ],
     note: "When you connect, Google says the app is not verified: it is your own app, so choose Advanced, then continue.",
@@ -75,298 +69,168 @@ const setup = {
     id: "Application (client) ID",
     secret: "Client secret value",
     steps: [
-      ["New registration: accounts in any organizational directory and personal Microsoft accounts; redirect URI of type Web, the address below.", "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade", "Open App registrations"],
+      ["New registration: accounts in any organizational directory and personal Microsoft accounts; a redirect URI of type Web, the address below.", "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade", "Open App registrations"],
       ["Under API permissions, add the delegated Microsoft Graph permissions Files.ReadWrite and offline_access."],
       ["Under Certificates & secrets, add a client secret."],
       ["Copy the Application (client) ID from Overview and the secret's Value into the boxes below."],
     ],
-    note: "Microsoft's client secrets expire after 24 months at most: renew it in time.",
+    note: "Microsoft's client secrets end after 24 months at most: renew it in time.",
   },
 };
+
+const isAdmin = (user) => !!user && !!user.Roles && user.Roles[0] === "Admin";
+
+// How a state of integrationStates.js shows: its mood as a dot, its title as the word.
+const MOOD = { ok: "ok", warn: "warn", paused: "", "": "busy" };
+const StateWord = ({ state }) => <Status mood={MOOD[state.mood] ?? ""}>{state.title}</Status>;
+
+// A NAS's last check: checked as the list loads, so its row says how it is doing without a press on Test.
+function nasStatus(check, checking) {
+  if (checking) return <Status mood="busy">Checking</Status>;
+  if (!check) return <Status>Not checked yet</Status>;
+  return check.ok ? <Status mood="ok">Works</Status> : <Status mood="bad">Can not connect</Status>;
+}
+
+function Back({ to = "/connections", children = "Connections" }) {
+  return <Link className="cn-back" to={to}><Icon name="left" />{children}</Link>;
+}
+
+// A field: label above, help below.
+function Field({ label, help, children }) {
+  return <label className="field"><span>{label}</span>{children}{help && <small>{help}</small>}</label>;
+}
 
 function Copy({ text, label = "Copy" }) {
   const copy = () => navigator.clipboard.writeText(text)
     .then(() => toast.success("Copied"))
     .catch(() => toast.error("The browser did not allow copying. Select the text and copy it instead."));
-  return <button type="button" className="btn" onClick={copy}>{label}</button>;
+  return <Button small onClick={copy}>{label}</Button>;
 }
 
-// The setup of a provider the server has no app for yet. The keys typed here only fill in the lines to copy:
-// they stay in the browser.
-function SetupGuide({ provider }) {
-  const { state: { user } } = useAuthState();
-  const admin = user && user.Roles && user.Roles[0] === "Admin";
-  const [keys, setKeys] = useState({ id: "", secret: "" });
-  const name = providers[provider];
-  if (!admin) {
-    return <div className="notice" role="note">{name} is not set up on this server yet. Ask your server's administrator to set it up.</div>;
+// The numbered steps of a setup page.
+const Steps = ({ children }) => <ol className="cn-steps">{children}</ol>;
+const Step = ({ title, children }) => <li><h3>{title}</h3>{children}</li>;
+
+// The form of a connection's fields, as typed; `set` takes an input's change.
+function useForm(initial) {
+  const [form, setForm] = useState(initial);
+  const [edits, setEdits] = useState(0);
+  const set = (e) => {
+    setForm((f) => ({ ...f, [e.target.name]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
+    setEdits((n) => n + 1);
+  };
+  const put = (name, value) => { setForm((f) => ({ ...f, [name]: value })); setEdits((n) => n + 1); };
+  return { form, set, put, edits };
+}
+
+const blank = (i) => ({
+  name: i?.Name || "",
+  provider: i?.Provider || "",
+  username: i?.Username || "",
+  password: "",
+  address: i?.Address || "",
+  activetransfers: !!i?.ActiveTransfers,
+  insecure: !!i?.Insecure,
+  accesstoken: "",
+  path: i?.Path || "",
+  endpoint: i?.Endpoint || "",
+  channel: i?.Channel || "",
+  share: i?.Share || "",
+});
+
+// The fields of a kind that is a form, in the steps a new one is set up in (`asSteps`) or in one box when it is
+// edited. `saved` is the connection as the server keeps it.
+function KindFields({ kind, form, set, put, saved, asSteps, name }) {
+  const text = (field, label, extra = {}, help) => (
+    <Field label={label} help={help}>
+      <input type={extra.type || "text"} name={field} value={form[field]} onChange={set} autoComplete="off" spellCheck="false" {...extra} />
+    </Field>
+  );
+  const keepsPassword = saved && saved.PasswordSet ? "Saved. Empty keeps it." : "";
+  const insecure = (
+    <label className="cn-check"><Check checked={form.insecure} onChange={(v) => put("insecure", v)} label="Accept an invalid TLS certificate" />Accept an invalid TLS certificate</label>
+  );
+  let parts;
+  if (kind === "smb") {
+    parts = [
+      ["Where is it?", <>
+        {text("address", "NAS", { placeholder: "192.0.2.10" }, "A name or an address.")}
+        {text("share", "Share", { placeholder: "books" })}
+        {text("path", "Folder in the share", { placeholder: "Empty: the whole share" })}
+      </>],
+      ["Sign in", <>
+        {text("username", "User name")}
+        {text("password", "Password", { type: "password", autoComplete: "new-password", placeholder: keepsPassword })}
+        <p className="faint">Its PDF and EPUB files show on the tablet under Import files. Nothing is written to the NAS.</p>
+      </>],
+    ];
+  } else if (kind === "webdav" || kind === "ftp") {
+    parts = [
+      ["Where is it?", <>
+        {text("address", "Server address", { placeholder: kind === "ftp" ? "ftp.example.com:21" : "https://example.com/dav" })}
+        {kind === "ftp" && <label className="cn-check"><Check checked={form.activetransfers} onChange={(v) => put("activetransfers", v)} label="Use active transfers" />Use active transfers</label>}
+        {insecure}
+      </>],
+      ["Sign in", <>
+        {text("username", "User name")}
+        {text("password", "Password", { type: "password", autoComplete: "new-password", placeholder: keepsPassword })}
+      </>],
+    ];
+  } else if (kind === "localfs") {
+    parts = [["Which folder?", text("path", "Folder on the server", { placeholder: "/data/library" })]];
+  } else if (kind === "ics") {
+    parts = [["Where is it?", <>{text("address", "Calendar address", { placeholder: "https://example.com/calendar.ics" })}{insecure}</>]];
+  } else if (kind === "slack") {
+    parts = [["Where it posts", <>
+      {text("accesstoken", "Bot token", { type: "password", placeholder: saved && saved.AccesstokenSet ? "Saved. Empty keeps it." : "xoxb-..." })}
+      {text("channel", "Channel ID", { placeholder: "C0123456789" })}
+    </>]];
+  } else if (kind === "webhook") {
+    parts = [["Where it posts", text("endpoint", "Webhook address", { placeholder: "https://automation.example.com/webhook/123" })]];
+  } else {
+    parts = [];
   }
-  const g = setup[provider];
-  const [idVar, secretVar] = cloudEnv[provider];
-  const lines = `${idVar}=${keys.id.trim() || "CHANGE_ME"}\n${secretVar}=${keys.secret.trim() || "CHANGE_ME"}`;
+  const nameField = text("name", "Name on the tablet", {}, "Shown in the tablet's menu.");
+  if (!asSteps) return <>{nameField}{parts.map(([, body], i) => <div key={i}>{body}</div>)}</>;
+  return <>{parts.map(([title, body]) => <Step key={title} title={title}>{body}</Step>)}<Step title={name}>{nameField}</Step></>;
+}
+
+const toSave = (form, kind, id) => ({ ...form, provider: kind, ...(id ? { id } : {}) });
+const named = (form) => {
+  if (!form.name.trim()) throw new Error("Give it a name: it is shown in the tablet's menu.");
+};
+
+// The test of a NAS with what is typed (the saved password when its box is empty): it connects and lists the folder.
+function NasTest({ form, id }) {
   return (
-    <div className="setup" role="note" aria-label={`Set up ${name}`}>
-      <p><strong>Set up {name} once.</strong> The server needs an app of its own at {name}; then everyone connects their own account.</p>
-      <ol className="setup-steps">
-        {g.steps.map(([text, href, link], i) => (
-          <li key={i}>{text}{href && <> <a href={href} target="_blank" rel="noopener noreferrer">{link}</a></>}</li>
-        ))}
-      </ol>
-      <div className="copy-line">
-        <code>{callbackAddress()}</code>
-        <Copy text={callbackAddress()} />
-      </div>
-      <label className="field"><span>{g.id}</span><input type="text" name="setup-id" value={keys.id} onChange={(e) => setKeys({ ...keys, id: e.target.value })} autoComplete="off" spellCheck="false" /></label>
-      <label className="field"><span>{g.secret}</span><input type="password" name="setup-secret" value={keys.secret} onChange={(e) => setKeys({ ...keys, secret: e.target.value })} autoComplete="off" /></label>
-      <p>Add these lines to the server's <code>.env</code>, then restart it (<code>docker compose up -d</code>) and open this again:</p>
-      <div className="copy-line">
-        <pre>{lines}</pre>
-        <Copy text={lines} label="Copy lines" />
-      </div>
-      {g.note && <p className="muted">{g.note}</p>}
-    </div>
+    <Action label="Test" confirm={false} spec={{
+      title: "Test the NAS", go: "Test", steps: ["Reaching the NAS", "Opening the share"], toast: false,
+      failed: (e) => `Can not connect: ${reason(e)}`,
+      run: async (report) => {
+        report(0);
+        const r = await apiService.smbTest({ ...form, provider: "smb", id: id || "" });
+        if (!r.ok) throw new Error(r.message);
+        return { done: "Works", sub: r.message };
+      },
+    }} />
   );
 }
 
-// Obsidian connects with Self-hosted LiveSync's setup URI: the vault's address and keys in one line.
-function ObsidianFields({ form, set }) {
-  return (
-    <>
-      <div className="setup" role="note" aria-label="Connect an Obsidian vault">
-        <p><strong>Your notes and notebooks, kept in step with an Obsidian vault.</strong> The vault must sync with the Self-hosted LiveSync plugin; this server reads and writes it in LiveSync's database.</p>
-        <ol className="setup-steps">
-          <li>In Obsidian, open Settings, then Self-hosted LiveSync, then Setup.</li>
-          <li>Choose <em>Copy current settings as a new setup URI</em> and pick a passphrase for it.</li>
-          <li>Paste the URI and that passphrase below.</li>
-        </ol>
-        <a href="https://github.com/vrtmrz/obsidian-livesync/blob/main/docs/setup_own_server.md" target="_blank" rel="noopener noreferrer">LiveSync's setup guide</a>
-      </div>
-      <label className="field">
-        <span>Setup URI</span>
-        <textarea name="setupuri" rows={3} value={form.setupuri} onChange={set} placeholder="obsidian://setuplivesync?settings=..." spellCheck="false" autoComplete="off" autoFocus />
-      </label>
-      <label className="field">
-        <span>Its passphrase</span>
-        <input type="password" name="setuppass" value={form.setuppass} onChange={set} autoComplete="off" />
-        <small>The one you picked when you copied the URI, not the vault's encryption passphrase. A time-limited URI opens until the end of the week it was made. The vault's own keys are kept on this server for this account.</small>
-      </label>
-      <details className="field">
-        <summary>The database is reached another way from this server</summary>
-        <label className="field">
-          <span>Database address from this server</span>
-          <input type="text" name="setupaddress" value={form.setupaddress} onChange={set} placeholder="http://couchdb:5984" spellCheck="false" autoComplete="off" />
-          <small>Leave it empty to use the address in the URI. When the database runs beside this server, for example as another container, its address there.</small>
-        </label>
-      </details>
-    </>
-  );
-}
+// ---------- the list ----------
 
-function IntegrationDialog({ integration, ready, onClose, onSaved, onRemove, taken, admin }) {
-  const editing = !!integration;
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState(() => ({
-    name: integration?.Name || "",
-    provider: integration?.Provider || "webdav",
-    username: integration?.Username || "",
-    password: "",
-    address: integration?.Address || "",
-    activetransfers: !!integration?.ActiveTransfers,
-    insecure: !!integration?.Insecure,
-    accesstoken: "",
-    path: integration?.Path || "",
-    endpoint: integration?.Endpoint || "",
-    channel: integration?.Channel || "",
-    share: integration?.Share || "",
-    setupuri: "",
-    setuppass: "",
-    setupaddress: "",
-    paprikaemail: "",
-    paprikapassword: "",
-  }));
-  const set = (e) => setForm({ ...form, [e.target.name]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
-  const text = (name, label, extra = {}) => (
-    <label className="field">
-      <span>{label}</span>
-      <input type="text" name={name} value={form[name]} onChange={set} {...extra} />
-    </label>
-  );
-  const save = async () => {
-    if (p === "obsidian") return connectObsidian();
-    if (p === "paprika") return connectPaprika();
-    if (p === "mods") return addMods();
-    if (!form.name.trim()) return setError("Give the connection a name. It is shown on the tablet.");
-    try {
-      if (editing) await apiService.updateintegration({ id: integration.ID, ...form });
-      else await apiService.createintegration(form);
-      toast.success(editing ? `Saved "${form.name}"` : `Added "${form.name}"`);
-      onSaved();
-    } catch (e) {
-      setError(reason(e));
-    }
-  };
-  const p = form.provider;
-  const isCloud = cloud.includes(p);
-  const [check, setCheck] = useState(editing ? integration.Check : null);
-  const [testing, setTesting] = useState(false);
-  // connects with what is typed (the saved password when the box is left empty) and lists the folder
-  const testNas = async () => {
-    setTesting(true);
-    setCheck(null);
-    try {
-      setCheck(await apiService.smbTest({ ...form, id: editing ? integration.ID : "" }));
-    } catch (e) {
-      setCheck({ ok: false, message: reason(e) });
-    } finally {
-      setTesting(false);
-    }
-  };
-  const history = useHistory();
-  const connectObsidian = async () => {
-    if (!form.setupuri.trim()) return setError("Paste the setup URI from LiveSync.");
-    setBusy(true);
-    try {
-      await apiService.obsidianConnect(form.setupuri.trim(), form.setuppass, form.setupaddress.trim());
-      toast.success("Obsidian is connected. Choose what syncs.");
-      window.dispatchEvent(new CustomEvent("rmfakecloud:changed", { detail: { kind: "obsidian.connected" } }));
-      onClose();
-      history.push("/connections/obsidian");
-    } catch (e) {
-      setError(reason(e));
-      setBusy(false);
-    }
-  };
-  const connectPaprika = async () => {
-    if (!form.paprikaemail.trim() || !form.paprikapassword) return setError("Enter the e-mail address and the password of the Paprika account.");
-    setBusy(true);
-    try {
-      await apiService.paprikaConnect(form.paprikaemail.trim(), form.paprikapassword);
-      toast.success("Paprika is connected. Now give the app on the reMarkable its settings file.");
-      onClose();
-      history.push("/connections/paprika");
-    } catch (e) {
-      setError(reason(e));
-      setBusy(false);
-    }
-  };
-  const addMods = async () => {
-    setBusy(true);
-    try {
-      await apiService.modsAdd();
-      toast.success("Mods are added.");
-      onClose();
-      history.push("/mods");
-    } catch (e) {
-      setError(reason(e));
-      setBusy(false);
-    }
-  };
-  // off to the provider's sign-in; it sends the browser back to the integrations page
-  const connect = async () => {
-    if (!form.name.trim()) return setError("Give the connection a name. It is shown on the tablet.");
-    setBusy(true);
-    try {
-      const { url } = await apiService.startOAuth(p, { name: form.name.trim(), origin: window.location.origin, integration: editing ? integration.ID : "" });
-      window.location.assign(url);
-    } catch (e) {
-      setError(reason(e));
-      setBusy(false);
-    }
-  };
-  const onSubmit = p === "obsidian" ? connectObsidian : p === "paprika" ? connectPaprika : p === "mods" ? addMods : isCloud && !editing ? connect : save;
-  return (
-    <Dialog title={editing ? `Edit "${integration.Name}"` : "Add a connection"} onClose={onClose} onSubmit={onSubmit}
-      footer={<>
-        {editing && <button type="button" className="btn danger" style={{ marginRight: "auto" }} onClick={onRemove}>Remove</button>}
-        <button type="button" className="btn" onClick={onClose}>Cancel</button>
-        {isCloud && editing && <button type="button" className="btn" onClick={connect} disabled={busy || !ready[p]}>Connect again</button>}
-        {p === "smb" && <button type="button" className="btn" onClick={testNas} disabled={testing}>{testing ? "Testing..." : "Test connection"}</button>}
-        {p === "obsidian"
-          ? <button type="submit" className="btn primary" disabled={busy}>{busy ? "Connecting..." : "Connect the vault"}</button>
-          : p === "paprika"
-            ? <button type="submit" className="btn primary" disabled={busy}>{busy ? "Signing in..." : "Connect Paprika"}</button>
-          : p === "mods"
-            ? <button type="submit" className="btn primary" disabled={busy}>Add mods</button>
-          : isCloud && !editing
-            ? <button type="submit" className="btn primary" disabled={busy || !ready[p]}>Connect {providers[p]}</button>
-            : <button type="submit" className="btn primary">{editing ? "Save changes" : "Add a connection"}</button>}
-      </>}>
-      {error && <div className="notice error" role="alert">{error}</div>}
-      {editing && isCloud ? (
-        <div className="field"><span>Kind</span><strong>{providers[p]}</strong></div>
-      ) : (
-        <div className="field">
-          <span>Kind</span>
-          <Select name="provider" label="Kind" value={p} onChange={(v) => { setError(""); setForm({ ...form, provider: v }); }}
-            options={Object.entries(providers).filter(([id]) => !(own.includes(id) && (editing || taken[id])) && (id !== "mods" || admin)).map(([id, label]) => (
-              { value: id, label: cloud.includes(id) && !ready[id] ? `${label} (needs setup)` : label }
-            ))} />
-        </div>
-      )}
-      {!own.includes(p) && text("name", "Name")}
-      {p === "obsidian" && <ObsidianFields form={form} set={set} />}
-      {p === "paprika" && <PaprikaFields form={form} set={set} />}
-      {p === "mods" && <p className="muted">Installs, upgrades and removes Vellum's mods on a linked tablet. This server reads Vellum's mod list; nothing about your tablets is sent.</p>}
-      {p === "ics" && text("address", "Calendar address", { placeholder: "https://example.com/calendar.ics" })}
-      {(p === "webdav" || p === "ftp") && text("address", "Server address", { placeholder: p === "ftp" ? "ftp.example.com:21" : "https://example.com/dav" })}
-      {(p === "webdav" || p === "ftp") && text("username", "User name", { autoComplete: "off" })}
-      {(p === "webdav" || p === "ftp") && text("password", "Password", { type: "password", autoComplete: "new-password", placeholder: editing && integration.PasswordSet ? "Saved. Empty keeps it for this address and user." : "" })}
-      {p === "ftp" && (
-        <label className="check"><input type="checkbox" name="activetransfers" checked={form.activetransfers} onChange={set} />Use active transfers</label>
-      )}
-      {(p === "ics" || p === "webdav" || p === "ftp") && (
-        <label className="check"><input type="checkbox" name="insecure" checked={form.insecure} onChange={set} />Accept an invalid TLS certificate</label>
-      )}
-      {p === "localfs" && text("path", "Folder path on the server", { placeholder: "/data/library" })}
-      {p === "smb" && <NasFields text={text} saved={editing && integration.PasswordSet} check={check} testing={testing} />}
-      {isCloud && editing && (
-        <p className="muted">{integration.Connected ? `Connected. ${providers[p]} files show on the tablet under this name.` : "Not connected: choose Connect again."}</p>
-      )}
-      {isCloud && !editing && ready[p] && (
-        <p className="muted">You sign in at {providers[p]} and allow access; then {providers[p]} sends you back here.</p>
-      )}
-      {isCloud && !ready[p] && <SetupGuide provider={p} />}
-      {p === "slack" && text("accesstoken", "Bot token", { type: "password", autoComplete: "off", placeholder: editing && integration.AccesstokenSet ? "Saved. Leave empty to keep it." : "xoxb-..." })}
-      {p === "slack" && text("channel", "Channel ID", { placeholder: "C0123456789" })}
-      {p === "webhook" && text("endpoint", "Webhook address", { placeholder: "https://automation.example.com/webhook/123" })}
-    </Dialog>
-  );
-}
-
-// The NAS's share and folder, and the account the server signs in with. Its PDF and EPUB files show on the tablet
-// under Import files; nothing is written to the NAS.
-function NasFields({ text, saved, check, testing }) {
-  const state = nasState(check);
-  return (
-    <>
-      {text("address", "NAS address", { placeholder: "nas.example.com or 192.0.2.10", autoComplete: "off" })}
-      {text("share", "Share", { placeholder: "books", autoComplete: "off" })}
-      {text("path", "Folder in the share", { placeholder: "Leave empty for the whole share", autoComplete: "off" })}
-      {text("username", "User name", { autoComplete: "off" })}
-      {text("password", "Password", { type: "password", autoComplete: "new-password", placeholder: saved ? "Saved. Empty keeps it for this NAS, share and user." : "" })}
-      <p className="muted">Its PDF and EPUB files show on the reMarkable under Import files. Nothing is written to the NAS.</p>
-      {!testing && check && (
-        <p className="nas-check" role="status"><StatusDot state={state} still /><strong>{check.ok ? "Works" : "Cannot connect"}</strong> {check.message}</p>
-      )}
-    </>
-  );
-}
-
-export default function Integrations() {
+function List() {
   const [list, setList] = useState(null);
+  const [failed, setFailed] = useState("");
   const [obsidian, setObsidian] = useState(null);
   const [paprika, setPaprika] = useState(null);
   const [mods, setMods] = useState(null);
+  const [waiting, setWaiting] = useState({});
+  const [checking, setChecking] = useState({});
   const { state: { user } } = useAuthState();
-  const admin = !!user && !!user.Roles && user.Roles[0] === "Admin";
-  const [dialog, setDialog] = useState(null);
-  const [ready, setReady] = useState({});
+  const admin = isAdmin(user);
   const location = useLocation();
   const history = useHistory();
-  // each saved NAS is checked with its saved settings as the list loads (when the page opens and after a save), so
-  // its dot says how it is doing without a press on Test connection
-  const [checking, setChecking] = useState({});
+
   const checkNas = useCallback((id) => {
     const put = (check) => setList((l) => l && l.map((x) => (x.ID === id ? { ...x, Check: check } : x)));
     setChecking((c) => ({ ...c, [id]: true }));
@@ -374,24 +238,17 @@ export default function Integrations() {
       .finally(() => setChecking((c) => { const n = { ...c }; delete n[id]; return n; }));
   }, []);
   const load = useCallback(() => {
+    setFailed("");
     apiService.listintegration().then((l) => {
       setList(l || []);
       (l || []).filter((i) => i.Provider === "smb").forEach((i) => checkNas(i.ID));
-    }).catch((e) => toast.error(`Could not load the connections: ${reason(e)}`));
+    }).catch((e) => setFailed(reason(e)));
   }, [checkNas]);
   useEffect(load, [load]);
-  const loadObsidian = useCallback(() => {
-    apiService.obsidian().then(setObsidian).catch(() => setObsidian(null));
-  }, []);
-  useEffect(loadObsidian, [loadObsidian]);
-  useEffect(() => {
-    apiService.paprika().then(setPaprika).catch(() => setPaprika(null));
-  }, []);
-  useEffect(() => {
-    if (admin) apiService.mods().then(setMods).catch(() => setMods(null));
-  }, [admin]);
-  // the tablets' install rows that wait for an update, by integration: a quiet dot on its entry (an admin's only)
-  const [waiting, setWaiting] = useState({});
+  useEffect(() => { apiService.obsidian().then(setObsidian).catch(() => setObsidian(null)); }, []);
+  useEffect(() => { apiService.paprika().then(setPaprika).catch(() => setPaprika(null)); }, []);
+  useEffect(() => { if (admin) apiService.mods().then(setMods).catch(() => setMods(null)); }, [admin]);
+  // the tablets' extras that wait for an update, by connection
   useEffect(() => {
     apiService.listTabletLinks()
       .then((r) => {
@@ -399,9 +256,6 @@ export default function Integrations() {
         setWaiting({ obsidian: count("obsidian"), paprika: count("paprika") });
       })
       .catch(() => setWaiting({}));
-  }, []);
-  useEffect(() => {
-    apiService.oauthProviders().then((r) => setReady(r.providers || {})).catch(() => setReady({}));
   }, []);
   // back from a provider's sign-in
   useEffect(() => {
@@ -411,57 +265,361 @@ export default function Integrations() {
     if (q.get("connected") || q.get("oauth_error")) history.replace("/connections");
   }, [location.search, history]);
 
-  const remove = async (i) => {
-    if (!await confirm({ title: `Remove "${i.Name}"?`, text: "It disappears from the tablet. Files at the other end are not touched.", action: "Remove", danger: true })) return;
-    apiService.deleteintegration(i.ID)
-      .then(() => toast.success(`Removed "${i.Name}"`))
-      .catch((e) => toast.error(`Could not remove "${i.Name}": ${reason(e)}`))
-      .finally(load);
-  };
-
+  const add = <LinkButton to="/connections/add" variant="primary" icon="plus">Add a connection</LinkButton>;
+  const head = <PageHead title="Connections" lead="What your tablets can reach: notes, recipes and files.">{add}</PageHead>;
+  if (failed) return <div className="page narrow">{head}<ErrorBox what="your connections" why={`${failed}. Your connections are safe.`} onRetry={load} /></div>;
+  if (!list) return <div className="page narrow">{head}<Loading rows={3} label="Loading your connections" /></div>;
+  const own = list.filter((i) => i.Provider !== "obsidianfiles");
+  const none = own.length === 0 && !obsidian?.connected && !paprika?.connected && !mods?.added;
+  const updates = (n) => (n > 0 ? <Tag kind="accent">{n === 1 ? "Update" : `${n} updates`}</Tag> : null);
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>Connections</h1>
-          <p>Storage, messaging and calendars for your tablet, and Obsidian and Paprika.</p>
-        </div>
-        <div className="actions">
-          <button className="btn primary" onClick={() => setDialog({})}><Icon name="plus" />Add a connection</button>
-        </div>
-      </div>
-      {list && list.length === 0 && !obsidian?.connected && !paprika?.connected && !mods?.added && (
-        <div className="empty"><strong>No connections yet</strong>Add one and it shows up in the tablet's menu.</div>
-      )}
-      {list && (list.length > 0 || obsidian?.connected || paprika?.connected || mods?.added) && (
-        <table className="ruled">
-          <thead><tr><th>Name</th><th>Kind</th><th /></tr></thead>
-          <tbody>
+    <div className="page narrow">
+      {head}
+      {none ? (
+        <Group>
+          <Empty icon="plug" title="No connections yet" action={<LinkButton to="/connections/add" variant="primary">Add a connection</LinkButton>}>
+            Bring notes, recipes or files to your tablet. Each takes a minute or two.
+          </Empty>
+        </Group>
+      ) : (
+        <>
+          <Group className="cn-list">
             {obsidian?.connected && (
-              <IntegrationRow to="/connections/obsidian" icon="folder" name="Obsidian" kind={`Obsidian vault (${obsidian.vault?.database})`}
-                state={obsidianState(obsidian)} updates={waiting.obsidian} onOpen={() => history.push("/connections/obsidian")} />
+              <Row icon="vault" title="Obsidian" sub={`Vault ${obsidian.vault?.database || ""}`} to="/connections/obsidian" data-kind="obsidian"
+                meta={<>{updates(waiting.obsidian)}<StateWord state={obsidianState(obsidian)} /></>} />
             )}
             {paprika?.connected && (
-              <IntegrationRow className="pk-open" to="/connections/paprika" icon="plug" name="Paprika" kind={`Paprika pantry and groceries (${paprika.email})`}
-                state={paprikaState(paprika)} updates={waiting.paprika} onOpen={() => history.push("/connections/paprika")} />
+              <Row icon="recipe" title="Paprika" sub={paprika.email} to="/connections/paprika" data-kind="paprika"
+                meta={<>{updates(waiting.paprika)}<StateWord state={paprikaState(paprika)} /></>} />
             )}
             {mods?.added && (
-              <IntegrationRow className="mods-open" to="/mods" icon="folder" name="Mods" kind="Vellum's mods for the linked tablets"
-                state={modsState(mods)} updates={mods.tablets.reduce((n, t) => n + t.upgrades, 0)} onOpen={() => history.push("/mods")} />
+              <Row icon="box" title="Mods" sub="Vellum's mod list for your tablets" to="/mods" data-kind="mods"
+                meta={<>{updates(mods.tablets.reduce((n, t) => n + t.upgrades, 0))}<StateWord state={modsState(mods)} /></>} />
             )}
-            {list.filter((i) => i.Provider !== "obsidianfiles").map((i) => (
-              // opens like the rows above: a click on the row, or its name for the keyboard; Remove is inside
-              <tr key={i.ID} className="ob-open" onClick={() => setDialog({ integration: i })}>
-                <td><button type="button" className="name-cell" onClick={(e) => { e.stopPropagation(); setDialog({ integration: i }); }}><StatusDot state={i.Provider === "smb" ? nasState(i.Check, checking[i.ID]) : cloud.includes(i.Provider) && !i.Connected ? { mood: "off", title: "Not connected" } : { mood: "ok", title: "On" }} /><Icon name="plug" /><span>{i.Name}</span></button></td>
-                <td className="num">{providers[i.Provider] || i.Provider}{i.Provider === "smb" && `, ${nasState(i.Check, checking[i.ID]).word}`}
-                  {i.Provider === "smb" && !checking[i.ID] && i.Check && !i.Check.ok && <span className="muted nas-reason">: {i.Check.message}</span>}</td>
-                <td className="row-actions"><Icon name="right" /></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+            {own.map((i) => {
+              const k = kindOf(i.Provider);
+              const bad = i.Provider === "smb" && !checking[i.ID] && i.Check && !i.Check.ok;
+              const status = i.Provider === "smb" ? nasStatus(i.Check, checking[i.ID])
+                : CLOUD.includes(i.Provider) && !i.Connected ? <Status mood="warn">Sign in again</Status>
+                  : <Status mood="ok">On</Status>;
+              return (
+                <Row key={i.ID} icon={k.icon} title={i.Name} to={`/connections/item/${i.ID}`} data-kind={i.Provider} meta={status}
+                  sub={bad ? <span className="cn-reason">{k.name}: {i.Check.message}</span> : k.name} />
+              );
+            })}
+          </Group>
+          <p className="faint cn-foot">Each shows in the tablet's menu with its name. Removing one leaves the files at the other end alone.</p>
+        </>
       )}
-      {dialog && <IntegrationDialog admin={admin} taken={{ obsidian: !!obsidian?.connected, paprika: !!paprika?.connected, mods: !!mods?.added }} integration={dialog.integration} ready={ready} onClose={() => setDialog(null)} onRemove={() => { const i = dialog.integration; setDialog(null); remove(i); }} onSaved={() => { setDialog(null); load(); }} />}
     </div>
+  );
+}
+
+// ---------- Add a connection ----------
+
+function AddKinds() {
+  const { state: { user } } = useAuthState();
+  const admin = isAdmin(user);
+  const [taken, setTaken] = useState({});
+  useEffect(() => {
+    Promise.all([
+      apiService.obsidian().catch(() => null),
+      apiService.paprika().catch(() => null),
+      admin ? apiService.mods().catch(() => null) : null,
+    ]).then(([o, p, m]) => setTaken({ obsidian: !!o?.connected, paprika: !!p?.connected, mods: !!m?.added }));
+  }, [admin]);
+  const kinds = KINDS.filter((k) => (!k.admin || admin) && !taken[k.id]);
+  return (
+    <div className="page narrow">
+      <Back />
+      <PageHead title="What do you want on the tablet?" lead="Pick one. Each takes a minute or two." />
+      <div className="cn-kinds">
+        {kinds.map((k) => (
+          <Link key={k.id} className="cn-kind" to={`/connections/add/${k.id}`}>
+            <span className="ri"><Icon name={k.icon} /></span>
+            <b>{k.name}</b>
+            <span className="s">{k.sub}</span>
+          </Link>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ---------- each kind's setup ----------
+
+function CloudGuide({ kind }) {
+  const { state: { user } } = useAuthState();
+  const [keys, setKeys] = useState({ id: "", secret: "" });
+  const name = kindOf(kind).name;
+  if (!isAdmin(user)) {
+    return <Notice kind="info">{name} is not set up on this server yet. Ask your server's administrator to set it up.</Notice>;
+  }
+  const g = CLOUD_SETUP[kind];
+  const [idVar, secretVar] = CLOUD_ENV[kind];
+  const lines = `${idVar}=${keys.id.trim() || "CHANGE_ME"}\n${secretVar}=${keys.secret.trim() || "CHANGE_ME"}`;
+  return (
+    <section className="cn-guide" aria-label={`Set up ${name}`}>
+      <p className="muted">The server needs an app of its own at {name}, once. Then everyone connects their own account.</p>
+      <Steps>
+        <Step title={`Make an app at ${name}`}>
+          <ol className="cn-sub muted">
+            {g.steps.map(([text, href, link], i) => (
+              <li key={i}>{text}{href && <> <a href={href} target="_blank" rel="noopener noreferrer">{link}</a></>}</li>
+            ))}
+          </ol>
+        </Step>
+        <Step title="The address it asks for">
+          <div className="cn-copy"><code>{callbackAddress()}</code><Copy text={callbackAddress()} /></div>
+        </Step>
+        <Step title="Its keys, into the server's settings">
+          <Field label={g.id}><input type="text" name="setup-id" value={keys.id} onChange={(e) => setKeys({ ...keys, id: e.target.value })} autoComplete="off" spellCheck="false" /></Field>
+          <Field label={g.secret} help="The keys stay in this browser: they only fill in the lines below.">
+            <input type="password" name="setup-secret" value={keys.secret} onChange={(e) => setKeys({ ...keys, secret: e.target.value })} autoComplete="off" />
+          </Field>
+          <p className="muted">Add these lines to the server's <code>.env</code>, start it again (<code>docker compose up -d</code>) and open this page again:</p>
+          <div className="cn-copy"><pre>{lines}</pre><Copy text={lines} label="Copy lines" /></div>
+          {g.note && <p className="faint">{g.note}</p>}
+        </Step>
+      </Steps>
+      <Notice kind="info">Connect appears here once the server has these lines.</Notice>
+    </section>
+  );
+}
+
+function Setup() {
+  const { kind } = useParams();
+  const k = kindOf(kind);
+  const history = useHistory();
+  const { state: { user } } = useAuthState();
+  const [ready, setReady] = useState(null);
+  const { form, set, put } = useForm({ ...blank(), setupuri: "", setuppass: "", setupaddress: "", paprikaemail: "", paprikapassword: "" });
+  const cloud = CLOUD.includes(kind);
+  useEffect(() => {
+    if (cloud) apiService.oauthProviders().then((r) => setReady(r.providers || {})).catch(() => setReady({}));
+  }, [cloud]);
+  const page = (title, lead, body) => (
+    <div className="page narrow">
+      <Back to="/connections/add">Add a connection</Back>
+      <PageHead title={title} lead={lead} />
+      {body}
+    </div>
+  );
+  const plain = { failed: (e) => reason(e) };
+  const field = (name, label, extra = {}, help) => (
+    <Field label={label} help={help}><input type="text" name={name} value={form[name]} onChange={set} autoComplete="off" spellCheck="false" {...extra} /></Field>
+  );
+
+  if (kind === "obsidian") {
+    return page("Connect Obsidian", "Notes go to the tablet as documents. What you write by hand comes back into the notes.", (
+      <Steps>
+        <Step title="In Obsidian, copy a setup link">
+          <p className="muted">Settings, Self-hosted LiveSync, Setup, then Copy current settings as a new setup URI. Choose a passphrase for it. <a href="https://github.com/vrtmrz/obsidian-livesync/blob/main/docs/setup_own_server.md" target="_blank" rel="noopener noreferrer">LiveSync's guide</a></p>
+        </Step>
+        <Step title="Paste it here">
+          <Field label="Setup link"><textarea name="setupuri" rows={3} value={form.setupuri} onChange={set} placeholder="obsidian://setuplivesync?settings=..." spellCheck="false" autoComplete="off" autoFocus /></Field>
+          {field("setuppass", "Its passphrase", { type: "password" }, "The one you chose when you copied the link, not the vault's own passphrase.")}
+          <Group>
+            <Fold title="The database is reached another way from this server">
+              {field("setupaddress", "Database address from this server", { placeholder: "http://couchdb:5984" }, "Empty: the address in the link. For a database beside this server, its address there.")}
+            </Fold>
+          </Group>
+        </Step>
+        <Step title="Connect">
+          <p className="muted">You choose the folders next.</p>
+          <Action label="Connect" variant="primary" confirm={false} spec={{
+            title: "Connect Obsidian", go: "Connect", steps: ["Reaching the vault"], ...plain,
+            run: async () => {
+              if (!form.setupuri.trim()) throw new Error("Paste the setup link from LiveSync.");
+              await apiService.obsidianConnect(form.setupuri.trim(), form.setuppass, form.setupaddress.trim());
+              window.dispatchEvent(new CustomEvent("rmfakecloud:changed", { detail: { kind: "obsidian.connected" } }));
+              history.push("/connections/obsidian");
+              return { done: "Connected: choose what syncs" };
+            },
+          }} />
+        </Step>
+      </Steps>
+    ));
+  }
+  if (kind === "paprika") {
+    return page("Connect Paprika", "Your pantry and grocery lists, on the tablet. A tick there is a tick in Paprika a moment later.", (
+      <Steps>
+        <Step title="Sign in to Paprika">
+          <p className="muted">The account your Paprika app syncs with: in the app, Settings, Cloud Sync.</p>
+          {field("paprikaemail", "Paprika email", { type: "email", placeholder: "you@example.com", autoFocus: true })}
+          {field("paprikapassword", "Paprika password", { type: "password", autoComplete: "new-password" }, "Kept on this server for your account only. It is never shown again.")}
+          <Action label="Connect" variant="primary" confirm={false} spec={{
+            title: "Connect Paprika", go: "Connect", steps: ["Signing in at Paprika"], ...plain,
+            run: async () => {
+              if (!form.paprikaemail.trim() || !form.paprikapassword) throw new Error("Enter the email and the password of the Paprika account.");
+              await apiService.paprikaConnect(form.paprikaemail.trim(), form.paprikapassword);
+              history.push("/connections/paprika");
+              return { done: "Paprika accepted the login" };
+            },
+          }} />
+        </Step>
+        <Step title="Put the app on your tablet">
+          <p className="muted">The Paprika page does that next, for a linked tablet or with a download.</p>
+        </Step>
+      </Steps>
+    ));
+  }
+  if (kind === "mods") {
+    if (!isAdmin(user)) return page("Mods", "", <Notice kind="info">Only an administrator adds mods.</Notice>);
+    return page("Add mods", "Install, update and remove Vellum's mods on a linked tablet.", (
+      <Group>
+        <Row title="Vellum's mod list" sub="This server reads the list. Nothing about your tablets is sent." keep>
+          <Action label="Add mods" variant="primary" small confirm={false} spec={{
+            title: "Add mods", go: "Add mods", steps: ["Reading the mod list"], ...plain,
+            run: async () => { await apiService.modsAdd(); history.push("/mods"); return { done: "Mods are added" }; },
+          }} />
+        </Row>
+      </Group>
+    ));
+  }
+  if (cloud) {
+    if (!ready) return page(`Connect ${k.name}`, "", <Loading rows={2} />);
+    if (!ready[kind]) return page(`Set up ${k.name}`, `${k.name}'s files in the tablet's menu.`, <CloudGuide kind={kind} />);
+    return page(`Connect ${k.name}`, `${k.name}'s files in the tablet's menu.`, (
+      <Steps>
+        <Step title="Name it">{field("name", "Name on the tablet", { placeholder: k.name }, "Shown in the tablet's menu.")}</Step>
+        <Step title={`Sign in at ${k.name}`}>
+          <p className="muted">You sign in there and allow access; then {k.name} sends you back here.</p>
+          <Action label="Connect" variant="primary" confirm={false} spec={{
+            title: `Connect ${k.name}`, go: "Connect", steps: [`Opening ${k.name} to sign in`], toast: false, ...plain,
+            run: async () => {
+              named(form);
+              const { url } = await apiService.startOAuth(kind, { name: form.name.trim(), origin: window.location.origin, integration: "" });
+              window.location.assign(url);
+              return { done: `Opening ${k.name}` };
+            },
+          }} />
+        </Step>
+      </Steps>
+    ));
+  }
+  if (!KINDS.some((x) => x.id === kind)) {
+    return page("Add a connection", "", <Group><Empty icon="plug" title="No such kind" action={<LinkButton to="/connections/add">See the kinds</LinkButton>}>This address names no kind of connection.</Empty></Group>);
+  }
+  return page(`Connect ${k.name}`, `${k.sub}.`, (
+    <Steps>
+      <KindFields kind={kind} form={form} set={set} put={put} asSteps name={kind === "smb" ? "Name it, test and save" : "Name it and save"} />
+      <li className="cn-go">
+        <div className="cn-buttons">
+          {kind === "smb" && <NasTest form={form} />}
+          <Action label="Save" variant="primary" confirm={false} spec={{
+            title: `Save ${k.name}`, go: "Save", steps: ["Saving"], ...plain,
+            run: async () => {
+              named(form);
+              await apiService.createintegration(toSave(form, kind));
+              history.push("/connections");
+              return { done: `Added "${form.name.trim()}"` };
+            },
+          }} />
+        </div>
+      </li>
+    </Steps>
+  ));
+}
+
+// ---------- a connection that is a name and a form ----------
+
+function Item() {
+  const { id } = useParams();
+  const history = useHistory();
+  const [item, setItem] = useState(undefined);
+  const [failed, setFailed] = useState("");
+  const [check, setCheck] = useState(null);
+  const load = useCallback(() => {
+    setFailed("");
+    apiService.listintegration().then((l) => setItem((l || []).find((i) => i.ID === id) || null)).catch((e) => setFailed(reason(e)));
+  }, [id]);
+  useEffect(load, [load]);
+  useEffect(() => {
+    if (item && item.Provider === "smb") apiService.smbCheck(item.ID).then(setCheck).catch((e) => setCheck({ ok: false, message: reason(e) }));
+  }, [item]);
+  if (failed) return <div className="page narrow"><Back /><ErrorBox what="this connection" why={`${failed}. It is safe.`} onRetry={load} /></div>;
+  if (item === undefined) return <div className="page narrow"><Back /><Loading rows={3} /></div>;
+  if (item === null) {
+    return <div className="page narrow"><Back /><Group><Empty icon="plug" title="This connection is gone" action={<LinkButton to="/connections">See your connections</LinkButton>}>It was removed, or belongs to another account.</Empty></Group></div>;
+  }
+  return <ItemPage key={item.ID} item={item} check={check} onSaved={load} history={history} />;
+}
+
+function ItemPage({ item, check, onSaved, history }) {
+  const k = kindOf(item.Provider);
+  const cloud = CLOUD.includes(item.Provider);
+  const { form, set, put, edits } = useForm(blank(item));
+  const plain = { failed: (e) => reason(e) };
+  return (
+    <div className="page narrow">
+      <Back />
+      <PageHead title={item.Name} lead={`${k.name}, in the tablet's menu.`} />
+      {item.Provider === "smb" && check && !check.ok && (
+        <Notice kind="bad"><b>Can not connect.</b> {check.message}</Notice>
+      )}
+      {cloud && (
+        <Group>
+          <Row icon={k.icon} title="Connection" sub={item.Connected ? `Signed in at ${k.name}.` : `${k.name} signed this server out.`}
+            meta={item.Connected ? <Status mood="ok">Works</Status> : <Status mood="warn">Sign in again</Status>}>
+            <Action label="Sign in again" small confirm={false} spec={{
+              title: `Sign in at ${k.name} again`, go: "Sign in again", steps: [`Opening ${k.name} to sign in`], toast: false, ...plain,
+              run: async () => {
+                const { url } = await apiService.startOAuth(item.Provider, { name: item.Name, origin: window.location.origin, integration: item.ID });
+                window.location.assign(url);
+                return { done: `Opening ${k.name}` };
+              },
+            }} />
+          </Row>
+        </Group>
+      )}
+      <div className="cn-form">
+        <KindFields kind={item.Provider} form={form} set={set} put={put} saved={item} />
+        <div className="cn-buttons" key={edits}>
+          <Action label="Save" variant="primary" confirm={false} spec={{
+            title: `Save "${item.Name}"`, go: "Save", steps: ["Saving"], ...plain,
+            run: async () => {
+              named(form);
+              await apiService.updateintegration(toSave(form, item.Provider, item.ID));
+              onSaved();
+              return { done: "Saved" };
+            },
+          }} />
+          {item.Provider === "smb" && <NasTest form={form} id={item.ID} />}
+        </div>
+      </div>
+      <Group className="cn-remove">
+        <Row title="Remove" sub={`It leaves the tablet's menu. ${removeNote(item.Provider)}`} keep>
+          <Action label="Remove" variant="danger" small spec={{
+            title: `Remove "${item.Name}"?`, go: "Remove", danger: true, steps: ["Removing"], ...plain,
+            does: `It leaves the tablet's menu. ${removeNote(item.Provider)}`,
+            tablet: "Nothing restarts. The entry leaves the tablet's menu at its next sync.",
+            run: async () => {
+              await apiService.deleteintegration(item.ID);
+              history.push("/connections");
+              return { done: `Removed "${item.Name}"` };
+            },
+          }} />
+        </Row>
+      </Group>
+    </div>
+  );
+}
+
+function removeNote(kind) {
+  if (kind === "smb") return "Files on the NAS are not touched.";
+  if (kind === "slack" || kind === "webhook") return "What was sent stays sent.";
+  if (kind === "ics") return "The calendar is not touched.";
+  return "Files at the other end are not touched.";
+}
+
+export default function Connections() {
+  return (
+    <Switch>
+      <Route path="/connections/add/:kind" component={Setup} />
+      <Route path="/connections/add" component={AddKinds} />
+      <Route path="/connections/item/:id" component={Item} />
+      <Route component={List} />
+    </Switch>
   );
 }

@@ -19,8 +19,8 @@ list.
 ## Connect
 
 1. In a Paprika app, open **Settings**, **Cloud Sync**, and note the account it syncs with.
-2. In the web app, **Connections**, **Add a connection**, kind **Paprika (pantry and groceries)**. Enter that
-   account's e-mail address and password, then **Connect Paprika**.
+2. In the web app, **Connections**, **Add a connection**, **Paprika**. Enter that account's email address and
+   password, then **Connect**.
 
 The server signs in at Paprika before it keeps anything, and says so when Paprika refuses the login. The login is kept
 on the server for your account only, in `users/<name>/paprika/config.json` (readable by the server alone); the
