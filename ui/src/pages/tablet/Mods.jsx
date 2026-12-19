@@ -17,8 +17,9 @@ import UpdateEverything from "./UpdateEverything";
 // updates or removes, and what the tablet will do. An action the tablet holds back offers to run later, and the
 // waiting action shows at the top with Cancel.
 
-// the views of the list: Vellum's mods, then this server's own extras (Convert, triple-tap and the like) apart
-const VIEWS = [["all", "All"], ["installed", "Installed"], ["updates", "Updates"], ["starred", "Starred"], ["extras", "Extras"]];
+// the views of the list: Vellum's mods, and beside them this server's own pieces that Vellum does not have (the
+// Home cloud page, triple-tap, Convert, Keep awake and the like)
+const VIEWS = [["all", "All"], ["extras", "Home cloud"], ["installed", "Installed"], ["updates", "Updates"], ["starred", "Starred"]];
 // a category's slug as a word: "ui" and "os" in capitals, the others with a capital first
 const kindName = (slug) => (["ui", "os"].includes(slug) ? slug.toUpperCase() : slug.charAt(0).toUpperCase() + slug.slice(1).replace(/-/g, " "));
 const ORDERS = { popular: "Popular", recent: "Recently updated", added: "New", name: "Name" };
@@ -254,7 +255,34 @@ function PackageText({ device, name, kind, text }) {
   return <div className="mods-readme" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
-// A mod's preview: what it does, its actions, and its README, changes and facts.
+// A picture address of this server's own: a path under its mods API, never "//host" or "/\\host", which are other sites.
+const ownPicture = (u) => typeof u === "string" && u.startsWith("/ui/api/mods/") && !u.includes("\\");
+
+// The pictures a README shows, as this server serves them, for the top of a mod's page; none when it has none.
+function Pictures({ device, name, text }) {
+  const [srcs, setSrcs] = useState([]);
+  useEffect(() => {
+    setSrcs([]);
+    if (!text?.shown) return;
+    apiService.modsPackageText(device, name, "readme").then((t) => {
+      const doc = new DOMParser().parseFromString(t.html, "text/html");
+      setSrcs([...doc.querySelectorAll("img")].map((i) => i.getAttribute("src")).filter(ownPicture).slice(0, 8));
+    }).catch(() => setSrcs([]));
+  }, [device, name, text?.shown]);
+  if (!srcs.length) return null;
+  return (
+    <div className="mods-pics" role="list" aria-label="Pictures">
+      {srcs.map((src) => <a key={src} role="listitem" href={src} target="_blank" rel="noopener noreferrer"><img src={src} alt="" loading="lazy" /></a>)}
+    </div>
+  );
+}
+
+// The models and software a version is for, in words: every model unless it names some.
+const modelsOf = (v) => (v.models.length ? v.models.join(", ") : v.notModels.length ? `Every model but ${v.notModels.join(", ")}` : "Every model");
+const softwareOf = (v) => v.os || "Any";
+
+// A mod's page: what it does and its actions, its pictures, where it works, its facts and links, its versions, and its
+// README and changes.
 function Preview({ r, tablet, starred, onStar, onDeveloper, onDone }) {
   const [p, setP] = useState(null);
   const [error, setError] = useState("");
@@ -264,15 +292,19 @@ function Preview({ r, tablet, starred, onStar, onDeveloper, onDone }) {
     setTab("about");
     apiService.modsPackage(tablet.device, r.name).then(setP).catch((e) => setError(reason(e)));
   }, [tablet.device, r.name]);
-  const tabs = [["about", "About"], ["readme", "Readme"], ["changelog", "Changes"]].filter(([id]) => id === "about" || p?.[id]?.link);
+  const tabs = [["about", "About"], ["versions", "Versions"], ["readme", "Readme"], ["changelog", "Changes"]].filter(([id]) => id === "about" || (id === "versions" ? p?.versions?.length > 1 : p?.[id]?.link));
   const fit = p?.versions.find((v) => v.fits);
+  const newest = p?.versions[0];
   const act = (verb, label, variant) => <ModsAction device={tablet.device} verb={verb} names={[r.name]} label={label} variant={variant} clearAt={tablet.startsClearAt} rows={tablet.rows} readAt={tablet.readAt} onDone={onDone} />;
   return (
     <div className="mods-pv">
       <div className="mods-pv-head">
         <div className="mods-body">
           <h2>{shown(r)}</h2>
-          <div className="muted">{r.author && <>by <button type="button" className="mods-link" onClick={() => onDeveloper(r.author)}>{r.author}</button></>}</div>
+          <div className="muted">
+            {r.author && <>by <button type="button" className="mods-link" onClick={() => onDeveloper(r.author)}>{r.author}</button></>}
+            {(r.categories || []).length > 0 && <> · {r.categories.map(kindName).join(", ")}</>}
+          </div>
         </div>
         <Star on={starred} onChange={(on) => onStar(r.name, on)} label={`Star ${shown(r)}`} />
       </div>
@@ -283,6 +315,7 @@ function Preview({ r, tablet, starred, onStar, onDeveloper, onDone }) {
         {removable(r) && act("remove", "Remove", r.state === "update" ? "quiet" : undefined)}
       </div>
       {isOld(r) && <What icon="alert" warn>{r.status === "deprecated" ? "Deprecated" : "Not kept up"}: Vellum says it is no longer looked after.</What>}
+      {p && <Pictures device={tablet.device} name={r.name} text={p.readme} />}
       {tabs.length > 1 && (
         <div className="mods-tabs" role="tablist">
           {tabs.map(([id, name]) => <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? "on" : ""} onClick={() => setTab(id)}>{name}</button>)}
@@ -290,9 +323,23 @@ function Preview({ r, tablet, starred, onStar, onDeveloper, onDone }) {
       )}
       {p && tab !== "about" && <PackageText key={tab} device={tablet.device} name={r.name} kind={tab} text={p[tab]} />}
       {error && <What icon="alert" warn>{error}</What>}
+      {tab === "versions" && p && (
+        <ul className="mods-versions" aria-label="Versions">
+          {p.versions.map((v) => (
+            <li key={v.version}>
+              <b>{v.version}</b>
+              <span>{modelsOf(v)}</span>
+              <span className="muted">Software {softwareOf(v)}</span>
+              {v.fits ? <Status mood="ok">Fits yours</Status> : <span className="muted">{v.why}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
       {tab === "about" && (
         <Facts items={[
           ["On yours", r.fits ? <Status mood="ok">{`Works on ${tablet.os}${fit && fit.version !== r.installed && fit.version !== r.version ? `, as ${fit.version}` : ""}`}</Status> : <Status mood="bad">{`Does not fit: ${r.why}`}</Status>],
+          newest && ["Models", modelsOf(newest)],
+          newest && ["Software", softwareOf(newest)],
           ["Version", `${r.installed || r.version}${r.state === "update" ? ` · ${r.version} is out` : ""}`],
           (r.downloads || r.downloadsAll) && ["Used by", `${(r.downloads || 0).toLocaleString()} downloads in 30 days`],
           ["Needs", r.needs.length ? `${r.needs.join(", ")}, installed with it` : "Nothing else"],
@@ -300,9 +347,10 @@ function Preview({ r, tablet, starred, onStar, onDeveloper, onDone }) {
           r.released && ["Updated", day(r.released)],
           r.size && ["Size", size(r.size)],
           r.license && ["Licence", r.license],
+          r.author && ["Author", r.author],
           p?.maintainer && ["Kept in Vellum by", p.maintainer],
           (web(r.url) || p?.donate) && ["More", <span key="more" className="mods-more">
-            {web(r.url) && <a href={r.url} target="_blank" rel="noopener noreferrer">Project page</a>}
+            {web(r.url) && <a href={r.url} target="_blank" rel="noopener noreferrer">Source and project page</a>}
             {p?.donate && <a href={p.donate} target="_blank" rel="noopener noreferrer">Support the developer</a>}
           </span>],
         ].filter(Boolean)} />

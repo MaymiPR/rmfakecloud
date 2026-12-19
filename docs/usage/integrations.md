@@ -83,26 +83,29 @@ Its page has three folders, **Discover**, **Installed** and **Upgrades**, with *
 **Not installed**, **Installed**, **Update available** or **Changed on the tablet**. **Install**, **Upgrade**,
 **Remove** and **Update all** first show what they bring or take with them: dependencies, the newest version for the
 tablet's software and model, and packages that exclude each other. Several packages chosen with their boxes install,
-or are removed, after one confirmation that names them all. Its **Extras** view lists the pieces this server
+or are removed, after one confirmation that names them all. Its **Home cloud** view lists the pieces this server
 installs itself (Triple-tap, Send to vault, the rMPaprika app, Convert, Keep awake): they install in the same plan as
 Vellum's packages and are removed on the tablet's page ([tablet-link.md](../remarkable/tablet-link.md#extras)). Keep
 awake is never chosen by default: the tablet stays unlocked and uses battery while it is on, and installing it restarts
 nothing.
 
 At the top of the list are the search, the order (popular, recently updated, new, name), **Settings**, the views
-(**All**, **Installed**, **Updates**, **Starred**, **Extras**), and what narrows the list: a kind, a developer, only
+(**All**, **Home cloud**, **Installed**, **Updates**, **Starred**), and what narrows the list: a kind, a developer, only
 what fits the tablet, and hiding what is no longer kept up. **Settings** opens the settings for mods on a page of their
 own: the daily look for updates, reading the mod list and the tablet again, and turning mods off on this server. The
 categories, developers, release dates and maintenance come from Vellum's package metadata and the downloads from its
 statistics; both are unsigned, so they only sort and filter the list.
 
-A package's name opens its preview. **Readme** and **Changelog** show the files Vellum's metadata links for it.
-**About** shows:
+A package's name opens its page, beside the list on a wide window and over it on a narrower one. Its top shows the
+README's pictures. **About** shows:
 
-- its developer, licence, size, release dates and downloads;
+- whether it works on the tablet, and the models and software its newest version is for;
+- its kind, author, licence, size, release dates and downloads;
 - what it needs and what it excludes;
-- every version, with the software and models it needs;
 - links to its project and to support its developer.
+
+**Versions** lists every version with the models and software it needs and whether it fits the tablet. **Readme**
+and **Changelog** show the files Vellum's metadata links for it.
 
 What fits comes from Vellum's signed index. The server reads a README, a changelog and the README's pictures from
 `raw.githubusercontent.com` only, when a preview opens them; the browser asks this server alone. A picture must be
