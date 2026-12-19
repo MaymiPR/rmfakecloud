@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { Action } from "../../ui/action";
 import { Button, Row, Status, Switch } from "../../ui/kit";
 import { toast, reason } from "../../ui/toast";
-import { installKeepAwake, keepAwake, repairKeepAwake, setKeepAwake } from "../../services/keepawake.api";
+import { installKeepAwake, keepAwake, removeKeepAwake, repairKeepAwake, setKeepAwake } from "../../services/keepawake.api";
 
 const BATTERY = "The tablet stays unlocked and uses battery while this is on.";
 const WHAT = "Keeps the tablet from sleeping, for reading or while a timer runs.";
@@ -62,7 +62,7 @@ export default function KeepAwake({ device, link, busy, name }) {
     return (
       <Row icon="sun" title="Keep awake" sub={`${WHAT} Install Keep awake to use this.`} meta={<Status mood="none">Not installed</Status>}>
         <Action spec={{
-          title: `Install Keep awake on ${name}?`, does: `Puts the Keep awake mod on the tablet, with its switch off. ${BATTERY}`,
+          title: `Install Keep awake on ${name}?`, does: `Puts the Keep awake mod on the tablet, with its switch off. ${BATTERY} It also adds a Keep awake switch to the tablet's own Settings, Battery, which shows after its app next starts.`,
           tablet: "No restart. A few seconds.", go: "Install", steps: ["Installing Keep awake"],
           run: () => installKeepAwake(id).then(read).then(() => ({ done: "Keep awake installed", sub: "Turn its switch on when you want it." })),
           failed: (e) => (NOT_RELEASED.test(reason(e)) ? "Keep awake is not released yet." : `Could not install Keep awake: ${reason(e)}`),
@@ -88,6 +88,13 @@ export default function KeepAwake({ device, link, busy, name }) {
   return (
     <Row icon="sun" title="Keep awake" sub={`${holdWords(s)} ${BATTERY}`} meta={<Status mood={s.holding ? "ok" : "none"}>{s.holding ? "Awake" : "Off"}</Status>}>
       <Switch label="Keep awake" checked={s.switch === "on"} disabled={busy || asking} onChange={flip} />
+      <Action spec={{
+        title: `Remove Keep awake from ${name}?`, does: "Takes the mod off the tablet, its switch with it. The tablet sleeps as it did before.",
+        tablet: "No restart. Its switch in Settings, Battery goes after its app next starts.", danger: true, go: "Remove", steps: ["Removing Keep awake"],
+        run: () => removeKeepAwake(id).then(read).then(() => ({ done: "Keep awake removed" })),
+      }}>
+        {(press) => <Button small variant="quiet" disabled={busy || asking} onClick={press}>Remove</Button>}
+      </Action>
     </Row>
   );
 }

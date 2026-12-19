@@ -321,7 +321,8 @@ def answer_awake(r):
     if r.request.method == "PUT":
         awake_now.update({"switch": "on" if sent["on"] else "off", "reasons": ["switch", "paprika"] if sent["on"] else ["paprika"]})
     if r.request.method == "POST":
-        awake_now.update({"repair": False, "installed": True, "version": "0.1.0"})
+        gone = r.request.url.endswith("/remove-keepawake")
+        awake_now.update({"repair": False, "installed": not gone, "version": "" if gone else "0.1.0", "switch": "off" if gone else awake_now["switch"], "holding": False if gone else awake_now["holding"]})
         r.fulfill(status=200, content_type="application/json", body="{}")
         return
     r.fulfill(status=200, content_type="application/json", body=json.dumps(awake_now))
@@ -341,7 +342,7 @@ awake.get_by_role("button", name="Install").wait_for(timeout=15000)
 check("Install Keep awake to use this" in awake.inner_text() and awake.get_by_role("switch").count() == 0, "without the mod, Keep awake says what it does and offers Install")
 awake.get_by_role("button", name="Install").click()
 asked = page.locator("dialog[open]")
-check("No restart" in asked.inner_text() and "stays unlocked and uses battery" in asked.inner_text() and not any(m == "POST" for m, _, _ in awake_calls),
+check("No restart" in asked.inner_text() and "stays unlocked and uses battery" in asked.inner_text() and "Settings, Battery" in asked.inner_text() and not any(m == "POST" for m, _, _ in awake_calls),
       "Install asks first, says it restarts nothing and that the tablet stays unlocked while on, and sends nothing yet")
 asked.get_by_role("button", name="Install").click()
 awake.get_by_role("switch", name="Keep awake").wait_for(timeout=10000)
@@ -360,6 +361,14 @@ check(awake.get_by_text("not released").count() == 0 and "Off." in awake.inner_t
 awake.get_by_role("switch", name="Keep awake").click()
 page.wait_for_function("() => { const s = document.querySelector('.tools-tab input[role=switch][aria-label=\"Keep awake\"]'); return s && s.checked && !s.disabled; }", timeout=10000)
 check(awake_calls[-1] == ("PUT", device + "/keep-awake", {"on": True}), "and its switch sends on: %s" % awake_calls[-1:])
+# Remove: dangerous, asked first with Cancel focused, then remove-keepawake once
+awake.get_by_role("button", name="Remove").click()
+asked = page.locator("dialog[open]")
+check("No restart" in asked.inner_text() and asked.evaluate("d => document.activeElement && document.activeElement.textContent.trim()") == "Cancel" and [m for m, _, _ in awake_calls].count("POST") == 1,
+      "Remove asks first with Cancel focused, says it restarts nothing, and sends nothing yet")
+asked.get_by_role("button", name="Remove").click()
+awake.get_by_text("Keep awake is not released for this tablet yet.").wait_for(timeout=10000)
+check([u for m, u, _ in awake_calls if m == "POST"][-1:] == [device + "/actions/remove-keepawake"], "confirmed, Remove runs remove-keepawake and the row reads the tablet again: %s" % awake_calls[-2:])
 awake_now.update({"installed": False, "version": "", "switch": "off", "holding": False, "reasons": []})
 mine["pieces"].pop("keepawake")
 awake_now.update({"installed": True, "version": "0.1.0", "repair": True})
