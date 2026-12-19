@@ -192,7 +192,7 @@ export default function Paprika() {
   const go = (p) => { history.push(p ? `/connections/paprika/${p}` : "/connections/paprika"); window.scrollTo(0, 0); };
 
   if (o === null) return <div className="page"><span className="spinner" /></div>;
-  if (!o.connected) return <NotConnected title="Paprika" heading="No Paprika account connected" text="Connect it in Integrations: Add integration, then Paprika." />;
+  if (!o.connected) return <NotConnected title="Paprika" heading="No Paprika account connected" text="Connect it in Connections: Add a connection, then Paprika." />;
   const change = (patch, done) => apiService.paprikaSettings(patch).then(() => { toast.success(done); load(); }).catch((e) => { toast.error(reason(e)); load(); });
   const check = () => apiService.paprikaCheck().then(() => { toast.success("Paprika was asked just now"); load(); }).catch((e) => { toast.error(reason(e)); load(); });
   const disconnect = async () => {

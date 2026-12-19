@@ -362,7 +362,7 @@ function fetched({ name, fetched: got, held, stale }) {
   return {
     name,
     have,
-    desc: stale ? "The tablet's OS changed." : held > 0 ? `${held} ${held === 1 ? what.replace(/s$/, "") : what}.` : have ? "" : `Copies the tablet's ${what} here.`,
+    desc: stale ? "The tablet's software changed." : held > 0 ? `${held} ${held === 1 ? what.replace(/s$/, "") : what}.` : have ? "" : `Copies the tablet's ${what} here.`,
     tone: stale || !have ? "warn" : "good",
     word: stale ? "Outdated" : have ? "On the server" : "Not fetched",
   };

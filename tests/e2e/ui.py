@@ -721,7 +721,7 @@ with sync_playwright() as p:
     # the page: a header line, then one row per folder, each with the state of its worst row and a page of its own
     marks = lambda row: page.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^%s$" % re.escape(row)))).locator(".mark").all_inner_texts()
     head = lambda: page.locator(".tablet-page .state-row").first.locator(".mark").all_inner_texts()
-    SLUG = {"Cloud": "cloud", "Interface": "interface", "OS": "software", "Tools": "tools", "Backups": "backups", "Manage": "manage"}
+    SLUG = {"Cloud": "cloud", "Interface": "interface", "Software": "software", "Tools": "tools", "Backups": "backups", "Manage": "manage"}
     def folder(name):
         page.goto(base + "/tablet/" + device + "/" + SLUG[name])
         page.locator(".tablet-section").wait_for(timeout=15000)
@@ -730,7 +730,7 @@ with sync_playwright() as p:
         page.goto(base + "/tablet/" + device)
         page.locator("button.ob-nav").first.wait_for(timeout=15000)
     summary = lambda: [" ".join(t.split()) for t in page.locator(".tablet-page button.ob-nav").all_inner_texts()]
-    check(summary() == ["Cloud Sync, patches, repairs Patches: changed", "Interface The reMarkable UI and its mods", "OS Updates and boot slots 3.29.1.0", "Tools Settings, files", "Manage Rename, unlink, unpair"],
+    check(summary() == ["Cloud Sync, patches, repairs Patches: changed", "Interface The reMarkable UI and its mods", "Software Updates and your way back 3.29.1.0", "Tools Settings, files", "Manage Rename, unlink, unpair"],
           "each folder is one row that says its worst row in a few words: %s" % summary())
     check(page.locator("button.ob-nav", has_text="Interface").locator(".mark.bad").count() == 0 and page.locator("button.ob-nav", has_text="Cloud").locator(".mark.warn").count() == 1, "a folder's dot is its worst row's colour; an optional piece not installed is none")
     columns = page.evaluate("() => [...new Set([...document.querySelectorAll('.tablet-page button.ob-nav .state-st')].map((e) => Math.round(e.getBoundingClientRect().left)))]")
@@ -750,16 +750,16 @@ with sync_playwright() as p:
     iface = folder("Interface")
     # the optional pieces open in place, under Interface: no link to the package manager, and while the link is
     # older they show their state only
-    iface.get_by_role("heading", name="Optional pieces").wait_for(timeout=15000)
+    iface.get_by_role("heading", name="Extras").wait_for(timeout=15000)
     check(iface.get_by_role("link", name="Choose").count() == 0 and iface.locator("a[href*='/mods']").count() == 0 and iface.locator(".mark.bad").count() == 0,
-          "Optional pieces is a list on the tablet's page, not a way to the package manager, and a piece not installed is no fault")
+          "Extras is a list on the tablet's page, not a way to the mods, and a piece not installed is no fault")
     mine.update({"current": True, "updates": 0, "pieces": {"dispatcher": {"state": "current", "installed": "16", "pinned": "16"}, "patches": {"state": "current", "installed": "66f8b58b", "pinned": "66f8b58b"}, "tripletap": {"state": "current", "installed": "v1.1.1", "pinned": "v1.1.1"}, "proxy": {"state": "current", "installed": "v0.0.11", "pinned": "v0.0.11"}}})
     cloud = folder("Cloud")
     page.get_by_text("Version 66f8b58b.").wait_for(timeout=15000)
     patchrow = cloud.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^Patches$")))
     check([b.strip() for b in patchrow.get_by_role("button").all_inner_texts()] == ["Reinstall patches"] and marks("Patches") == ["Installed"] and patchrow.locator(".mark.good").count() == 1, "installed at the pinned version: Installed in green, with a quiet Reinstall patches")
     check("Reinstall reapplies the Home cloud patches only." in patchrow.inner_text(), "Reinstall patches says in one line that it covers the Home cloud patches only")
-    check(cloud.locator(".ob-row", has_text="Cloud proxy").locator("button.quiet", has_text="Re-apply").count() == 1, "the cloud proxy keeps a quiet Re-apply for after a software update")
+    check(cloud.locator(".ob-row", has_text="Cloud proxy").locator("button.quiet", has_text="Reconnect").count() == 1, "the cloud proxy keeps a quiet Reconnect for after a software update")
     check(cloud.get_by_role("heading", name="Cloud connection").count() == 1 and cloud.locator(".ob-row", has_text="Sync").get_by_role("button", name="Sync now").count() == 1, "Cloud has Sync with Sync now, then the cloud connection")
     # Sync now: the server tells the tablet to sync; an asleep one is said so
     synced = []
@@ -787,7 +787,7 @@ with sync_playwright() as p:
     taprow = folder("Interface").locator(".state-row", has=page.locator("strong").filter(has_text=re.compile("^Triple-tap$")))
     page.get_by_text("run xovi-tripletap repair on the tablet").wait_for(timeout=15000)
     check(taprow.get_by_role("button").count() == 0 and marks("Triple-tap") == ["Installed"],
-          "the Rust triple-tap has its own row in Optional pieces, with no button that would replace it, and says when it wants its repair")
+          "the Rust triple-tap has its own row in Extras, with no button that would replace it, and says when it wants its repair")
     mine["pieces"] = original
     # each piece's config.qml, checked against the token the server keeps: Repair is on that piece's own row, offered
     # only when its token is refused; Cloud keeps the cloud connection alone
@@ -836,7 +836,7 @@ with sync_playwright() as p:
     for k in ("obsidian", "paprika", "converter"):
         del mine["pieces"][k]
     del mine["system"]
-    folder("OS")
+    folder("Software")
     check(marks("Software") == ["Tested"], "software the patches were checked on says Tested: %s" % marks("Software"))
     # a software update since: not tested, and templates fetched before may have changed
     mine.update({"version": "3.30.0.1", "fits": False, "tested": False, "patchesFor": "3.29", "templatesStale": True, "fontsStale": False})
@@ -844,7 +844,7 @@ with sync_playwright() as p:
     mine["tries"] = {"patches": {"version": "3.30.0.1", "worked": False}}
     cloud = folder("Cloud")
     page.get_by_text("The interface patches are tested on 3.29.").wait_for(timeout=15000)
-    check(cloud.get_by_role("button", name="Re-apply").count() == 1, "on software not tested only the interface patches wait for Install anyway; the rest runs")
+    check(cloud.get_by_role("button", name="Reconnect").count() == 1, "on software not tested only the interface patches wait for Install anyway; the rest runs")
     patches = page.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^Patches$")))
     check(patches.get_by_role("button").count() == 0, "while Install anyway is off, the patches wait on software they were not tested on, with no button")
     # Install anyway, once the server offers it
@@ -867,7 +867,7 @@ with sync_playwright() as p:
     mine["system"] = {"os": "3.29.1.0", "active": "/dev/mmcblk0p3", "next": "/dev/mmcblk0p3", "pending": "0", "autoupdate": "on", "engine": "active", "mods": "yes", "xovi": "yes", "xoviversion": "0.3.3-r3", "qrr": "yes", "qrrversion": "19.0.1-r1", "appload": "no", "hashtab": "yes", "vellum": "yes", "vellumversion": "0.3.3-r0", "vellumos": "3.29.1.0", "hashtabos": "3.29.1.0"}
     front()
     names = [t.split("\n")[0].strip() for t in page.locator(".tablet-page button.ob-nav").all_inner_texts()]
-    check(names == ["Cloud", "Interface", "OS", "Tools", "Manage"], "the tablet's page is a header and five folders; fonts and templates are under Users and server: %s" % names)
+    check(names == ["Cloud", "Interface", "Software", "Tools", "Manage"], "the tablet's page is a header and five folders; fonts and templates are under Users and server: %s" % names)
     check(head() == ["Linked"] and page.get_by_role("button", name="Check link").count() == 0 and page.get_by_role("button", name="Read the tablet now").count() == 1, "the link is a state, Linked, with a small button to read the tablet now")
     shot("tablet")
     interface = folder("Interface")
@@ -979,9 +979,9 @@ with sync_playwright() as p:
     page.locator("dialog[open]").get_by_role("button", name="Close").click()
     page.unroute("**/actions/vellum-uninstall*")
     shot("tablet-tools")
-    osgroup = folder("OS")
+    osgroup = folder("Software")
     switch = osgroup.get_by_role("switch", name="Automatic updates")
-    check(marks("Update") == ["None waiting"] and switch.is_checked(), "OS shows the update state and automatic updates as a switch, on")
+    check(marks("Update") == ["None waiting"] and switch.is_checked(), "Software shows the update state and automatic updates as a switch, on")
     # Turn off: only on this press, once confirmed with what it changes; the request names the action again. The
     # switch moves at once and holds until a read says the same; a failure puts it back and says why
     asked_updates = []
@@ -1315,7 +1315,7 @@ with sync_playwright() as p:
     page.unroute("**/ui/api/tablets/*/os**")
     page.route("**/ui/api/tablets/*/os**", answer_slow)
     page.reload()
-    osgroup = folder("OS")
+    osgroup = folder("Software")
     osgroup.get_by_text("Reading the tablet…").wait_for(timeout=15000)
     waiting, held = held, None
     for r in waiting:
@@ -1347,7 +1347,7 @@ with sync_playwright() as p:
           "choosing slot A names its version, says nothing restarts, and is sent confirmed: %s" % os_calls)
     # while a restart waits: Reboot is offered, the versions are not, and choosing the running slot undoes the switch
     slotrow("Reboot to start slot A").wait_for(timeout=15000)
-    check(slotrow("OS versions").count() == 0 and card("B").is_enabled() and card("A").is_disabled(), "a waiting restart hides the versions and offers going back")
+    check(slotrow("Software versions").count() == 0 and card("B").is_enabled() and card("A").is_disabled(), "a waiting restart hides the versions and offers going back")
     slots["next"] = 3
     page.reload()
     # reMarkable's versions, newest first, each with whether the installed mods fit it
@@ -1377,7 +1377,7 @@ with sync_playwright() as p:
     # one bar: the download is its first half; Cancel stops it
     slotrow("Installing into slot A").get_by_text("Step 1 of 3: downloading from reMarkable, 50% of 500 MB").wait_for(timeout=15000)
     slotrow("Installing into slot A").get_by_role("button", name="Cancel").click()
-    slotrow("OS versions").get_by_text("The last install was cancelled before the tablet had the image.").wait_for(timeout=15000)
+    slotrow("Software versions").get_by_text("The last install was cancelled before the tablet had the image.").wait_for(timeout=15000)
     check(any(m == "POST" and u.endswith("/os/install/cancel") for m, u in os_calls), "Cancel stops it: %s" % os_calls)
     # once the tablet has the whole image, nothing stops it
     slots["job"] = {"kind": "os-install", "done": 524288000, "total": 524288000, "ended": "", "error": "", "step": 2, "steps": 3, "step_name": "send", "cancellable": False}
@@ -1403,28 +1403,28 @@ with sync_playwright() as p:
     slots.update({"pending": False, "next": 3, "install": "none", "job": None, "battery": {"percent": 39, "charging": False}, "heldBy": "a backup"})
     page.reload()
     slotrow("Waiting for the tablet").wait_for(timeout=15000)
-    check("A backup runs on this tablet now" in slotrow("Waiting for the tablet").inner_text() and slotrow("OS versions").get_by_role("button", name="From a file").is_disabled()
-          and "Battery 39%: plug in the charger, or wait until 50%, to install." in slotrow("OS versions").inner_text(),
-          "a held tablet is named, Install waits, and the battery is said: %s" % slotrow("OS versions").inner_text())
+    check("A backup runs on this tablet now" in slotrow("Waiting for the tablet").inner_text() and slotrow("Software versions").get_by_role("button", name="From a file").is_disabled()
+          and "Battery 39%: plug in the charger, or wait until 50%, to install." in slotrow("Software versions").inner_text(),
+          "a held tablet is named, Install waits, and the battery is said: %s" % slotrow("Software versions").inner_text())
     # a read holding it is not shown: Install waits for it by itself
     slots.update({"battery": {"percent": 76, "charging": True}, "heldBy": "a read of the slots"})
     page.reload()
-    slotrow("OS versions").get_by_text("Battery 76%, charging.").wait_for(timeout=15000)
+    slotrow("Software versions").get_by_text("Battery 76%, charging.").wait_for(timeout=15000)
     check(slotrow("Waiting for the tablet").count() == 0, "a read of the tablet is not shown as holding it")
     del slots["heldBy"], slots["battery"]
     # From a file: the same steps from the send on
     page.reload()
-    slotrow("OS versions").get_by_role("button", name="From a file").wait_for(timeout=15000)
-    osgroup.get_by_label("OS image").set_input_files({"name": "update.swu", "mimeType": "application/octet-stream", "buffer": b"x"})
+    slotrow("Software versions").get_by_role("button", name="From a file").wait_for(timeout=15000)
+    osgroup.get_by_label("Software image").set_input_files({"name": "update.swu", "mimeType": "application/octet-stream", "buffer": b"x"})
     page.get_by_text("is not a reMarkable image").wait_for(timeout=15000)
     # an image older than the running one is asked for a second time, on its own, and sent only then
-    osgroup.get_by_label("OS image").set_input_files({"name": "remarkable-production-image-3.29.0.9-chiappa-public.swu", "mimeType": "application/octet-stream", "buffer": b"image"})
+    osgroup.get_by_label("Software image").set_input_files({"name": "remarkable-production-image-3.29.0.9-chiappa-public.swu", "mimeType": "application/octet-stream", "buffer": b"image"})
     page.locator("dialog[open]").get_by_role("button", name="Install into slot A").click()
     older_text = page.locator("dialog[open]").last.inner_text()
     page.locator("dialog[open]").last.get_by_role("button", name="Cancel").click()
     check("Install an older version?" in older_text and "older than 3.29.1.0" in older_text and not any(m == "PUT" for m, u in os_calls),
           "an older image is asked for again on its own, and not sent when declined: %s" % older_text)
-    osgroup.get_by_label("OS image").set_input_files({"name": "remarkable-production-image-3.30.0.1-chiappa-public.swu", "mimeType": "application/octet-stream", "buffer": b"image"})
+    osgroup.get_by_label("Software image").set_input_files({"name": "remarkable-production-image-3.30.0.1-chiappa-public.swu", "mimeType": "application/octet-stream", "buffer": b"image"})
     confirm_text = page.locator("dialog[open]").inner_text()
     page.locator("dialog[open]").get_by_role("button", name="Install into slot A").click()
     slotrow("Installing into slot A").wait_for(timeout=15000)
@@ -1458,7 +1458,7 @@ with sync_playwright() as p:
     page.unroute("**/ui/api/tablets/*/tailnet/*")
     # switched on the tablet itself: its switch stops the update service at once and writes its settings later; the
     # live read shows Off from the service, with no refresh
-    osgroup = folder("OS")
+    osgroup = folder("Software")
     switch = osgroup.get_by_role("switch", name="Automatic updates")
     reads.clear()
     mine["system"]["engine"] = "inactive"
@@ -1503,12 +1503,12 @@ with sync_playwright() as p:
     check(marks("Hash table") == ["Missing"] and page.locator(".ob-row", has_text="Hash table").locator(".mark.bad").count() == 1, "no hash table is Missing, in red")
     mine["reach"] = "ok"
     del mine["system"]
-    osgroup = folder("OS")
+    osgroup = folder("Software")
     page.locator(".ob-row", has_text="Software").get_by_text("3.29.1.0").wait_for(timeout=15000)
-    check(osgroup.locator(".ob-row").count() == 1 and osgroup.get_by_role("switch").count() == 0, "with nothing read yet, OS shows the software only")
+    check(osgroup.locator(".ob-row").count() == 1 and osgroup.get_by_role("switch").count() == 0, "with nothing read yet, Software shows the software only")
     folder("Cloud")
-    page.locator(".ob-row", has_text="Cloud proxy").get_by_role("button", name="Re-apply").click()
-    page.locator("dialog[open]").get_by_role("button", name="Re-apply and restart").click()
+    page.locator(".ob-row", has_text="Cloud proxy").get_by_role("button", name="Reconnect").click()
+    page.locator("dialog[open]").get_by_role("button", name="Reconnect and restart").click()
     link_buttons = "() => [...document.querySelectorAll('.tablet-section button')]"
     page.wait_for_function("() => (%s)().length > 0 && [...(%s)()].every((b) => b.disabled)" % (link_buttons, link_buttons), timeout=10000)
     check(len(held_action) == 1, "while an action runs on the tablet, every button of the link waits")
@@ -1524,16 +1524,16 @@ with sync_playwright() as p:
     cloud = folder("Cloud")
     changed_row = cloud.locator(".ob-row", has_text="Software changed to 3.29.1.0")
     changed_row.wait_for(timeout=15000)
-    check([b.strip() for b in changed_row.get_by_role("button").all_inner_texts()] == ["Re-apply"] and "Re-apply the cloud connection and patches" in changed_row.inner_text() and "From 3.22.0.64." in changed_row.inner_text(),
-          "a changed software is one line with one Re-apply button: %s" % changed_row.inner_text())
+    check([b.strip() for b in changed_row.get_by_role("button").all_inner_texts()] == ["Reconnect"] and "Reconnect to put the cloud connection and patches back" in changed_row.inner_text() and "From 3.22.0.64." in changed_row.inner_text(),
+          "a changed software is one line with one Reconnect button: %s" % changed_row.inner_text())
     page.wait_for_timeout(500)
     check(redone == [], "nothing is re-applied by itself: %s" % redone)
-    changed_row.get_by_role("button", name="Re-apply").click()
+    changed_row.get_by_role("button", name="Reconnect").click()
     asked = page.locator("dialog[open]").inner_text()
     page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
-    check("Re-apply after the update to 3.29.1.0?" in asked and "reinstalls the patches" in asked and "re-applies the cloud proxy" in asked and redone == [], "Re-apply asks first and names both, and runs nothing when declined")
-    changed_row.get_by_role("button", name="Re-apply").click()
-    page.locator("dialog[open]").get_by_role("button", name="Re-apply").click()
+    check("Reconnect after the update to 3.29.1.0?" in asked and "reinstalls the patches" in asked and "reconnects the cloud proxy" in asked and redone == [], "Reconnect asks first and names both, and runs nothing when declined")
+    changed_row.get_by_role("button", name="Reconnect").click()
+    page.locator("dialog[open]").get_by_role("button", name="Reconnect").click()
     page.get_by_text("The cloud connection and patches are set up again").wait_for(timeout=10000)
     # with Vellum on the tablet its packages are re-enabled between the two
     vellum = ["vellum-reenable"] if mine.get("system", {}).get("vellum") == "yes" else []
@@ -1543,8 +1543,8 @@ with sync_playwright() as p:
     mine["softwareChanged"] = {"from": "3.22.0.64", "to": "3.29.1.0", "left": ["patches"]}
     cloud = folder("Cloud")
     changed_row = cloud.locator(".ob-row", has_text="Software changed to 3.29.1.0")
-    changed_row.get_by_role("button", name="Re-apply").click()
-    page.locator("dialog[open]").get_by_role("button", name="Re-apply").click()
+    changed_row.get_by_role("button", name="Reconnect").click()
+    page.locator("dialog[open]").get_by_role("button", name="Reconnect").click()
     page.get_by_text("The cloud connection and patches are set up again").wait_for(timeout=10000)
     check(redone == ["install-patches?replace=true"] + vellum + ["restart"], "without the proxy, the interface restarts on its own step: %s" % redone)
     # a restart into the other slot on the same software: Reconnect, which names what Restart does not bring back
@@ -1646,11 +1646,11 @@ with sync_playwright() as p:
     page.goto(base + "/integrations?oauth_error=the%20provider%20says%3A%20no")
     page.wait_for_selector("text=Could not connect: the provider says: no", timeout=15000)
     check(page.url.endswith("/connections"), "coming back from a refused sign-in, at the old address, shows why and tidies the address")
-    page.get_by_role("button", name="Add integration").click()
+    page.get_by_role("button", name="Add a connection").click()
     page.locator("dialog input[name=name]").fill("Shelf")
     kind("Folder on the server")
     page.locator("dialog input[name=path]").fill("/tmp")
-    page.locator("dialog").get_by_role("button", name="Add integration").click()
+    page.locator("dialog").get_by_role("button", name="Add a connection").click()
     page.wait_for_selector("dialog .notice.error", timeout=15000)
     check(".userprofile" in page.inner_text("dialog .notice.error"), "a refused integration says why, in the dialog")
     kind("FTP")
@@ -1731,10 +1731,10 @@ with sync_playwright() as p:
         check(page.locator("dialog .ob-tree-row").count() >= 1, "the folders to send are chosen in a tree")
         page.locator("dialog").get_by_role("button", name="Cancel").click()
         page.goto(base + "/connections")
-        check(page.locator("tbody tr").count() == 1, "the vault under Import files has no row of its own in Integrations")
+        check(page.locator("tbody tr").count() == 1, "the vault under Import files has no row of its own in Connections")
         page.locator("tr.ob-open td.num").click()
         page.wait_for_url("**/connections/obsidian", timeout=15000)
-        check(True, "the Obsidian row in Integrations opens its settings")
+        check(True, "the Obsidian row in Connections opens its settings")
         # the front page: one Settings box, then folder rows that each open a page
         check(page.locator(".page details, .page summary, .page [aria-expanded]").count() == 0, "nothing on the page folds")
         check(page.locator(".ob-group > h2").first.inner_text().strip() == "Settings", "the everyday settings are one box named Settings")
@@ -1778,10 +1778,10 @@ with sync_playwright() as p:
         page.wait_for_timeout(500)
         check(page.locator("tr.ob-open").count() == 0 and page.evaluate(listed) == 0, "the vault is disconnected, and leaves Import files")
         page.goto(base + "/connections")
-        page.get_by_role("button", name="Add integration").click()
+        page.get_by_role("button", name="Add a connection").click()
     kind("Messaging webhook")
     page.locator("dialog input[name=endpoint]").fill("https://hooks.example.com/abc")
-    page.locator("dialog").get_by_role("button", name="Add integration").click()
+    page.locator("dialog").get_by_role("button", name="Add a connection").click()
     page.wait_for_selector("tr:has-text('Shelf')", timeout=15000)
     check("Messaging webhook" in row("Shelf").inner_text(), "an integration is added and listed")
     shot("integrations")
@@ -1794,10 +1794,10 @@ with sync_playwright() as p:
     page.locator("dialog").get_by_role("button", name="Remove").click()
     page.get_by_text('Remove "Shelf"?').wait_for(timeout=15000)
     page.locator("dialog").get_by_role("button", name="Remove").last.click()
-    page.wait_for_selector("text=No integrations yet", timeout=15000)
+    page.wait_for_selector("text=No connections yet", timeout=15000)
     check(True, "an integration is removed")
     # a NAS share: Test connection says plainly why it cannot connect, and the password never comes back
-    page.get_by_role("button", name="Add integration").click()
+    page.get_by_role("button", name="Add a connection").click()
     kind("NAS (SMB share)")
     page.locator("dialog input[name=name]").fill("Books")
     page.locator("dialog input[name=address]").fill("127.0.0.1:1")
@@ -1808,7 +1808,7 @@ with sync_playwright() as p:
     page.wait_for_selector("dialog .nas-check", timeout=30000)
     check("Cannot connect" in page.inner_text("dialog .nas-check") and "refuses the connection" in page.inner_text("dialog .nas-check"),
           "Test connection says that the NAS refuses the connection: " + page.inner_text("dialog .nas-check"))
-    page.locator("dialog").get_by_role("button", name="Add integration").click()
+    page.locator("dialog").get_by_role("button", name="Add a connection").click()
     page.wait_for_selector("tr:has-text('Books')", timeout=15000)
     nas_listed = page.evaluate("async () => await (await fetch('/ui/api/integrations')).text()")
     check("CHANGE_ME" not in nas_listed and '"PasswordSet":true' in nas_listed, "a NAS's password is kept on the server and only said to be set")
@@ -1836,8 +1836,8 @@ with sync_playwright() as p:
     page.locator("dialog").get_by_role("button", name="Remove").click()
     page.get_by_text('Remove "Books"?').wait_for(timeout=15000)
     page.locator("dialog").get_by_role("button", name="Remove").last.click()
-    page.wait_for_selector("text=No integrations yet", timeout=15000)
-    page.get_by_role("button", name="Add integration").click()
+    page.wait_for_selector("text=No connections yet", timeout=15000)
+    page.get_by_role("button", name="Add a connection").click()
     page.locator("dialog button[name=provider]").click()
     kinds = " | ".join(page.locator("dialog [role=listbox] [role=option]").all_inner_texts())
     page.keyboard.press("Escape")
@@ -1914,7 +1914,7 @@ with sync_playwright() as p:
     check(("7e2981fb to %s." % pinned) in tap.inner_text() and tap.get_by_role("button", name="Update").count() == 1, "an older version: Update in yellow, what is there, what this server has, and Update")
     page.goto(base + "/connections")
     page.locator("tr", has_text="Obsidian").locator(".update-dot").wait_for(timeout=15000)
-    check(True, "the Obsidian entry under Integrations has the quiet dot while an update waits")
+    check(True, "the Obsidian entry under Connections has the quiet dot while an update waits")
     page.go_back()
     # changed by hand: Reinstall asks first, and only then replaces it
     linked["pieces"] = {"obsidian": {"state": "changed", "pinned": pinned}}
@@ -1941,7 +1941,7 @@ with sync_playwright() as p:
 
     # Paprika: connected with the account's login (run.sh points the server at fake_paprika.py), then its page
     # gives the app on the reMarkable its settings file
-    page.get_by_role("button", name="Add integration").click()
+    page.get_by_role("button", name="Add a connection").click()
     kind("Paprika (pantry and groceries)")
     check(page.locator("dialog input[name=name]").count() == 0 and page.locator("dialog input[name=paprikapassword][type=password]").count() == 1, "Paprika is connected with the account's e-mail address and password")
     page.locator("dialog input[name=paprikaemail]").fill("cook@example.com")
@@ -2017,17 +2017,17 @@ with sync_playwright() as p:
     page.get_by_role("button", name="Disconnect").click()
     page.locator("dialog").get_by_role("button", name="Disconnect").click()
     page.wait_for_url("**/connections", timeout=15000)
-    page.wait_for_selector("text=No integrations yet", timeout=15000)
+    page.wait_for_selector("text=No connections yet", timeout=15000)
     check(page.request.get(base + "/paprika/api/state", headers={"Authorization": "Bearer " + token}).status == 401, "disconnecting ends the app's token")
 
     # the package manager: added from Integrations; with a linked tablet (answered here) its folders list Vellum's
     # packages, each in one of four states, and an install shows what it brings before it runs
-    page.get_by_role("button", name="Add integration").click()
-    kind("Package manager (tablet mods)")
-    page.locator("dialog").get_by_role("button", name="Add the package manager").click()
+    page.get_by_role("button", name="Add a connection").click()
+    kind("Mods (for the tablet)")
+    page.locator("dialog").get_by_role("button", name="Add mods").click()
     page.wait_for_url("**/mods", timeout=15000)
     page.wait_for_selector("text=No linked tablet", timeout=15000)
-    check(True, "the package manager is added from Integrations and asks for a linked tablet first")
+    check(True, "mods are added from Connections and asks for a linked tablet first")
     mods_over = {"added": True, "autoCheck": True, "checkedAt": "2026-12-17T00:00:00Z", "checkError": "", "packages": 704,
                  "tablets": [{"device": "RM03B0000000000", "name": "Move", "model": "Chiappa", "readAt": "", "vellum": True, "upgrades": 1}]}
     def mods_row(name, state, installed=""):
@@ -2129,7 +2129,7 @@ with sync_playwright() as p:
           "a developer's filter lists their packages, with a chip")
     page.locator(".mods-filters").get_by_role("button", name="All", exact=True).click()
     # the filters: no Home cloud one, a category lists Vellum's packages in it
-    check(page.locator(".mods-filters").get_by_role("button", name="Home cloud", exact=True).count() == 0, "the package manager has no Home cloud filter: Vellum's packages only")
+    check(page.locator(".mods-filters").get_by_role("button", name="Home cloud", exact=True).count() == 0, "Mods have no Home cloud filter: Vellum's packages only")
     page.locator(".mods-filters").get_by_role("button", name="Launchers", exact=True).click()
     check(page.locator(".ob-row").count() == 1 and "appload" in page.locator(".ob-row").inner_text(), "a category filter lists Vellum's packages in it")
     page.locator(".mods-filters").get_by_role("button", name="All", exact=True).click()
@@ -2238,8 +2238,8 @@ with sync_playwright() as p:
     page.get_by_role("button", name="Remove").click()
     page.locator("dialog").get_by_role("button", name="Remove").click()
     page.wait_for_url("**/connections", timeout=15000)
-    page.wait_for_selector("text=No integrations yet", timeout=15000)
-    check(True, "the package manager is removed again")
+    page.wait_for_selector("text=No connections yet", timeout=15000)
+    check(True, "mods are removed again")
 
     # the server's own update check, answered here without the network: the sidebar line, the commands, the switch
     upd = {"auto": True, "checkedAt": 1700000000, "running": "1.1.0", "available": None, "commands": ["docker compose pull", "docker compose up -d"]}
