@@ -4,6 +4,7 @@
   "Run when it can": the server's queue runs exactly that change once the tablet is ready, and Cancel takes it off.
   An install of one mod with nothing from this server queues the same way; one that adds extras or triple-tap runs only
   on a press.
+- The Mods tab has Update everything too, the same plan and press as the tablet's Overview.
 
 ### Fixed
 
