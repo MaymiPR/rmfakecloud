@@ -387,6 +387,9 @@ awake.get_by_role("switch", name="Keep awake").wait_for(timeout=10000)
 check([u for m, u, _ in awake_calls if m == "POST"][-1:] == [device + "/actions/repair-keepawake"], "confirmed, Repair runs repair-keepawake and the switch is back: %s" % awake_calls[-2:])
 page.unroute("**/ui/api/tablets/*/keep-awake")
 page.unroute("**/ui/api/tablets/*/actions/*-keepawake")
+# for the rest of the run: this sample tablet has no real link, so its Keep awake reads as not installed
+page.route("**/ui/api/tablets/*/keep-awake", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(
+    {"installed": False, "version": "", "repair": False, "switch": "off", "holding": False, "reasons": [], "until": 0})))
 tab = folder("Tools")
 check("command" not in tab.inner_text().lower(), "the Tools tab never says command")
 # Sync now: the server tells the tablet to sync, with no dialog; an asleep one is said so
