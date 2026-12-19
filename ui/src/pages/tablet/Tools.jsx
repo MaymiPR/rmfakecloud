@@ -127,7 +127,7 @@ function Piece({ icon, title, piece, desc, extra, name, busy, current, config, u
 }
 
 // The whole tab. `Cloud`, `Interface` and `Tools` below are the three older folders' addresses: each opens this tab.
-function ToolsTab({ device, admin, link, busy, name, state, onLinks, onChanged, onUnpaired }) {
+function ToolsTab({ device, admin, link, busy, name, state, onLinks, onChanged, onUnpaired, onRelink }) {
   const id = device.id;
   const { sync, configs, pieces, offered, updatable } = tabletView(link, state);
   const current = !!link.current;
@@ -363,7 +363,7 @@ function ToolsTab({ device, admin, link, busy, name, state, onLinks, onChanged, 
         </>) },
         // the tablet itself: its name, its link, its pairing, as on its own Manage page
         { id: "tools-manage", icon: "user", title: "This tablet", sub: "Rename, unlink, unpair", children: (
-          <Manage device={device} admin={admin} link={link} busy={busy} name={name} onLinks={onLinks} onChanged={onChanged} onUnpaired={onUnpaired} inFolder />
+          <Manage device={device} admin={admin} link={link} busy={busy} name={name} onLinks={onLinks} onChanged={onChanged} onUnpaired={onUnpaired} onRelink={onRelink} inFolder />
         ) },
       ].filter(Boolean)} />
 
