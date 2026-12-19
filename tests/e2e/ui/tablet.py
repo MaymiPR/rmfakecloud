@@ -404,7 +404,7 @@ mine.pop("tries")
 mine["system"] = {"os": "3.29.1.0", "active": "/dev/mmcblk0p3", "next": "/dev/mmcblk0p3", "pending": "0", "autoupdate": "on", "engine": "active", "mods": "yes", "xovi": "yes", "xoviversion": "0.3.3-r3", "qrr": "yes", "qrrversion": "19.0.1-r1", "appload": "no", "hashtab": "yes", "vellum": "yes", "vellumversion": "0.3.3-r0", "vellumos": "3.29.1.0", "hashtabos": "3.29.1.0"}
 front()
 names = [t.split("\n")[0].strip() for t in page.locator(".tablet-page button.ob-nav").all_inner_texts()]
-check(names == ["Cloud", "Interface", "Software", "Tools", "Manage"], "the tablet's page is a header and five folders; fonts and templates are under Users and server: %s" % names)
+check(names == ["Cloud", "Interface", "Software", "Tools", "Manage"], "the tablet's page is a header and five folders; fonts and templates are under Settings, Drawing pages: %s" % names)
 check(head() == ["Linked"] and page.get_by_role("button", name="Check link").count() == 0 and page.get_by_role("button", name="Read the tablet now").count() == 1, "the link is a state, Linked, with a small button to read the tablet now")
 shot("tablet")
 # the health check: one press reads the tablet and changes nothing on it; a tablet busy with another action says so and

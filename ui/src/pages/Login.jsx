@@ -75,7 +75,7 @@ export default function Login() {
             <span>Email (optional)</span>
             <input type="email" id="address" value={address} autoComplete="email" disabled={loading}
               onChange={(e) => setAddress(e.target.value)} />
-            <small className="field-hint">The reMarkable shows it as your account and sends your documents by email from it. Without one, your user name stands in; you can add it later under Users and server.</small>
+            <small className="field-hint">The reMarkable shows it as your account and sends your documents by email from it. Without one, your user name stands in; an admin can add it later under Settings, Users.</small>
           </label>
         )}
         <label className="field">

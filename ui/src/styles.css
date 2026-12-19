@@ -2453,7 +2453,7 @@ h1 .ig-dot {
   vertical-align: 0.15em;
 }
 
-/* a newer server version, under the version in the sidebar: one quiet line that opens Users and server */
+/* a newer server version, under the version in the sidebar: one quiet line that opens Settings, Server */
 .server-update {
   display: block;
   overflow: hidden;

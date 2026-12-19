@@ -23,7 +23,9 @@ import Obsidian from "./pages/connections/Obsidian";
 import Paprika from "./pages/connections/Paprika";
 import TabletMods from "./pages/tablet/TabletMods";
 import Account from "./pages/settings/Account";
-import Admin from "./pages/settings/Server";
+import Server from "./pages/settings/Server";
+import UsersPage from "./pages/settings/UsersPage";
+import Drawing from "./pages/settings/Drawing";
 import ScreenShare from "./pages/ScreenShare";
 import Design from "./pages/Design";
 import Settings from "./pages/settings/Settings";
@@ -85,8 +87,9 @@ export default function App() {
           <Private exact path="/settings" component={Settings} />
           <Private path="/settings/devices/:deviceId?" component={Devices} />
           <Private path="/settings/account" component={Account} />
-          <Private path="/settings/server" roles={[Role.Admin]} component={Admin} />
-          <Redirect from="/settings/users" to="/settings/server" />
+          <Private path="/settings/server" roles={[Role.Admin]} component={Server} />
+          <Private path="/settings/users" roles={[Role.Admin]} component={UsersPage} />
+          <Private path="/settings/drawing" roles={[Role.Admin]} component={Drawing} />
           <Private path="/design" roles={[Role.Admin]} component={Design} />
           {/* older addresses */}
           <Redirect exact from="/devices/other-ways" to="/settings/devices/other-ways" />
