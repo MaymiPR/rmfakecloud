@@ -1204,8 +1204,9 @@ async fn a_running_timer_keeps_the_account_s_linked_tablets_awake_until_none_run
     b.app.db.device_paired("cook", "RM-COOK", "reMarkable").unwrap();
     b.app.db.device_paired("someone", "RM-OTHER", "reMarkable").unwrap();
     b.app.db.device_paired("cook", "RM-OTHER", "reMarkable").unwrap();
-    for (d, account) in [("RM-COOK", "cook"), ("RM-OTHER", "someone")] {
-        let info = crate::link::LinkInfo { address: "192.0.2.1:22".into(), linked: true, cloud_uid: account.into(), ..Default::default() };
+    // the account's tablet has no Home cloud account set up (no cloud_uid); the other link names only its cloud_uid
+    for (d, account, cloud_uid) in [("RM-COOK", "cook", ""), ("RM-OTHER", "", "someone")] {
+        let info = crate::link::LinkInfo { address: "192.0.2.1:22".into(), linked: true, account: account.into(), cloud_uid: cloud_uid.into(), ..Default::default() };
         std::fs::create_dir_all(b._dir.path().join("tablets").join(d)).unwrap();
         b.app.links.save(d, &info).unwrap();
     }
