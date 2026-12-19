@@ -6,6 +6,14 @@
 page.goto(base + "/design")
 page.wait_for_selector("h1:has-text('Components')", timeout=15000)
 check(page.locator(".k-tile").count() == 4, "the component page shows the four tiles")
+# on a phone the shell's own rules stay on the shell: no class of the page around it reaches inside a kit row
+page.set_viewport_size({"width": 375, "height": 812})
+leaks = page.evaluate("""() => [...document.querySelectorAll('.k-row .main, .k-result .main, .k-notice .main')].map((e) => getComputedStyle(e))
+    .filter((c) => c.paddingBottom !== '0px' || c.overflowY !== 'visible').length""")
+check(leaks == 0 and page.locator(".k-row .main").count() > 0, "at 375 px no shell rule reaches inside the kit's rows: %d leak" % leaks)
+narrow = page.evaluate("() => [...document.querySelectorAll('.k-row:not(.keep) > .main')].filter((e) => e.offsetParent && e.getBoundingClientRect().width < 200).length")
+check(narrow == 0, "at 375 px a row's text keeps the row's width, and its value or buttons go below it: %d squeezed" % narrow)
+page.set_viewport_size({"width": 1280, "height": 800})
 # the timeline: a label per day, then each event's time, its dot on the rail and what happened with why
 tl = page.locator("[data-timeline]")
 check(tl.locator("li.day").all_inner_texts() == ["TODAY", "YESTERDAY"] or [t.lower() for t in tl.locator("li.day").all_inner_texts()] == ["today", "yesterday"],

@@ -5,11 +5,13 @@ import { Link, NavLink, useHistory } from "react-router-dom";
 import apiService from "../services/api.service";
 import Icon from "./Icon";
 import Menu from "./Menu";
+import TabletHint from "./TabletHint";
 import { rememberTablet, TAB_OF, TABLET_TABS, tabletPath } from "../routes";
 
 const nameOf = (d) => (d.named ? d.description : d.product || d.description || d.id);
 
-export default function TabletFrame({ device, section, tabs }) {
+// `hint`: the line that says whether now is a good time for changes, for a linked tablet
+export default function TabletFrame({ device, section, tabs, hint }) {
   const history = useHistory();
   const [list, setList] = useState([]);
   useEffect(() => {
@@ -35,6 +37,7 @@ export default function TabletFrame({ device, section, tabs }) {
         ) : <span className="tablet-name">{name}</span>}
         <Link className="btn quiet small" to="/screenshare"><Icon name="screen" />Screen share</Link>
       </div>
+      {hint && <TabletHint device={device} />}
       <nav className="tablet-tabs" aria-label={name || "Tablet"}>
         {shown.map(([t, label]) => (
           <NavLink key={t || "overview"} to={tabletPath(device, t)} isActive={() => open === t} aria-current={open === t ? "page" : undefined}

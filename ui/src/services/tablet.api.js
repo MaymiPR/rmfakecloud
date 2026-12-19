@@ -12,6 +12,10 @@ export const sitePath = (href) => typeof href === "string" && /^\/(?![/\\])/.tes
 // [{ id, title, cause, fix }] }, where fix is { action, label, args? } or null. It changes nothing on the tablet.
 export const health = (device) => apiService.tabletLink("POST", `/${encodeURIComponent(device)}/health`, undefined, true);
 
+// Whether now is a good time for changes on a tablet, GET /ui/api/tablets/{id}/readiness: { reachable, lastSeen,
+// battery: { percent, charging } | null, restarts: { count, windowMin, nextOkAt }, busy: { what } | null, goodTime,
+// reason }. The server reads the tablet at most every 20 seconds and changes nothing on it.
+export const readiness = (device) => apiService.tabletLink("GET", `/${encodeURIComponent(device)}/readiness`, undefined, true);
 // What happened on a tablet, newest first: GET /ui/api/tablets/{id}/events?before=&limit=: [{ at, kind, title, cause,
 // mood, ref? }]. `before` is the oldest `at` already shown, for the page before it.
 export const events = (device, before, limit = 50) => apiService.tabletLink("GET",

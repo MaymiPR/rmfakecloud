@@ -207,8 +207,11 @@ textarea.k-input { height: auto; min-height: 80px; padding: 10px 12px; resize: v
 @media (max-width: 700px) {
   .k-tiles { gap: 10px; }
   .k-tile { padding: var(--s-3); min-height: 150px; }
-  .k-row { padding: var(--s-3); }
+  .k-row { padding: var(--s-3); flex-wrap: wrap; }
+  .k-row > .main { flex: 1 1 calc(100% - 48px); }
   .k-row .x, .k-row .m { flex-basis: 100%; justify-content: flex-start; }
+  .k-row.keep { flex-wrap: nowrap; }
+  .k-row.keep > .main { flex: 1 1 auto; }
   .k-row.keep .x, .k-row.keep .m { flex-basis: auto; }
   .k-inside { padding-left: var(--s-3); padding-right: var(--s-3); }
 }
