@@ -1308,3 +1308,170 @@ check(True, "New code replaces the pairing code")
 page.goto(base + "/connect")
 page.wait_for_url("**/devices", timeout=15000)
 check(True, "the old /connect address still works")
+
+# The tablet's Mods tab: Vellum's mods for it in one list (box and star on the left, a click opens the preview), one
+# select for the order, the views as chips; every change asks with the plan read from the tablet and says what the
+# tablet will do; what the tablet holds back can run later, and the waiting action shows at the top with Cancel.
+mods_over = {"added": True, "autoCheck": True, "checkedAt": "2026-12-17T00:00:00Z", "checkError": "", "packages": 704,
+             "tablets": [{"device": device, "name": "Move", "model": "Chiappa", "readAt": "", "vellum": True, "upgrades": 1}]}
+def mods_row(name, state, installed=""):
+    return {"name": name, "description": name + " for the tablet", "version": "2.0-r0", "installed": installed, "state": state, "license": "MIT",
+            "url": "", "size": 1, "needs": ["xovi"] if name == "appload" else [], "notWith": [], "fits": True, "why": "", "chosen": True, "kept": False,
+            "categories": ["launchers"] if name == "appload" else ["utilities"], "downloads": {"appload": 90, "tailscale": 50}.get(name, 10), "added": 1765000000, "framework": name == "xovi",
+            "author": "dev-b" if name in ("xovi", "tripletap") else "dev-a", "status": "maintained", "released": "2026-11-17T22:59:31Z", "firstReleased": "2026-01-27T18:18:23Z", "downloadsAll": 900}
+mods_tab = {"device": device, "model": "Paper Pro Move", "os": "3.29.1.0", "osver": "3.29.1.0", "vellum": True, "reenable": "unneeded", "readAt": "", "error": "", "busy": False,
+            "rows": [mods_row("appload", "none"), mods_row("xovi", "installed", "2.0-r0"), mods_row("tailscale", "update", "1.0-r0"), mods_row("tripletap", "changed", "2.0-r0"),
+                     {**mods_row("homecloud-converter", "none"), "source": "homecloud", "title": "Convert"},
+                     {**mods_row("old-mod", "none"), "fits": False, "why": "needs software before 3.29", "status": "unmaintained"}], "starred": []}
+mods_plan = {"steps": [{"verb": "add", "name": "xovi-extensions", "to": "19.0.1-r1", "why": "appload needs it"}, {"verb": "add", "name": "appload", "to": "2.0-r0"}], "problems": [], "notes": [], "restart": True}
+mods_ran, mods_offers, link_ran, mods_stars, mods_queued, mods_previews = [], [], [], [], [], []
+mods_held = {"ok": False, "changed": [], "lines": [], "ui": "running",
+             "error": "Removed xovi. The tablet's app was started 2 times in the last 10 minutes, so the tablet holds the rest back: try again in 7 minutes.",
+             "held": {"verb": "remove", "names": ["tripletap"], "seconds": 401, "exact": True, "queueable": True}}
+def answer_mods(r):
+    u = r.request.url.split("/ui/api/mods")[1]
+    if u.startswith("/stars/"):
+        mods_stars.append((u, json.loads(r.request.post_data)["starred"]))
+        body = {"starred": ["appload"] if json.loads(r.request.post_data)["starred"] else []}
+    elif u.endswith("/selection"):
+        body = {**mods_plan, "vellum": ["appload"], "offerTripletap": True, "items": []}
+    elif u.endswith("/offer"):
+        mods_offers.append(json.loads(r.request.post_data)["tripletap"])
+        body = {"answered": True}
+    elif "/queue" in u:
+        mods_queued.append((r.request.method, u.split("/tablets/")[1].split("/", 1)[1], json.loads(r.request.post_data) if r.request.post_data else None))
+        mods_tab["queued"] = {"verb": "remove", "names": ["tripletap"], "at": "2026-12-18T14:32:00Z"} if r.request.method == "PUT" else None
+        body = mods_tab["queued"] or {"cancelled": True}
+    elif r.request.method == "POST" and "/remove/" in u:
+        mods_ran.append(u.split("/", 3)[3])
+        body = mods_held
+    elif r.request.method == "POST" and u.startswith("/tablets/"):
+        mods_ran.append(u.split("/", 3)[3])
+        body = {"ok": True, "changed": [], "restart": False, "lines": [], "ui": ""}
+    elif u.endswith("/upgrade/all"):
+        body = {"steps": [{"verb": "upgrade", "name": "tailscale", "from": "1.0-r0", "to": "2.0-r0"}], "problems": [], "notes": [], "restart": False}
+    elif "/remove/" in u:
+        body = {"steps": [{"verb": "remove", "name": "xovi", "from": "2.0-r0"}, {"verb": "remove", "name": "tripletap", "from": "2.0-r0"}], "problems": [], "notes": [], "restart": True}
+    elif "/packages/appload/readme" in u:
+        mods_previews.append("readme")
+        body = {"html": "<h3>appload</h3><p>Opens apps.</p>", "link": "https://raw.githubusercontent.com/example/appload/0123abcd/README.md"}
+    elif "/packages/" in u:
+        mods_previews.append(u.rsplit("/", 1)[1])
+        body = {"name": "appload", "maintainer": "Example Keeper", "donate": "https://example.com/give",
+                "readme": {"shown": True, "link": "https://raw.githubusercontent.com/example/appload/0123abcd/README.md"}, "changelog": {"shown": False, "link": "https://example.com/CHANGES"},
+                "versions": [{"version": "2.0-r0", "os": "3.28 or later", "models": [], "notModels": [], "size": 1, "built": 1, "fits": True, "why": ""}]}
+    elif u.startswith("/tablets/"):
+        body = mods_tab
+    else:
+        body = mods_over
+    r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+page.route("**/ui/api/mods**", answer_mods)
+page.route("**/actions/install-*", lambda r: (link_ran.append(r.request.url.rsplit("/", 1)[1]), r.fulfill(status=200, content_type="application/json", body="{}")))
+page.set_viewport_size({"width": 1280, "height": 800})
+page.goto(base + "/tablet/" + device + "/mods")
+page.wait_for_selector(".mods-row", timeout=15000)
+mod_names = lambda: page.locator(".mods-row .mods-name").all_inner_texts()
+# a plan's lines as the kit's Plan shows them: the word, then the text
+plan_text = lambda: " | ".join(page.locator("dialog .k-plan li").evaluate_all("ls => ls.map(l => [...l.children].map(c => c.textContent).join(' '))"))
+# the list: Vellum's mods only, what does not fit hidden until asked for, the most used first
+check(mod_names() == ["appload", "tailscale", "tripletap", "xovi"], "the list holds Vellum's mods that fit, the most used first, and no piece of this server: %s" % mod_names())
+appload_row = page.locator(".mods-row", has_text="appload for the tablet")
+check(appload_row.evaluate("e => !!e.firstElementChild.querySelector('.k-check') && !!e.firstElementChild.querySelector('.k-star')"), "the box and the star sit to the left of the name")
+check(page.locator(".mods-row", has_text="tailscale").locator(".k-tag").inner_text() == "Update" and page.locator(".mods-row", has_text="xovi for").locator(".k-tag").inner_text() == "Installed",
+      "a row says in one tag whether it is installed or has an update")
+page.get_by_label("Only what fits 3.29.1.0").uncheck()
+page.wait_for_selector(".mods-row:has-text('old-mod')", timeout=15000)
+check("Does not fit" in page.locator(".mods-row", has_text="old-mod").inner_text(), "switched off, what does not fit shows, marked")
+page.get_by_label("Only what fits 3.29.1.0").check()
+page.get_by_role("button", name="Order").click()
+page.get_by_role("option", name="Name").click()
+check(mod_names() == sorted(mod_names(), key=str.lower), "the one select orders the list: %s" % mod_names())
+page.get_by_role("button", name=re.compile("^Updates")).click()
+check(mod_names() == ["tailscale"], "Updates lists what has an update")
+page.get_by_role("button", name=re.compile("^Installed")).click()
+check(sorted(mod_names()) == ["tailscale", "tripletap", "xovi"], "Installed lists what the tablet has")
+page.get_by_role("button", name=re.compile("^All")).click()
+page.get_by_label("Search mods").fill("launchers")
+check(mod_names() == ["appload"], "the search finds a mod by its category too")
+page.get_by_label("Search mods").fill("")
+# a star is kept on the server, and Starred lists it
+appload_row.get_by_role("button", name="Star appload").click()
+page.wait_for_selector(".mods-row .k-star.on", timeout=15000)
+page.get_by_role("button", name=re.compile("^Starred")).click()
+check(mods_stars == [("/stars/appload", True)] and mod_names() == ["appload"], "a star is kept on the server and Starred lists it: %s" % mods_stars)
+page.get_by_role("button", name=re.compile("^All")).click()
+# a click opens the preview beside the list: what it does, whether it works on this tablet, its README read by the server
+elsewhere = []
+def note_elsewhere(q):
+    if not q.url.startswith(base):
+        elsewhere.append(q.url)
+page.on("request", note_elsewhere)
+appload_row.get_by_role("button", name="Preview appload").click()
+pane = page.locator(".k-pane")
+pane.get_by_text("Kept in Vellum by").wait_for(timeout=15000)
+about = pane.inner_text()
+check("Works on 3.29.1.0" in about and "Example Keeper" in about and "xovi, installed with it" in about and pane.get_by_role("button", name="Install").count() == 1,
+      "the preview says it works on this tablet, who keeps it, what it needs, and offers Install: %s" % about)
+pane.get_by_role("tab", name="Readme").click()
+pane.locator(".mods-readme").wait_for(timeout=15000)
+check("Opens apps." in pane.locator(".mods-readme").inner_text() and mods_previews == ["appload", "readme"], "the README is read through this server: %s" % mods_previews)
+pane.get_by_role("tab", name="Changes").click()
+check(pane.get_by_role("link", name="example.com").get_attribute("href") == "https://example.com/CHANGES" and mods_previews == ["appload", "readme"], "a changelog kept elsewhere is only a link")
+page.remove_listener("request", note_elsewhere)
+check(elsewhere == [], "the browser asked no other host: %s" % elsewhere)
+shot("mods-tab")
+# chosen mods gather in a bar; Install asks with the plan and what the tablet will do, and nothing runs before
+appload_row.get_by_label("Choose appload").check()
+check("1 chosen" in page.locator(".k-selbar").inner_text(), "a chosen mod shows in the bar")
+page.locator(".k-selbar").get_by_role("button", name="Install").click()
+page.wait_for_selector("dialog .k-plan", timeout=15000)
+dialog = " ".join(page.locator("dialog").inner_text().split())
+check("Install xovi-extensions 19.0.1-r1 · appload needs it" in plan_text() and page.get_by_label("Also install triple-tap").is_checked() and "Restarts its app once" in dialog and mods_ran == [] and link_ran == [],
+      "the plan names what it brings, offers triple-tap, ticked, says the app restarts once, and nothing runs yet")
+page.get_by_label("Also install triple-tap").uncheck()
+check("restart it from Tools afterwards" in " ".join(page.locator("dialog").inner_text().split()), "without an extra, the app keeps running and the dialog says to restart it later")
+page.get_by_label("Also install triple-tap").check()
+page.locator("dialog").get_by_role("button", name="Install", exact=True).click()
+page.wait_for_selector("text=Installed appload, Triple-tap", timeout=15000)
+check(mods_ran == ["add/appload?confirmed=add"] and link_ran == ["install-tripletap"] and mods_offers == [True],
+      "confirmed, Vellum's mod installs first, then triple-tap: %s %s %s" % (mods_ran, link_ran, mods_offers))
+page.unroute("**/actions/install-*")
+# Update all: one plan that names each mod and its versions, one run
+page.get_by_role("button", name="Update all").click()
+page.wait_for_selector("dialog .k-plan", timeout=15000)
+check("Update tailscale 1.0-r0 to 2.0-r0" in plan_text(), "Update all names each mod with its versions before it runs")
+page.locator("dialog").get_by_role("button", name="Update all").click()
+page.wait_for_selector("dialog", state="detached", timeout=15000)
+page.wait_for_timeout(300)
+check(mods_ran[-1] == "upgrade/all?confirmed=upgrade", "confirmed, Update all runs once: %s" % mods_ran[-1])
+# removing two: one plan, one run; the tablet holds the rest back, and a press runs it later on the server
+page.goto(base + "/tablet/" + device + "/mods")
+page.wait_for_selector(".mods-row", timeout=15000)
+page.get_by_label("Choose xovi").check()
+page.get_by_label("Choose tripletap").check()
+page.locator(".k-selbar").get_by_role("button", name="Remove").click()
+page.wait_for_selector("dialog .k-plan", timeout=15000)
+dialog = " ".join(page.locator("dialog").inner_text().split())
+check("Remove xovi, tripletap?" in dialog and "Remove xovi 2.0-r0 | Remove tripletap 2.0-r0" in plan_text() and "restart it from Tools afterwards" in dialog, "one dialog names every mod it removes and what the tablet will do")
+page.locator("dialog").get_by_role("button", name="Remove", exact=True).click()
+page.wait_for_selector("text=try again in 7 minutes", timeout=15000)
+check(mods_ran[-1] == "remove/xovi%2Ctripletap?confirmed=remove", "confirmed, the removals run as one action: %s" % mods_ran[-1])
+page.get_by_role("button", name=re.compile(r"^Run tripletap at \d{1,2}:\d\d")).click()
+page.wait_for_selector(".k-row:has-text('Runs at')", timeout=15000)
+check(mods_queued == [("PUT", "queue?confirmed=remove", {"verb": "remove", "names": ["tripletap"], "seconds": 401})] and "Remove tripletap" in page.locator(".k-row", has_text="Runs at").first.inner_text(),
+      "a press waits on the server for the rest, and the tab says when it runs: %s" % mods_queued)
+page.locator(".k-row", has_text="Runs at").first.get_by_role("button", name="Cancel").click()
+page.wait_for_selector(".k-row:has-text('when the tablet lets Vellum through')", state="detached", timeout=15000)
+check(mods_queued[-1][:2] == ("DELETE", "queue"), "Cancel drops the waiting action")
+# at 375 px the list fits the screen and the preview opens as a sheet
+page.set_viewport_size({"width": 375, "height": 800})
+page.goto(base + "/tablet/" + device + "/mods")
+page.wait_for_selector(".mods-row", timeout=15000)
+check(page.evaluate("() => document.documentElement.scrollWidth <= 375") and page.locator(".k-pane").count() == 0, "at 375 px nothing runs off the screen and no pane shows before a mod is opened")
+page.locator(".mods-row", has_text="appload for the tablet").get_by_role("button", name="Preview appload").click()
+page.wait_for_selector(".k-pane .mods-pv", timeout=15000)
+check(page.evaluate("() => document.documentElement.scrollWidth <= 375"), "the preview opens as a sheet that fits")
+shot("mods-tab-375")
+page.locator(".k-pane").get_by_role("button", name="Close").click()
+page.set_viewport_size({"width": 1280, "height": 800})
+page.unroute("**/ui/api/mods**")
