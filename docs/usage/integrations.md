@@ -1,15 +1,15 @@
 # Integrations
 
 Integrations are other storage the reMarkable can browse, open files from and save to (reMarkable software 2.10 and
-later), and, from software 3.17, messaging services that receive a page. Add, edit and remove them in the web ui
-under **Connections**; they appear on every reMarkable of the account.
+later), and, from software 3.17, messaging services that receive a page. Add them in the web ui under **Connections**,
+**Add a connection**, which shows every kind; each kind opens a page of numbered steps that ends in **Save** or
+**Connect**. They appear on every reMarkable of the account.
 
 ![Integrations, with an Obsidian vault and Paprika connected](../screenshots/integrations.png)
 
-Every integration has a dot before its name that says how it is doing: a filled circle while it is on, a ring while
-it is paused, a square when it needs a look, a dashed ring while it starts or is not connected. Its words are in the
-dot's tooltip. An integration with a page of its own ([Obsidian](obsidian.md), [Paprika](paprika.md)) opens its page
-from its row.
+Every integration's row says how it is doing, a coloured dot and a word: **On**, **Works**, **Can not connect** (with
+why), **Sign in again**. A row opens the integration's own page: its settings, **Save**, and **Remove**, which asks
+first. [Obsidian](obsidian.md) and [Paprika](paprika.md) have pages of their own.
 
 The settings have no dropdowns: every choice is shown at once and the one in use is marked. A few short choices
 sit beside the setting's name; longer ones are listed below it.
@@ -52,7 +52,7 @@ the container, so mount it into the container first). The integration cannot rea
 
 The server reads the share itself over SMB 2 or 3, so nothing is mounted on its machine. Enter the NAS's address
 (`nas.example.com`, `192.0.2.10`, or with a port, `192.0.2.10:4450`), the share's name, the folder in the share (empty
-for all of it), and a user of the NAS with its password; `DOMAIN\user` signs in to a domain. **Test connection** signs
+for all of it), and a user of the NAS with its password; `DOMAIN\user` signs in to a domain. **Test** signs
 in and lists the folder, and says in a line what it found or why it cannot connect:
 
 | It says | What to do |
@@ -112,7 +112,8 @@ again. The page then says when the tablet lets it through. Where the tablet's li
 **Run it then** keeps the action on the server and runs it at the time the page shows, when the tablet's interface
 stops while Vellum works. Before it runs, the server checks again that the administrator who asked still is one and
 that the tablet is still theirs. **Cancel** drops it; pressed while it runs, that run finishes and nothing runs after
-it. A newer request replaces the waiting one, and a restart of the server drops it.
+it. A newer request replaces the waiting one, and a restart of the server drops it. Other actions of a tablet can wait on the
+server too: [tablet-queue.md](tablet-queue.md).
 
 The server reads Vellum's package list itself and uses it only when its signature checks out against Vellum's key,
 which is pinned in the server, and when it is not older than the list read before. Each plan reads the list again,
@@ -128,7 +129,7 @@ These and Slack are not yet confirmed with a real account. They should work once
 an [issue](https://github.com/MaymiPR/rmfakecloud-rs/issues/new/choose) with the provider, what you did, and the
 server log around it, with tokens and addresses removed.
 
-Each person connects their own account: **Add a connection**, choose the kind in the dropdown, give it a name, then **Connect**. The
+Each person connects their own account: **Add a connection**, the provider, a name, then **Connect**. The
 provider asks you to sign in and allow access, and sends you back to the web app. The reMarkable then browses that
 account's PDF and EPUB files and saves to it. Google Docs, Sheets and Slides are offered as PDF.
 
@@ -136,7 +137,7 @@ The server needs an app of its own at each provider, registered once by its admi
 redirect address, the web app's address followed by `/ui/api/integrations/oauth/callback`, for example
 `https://rmfakecloud.example.com/ui/api/integrations/oauth/callback`. Providers accept a redirect address on HTTPS only.
 
-For an administrator, the **Add a connection** dialog walks through the setup of a provider that is not set up yet: the
+For an administrator, a provider that is not set up yet opens a page that walks through its setup: the
 pages to open, the redirect address of your server to copy, and two boxes for the app's keys that fill in the lines to
 add to `.env`. The keys stay in the browser; the server reads them from `.env` after a restart.
 
