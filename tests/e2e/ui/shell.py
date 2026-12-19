@@ -249,3 +249,22 @@ check(page.locator(".add-tablet.first .add-steps").count() == 1 and page.get_by_
       and "back it up and add mods" in page.locator(".add-tablet").inner_text(),
       "an admin with no tablet starts on Welcome: the three steps to add one, and what they get")
 page.unroute("**/ui/api/devices")
+# the top bar never scrolls sideways: at a half-screen width with an update to tell and a long name it steps down
+# (the name goes, the update keeps its dot), and from a phone's width up no page is wider than the window
+page.route("**/ui/api/admin/updates", lambda r: r.fulfill(status=200, content_type="application/json", body='{"available": "9.9.9", "auto": false}') if r.request.method == "GET" else r.continue_())
+page.goto(base + "/settings")
+page.locator(".server-update").wait_for(timeout=15000)
+page.evaluate("() => { document.querySelector('.who-name').textContent = 'a-rather-long-account-name'; }")
+bar_widths = {}
+for w in (1600, 1180, 1000, 900, 800, 761, 640, 390, 320):
+    page.set_viewport_size({"width": w, "height": 700})
+    page.wait_for_timeout(250)
+    bar_widths[w] = page.evaluate("() => [document.documentElement.scrollWidth - document.documentElement.clientWidth, document.querySelector('.top').scrollWidth - document.querySelector('.top').clientWidth]")
+check(all(v == [0, 0] for v in bar_widths.values()), "from 320 to 1600 px neither the page nor the top bar scrolls sideways: %s" % bar_widths)
+page.set_viewport_size({"width": 900, "height": 700})
+page.wait_for_timeout(250)
+places = page.locator(".places a:visible, .bottom-places a:visible").all_inner_texts()
+check([t.split("\n")[0].strip() for t in places][:4] == ["Tablet", "Documents", "Connections", "Settings"] and page.get_by_role("link", name="Update available: 9.9.9").count() == 1,
+      "at 900 px the four places are all on screen and the update is still there, by its name: %s" % places)
+page.set_viewport_size({"width": 1280, "height": 800})
+page.unroute("**/ui/api/admin/updates")
