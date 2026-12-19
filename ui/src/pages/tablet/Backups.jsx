@@ -257,7 +257,9 @@ function BackupRow({ id, name, b, canPutBack, follow, onList, onDone }) {
     ),
     failed: (e) => `The put back did not finish: ${e.message}`,
     run: async (report) => {
-      if (b.otherTablet && !other) throw new Error("tick the line about the reset first");
+      const agreed = other;
+      setOther(false);
+      if (b.otherTablet && !agreed) throw new Error("tick the line about the reset first");
       const r = await follow(() => apiService.restoreTabletBackup(id, b.name, b.otherTablet), report);
       return { done: `Put back the backup of ${day}`, sub: r.sub, next: <Button small variant="quiet" onClick={onDone}>Dismiss</Button> };
     },
@@ -293,7 +295,7 @@ function BackupRow({ id, name, b, canPutBack, follow, onList, onDone }) {
             <Action spec={remove} label="Delete">
               {(pressDelete) => (
                 <Row title={day} sub={sub}>
-                  {canPutBack && <Button small onClick={pressPutBack}>Put back</Button>}
+                  {canPutBack && <Button small onClick={() => { setOther(false); pressPutBack(); }}>Put back</Button>}
                   <Button small variant="quiet" icon="download" label={`Download ${day}`} onClick={pressDownload} />
                   <Button small variant="quiet" icon="trash" label={`Delete ${day}`} onClick={pressDelete} />
                 </Row>
