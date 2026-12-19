@@ -766,10 +766,9 @@ bk_dialog.get_by_role("button", name="Cancel").click()
 bk_old.get_by_role("button", name="Put back").click()
 bk_dialog = page.locator("dialog[open]")
 check(not bk_dialog.get_by_role("checkbox").is_checked(), "the line about the reset starts unticked each time the dialog opens")
-bk_dialog.get_by_role("button", name="Put back").click()
-bk.get_by_text("tick the line about the reset first").wait_for(timeout=15000)
-check(not any("tablet=other" in u for m, u in backup_calls), "not ticked, nothing is sent")
-bk.get_by_role("button", name="Try again").click()
+# unticked, Put back waits for it
+check(bk_dialog.get_by_role("button", name="Put back").is_disabled() and not any("tablet=other" in u for m, u in backup_calls),
+      "Put back waits for the line about the reset, and nothing is sent")
 page.locator("dialog[open]").get_by_role("checkbox").check()
 page.locator("dialog[open]").get_by_role("button", name="Put back").click()
 page.wait_for_timeout(500)
