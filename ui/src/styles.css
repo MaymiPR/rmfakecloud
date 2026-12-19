@@ -3046,3 +3046,65 @@ dialog.find-box li .s,
     display: none;
   }
 }
+
+/* Glance: the phone view saved to the home screen; one screen, no scrolling when all is well */
+.gl {
+  max-width: 420px;
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: var(--s-4) var(--s-4) var(--s-10);
+}
+
+.gl-top {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  margin-bottom: var(--s-4);
+}
+
+.gl-top h1 {
+  flex: 1;
+  margin: 0;
+  font-size: var(--fs-xl);
+}
+
+.gl .k-chips {
+  margin-bottom: var(--s-4);
+}
+
+.gl-state {
+  margin-bottom: var(--s-4);
+  padding: var(--s-5);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-lg);
+  background: var(--c-surface);
+}
+
+.gl-state .big {
+  margin: 4px 0;
+  font-size: var(--fs-2xl);
+  font-weight: var(--fw-strong);
+  line-height: 1.15;
+}
+
+.gl-state.ok .big {
+  color: var(--c-ok);
+}
+
+.gl-state.need .big {
+  color: var(--c-warn);
+}
+
+.gl .k-group,
+.gl .k-facts {
+  margin-bottom: var(--s-4);
+}
+
+.gl-acts {
+  margin-bottom: var(--s-5);
+}
+
+.gl-foot {
+  margin-top: var(--s-4);
+  font-size: var(--fs-xs);
+}
