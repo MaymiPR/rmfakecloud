@@ -65,8 +65,9 @@ impl AppBackend {
     }
 }
 
-/// A package action's verb and names, from `mods:<verb>` and `args.names`.
-fn mods_action(action: &str, args: &Value) -> Option<(&'static str, String)> {
+/// A package action's verb, names and the packages its dialog showed, from `mods:<verb>`, `args.names` and
+/// `args.expect`: every package of the plan the owner confirmed, which the run keeps to.
+fn mods_action(action: &str, args: &Value) -> Option<(&'static str, String, Vec<String>)> {
     let verb = match action.strip_prefix("mods:")? {
         "add" => "add",
         "remove" => "remove",
@@ -76,12 +77,25 @@ fn mods_action(action: &str, args: &Value) -> Option<(&'static str, String)> {
     let names: Vec<&str> = args["names"].as_array()?.iter().map(|n| n.as_str()).collect::<Option<_>>()?;
     let joined = names.join(",");
     crate::mods::Manager::names(verb, &joined).ok()?;
-    Some((verb, joined))
+    let expect: Vec<String> = args["expect"].as_array()?.iter().map(|n| n.as_str().map(str::to_string)).collect::<Option<_>>()?;
+    if expect.is_empty() || expect.len() > EXPECT_MOST || !expect.iter().all(|n| crate::mods::valid_name(n)) {
+        return None;
+    }
+    Some((verb, joined, expect))
+}
+
+/// The most packages a queued package action's dialog may have shown.
+const EXPECT_MOST: usize = 64;
+
+/// The packages a fresh plan would change that the confirmed dialog did not show: its steps, and what Vellum takes away
+/// by itself as leftover dependencies.
+fn beyond(expect: &[String], plan: &crate::mods::resolve::Plan) -> Vec<String> {
+    plan.steps.iter().map(|s| &s.name).chain(plan.also.iter()).filter(|n| !expect.contains(n)).cloned().collect()
 }
 
 impl Backend for AppBackend {
     fn known(&self, action: &str, args: &Value) -> Option<Known> {
-        if let Some((verb, names)) = mods_action(action, args) {
+        if let Some((verb, names, _)) = mods_action(action, args) {
             let words = match verb {
                 "add" => "Install",
                 "remove" => "Remove",
@@ -118,7 +132,19 @@ impl Backend for AppBackend {
     fn run<'a>(&'a self, e: &'a Entry) -> BoxFuture<'a, Outcome> {
         Box::pin(async move {
             let Some(app) = self.app() else { return Outcome::NotNow("the server is stopping".into()) };
-            if let Some((verb, names)) = mods_action(&e.action, &e.args) {
+            if let Some((verb, names, expect)) = mods_action(&e.action, &e.args) {
+                // the tablet may have changed since the dialog: plan again, and run only what that dialog showed
+                match app.mods.plan(&e.device, verb, &names).await {
+                    Ok((p, _)) if !p.problems.is_empty() => return Outcome::Failed(p.problems.join("; ")),
+                    Ok((p, _)) => {
+                        let more = beyond(&expect, &p);
+                        if !more.is_empty() {
+                            return Outcome::Failed(format!("the tablet changed since this was asked: ask again (it would also change {})", more.join(", ")));
+                        }
+                    }
+                    Err(err) if err.starts_with("another package action runs") => return Outcome::NotNow(err),
+                    Err(err) => return Outcome::Failed(err),
+                }
                 return match app.mods.act(&e.device, verb, &names).await {
                     Ok(r) if r.get("held").is_some() => Outcome::NotNow(r["error"].as_str().unwrap_or("the tablet held it back").to_string()),
                     Ok(r) if r["ok"] == true => Outcome::Done(format!("{} done.", e.label)),
@@ -376,8 +402,30 @@ mod link_tests {
     fn a_package_action_waits_only_once_its_verb_is_confirmed() {
         let b = AppBackend(std::sync::Weak::new());
         for action in ["mods:add", "mods:remove", "mods:upgrade"] {
-            assert!(b.known(action, &json!({"names": ["appload"]})).is_some_and(|k| k.confirm), "{action}");
+            assert!(b.known(action, &json!({"names": ["appload"], "expect": ["appload"]})).is_some_and(|k| k.confirm), "{action}");
         }
+    }
+
+    #[test]
+    fn a_package_action_is_queued_only_with_what_its_dialog_showed() {
+        let b = AppBackend(std::sync::Weak::new());
+        for args in [json!({"names": ["xovi"]}), json!({"names": ["xovi"], "expect": []}), json!({"names": ["xovi"], "expect": ["../etc"]}), json!({"names": ["xovi"], "expect": "xovi"})] {
+            assert!(b.known("mods:remove", &args).is_none(), "{args}");
+        }
+    }
+
+    #[test]
+    fn a_fresh_plan_that_changes_more_than_was_shown_does_not_run() {
+        use crate::mods::resolve::{Plan, Step};
+        let step = |verb, name: &str| Step { verb, name: name.into(), from: String::new(), to: String::new(), why: String::new() };
+        let plan = |steps: Vec<Step>, also: &[&str]| Plan { steps, also: also.iter().map(|a| a.to_string()).collect(), ..Plan::default() };
+        let shown = vec!["xovi".to_string()];
+        assert!(beyond(&shown, &plan(vec![step("remove", "xovi")], &[])).is_empty(), "the same plan runs");
+        assert_eq!(beyond(&shown, &plan(vec![step("remove", "xovi"), step("remove", "appload")], &[])), ["appload"], "a mod that came to need it since is not removed unseen");
+        assert_eq!(beyond(&["tailscale".to_string()], &plan(vec![step("upgrade", "tailscale"), step("auto", "xovi-extensions")], &[])), ["xovi-extensions"], "nor a new dependency added unseen");
+        let leftover = plan(vec![step("remove", "appload")], &["qt-resource-rebuilder"]);
+        assert_eq!(beyond(&["appload".to_string()], &leftover), ["qt-resource-rebuilder"], "nor a leftover dependency Vellum takes away unseen");
+        assert!(beyond(&["appload".to_string(), "qt-resource-rebuilder".to_string()], &leftover).is_empty(), "a leftover the dialog showed runs");
     }
 
     #[test]

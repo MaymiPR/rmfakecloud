@@ -5747,3 +5747,36 @@ fn keep_awake_s_piece_is_unavailable_without_a_build_and_offers_an_update_only_t
     assert!(state("0.1.0+repair").repair);
 }
 
+
+/// Tailscale's "check": it holds the login and says its approval link meanwhile. The link is handed on once, as soon as
+/// it comes, and the login then waits for the approval, up to its limit; with no link, the shorter wait. (A stand-in
+/// SSH server cannot say a banner while it holds a login, so the wait is tested apart from SSH.)
+#[tokio::test]
+async fn a_login_tailscale_holds_waits_for_the_approval() {
+    let banner = Arc::new(Mutex::new(String::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let kept = seen.clone();
+    let on_seen = move |url: String| kept.lock().unwrap().push(url);
+    let (approve, approved) = tokio::sync::oneshot::channel::<bool>();
+    let said = banner.clone();
+    let tailscale = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        *said.lock().unwrap() = "# To authenticate, visit: https://login.tailscale.com/a/CHANGE_ME\n".into();
+        // past the shorter wait, the approval comes
+        tokio::time::sleep(super::TAILSCALE_WAIT + Duration::from_millis(500)).await;
+        let _ = approve.send(true);
+    });
+    super::approved(async { approved.await.unwrap_or(false) }, &banner, &on_seen).await.unwrap();
+    tailscale.await.unwrap();
+    assert_eq!(*seen.lock().unwrap(), vec!["https://login.tailscale.com/a/CHANGE_ME".to_string()], "handed on once");
+    // an approval that never comes ends the login at its limit, with the link said
+    let began = std::time::Instant::now();
+    let e = super::approved(std::future::pending::<bool>(), &banner, &|_| {}).await.unwrap_err();
+    assert!(e == LinkError::TailscaleApproval("https://login.tailscale.com/a/CHANGE_ME".into()) && began.elapsed() >= super::TAILSCALE_APPROVAL, "{e:?}");
+    // no link: the shorter wait, then what to do in the tailnet's rules
+    let e = super::approved(std::future::pending::<bool>(), &Mutex::new(String::new()), &|_| {}).await.unwrap_err();
+    assert!(matches!(e, LinkError::Refused(ref w) if w.contains("SSH rules")), "{e:?}");
+    // refused outright with the link said: the link, not followed
+    let e = super::approved(async { false }, &banner, &|_| {}).await.unwrap_err();
+    assert_eq!(e, LinkError::TailscaleApproval("https://login.tailscale.com/a/CHANGE_ME".into()));
+}

@@ -1388,16 +1388,13 @@ impl Conn {
     }
 
     /// Logs in as root with no credentials: Tailscale SSH lets a node in when the tailnet's SSH rules allow it. When
-    /// its rules ask for an approval first ("check"), it says so with a link and waits: the link is given back, not
-    /// followed.
-    pub async fn none(&mut self) -> Result<(), LinkError> {
-        let res = tokio::time::timeout(TAILSCALE_WAIT, self.handle.authenticate_none("root")).await;
-        let approval = || tailscale_approval(&self.banner.lock().unwrap());
-        match res {
-            Ok(Ok(r)) if r.success() => Ok(()),
-            Ok(Ok(_)) | Ok(Err(_)) => Err(approval().map_or(LinkError::Refused(TAILSCALE_NOT_ALLOWED.into()), LinkError::TailscaleApproval)),
-            Err(_) => Err(approval().map_or(LinkError::Refused(TAILSCALE_NOT_ALLOWED.into()), LinkError::TailscaleApproval)),
-        }
+    /// its rules ask for an approval first ("check"), it says so with a link and holds the login: the link is handed
+    /// to `seen` as soon as it comes, never followed, and the login waits for the owner's approval up to
+    /// [`TAILSCALE_APPROVAL`], then goes on by itself.
+    pub async fn none(&mut self, seen: &(dyn Fn(String) + Send + Sync)) -> Result<(), LinkError> {
+        let banner = self.banner.clone();
+        let handle = &mut self.handle;
+        approved(async move { handle.authenticate_none("root").await.is_ok_and(|r| r.success()) }, &banner, seen).await
     }
 
     pub async fn key(&mut self, key: &PrivateKey) -> Result<(), LinkError> {
@@ -2134,11 +2131,12 @@ impl Links {
     /// answers, and every later connection uses the key alone.
     #[cfg_attr(not(test), allow(dead_code))]
     pub async fn link_tailscale(&self, device: &str, address: &str) -> Result<LinkInfo, LinkError> {
-        self.link_tailscale_by(device, address, "").await
+        self.link_tailscale_by(device, address, "", &|_| {}).await
     }
 
     /// [`Links::link_tailscale`] made by an account: the link it makes is that account's.
-    pub async fn link_tailscale_by(&self, device: &str, address: &str, uid: &str) -> Result<LinkInfo, LinkError> {
+    /// `seen` gets Tailscale's approval link as soon as Tailscale asks for one; the link then waits for the approval.
+    pub async fn link_tailscale_by(&self, device: &str, address: &str, uid: &str, seen: &(dyn Fn(String) + Send + Sync)) -> Result<LinkInfo, LinkError> {
         let (host, port) = parse_address(address)?;
         // the tests' stand-ins answer on ports of their own
         if port != 22 && !cfg!(test) {
@@ -2178,7 +2176,7 @@ impl Links {
             e => e,
         })?;
         let ran = async {
-            conn.none().await?;
+            conn.none(seen).await?;
             // read-only, before anything is written as root: the node is a reMarkable
             let looked = conn.run(NODE_CHECK, b"").await?;
             if !remarkable_node(&looked.stdout) {
@@ -3724,9 +3722,44 @@ pub const NOT_TAILSCALE: &str = "That is not a Tailscale address: type the table
 pub const TAILSCALE_NOT_ALLOWED: &str = "Tailscale SSH did not let this server in: allow its node as root in the tailnet's SSH rules";
 /// How long a login over Tailscale SSH may wait, as one waiting for an approval does.
 const TAILSCALE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
+/// How long a login Tailscale holds for the owner's approval waits for it, once Tailscale has given its link.
+const TAILSCALE_APPROVAL: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 600 });
 
 /// Tailscale's approval link in what its SSH server said before the login: only an https link to Tailscale's own
 /// login host.
+/// Waits for a login with no credentials, `asked` (whether it was let in), that Tailscale may hold for the owner's
+/// approval: `banner` is what Tailscale has said so far. Its approval link goes to `seen` once, as soon as it comes;
+/// then the login waits up to [`TAILSCALE_APPROVAL`], else up to [`TAILSCALE_WAIT`].
+async fn approved(asked: impl std::future::Future<Output = bool>, banner: &Mutex<String>, seen: &(dyn Fn(String) + Send + Sync)) -> Result<(), LinkError> {
+    tokio::pin!(asked);
+    let began = tokio::time::Instant::now();
+    let mut approval: Option<String> = None;
+    loop {
+        let limit = if approval.is_some() { TAILSCALE_APPROVAL } else { TAILSCALE_WAIT };
+        if began.elapsed() >= limit {
+            break;
+        }
+        tokio::select! {
+            let_in = &mut asked => {
+                if let_in {
+                    return Ok(());
+                }
+                break;
+            }
+            () = tokio::time::sleep(Duration::from_millis(200)) => {
+                if approval.is_none() {
+                    approval = tailscale_approval(&banner.lock().unwrap_or_else(|p| p.into_inner()));
+                    if let Some(url) = &approval {
+                        seen(url.clone());
+                    }
+                }
+            }
+        }
+    }
+    let approval = approval.or_else(|| tailscale_approval(&banner.lock().unwrap_or_else(|p| p.into_inner())));
+    Err(approval.map_or(LinkError::Refused(TAILSCALE_NOT_ALLOWED.into()), LinkError::TailscaleApproval))
+}
+
 pub fn tailscale_approval(banner: &str) -> Option<String> {
     banner
         .split_whitespace()
