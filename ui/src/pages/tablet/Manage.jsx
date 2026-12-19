@@ -16,7 +16,7 @@ const FORGET_UNPAIRS_FIRST = true;
 // address, the tablet's key), Over Tailscale, the other link keys, Unlink, Forget (for a tablet that does not answer)
 // and Unpair. Every change goes through the action pattern; Unlink, Forget and Unpair run only on a press, each with its
 // own dialog.
-export function Manage({ device, admin, link, busy, name, onLinks, onChanged, onUnpaired }) {
+export function Manage({ device, admin, link, busy, name, onLinks, onChanged, onUnpaired, onRelink }) {
   const history = useHistory();
   const [renaming, setRenaming] = useState(false);
   const [renameFailed, setRenameFailed] = useState("");
@@ -185,6 +185,11 @@ export function Manage({ device, admin, link, busy, name, onLinks, onChanged, on
               </Row>
             )}
           </Action>
+        )}
+        {linked && onRelink && (
+          <Row title="Link again" sub="Sets up the link with this server's key again, as after a reset or a newer link here.">
+            <Button small disabled={busy} onClick={onRelink}>Link again</Button>
+          </Row>
         )}
         {(linked || unlinked) && (
           <Action spec={unlink} label="Unlink">

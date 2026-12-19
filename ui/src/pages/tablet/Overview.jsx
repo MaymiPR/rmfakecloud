@@ -1,17 +1,14 @@
 import { useCallback, useState } from "react";
 import { useHistory } from "react-router-dom";
 import apiService from "../../services/api.service";
-import Icon from "../../ui/Icon";
 import { confirm } from "../../ui/Dialog";
 import { toast } from "../../ui/toast";
 import TabletBackups from "../../ui/TabletBackups";
 import { useTabletBusy } from "../../ui/tabletBusy";
-import { NavRow, StateRow } from "../../ui/integration";
 import useWhileVisible from "../../ui/useWhileVisible";
-import { BackLink, PageHead } from "../../ui/kit";
-import PieceRow from "../../ui/PieceRow";
+import { BackLink, Group, Label, PageHead, Row } from "../../ui/kit";
 import { SLUG_OF, tabletPath } from "../../routes";
-import { folderMarks, linkMark, nameOf, SECTIONS, status, tabletView } from "./shared";
+import { nameOf, SECTIONS, status } from "./shared";
 import { LinkDialog } from "./AddTablet";
 import NeedsYou from "./NeedsYou";
 import WhatHappened from "./WhatHappened";
@@ -48,7 +45,6 @@ export default function TabletPage({ device, admin, link, section, onLinks, onCh
   const linked = admin && !!link;
   const id = device.id;
   useWhileVisible(useCallback(() => { apiService.readTablet(id).catch(() => {}).finally(onLinks); }, [id, onLinks]), 15000, linked);
-  const readNow = () => apiService.checkTablet(device.id).catch(() => {}).finally(onLinks);
   // another host key answered: only this deliberate step links the tablet from the start
   const forget = async () => {
     if (!await confirm({ title: `Forget ${name}?`, text: "Another device may be answering at its address. Forget it only if this tablet was reset or replaced; then link it again.", action: "Forget", danger: true })) return;
@@ -57,21 +53,22 @@ export default function TabletPage({ device, admin, link, section, onLinks, onCh
       .catch((e) => toast.error(e.message))
       .finally(onLinks);
   };
-
-  const v = tabletView(link, state);
-  const { sync, updates } = v;
-  // the header: the link's state once linked, else whether it syncs; its button reads the tablet now, or links again
-  let head = sync;
-  let headAction = null;
-  if (admin && link) {
-    head = linkMark(link);
-    headAction = link.reach === "relink"
-      ? <button className="btn" disabled={busy} onClick={relink}>Link again</button>
-      : link.reach === "changed"
-      ? <button className="btn" disabled={busy} onClick={forget}>Forget this tablet</button>
-      : <button className="btn small quiet icon" aria-label="Read the tablet now" title="Read the tablet now" disabled={busy} onClick={readNow}><Icon name="refresh" /></button>;
-  }
-  const marks = folderMarks(link, v, updates?.off);
+  // what the old header card offered, now where the prototype has it: linking (and Link again when the tablet's link
+  // is older than this server's) is a Needs you item with its one button; Link again also stays in Manage; reading the
+  // tablet now is the quiet button by its name in the head
+  const own = !admin ? []
+    : !link ? [{ id: "link", title: "Not linked to this server", why: "Linking lets this server set it up, back it up and read it.",
+      button: <button type="button" className="btn small primary" disabled={busy} onClick={() => setLinking(true)}>Link</button> }]
+      : link.reach === "changed" ? [{ id: "key-changed", title: "Another key answers at its address",
+        why: "The tablet was reset or replaced, or another device has its address. Nothing was sent.",
+        button: <button type="button" className="btn small" disabled={busy} onClick={forget}>Forget this tablet</button> }]
+      : link.reach === "relink" ? [{ id: "relink", title: "Another device answers at its address",
+        why: "The tablet was reset, or its address went to another device. Nothing was sent.",
+        button: <button type="button" className="btn small" disabled={busy} onClick={relink}>Link again</button> }]
+      : !link.current ? [{ id: "link-software", title: "Its link is older than this server's",
+        why: `${link.pieces?.dispatcher?.installed ? `Version ${link.pieces.dispatcher.installed} on the tablet, ${link.pieces.dispatcher.pinned} here. ` : ""}Some actions wait for it. Link again updates it.`,
+        button: <button type="button" className="btn small" disabled={busy} onClick={relink}>Link again</button> }]
+        : [];
   const shown = admin && link ? Object.keys(SECTIONS) : ["manage"];
   const open = shown.includes(section) || (section === "backups" && admin && link) ? section : null;
 
@@ -79,7 +76,7 @@ export default function TabletPage({ device, admin, link, section, onLinks, onCh
   const TABS = ["os", "tools", "backups"];
   const openName = open ? (SECTIONS[open] || { name: "Backups" }).name : "";
 
-  const props = { device, admin, link, busy, name, state, onLinks, onChanged, onUnpaired };
+  const props = { device, admin, link, busy, name, state, onLinks, onChanged, onUnpaired, onRelink: relink };
   const pages = admin && link ? {
     cloud: <Cloud {...props} />,
     interface: <Interface {...props} />,
@@ -99,31 +96,15 @@ export default function TabletPage({ device, admin, link, section, onLinks, onCh
 
       {!open && (
         <>
-          <div className="ob-group tablet-page">
-            <div className="ob-group-rows">
-              <StateRow name={name} desc={link ? [device.product, link.version].filter(Boolean).join(", ") : state.title} tone={head[0]} word={head[1]}>
-                {headAction}
-              </StateRow>
-              {admin && !link && (
-                <StateRow name="Tablet link" desc="Lets this server set up and read the tablet." tone="unknown" word="Not linked">
-                  <button className="btn primary" disabled={busy} onClick={() => setLinking(true)}>Link</button>
-                </StateRow>
-              )}
-              {admin && !link?.current && <TabletBackups device={device.id} name={name} busy={busy} unlinked />}
-              {admin && link && !link.current && (
-                <PieceRow name="Link software" piece={link.pieces?.dispatcher || { state: "update", pinned: "" }} extra="Then everything below installs from here." busy={busy} onRun={relink} />
-              )}
-            </div>
-          </div>
-          <NeedsYou device={device} link={link} admin={admin} sync={state}
+          <NeedsYou device={device} link={link} admin={admin} sync={state} own={own} onRelink={relink}
             onGo={(s) => (s === "mods" ? history.push(tabletPath(device.id, "mods")) : s ? go(s) : window.scrollTo(0, 0))} />
-          <div className="ob-group tablet-page">
-            <div className="ob-group-rows">
-              {shown.map((s) => (
-                <NavRow key={s} icon={SECTIONS[s].icon} name={SECTIONS[s].name} desc={s === "manage" && !(admin && link) ? "Rename, unpair" : SECTIONS[s].desc}
-                  tone={marks[s]?.[0]} word={marks[s]?.[1] || ""} onOpen={() => go(s)} />
-              ))}
-            </div>
+          {/* the tabs open everything else; Manage has no tab, and an unlinked tablet's backups stay listed here */}
+          <div className="tablet-more">
+            <Label>This tablet</Label>
+            <Group>
+              {admin && !link && <TabletBackups device={device.id} name={name} busy={busy} unlinked />}
+              <Row icon={SECTIONS.manage.icon} title={SECTIONS.manage.name} sub={admin && link ? "Rename, link again, unlink, unpair" : "Rename, unpair"} to={tabletPath(device.id, "manage")} />
+            </Group>
           </div>
           <WhatHappened device={device} />
           {admin && link && <UpdateEverything device={device} name={name} />}
