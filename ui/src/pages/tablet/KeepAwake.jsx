@@ -58,7 +58,7 @@ export default function KeepAwake({ device, link, busy, name }) {
   if (failed) {
     return (
       <Row icon="sun" title="Keep awake" sub={`Could not read it: ${failed}`}>
-        <Button small variant="quiet" onClick={read}>Try again</Button>
+        <Button small variant="quiet" disabled={busy} onClick={read}>Try again</Button>
       </Row>
     );
   }
