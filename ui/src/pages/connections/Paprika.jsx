@@ -14,7 +14,7 @@ import { RMPAPRIKA, download, useTablet } from "../../ui/clientFiles";
 import { Button, Empty, ErrorBox, Fold, Group, LinkButton, Loading, Notice, PageHead, Row, Select, Status } from "../../ui/kit";
 import { tabletPath } from "../../routes";
 import { paprikaState } from "./integrationStates";
-import { Back, Copy, Field, Section, Step, Steps } from "./parts";
+import { Back, Copy, Field, Section, Step, Steps, TabletPiece } from "./parts";
 
 const CONFIG_DIR = "/home/root/.config/rmpaprika";
 const APP_DIR = "/home/root/xovi/exthome/appload";
@@ -37,34 +37,6 @@ function readLine(st) {
   const parts = [st.checked ? `Read ${when(st.checked)}` : "Read", `${st.pantry} in the pantry`, ...(st.lists || []).map((l) => `${l.toBuy} to buy on ${l.name}`)];
   if (st.waiting > 0) parts.push(`${st.waiting} ${st.waiting === 1 ? "change" : "changes"} on the way to Paprika`);
   return parts.join(" · ");
-}
-
-// The app on one linked tablet: its state as a word, and Repair when its key no longer works.
-const PIECE = { none: ["", "Not installed"], current: ["ok", "Installed"], update: ["warn", "Update waits"], changed: ["warn", "Changed on the tablet"] };
-const BROKEN = { refused: "Its key no longer works.", lately: "It still sends an older key.", address: "It calls another address." };
-
-function TabletApp({ l, count, onDone }) {
-  const piece = l.pieces?.paprika;
-  const config = l.configs?.rmpaprika?.state;
-  const broken = (piece?.state === "current" || piece?.state === "changed") && BROKEN[config];
-  const [mood, word] = broken ? ["bad", "App stopped"] : PIECE[piece?.state] || ["", "Not read yet"];
-  const name = l.product || "the tablet";
-  const sub = broken || (piece?.state === "current" && piece.installed ? `Version ${piece.installed}.` : piece?.state === "update" ? "Update it from the tablet's Tools." : piece?.state === "none" ? "Install it from the tablet's Tools." : "");
-  return (
-    <Row icon="tablet" title={count > 1 ? `The app on ${name}` : "The app on the tablet"} sub={sub} meta={<Status mood={mood}>{word}</Status>}>
-      {broken ? (
-        <Action label="Repair" variant="primary" small spec={{
-          title: `Repair the app on ${name}?`, go: "Repair", restart: true, steps: ["Writing its settings", "Restarting its app"],
-          does: "Writes the app's config.qml again with a new key.",
-          tablet: `${name} restarts its app once, about a minute. Open documents stay open.`,
-          failed: (e) => `Could not repair it: ${reason(e)}`,
-          run: async (report) => { report(0); await apiService.repairTabletConfig(l.device, "rmpaprika"); onDone(); return { done: "Repaired: the app works again" }; },
-        }} />
-      ) : (
-        <LinkButton small variant="quiet" to={tabletPath(l.device, "tools")}>Open Tools</LinkButton>
-      )}
-    </Row>
-  );
 }
 
 // The key the app signs in with, made here: config.qml downloads with it, and it shows once. A key that exists is only
@@ -218,7 +190,7 @@ export default function Paprika() {
             run: async () => { await apiService.paprikaCheck(); load(); return { done: "Read just now" }; },
           }} />
         </Row>
-        {linked.map((l) => <TabletApp key={l.device} l={l} count={linked.length} onDone={() => { load(); loadLinks(); }} />)}
+        {linked.map((l) => <TabletPiece key={l.device} l={l} count={linked.length} field="paprika" client="rmpaprika" what="The app" onDone={() => { load(); loadLinks(); }} />)}
       </Group>
 
       <Section>The app on the tablet</Section>

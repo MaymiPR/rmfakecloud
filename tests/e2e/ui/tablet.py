@@ -439,7 +439,7 @@ def answer_events(r):
     q = r.request.url
     older_asks.append(q)
     if "before=" in q:
-        return r.fulfill(status=200, content_type="application/json", body='[{"at": "2020-01-02T09:14:00Z", "kind": "sync", "title": "Synced 3 documents", "cause": "They changed on the tablet.", "mood": "ok"}]')
+        return r.fulfill(status=200, content_type="application/json", body='[{"at": "2020-01-02T09:14:00Z", "kind": "sync", "title": "An older sync, from 2020", "cause": "They changed on the tablet.", "mood": "ok"}]')
     first = [{"at": "2026-01-01T12:00:%02dZ" % (i % 60), "kind": "sync", "title": "Synced %d documents" % i, "cause": "A test.", "mood": "ok"} for i in range(50)]
     r.fulfill(status=200, content_type="application/json", body=json.dumps(first))
 page.route("**/ui/api/tablets/*/events*", answer_events)
@@ -447,7 +447,9 @@ page.reload()
 happened.locator(".k-tl li.ev").first.wait_for(timeout=15000)
 check(happened.locator(".k-tl li.ev").count() == 50 and "Synced 49 documents" in happened.inner_text(), "What happened lists a page of 50 events")
 happened.get_by_role("button", name="Show older").click()
-happened.get_by_text("Synced 3 documents").wait_for(timeout=10000)
+# a title no event of the first page has, so the wait ends only once the older page is shown
+happened.get_by_text("An older sync, from 2020", exact=True).wait_for(timeout=10000)
+happened.get_by_role("button", name="Show older").wait_for(state="detached", timeout=10000)
 check(any("before=2026-01-01T12%3A00%3A49Z" in q for q in older_asks) and happened.get_by_role("button", name="Show older").count() == 0
       and "2020" in happened.locator(".k-tl li.day").last.inner_text(),
       "Show older asks for the events before the oldest shown, labels their day with its year, and goes once none are left: %s" % older_asks)
