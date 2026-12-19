@@ -1,0 +1,19 @@
+/* Add a tablet: a reading column of three numbered steps; tokens only. */
+.add-tablet { max-width: 640px; }
+.add-tablet > .btn.quiet { margin-bottom: var(--s-3); }
+.add-steps { list-style: none; counter-reset: step; padding: 0; margin: 0; }
+.add-steps > li { counter-increment: step; position: relative; padding-left: var(--s-8); margin-bottom: var(--s-6); }
+.add-steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 24px; height: 24px; border-radius: var(--r-pill); background: var(--c-raised); color: var(--c-muted); font-size: var(--fs-sm); font-weight: var(--fw-strong); display: grid; place-items: center; }
+.add-steps h2 { font-size: var(--fs-md); margin: 0 0 var(--s-3); }
+.add-steps .field { margin-bottom: var(--s-3); }
+.add-steps .muted { margin: var(--s-2) 0; }
+.add-steps .k-row .x { flex-shrink: 0; }
+.add-wait, .add-steps .k-result { margin-top: var(--s-3); }
+.add-kinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--s-2); }
+.add-kinds .k-row { border: 1px solid var(--c-line); border-radius: var(--r-md); }
+.add-other { margin-top: var(--s-5); }
+@media (max-width: 480px) {
+  .add-steps > li { padding-left: 0; }
+  .add-steps > li::before { position: static; display: inline-grid; margin-bottom: var(--s-2); }
+  .add-steps .k-row { flex-wrap: wrap; }
+}
