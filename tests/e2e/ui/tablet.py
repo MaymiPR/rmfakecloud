@@ -404,6 +404,36 @@ names = [t.split("\n")[0].strip() for t in page.locator(".tablet-page button.ob-
 check(names == ["Cloud", "Interface", "Software", "Tools", "Manage"], "the tablet's page is a header and five folders; fonts and templates are under Users and server: %s" % names)
 check(head() == ["Linked"] and page.get_by_role("button", name="Check link").count() == 0 and page.get_by_role("button", name="Read the tablet now").count() == 1, "the link is a state, Linked, with a small button to read the tablet now")
 shot("tablet")
+# the health check: one press reads the tablet and changes nothing on it; a tablet busy with another action says so and
+# is not asked again by itself; each problem's fix opens the folder whose row asks for it, and runs nothing
+health_asks = []
+
+
+def answer_health(r):
+    health_asks.append(r.request.method)
+    if len(health_asks) == 1:
+        r.fulfill(status=409, content_type="application/json", body=json.dumps({"error": "another action runs on this tablet now: wait for it to finish"}))
+        return
+    r.fulfill(status=200, content_type="application/json", body=json.dumps({"checkedAt": "2026-12-18T12:00:00Z", "problems": [
+        {"id": "proxy-changed", "title": "The cloud proxy was changed on the tablet", "cause": "Its files are not the ones this server installed.", "fix": {"action": "reapply", "label": "Reconnect"}},
+        {"id": "unreachable", "title": "The tablet does not answer", "cause": "Wake it, then check again.", "fix": None}]}))
+
+
+page.route("**/ui/api/tablets/*/health", answer_health)
+health = page.locator(".tablet-health")
+health.get_by_role("button", name="Check now").click()
+health.locator(".k-result.failed").wait_for(timeout=10000)
+page.wait_for_timeout(1500)
+check("another action runs" in health.locator(".k-result.failed").inner_text() and health_asks == ["POST"], "a busy tablet's health check says so and is not asked again by itself")
+health.get_by_role("button", name="Check now").click()
+health.get_by_role("button", name="Reconnect").wait_for(timeout=10000)
+check(health.locator(".k-row").count() == 3 and health.get_by_role("button").count() == 2, "the health check lists each problem, with a button only where there is a fix")
+health.get_by_role("button", name="Reconnect").click()
+page.wait_for_url("**/cloud", timeout=15000)
+check(page.locator("dialog[open]").count() == 0 and health_asks == ["POST", "POST"], "a health fix opens the folder that asks for it, and runs nothing")
+page.unroute("**/ui/api/tablets/*/health")
+page.go_back()
+page.locator("button.ob-nav", has_text="Cloud").wait_for(timeout=15000)
 interface = folder("Interface")
 check(marks("reMarkable UI") == ["Running"] and marks("Mods") == ["Running"] and "xovi 0.3.3" in interface.inner_text() and marks("Hash table") == ["Matches"] and "Built for 3.29.1.0." in interface.inner_text() and "qt-resource-rebuilder 19.0.1." in interface.inner_text(), "Interface says the interface and the mods run and the hash table matches the tablet's software")
 check(interface.locator(".ob-row", has_text="AppLoad").count() == 0, "a row for what the tablet does not have is hidden")
