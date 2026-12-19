@@ -45,7 +45,8 @@ const day = (t) => (t ? new Date(t).toLocaleDateString() : "");
 
 // What the tablet will do, in the grey line: Vellum may stop the app while it works and start it again (a package's
 // hook); an extra restarts it once at the end; a mod that loads into the app needs a restart the person starts.
-export const tabletLine = (extras, loads) => (extras
+export const tabletLine = (extras, loads, still) => (still ? "No restart"
+  : extras
   ? "Its app may stop and start again while Vellum works, and restarts once at the end · about 1 minute"
   : loads ? "Its app may stop and start again while Vellum works: then restart it from Tools to load the change · about 1 minute"
     : "Its app may stop and start again while Vellum works · about 1 minute");
@@ -103,9 +104,11 @@ function ModsAction({ device, verb, names, label, variant, small, clearAt, onDon
       toast.error(reason(e));
     }
   };
-  const extras = plan && verb === "add" ? [...plan.items, ...(plan.offerTripletap && tripletap ? [{ name: "homecloud-tripletap", title: "Triple-tap", install: "install-tripletap" }] : [])] : [];
-  // Vellum may stop and start the app while it works, so each change counts as a restart for when it can run
-  const restart = true;
+  const extras = plan && verb === "add" ? [...plan.items, ...(plan.offerTripletap && tripletap ? [{ name: "homecloud-tripletap", title: "Triple-tap", install: "install-tripletap", restarts: true }] : [])] : [];
+  // Vellum may stop and start the app while it works, so each change counts as a restart for when it can run; only
+  // extras that leave the app running (Keep awake) and nothing of Vellum's do not
+  const still = verb === "add" && !!plan && plan.vellum.length === 0 && extras.length > 0 && !extras.some((i) => i.restarts);
+  const restart = !still;
   const waitOn = waitOnOf(device, verb, names, plan, extras);
   const held = clearAt && new Date(clearAt) > new Date();
   const count = plan ? plan.steps.length : 0;
@@ -133,7 +136,7 @@ function ModsAction({ device, verb, names, label, variant, small, clearAt, onDon
         report(at++);
         await apiService.runTabletAction(device, it.install);
         done.push(it.title);
-        out.ui = "started";
+        if (it.restarts) out.ui = "started";
       }
     } else {
       report(0);
@@ -156,8 +159,8 @@ function ModsAction({ device, verb, names, label, variant, small, clearAt, onDon
     : [all ? "Updating the mods" : `${verb === "remove" ? "Removing" : "Updating"} ${named(names)}`];
   const spec = {
     title,
-    does: verb === "remove" ? "Their files leave the tablet." : verb === "add" ? "Each from Vellum, checked by the tablet against its keys." : "The newest version of each that fits this tablet.",
-    tablet: tabletLine(extras.length > 0, !!plan?.restart),
+    does: verb === "remove" ? "Their files leave the tablet." : verb === "add" && plan && plan.vellum.length === 0 ? "Each from this server." : verb === "add" ? "Each from Vellum, checked by the tablet against its keys." : "The newest version of each that fits this tablet.",
+    tablet: tabletLine(extras.some((i) => i.restarts), !!plan?.restart, still),
     restart,
     ...(waitOn ? { waitOn } : {}),
     danger: verb === "remove",
@@ -167,6 +170,7 @@ function ModsAction({ device, verb, names, label, variant, small, clearAt, onDon
       <>
         {held && <What icon="clock" warn>Its app was started several times in the last 10 minutes, so the tablet holds Vellum back until {clock(clearAt)}. What it holds back can run then.</What>}
         <Plan label="What it does, in order" steps={planSteps(plan.steps, verb === "add" ? extras : [])} />
+        {extras.filter((i) => i.note).map((i) => <What key={i.name} icon="alert" warn>{i.note}</What>)}
         {plan.notes.map((n) => <p key={n} className="sheet-text muted">{n}</p>)}
         {verb === "add" && plan.offerTripletap && (
           <label className="mods-offer"><Check checked={tripletap} onChange={setTripletap} label="Also install triple-tap" />
@@ -274,9 +278,11 @@ function ModRow({ r, chosen, onChoose, starred, onStar, open, onOpen }) {
         {can ? <Check checked={chosen} onChange={() => onChoose(r.name)} label={`Choose ${shown(r)}`} /> : <span className="mods-nobox" />}
         {isItem(r) ? <span className="mods-nobox" /> : <Star on={starred} onChange={(on) => onStar(r.name, on)} label={`Star ${shown(r)}`} />}
       </>}
-      title={isItem(r) ? shown(r) : <button type="button" className="mods-name" aria-label={`Preview ${shown(r)}`} onClick={() => onOpen(r)}>{shown(r)}</button>} sub={r.description}
+      title={isItem(r) ? shown(r) : <button type="button" className="mods-name" aria-label={`Preview ${shown(r)}`} onClick={() => onOpen(r)}>{shown(r)}</button>}
+      sub={r.repair ? `${r.description} A software update took its files: repair it on the Tools tab.` : r.description}
       meta={<>
         {r.state === "unavailable" && <Tag>Not available here</Tag>}
+        {r.repair && <Tag kind="warn">Needs repair</Tag>}
         {r.state === "update" ? <Tag kind="accent">Update</Tag> : onTablet(r) ? <Tag>Installed</Tag> : null}
         {isOld(r) && <Tag kind="warn">Not kept up</Tag>}
         {!r.fits && !onTablet(r) && <Tag kind="bad">Does not fit</Tag>}

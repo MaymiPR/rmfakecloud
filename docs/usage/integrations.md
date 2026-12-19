@@ -83,13 +83,16 @@ Its page has three folders, **Discover**, **Installed** and **Upgrades**, with *
 **Not installed**, **Installed**, **Update available** or **Changed on the tablet**. **Install**, **Upgrade**,
 **Remove** and **Update all** first show what they bring or take with them: dependencies, the newest version for the
 tablet's software and model, and packages that exclude each other. Several packages chosen with their boxes install,
-or are removed, after one confirmation that names them all. It lists Vellum's packages only: the pieces this
-server installs itself (Triple-tap, Send to vault, the rMPaprika app, Convert) are on the tablet's page, under
-**Interface**, **Extras** ([tablet-link.md](../remarkable/tablet-link.md#extras)).
+or are removed, after one confirmation that names them all. Its **Extras** view lists the pieces this server
+installs itself (Triple-tap, Send to vault, the rMPaprika app, Convert, Keep awake): they install in the same plan as
+Vellum's packages and are removed on the tablet's page ([tablet-link.md](../remarkable/tablet-link.md#extras)). Keep
+awake is never chosen by default: the tablet stays unlocked and uses battery while it is on, and installing it restarts
+nothing.
 
-**Discover** opens on an overview of popular, new and recently updated packages, with filters for **All**,
-**Starred**, **Installed** and each category, and for **All** an order (popular this month, downloads,
-added, updated, name), a developer, and whether to show what does not fit the tablet or is no longer maintained. The
+At the top of the list are the search, the order (popular, recently updated, new, name), **Settings**, the views
+(**All**, **Installed**, **Updates**, **Starred**, **Extras**), and what narrows the list: a kind, a developer, only
+what fits the tablet, and hiding what is no longer kept up. **Settings** opens the settings for mods on a page of their
+own: the daily look for updates, reading the mod list and the tablet again, and turning mods off on this server. The
 categories, developers, release dates and maintenance come from Vellum's package metadata and the downloads from its
 statistics; both are unsigned, so they only sort and filter the list.
 
