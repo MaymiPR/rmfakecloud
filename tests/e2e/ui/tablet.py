@@ -361,6 +361,11 @@ tmarks = lambda title: [t.strip() for t in TOOLS_ROW(title).locator(".k-status")
 tbuttons = lambda title: [b.strip() for b in TOOLS_ROW(title).get_by_role("button").all_inner_texts()]
 tab = folder("Tools")
 tab.locator(".tools-tab").wait_for(timeout=15000)
+# the older link needs you: its folder opens by itself and says so, and the others stay closed
+link_heads = page.locator(".k-foldg-head")
+check(link_heads.first.get_attribute("aria-expanded") == "true" and link_heads.first.locator(".k-status").inner_text().strip() == "Needs you"
+      and set(h.get_attribute("aria-expanded") for h in link_heads.all()[1:]) == {"false"},
+      "the folder that needs you is open by itself, its head says so, and the others are closed: %s" % [h.inner_text().split("\n")[0] for h in link_heads.all()])
 check(tmarks("Home cloud patches") == ["Changed"] and tab.get_by_role("button", name="Reinstall", exact=True).count() == 0 and tab.get_by_role("button", name="Install", exact=True).count() == 0
       and tab.locator(".k-notice", has_text="link software").count() == 1, "while the link is older, the pieces show their state only, and one line says why")
 check(tab.locator("a[href*='/mods']").count() == 0 and tab.locator(".k-dot.bad").count() == 0, "Extras is a list on the Tools tab, not a way to the mods, and an extra not installed is no fault")
@@ -377,8 +382,8 @@ check(FOLDERS() == ["Link to this server", "Extras from this server", "On the ta
 # a folder: one line while closed, saying whether it needs you; opening one closes the others
 tab = folder("Tools")
 heads = page.locator(".k-foldg-head")
-check(heads.first.get_attribute("aria-expanded") == "true" and heads.first.locator(".k-status").inner_text().strip() == "Needs you" and [h.get_attribute("aria-expanded") for h in heads.all()[1:]] == ["false", "false", "false"],
-      "the folder that needs you is open by itself, its head says so, and the others are closed")
+check(all(h.locator(".k-status", has_text="Needs you").count() == 0 for h in heads.all()) and [h.get_attribute("aria-expanded") for h in heads.all()].count("true") <= 1,
+      "with nothing needing you no folder says Needs you, and only a folder you opened is open")
 check(page.locator(".k-foldg").nth(1).locator(".k-foldg-rows").is_hidden() and page.locator(".k-foldg").nth(1).locator(".k-foldg-head .s").inner_text().strip() != "",
       "a closed folder shows one line and none of its rows")
 open_folder("On the tablet")
@@ -1525,10 +1530,16 @@ check(osgroup.locator(".sw-slot").count() == 1 and osgroup.locator(".k-row").cou
 tab = folder("Tools")
 TOOLS_ROW("Reconnect").get_by_role("button", name="Reconnect").click()
 page.locator("dialog[open]").get_by_role("button", name="Reconnect").click()
-# a folder's head only opens and closes it, so it is not one of the buttons that wait
-link_buttons = "() => [...document.querySelectorAll('.tablet-section button:not(.k-foldg-head)')]"
+# a folder's head only opens and closes it, so it is not one of the buttons that wait; This tablet's rows are Manage's,
+# which stay pressable and say why they cannot run now
+link_buttons = "() => [...document.querySelectorAll('.tablet-section button:not(.k-foldg-head)')].filter((b) => !b.closest('#tools-manage'))"
 page.wait_for_function("() => (%s)().length > 0 && [...(%s)()].every((b) => b.disabled)" % (link_buttons, link_buttons), timeout=10000)
 check(len(held_action) == 1, "while an action runs on the tablet, every button of the link waits")
+TOOLS_ROW("Unlink").get_by_role("button", name="Unlink", exact=True).click()
+blocked_text = page.locator("dialog[open]").inner_text()
+page.keyboard.press("Escape")
+page.wait_for_function("() => !document.querySelector('dialog[open]')", timeout=5000)
+check("Another action runs on the tablet now." in blocked_text and len(held_action) == 1, "This tablet's Unlink, pressed meanwhile, says another action runs and does nothing: %r" % blocked_text[:200])
 held_action[0].fulfill(status=200, content_type="application/json", body='{}')
 page.wait_for_function("() => [...(%s)()].every((b) => !b.disabled)" % link_buttons, timeout=10000)
 check(True, "the buttons come back once the action ends")
