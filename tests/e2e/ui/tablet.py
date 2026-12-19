@@ -1645,6 +1645,7 @@ check(queue_asks[-1] == ("DELETE", None), "Cancel takes it off the queue: %s" % 
 # away, the plan can not be read from the tablet: an update asks with the server's last read, says so, and queues only
 # the mod that list names; an install, whose plan needs the tablet, only says why
 mods_away["on"] = True
+errors_before_away = len(errors)
 queue_asks.clear()
 page.goto(base + "/tablet/" + device + "/mods")
 page.wait_for_selector(".mods-row", timeout=15000)
@@ -1684,6 +1685,8 @@ page.locator(".k-selbar").get_by_role("button", name="Install").click()
 page.wait_for_timeout(1500)
 check(page.locator("dialog[open]").count() == 0 and queue_asks[1:] == [], "an install is not planned from an older list: no dialog, nothing queued")
 mods_away["on"] = False
+# the reads aborted above are the browser's own console lines, not the page's: only those are let go
+errors[errors_before_away:] = [e for e in errors[errors_before_away:] if e != "Failed to load resource: net::ERR_TIMED_OUT"]
 page.unroute("**/ui/api/tablets/*/queue**")
 page.unroute("**/ui/api/tablets/*/readiness")
 page.unroute("**/ui/api/mods**")
