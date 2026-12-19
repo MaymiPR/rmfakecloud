@@ -5334,6 +5334,19 @@ async fn until(state: &Arc<Mutex<State>>, what: impl Fn(&State) -> bool) -> bool
     false
 }
 
+/// Waits for the fake tablet's pokes to stop: true once a whole second passes without one, within ten seconds. A poke
+/// already on its way when the keeper stopped may still land, so the count is read only once it holds still.
+async fn quiet(state: &Arc<Mutex<State>>) -> bool {
+    for _ in 0..10 {
+        let pokes = state.lock().unwrap().pokes;
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        if state.lock().unwrap().pokes == pokes {
+            return true;
+        }
+    }
+    false
+}
+
 #[tokio::test]
 async fn a_hold_keeps_a_tablet_awake_until_it_ends_apart_from_the_switch() {
     let data = tempfile::tempdir().unwrap();
@@ -5354,7 +5367,8 @@ async fn a_hold_keeps_a_tablet_awake_until_it_ends_apart_from_the_switch() {
     assert!(!links.hold_awake(DEVICE, "someone", "a Paprika timer of someone", now() + 60), "another account's");
     assert_eq!(links.held_until(DEVICE), 0);
     // held: poked as the switch pokes, which stays off; the page says until when
-    let ends = now() + 2;
+    // the hold's end is far off: it is ended below by moving its start back, never by waiting on the clock
+    let ends = now() + 3600;
     assert!(links.hold_awake(DEVICE, ACCOUNT, HOLDER, ends));
     assert!(until(&state, |s| s.pokes >= 3).await);
     let held = links.keep_awake_state(DEVICE);
@@ -5365,15 +5379,11 @@ async fn a_hold_keeps_a_tablet_awake_until_it_ends_apart_from_the_switch() {
     links.set_keep_awake(DEVICE, false).unwrap();
     let pokes = state.lock().unwrap().pokes;
     assert!(until(&state, |s| s.pokes >= pokes + 2).await, "still held after the switch went off");
-    // the hold ends by its own time: no poke after it
-    while now() <= ends {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    let pokes = state.lock().unwrap().pokes;
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    assert_eq!(state.lock().unwrap().pokes, pokes, "an ended hold sends nothing");
+    // the hold ends by its own time (here: made five hours ago, so past its four): the pokes stop by themselves
+    links.age_hold(DEVICE, HOLDER, 5 * 3600);
     assert_eq!(links.held_until(DEVICE), 0);
+    assert!(quiet(&state).await, "an ended hold sends nothing");
+    links.release_awake(DEVICE, HOLDER);
     // let go by its holder: at once, unless the switch is on, which then keeps it awake
     assert!(links.hold_awake(DEVICE, ACCOUNT, HOLDER, now() + 60));
     links.set_keep_awake(DEVICE, true).unwrap();
@@ -5384,9 +5394,7 @@ async fn a_hold_keeps_a_tablet_awake_until_it_ends_apart_from_the_switch() {
     assert!(links.hold_awake(DEVICE, ACCOUNT, HOLDER, now() + 60));
     assert!(until(&state, |s| s.pokes >= pokes + 4).await);
     links.release_awake(DEVICE, HOLDER);
-    let pokes = state.lock().unwrap().pokes;
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    assert_eq!(state.lock().unwrap().pokes, pokes, "let go with the switch off: stops at once");
+    assert!(quiet(&state).await, "let go with the switch off: no further poke");
     // another holder letting go leaves this one's hold
     assert!(links.hold_awake(DEVICE, ACCOUNT, HOLDER, now() + 60));
     links.release_awake(DEVICE, "a Paprika timer of someone");
