@@ -86,15 +86,8 @@ struct State {
     backup_pad: usize,
     /// the tablet takes a put back's input this many bytes at a time and then stops reading
     restore_stops_after: Option<usize>,
-    /// logins with the link's key, the pen's comings into range, whether the tablet has no pen device, and whether
-    /// the next keep-awake's session ends without an exit status, as a connection that dropped
+    /// logins with the link's key
     logins: u32,
-    pokes: u32,
-    no_pen: bool,
-    drop_poke: bool,
-    /// the pen in use: keep-awake sends nothing and says so, counted in `busy`
-    pen_busy: bool,
-    busy: u32,
 }
 
 #[derive(Clone)]
@@ -243,18 +236,6 @@ impl Tablet {
                         }
                         _ => (0, format!("removed\nhomecloud-link vellum vellum-uninstall {} code=0 ui=running\n", &command[17..]), String::new()),
                     }
-                }
-                "keep-awake" => {
-                    let mut st = self.state.lock().unwrap();
-                    if st.no_pen {
-                        return (4, String::new(), "homecloud-link: no pen input device\n".into());
-                    }
-                    if st.pen_busy {
-                        st.busy += 1;
-                        return (0, "homecloud-link keep-awake busy event2\n".into(), String::new());
-                    }
-                    st.pokes += 1;
-                    (0, "homecloud-link keep-awake event2\n".into(), String::new())
                 }
                 "unpair" => {
                     self.state.lock().unwrap().ran.push((command.to_string(), String::new()));
@@ -553,10 +534,6 @@ impl server::Handler for Tablet {
         }
         if command == "vellum-log" {
             self.state.lock().unwrap().vellum_logs += 1;
-        }
-        if command == "keep-awake" && std::mem::take(&mut self.state.lock().unwrap().drop_poke) {
-            session.close(channel)?;
-            return Ok(());
         }
         let (code, out, err) = self.answer(&command, &input);
         if !out.is_empty() {
@@ -5361,188 +5338,6 @@ fn link_refusals_are_one_sentence_without_the_command() {
         // one sentence, or the two short ones of a wrong password
         assert!(said.starts_with(char::is_uppercase) && said.ends_with('.') && (said.matches(". ").count() == 0 || said == "Wrong password. Try again."), "one sentence: {said}");
     }
-}
-
-/// Waits up to five seconds for what the fake tablet keeps to come true.
-async fn until(state: &Arc<Mutex<State>>, what: impl Fn(&State) -> bool) -> bool {
-    for _ in 0..100 {
-        if what(&state.lock().unwrap()) {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    false
-}
-
-/// Waits for the fake tablet's pokes to stop: true once a whole second passes without one, within ten seconds. A poke
-/// already on its way when the keeper stopped may still land, so the count is read only once it holds still.
-async fn quiet(state: &Arc<Mutex<State>>) -> bool {
-    for _ in 0..10 {
-        let pokes = state.lock().unwrap().pokes;
-        tokio::time::sleep(Duration::from_millis(1000)).await;
-        if state.lock().unwrap().pokes == pokes {
-            return true;
-        }
-    }
-    false
-}
-
-#[tokio::test]
-async fn a_hold_keeps_a_tablet_awake_until_it_ends_apart_from_the_switch() {
-    let data = tempfile::tempdir().unwrap();
-    let links = Arc::new(Links::new(data.path()));
-    let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
-    links.probe(DEVICE, &address).await.unwrap();
-    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
-    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-    const ACCOUNT: &str = "cook";
-    const HOLDER: &str = "a Paprika timer of cook";
-    // a tablet that is not linked is not held, nor one whose link is for another account, or for none
-    assert!(!links.hold_awake("not-linked", ACCOUNT, HOLDER, now() + 60));
-    assert_eq!(links.held_until("not-linked"), 0);
-    assert!(!links.hold_awake(DEVICE, ACCOUNT, HOLDER, now() + 60), "a link for no account is held by none");
-    // whose the link is, as link_of answers: a tablet with no Home cloud account set up (no cloud_uid) is held too
-    let mut info = links.info(DEVICE).unwrap();
-    info.account = ACCOUNT.into();
-    info.cloud_uid = "someone".into();
-    links.save(DEVICE, &info).unwrap();
-    assert!(!links.hold_awake(DEVICE, "someone", "a Paprika timer of someone", now() + 60), "another account's");
-    assert_eq!(links.held_until(DEVICE), 0);
-    info.cloud_uid = String::new();
-    links.save(DEVICE, &info).unwrap();
-    // held: poked as the switch pokes, which stays off; the page says until when
-    // the hold's end is far off: it is ended below by moving its start back, never by waiting on the clock
-    let ends = now() + 3600;
-    assert!(links.hold_awake(DEVICE, ACCOUNT, HOLDER, ends));
-    assert!(until(&state, |s| s.pokes >= 3).await);
-    let held = links.keep_awake_state(DEVICE);
-    assert_eq!((held["on"].as_bool(), held["awake"].as_bool(), held["heldUntil"].as_u64()), (Some(false), Some(true), Some(ends)), "{held}");
-    assert!(!links.keep_awake_on(DEVICE));
-    // the switch turned on and off meanwhile does not end the hold
-    links.set_keep_awake(DEVICE, true).unwrap();
-    links.set_keep_awake(DEVICE, false).unwrap();
-    let pokes = state.lock().unwrap().pokes;
-    assert!(until(&state, |s| s.pokes >= pokes + 2).await, "still held after the switch went off");
-    // the hold ends by its own time (here: made five hours ago, so past its four): the pokes stop by themselves
-    links.age_hold(DEVICE, HOLDER, 5 * 3600);
-    assert_eq!(links.held_until(DEVICE), 0);
-    assert!(quiet(&state).await, "an ended hold sends nothing");
-    links.release_awake(DEVICE, HOLDER);
-    // let go by its holder: at once, unless the switch is on, which then keeps it awake
-    assert!(links.hold_awake(DEVICE, ACCOUNT, HOLDER, now() + 60));
-    links.set_keep_awake(DEVICE, true).unwrap();
-    links.release_awake(DEVICE, HOLDER);
-    let pokes = state.lock().unwrap().pokes;
-    assert!(until(&state, |s| s.pokes >= pokes + 2).await, "the switch keeps it awake after the hold");
-    links.set_keep_awake(DEVICE, false).unwrap();
-    assert!(links.hold_awake(DEVICE, ACCOUNT, HOLDER, now() + 60));
-    assert!(until(&state, |s| s.pokes >= pokes + 4).await);
-    links.release_awake(DEVICE, HOLDER);
-    assert!(quiet(&state).await, "let go with the switch off: no further poke");
-    // another holder letting go leaves this one's hold
-    assert!(links.hold_awake(DEVICE, ACCOUNT, HOLDER, now() + 60));
-    links.release_awake(DEVICE, "a Paprika timer of someone");
-    assert!(links.held_until(DEVICE) > 0);
-    links.release_awake(DEVICE, HOLDER);
-    // a hold never lasts more than four hours from when it was first made, however often it is asked again: a day's
-    // timer asked every minute ends at four hours, and starts again only once its holder let go
-    let day = now() + 24 * 3600;
-    assert!(links.hold_awake(DEVICE, ACCOUNT, HOLDER, day));
-    let first = links.held_until(DEVICE);
-    assert!(first <= now() + 4 * 3600);
-    for minutes in 1..=5 {
-        links.age_hold(DEVICE, HOLDER, 60);
-        assert!(links.hold_awake(DEVICE, ACCOUNT, HOLDER, day));
-        assert!(links.held_until(DEVICE) <= first - minutes * 60 + 1, "asked again after {minutes} min, the end does not move");
-    }
-    links.age_hold(DEVICE, HOLDER, 4 * 3600);
-    assert!(!links.hold_awake(DEVICE, ACCOUNT, HOLDER, day), "past four hours, asking again holds nothing");
-    assert_eq!(links.held_until(DEVICE), 0);
-    links.release_awake(DEVICE, HOLDER);
-    assert!(links.hold_awake(DEVICE, ACCOUNT, HOLDER, day), "after letting go, a new hold begins");
-    // a server that starts again has none
-    links.stop_keeper(DEVICE);
-    let again = Arc::new(Links::new(data.path()));
-    again.start_keepers();
-    assert_eq!(again.held_until(DEVICE), 0);
-    links.release_awake(DEVICE, HOLDER);
-}
-
-#[tokio::test]
-async fn keep_awake_holds_one_connection_says_the_tablet_s_real_state_and_stops_at_once() {
-    let data = tempfile::tempdir().unwrap();
-    let links = Arc::new(Links::new(data.path()));
-    let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
-    links.probe(DEVICE, &address).await.unwrap();
-    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
-    let off = links.keep_awake_state(DEVICE);
-    assert_eq!((off["on"].as_bool(), off["awake"].as_bool()), (Some(false), Some(false)));
-    // a link older than the action is refused before anything is kept or sent
-    let mut info = links.info(DEVICE).unwrap();
-    let was = info.dispatcher;
-    info.dispatcher = KEEP_AWAKE_DISPATCHER - 1;
-    links.save(DEVICE, &info).unwrap();
-    assert_eq!(links.set_keep_awake(DEVICE, true).unwrap_err(), LinkError::Outdated);
-    assert!(!links.keep_awake_on(DEVICE));
-    info.dispatcher = was;
-    links.save(DEVICE, &info).unwrap();
-    // on: one login, then a poke every interval on that one connection
-    let logins = state.lock().unwrap().logins;
-    links.set_keep_awake(DEVICE, true).unwrap();
-    assert!(until(&state, |s| s.pokes >= 5).await, "pokes: {}", state.lock().unwrap().pokes);
-    assert_eq!(state.lock().unwrap().logins, logins + 1, "one connection for every poke");
-    let on = links.keep_awake_state(DEVICE);
-    assert_eq!((on["on"].as_bool(), on["awake"].as_bool(), on["pen"].as_str(), on["error"].as_str()), (Some(true), Some(true), Some("event2"), Some("")), "{on}");
-    // the pen in use: the tablet sends nothing then, and is awake by the pen, so the switch still says awake
-    state.lock().unwrap().pen_busy = true;
-    assert!(until(&state, |s| s.busy >= 3).await);
-    let busy = links.keep_awake_state(DEVICE);
-    assert_eq!((busy["awake"].as_bool(), busy["pen"].as_str()), (Some(true), Some("event2")), "{busy}");
-    state.lock().unwrap().pen_busy = false;
-    // a connection that drops is opened again by itself
-    state.lock().unwrap().drop_poke = true;
-    let pokes = state.lock().unwrap().pokes;
-    assert!(until(&state, |s| s.pokes >= pokes + 3).await);
-    assert_eq!(state.lock().unwrap().logins, logins + 2, "one new login after the drop");
-    // a tablet without a pen device: the switch stays on and says why, and is not awake once the last poke is old
-    state.lock().unwrap().no_pen = true;
-    tokio::time::sleep(Duration::from_millis(2600)).await;
-    let none = links.keep_awake_state(DEVICE);
-    assert_eq!((none["on"].as_bool(), none["awake"].as_bool(), none["error"].as_str()), (Some(true), Some(false), Some("The tablet has no pen input device.")), "{none}");
-    let tries = state.lock().unwrap().logins;
-    assert!(tries - logins < 12, "it waits longer after each failure, not in a tight loop: {} logins", tries - logins);
-    state.lock().unwrap().no_pen = false;
-    assert!(until(&state, |s| s.pokes > pokes + 3).await);
-    // off: no poke after it, and the switch is gone from the tablet's folder
-    links.set_keep_awake(DEVICE, false).unwrap();
-    let pokes = state.lock().unwrap().pokes;
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    assert_eq!(state.lock().unwrap().pokes, pokes, "off stops at once");
-    assert!(!links.keep_awake_on(DEVICE) && links.keep_awake_state(DEVICE)["on"] == false);
-    // the switch is kept per tablet: a server that starts again keeps the tablet awake again
-    links.set_keep_awake(DEVICE, true).unwrap();
-    links.stop_keeper(DEVICE);
-    let again = Arc::new(Links::new(data.path()));
-    let pokes = state.lock().unwrap().pokes;
-    again.start_keepers();
-    assert!(until(&state, |s| s.pokes >= pokes + 2).await);
-    // the same over Tailscale: its home address does not answer, so the one connection goes to its tailnet address,
-    // as every action's does
-    again.stop_keeper(DEVICE);
-    let mut info = again.info(DEVICE).unwrap();
-    info.tailnet = info.address.clone();
-    info.address = "127.0.0.1:1".into();
-    again.save(DEVICE, &info).unwrap();
-    let (logins, pokes) = { let s = state.lock().unwrap(); (s.logins, s.pokes) };
-    again.start_keepers();
-    assert!(until(&state, |s| s.pokes >= pokes + 3).await);
-    assert_eq!(state.lock().unwrap().logins, logins + 1, "one connection at the tailnet address");
-    // unlinked: no longer kept awake, and its switch goes with the link
-    again.clear_link(DEVICE).unwrap();
-    let pokes = state.lock().unwrap().pokes;
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    assert_eq!(state.lock().unwrap().pokes, pokes);
-    assert!(!again.keep_awake_on(DEVICE));
 }
 
 #[test]

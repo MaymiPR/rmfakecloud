@@ -36,7 +36,6 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/files/folder", post(files_mkdir))
         .route("/ui/api/tablets/{device}/files/rename", post(files_rename))
         .route("/ui/api/tablets/{device}/tailnet/{what}", post(tailnet))
-        .route("/ui/api/tablets/{device}/keep-awake", get(keep_awake).put(keep_awake_set))
         .route("/ui/api/tablets/{device}/os", get(os_state))
         .route("/ui/api/tablets/{device}/os/check/{slot}", post(os_check))
         .route("/ui/api/tablets/{device}/os/done", post(os_done))
@@ -158,8 +157,6 @@ pub(super) fn info_of(app: &S, device: &str, i: &LinkInfo) -> Value {
     v["configs"] = configs_json(app, i);
     // the link's own port on the tailnet is on: the server reaches the tablet there when its address does not answer
     v["tailnet"] = json!(!i.tailnet.is_empty());
-    // Keep awake: the owner's switch, and whether the tablet is awake now as the last poke says
-    v["keepAwake"] = app.links.keep_awake_state(device);
     // what holds the tablet now, in a few words ("a backup"); null when nothing does
     v["heldBy"] = json!(app.links.holder(device));
     v
@@ -766,30 +763,6 @@ async fn files_rename(State(app): State<S>, admin: Admin, Path(device): Path<Str
 }
 
 /// POST on, off or state: the link's own SSH port on the tablet's tailnet.
-/// GET: the Keep awake switch and how keeping the tablet awake goes. Reads nothing from the tablet.
-async fn keep_awake(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
-    if let Err(r) = own_device(&app, &admin, &device) {
-        return r;
-    }
-    Json(app.links.keep_awake_state(&device)).into_response()
-}
-
-#[derive(Deserialize)]
-struct KeepAwake {
-    on: bool,
-}
-
-/// PUT `{"on": bool}`: turns the tablet's Keep awake switch on or off; off stops the pokes at once.
-async fn keep_awake_set(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(req): Json<KeepAwake>) -> Response {
-    if let Err(r) = own_device(&app, &admin, &device) {
-        return r;
-    }
-    match app.links.set_keep_awake(&device, req.on) {
-        Ok(()) => Json(app.links.keep_awake_state(&device)).into_response(),
-        Err(e) => failed(&e),
-    }
-}
-
 async fn tailnet(State(app): State<S>, admin: Admin, Path((device, what)): Path<(String, String)>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
