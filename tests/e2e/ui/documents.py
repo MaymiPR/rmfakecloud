@@ -182,6 +182,8 @@ w = page.request.get(workers[0]) if workers else None
 check(w is not None and w.status == 200 and "javascript" in w.headers.get("content-type", ""),
       "the reader loads pdf.js's worker from a bundled file: %s" % workers[:1])
 shot("reader")
+check(page.locator(".reader-head .k-back").count() == 1 and page.locator(".reader-bar h1").inner_text() == "renamed in the browser",
+      "the reader has the way back above the document's name")
 page.get_by_role("link", name="Back to the folder").click()
 page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
 
@@ -325,9 +327,12 @@ page.locator(".docs-act .k-result", has_text="Archived").wait_for(timeout=15000)
 page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('renamed in the browser'))", timeout=15000)
 check(True, "archive removes it from the list")
 page.locator(".doc-tabs").get_by_role("link", name="Archive").click()
-page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
+page.wait_for_selector(".k-row:has-text('renamed in the browser')", timeout=15000)
 shot("archive")
-page.get_by_role("button", name="Restore").click()
+archived = page.locator(".k-row", has_text="renamed in the browser")
+check(archived.locator(".ri.thumb.paper").count() == 1 and archived.get_by_role("button", name="Delete forever").count() == 1,
+      "an archived document is a row with its tile, Restore and Delete forever")
+archived.get_by_role("button", name="Restore").click()
 page.wait_for_selector("text=Nothing is archived", timeout=15000)
 check(True, "archive page lists it and restores it")
 page.goto(base + "/documents")
@@ -368,8 +373,24 @@ page.goto(base + "/activity")
 page.wait_for_selector("text=Archived \"renamed in the browser\"", timeout=15000)
 check(True, "activity page shows the history")
 shot("activity")
-page.get_by_role("tab", name="Sent emails").click()
+page.get_by_role("button", name="Sent emails").click()
 page.wait_for_selector("text=Not sent: email is not set up on this server", timeout=15000)
 check(True, "sent emails show an email refused without email set up, with the reason")
+# a long history kept the documents bar only as a sliver (main's column squeezed it); now it keeps its height and stays
+# at the top while the list scrolls under it
+page.route("**/ui/api/events", lambda r: r.fulfill(status=200, content_type="application/json",
+           body=json.dumps([{"id": i, "kind": "doc.uploaded", "at": "2026-12-19T05:00:00Z", "data": {"name": "Long list %d" % i}} for i in range(60)])))
+page.set_viewport_size({"width": 1100, "height": 600})
+page.goto(base + "/activity")
+page.wait_for_selector(".k-row:has-text('Long list 59')", timeout=15000)
+bar = "() => { const r = document.querySelector('.doc-tabs').getBoundingClientRect(); return [Math.round(r.height), Math.round(r.top - document.querySelector('main').getBoundingClientRect().top)] }"
+before = page.evaluate(bar)
+page.evaluate("() => document.querySelector('main').scrollTo(0, 2000)")
+page.wait_for_timeout(300)
+after = page.evaluate(bar)
+check(before[0] >= 40 and after == before and page.locator(".doc-tabs").get_by_role("link", name="My files").is_visible(),
+      "on a long history the documents bar keeps its height and stays at the top: %s then %s" % (before, after))
+page.unroute("**/ui/api/events")
+page.set_viewport_size({"width": 1280, "height": 720})
 
 import re
