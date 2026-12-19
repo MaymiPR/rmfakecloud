@@ -56,7 +56,7 @@ export default function NeedsYou({ device, link, admin, sync, onGo }) {
   const fix = (n) => {
     const f = n.fix || {};
     if (f.href && sitePath(f.href)) return <Link className="btn small" to={f.href}>{f.label}</Link>;
-    if (f.action && f.action in FIX_PLACE) return <button type="button" className="btn small" onClick={() => onGo(FIX_PLACE[f.action])}>{f.label}</button>;
+    if (f.action && Object.hasOwn(FIX_PLACE, f.action)) return <button type="button" className="btn small" onClick={() => onGo(FIX_PLACE[f.action])}>{f.label}</button>;
     return null;
   };
 
