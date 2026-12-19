@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { useHistory, useParams } from "react-router-dom";
-import apiService from "../services/api.service";
-import Icon from "../ui/Icon";
-import { Dialog, confirm } from "../ui/Dialog";
-import { toast, reason } from "../ui/toast";
-import { ago } from "../ui/time";
-import { useLiveReload } from "../ui/live";
-import { Choice, Commands, Group, Guide, IntegrationPage, Monitor, NavRow, NotConnected, Row, StatusCard, Step, TabletField, TABLET_HELP } from "../ui/integration";
-import { RMPAPRIKA, copy, download, useTablet } from "../ui/clientFiles";
-import TabletInstall from "../ui/TabletInstall";
+import apiService from "../../services/api.service";
+import Icon from "../../ui/Icon";
+import { Dialog, confirm } from "../../ui/Dialog";
+import { toast, reason } from "../../ui/toast";
+import { ago } from "../../ui/time";
+import { useLiveReload } from "../../ui/live";
+import { Choice, Commands, Group, Guide, IntegrationPage, Monitor, NavRow, NotConnected, Row, StatusCard, Step, TabletField, TABLET_HELP } from "../../ui/integration";
+import { RMPAPRIKA, copy, download, useTablet } from "../../ui/clientFiles";
+import TabletInstall from "../../ui/TabletInstall";
 import { paprikaState } from "./integrationStates";
 
 // The Paprika integration, opened from its row in Integrations. The page says how the sync with Paprika is doing and
