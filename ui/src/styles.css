@@ -3045,6 +3045,8 @@ dialog.find-box li .s,
   .find-open kbd {
     display: none;
   }
+}
+
 /* Your account: the password form, in a group */
 .account-password {
   display: grid;
