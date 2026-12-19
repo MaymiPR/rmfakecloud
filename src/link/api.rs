@@ -348,7 +348,7 @@ async fn probe(State(app): State<S>, admin: Admin, Path(device): Path<String>, J
     if let Err(e) = super::tries_left(&admin.0.uid, &req.address) {
         return failed(&e);
     }
-    match app.links.probe(&device, &req.address).await {
+    match app.links.probe_by(&device, &req.address, &admin.0.uid).await {
         Ok(info) => {
             audit(&admin, "first contact", &device, "host key kept until the tablet proves itself");
             let mut body = info_of(&app, &device, &info);
@@ -394,7 +394,7 @@ async fn tailscale(State(app): State<S>, admin: Admin, Path(device): Path<String
     if let Err(e) = super::tries_left(&admin.0.uid, &req.address) {
         return failed(&e);
     }
-    match app.links.link_tailscale(&device, &req.address).await {
+    match app.links.link_tailscale_by(&device, &req.address, &admin.0.uid).await {
         Ok(info) => {
             audit(&admin, "link over Tailscale", &device, &format!("linked, software {}", info.version));
             Json(info_of(&app, &device, &info)).into_response()

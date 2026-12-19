@@ -735,6 +735,11 @@ mod or a software version, what it is about. The server records an event as it d
   new root has that the root before did not, counted into one event while the syncs are less than 30 minutes apart.
   A device id is the tablet's own word at pairing, so another account's device of the same id notes nothing.
 
+The account a link belongs to is the one that paired the tablet through it, or the one whose **Connect** or Tailscale
+link made it, until it is confirmed; a **Connect** to a linked tablet changes only its address, and the link stays its
+account's. For a link kept from before, it is the account its patches were installed for, else the one that pressed
+**Add**.
+
 It keeps 90 days, and at most the newest 1000 events, per tablet. `limit` is at most 200, and `before` an RFC 3339
 time. A title or a cause keeps at most 300 characters. No address, key or token is written into it. **Unlink**
 keeps the timeline, with the unlink in it, as the tablet's record; forgetting the link here takes it away.
