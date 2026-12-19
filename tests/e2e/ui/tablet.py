@@ -42,6 +42,7 @@ page.locator(".device-row").first.wait_for(timeout=15000)
 check(True, "devices page lists the paired client")
 first_row = page.locator(".device-row").first
 check(first_row.locator(".k-status").count() == 1 and first_row.locator(".k-chev").count() == 1, "each device is one row: what it is, its state and a chevron")
+check(page.locator(".device-row .s").count() == 0 and page.locator(".device-row .ri").count() == 0, "a row is its name and its one status mark: no version, state line or last seen")
 check(page.get_by_role("button", name="Unpair").count() == 0 and page.get_by_role("button", name="Link").count() == 0, "the list itself has no actions")
 check(page.locator("[title]").count() == 0, "no browser tooltips on Devices")
 labels = [t.strip() for t in page.locator(".devices-page .k-label").all_inner_texts()]
@@ -193,17 +194,35 @@ check(len(sent) == 2 and len(probes) == 1, "a second try sends the password agai
 page.unroute("**/link")
 dialog.get_by_role("button", name="Cancel").click()
 page.unroute("**/probe")
-# Tailscale: no password; an approval its rules ask for is shown as a link to open, not followed
-approval = {"error": "Tailscale wants you to approve this once", "approve": "https://login.tailscale.com/a/CHANGE_ME", "reach": "error"}
-page.route("**/tailscale", lambda route: route.fulfill(status=400, content_type="application/json", body=json.dumps(approval)))
+# Tailscale: no password. An approval its rules ask for is an expected step, not an error: a calm box with its link
+# (a new tab) and Copy, and the dialog asks the server how it goes, pressing nothing again
+ts = {"post": (202, {"waiting": True, "approve": "https://login.tailscale.com/a/CHANGE_ME"}), "get": (200, {"waiting": True, "approve": "https://login.tailscale.com/a/CHANGE_ME"})}
+ts_calls = []
+def ts_route(route):
+    ts_calls.append(route.request.method)
+    code, body = ts["post" if route.request.method == "POST" else "get"]
+    route.fulfill(status=code, content_type="application/json", body=json.dumps(body))
+page.route("**/tailscale", ts_route)
 page.get_by_role("button", name="Link").click()
 dialog.get_by_role("button", name="Tailscale").click()
 dialog.get_by_label("Tailscale name or address").fill("remarkable")
 dialog.get_by_role("button", name="Link", exact=True).click()
+box = dialog.locator(".tailscale-approve")
+box.wait_for(timeout=5000)
+shown = box.locator("a")
+check(dialog.locator("input[type=password]").count() == 0 and shown.get_attribute("href") == "https://login.tailscale.com/a/CHANGE_ME" and shown.get_attribute("target") == "_blank"
+      and "Approve it in Tailscale, once" in box.inner_text() and box.get_by_role("button", name="Copy").count() == 1 and dialog.get_by_role("alert").count() == 0,
+      "Tailscale asks for no password, and its approval is a calm box with its link and Copy, not an error")
+page.wait_for_timeout(4500)
+check(ts_calls.count("POST") == 1 and ts_calls.count("GET") >= 1, "the dialog waits, asking the server how it goes: %s" % ts_calls)
+# a link that is not Tailscale's own login page is shown as text, never as a link
+ts["get"] = (200, {"waiting": True, "approve": "https://example.com/a/CHANGE_ME"})
+box.locator("code", has_text="https://example.com/a/CHANGE_ME").wait_for(timeout=5000)
+check(box.locator("a").count() == 0, "an approval link that is not Tailscale's login page is plain text")
+# the approval never came: the box goes, and the dialog says why
+ts["get"] = (400, {"error": "The approval in Tailscale did not come in time, so nothing was written: try again", "reach": "error"})
 dialog.get_by_role("alert").wait_for(timeout=5000)
-shown = dialog.get_by_role("alert").locator("a")
-check(dialog.locator("input[type=password]").count() == 0 and shown.get_attribute("href") == approval["approve"] and shown.get_attribute("target") == "_blank"
-      and "approve this once" in dialog.get_by_role("alert").inner_text(), "Tailscale asks for no password and shows its approval as a link")
+check(dialog.locator(".tailscale-approve").count() == 0 and "did not come in time" in dialog.get_by_role("alert").inner_text(), "an approval that never came ends with why, and the box goes")
 dialog.get_by_role("button", name="Cancel").click()
 page.unroute("**/tailscale")
 links = page.evaluate("async () => (await (await fetch('/ui/api/tablets')).json()).links")
@@ -253,8 +272,9 @@ page.route("**/ui/api/tablets/*/check*", lambda r: (reads.append(1), r.fulfill(s
 # an update waits: a quiet dot on the tablet's row in the list, and the link's row on its page says it in one line
 mine.update({"current": False, "updates": 2, "pieces": {"dispatcher": {"state": "update", "installed": "15", "pinned": "16"}, "patches": {"state": "changed", "pinned": "66f8b58b"}, "tripletap": {"state": "none", "pinned": "v1.1.1"}}})
 page.goto(base + "/devices")
-page.locator(".device-row .update-dot").first.wait_for(timeout=15000)
-check(page.locator(".device-row .update-dot").count() == 1 and page.locator(".update-dot").first.get_attribute("aria-label") == "2 updates available", "the tablet's row in Devices has one quiet dot for its updates")
+page.locator(".device-row").first.wait_for(timeout=15000)
+page.wait_for_timeout(500)
+check(page.locator(".device-row .update-dot").count() == 0 and page.locator(".device-row .s").count() == 0, "the list shows only each row's status mark, not its updates: they are on the tablet's page")
 page.goto(base + "/devices/" + device)
 page.get_by_text("15 to 16.").wait_for(timeout=15000)
 page.wait_for_timeout(500)
@@ -1421,9 +1441,12 @@ addp.get_by_text("Check its key").click()
 addp.get_by_label("Tablet's key").fill("SHA256:SOMETHING_ELSE")
 addp.get_by_role("button", name="Add the tablet").click()
 asked = page.locator("dialog[open]").inner_text()
-check("Add the tablet?" in asked and "It restarts its app once. About 2 minutes. Nothing on it is deleted." in asked and "192.0.2.10" in asked, "Add asks once and says what the tablet will do: %s" % asked)
+check("Add the tablet?" in asked and "It restarts its app once. Nothing on it is deleted." in asked and "192.0.2.10" in asked and "minutes" not in asked, "Add asks once and says what the tablet will do: %s" % asked)
+check("minutes" not in addp.inner_text(), "Add a tablet says no time it takes")
 page.locator("dialog[open]").get_by_role("button", name="Add the tablet").click()
 page.locator(".add-tablet .k-result.failed").wait_for(timeout=10000)
+step3 = addp.locator(".add-steps > li").nth(2).locator(".k-group").bounding_box()["width"]
+check(addp.locator(".k-result.failed").bounding_box()["width"] >= 0.9 * step3, "a failure in Add takes the row's whole width, so its words wrap inside the box")
 check("Another key answered at 192.0.2.10" in addp.locator(".k-result.failed").inner_text() and calls == ["add", "probe"], "another key at the address stops it before the password is sent: %s" % calls)
 addp.get_by_label("Tablet's key").fill("")
 addp.locator(".k-result.failed").get_by_role("button", name="Try again").click()
@@ -1444,6 +1467,25 @@ addp.locator(".add-steps").wait_for(timeout=15000)
 wide = page.evaluate("() => [document.documentElement.scrollWidth, ...[...document.querySelectorAll('.add-tablet .k-row, .add-tablet .field')].map((r) => Math.ceil(r.getBoundingClientRect().right))].filter((w) => w > 375)")
 check(wide == [], "at 375 px Add a tablet fits the screen: %s" % wide)
 page.set_viewport_size({"width": 1280, "height": 800})
+# over Tailscale, an approval its rules ask for is a step of Add: a calm box under its name with the link and Copy,
+# the progress across the row says it waits for it, and Add goes on by itself once approved
+ts_add = {"body": {"waiting": True, "approve": "https://login.tailscale.com/a/CHANGE_ME"}}
+page.route("**/tablets/new-add/tailscale", lambda r: r.fulfill(status=202 if r.request.method == "POST" else 200, content_type="application/json", body=json.dumps(ts_add["body"])))
+addp.get_by_role("button", name="Tailscale").click()
+addp.get_by_label("Its Tailscale name").fill("paper-pro-move")
+addp.get_by_role("button", name="Add the tablet").click()
+page.locator("dialog[open]").get_by_role("button", name="Add the tablet").click()
+box = addp.locator(".add-steps > li").nth(1).locator(".tailscale-approve")
+box.wait_for(timeout=10000)
+check(box.locator("a").get_attribute("href") == "https://login.tailscale.com/a/CHANGE_ME" and box.locator("a").get_attribute("target") == "_blank" and box.get_by_role("button", name="Copy").count() == 1
+      and addp.locator(".k-result.failed").count() == 0, "Add over Tailscale shows the approval under the name, with its link and Copy, and no error")
+addp.get_by_text("Waiting for your approval in Tailscale").first.wait_for(timeout=5000)
+step3 = addp.locator(".add-steps > li").nth(2).locator(".k-group").bounding_box()["width"]
+check(addp.locator(".k-progress").bounding_box()["width"] >= 0.9 * step3, "Add's progress takes the row's whole width")
+ts_add["body"] = {"linked": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "fingerprint": "", "tested": True}
+addp.locator(".k-result", has_text="is paired").wait_for(timeout=15000)
+check(box.count() == 0, "once approved, Add goes on by itself and the box goes")
+page.unroute("**/tablets/new-add/tailscale")
 for r in ["**/ui/api/tablets", "**/tablets/new-add/probe", "**/tablets/new-add/link", "**/tablets/new-add/actions/pair"]:
     page.unroute(r)
 page.goto(base + "/settings/devices")
