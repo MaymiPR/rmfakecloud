@@ -3,6 +3,8 @@
 - The top bar never scrolls sideways: when what it holds does not fit, as in a half-screen window with an update to
   tell, it steps down until it does, first without the account name and with the update as its dot, then with the
   four places in the bar at the bottom, as on a phone.
+- A long name, error, address or path from the server no longer makes a page wider than the window: it wraps,
+  and code and tables scroll inside their own box.
 - Copy works over plain http at the server's address, where the browser has no clipboard API.
 
 ### Improved

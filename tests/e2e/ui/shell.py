@@ -268,3 +268,20 @@ check([t.split("\n")[0].strip() for t in places][:4] == ["Tablet", "Documents", 
       "at 900 px the four places are all on screen and the update is still there, by its name: %s" % places)
 page.set_viewport_size({"width": 1280, "height": 800})
 page.unroute("**/ui/api/admin/updates")
+# text from the server never widens a page: a 200-character word in every name, line and value still leaves no page
+# scrolling sideways, on a phone or in a half-screen window (code and tables scroll inside their own box)
+long_text = """() => { const w = document.createTreeWalker(document.querySelector('main'), NodeFilter.SHOW_TEXT); const ns = [];
+  while (w.nextNode()) if (w.currentNode.textContent.trim() && !w.currentNode.parentElement.closest('button, .btn, .k-chip, nav, label, option, th, select, [role=tab], .k-label, .lead, td.num, td.tight')) ns.push(w.currentNode);
+  for (const n of ns) n.textContent += ' ' + 'W'.repeat(200);
+  const m = document.querySelector('main'); return m.scrollWidth - m.clientWidth; }"""
+long_wide = {}
+for long_path in ("/settings/users", "/settings/server", "/connections", "/documents", "/glance"):
+    for w in (390, 800):
+        page.set_viewport_size({"width": w, "height": 700})
+        page.goto(base + long_path)
+        page.wait_for_timeout(1200)
+        wide = page.evaluate(long_text)
+        if wide > 0:
+            long_wide["%s at %d" % (long_path, w)] = wide
+check(long_wide == {}, "a 200-character word from the server makes no page scroll sideways: %s" % long_wide)
+page.set_viewport_size({"width": 1280, "height": 800})
