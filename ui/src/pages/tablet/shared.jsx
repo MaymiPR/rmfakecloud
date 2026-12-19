@@ -7,7 +7,7 @@ import { ago } from "../../ui/time";
 // its state and its own Install, Update, Repair or Remove, on the tablet's page. Vellum's packages are the package
 // manager's. `client`: the piece's config.qml, which Repair writes again; `remove`: the action that takes it off.
 export const OPTIONAL = [
-  { field: "tripletap", name: "Triple-tap", action: "install-tripletap", desc: "Brings the mods back after a restart: press the power button three times.", rust: "xovi-tripletap repair" },
+  { field: "tripletap", name: "Triple-tap", action: "install-tripletap", remove: "remove-tripletap", desc: "Brings the mods back after a restart: press the power button three times.", rust: true },
   { field: "obsidian", name: "Send to vault", action: "install-obsidian", client: "rmobsidian", desc: "The Obsidian entry in a document's menu. Needs the Obsidian connection.", tried: true },
   { field: "paprika", name: "rmPaprika app", action: "install-paprika", client: "rmpaprika", desc: "Recipes, pantry and groceries from Paprika. Needs the Paprika connection.", tried: true },
   { field: "converter", name: "Convert", action: "install-converter", remove: "remove-converter", desc: "Turns a PDF into a notebook, and back, from a document's More menu.", tried: true },
@@ -93,8 +93,8 @@ export function updatesOf(link) {
 }
 
 // A piece the owner's Rust tool does on the tablet: shown at its own version, never replaced with the original from
-// here; after an OS update its own repair command puts its system files back.
-export const rustTool = (piece, repair) => !piece?.tool ? "" : `By ${piece.tool}.${piece.repair ? ` A software update took its system files: run ${repair} on the tablet.` : ""}`;
+// here. Its Update runs the tool's own repair after an OS update took its system files, or installs the pinned build.
+export const rustTool = (piece) => !piece?.tool ? "" : `By ${piece.tool}.`;
 
 export const asSummary = (rows) => rows.map((r) => [r.tone, r.word, r.name, r.brief]);
 
@@ -141,7 +141,7 @@ export function tabletView(link, state) {
     return cfg && cfg[0] === "bad" ? [cfg[0], cfg[1], p.name] : [...pieceMark(pieces[p.field]), p.name];
   });
   // Update all: the installed pieces with an update, never one that is not installed
-  const updatable = offered.filter((p) => pieces[p.field]?.state === "update" && !pieces[p.field].tool);
+  const updatable = offered.filter((p) => pieces[p.field]?.state === "update");
   const ifaceRows = [...asSummary(iface), ...optionalMarks];
   return { sync, configs, patchesBroken, cloud, iface, ifaceFine, os, updates, pieces, offered, optionalMarks, updatable, ifaceRows };
 }

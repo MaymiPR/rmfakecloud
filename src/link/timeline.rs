@@ -74,9 +74,10 @@ pub fn of_action(action: &str, result: &Result<serde_json::Value, LinkError>) ->
     let (kind, done, doing, cause) = match action {
         "install-patches" => ("install", "Patches installed", "Installing the patches", "You installed the cloud patches. They load when the interface restarts."),
         "restart" => ("restart", "Interface restarted", "Restarting the interface", "You restarted it from this page."),
-        "pair" => ("link", "Paired with this server", "Pairing", "You paired the tablet; the cloud proxy's installer restarted the interface."),
-        "reapply" => ("install", "Cloud connection set up again", "Re-applying the cloud connection", "You re-applied the cloud proxy; its installer restarted the interface."),
-        "install-tripletap" => ("install", "Triple-tap installed", "Installing triple-tap", "You installed it; the interface restarted to load it."),
+        "pair" => ("link", "Paired with this server", "Pairing", "You paired the tablet; the interface restarted with the cloud proxy and the patches."),
+        "reapply" => ("install", "Cloud connection set up again", "Re-applying the cloud connection", "You re-applied the cloud proxy; it restarted the interface when its settings changed."),
+        "install-tripletap" => ("install", "Triple-tap installed", "Installing triple-tap", "You installed it; it works at once, the interface kept running."),
+        "remove-tripletap" => ("remove", "Triple-tap removed", "Removing triple-tap", "You removed it; the interface kept running."),
         "install-obsidian" => ("install", "rmObsidian installed", "Installing rmObsidian", "You installed it, with a new token for it."),
         "install-paprika" => ("install", "rmPaprika installed", "Installing rmPaprika", "You installed it, with a new token for it."),
         "updates-off" => ("update", "Automatic updates off", "Turning automatic updates off", "You turned them off; the tablet updates only when you say."),
