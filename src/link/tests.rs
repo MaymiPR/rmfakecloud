@@ -5393,8 +5393,7 @@ async fn a_hold_keeps_a_tablet_awake_until_it_ends_apart_from_the_switch() {
     assert!(!links.hold_awake("not-linked", ACCOUNT, HOLDER, now() + 60));
     assert_eq!(links.held_until("not-linked"), 0);
     assert!(!links.hold_awake(DEVICE, ACCOUNT, HOLDER, now() + 60), "a link for no account is held by none");
-    // the link's account as link_of reads it: the one it paired for first, so a tablet with no Home cloud account set
-    // up (no cloud_uid) is held too, and an older cloud_uid naming someone else does not win over it
+    // whose the link is, as link_of answers: a tablet with no Home cloud account set up (no cloud_uid) is held too
     let mut info = links.info(DEVICE).unwrap();
     info.account = ACCOUNT.into();
     info.cloud_uid = "someone".into();
