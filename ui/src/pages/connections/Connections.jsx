@@ -8,9 +8,9 @@ import Icon from "../../ui/Icon";
 import { Action } from "../../ui/action";
 import { toast, reason } from "../../ui/toast";
 import { useAuthState } from "../../common/useAuthContext";
-import { Button, Check, Empty, ErrorBox, Fold, Group, LinkButton, Loading, Notice, PageHead, Row, Status, Tag } from "../../ui/kit";
+import { Check, Empty, ErrorBox, Fold, Group, LinkButton, Loading, Notice, PageHead, Row, Status, Tag } from "../../ui/kit";
 import { modsState, obsidianState, paprikaState } from "./integrationStates";
-import "./connections.css";
+import { Back, Copy, Field, Step, Steps } from "./parts";
 
 // The kinds, in the order Add a connection offers them: icon, name, one line, and for the ones set up once per account
 // the page they open.
@@ -90,26 +90,6 @@ function nasStatus(check, checking) {
   if (!check) return <Status>Not checked yet</Status>;
   return check.ok ? <Status mood="ok">Works</Status> : <Status mood="bad">Can not connect</Status>;
 }
-
-function Back({ to = "/connections", children = "Connections" }) {
-  return <Link className="cn-back" to={to}><Icon name="left" />{children}</Link>;
-}
-
-// A field: label above, help below.
-function Field({ label, help, children }) {
-  return <label className="field"><span>{label}</span>{children}{help && <small>{help}</small>}</label>;
-}
-
-function Copy({ text, label = "Copy" }) {
-  const copy = () => navigator.clipboard.writeText(text)
-    .then(() => toast.success("Copied"))
-    .catch(() => toast.error("The browser did not allow copying. Select the text and copy it instead."));
-  return <Button small onClick={copy}>{label}</Button>;
-}
-
-// The numbered steps of a setup page.
-const Steps = ({ children }) => <ol className="cn-steps">{children}</ol>;
-const Step = ({ title, children }) => <li><h3>{title}</h3>{children}</li>;
 
 // The form of a connection's fields, as typed; `set` takes an input's change.
 function useForm(initial) {
@@ -267,13 +247,13 @@ function List() {
 
   const add = <LinkButton to="/connections/add" variant="primary" icon="plus">Add a connection</LinkButton>;
   const head = <PageHead title="Connections" lead="What your tablets can reach: notes, recipes and files.">{add}</PageHead>;
-  if (failed) return <div className="page narrow">{head}<ErrorBox what="your connections" why={`${failed}. Your connections are safe.`} onRetry={load} /></div>;
-  if (!list) return <div className="page narrow">{head}<Loading rows={3} label="Loading your connections" /></div>;
+  if (failed) return <div className="page narrow cn-page">{head}<ErrorBox what="your connections" why={`${failed}. Your connections are safe.`} onRetry={load} /></div>;
+  if (!list) return <div className="page narrow cn-page">{head}<Loading rows={3} label="Loading your connections" /></div>;
   const own = list.filter((i) => i.Provider !== "obsidianfiles");
   const none = own.length === 0 && !obsidian?.connected && !paprika?.connected && !mods?.added;
   const updates = (n) => (n > 0 ? <Tag kind="accent">{n === 1 ? "Update" : `${n} updates`}</Tag> : null);
   return (
-    <div className="page narrow">
+    <div className="page narrow cn-page">
       {head}
       {none ? (
         <Group>
@@ -330,7 +310,7 @@ function AddKinds() {
   }, [admin]);
   const kinds = KINDS.filter((k) => (!k.admin || admin) && !taken[k.id]);
   return (
-    <div className="page narrow">
+    <div className="page narrow cn-page">
       <Back />
       <PageHead title="What do you want on the tablet?" lead="Pick one. Each takes a minute or two." />
       <div className="cn-kinds">
@@ -399,7 +379,7 @@ function Setup() {
     if (cloud) apiService.oauthProviders().then((r) => setReady(r.providers || {})).catch(() => setReady({}));
   }, [cloud]);
   const page = (title, lead, body) => (
-    <div className="page narrow">
+    <div className="page narrow cn-page">
       <Back to="/connections/add">Add a connection</Back>
       <PageHead title={title} lead={lead} />
       {body}
@@ -538,10 +518,10 @@ function Item() {
   useEffect(() => {
     if (item && item.Provider === "smb") apiService.smbCheck(item.ID).then(setCheck).catch((e) => setCheck({ ok: false, message: reason(e) }));
   }, [item]);
-  if (failed) return <div className="page narrow"><Back /><ErrorBox what="this connection" why={`${failed}. It is safe.`} onRetry={load} /></div>;
-  if (item === undefined) return <div className="page narrow"><Back /><Loading rows={3} /></div>;
+  if (failed) return <div className="page narrow cn-page"><Back /><ErrorBox what="this connection" why={`${failed}. It is safe.`} onRetry={load} /></div>;
+  if (item === undefined) return <div className="page narrow cn-page"><Back /><Loading rows={3} /></div>;
   if (item === null) {
-    return <div className="page narrow"><Back /><Group><Empty icon="plug" title="This connection is gone" action={<LinkButton to="/connections">See your connections</LinkButton>}>It was removed, or belongs to another account.</Empty></Group></div>;
+    return <div className="page narrow cn-page"><Back /><Group><Empty icon="plug" title="This connection is gone" action={<LinkButton to="/connections">See your connections</LinkButton>}>It was removed, or belongs to another account.</Empty></Group></div>;
   }
   return <ItemPage key={item.ID} item={item} check={check} onSaved={load} history={history} />;
 }
@@ -552,7 +532,7 @@ function ItemPage({ item, check, onSaved, history }) {
   const { form, set, put, edits } = useForm(blank(item));
   const plain = { failed: (e) => reason(e) };
   return (
-    <div className="page narrow">
+    <div className="page narrow cn-page">
       <Back />
       <PageHead title={item.Name} lead={`${k.name}, in the tablet's menu.`} />
       {item.Provider === "smb" && check && !check.ok && (

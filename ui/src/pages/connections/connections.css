@@ -5,6 +5,8 @@
 .cn-back:hover { color: var(--c-text); }
 .cn-back svg { width: 16px; height: 16px; }
 
+.cn-h2 { font-size: var(--fs-lg); margin: var(--s-8) 0 var(--s-3); }
+
 .cn-foot { margin-top: var(--s-3); font-size: var(--fs-sm); color: var(--c-faint); }
 .cn-reason { color: var(--c-bad); }
 
@@ -43,3 +45,15 @@
 .cn-form { background: var(--c-surface); border: 1px solid var(--c-line); border-radius: var(--r-md); padding: var(--s-5) var(--s-4) var(--s-4); margin: var(--s-3) 0; }
 .cn-buttons { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: flex-start; }
 .cn-buttons > .k-progress, .cn-buttons > .k-result { flex: 1 1 100%; }
+
+/* the app shell's own .main (styles.css: full height, its own scroll, 72 px at the bottom on a phone) also matches the
+   text column of a kit row: undo it there until the two names part */
+.cn-page .k-row .main, .cn-page .k-fold .main { height: auto; overflow: visible; padding-bottom: 0; display: block; }
+
+/* on a phone the kit puts a row's value and buttons on lines of their own (flex-basis 100%), but its row does not wrap
+   yet, which squeezes the text: wrap it on these pages until the kit does */
+@media (max-width: 700px) {
+  .cn-page .k-row { flex-wrap: wrap; align-content: flex-start; row-gap: var(--s-2); }
+  .cn-page .k-row > .main { flex: 1 1 220px; }
+  .cn-page .k-row.keep { flex-wrap: nowrap; }
+}
