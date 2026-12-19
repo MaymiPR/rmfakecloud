@@ -44,7 +44,7 @@ pub const TRIPLETAP: &str = "homecloud-tripletap";
 pub const ITEMS: &[Item] = &[
     Item {
         name: "homecloud-pages",
-        title: "Home cloud page and pairing",
+        title: "Home cloud patches",
         why: "The Home cloud page in the tablet's settings, and pairing without typing the code.",
         piece: "patches",
         install: "install-patches",
