@@ -334,6 +334,11 @@ mine["pieces"] = original
 # each extra's settings on the tablet, checked against the token the server keeps: Repair is on that extra's own row,
 # offered only when its token is refused
 mine["configs"] = {"homecloud": {"state": "ok"}, "rmobsidian": {"state": "ok"}, "rmpaprika": {"state": "refused"}}
+# from here on the tablet can take a change now, unless a step says otherwise: an action that the server's queue could
+# run then runs on the press, as these steps test (the real server finds no tablet to ask)
+def ready_now():
+    page.route("**/ui/api/tablets/*/readiness", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"reachable": True, "lastSeen": None, "battery": None, "restarts": {"count": 0, "windowMin": 10, "nextOkAt": None}, "busy": None, "goodTime": True, "reason": "Now is a good time."})))
+ready_now()
 mine["pieces"].update({"obsidian": {"state": "current", "installed": "1a2b3c4d", "pinned": "1a2b3c4d"}, "paprika": {"state": "current", "installed": "0.4.0", "pinned": "0.4.0"}})
 tab = folder("Tools")
 page.get_by_text("The tablet's token no longer works.").wait_for(timeout=15000)
@@ -418,6 +423,7 @@ for extra, mood, words in ready_cases:
     check(hint_line.get_attribute("data-mood") == mood and all(w in said for w in words) and hint_line.get_attribute("title") == {**ready_base, **extra}["reason"],
           "the tablet's head says whether now is a good time (%s): %s" % (mood, said))
     page.unroute("**/ui/api/tablets/*/readiness")
+    ready_now()
 page.reload()
 mine.update({"version": "3.29.1.0", "fits": True, "tested": True, "anyway": False, "templatesStale": False, "templatesFetched": True})
 mine.pop("tries")
@@ -525,6 +531,7 @@ check(waits[-1] == ("POST", device + "/queue", {"action": "vellum-uninstall-all"
       "ticked, it queues Vellum and its mods: %s" % waits[-1:])
 page.unroute("**/ui/api/tablets/*/queue**")
 page.unroute("**/ui/api/tablets/*/readiness")
+ready_now()
 page.reload()
 tab = folder("Tools")
 # Restart its app: asked first, since every start counts against the tablet's limit
