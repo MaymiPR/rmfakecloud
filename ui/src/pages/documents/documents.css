@@ -8,14 +8,11 @@
 /* above the list: Select all with the count, and the order */
 .docs-tools { display: flex; align-items: center; gap: var(--s-3); flex-wrap: wrap; margin-bottom: var(--s-2); }
 .docs-all { display: flex; align-items: center; gap: var(--s-2); flex: 1; min-width: 0; color: var(--c-muted); font-size: var(--fs-sm); }
-/* the list: kit rows, a document's icon a sheet of paper, a folder's the kit's own */
+/* the list: kit rows, a document on the kit's paper thumb, a folder on its folder thumb */
 .docs-list { overflow: visible; }
 .docs-list .doc-row:hover { background: var(--c-hover); }
 .docs-list .doc-row.picked { background: var(--c-accent-soft); }
 .docs-list .doc-row.drop-target { background: var(--c-accent-soft); box-shadow: inset 0 0 0 2px var(--c-accent); }
-.docs-list .doc-row .ri { width: 36px; flex: none; }
-.docs-list .doc-row.is-folder .ri { height: 36px; }
-.docs-list .doc-row:not(.is-folder) .ri { height: 44px; border-radius: 4px; background: var(--c-paper); color: var(--c-muted); }
 .docs-list .doc-row .t { min-width: 0; }
 .docs-list .doc-row .name-cell { display: block; color: var(--c-text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .docs-list .doc-row .name-cell span { white-space: inherit; }
