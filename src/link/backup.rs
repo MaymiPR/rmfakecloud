@@ -594,13 +594,11 @@ impl Links {
             return Err(LinkError::NotLinked);
         }
         // held from here until the task ends, whatever way: a press made meanwhile is refused at once
-        if !self.busy.lock().unwrap().insert(device.to_string()) {
-            return Err(LinkError::Busy);
-        }
+        self.take(device, if restore.is_some() { "a put back" } else { "a backup" })?;
         struct Owned(Arc<Links>, String);
         impl Drop for Owned {
             fn drop(&mut self) {
-                self.0.busy.lock().unwrap().remove(&self.1);
+                self.0.give_back(&self.1);
             }
         }
         let held = Owned(self.clone(), device.to_string());
@@ -761,7 +759,7 @@ impl Links {
 
     /// The folders of documents put backs replaced, kept on the tablet until they are 30 days old.
     pub async fn replaced_list(&self, device: &str) -> Result<Value, LinkError> {
-        let _held = self.hold(device)?;
+        let _held = self.hold_as(device, "a read of the replaced folders")?;
         let mut conn = self.backup_conn(device).await?;
         let out = async {
             if status(&mut conn).await?.1 < REPLACED_DISPATCHER {
@@ -781,7 +779,7 @@ impl Links {
     /// A put back that was cut off (a battery gone flat, a dropped link), finished: the rest of its documents
     /// swapped in, with the interface stopped for it.
     pub async fn swap_finish(&self, device: &str) -> Result<(), LinkError> {
-        let _held = self.hold(device)?;
+        let _held = self.hold_after_reads(device, "finishing a put back").await?;
         let mut conn = self.backup_conn(device).await?;
         let out = async {
             if status(&mut conn).await?.1 < SWAP_FINISH_DISPATCHER {
@@ -806,7 +804,7 @@ impl Links {
         if !replaced_name(name) {
             return Err(LinkError::Refused("not a folder of replaced documents".into()));
         }
-        let _held = self.hold(device)?;
+        let _held = self.hold_after_reads(device, "taking documents back").await?;
         let mut conn = self.backup_conn(device).await?;
         let out = async {
             let info = self.info(device).ok_or(LinkError::NotLinked)?;
