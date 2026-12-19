@@ -2,7 +2,7 @@
 // Components). Nothing here reaches the server.
 import { useState } from "react";
 import {
-  Away, Button, Check, Chips, Empty, ErrorBox, Facts, Field, Fold, Group, Kinds, Label, Loading, Notice, PageHead, Plan, Progress, Result,
+  Away, Button, Check, Chips, Empty, ErrorBox, Facts, Field, Fold, Folds, Group, Kinds, Label, Loading, Notice, PageHead, Plan, Progress, Result,
   Row, Select, SelectionBar, SetupSteps, Split, Star, Status, Switch, Tag, Tile, Tiles, Timeline,
 } from "../ui/kit";
 import { Action } from "../ui/action";
@@ -60,6 +60,25 @@ export default function Design() {
         <Row title="Keep" sub="Older backups go first."><Select value={keep} label="Keep" onChange={setKeep} options={[{ value: "5", label: "The last 5" }, { value: "10", label: "The last 10" }, { value: "30", label: "The last 30" }]} /></Row>
         <Fold title="Other versions" sub="3 you can install"><p className="muted">Inside the fold.</p></Fold>
       </Group>
+
+      <Label>Groups that open one at a time</Label>
+      <div data-folds>
+        <Folds items={[
+          { id: "design-link", icon: "cloud", title: "Link to this server", sub: "Syncing, proxy running", children: (
+            <Row icon="cloud" title="Syncing" sub="Active 7 hours ago" meta={<Status mood="ok">Active</Status>}><Button small>Sync now</Button></Row>
+          ) },
+          { id: "design-extras", icon: "box", title: "Extras from this server", sub: "3 added, 1 to update", mood: "warn", word: "Needs you", children: (
+            <>
+              <Row icon="power" title="Triple-tap" sub="Opens what you pick with three taps." meta={<Status mood="warn">Update</Status>}><Button small>Update</Button></Row>
+              <Row icon="rmobsidian" title="Send to vault" sub="Puts a page in your Obsidian vault." meta={<Status mood="ok">Installed</Status>}><Button small variant="quiet">Remove</Button></Row>
+              <Row icon="rmpaprika" title="rMPaprika app" sub="Your pantry and lists on the tablet."><Button small>Install</Button></Row>
+            </>
+          ) },
+          { id: "design-off", icon: "wrench", title: "When something is off", sub: "Nothing needs you", children: (
+            <Row title="Restart its app" sub="The first thing to try."><Button small>Restart</Button></Row>
+          ) },
+        ]} />
+      </div>
 
       <Label>Tiles</Label>
       <Tiles>

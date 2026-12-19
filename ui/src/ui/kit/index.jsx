@@ -1,6 +1,6 @@
 // The component set of docs/design/spec.html (Components): one of each, with its states. Pages build from these
 // instead of their own markup, so every page looks and behaves alike. The rules for when to use each are in the spec.
-import { Fragment, useId } from "react";
+import { Fragment, useId, useState } from "react";
 import { Link } from "react-router-dom";
 import Icon from "../Icon";
 import Brand, { isBrand } from "../Brand";
@@ -88,6 +88,33 @@ export function Fold({ icon, title, sub, meta, open, children }) {
       </summary>
       <div className={cx("k-inside", !icon && "flush")}>{children}</div>
     </details>
+  );
+}
+
+// Groups that open one at a time, as a tablet's Tools has them: each closed group is one row that says its state in a
+// few words; the group that needs the person opens by itself, and so does the one the address names (#its-id). Each
+// item: { id, icon, title, sub, mood, word, children }, its children the group's rows. A closed group's rows stay
+// mounted, so a dialog or a run in progress inside it is kept.
+export function Folds({ items, open: shown, onOpen }) {
+  const needs = items.find((i) => i.mood === "warn" || i.mood === "bad");
+  const named = typeof window !== "undefined" ? items.find((i) => `#${i.id}` === window.location.hash) : null;
+  const [own, setOwn] = useState(() => (named || needs || {}).id || null);
+  const open = shown !== undefined ? shown : own;
+  const pick = (id) => { const next = open === id ? null : id; setOwn(next); onOpen?.(next); };
+  return (
+    <div className="k-folds">
+      {items.map((i) => (
+        <section key={i.id} id={i.id} className={cx("k-group k-foldg", open === i.id && "open")}>
+          <button type="button" className="k-row k-foldg-head" aria-expanded={open === i.id} aria-controls={`${i.id}-rows`} onClick={() => pick(i.id)}>
+            {i.icon && <RowIcon name={i.icon} />}
+            <div className="main"><div className="t">{i.title}</div>{i.sub && <div className="s">{i.sub}</div>}</div>
+            <div className="m">{i.word ? <Status mood={i.mood}>{i.word}</Status> : null}</div>
+            <span className="k-chev"><Icon name="chev" /></span>
+          </button>
+          <div className="k-foldg-rows" id={`${i.id}-rows`} hidden={open !== i.id}>{i.children}</div>
+        </section>
+      ))}
+    </div>
   );
 }
 

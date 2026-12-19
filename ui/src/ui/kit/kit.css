@@ -246,3 +246,10 @@ textarea.k-input { height: auto; min-height: 80px; padding: 10px 12px; resize: v
 .k-row .ri.brand, .k-kind .ri.brand { background: none; overflow: hidden; }
 .k-row .ri.brand svg, .k-kind .ri.brand svg, .k-empty .big.brand svg { display: block; }
 .k-empty .big.brand { background: none; }
+
+/* Folds: groups that open one at a time. The head is a row in bold; its state and chevron share the rows' columns */
+.k-foldg + .k-foldg { margin-top: var(--s-3); }
+.k-foldg-head .t { font-weight: var(--fw-strong); }
+.k-foldg-head .k-chev { transform: rotate(90deg); transition: transform var(--t-med) var(--ease); }
+.k-foldg.open > .k-foldg-head .k-chev { transform: rotate(-90deg); }
+.k-foldg-rows > * + * { border-top: 1px solid var(--c-line); }

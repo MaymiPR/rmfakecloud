@@ -6,12 +6,27 @@
 page.goto(base + "/design")
 page.wait_for_selector("h1:has-text('Components')", timeout=15000)
 check(page.locator(".k-tile").count() == 4, "the component page shows the four tiles")
+# groups that open one at a time: the one that needs you is open, a press opens another and closes it, a second press
+# closes that one; a closed group's state stays on its one line; the projects' own icons stand in a row's tile
+folds = page.locator("[data-folds]")
+expanded = lambda: [h.get_attribute("aria-expanded") for h in folds.locator(".k-foldg-head").all()]
+check(expanded() == ["false", "true", "false"] and folds.locator(".k-foldg.open .k-foldg-head .k-status").inner_text() == "Needs you",
+      "the group that needs you opens by itself and says so: %s" % expanded())
+folds.locator(".k-foldg-head", has_text="Link to this server").click()
+check(expanded() == ["true", "false", "false"] and folds.get_by_text("Sync now").is_visible() and not folds.get_by_text("Triple-tap").is_visible(),
+      "opening a group closes the other: %s" % expanded())
+folds.locator(".k-foldg-head", has_text="Link to this server").click()
+check(expanded() == ["false", "false", "false"], "a second press closes it")
+folds.locator(".k-foldg-head", has_text="Extras").click()
+st = page.evaluate("() => [...new Set([...document.querySelectorAll('[data-folds] .k-foldg.open .k-row > .m')].map((e) => Math.round(e.getBoundingClientRect().right)))]")
+check(len(st) == 1 and folds.locator("svg[data-brand=rmobsidian]").count() == 1, "a group's head and rows share one state column: %s" % st)
 # on a phone the shell's own rules stay on the shell: no class of the page around it reaches inside a kit row
 page.set_viewport_size({"width": 375, "height": 812})
 leaks = page.evaluate("""() => [...document.querySelectorAll('.k-row .main, .k-result .main, .k-notice .main')].map((e) => getComputedStyle(e))
     .filter((c) => c.paddingBottom !== '0px' || c.overflowY !== 'visible').length""")
 check(leaks == 0 and page.locator(".k-row .main").count() > 0, "at 375 px no shell rule reaches inside the kit's rows: %d leak" % leaks)
-narrow = page.evaluate("() => [...document.querySelectorAll('.k-row:not(.keep) > .main')].filter((e) => e.offsetParent && e.getBoundingClientRect().width < 200).length")
+# (a row with a state or a chevron keeps them on its first line, at the right edge, as in the prototype)
+narrow = page.evaluate("() => [...document.querySelectorAll('.k-row:not(.keep):not(:has(> .m)):not(:has(> .k-chev)) > .main')].filter((e) => e.offsetParent && e.getBoundingClientRect().width < 200).length")
 check(narrow == 0, "at 375 px a row's text keeps the row's width, and its value or buttons go below it: %d squeezed" % narrow)
 page.set_viewport_size({"width": 1280, "height": 800})
 # the timeline: a label per day, then each event's time, its dot on the rail and what happened with why

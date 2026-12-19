@@ -11,5 +11,6 @@ are static and save nothing.
 - [app.html](app.html): the whole site as a clickable prototype; the Prototype button switches its state, tablet,
   role and theme. [checklist.html](checklist.html) links each thing the ui does to its page there.
 - [glance.html](glance.html) and [signin.html](signin.html): the phone glance view and the sign-in pages.
+- [tools.html](tools.html): a tablet's Tools tab, its groups as folders that open one at a time.
 
 Names, addresses and accounts in these pages are placeholders.
