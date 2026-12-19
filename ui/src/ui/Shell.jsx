@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, NavLink, useHistory, useLocation } from "react-router-dom";
 import apiService from "../services/api.service";
+import { needs as readNeeds } from "../services/tablet.api";
 import { useAuthState } from "../common/useAuthContext";
 import { logout } from "../common/actions";
 import Icon from "./Icon";
@@ -123,12 +124,27 @@ const PLACES = [
   ["/settings", "gear", "Settings", (p) => p.startsWith("/settings") || p.startsWith("/design")],
 ];
 
+// How many things wait for the signed-in person (Needs you), read again on every live change; 0 while the server
+// has no answer for it.
+function useNeedsCount() {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    let live = true;
+    const read = () => readNeeds().then((l) => live && setN((l || []).length)).catch(() => live && setN(0));
+    read();
+    window.addEventListener("rmfakecloud:changed", read);
+    return () => { live = false; window.removeEventListener("rmfakecloud:changed", read); };
+  }, []);
+  return n;
+}
+
 export default function Shell({ children }) {
   const { state: { user }, dispatch } = useAuthState();
   const [theme, cycleTheme] = useTheme();
   const location = useLocation();
   const history = useHistory();
   const path = location.pathname;
+  const waiting = useNeedsCount();
   const admin = user && user.Roles && user.Roles[0] === "Admin";
   const signOut = async () => {
     if (await confirm({ title: "Sign out of rmfakecloud?", action: "Sign out" })) logout(dispatch);
@@ -136,6 +152,7 @@ export default function Shell({ children }) {
   const place = (bottom) => PLACES.map(([to, icon, label, on]) => (
     <NavLink key={to} to={to} isActive={() => on(path)} activeClassName="on" aria-current={on(path) ? "page" : undefined}>
       {bottom && <Icon name={icon} />}{label}
+      {to === "/tablet" && waiting > 0 && <span className="needs-count" aria-label={`${waiting} ${waiting === 1 ? "thing needs" : "things need"} you`}>{waiting}</span>}
     </NavLink>
   ));
   return (
