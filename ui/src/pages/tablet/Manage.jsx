@@ -62,6 +62,7 @@ export function Manage({ device, admin, link, busy, name, onLinks, onChanged, on
     title: `Unlink ${name}?`,
     does: "This server stops setting it up. Syncing goes on, and its backups stay here.",
     tablet: "No restart · this server's key comes off the tablet",
+    danger: true,
     go: "Unlink",
     blocked: busy ? busyNow : undefined,
     steps: ["Taking this server's key off the tablet"],

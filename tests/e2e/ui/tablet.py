@@ -1047,8 +1047,11 @@ page.route("**/ui/api/tablets/*", lambda r: (unlinks.append(r.request.url), r.fu
 manage = folder("Manage")
 managerow("Unlink").get_by_role("button", name="Unlink").click()
 asked = page.locator("dialog[open]").inner_text()
+page.wait_for_function("() => document.activeElement && document.activeElement.closest('dialog[open]')", timeout=5000)
+focused = page.evaluate("() => document.activeElement.innerText.trim()")
 page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
 check("Syncing goes on" in asked and "this server's key comes off the tablet" in asked and unlinks == [], "Unlink asks first, saying what the tablet will do, and Cancel unlinks nothing: %s" % asked)
+check(focused == "Cancel", "Unlink is dangerous: its dialog opens with Cancel focused, so Enter runs nothing: %s" % focused)
 page.unroute("**/ui/api/tablets/*")
 # Manage at 375 px: nothing runs off the side
 page.set_viewport_size({"width": 375, "height": 800})
