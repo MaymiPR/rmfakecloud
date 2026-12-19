@@ -69,8 +69,6 @@ a.k-row:hover, button.k-row:hover, summary.k-row:hover { background: var(--c-hov
 .k-check:checked::after { content: ""; width: 5px; height: 9px; border: solid var(--c-accent-ink); border-width: 0 2px 2px 0; transform: rotate(45deg) translate(-1px, -1px); }
 .k-star { width: 24px; height: 24px; border: 0; background: none; padding: 0; color: var(--c-faint); cursor: pointer; font-size: 17px; line-height: 1; flex: none; border-radius: var(--r-sm); }
 .k-star.on { color: var(--c-warn); }
-.k-radio { display: flex; gap: var(--s-3); align-items: flex-start; padding: var(--s-3) 0; cursor: pointer; }
-.k-radio input { margin-top: 3px; accent-color: var(--c-accent); }
 /* ---------- status ---------- */
 .k-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c-faint); flex: none; }
 .k-dot.ok { background: var(--c-ok); } .k-dot.warn { background: var(--c-warn); } .k-dot.bad { background: var(--c-bad); } .k-dot.busy { background: var(--c-accent); animation: k-pulse 1.4s ease-in-out infinite; }
@@ -116,7 +114,7 @@ a.k-row:hover, button.k-row:hover, summary.k-row:hover { background: var(--c-hov
 .k-empty h3 { color: var(--c-text); font-size: var(--fs-lg); }
 .k-empty .btn { margin-top: var(--s-3); }
 .k-sk { display: block; height: 12px; border-radius: 6px; background: var(--c-raised); animation: k-pulse 1.4s ease-in-out infinite; }
-.k-sk.w40 { width: 40%; } .k-sk.w60 { width: 60%; } .k-sk.w80 { width: 80%; } .k-sk.big { height: 20px; width: 50%; margin: 6px 0; }
+.k-sk.w40 { width: 40%; } .k-sk.w60 { width: 60%; } .k-sk.big { height: 20px; width: 50%; margin: 6px 0; }
 
 /* what the tablet will do */
 .k-what { display: flex; gap: var(--s-3); align-items: flex-start; padding: 10px var(--s-3); border-radius: var(--r-md); background: var(--c-raised); font-size: var(--fs-sm); margin-top: var(--s-3); }

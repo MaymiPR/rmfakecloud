@@ -79,10 +79,6 @@ pre {
   color: var(--ink-soft);
 }
 
-.danger-text {
-  color: var(--danger);
-}
-
 :focus-visible {
   outline: 2px solid var(--pen);
   outline-offset: 2px;
@@ -395,16 +391,9 @@ input[type="radio"] {
   text-decoration: none;
 }
 
-.brand .logo,
-.brand-title .logo {
+.brand .logo {
   flex: none;
   color: var(--pen);
-}
-
-.brand-title {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
 }
 
 .places {
@@ -733,10 +722,6 @@ dialog pre {
   background: var(--pen-soft);
 }
 
-.ruled .grow {
-  width: 100%;
-}
-
 .ruled .tight {
   width: 1%;
   white-space: nowrap;
@@ -745,15 +730,6 @@ dialog pre {
 .ruled .num {
   color: var(--ink-soft);
   white-space: nowrap;
-}
-
-.ruled .row-actions {
-  text-align: right;
-  white-space: nowrap;
-}
-
-.ruled .row-actions .btn + .btn {
-  margin-left: 0.4rem;
 }
 
 .ruled td:has(> .name-cell) {
@@ -807,21 +783,6 @@ button.name-cell {
 
 .name-cell:not(.is-folder) {
   font-weight: 400;
-}
-
-.name-cell .folder-go {
-  display: flex;
-  margin-left: auto;
-  padding-left: 0.5rem;
-  overflow: visible;
-}
-
-.name-cell .folder-go .icon-svg {
-  color: var(--ink-soft);
-}
-
-a.name-cell:hover .folder-go .icon-svg {
-  color: var(--pen);
 }
 
 a.name-cell:hover span {
@@ -1154,8 +1115,7 @@ dialog.sheet::backdrop {
   background: var(--c-scrim);
 }
 
-dialog.sheet form,
-dialog.sheet .sheet-body {
+dialog.sheet form {
   padding: 1.25rem;
 }
 
@@ -1174,31 +1134,6 @@ dialog.sheet .sheet-text {
   justify-content: flex-end;
   gap: 0.5rem;
   margin-top: 1.25rem;
-}
-
-.folder-pick {
-  max-height: 16rem;
-  overflow-y: auto;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius);
-  padding: 0.25rem;
-}
-
-.folder-pick label {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.35rem 0.5rem;
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-.folder-pick label:hover {
-  background: var(--hover);
-}
-
-.folder-pick label:has(input:checked) {
-  background: var(--pen-soft);
 }
 
 .menu-wrap {
@@ -1490,14 +1425,6 @@ dialog.sheet .sheet-text {
 
 /* screen share */
 
-.share-stage {
-  margin-top: 1rem;
-}
-
-.share-stage canvas {
-  max-width: 100%;
-}
-
 /* ------------------------------------------------------------ small screens */
 
 /* the top bar's steps when it does not fit (Shell, useBarFit): the same as on a phone, one part at a time */
@@ -1729,13 +1656,6 @@ body:has(.shell[data-fit="3"]) .toasts {
   color: var(--ink-soft);
 }
 
-/* two details side by side in one row, each taking half */
-.ob-row-pair > .ob-row-text {
-  flex: 1 1 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
 .ob-row-control {
   display: flex;
   align-items: center;
@@ -1814,56 +1734,6 @@ input.ob-switch:checked::after {
   font-weight: 600;
 }
 
-
-.ob-alert {
-  margin-top: 1rem;
-  padding: 0.9rem 1rem;
-  border-left: 3px solid var(--danger);
-  background: var(--danger-soft);
-  border-radius: var(--radius);
-  max-width: 48rem;
-}
-
-.ob-alert p {
-  margin: 0.3rem 0 0.5rem;
-}
-
-.ob-alert ul {
-  margin: 0 0 0.75rem;
-}
-
-.ob-list {
-  list-style: none;
-  margin: 0.5rem 0;
-  padding: 0;
-}
-
-.ob-list li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.5rem 0;
-  border-bottom: 1px solid var(--rule);
-}
-
-.ob-list li > span {
-  display: grid;
-  gap: 0.15rem;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.ob-list small {
-  color: var(--ink-soft);
-}
-
-.ob-buttons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-top: 0.9rem;
-}
 
 .ob-compare {
   display: grid;
@@ -1967,21 +1837,6 @@ details.field > summary {
   color: var(--pen);
 }
 
-.ob-heartbeat {
-  display: flex;
-  align-items: flex-end;
-  gap: 0.5rem;
-  max-width: 48rem;
-}
-
-.ob-heartbeat .field {
-  flex: 1;
-}
-
-.ob-heartbeat .btn {
-  margin-bottom: 2.3rem;
-}
-
 /* the Obsidian settings, grouped as the plugin's screen is in Obsidian: cards of rows */
 .ob {
   max-width: 52rem;
@@ -1989,11 +1844,6 @@ details.field > summary {
 
 .ob-group {
   margin-top: 1.25rem;
-}
-
-/* a section's own button below its rows, as far below them as the next section */
-.ob-actions {
-  margin: 1.25rem 0 0;
 }
 
 /* Add a tablet's steps: numbered dots on one line, the finished ones ticked, then the one step's content */
@@ -2091,22 +1941,6 @@ details.field > summary {
   border-top: 0;
 }
 
-.ob-text {
-  margin: 0;
-  padding: 0.8rem 1rem;
-  color: var(--ink-soft);
-}
-
-.ob-group-rows > .ob-list {
-  margin: 0;
-  padding: 0 1rem;
-  border-top: 1px solid var(--rule);
-}
-
-.ob-group-rows > .ob-list li:last-child {
-  border-bottom: 0;
-}
-
 .ob-row-block {
   display: block;
 }
@@ -2117,10 +1951,6 @@ details.field > summary {
 
 .ob-row-block .copy-line pre {
   background: var(--panel);
-}
-
-.ob-row-block .ob-heartbeat {
-  max-width: none;
 }
 
 button.ob-nav {
@@ -2221,18 +2051,6 @@ button.ob-nav > svg {
   color: var(--ink-soft);
 }
 
-tr.ob-open {
-  cursor: pointer;
-}
-
-tr.ob-open:hover {
-  background: var(--hover);
-}
-
-tr.ob-open .row-actions svg {
-  color: var(--ink-soft);
-}
-
 .crumbs {
   display: flex;
   align-items: center;
@@ -2283,42 +2101,13 @@ tr.ob-open .row-actions svg {
 
 /* ------------------------------------------------------------ an integration's page (ui/integration.jsx) */
 
-/* a link that opens a dialog: Recent activity, what an alert would change */
-.link-button {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--pen);
-  font: inherit;
-  font-size: 0.9rem;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
-  border-radius: 2px;
-}
-
-.link-button:focus-visible {
-  outline: 2px solid var(--pen);
-  outline-offset: 2px;
-}
-
-.ig-status-links,
-.ob-alert > .link-button {
+.ig-status-links {
   display: block;
   margin: 0.5rem 0;
 }
 
 .ob-row-text label {
   cursor: pointer;
-}
-
-.ig-crumb {
-  display: inline-flex;
-  align-items: center;
-}
-
-.ig-empty-action {
-  margin-top: 1rem;
 }
 
 /* a setup guide: its heading says how it stands, with a mark once it is done */
@@ -2491,18 +2280,6 @@ h1 .ig-dot {
   width: 11rem;
 }
 
-.ig-inline-form {
-  display: flex;
-  gap: 0.5rem;
-  margin-top: 0.6rem;
-  max-width: 40rem;
-}
-
-.ig-inline-form input {
-  flex: 1;
-  min-width: 0;
-}
-
 /* a command stays on its line: a wrapped line reads as two commands */
 .ig-step-control .copy-line pre {
   white-space: pre;
@@ -2519,10 +2296,6 @@ h1 .ig-dot {
   max-width: 100%;
 }
 
-
-.ob-list li > .ob-row-control {
-  display: flex;
-}
 
 /* ---------------------------------------------------------------- choices shown at once (no dropdowns) */
 
@@ -2720,20 +2493,6 @@ dialog.sheet.wide {
   flex: none;
   min-width: 3.5rem;
 }
-.mods-open {
-  font: inherit;
-  font-weight: 600;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.mods-open:hover,
-.mods-open:focus-visible {
-  text-decoration: underline;
-}
 .mods-readme {
   max-height: 55vh;
   overflow: auto;
@@ -2754,14 +2513,6 @@ dialog.sheet.wide {
 .mods-readme h4,
 .mods-readme h5 {
   margin: 1rem 0 0.4rem;
-}
-
-/* The NAS dialog's last test: a dot, a word, and the reason. */
-.nas-check {
-  display: flex;
-  gap: 0.5rem;
-  align-items: baseline;
-  margin: 0;
 }
 
 /* a row of states (StateRow): the same grid as the kit's row. Name, action, then the state in one column at the right
