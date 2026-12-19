@@ -33,7 +33,7 @@ pub const PREFIX_OBFUSCATED: &str = "f:";
 /// How a setup URI starts.
 pub const SETUP_URI_BASE: &str = "obsidian://setuplivesync?settings=";
 
-fn b64() -> base64::engine::GeneralPurpose {
+pub(super) fn b64() -> base64::engine::GeneralPurpose {
     base64::engine::general_purpose::STANDARD
 }
 
@@ -117,9 +117,7 @@ pub fn decrypt_salted(passphrase: &str, text: &str) -> Result<String> {
     Ok(String::from_utf8(open(&master_key(passphrase, salt), rest)?)?)
 }
 
-fn sha256_hex(s: &str) -> String {
-    hex::encode(Sha256::digest(s.as_bytes()))
-}
+use crate::util::sha256_hex;
 
 /// What the server needs of a vault's LiveSync settings, as in its setup URI (other settings are ignored).
 #[derive(Clone, Debug, Default, Deserialize, serde::Serialize, PartialEq)]

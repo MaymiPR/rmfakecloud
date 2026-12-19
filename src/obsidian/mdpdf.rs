@@ -361,7 +361,7 @@ fn prepare_into(text: &str, files: &Files, note_dir: &str, depth: usize, p: &mut
                 Some(f) if f.ends_with(".md") && depth < EMBED_DEPTH => {
                     p.used.push(f.clone());
                     let Some(data) = files.data.get(&f) else {
-                        p.wanted.push(f.clone());
+                        p.wanted.push(f);
                         return format!("*{}*", stem(&target));
                     };
                     let mut inner = FRONT_MATTER.replace(&String::from_utf8_lossy(data), "").to_string();

@@ -218,9 +218,7 @@ pub struct Vault {
     chunks: Mutex<Pieces>,
 }
 
-fn b64() -> base64::engine::GeneralPurpose {
-    base64::engine::general_purpose::STANDARD
-}
+use super::livesync::b64;
 
 impl Vault {
     /// Opens the vault's database. With encryption on, reads the vault's salt (made by LiveSync, or here when the

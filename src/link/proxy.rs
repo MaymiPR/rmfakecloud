@@ -2,7 +2,6 @@
 //! needed, never kept in this repository or the image, and checked against the sha256 pinned here. The dispatcher
 //! (`tablet/link.sh`, `installer`) checks the same sums again before it keeps the file.
 
-use sha2::{Digest, Sha256};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -28,9 +27,7 @@ pub fn for_board(board: &str) -> Option<(&'static str, &'static str)> {
     INSTALLERS.iter().find(|(_, _, boards)| boards.contains(&board.trim())).map(|(asset, sum, _)| (*asset, *sum))
 }
 
-pub fn sha256(data: &[u8]) -> String {
-    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
-}
+pub use crate::util::sha256_hex as sha256;
 
 /// Installers fetched before, by asset: each is fetched once.
 static FETCHED: Mutex<Vec<(&'static str, Vec<u8>)>> = Mutex::new(Vec::new());
