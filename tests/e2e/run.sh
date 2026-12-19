@@ -84,17 +84,15 @@ say "server log is clean"
 
 python3 "$HERE/features.py" $URL || fail "features"
 
-# screenshare signaling with the ui's own mqtt client library
-MQTT_MODULE="$HERE/../../ui/node_modules/mqtt"
-if command -v node >/dev/null && [ -d "$MQTT_MODULE" ]; then
-    CODE=$(curl -fs $URL/ui/api/newcode -H "$AUTH" | tr -d '"')
-    DEV=$(curl -fs -X POST $URL/token/json/2/device/new -d "{\"code\":\"$CODE\",\"deviceDesc\":\"remarkable\",\"deviceID\":\"tab1\"}")
-    USR=$(curl -fs -X POST $URL/token/json/2/user/new -H "Authorization: Bearer $DEV")
-    MQTT_MODULE="$MQTT_MODULE" WS_URL="ws://localhost:$PORT/mqtt" TCP_URL="mqtt://localhost:$MQTT_PORT" WEB_TOKEN="$TOK" USER_TOKEN="$USR" USER_ID=test \
-        node "$HERE/mqtt.cjs" || fail "mqtt signaling"
-else
-    echo "skip mqtt checks (node or ui/node_modules missing; run pnpm install in ui/)"
-fi
+# screenshare signaling, with the MQTT client library of this folder's own package (package.json, pnpm-lock.yaml)
+command -v node >/dev/null || fail "mqtt signaling: node is not installed"
+command -v pnpm >/dev/null || fail "mqtt signaling: pnpm is not installed"
+(cd "$HERE" && pnpm install --frozen-lockfile --silent) || fail "mqtt signaling: pnpm install in tests/e2e"
+CODE=$(curl -fs $URL/ui/api/newcode -H "$AUTH" | tr -d '"')
+DEV=$(curl -fs -X POST $URL/token/json/2/device/new -d "{\"code\":\"$CODE\",\"deviceDesc\":\"remarkable\",\"deviceID\":\"tab1\"}")
+USR=$(curl -fs -X POST $URL/token/json/2/user/new -H "Authorization: Bearer $DEV")
+WS_URL="ws://localhost:$PORT/mqtt" TCP_URL="mqtt://localhost:$MQTT_PORT" WEB_TOKEN="$TOK" USER_TOKEN="$USR" USER_ID=test \
+    node "$HERE/mqtt.cjs" || fail "mqtt signaling"
 
 if python3 -c 'import playwright' 2>/dev/null; then
     python3 "$HERE/ui.py" $URL "${SHOTS:-}" || fail "web ui"

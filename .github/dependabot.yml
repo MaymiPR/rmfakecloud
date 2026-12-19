@@ -24,6 +24,13 @@ updates:
       web-ui:
         update-types: [minor, patch]
 
+  - package-ecosystem: npm # the end-to-end run's MQTT client, pnpm as in the web ui
+    directory: /tests/e2e
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+
   - package-ecosystem: github-actions
     directory: /
     schedule:

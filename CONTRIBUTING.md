@@ -112,7 +112,8 @@ and paired reMarkables depend on them.
 - The helm chart (`helm/`) is YAML templates, because Kubernetes reads them.
 - `tests/livesync/*.ts` is TypeScript, because it runs inside LiveSync's own library to check that the server writes
   what LiveSync reads.
-- `tests/e2e/mqtt.cjs` is JavaScript, because it checks the server with the MQTT library the web ui uses.
+- `tests/e2e/mqtt.cjs` is JavaScript, because it checks the server's broker with the MQTT library for Node.js
+  (`mqtt`), pinned in its own package in `tests/e2e`.
 - `tests/e2e/ui.py` and `scripts/make_screenshots.py` are Python, because they drive a browser with Playwright.
 - `tests/e2e/features.py` and `tests/e2e/fake_paprika.py` are Python for now; they become a Rust test after the first
   release.

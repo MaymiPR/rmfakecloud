@@ -1,6 +1,6 @@
-// Screenshare signaling over the built-in MQTT broker, with the same client library the web ui uses.
+// Screenshare signaling over the built-in MQTT broker, with the MQTT client library of this folder's own package.
 //   WS_URL=ws://host/mqtt TCP_URL=mqtt://host:8883 WEB_TOKEN=… USER_TOKEN=… USER_ID=… node mqtt.cjs
-const mqtt = require(process.env.MQTT_MODULE || 'mqtt');
+const mqtt = require('mqtt');
 const { WS_URL, TCP_URL, WEB_TOKEN, USER_TOKEN, USER_ID: uid } = process.env;
 let failed = false;
 const check = (ok, what) => { console.log((ok ? 'ok   ' : 'FAIL ') + what); if (!ok) failed = true; };
