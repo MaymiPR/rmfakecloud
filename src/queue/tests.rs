@@ -245,3 +245,98 @@ async fn a_kept_entry_runs_only_as_a_new_request_could() {
     assert_eq!(states(&q), vec![("pair".into(), State::Failed), ("updates-off".into(), State::Failed)]);
     assert!(f.ran.lock().unwrap().is_empty(), "nothing ran: {:?}", f.ran.lock().unwrap());
 }
+
+mod update_plan {
+    use super::super::plan::{plan_for, run, Extra, Runs, Steps};
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    fn extra(action: &'static str, to: &str) -> Extra {
+        Extra { action, title: action, from: "1".into(), to: to.into() }
+    }
+
+    #[test]
+    fn a_plan_backs_up_first_updates_the_mods_then_the_extras_and_lists_the_software_apart() {
+        let p = plan_for(
+            vec![json!({"verb": "upgrade", "name": "appload", "from": "0.5", "to": "0.6"})],
+            vec![extra("install-tripletap", "2"), extra("install-patches", "2")],
+            Some(("3.29.1.0".into(), "3.30.0.1".into(), 512_000_000)),
+            vec![json!({"name": "appload", "state": "none"})],
+            vec![],
+        );
+        let kinds: Vec<(&str, &str, bool)> = p.steps.iter().map(|s| (s.kind, s.action, s.own_press)).collect();
+        assert_eq!(kinds, [("backup", "", false), ("mods", "", false), ("extra", "install-patches", false), ("extra", "install-tripletap", false), ("software", "", true)]);
+        assert_eq!(p.breaks.len(), 1, "the software step names what it breaks");
+        // the id stands for exactly these steps and versions
+        let other = plan_for(vec![json!({"verb": "upgrade", "name": "appload", "from": "0.5", "to": "0.7"})], vec![extra("install-tripletap", "2"), extra("install-patches", "2")], Some(("3.29.1.0".into(), "3.30.0.1".into(), 512_000_000)), vec![], vec![]);
+        assert_ne!(p.id, other.id);
+        let nothing = plan_for(vec![], vec![], None, vec![], vec![]);
+        assert!(nothing.steps.is_empty(), "nothing to update: not even a backup");
+        let only_software = plan_for(vec![], vec![], Some(("3.29.1.0".into(), "3.30.0.1".into(), 1)), vec![], vec![]);
+        assert_eq!(only_software.steps.len(), 1, "a software version alone needs no backup in the plan: its own press asks");
+    }
+
+    #[derive(Default)]
+    struct Fake {
+        ran: Mutex<Vec<String>>,
+        fails: Option<&'static str>,
+    }
+
+    impl Fake {
+        fn note(&self, what: String) -> Result<String, String> {
+            let fails = self.fails.is_some_and(|f| what.starts_with(f));
+            self.ran.lock().unwrap().push(what);
+            if fails {
+                Err("it failed".into())
+            } else {
+                Ok("done".into())
+            }
+        }
+    }
+
+    impl Steps for Fake {
+        async fn backup(&self) -> Result<String, String> {
+            self.note("backup".into())
+        }
+        async fn mods(&self) -> Result<String, String> {
+            self.note("mods".into())
+        }
+        async fn extra(&self, action: &'static str, later: bool) -> Result<String, String> {
+            self.note(format!("{action} later={later}"))
+        }
+    }
+
+    fn full() -> super::super::plan::Plan {
+        plan_for(
+            vec![json!({"verb": "upgrade", "name": "appload", "from": "0.5", "to": "0.6"})],
+            vec![extra("install-patches", "2"), extra("install-tripletap", "2")],
+            Some(("3.29.1.0".into(), "3.30.0.1".into(), 1)),
+            vec![],
+            vec![],
+        )
+    }
+
+    #[tokio::test]
+    async fn a_run_goes_step_by_step_and_never_installs_the_software() {
+        let (runs, p, f) = (Runs::default(), full(), Fake::default());
+        runs.start("dev1", "owner", &p).unwrap();
+        run(&runs, "dev1", &p, &f).await;
+        assert_eq!(*f.ran.lock().unwrap(), ["backup", "mods", "install-patches later=true", "install-tripletap later=false"]);
+        let r = runs.of("dev1", "owner").unwrap();
+        assert_eq!(r["ended"], true);
+        assert_eq!(r["steps"][4][1], "pressed", "the software is its own press");
+        assert!(runs.of("dev1", "someone else").is_none(), "the run is seen by who started it only");
+    }
+
+    #[tokio::test]
+    async fn a_failed_backup_stops_the_run() {
+        let (runs, p) = (Runs::default(), full());
+        let f = Fake { fails: Some("backup"), ..Default::default() };
+        runs.start("dev1", "owner", &p).unwrap();
+        assert!(runs.start("dev1", "owner", &p).is_err(), "one run at a time on a tablet");
+        run(&runs, "dev1", &p, &f).await;
+        assert_eq!(*f.ran.lock().unwrap(), ["backup"]);
+        let r = runs.of("dev1", "owner").unwrap();
+        assert_eq!((r["steps"][0][1].as_str(), r["steps"][1][1].as_str(), r["steps"][3][1].as_str()), (Some("failed"), Some("skipped"), Some("skipped")));
+    }
+}

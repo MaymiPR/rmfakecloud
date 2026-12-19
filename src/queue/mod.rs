@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub mod api;
+pub mod plan;
 #[cfg(test)]
 mod tests;
 
