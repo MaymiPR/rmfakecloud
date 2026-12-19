@@ -1494,6 +1494,9 @@ def answer_mods(r):
         body = mods_over
     r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
 page.route("**/ui/api/mods**", answer_mods)
+# a good time for changes unless a step says otherwise, so a press runs now and is not queued
+mods_ready = {"body": json.dumps(ready_base)}
+page.route("**/ui/api/tablets/*/readiness", lambda r: r.fulfill(status=200, content_type="application/json", body=mods_ready["body"]))
 page.route("**/actions/install-*", lambda r: (link_ran.append(r.request.url.rsplit("/", 1)[1]), r.fulfill(status=200, content_type="application/json", body="{}")))
 page.set_viewport_size({"width": 1280, "height": 800})
 page.goto(base + "/tablet/" + device + "/mods")
@@ -1503,6 +1506,7 @@ mod_names = lambda: page.locator(".mods-row .mods-name").all_inner_texts()
 plan_text = lambda: " | ".join(page.locator("dialog .k-plan li").evaluate_all("ls => ls.map(l => [...l.children].map(c => c.textContent).join(' '))"))
 # the list: Vellum's mods only, what does not fit hidden until asked for, the most used first
 check(mod_names() == ["appload", "tailscale", "tripletap", "xovi"], "the list holds Vellum's mods that fit, the most used first, and no piece of this server: %s" % mod_names())
+check("Everything is up to date" in page.locator(".update-everything").inner_text(), "the Mods tab has Update everything, the Overview's plan for this tablet")
 appload_row = page.locator(".mods-row", has_text="appload for the tablet")
 check(appload_row.evaluate("e => !!e.firstElementChild.querySelector('.k-check') && !!e.firstElementChild.querySelector('.k-star')"), "the box and the star sit to the left of the name")
 check(page.locator(".mods-row", has_text="tailscale").locator(".k-tag").inner_text() == "Update" and page.locator(".mods-row", has_text="xovi for").locator(".k-tag").inner_text() == "Installed",
@@ -1554,10 +1558,11 @@ check("1 chosen" in page.locator(".k-selbar").inner_text(), "a chosen mod shows 
 page.locator(".k-selbar").get_by_role("button", name="Install").click()
 page.wait_for_selector("dialog .k-plan", timeout=15000)
 dialog = " ".join(page.locator("dialog").inner_text().split())
-check("Install xovi-extensions 19.0.1-r1 · appload needs it" in plan_text() and page.get_by_label("Also install triple-tap").is_checked() and "Restarts its app once" in dialog and mods_ran == [] and link_ran == [],
+check("Install xovi-extensions 19.0.1-r1 · appload needs it" in plan_text() and page.get_by_label("Also install triple-tap").is_checked() and "restarts once at the end" in dialog and mods_ran == [] and link_ran == [],
       "the plan names what it brings, offers triple-tap, ticked, says the app restarts once, and nothing runs yet")
 page.get_by_label("Also install triple-tap").uncheck()
-check("restart it from Tools afterwards" in " ".join(page.locator("dialog").inner_text().split()), "without an extra, the app keeps running and the dialog says to restart it later")
+check("Its app may stop and start again while Vellum works: then restart it from Tools to load the change" in " ".join(page.locator("dialog").inner_text().split()),
+      "without an extra, the dialog says Vellum may stop and start the app and to restart it to load the change")
 page.get_by_label("Also install triple-tap").check()
 page.locator("dialog").get_by_role("button", name="Install", exact=True).click()
 page.wait_for_selector("text=Installed appload, Triple-tap", timeout=15000)
@@ -1580,7 +1585,7 @@ page.get_by_label("Choose tripletap").check()
 page.locator(".k-selbar").get_by_role("button", name="Remove").click()
 page.wait_for_selector("dialog .k-plan", timeout=15000)
 dialog = " ".join(page.locator("dialog").inner_text().split())
-check("Remove xovi, tripletap?" in dialog and "Remove xovi 2.0-r0 | Remove tripletap 2.0-r0" in plan_text() and "restart it from Tools afterwards" in dialog, "one dialog names every mod it removes and what the tablet will do")
+check("Remove xovi, tripletap?" in dialog and "Remove xovi 2.0-r0 | Remove tripletap 2.0-r0" in plan_text() and "then restart it from Tools to load the change" in dialog, "one dialog names every mod it removes and what the tablet will do")
 page.locator("dialog").get_by_role("button", name="Remove", exact=True).click()
 page.wait_for_selector("text=try again in 7 minutes", timeout=15000)
 check(mods_ran[-1] == "remove/xovi%2Ctripletap?confirmed=remove", "confirmed, the removals run as one action: %s" % mods_ran[-1])
@@ -1602,5 +1607,36 @@ check(page.evaluate("() => document.documentElement.scrollWidth <= 375"), "the p
 shot("mods-tab-375")
 page.locator(".k-pane").get_by_role("button", name="Close").click()
 page.set_viewport_size({"width": 1280, "height": 800})
+# Run when it can: with the tablet away, an update says why and waits on the server's queue, as exactly the mod the
+# dialog names, confirmed by that dialog; Cancel takes it off the queue
+queue_asks = []
+
+
+def answer_queue(r):
+    queue_asks.append((r.request.method, json.loads(r.request.post_data) if r.request.post_data else None))
+    if r.request.method == "POST":
+        return r.fulfill(status=200, content_type="application/json", body=json.dumps({"id": 7}))
+    r.fulfill(status=200, content_type="application/json", body=json.dumps({"cancelled": True}))
+
+
+page.route("**/ui/api/tablets/*/queue**", answer_queue)
+mods_ready["body"] = json.dumps({**ready_base, "reachable": False, "goodTime": False, "reason": "Not now: the tablet is asleep or off the network."})
+mods_ran.clear()
+page.goto(base + "/tablet/" + device + "/mods")
+page.wait_for_selector(".mods-row", timeout=15000)
+page.wait_for_timeout(500)
+page.get_by_role("button", name="Update all").click()
+page.wait_for_selector("dialog .k-plan", timeout=15000)
+away = " ".join(page.locator("dialog").inner_text().split())
+check("asleep or away" in away and "Update tailscale 1.0-r0 to 2.0-r0" in plan_text(), "an away tablet's dialog says why and still shows the plan: %s" % away)
+page.locator("dialog").get_by_role("button", name="Run when it is back").click()
+page.wait_for_selector("text=Queued: runs when it is back", timeout=15000)
+check(queue_asks == [("POST", {"action": "mods:upgrade", "args": {"names": ["all"], "confirmed": "mods:upgrade"}, "when": "back"})] and mods_ran == [],
+      "Run when it is back queues exactly the dialog's update, confirmed, and runs nothing now: %s" % queue_asks)
+page.get_by_role("button", name="Cancel").first.click()
+page.wait_for_timeout(500)
+check(queue_asks[-1] == ("DELETE", None), "Cancel takes it off the queue: %s" % queue_asks)
+page.unroute("**/ui/api/tablets/*/queue**")
+page.unroute("**/ui/api/tablets/*/readiness")
 page.unroute("**/ui/api/mods**")
 page.unroute("**/ui/api/tablets/*/update-plan**", plan_none)

@@ -8,6 +8,7 @@ import { useTabletBusy } from "../../ui/tabletBusy";
 import { Action } from "../../ui/action";
 import { Button, Chips, Check, Empty, ErrorBox, Facts, Group, LinkButton, Loading, Notice, Plan, Row, Select, SelectionBar, Split, Star, Status, Switch, Tag, What } from "../../ui/kit";
 import "./mods.css";
+import UpdateEverything from "./UpdateEverything";
 
 // A tablet's Mods tab (docs/design/spec.html, Mods): Vellum's mods for this tablet in one clean list, each with its
 // star and a box to choose it on the left; a click opens its preview beside the list (a sheet on a narrow screen).
@@ -38,11 +39,22 @@ const named = (names) => (names.length <= 3 ? names.join(", ") : `${names.length
 const web = (u) => /^https?:\/\//i.test(u || "");
 const day = (t) => (t ? new Date(t).toLocaleDateString() : "");
 
-// What the tablet will do, in the grey line: an extra restarts its app; a mod that loads into the app needs a restart
-// the person starts.
-const tabletLine = (extras, loads) => (extras
-  ? "Restarts its app once at the end · about 1 minute"
-  : loads ? "Its app keeps running: restart it from Tools afterwards to load the change · about 1 minute" : "Its app keeps running · about 1 minute");
+// What the tablet will do, in the grey line: Vellum may stop the app while it works and start it again (a package's
+// hook); an extra restarts it once at the end; a mod that loads into the app needs a restart the person starts.
+export const tabletLine = (extras, loads) => (extras
+  ? "Its app may stop and start again while Vellum works, and restarts once at the end · about 1 minute"
+  : loads ? "Its app may stop and start again while Vellum works: then restart it from Tools to load the change · about 1 minute"
+    : "Its app may stop and start again while Vellum works · about 1 minute");
+
+// What the server's queue runs for this press when the tablet can not take it now, or null when the queue can not run
+// all the dialog describes: an install with extras or triple-tap, or of several mods at once, runs only on a press.
+// Before the plan is read it names the press as chosen, so the tablet's readiness is known when the dialog opens.
+export function waitOnOf(device, verb, names, plan, extras) {
+  if (verb !== "add") return { device, action: `mods:${verb}`, args: { names } };
+  if (!plan) return names.length === 1 ? { device, action: "mods:add", args: { names } } : null;
+  if (extras.length || plan.offerTripletap || plan.vellum.length !== 1) return null;
+  return { device, action: "mods:add", args: { names: plan.vellum } };
+}
 
 // The sentence after an action, from what the tablet's app did.
 function after(r) {
@@ -88,7 +100,9 @@ function ModsAction({ device, verb, names, label, variant, small, clearAt, onDon
     }
   };
   const extras = plan && verb === "add" ? [...plan.items, ...(plan.offerTripletap && tripletap ? [{ name: "homecloud-tripletap", title: "Triple-tap", install: "install-tripletap" }] : [])] : [];
-  const restart = extras.length > 0;
+  // Vellum may stop and start the app while it works, so each change counts as a restart for when it can run
+  const restart = true;
+  const waitOn = waitOnOf(device, verb, names, plan, extras);
   const held = clearAt && new Date(clearAt) > new Date();
   const count = plan ? plan.steps.length : 0;
   const title = all ? (count === 1 ? "Update 1 mod?" : count ? `Update ${count} mods?` : "Update the mods?") : `${VERBS[verb]} ${named(names)}?`;
@@ -141,6 +155,7 @@ function ModsAction({ device, verb, names, label, variant, small, clearAt, onDon
     does: verb === "remove" ? "Their files leave the tablet." : verb === "add" ? "Each from Vellum, checked by the tablet against its keys." : "The newest version of each that fits this tablet.",
     tablet: tabletLine(extras.length > 0, !!plan?.restart),
     restart,
+    ...(waitOn ? { waitOn } : {}),
     danger: verb === "remove",
     go: all ? "Update all" : VERBS[verb],
     steps,
@@ -423,6 +438,8 @@ export default function Mods() {
               </Row>
             </Group>
           )}
+          {/* the same plan as the Overview's: Vellum's packages, this server's extras and the software, in one run */}
+          <UpdateEverything device={{ id: device }} name={o?.tablets?.find((t) => t.device === device)?.name || tablet.model} />
           <Split pane={preview || null} paneLabel="Preview" onClose={() => setOpen(null)}>
             {rows.length === 0 ? (
               <Group><Empty icon="search" title="No mod matches" action={<Button onClick={() => { setView("all"); setSearch(""); setDeveloper(""); setFitOnly(true); }}>Clear the filters</Button>}>
