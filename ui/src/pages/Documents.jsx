@@ -40,8 +40,9 @@ const filesText = (e) => {
   return n === 0 ? "Empty" : `${n} ${n === 1 ? "file" : "files"}`;
 };
 
-// the orders the list can take: names from A, the newest change first, the largest first
-const ORDERS = [{ value: "name", label: "Name" }, { value: "modified", label: "Changed" }, { value: "size", label: "Size" }];
+// the orders the list can take, as the old column headers did: names from A, the newest change first, the largest
+// first, the folder with the most files first; Reverse the order turns any of them round
+const ORDERS = [{ value: "name", label: "Name" }, { value: "modified", label: "Changed" }, { value: "size", label: "Size" }, { value: "files", label: "Files" }];
 const sorters = {
   name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }),
   files: (a, b) => (a.isFolder ? filesIn(a) : 0) - (b.isFolder ? filesIn(b) : 0),

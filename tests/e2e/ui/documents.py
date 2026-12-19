@@ -149,6 +149,8 @@ sort_by = lambda label: (page.get_by_role("button", name=re.compile("^Sort by"))
                          page.wait_for_function("(l) => document.querySelector('.docs-tools .select').innerText.trim() === l", arg=label, timeout=5000))
 sort_by("Size")
 check(folders_first() and sorted(docs_only()) == sorted(before), "Sort by Size keeps every row and the folders first: %s" % docs_only())
+sort_by("Files")
+check(folders_first() and sorted(docs_only()) == sorted(before), "Sort by Files keeps every row and the folders first: %s" % docs_only())
 sort_by("Name")
 check(docs_only() == before, "Sort by Name puts the names back in order")
 # Reverse the order turns the list round, folders still first, and a second press turns it back
