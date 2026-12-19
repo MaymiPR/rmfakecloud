@@ -16,7 +16,7 @@ import TabletFiles from "../../ui/TabletFiles";
 import { tabletWork } from "../../ui/tabletBusy";
 import { Action } from "../../ui/action";
 import { ANYWAY_TEXT, pieceMark, triedText } from "../../ui/PieceRow";
-import { Button, Check, Folds, Group, LinkButton, Notice, Row, Status } from "../../ui/kit";
+import { Button, Check, Folds, Group, Notice, Row, Status } from "../../ui/kit";
 import { CONFIG, interfaceRows, misfit, rustTool, tabletView } from "./shared";
 import "./tools.css";
 
@@ -274,7 +274,7 @@ function ToolsTab({ device, admin, link, busy, name, state, onLinks, onChanged, 
           </Row>
         )}
         </>) },
-        { id: "tools-tablet", icon: "tablet", title: "On the tablet", sub: "Keep awake, sleep screen, its settings, files, screen share", children: (<>
+        { id: "tools-tablet", icon: "tablet", title: "On the tablet", sub: "Keep awake, sleep screen, its settings, files", children: (<>
         {current && <KeepAwake device={device} link={link} busy={busy} name={name} />}
         {current && (
           <Row icon="sleep" title="Sleep screen" sub="Your own picture while it sleeps.">
@@ -300,9 +300,6 @@ function ToolsTab({ device, admin, link, busy, name, state, onLinks, onChanged, 
         </Row>
         <Row icon="folder" title="Files" sub="Look inside and download.">
           <Button small disabled={busy || !current} onClick={() => setBrowsing(true)}>Open</Button>
-        </Row>
-        <Row icon="screen" title="Screen share" sub="See its screen in this browser.">
-          <LinkButton small to="/screenshare">Open</LinkButton>
         </Row>
         </>) },
         showOff && { id: "tools-off", icon: "wrench", title: "When something is off", sub: offWhat.length ? `Look at ${offWhat.join(", ")}` : "Nothing needs you", ...needs(offWhat.length > 0), children: (<>
