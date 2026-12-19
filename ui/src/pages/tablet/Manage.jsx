@@ -17,7 +17,7 @@ const FORGET_UNPAIRS_FIRST = true;
 // and Unpair. Every change goes through the action pattern; Unlink, Forget and Unpair run only on a press, each with its
 // own dialog.
 // inFolder: its rows alone, for a group of the Tools tab that already has the title and the frame
-export function Manage({ device, admin, link, busy, name, onLinks, onChanged, onUnpaired, inFolder }) {
+export function Manage({ device, admin, link, busy, name, onLinks, onChanged, onUnpaired, onRelink, inFolder }) {
   const history = useHistory();
   const [renaming, setRenaming] = useState(false);
   const [renameFailed, setRenameFailed] = useState("");
@@ -188,6 +188,11 @@ export function Manage({ device, admin, link, busy, name, onLinks, onChanged, on
               </Row>
             )}
           </Action>
+        )}
+        {linked && onRelink && (
+          <Row title="Link again" sub="Sets up the link with this server's key again, as after a reset or a newer link here.">
+            <Button small disabled={busy} onClick={onRelink}>Link again</Button>
+          </Row>
         )}
         {(linked || unlinked) && (
           <Action spec={unlink} label="Unlink">

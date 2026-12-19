@@ -238,6 +238,7 @@ textarea.k-input { height: auto; min-height: 80px; padding: 10px 12px; resize: v
 .bottom-places a { position: relative; }
 .tablet-overview { margin-top: var(--s-5); }
 .tablet-overview .k-tiles { margin: var(--s-4) 0 var(--s-5); }
+.tablet-more { margin: var(--s-6) 0 var(--s-5); }
 
 /* read aloud, not shown: a heading the page says with its tabs */
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
