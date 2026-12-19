@@ -2283,20 +2283,26 @@ impl Links {
     /// Nothing fails the check: a read or a removal that does not work is tried again at the next one.
     async fn tend_keys(&self, device: &str, conn: &mut Conn, info: &mut LinkInfo) {
         let Some(mut on) = link_keys(conn).await else { return };
-        let mine: Vec<&String> = info.replaced.iter().filter(|t| on.contains(t)).collect();
-        if !mine.is_empty() {
-            let ids = mine.iter().map(|t| t.as_str()).collect::<Vec<_>>().join(",");
+        // the dispatcher takes at most 16 at a time, and the tablet names at most 16: what is left goes at a later check
+        let mine: Vec<String> = info.replaced.iter().filter(|t| on.contains(t)).cloned().collect();
+        let mut gone: Vec<String> = Vec::new();
+        for part in mine.chunks(16) {
+            let ids = part.join(",");
             match conn.run(&format!("link-keys-drop {ids}"), b"").await {
                 Ok(o) if o.code == Some(0) && o.stdout.trim().starts_with("homecloud-link link-keys-drop ") => {
                     tracing::info!(target: "audit", "tablet link: device {device}: the keys of the links it replaced were taken off the tablet: {ids}");
-                    on.retain(|t| !info.replaced.contains(t));
-                    info.replaced.clear();
+                    gone.extend(part.iter().cloned());
                 }
-                _ => tracing::info!(target: "audit", "tablet link: device {device}: the keys of the links it replaced could not be taken off yet"),
+                _ => {
+                    tracing::info!(target: "audit", "tablet link: device {device}: the keys of the links it replaced could not be taken off yet");
+                    break;
+                }
             }
-        } else {
-            info.replaced.clear();
         }
+        on.retain(|t| !gone.contains(t));
+        // a replaced tag the tablet did not name stays only while the tablet may hold more than it names
+        let full = on.len() + gone.len() >= 16;
+        info.replaced.retain(|t| !gone.contains(t) && (full || on.contains(t)));
         let known: Vec<String> = self.all().into_iter().map(|(id, i)| if i.tag_id.is_empty() { id } else { i.tag_id }).collect();
         on.retain(|t| !known.contains(t) && !info.replaced.contains(t));
         if on != info.other_keys && !on.is_empty() {
@@ -2326,14 +2332,16 @@ impl Links {
         let known: Vec<String> = self.all().into_iter().map(|(id, i)| if i.tag_id.is_empty() { id } else { i.tag_id }).collect();
         let unknown: Vec<String> = on.into_iter().filter(|t| !known.contains(t)).collect();
         let mut gone = 0;
-        if !unknown.is_empty() {
-            let o = conn.run(&format!("link-keys-drop {}", unknown.join(",")), b"").await;
+        for part in unknown.chunks(16) {
+            let o = conn.run(&format!("link-keys-drop {}", part.join(",")), b"").await;
             let said = o.as_ref().ok().filter(|o| o.code == Some(0)).and_then(|o| o.stdout.trim().strip_prefix("homecloud-link link-keys-drop ").and_then(|n| n.parse::<usize>().ok()));
             let Some(n) = said else {
                 conn.close().await;
                 return Err(LinkError::Failed(o.map(|o| said_err(&o)).unwrap_or_else(|e| e.to_string())));
             };
-            gone = n;
+            gone += n;
+        }
+        if !unknown.is_empty() {
             tracing::info!(target: "audit", "tablet link: device {device}: link keys this server does not know were taken off the tablet: {}", unknown.join(","));
         }
         conn.close().await;

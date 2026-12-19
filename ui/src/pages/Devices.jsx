@@ -904,7 +904,7 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
   // link keys on the tablet this server does not know: an old link's, or another server's
   const others = (link && link.otherKeys) || 0;
   const dropOthers = async () => {
-    if (!await confirm({ title: "Remove the other link keys?", text: `Takes ${others === 1 ? "the link key" : `the ${others} link keys`} this server does not know off the tablet. This server's own key and every other key stay.`, action: "Remove", danger: true })) return;
+    if (!await confirm({ title: "Remove the other link keys?", text: `Takes ${others === 1 ? "the link key" : `the ${others} link keys`} this server does not know off the tablet. A server still linked to this tablet with one loses its link and must link it again. This server's own key and every other key stay.`, action: "Remove", danger: true })) return;
     apiService.dropOtherKeys(device.id)
       .then((r) => toast.success(r.removed === 1 ? "1 link key removed" : `${r.removed} link keys removed`))
       .catch((e) => toast.error(e.message))

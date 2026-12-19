@@ -5533,3 +5533,24 @@ fn the_dispatcher_takes_only_named_other_link_keys_off() {
     let (code, said, _) = tablet.run("rmfakecloud-link-test", "link-keys");
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link link-keys"));
 }
+
+/// More link keys of replaced links than the tablet names at once: they go 16 at a time, the rest at the next check.
+#[tokio::test]
+async fn replaced_link_keys_go_sixteen_at_a_time() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let old: Vec<String> = (0..18).map(|i| format!("new-{i:012x}")).collect();
+    let mut info = links.info(DEVICE).unwrap();
+    info.replaced = old.clone();
+    links.save(DEVICE, &info).unwrap();
+    state.lock().unwrap().link_keys = old.clone();
+    let first = links.check(DEVICE).await.unwrap();
+    assert_eq!(state.lock().unwrap().link_keys, old[16..].to_vec(), "the first 16 named go");
+    assert_eq!(first.replaced, old[16..].to_vec(), "the rest stay to go later");
+    assert!(first.other_keys.is_empty(), "keys still to go are not unknown");
+    let second = links.check(DEVICE).await.unwrap();
+    assert!(state.lock().unwrap().link_keys.is_empty() && second.replaced.is_empty() && second.other_keys.is_empty());
+}
