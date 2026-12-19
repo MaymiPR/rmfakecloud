@@ -17,7 +17,7 @@ const older = (a, b) => {
 };
 const OLDER = "Documents written since may not open in it.";
 const mb = (bytes) => `${Math.round(bytes / 1048576)} MB`;
-const AFTER = "After that restart, link the tablet again and re-apply the cloud proxy, the mods and triple-tap.";
+const AFTER = "After that restart, link the tablet again and reconnect the cloud proxy, the mods and triple-tap.";
 // reManager's names for the two system slots: A is partition 2, B is partition 3
 const letter = (slot) => (slot === 2 ? "A" : slot === 3 ? "B" : String(slot));
 // how far an install is, from 0 to 1: the download is the first half, the send the second
@@ -230,7 +230,7 @@ export default function TabletSlots({ device, name, busy }) {
       )}
       {installing && (
         <StateRow name={`Installing into slot ${letter(other)}`} desc={progress[0]}>
-          <progress className="job-bar" max="1" value={progress[1]} aria-label="OS install progress" />
+          <progress className="job-bar" max="1" value={progress[1]} aria-label="Software install progress" />
           {job && !job.ended && job.cancellable && <button className="btn" onClick={cancel}>Cancel</button>}
         </StateRow>
       )}
@@ -241,9 +241,9 @@ export default function TabletSlots({ device, name, busy }) {
       )}
       {shown && !installing && (
         <>
-          <StateRow name="OS versions" desc={lastFailed || `reMarkable's versions for this tablet, newer than 3.22, newest first. Install writes slot ${letter(other)}; slot ${letter(slots.running)} stays.${power ? ` ${power}` : ""}`}>
+          <StateRow name="Software versions" desc={lastFailed || `reMarkable's versions for this tablet, newer than 3.22, newest first. Install writes slot ${letter(other)}; slot ${letter(slots.running)} stays.${power ? ` ${power}` : ""}`}>
             <button className="btn" disabled={!free} onClick={() => chooser.current.click()}>From a file</button>
-            <input ref={chooser} type="file" accept=".swu" hidden aria-label="OS image" onChange={(e) => { installFile(e.target.files[0]); e.target.value = ""; }} />
+            <input ref={chooser} type="file" accept=".swu" hidden aria-label="Software image" onChange={(e) => { installFile(e.target.files[0]); e.target.value = ""; }} />
           </StateRow>
           {!offer && <p className="muted">Reading reMarkable's versions…</p>}
           {offer?.error && <p className="muted">reMarkable's list could not be read: {offer.error}</p>}

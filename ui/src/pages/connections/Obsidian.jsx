@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useHistory, useParams } from "react-router-dom";
-import apiService from "../services/api.service";
-import Icon from "../ui/Icon";
-import { Dialog, confirm } from "../ui/Dialog";
-import { toast, reason } from "../ui/toast";
-import { ago } from "../ui/time";
-import { useLiveReload } from "../ui/live";
-import { Choice, Commands, Group, Guide, IntegrationPage, Monitor, NavRow, NotConnected, Row, StatusCard, Step, TabletField, Toggle, TABLET_HELP } from "../ui/integration";
-import { RMOBSIDIAN, copy, downloadAll, useTablet } from "../ui/clientFiles";
-import TabletInstall from "../ui/TabletInstall";
+import apiService from "../../services/api.service";
+import Icon from "../../ui/Icon";
+import { Dialog, confirm } from "../../ui/Dialog";
+import { toast, reason } from "../../ui/toast";
+import { ago } from "../../ui/time";
+import { useLiveReload } from "../../ui/live";
+import { Choice, Commands, Group, Guide, IntegrationPage, Monitor, NavRow, NotConnected, Row, StatusCard, Step, TabletField, Toggle, TABLET_HELP } from "../../ui/integration";
+import { RMOBSIDIAN, copy, downloadAll, useTablet } from "../../ui/clientFiles";
+import TabletInstall from "../../ui/TabletInstall";
 import { obsidianState } from "./integrationStates";
 
 // The Obsidian integration, opened from its row in Integrations. The front page says how the sync is doing, holds
@@ -288,7 +288,7 @@ export default function Obsidian() {
   const act = (a, done) => run(apiService.obsidianAction(a), done || ((r) => r.message || "Done"));
 
   if (o === null) return <div className="page"><span className="spinner" /></div>;
-  if (!o.connected) return <NotConnected title="Obsidian" heading="No vault connected" text="Connect your Obsidian vault in Integrations: Add integration, then Obsidian vault." />;
+  if (!o.connected) return <NotConnected title="Obsidian" heading="No vault connected" text="Connect your Obsidian vault in Connections: Add a connection, then Obsidian vault." />;
   const s = o.settings;
   const st = o.status && o.status.version ? o.status : null;
   const explicitOf = (kind) => Object.fromEntries((o.folders?.[kind] || []).filter((r) => r.own).map((r) => [r.path, r.on]));

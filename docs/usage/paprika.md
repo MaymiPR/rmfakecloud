@@ -19,13 +19,13 @@ list.
 ## Connect
 
 1. In a Paprika app, open **Settings**, **Cloud Sync**, and note the account it syncs with.
-2. In the web app, **Integrations**, **Add integration**, kind **Paprika (pantry and groceries)**. Enter that
+2. In the web app, **Connections**, **Add a connection**, kind **Paprika (pantry and groceries)**. Enter that
    account's e-mail address and password, then **Connect Paprika**.
 
 The server signs in at Paprika before it keeps anything, and says so when Paprika refuses the login. The login is kept
 on the server for your account only, in `users/<name>/paprika/config.json` (readable by the server alone); the
 password is never shown again and never written to the log. The Paprika page opens; later, the **Paprika** row in
-**Integrations** opens it again. Each account of the server connects its own Paprika account.
+**Connections** opens it again. Each account of the server connects its own Paprika account.
 
 ## The app on the reMarkable
 
@@ -64,7 +64,7 @@ On software 3.29.1 with xovi, rMPaprika also opens from **Paprika** in the reMar
 entry is a patch in xovi's `qt-resource-rebuilder` folder and the app is one file,
 `/home/root/.local/share/rmpaprika/rmpaprika.qml`; both come from the sidebar package of the rMPaprika release this
 server is made for. The server fetches that package from the release once, and the tablet's setup script
-(**Devices**, **Other ways to connect**, **Set up from a computer**, as [Setting up a reMarkable](../remarkable/setup.md) says) then offers to write both
+(**Settings**, **Devices and apps**, **Other ways to connect**, **Set up from a computer**, as [Setting up a reMarkable](../remarkable/setup.md) says) then offers to write both
 files in its first step. The guide's third step says so when the server has the package; a release without one
 (1.0.0-rc.1 and older) leaves the step out. `config.qml` is still copied as in step 3, with its `mkdir` line and the
 last two. Restart xovi (`/home/root/xovi/start`) to load the entry. To remove it:

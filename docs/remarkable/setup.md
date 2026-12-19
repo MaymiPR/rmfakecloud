@@ -87,16 +87,16 @@ certificate authority, and no device on that network can reach reMarkable's clou
 
 ## Pairing
 
-1. In the web ui, open **Devices**, **Other ways to connect**, **Pair with a code**. It shows a one-time code of
+1. In the web ui, open **Settings**, **Devices and apps**, **Other ways to connect**, **Pair with a code**. It shows a one-time code of
    eight letters, made when the row opens.
 2. On the reMarkable, open **Settings**, then **Account** (on older software: **General**, then **Account**), choose
    to pair or connect, and type the code.
 
-**Check:** **Devices** lists the reMarkable, and the reMarkable's sync status shows no error.
+**Check:** **Devices and apps** lists the reMarkable, and the reMarkable's sync status shows no error.
 
 ### From a terminal, with "Set up from a computer"
 
-On a reMarkable with SSH and rmfakecloud-proxy installed, **Devices**, **Other ways to connect**, **Set up from a
+On a reMarkable with SSH and rmfakecloud-proxy installed, **Settings**, **Devices and apps**, **Other ways to connect**, **Set up from a
 computer** downloads
 `homecloud-setup.sh` from this server ([`tablet/setup.sh`](../../tablet/setup.sh) with the reMarkable patches
 added) and shows two commands for a computer: they copy it to `/home/root/` on the reMarkable and run it there with

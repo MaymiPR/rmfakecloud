@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Redirect, useHistory, useLocation, useParams } from "react-router-dom";
-import apiService from "../services/api.service";
-import { Dialog, confirm } from "../ui/Dialog";
-import { toast, reason } from "../ui/toast";
-import { ago, size } from "../ui/time";
-import { useTabletBusy } from "../ui/tabletBusy";
-import { Choice, Group, IntegrationPage, NavRow, NotConnected, Row, StateRow, StatusCard, Toggle } from "../ui/integration";
-import { modsState } from "./integrationStates";
+import apiService from "../../services/api.service";
+import { Dialog, confirm } from "../../ui/Dialog";
+import { toast, reason } from "../../ui/toast";
+import { ago, size } from "../../ui/time";
+import { useTabletBusy } from "../../ui/tabletBusy";
+import { Choice, Group, IntegrationPage, NavRow, NotConnected, Row, StateRow, StatusCard, Toggle } from "../../ui/integration";
+import { modsState } from "../connections/integrationStates";
 
 // The package manager, opened from its row in Integrations: Vellum's mods and this server's own Home cloud pieces for
 // a linked tablet, in two folders (Discover, with its filters, and Upgrades). Every action shows what it does, with
@@ -474,7 +474,7 @@ function PackageList({ view, tablet, busy, onAsk, onInstall, filter, onFilter })
   return (
     <>
       {view === "discover" && <Filters rows={vellumRows(tablet)} filter={filter} onFilter={onFilter} starred={starred} />}
-      <input className="mods-search" type="search" placeholder="Search" aria-label="Search the packages" value={search} onChange={(e) => setSearch(e.target.value)} />
+      <input className="mods-search" type="search" placeholder="Search" aria-label="Search the mods" value={search} onChange={(e) => setSearch(e.target.value)} />
       {view === "discover" && (filter !== "overview" || search.trim()) && (
         <Tools rows={tablet.rows} filter={filter} onFilter={onFilter} sort={sort} onSort={setSort} fitOnly={fitOnly} onFitOnly={setFitOnly} hideOld={hideOld} onHideOld={setHideOld} />
       )}
@@ -493,10 +493,10 @@ function PackageList({ view, tablet, busy, onAsk, onInstall, filter, onFilter })
           </section>
         ))
         : rows.length === 0
-          ? <div className="empty">{view === "upgrades" ? "Everything is up to date." : search ? "No package matches." : filter === "starred" ? "No stars yet: star a package with its \u2606." : "No packages."}</div>
+          ? <div className="empty">{view === "upgrades" ? "Everything is up to date." : search ? "No mod matches." : filter === "starred" ? "No stars yet: star a mod with its \u2606." : "No mods."}</div>
           : <Group>{rows.map(rowOf)}</Group>}
       {view === "discover" && (picked.length > 0 || going.length > 0) && (
-        <div className="mods-apply" role="region" aria-label="Chosen packages">
+        <div className="mods-apply" role="region" aria-label="Chosen mods">
           <span>{[picked.length && `${picked.length} to install`, going.length && `${going.length} to remove`].filter(Boolean).join(", ")}</span>
           <button type="button" className="btn" onClick={() => { setPicked([]); setGoing([]); }}>Clear</button>
           {going.length > 0 && <button type="button" className="btn danger" disabled={busy} onClick={() => onAsk({ verb: "remove", name: going.join(",") })}>Remove</button>}
@@ -529,7 +529,7 @@ export default function Mods() {
     apiService.mods().then((r) => {
       setO(r);
       setDevice((d) => d || r.tablets.find((t) => t.device === asked)?.device || r.tablets[0]?.device || "");
-    }).catch((e) => toast.error(`Could not load the package manager: ${reason(e)}`));
+    }).catch((e) => toast.error(`Could not load the mods: ${reason(e)}`));
   }, [asked]);
   useEffect(load, [load]);
   // another tablet chosen in the tablet's head
@@ -575,14 +575,14 @@ export default function Mods() {
   // Installed is a filter of Discover now
   if (page === "installed") return <Redirect to={`${base}/discover?filter=installed`} />;
   if (!o) return <div className="page"><p className="muted">Loading...</p></div>;
-  if (!o.added) return <NotConnected title="Package manager" heading="The package manager is not added" text="Add it under Integrations to install mods on a linked tablet." />;
+  if (!o.added) return <NotConnected title="Mods" heading="Mods are not added" text="Add it under Connections to install mods on a linked tablet." />;
 
   const check = async () => {
     setChecking(true);
     try {
       setO(await apiService.modsCheck());
       readTablet(false);
-      toast.success("Vellum's package list is read");
+      toast.success("Vellum's mod list is read");
     } catch (e) {
       toast.error(reason(e));
       load();
@@ -590,7 +590,7 @@ export default function Mods() {
     setChecking(false);
   };
   const remove = async () => {
-    if (!await confirm({ title: "Remove the package manager?", text: "The tablets keep their packages.", action: "Remove", danger: true })) return;
+    if (!await confirm({ title: "Remove mods from this server?", text: "The tablets keep their mods.", action: "Remove", danger: true })) return;
     await apiService.modsRemove().catch((e) => toast.error(reason(e)));
     history.push("/connections");
   };
@@ -610,7 +610,7 @@ export default function Mods() {
   const current = o.tablets.find((t) => t.device === device);
   const upgrades = tablet ? tablet.rows.filter((r) => r.state === "update").length : current?.upgrades || 0;
   const installedCount = tablet ? tablet.rows.filter((r) => !["none", "unknown", "unavailable"].includes(r.state)).length : 0;
-  const trail = [{ to: base, label: "Package manager" }];
+  const trail = [{ to: base, label: "Mods" }];
   if (page && VIEWS[page]) trail.push({ label: VIEWS[page] });
   const noVellum = tablet && !tablet.vellum;
 
@@ -627,12 +627,12 @@ export default function Mods() {
   );
   const settings = (
     <Group heading="Settings">
-      <Toggle label="Check for updates daily" help="Reads Vellum's package list once a day; each plan reads it again. Nothing about your tablets is sent. Vellum on the tablet checks each package against its own keys." checked={o.autoCheck}
+      <Toggle label="Check for updates daily" help="Reads Vellum's mod list once a day; each plan reads it again. Nothing about your tablets is sent. Vellum on the tablet checks each mod against its own keys." checked={o.autoCheck}
         onChange={(v) => apiService.modsSettings({ autoCheck: v }).then(setO).catch((e) => toast.error(reason(e)))} />
-      <Row name="Check now" desc="Reads Vellum's package list again.">
+      <Row name="Check now" desc="Reads Vellum's mod list again.">
         <button type="button" className="btn small" disabled={checking} onClick={check}>{checking ? "Checking..." : "Check now"}</button>
       </Row>
-      <Row name="Remove the package manager" desc="The tablets keep their packages.">
+      <Row name="Remove mods from this server" desc="The tablets keep their mods.">
         <button type="button" className="btn small danger" onClick={remove}>Remove</button>
       </Row>
     </Group>
@@ -653,7 +653,7 @@ export default function Mods() {
     </>
   ) : (
     <>
-      <StatusCard mood={state.mood === "warn" ? "warn" : ""} line={o.checkedAt ? `Vellum's package list read ${ago(o.checkedAt)}, ${o.packages} versions.` : "Vellum's package list is not read yet."} error={o.checkError} />
+      <StatusCard mood={state.mood === "warn" ? "warn" : ""} line={o.checkedAt ? `Vellum's package list read ${ago(o.checkedAt)}, ${o.packages} versions.` : "Vellum's mod list is not read yet."} error={o.checkError} />
       {waitingNotice}
       <Group heading="Tablet">
         {o.tablets.length > 1 && <Choice label="Tablet" value={device} options={Object.fromEntries(o.tablets.map((t) => [t.device, t.name || t.model]))} onChange={(d) => { if (deviceId) history.push(`/tablet/${encodeURIComponent(d)}/mods`); else { setTablet(null); setDevice(d); } }} />}
@@ -673,7 +673,7 @@ export default function Mods() {
   );
 
   return (
-    <IntegrationPage title={page && VIEWS[page] ? VIEWS[page] : "Package manager"} status={page ? null : state} trail={trail}
+    <IntegrationPage title={page && VIEWS[page] ? VIEWS[page] : "Mods"} status={page ? null : state} trail={trail}
       onBack={page ? () => history.push(base) : null}
       actions={page && tablet ? <button type="button" className="btn" disabled={busy} onClick={() => readTablet(true)}>Read the tablet</button> : null}>
       {body}
