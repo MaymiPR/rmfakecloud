@@ -114,7 +114,7 @@ for path, ctype in (("/favicon.ico", "image/"), ("/robots.txt", "text/plain")):
     check(r.status == 200 and ctype in r.headers.get("content-type", ""), "%s is served as %s" % (path, ctype))
 
 # renaming your own account: signed out, the new name signs in, the paired device followed
-page.goto(base + "/admin")
+page.goto(base + "/settings/users")
 page.wait_for_selector("tr:has-text('test')", timeout=15000)
 row_action("test", "Edit")
 page.locator("dialog input[name=userid]").fill("owner")

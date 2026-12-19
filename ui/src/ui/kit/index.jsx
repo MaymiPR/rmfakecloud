@@ -30,6 +30,9 @@ export const Group = ({ children, className }) => <div className={cx("k-group", 
 export const Label = ({ children }) => <div className="k-label">{children}</div>;
 
 // The head of a page: its title, one line on what it is for, and at most one main action.
+// The way back to the page above, over a page's head: "< Settings".
+export const BackLink = ({ to, children }) => <Link className="k-back" to={to}><Icon name="left" />{children}</Link>;
+
 export function PageHead({ title, lead, children }) {
   return (
     <div className="k-pagehead">

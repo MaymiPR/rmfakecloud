@@ -68,7 +68,7 @@ function ServerDot({ up, at }) {
 // its channel and when it was built, on one line that does not wrap.
 function ServerVersion({ admin }) {
   const [v, setV] = useState(null);
-  // for an admin, a newer release or image: one quiet line that opens Users and server at Updates
+  // for an admin, a newer release or image: one quiet line that opens Settings, Server at its updates
   const [update, setUpdate] = useState(null);
   useEffect(() => {
     if (!admin) return undefined;

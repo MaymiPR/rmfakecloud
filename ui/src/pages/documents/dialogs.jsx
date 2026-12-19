@@ -66,7 +66,7 @@ export function ShareDialog({ items, onClose, onShare }) {
       footer={<><Cancel onClose={onClose} /><button type="submit" className="btn primary" disabled={!to}>Share a copy</button></>}>
       {error && <div className="notice error">{error}</div>}
       {users && users.length === 0 && (
-        <p className="sheet-text">There is nobody else on this server yet. An admin can add people under Users and server.</p>
+        <p className="sheet-text">There is nobody else on this server yet. An admin can add people under Settings, Users.</p>
       )}
       {users && users.length > 0 && (
         <>
