@@ -1,10 +1,8 @@
 // The grey line under a linked tablet's name (docs/design/spec.html, Safe to do now?): whether now is a good time for
 // changes, and if not, why and until when. Its full sentence is the server's reason, read aloud and shown on hover.
 // Read every 30 seconds while the page is in view; the server keeps its read of the tablet for 20.
-import { useCallback, useEffect, useState } from "react";
-import { readiness } from "../services/tablet.api";
 import { StatusDot } from "./kit";
-import useWhileVisible from "./useWhileVisible";
+import { useReadiness } from "./readiness";
 import { ago } from "./time";
 
 const time = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -28,14 +26,7 @@ export function hintOf(r) {
 }
 
 export default function TabletHint({ device }) {
-  const [r, setR] = useState(null);
-  const read = useCallback(() => { readiness(device).then(setR).catch(() => setR(null)); }, [device]);
-  useWhileVisible(read, 30000);
-  useEffect(() => {
-    window.addEventListener("rmfakecloud:changed", read);
-    return () => window.removeEventListener("rmfakecloud:changed", read);
-  }, [read]);
-  useEffect(() => setR(null), [device]);
+  const r = useReadiness(device);
   if (!r || typeof r.reason !== "string") return null;
   const [mood, what, ...rest] = hintOf(r);
   return (
