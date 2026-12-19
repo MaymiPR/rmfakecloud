@@ -28,6 +28,9 @@ check(specProblem({ title: "Restart its app?", restart: true, tablet: "Restarts 
 check(specProblem({ title: "Put it back?", requires: "Replaces the documents" }, false) !== "", "an action with a required tick always asks first");
 check(specProblem({ title: "Put it back?", requires: " " }) !== "", "a required tick has words");
 check(specProblem({ title: "Put it back?", requires: "Replaces the documents" }) === "", "a required tick with words passes");
+check(specProblem({ title: "Back up now?", blocked: { why: "It is away.", queue: () => {} } }) !== "", "a queue button needs its words");
+check(specProblem({ title: "Back up now?", blocked: { why: "It is away.", go: "Run when it is back", queue: () => {} } }) === "", "a queue with its words passes");
+check(specProblem({ title: "Back up now?", blocked: { why: "It is away." } }) === "", "blocked with no queue is allowed: it only says why");
 
 const WORDS = new RegExp(`kind:\\s*["'](${PRESS_ONLY.join("|")})["']|unlink|unpair|put back|install|slot|reboot`, "i");
 const src = join(fileURLToPath(new URL(".", import.meta.url)), "..", "src");

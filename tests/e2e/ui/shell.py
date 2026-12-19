@@ -50,6 +50,12 @@ check(page.evaluate("() => document.activeElement.textContent") == "Cancel", "a 
 page.keyboard.press("Enter")
 page.locator("dialog[open]").wait_for(state="detached", timeout=5000)
 check(page.locator("[data-danger] .k-result").count() == 0, "Enter on a dangerous action's dialog just opened runs nothing")
+# an action the tablet can not run now and that has no queue: the dialog says why and offers Close only
+page.locator("[data-waits]").get_by_role("button", name="Sync the demo").click()
+waits = page.locator("dialog[open]")
+check("away" in waits.locator(".k-what").inner_text() and [b.strip() for b in waits.get_by_role("button").all_inner_texts()] == ["Close"],
+      "a blocked action with no queue says why and offers Close only: %s" % waits.get_by_role("button").all_inner_texts())
+waits.get_by_role("button", name="Close").click()
 # a required tick: the dialog's main button waits for it, and it starts unticked each time the dialog opens
 req = page.locator("[data-requires]")
 req.get_by_role("button", name="Put back the demo").click()
