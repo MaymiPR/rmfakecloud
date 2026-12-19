@@ -73,7 +73,7 @@ SSH key of its own that runs only the link's fixed actions, and pins the tablet'
   version from reMarkable with one **Install**, and a **Reboot** that is always its own press.
 - **Tools:** a health check at the top, then **Link to this server** (**Sync now**, **Reconnect** after a software
   update, the Home cloud patches, the cloud proxy), **Extras from this server**, **On the tablet** (its own settings,
-  its files, the sleep screen, screen share, **Keep awake**) and **When something is off** (restart its app, run
+  its files, the sleep screen, screen share) and **When something is off** (restart its app, run
   without mods, the hash table).
 
 An action the tablet cannot take now (away, low battery, its app restarted too often) can wait on the server and run
@@ -89,8 +89,9 @@ Optional pieces this server installs, updates, repairs and removes, from **Tools
 - **Triple-tap:** three presses of the power button start the mods again after an update or a crash.
 - **Send to vault**, the **rmPaprika app**, and **Convert**, which makes a notebook of a PDF or a PDF of a notebook on
   the tablet itself, with no server and no Wi-Fi ([usage/convert.md](docs/usage/convert.md)).
-- **Keep awake** ([rmKeepAwake](https://github.com/MaymiPR/rmKeepAwake)): keeps the tablet from sleeping while its
-  switch is on or a Paprika timer runs. Never chosen by default; Paper Pro family only.
+- **Keep awake** ([rmKeepAwake](https://github.com/MaymiPR/rmKeepAwake)), coming with rmKeepAwake's first release:
+  keeps the tablet from sleeping while its switch is on or a Paprika timer runs. Never chosen by default; Paper Pro
+  family only.
 
 ### Connections
 
@@ -289,7 +290,8 @@ GitHub Actions with a provenance attestation ([SECURITY.md](SECURITY.md) has the
 **What it does not.** An administrator's login can run every linked tablet's actions as root: that is what the
 tablet page is for. A mod installed on a tablet runs as root there and can read what the tablet holds. The logins
 of connections (Paprika, the vault's CouchDB, a NAS, WebDAV) are kept in the data folder so the server can use
-them: whoever can read the data folder, or a backup of it, has them. The server does not check a reMarkable OS
+them: whoever can read the data folder, or a backup of it, has them. A tablet's backup holds that tablet's cloud
+token, so the server keeps it readable by itself alone and **Download** asks first. The server does not check a reMarkable OS
 image itself; the tablet's own updater checks reMarkable's signature before it installs one.
 
 **What you do.** Set a long random `JWT_SECRET_KEY` (`openssl rand -base64 48`) and keep it, or keep the
