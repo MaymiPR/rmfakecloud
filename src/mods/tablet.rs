@@ -160,6 +160,20 @@ pub fn outcome(out: &Output) -> Result<(i32, String, String, Vec<String>), Strin
     }
 }
 
+/// Why the dispatcher took a Vellum action back, in words, from the reason it gave; else Vellum's exit code.
+pub fn why(lines: &[String], code: i32) -> String {
+    let has = |s: &str| lines.iter().any(|l| l.contains(s));
+    if has("the interface did not settle") {
+        "the tablet's interface did not keep running with it".into()
+    } else if has("homecloud-link: Vellum installed ") {
+        "Vellum installed another version than planned".into()
+    } else if has("was ended at its time or memory limit") {
+        "Vellum ran past its time or memory limit".into()
+    } else {
+        format!("Vellum ended with exit code {code}")
+    }
+}
+
 /// The lines of Vellum's output worth showing when it failed: apk's errors, or else its last lines.
 pub fn failure_lines(lines: &[String]) -> Vec<String> {
     let errors: Vec<String> = lines.iter().filter(|l| l.contains("ERROR") || l.contains("error:") || l.contains("Error")).take(8).cloned().collect();

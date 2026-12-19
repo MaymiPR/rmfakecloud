@@ -643,10 +643,11 @@ impl Manager {
             let held = if ui == "held" { " The tablet's interface was not started again, as that would be its 5th start in 10 minutes: start it from the tablet's page later." } else { "" };
             if code != 0 || back == "failed" {
                 let verb = if action == tablet::DEL { "remove" } else if action == tablet::ADD { "install" } else { "upgrade" };
+                let why = tablet::why(&lines, code);
                 failure = Some(match back.as_str() {
-                    "failed" => format!("Vellum could not {verb} {arg} (exit {code}), and taking it back failed: the tablet's packages are not as they were.{held}"),
-                    "taken" => format!("Vellum could not {verb} {arg} (exit {code}); the tablet's packages were put back as they were.{held}"),
-                    _ => format!("Vellum could not {verb} {arg} (exit {code}).{held}"),
+                    "failed" => format!("Could not {verb} {arg}: {why}, and taking it back failed: the tablet's packages are not as they were.{held}"),
+                    "taken" => format!("Could not {verb} {arg}: {why}. The tablet's packages were put back as they were.{held}"),
+                    _ => format!("Could not {verb} {arg}: {why}.{held}"),
                 });
                 break;
             }

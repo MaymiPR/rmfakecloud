@@ -659,6 +659,9 @@ of the web ui:
   every package's version are put back, checked against what was kept, and the interface starts without the mods
   (`ui=restored`, or `ui=down` when it does not settle either). A take back that fails says `back=failed`, and every
   next Vellum action tries it again first and runs nothing else while it fails.
+- An interface that ran without the mods before the action (a stock interface, or the first install of xovi's
+  extensions) and was not started again is judged alone: it only has to keep running, as what Vellum added loads at
+  its next start (dispatcher 73).
 - The unit does not reset the interface's start counter while it runs. It counts the starts of the last 10 minutes
   as the larger of two counts: those it notes in `/run/homecloud-link.starts` (its own, systemd's restarts while
   Vellum runs, a recipe's hook's, and the one start the link's other actions make after they reset the counter), and
