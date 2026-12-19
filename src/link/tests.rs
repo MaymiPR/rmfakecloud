@@ -5393,11 +5393,16 @@ async fn a_hold_keeps_a_tablet_awake_until_it_ends_apart_from_the_switch() {
     assert!(!links.hold_awake("not-linked", ACCOUNT, HOLDER, now() + 60));
     assert_eq!(links.held_until("not-linked"), 0);
     assert!(!links.hold_awake(DEVICE, ACCOUNT, HOLDER, now() + 60), "a link for no account is held by none");
+    // the link's account as link_of reads it: the one it paired for first, so a tablet with no Home cloud account set
+    // up (no cloud_uid) is held too, and an older cloud_uid naming someone else does not win over it
     let mut info = links.info(DEVICE).unwrap();
-    info.cloud_uid = ACCOUNT.into();
+    info.account = ACCOUNT.into();
+    info.cloud_uid = "someone".into();
     links.save(DEVICE, &info).unwrap();
     assert!(!links.hold_awake(DEVICE, "someone", "a Paprika timer of someone", now() + 60), "another account's");
     assert_eq!(links.held_until(DEVICE), 0);
+    info.cloud_uid = String::new();
+    links.save(DEVICE, &info).unwrap();
     // held: poked as the switch pokes, which stays off; the page says until when
     // the hold's end is far off: it is ended below by moving its start back, never by waiting on the clock
     let ends = now() + 3600;
