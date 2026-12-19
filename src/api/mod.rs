@@ -64,6 +64,8 @@ pub struct App {
     pub mods: Arc<crate::mods::Manager>,
     /// Actions that wait until a tablet can take them.
     pub queue: Arc<crate::queue::Queue>,
+    /// each tablet's run of its update plan
+    pub update_runs: Arc<crate::queue::plan::Runs>,
     /// Failed sign-ins, by address and by account, for the limits on new tries.
     pub logins: ui::LoginLimits,
     /// The requests open at once from each client behind a trusted proxy.
@@ -163,6 +165,7 @@ impl App {
             links,
             mods,
             queue,
+            update_runs: Arc::default(),
             proxied: Default::default(),
             codes: CodeConnector::default(),
             passcodes: PasscodeStore::default(),

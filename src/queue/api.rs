@@ -1,11 +1,11 @@
 //! The queue's routes, and the server as the queue runs through it ([`AppBackend`]).
 
-use super::{Backend, BoxFuture, Entry, Known, Outcome, Ready};
+use super::{plan, Backend, BoxFuture, Entry, Known, Outcome, Ready};
 use crate::api::{Admin, App, S};
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use serde::Deserialize;
@@ -13,7 +13,11 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Weak};
 
 pub fn routes() -> Router<S> {
-    Router::new().route("/ui/api/tablets/{device}/queue", get(list).post(add)).route("/ui/api/tablets/{device}/queue/{id}", delete(cancel))
+    Router::new()
+        .route("/ui/api/tablets/{device}/queue", get(list).post(add))
+        .route("/ui/api/tablets/{device}/queue/{id}", delete(cancel))
+        .route("/ui/api/tablets/{device}/update-plan", get(update_plan))
+        .route("/ui/api/tablets/{device}/update-plan/{plan}/run", post(update_run))
 }
 
 /// The tablet link's actions the queue takes, with their words, whether they start the interface again, and whether
@@ -46,7 +50,7 @@ pub fn gate(app: &App, by: &str, device: &str) -> Option<String> {
         return Some("the account that asked is no longer an administrator".into());
     }
     let paired = app.db.devices(by).unwrap_or_default().iter().any(|d| d["id"].as_str() == Some(device));
-    if !paired || crate::link::unpaired(device) || !app.links.info(device).is_some_and(|i| i.linked) {
+    if !paired || crate::link::unpaired(device) || !app.links.link_of(device, by).is_some_and(|i| i.linked) {
         return Some("the tablet is no longer paired and linked to that account".into());
     }
     None
@@ -161,7 +165,7 @@ fn not_now(e: &crate::link::LinkError) -> bool {
 fn own(app: &App, admin: &Admin, device: &str) -> Result<(), Response> {
     let devices = app.db.devices(&admin.0.uid).unwrap_or_default();
     let mine = devices.iter().any(|d| d["id"].as_str() == Some(device));
-    if !crate::link::valid_device(device) || !mine || !app.links.info(device).is_some_and(|i| i.linked) {
+    if !crate::link::valid_device(device) || !mine || !app.links.link_of(device, &admin.0.uid).is_some_and(|i| i.linked) {
         return Err((StatusCode::NOT_FOUND, Json(json!({"error": "not one of your linked tablets"}))).into_response());
     }
     Ok(())
@@ -212,6 +216,147 @@ async fn cancel(State(app): State<S>, admin: Admin, Path((device, id)): Path<(St
     match app.queue.cancel(&admin.0.uid, &device, id) {
         Some(running) => Json(json!({"cancelled": true, "running": running})).into_response(),
         None => (StatusCode::NOT_FOUND, Json(json!({"error": "no such waiting action"}))).into_response(),
+    }
+}
+
+/// Vellum's upgrades of a tablet, each a package with its versions, when Vellum is there; a plan with problems is
+/// left out and its problems go in `notes`.
+async fn upgrades(app: &App, device: &str, notes: &mut Vec<String>) -> Vec<Value> {
+    if !app.mods.tablet(device).is_some_and(|s| s.present) {
+        return Vec::new();
+    }
+    match app.mods.plan(device, "upgrade", "all").await {
+        Ok((p, _)) if p.problems.is_empty() => p.steps.iter().filter(|s| s.verb != "auto").map(|s| json!({"verb": s.verb, "name": s.name, "from": s.from, "to": s.to})).collect(),
+        Ok((p, _)) => {
+            if !p.steps.is_empty() {
+                notes.extend(p.problems.iter().map(|e| format!("Vellum's packages are not updated: {e}")));
+            }
+            Vec::new()
+        }
+        Err(e) => {
+            notes.push(format!("Vellum's packages could not be planned: {e}"));
+            Vec::new()
+        }
+    }
+}
+
+/// The update plan of a tablet, from what the server knows of it and a fresh read of Vellum's packages.
+async fn make_plan(app: &App, device: &str) -> plan::Plan {
+    let mut notes = Vec::new();
+    let mods = upgrades(app, device, &mut notes).await;
+    // this server's extras with an update
+    let pieces = app.links.info(device).map(|i| crate::link::pieces::states(&i.installed, i.dispatcher)).unwrap_or_default();
+    let extras = crate::mods::items::ITEMS
+        .iter()
+        .filter(|it| crate::mods::items::state(&pieces, it) == "update")
+        .map(|it| {
+            let p = pieces.get(it.piece);
+            plan::Extra { action: it.install, title: it.title, from: p.map(|p| p.installed.clone()).unwrap_or_default(), to: p.map(|p| p.pinned.clone()).unwrap_or_default() }
+        })
+        .collect();
+    // the newest software the tablet can install, with what it would break
+    let running = app.links.info(device).map(|i| i.version).unwrap_or_default();
+    let mut software = None;
+    let mut breaks = Vec::new();
+    match app.links.os_images(device).await {
+        Ok(list) => {
+            let newest = list["images"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|i| i["older"] != true && i["version"].as_str().is_some_and(|v| v != running))
+                .filter_map(|i| Some((i["version"].as_str()?.to_string(), i["size"].as_u64().unwrap_or(0))))
+                .max_by(|a, b| crate::mods::version::compare(&a.0, &b.0));
+            if let Some((v, size)) = newest {
+                if running.is_empty() || crate::mods::version::compare(&v, &running).is_gt() {
+                    breaks = app.mods.os_breaks(device, &v).await.unwrap_or_default();
+                    software = Some((running.clone(), v, size));
+                }
+            }
+        }
+        Err(e) => notes.push(format!("The software versions could not be read: {e}")),
+    }
+    plan::plan_for(mods, extras, software, breaks, notes)
+}
+
+/// GET: what the tablet can update, and the run of it the caller started, if any.
+async fn update_plan(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own(&app, &admin, &device) {
+        return r;
+    }
+    let p = make_plan(&app, &device).await;
+    Json(json!({"plan": p, "run": app.update_runs.of(&device, &admin.0.uid)})).into_response()
+}
+
+/// POST: runs the plan named, when it is still exactly what the tablet can update; the software step is left to
+/// its own press.
+async fn update_run(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, admin: Admin, headers: HeaderMap, Path((device, id)): Path<(String, String)>) -> Response {
+    if let Err(r) = own(&app, &admin, &device) {
+        return r;
+    }
+    let p = make_plan(&app, &device).await;
+    if p.id != id {
+        return (StatusCode::CONFLICT, Json(json!({"error": "what the tablet can update changed: look at the plan again", "plan": p}))).into_response();
+    }
+    if !p.steps.iter().any(|s| !s.own_press) {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "nothing in the plan runs here"}))).into_response();
+    }
+    if let Err(e) = app.update_runs.start(&device, &admin.0.uid, &p) {
+        return (StatusCode::CONFLICT, Json(json!({"error": e}))).into_response();
+    }
+    tracing::info!(target: "audit", "tablet update plan of device {device} by {}: started ({} steps)", admin.0.uid, p.steps.len());
+    let steps = AppSteps { app: app.clone(), device: device.clone(), by: admin.0.uid.clone(), upstream: crate::tablet::upstream(&app, &headers, addr.ip()) };
+    let runs = app.update_runs.clone();
+    tokio::spawn(async move { plan::run(&runs, &steps.device.clone(), &p, &steps).await });
+    (StatusCode::ACCEPTED, Json(json!({"run": app.update_runs.of(&device, &admin.0.uid)}))).into_response()
+}
+
+/// The server as a plan's steps run through it: the same actions and checks as a press.
+struct AppSteps {
+    app: S,
+    device: String,
+    by: String,
+    upstream: String,
+}
+
+impl plan::Steps for AppSteps {
+    fn may(&self) -> Option<String> {
+        gate(&self.app, &self.by, &self.device)
+    }
+
+    async fn backup(&self) -> Result<String, String> {
+        let key = self.app.db.account_key(&self.by).map_err(|e| format!("cannot read the account: {e}"))?;
+        self.app.links.backup_start(&self.device, None, &key).map_err(|e| e.to_string())?;
+        // waited for: a failed backup stops the run
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let job = self.app.links.jobs.lock().unwrap().get(&self.device).map(|j| (j.kind, j.ended.clone(), j.error.clone()));
+            match job {
+                Some(("backup", ended, _)) if ended.is_empty() => continue,
+                Some(("backup", ended, error)) if ended == "failed" => return Err(format!("the backup failed: {error}")),
+                Some(("backup", _, _)) => return Ok("Backed up.".into()),
+                _ => return Err("the backup was replaced by another job".into()),
+            }
+        }
+    }
+
+    async fn mods(&self, packages: &[Value]) -> Result<String, String> {
+        // the backup before it takes minutes and Vellum's list may be read again meanwhile: the one confirmation
+        // covers exactly the packages and versions it showed
+        if upgrades(&self.app, &self.device, &mut Vec::new()).await != packages {
+            return Err("what can be updated changed: look at the plan again".into());
+        }
+        let r = self.app.mods.act(&self.device, "upgrade", "all").await?;
+        if r["ok"] == true {
+            Ok("Updated.".into())
+        } else {
+            Err(r["error"].as_str().unwrap_or("Vellum did not update them").to_string())
+        }
+    }
+
+    async fn extra(&self, action: &'static str, later: bool) -> Result<String, String> {
+        let a = crate::link::api::Ask { later, ..ask(self.by.clone(), self.upstream.clone(), &json!({})) };
+        crate::link::api::run_action(&self.app, &self.device, action, &a).await.map(|_| "Updated.".to_string()).map_err(|e| e.to_string())
     }
 }
 

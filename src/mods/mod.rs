@@ -458,6 +458,17 @@ impl Manager {
     /// Check OS: whether each package the tablet has would work on software `os`, from its last read. Per package:
     /// `works` (the version it has), `other` (another version does: `version`), `none` (no version does: `why`) or
     /// `unknown` (not in Vellum's index).
+    /// The installed packages that have no version for software `os`, from the tablet's last read: each a row of
+    /// [`Self::check_os`] whose state is "none".
+    pub async fn os_breaks(&self, device: &str, os: &str) -> Result<Vec<Value>, String> {
+        let s = self.tablet(device).ok_or("what Vellum has on the tablet is not read yet")?;
+        if !s.present {
+            return Ok(Vec::new());
+        }
+        let packages = self.packages_or_fetch(tablet::apk_arch(&s.arch)).await?;
+        Ok(Self::check_os(&packages, &s, os).into_iter().filter(|r| r["state"] == "none").collect())
+    }
+
     pub fn check_os(packages: &[Package], s: &TabletState, os: &str) -> Vec<Value> {
         let w = World::new(packages, os, &s.machine, &s.installed, &s.world);
         w.installed
