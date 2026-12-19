@@ -127,6 +127,30 @@ export const SetupSteps = ({ steps }) => (
   <ol className="k-setup-steps">{steps.map((s, i) => <li key={i}><h3>{s.title}</h3>{s.body}</li>)}</ol>
 );
 
+// What happened, newest first, under a label for each day: the time, a dot in the event's colour on a rail, what
+// happened and why. `days` is [{ day, items: [{ key, when, mood, title, sub }] }]; `children` go below the list.
+export function Timeline({ days, label = "What happened", children }) {
+  return (
+    <div className="k-group k-timeline">
+      <ul className="k-tl" aria-label={label}>
+        {days.map((d) => (
+          <Fragment key={d.day}>
+            <li className="day">{d.day}</li>
+            {d.items.map((e) => (
+              <li key={e.key} className="ev">
+                <span className="when">{e.when}</span>
+                <span className="rail"><StatusDot mood={e.mood} /></span>
+                <div className="what"><div>{e.title}</div>{e.sub && <div className="s">{e.sub}</div>}</div>
+              </li>
+            ))}
+          </Fragment>
+        ))}
+      </ul>
+      {children}
+    </div>
+  );
+}
+
 // A list with the chosen item's preview beside it. `pane` is the preview, or nothing while none is chosen. Below
 // 1100 px the pane opens as a sheet over the list, with Close (`onClose`).
 export function Split({ children, pane, paneLabel = "Preview", onClose }) {

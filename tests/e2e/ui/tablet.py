@@ -430,6 +430,32 @@ names = [t.split("\n")[0].strip() for t in page.locator(".tablet-page button.ob-
 check(names == ["Cloud", "Interface", "Software", "Tools", "Manage"], "the tablet's page is a header and five folders; fonts and templates are under Users and server: %s" % names)
 check(head() == ["Linked"] and page.get_by_role("button", name="Check link").count() == 0 and page.get_by_role("button", name="Read the tablet now").count() == 1, "the link is a state, Linked, with a small button to read the tablet now")
 shot("tablet")
+# what happened: the server's own record of the link, newest first under a day; Show older reads the page before the
+# oldest shown, with its `at` as `before`
+happened = page.locator(".what-happened")
+happened.wait_for(timeout=15000)
+check(happened.locator(".k-tl li.ev").count() > 0 or "Nothing yet" in happened.inner_text(),
+      "What happened shows the server's events, or that there are none yet: %s" % happened.inner_text()[:200])
+older_asks = []
+def answer_events(r):
+    q = r.request.url
+    older_asks.append(q)
+    if "before=" in q:
+        return r.fulfill(status=200, content_type="application/json", body='[{"at": "2020-01-02T09:14:00Z", "kind": "sync", "title": "Synced 3 documents", "cause": "They changed on the tablet.", "mood": "ok"}]')
+    first = [{"at": "2026-01-01T12:00:%02dZ" % (i % 60), "kind": "sync", "title": "Synced %d documents" % i, "cause": "A test.", "mood": "ok"} for i in range(50)]
+    r.fulfill(status=200, content_type="application/json", body=json.dumps(first))
+page.route("**/ui/api/tablets/*/events*", answer_events)
+page.reload()
+happened.locator(".k-tl li.ev").first.wait_for(timeout=15000)
+check(happened.locator(".k-tl li.ev").count() == 50 and "Synced 49 documents" in happened.inner_text(), "What happened lists a page of 50 events")
+happened.get_by_role("button", name="Show older").click()
+happened.get_by_text("Synced 3 documents").wait_for(timeout=10000)
+check(any("before=2026-01-01T12%3A00%3A49Z" in q for q in older_asks) and happened.get_by_role("button", name="Show older").count() == 0
+      and "2020" in happened.locator(".k-tl li.day").last.inner_text(),
+      "Show older asks for the events before the oldest shown, labels their day with its year, and goes once none are left: %s" % older_asks)
+page.unroute("**/ui/api/tablets/*/events*")
+page.reload()
+page.locator(".tablet-health").wait_for(timeout=15000)
 # the health check: one press reads the tablet and changes nothing on it; a tablet busy with another action says so and
 # is not asked again by itself; each problem's fix opens the folder whose row asks for it, and runs nothing
 health_asks = []

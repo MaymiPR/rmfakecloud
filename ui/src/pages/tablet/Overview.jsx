@@ -14,6 +14,7 @@ import { folderMarks, linkMark, nameOf, SECTIONS, status, tabletView } from "./s
 import { LinkDialog } from "./AddTablet";
 import NeedsYou from "./NeedsYou";
 import Health from "./Health";
+import WhatHappened from "./WhatHappened";
 import { Backups } from "./Backups";
 import { Manage } from "./Manage";
 import { Software } from "./Software";
@@ -128,6 +129,7 @@ export default function TabletPage({ device, admin, link, section, onLinks, onCh
               ))}
             </div>
           </div>
+          <WhatHappened device={device} />
         </>
       )}
       {open && <div className="tablet-page tablet-section" data-section={open}>{pages[open]}</div>}

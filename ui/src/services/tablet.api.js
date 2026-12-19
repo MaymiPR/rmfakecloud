@@ -16,3 +16,7 @@ export const health = (device) => apiService.tabletLink("POST", `/${encodeURICom
 // battery: { percent, charging } | null, restarts: { count, windowMin, nextOkAt }, busy: { what } | null, goodTime,
 // reason }. The server reads the tablet at most every 20 seconds and changes nothing on it.
 export const readiness = (device) => apiService.tabletLink("GET", `/${encodeURIComponent(device)}/readiness`, undefined, true);
+// What happened on a tablet, newest first: GET /ui/api/tablets/{id}/events?before=&limit=: [{ at, kind, title, cause,
+// mood, ref? }]. `before` is the oldest `at` already shown, for the page before it.
+export const events = (device, before, limit = 50) => apiService.tabletLink("GET",
+  `/${encodeURIComponent(device)}/events?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ""}`, undefined, true);

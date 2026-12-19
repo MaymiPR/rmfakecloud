@@ -14,6 +14,12 @@ check(leaks == 0 and page.locator(".k-row .main").count() > 0, "at 375 px no she
 narrow = page.evaluate("() => [...document.querySelectorAll('.k-row:not(.keep) > .main')].filter((e) => e.offsetParent && e.getBoundingClientRect().width < 200).length")
 check(narrow == 0, "at 375 px a row's text keeps the row's width, and its value or buttons go below it: %d squeezed" % narrow)
 page.set_viewport_size({"width": 1280, "height": 800})
+# the timeline: a label per day, then each event's time, its dot on the rail and what happened with why
+tl = page.locator("[data-timeline]")
+check(tl.locator("li.day").all_inner_texts() == ["TODAY", "YESTERDAY"] or [t.lower() for t in tl.locator("li.day").all_inner_texts()] == ["today", "yesterday"],
+      "the timeline labels each day once")
+check(tl.locator("li.ev").count() == 4 and tl.locator("li.ev .rail .k-dot.bad").count() == 1 and "Because Bookmarks was updated." in tl.inner_text(),
+      "each event has its time, its dot and why")
 # a field: its label names the input, its help is read with it, and an error takes the help's place in red
 fields = page.locator("[data-fields]")
 check(fields.get_by_label("Address").input_value() == "couchdb" and fields.get_by_label("Address").get_attribute("aria-describedby") is not None, "a field's label names its input and its help is read with it")
