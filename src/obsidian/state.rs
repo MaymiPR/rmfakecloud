@@ -1,8 +1,8 @@
-//! What the integration remembers (per user, in the data folder), the settings it follows (the rMObsidian plugin's
+//! What the integration remembers (per user, in the data folder), the settings it follows (the rmObsidian plugin's
 //! settings file in the vault, which this server's web ui writes too), and the status it reports back (the
 //! plugin's status file).
 //!
-//! The state has rMObsidian's shape, so a state file of the rMObsidian Server can be brought over as it is.
+//! The state has rmObsidian's shape, so a state file of the rmObsidian Server can be brought over as it is.
 
 pub use crate::notes::{Notebook, Notes, PageState, Record, Shelf};
 use serde::{Deserialize, Serialize};
@@ -10,8 +10,11 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const IMPORT_DIR: &str = "reMarkable";
-pub const SETTINGS_FILE: &str = "reMarkable/rMObsidian settings.json";
-pub const STATUS_FILE: &str = "reMarkable/rMObsidian status.json";
+pub const SETTINGS_FILE: &str = "reMarkable/rmObsidian settings.json";
+pub const STATUS_FILE: &str = "reMarkable/rmObsidian status.json";
+/// When the settings file was there under two spellings as two files (a vault whose names keep their case) and they
+/// differed, the one that lost (the older) is kept here once.
+pub const SETTINGS_KEPT: &str = "reMarkable/rmObsidian settings.json.bak";
 pub const TOP_LEVEL: &str = "(top level)";
 pub const TRASH_DAYS: f64 = 30.0;
 
@@ -268,6 +271,11 @@ pub struct State {
     /// the earlier PDFs kept before only the unique ones were kept have been gone through once
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub earlier_sorted: bool,
+    /// the settings file found under another spelling ("rMObsidian settings.json", from before the project was
+    /// renamed) was given the new one once. A device that writes the old spelling back afterwards is not fought:
+    /// the file is found whatever its case
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub settings_respelled: bool,
     /// documents that are not sent notes, switched between a PDF and a notebook from the reMarkable's menu: their
     /// own name -> their record
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]

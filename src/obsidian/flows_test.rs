@@ -2249,3 +2249,150 @@ async fn a_deleted_note_s_notebook_goes_to_archive() {
     assert_eq!(hashes(&nb.id), before);
     assert!(e.notes.is_empty(), "{:?}", e.log);
 }
+
+/// An engine on a new database of the fake (or a given) CouchDB, the vault's names keeping their case or not.
+async fn renaming_engine(case_sensitive: bool, uid: &str) -> (tempfile::TempDir, Engine) {
+    let url = match std::env::var("RM_TEST_COUCHDB") {
+        Ok(url) => url,
+        Err(_) => super::fakecouch::start().await,
+    };
+    let user = std::env::var("RM_TEST_COUCHDB_USER").unwrap_or_else(|_| "admin".into());
+    let pass = std::env::var("RM_TEST_COUCHDB_PASSWORD").unwrap_or_else(|_| "admin".into());
+    let db = new_db(&url, &user, &pass).await;
+    let link = Link { couchdb_uri: url.clone(), couchdb_user: user, couchdb_password: pass, couchdb_dbname: db, encrypt: true, passphrase: "flow-pass".into(), use_path_obfuscation: true, e2ee_algorithm: "v2".into(), handle_filename_case_sensitive: case_sensitive, ..Default::default() };
+    let (dir, st) = storage();
+    let st = Arc::new(st);
+    st.register_user(&crate::user::User::new(uid, "pw").unwrap()).unwrap();
+    st.create_empty_root(uid).unwrap();
+    let e = Engine::open(st, crate::hub::Hub::new(), None, uid, link, dir.path().join("obsidian-state.json")).await.unwrap();
+    (dir, e)
+}
+
+const OLD_SETTINGS: &str = "reMarkable/rMObsidian settings.json";
+const OLD_STATUS: &str = "reMarkable/rMObsidian status.json";
+
+#[tokio::test]
+async fn the_settings_file_gets_its_new_spelling_in_place_where_case_is_ignored() {
+    let (_dir, mut e) = renaming_engine(false, "carol").await;
+    let a = serde_json::json!({"send": {"Notes": true}}).to_string();
+    let b = serde_json::json!({"send": {"Work": true}}).to_string();
+
+    // neither spelling: nothing is made, nothing is chosen
+    e.refresh_index().await.unwrap();
+    e.read_settings().await;
+    assert!(e.spelling_of(SETTINGS_FILE).is_none() && !e.settings_known);
+
+    // a write under the new spelling while the vault holds the old one is refused: one document, and the writer
+    // did not know it was there. Nothing is lost
+    e.vault.write(OLD_SETTINGS, a.as_bytes(), OLD).await.unwrap();
+    let refused = e.vault.write_over(SETTINGS_FILE, b.as_bytes(), OLD + 1, super::vault::Over::Absent).await;
+    assert!(refused.unwrap_err().to_string().contains(super::vault::CHANGED));
+    let there = e.vault.find(SETTINGS_FILE).await.unwrap().unwrap();
+    assert_eq!((there.path.as_str(), e.vault.read(&there).await.unwrap()), (OLD_SETTINGS, a.clone().into_bytes()));
+
+    // found ignoring case, renamed in place: one document under the new spelling, the same content, and read
+    e.refresh_index().await.unwrap();
+    assert_eq!(e.spelling_of(SETTINGS_FILE).as_deref(), Some(OLD_SETTINGS));
+    e.read_settings().await;
+    let there = e.vault.find(OLD_SETTINGS).await.unwrap().unwrap();
+    assert_eq!((there.id.clone(), there.path.as_str()), (e.vault.find(SETTINGS_FILE).await.unwrap().unwrap().id, SETTINGS_FILE));
+    assert_eq!(e.vault.read(&there).await.unwrap(), a.as_bytes());
+    assert!(e.exists(SETTINGS_FILE) && !e.exists(OLD_SETTINGS) && e.state.settings_respelled, "{:?}", e.index.keys().collect::<Vec<_>>());
+    assert!(e.settings_known && e.settings.send.contains_key("Notes"));
+    e.refresh_index().await.unwrap();
+    assert!(e.exists(SETTINGS_FILE) && !e.exists(OLD_SETTINGS), "one name for one document: {:?}", e.index.keys().collect::<Vec<_>>());
+
+    // a device writes the old spelling back (an older plugin): not fought, read under that spelling, and the web
+    // ui's change goes to it too
+    e.vault.write(OLD_SETTINGS, b.as_bytes(), OLD + 2).await.unwrap();
+    e.refresh_index().await.unwrap();
+    assert!(e.exists(OLD_SETTINGS) && !e.exists(SETTINGS_FILE), "{:?}", e.index.keys().collect::<Vec<_>>());
+    e.read_settings().await;
+    assert!(e.exists(OLD_SETTINGS) && e.settings.send.contains_key("Work"), "{:?}", e.settings.send);
+    let mut s = e.settings.clone();
+    s.paused = true;
+    e.write_settings(s).await.unwrap();
+    assert!(e.exists(OLD_SETTINGS) && !e.exists(SETTINGS_FILE));
+
+    // the status under the old spelling is renamed with the next write
+    e.vault.write(OLD_STATUS, b"{}", OLD).await.unwrap();
+    e.refresh_index().await.unwrap();
+    e.write_status().await;
+    assert!(e.exists(STATUS_FILE) && !e.exists(OLD_STATUS));
+    assert_eq!(e.vault.find(OLD_STATUS).await.unwrap().unwrap().path, STATUS_FILE);
+}
+
+#[tokio::test]
+async fn the_settings_file_moves_to_its_new_spelling_where_case_is_kept() {
+    let (_dir, mut e) = renaming_engine(true, "dave").await;
+    let a = serde_json::json!({"send": {"Notes": true}}).to_string();
+    let b = serde_json::json!({"send": {"Work": true}}).to_string();
+    async fn clear(e: &mut Engine) {
+        e.refresh_index().await.unwrap();
+        for f in [SETTINGS_FILE, OLD_SETTINGS, SETTINGS_KEPT] {
+            if e.exists(f) {
+                e.delete(f).await.unwrap();
+            }
+        }
+        e.refresh_index().await.unwrap();
+    }
+
+    // only the old spelling: written under the new one, read back, then the old one removed
+    e.vault.write(OLD_SETTINGS, a.as_bytes(), OLD).await.unwrap();
+    e.refresh_index().await.unwrap();
+    e.read_settings().await;
+    assert!(e.exists(SETTINGS_FILE) && !e.exists(OLD_SETTINGS) && !e.exists(SETTINGS_KEPT), "{:?} {:?}", e.index.keys().collect::<Vec<_>>(), e.log);
+    assert_eq!(e.read_text(SETTINGS_FILE).await.unwrap(), a);
+    assert!(e.settings.send.contains_key("Notes"));
+    // only the new one: nothing moves
+    e.read_settings().await;
+    assert!(e.exists(SETTINGS_FILE) && !e.exists(OLD_SETTINGS) && !e.exists(SETTINGS_KEPT));
+
+    // both the same (a move cut off after its write): the old one goes, nothing is kept
+    clear(&mut e).await;
+    e.vault.write(OLD_SETTINGS, a.as_bytes(), OLD).await.unwrap();
+    e.vault.write(SETTINGS_FILE, a.as_bytes(), OLD).await.unwrap();
+    e.refresh_index().await.unwrap();
+    e.read_settings().await;
+    assert!(e.exists(SETTINGS_FILE) && !e.exists(OLD_SETTINGS) && !e.exists(SETTINGS_KEPT));
+
+    // both different, the old one newer: it wins, the other is kept once
+    clear(&mut e).await;
+    e.vault.write(SETTINGS_FILE, a.as_bytes(), OLD).await.unwrap();
+    e.vault.write(OLD_SETTINGS, b.as_bytes(), OLD + 60_000).await.unwrap();
+    e.refresh_index().await.unwrap();
+    e.read_settings().await;
+    assert!(!e.exists(OLD_SETTINGS));
+    assert_eq!((e.read_text(SETTINGS_FILE).await.unwrap(), e.read_text(SETTINGS_KEPT).await.unwrap()), (b.clone(), a.clone()));
+    assert!(e.settings.send.contains_key("Work"));
+
+    // both different, the new one newer: it stays, the old one is kept
+    clear(&mut e).await;
+    e.vault.write(OLD_SETTINGS, b.as_bytes(), OLD).await.unwrap();
+    e.vault.write(SETTINGS_FILE, a.as_bytes(), OLD + 60_000).await.unwrap();
+    e.refresh_index().await.unwrap();
+    e.read_settings().await;
+    assert!(!e.exists(OLD_SETTINGS));
+    assert_eq!((e.read_text(SETTINGS_FILE).await.unwrap(), e.read_text(SETTINGS_KEPT).await.unwrap()), (a.clone(), b.clone()));
+
+    // an old file that is not settings, alone: left as it is
+    clear(&mut e).await;
+    e.vault.write(OLD_SETTINGS, b"not settings", OLD).await.unwrap();
+    e.refresh_index().await.unwrap();
+    e.read_settings().await;
+    assert!(e.exists(OLD_SETTINGS) && !e.exists(SETTINGS_FILE) && !e.exists(SETTINGS_KEPT));
+    assert_eq!(e.read(OLD_SETTINGS).await.unwrap(), b"not settings");
+    // ... and beside a new one, even an older new one: the new one is the settings, the old one is kept
+    e.vault.write(SETTINGS_FILE, a.as_bytes(), OLD - 60_000).await.unwrap();
+    e.refresh_index().await.unwrap();
+    e.read_settings().await;
+    assert!(!e.exists(OLD_SETTINGS));
+    assert_eq!(e.read(SETTINGS_KEPT).await.unwrap(), b"not settings");
+    assert_eq!(e.read_text(SETTINGS_FILE).await.unwrap(), a);
+
+    // the status under the old spelling, another file here: removed once the new one is written
+    e.vault.write(OLD_STATUS, b"{}", OLD).await.unwrap();
+    e.refresh_index().await.unwrap();
+    e.write_status().await;
+    assert!(e.exists(STATUS_FILE) && !e.exists(OLD_STATUS));
+}
