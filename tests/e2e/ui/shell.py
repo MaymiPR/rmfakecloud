@@ -123,3 +123,36 @@ check(True, "the new name signs in and the documents are there; the old name doe
 page.goto(base + "/devices")
 page.locator("button.device-row").first.wait_for(timeout=15000)
 check(page.locator("button.device-row", has_text="Work laptop").count() == 1, "paired devices follow the renamed account")
+# Find anything: Ctrl K opens it; the server's answer and the pages are listed, and only a path of this site is kept;
+# the arrows move and Enter opens; Escape closes
+finds = []
+def answer_find(r):
+    finds.append(r.request.url)
+    r.fulfill(status=200, content_type="application/json", body=json.dumps([
+        {"kind": "document", "title": "Account notes", "sub": "My files", "href": "/documents/CHANGE_ME"},
+        {"kind": "document", "title": "Account elsewhere", "sub": "", "href": "//example.com/documents"},
+        {"kind": "connection", "title": "Account link", "sub": "", "href": "https://example.com/"},
+    ]))
+page.route("**/ui/api/find?*", answer_find)
+page.goto(base + "/tablet")
+page.keyboard.press("Control+k")
+finder = page.locator("dialog.find-box[open]")
+finder.wait_for(timeout=10000)
+finder.get_by_role("combobox").fill("account")
+finder.get_by_role("option", name="Your account").wait_for(timeout=10000)
+titles = [t.split("\n")[0] for t in finder.get_by_role("option").all_inner_texts()]
+check(titles[:1] == ["Account notes"] and "Account elsewhere" not in titles and "Account link" not in titles and "Your account" in titles
+      and any("q=account" in u for u in finds),
+      "Find anything lists the server's answer and the pages, and drops an address of another site: %s" % titles)
+finder.get_by_role("combobox").press("ArrowDown")
+check(finder.locator("li.on").inner_text().startswith(titles[1]), "the arrows move the choice")
+for _ in range(titles.index("Your account") - 1):
+    finder.get_by_role("combobox").press("ArrowDown")
+finder.get_by_role("combobox").press("Enter")
+page.wait_for_url("**/settings/account", timeout=10000)
+check(page.locator("dialog.find-box[open]").count() == 0, "Enter opens the choice and closes the box")
+page.keyboard.press("Control+k")
+finder.wait_for(timeout=10000)
+page.keyboard.press("Escape")
+check(page.locator("dialog.find-box[open]").count() == 0, "Escape closes Find anything")
+page.unroute("**/ui/api/find?*")

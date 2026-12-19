@@ -11,3 +11,7 @@ export const sitePath = (href) => typeof href === "string" && /^\/(?![/\\])/.tes
 // The health check: one read-only pass over the tablet, POST /ui/api/tablets/{id}/health: { checkedAt, problems:
 // [{ id, title, cause, fix }] }, where fix is { action, label, args? } or null. It changes nothing on the tablet.
 export const health = (device) => apiService.tabletLink("POST", `/${encodeURIComponent(device)}/health`, undefined, true);
+
+// Find anything by name, GET /ui/api/find?q=&limit=: [{ kind, title, sub, href }], best match first; the caller's own
+// tablets, connections and documents, and for an administrator the mods. An empty query finds nothing.
+export const find = (q, limit = 20) => apiService.getJson(`find?q=${encodeURIComponent(q)}&limit=${limit}`);
