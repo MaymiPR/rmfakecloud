@@ -88,6 +88,12 @@ struct State {
     restore_stops_after: Option<usize>,
     /// logins with the link's key
     logins: u32,
+    /// rmKeepAwake on the tablet: its version (empty: not installed), its switch, whether it needs its repair, and
+    /// whether a program for its install was sent
+    keepawake: String,
+    keepawake_on: bool,
+    keepawake_repair: bool,
+    keepawake_sent: bool,
 }
 
 #[derive(Clone)]
@@ -287,6 +293,44 @@ impl Tablet {
                     let sum = |name: &str| st.clients.iter().find(|(n, _)| n == name).map_or("none".to_string(), |(_, b)| super::proxy::sha256(b));
                     (0, format!("homecloud-link clients {} {} {}\n", sum("rmobsidian/rmobsidian-3.29.qmd"), sum("rmpaprika/manifest.json"), sum("rmpaprika/rmpaprika-sidebar-3.29.qmd")), String::new())
                 }
+                c if c.starts_with("keepawake ") => {
+                    let mut st = self.state.lock().unwrap();
+                    if st.keepawake.is_empty() {
+                        return (3, "rmkeepawake status installed=no switch=off holding=no reasons=none until=0 poked=0\n".into(), String::new());
+                    }
+                    match c {
+                        "keepawake on" => st.keepawake_on = true,
+                        "keepawake off" => st.keepawake_on = false,
+                        _ => {}
+                    }
+                    let (sw, held, why) = if st.keepawake_on { ("on", "yes", "switch") } else { ("off", "no", "none") };
+                    let repair = if st.keepawake_repair { "needed" } else { "no" };
+                    (0, format!("rmkeepawake status version={} installed=yes unit=yes enabled=yes active=yes repair={repair} switch={sw} holding={held} reasons={why} until=0 poked=0 pen=event2\n", st.keepawake), String::new())
+                }
+                c if c.starts_with("keepawake-file ") => {
+                    let mut st = self.state.lock().unwrap();
+                    if c.trim_start_matches("keepawake-file ") != super::proxy::sha256(input) {
+                        return (4, String::new(), "homecloud-link: the program did not arrive whole; the old file stays\n".into());
+                    }
+                    st.keepawake_sent = true;
+                    (0, "homecloud-link written /home/root/.homecloud/rmkeepawake.new\n".into(), String::new())
+                }
+                c if c.starts_with("keepawake-setup ") => {
+                    let mut st = self.state.lock().unwrap();
+                    let verb = c.trim_start_matches("keepawake-setup ");
+                    match verb {
+                        "install" if !std::mem::take(&mut st.keepawake_sent) => return (1, String::new(), "homecloud-link: Keep awake's program was not sent\n".into()),
+                        "install" => st.keepawake = "0.1.0".into(),
+                        _ if st.keepawake.is_empty() => return (3, String::new(), "homecloud-link: Keep awake is not installed\n".into()),
+                        "repair" => st.keepawake_repair = false,
+                        _ => {
+                            st.keepawake.clear();
+                            st.keepawake_on = false;
+                        }
+                    }
+                    let done = match verb { "install" => "installed", "repair" => "repaired", _ => "uninstalled" };
+                    (0, format!("rmkeepawake {done} restart=no\nhomecloud-link keepawake {verb} done\n"), String::new())
+                }
                 "tripletap-version" => {
                     let st = self.state.lock().unwrap();
                     (0, format!("homecloud-link tripletap {}\n", if st.tripletap.is_empty() { "none" } else { &st.tripletap }), String::new())
@@ -391,6 +435,8 @@ impl Tablet {
                     if !st.proxyrs.is_empty() {
                         said += &format!(" proxyrs={} tripletaprs=none", st.proxyrs);
                     }
+                    let ka = if st.keepawake.is_empty() { "none".to_string() } else if st.keepawake_repair { format!("{}+repair", st.keepawake) } else { st.keepawake.clone() };
+                    said += &format!(" keepawake={ka}");
                     for (k, v) in &st.hand {
                         said = said.split(' ').map(|w| if w.starts_with(&format!("{k}=")) { format!("{k}={v}") } else { w.to_string() }).collect::<Vec<_>>().join(" ");
                     }
@@ -1854,7 +1900,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let said = run("pieces", "").1;
     let pieces: Vec<(&str, &str)> = said.strip_prefix("homecloud-link pieces ").unwrap().split(' ').map(|kv| kv.split_once('=').unwrap()).collect();
     let keys: Vec<&str> = pieces.iter().map(|(k, _)| *k).collect();
-    assert_eq!(keys, ["homecloud", "pairing", "rmobsidian", "rmpaprika", "sidebar", "installer", "tripletap", "converter", "proxyrs", "tripletaprs"], "{said}");
+    assert_eq!(keys, ["homecloud", "pairing", "rmobsidian", "rmpaprika", "sidebar", "installer", "tripletap", "converter", "proxyrs", "tripletaprs", "keepawake"], "{said}");
     let rmobsidian = super::proxy::sha256(entry);
     assert!(pieces.contains(&("homecloud", "none")) && pieces.contains(&("rmobsidian", rmobsidian.as_str())) && pieces.contains(&("rmpaprika", "none")), "{said}");
     // the icons rMObsidian's entry no longer uses go, and nothing else can be removed
@@ -2149,50 +2195,54 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!(run("unpair", "failed").0, Some(3), "not while the interface fails by itself");
     assert_eq!(std::fs::read_to_string(&conf).unwrap(), paired);
     assert_eq!(run("unpair now", "").0, Some(2), "no word");
-    // keep awake: the pen in range and out again, written into the first input device that has a pen, sized for the
-    // tablet's kernel; nothing else is written, no lock taken and the interface left alone
-    let input = |n: u32, key: &str| {
-        std::fs::create_dir_all(at(&format!("sys/class/input/event{n}/device/capabilities"))).unwrap();
-        std::fs::write(at(&format!("sys/class/input/event{n}/device/capabilities/key")), format!("{key}\n")).unwrap();
-    };
-    std::fs::create_dir_all(at("dev/input")).unwrap();
-    // event0 the buttons, event1 a touch screen (BTN_TOUCH, bit 330, but no pen), event2 the pen: words of 64 bits
-    input(0, "1c000000000000 0");
-    input(1, "400 0 0 0 0 0");
-    input(2, "1c03 1 0 0 0 0 0");
-    for n in 0..3 {
-        std::fs::write(at(&format!("dev/input/event{n}")), "").unwrap();
-    }
+    // rmKeepAwake: its own program answers on, off and status in one line, and is its own installer; without it the
+    // dispatcher says not installed in the same line, with 3
     script("bin/uname", "echo aarch64");
-    let (code, said, log) = run("keep-awake", "");
-    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link keep-awake event2"), "{log}");
-    let ev = |t: u16, c: u16, v: i32, time: usize| [vec![0u8; time], t.to_le_bytes().to_vec(), c.to_le_bytes().to_vec(), v.to_le_bytes().to_vec()].concat();
-    let burst = |time| [ev(1, 0x140, 1, time), ev(3, 0x19, 100, time), ev(0, 0, 0, time), ev(1, 0x140, 0, time), ev(0, 0, 0, time)].concat();
-    assert_eq!(std::fs::read(at("dev/input/event2")).unwrap(), burst(16), "five 24-byte events into the pen's device");
-    assert!(std::fs::read(at("dev/input/event0")).unwrap().is_empty() && std::fs::read(at("dev/input/event1")).unwrap().is_empty(), "nothing into the others");
-    assert!(!log.contains("systemctl") && !at("run/homecloud-link.lock").exists(), "no lock, no restart: {log}");
-    // the pen in use: its device says something within 2 seconds, so nothing is written and no stroke is cut
-    let drawing = ev(3, 0, 5000, 16);
-    std::fs::write(at("dev/input/event2"), &drawing).unwrap();
-    let (code, said, _) = run("keep-awake", "");
-    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link keep-awake busy event2"));
-    assert_eq!(std::fs::read(at("dev/input/event2")).unwrap(), drawing, "nothing written while the pen is in use");
-    // a 32-bit kernel: words of 32 bits, so the pen's bit is in the tenth word from the end, and 16-byte events
+    let (code, said, _) = run("keepawake status", "");
+    assert_eq!((code, said.as_str()), (Some(3), "rmkeepawake status installed=no switch=off holding=no reasons=none until=0 poked=0"));
+    for bad in ["keepawake sleep", "keepawake", "keepawake-setup reinstall", "keepawake-file abc"] {
+        assert_eq!(run(bad, "").0, Some(2), "{bad}");
+    }
+    let ka = format!("{root}/home/root/rmkeepawake");
+    let program = format!(
+        "#!/bin/sh\nd=\"{ka}\"\nline() {{ echo \"rmkeepawake status version=0.1.0 installed=yes repair=no switch=$(cat \"$d/switch\" 2>/dev/null || echo off) holding=no reasons=none until=0 poked=0\"; }}\n\
+         case \"$1\" in install) mkdir -p \"$d\"; cp \"$0\" \"$d/rmkeepawake\"; echo 'writing its service'; echo 'rmkeepawake installed restart=no' ;; \
+         repair) echo 'rmkeepawake repaired restart=no' ;; uninstall) rm -rf \"$d\"; echo 'rmkeepawake uninstalled restart=no' ;; \
+         on|off) echo \"$1\" > \"$d/switch\"; line ;; status) line ;; *) exit 2 ;; esac\n"
+    );
+    let sum = super::proxy::sha256(program.as_bytes());
+    assert_eq!(run("keepawake-setup install", "").0, Some(1), "no program sent");
+    assert_eq!(run("keepawake-setup repair", "").0, Some(3), "nothing to repair");
+    // the program is kept only whole, with the sum the server pinned, and only on aarch64
+    assert_eq!(run_with(&format!("keepawake-file {}", super::proxy::sha256(b"x")), "", program.as_bytes()).0, Some(4));
     script("bin/uname", "echo armv7l");
-    input(2, "0");
-    input(1, "1c03 1 0 0 0 0 0 0 0 0 0 0");
-    std::fs::write(at("dev/input/event1"), "").unwrap();
-    let (code, said, _) = run("keep-awake", "");
-    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link keep-awake event1"));
-    assert_eq!(std::fs::read(at("dev/input/event1")).unwrap(), burst(8));
-    // no pen: refused, and nothing written anywhere
-    input(1, "0");
-    std::fs::write(at("dev/input/event1"), "").unwrap();
-    assert_eq!(run("keep-awake", "").0, Some(4));
-    assert!(std::fs::read(at("dev/input/event1")).unwrap().is_empty());
-    assert_eq!(run("keep-awake now", "").0, Some(2), "no word");
+    assert_eq!(run_with(&format!("keepawake-file {sum}"), "", program.as_bytes()).0, Some(5));
+    script("bin/uname", "echo aarch64");
+    let (code, said, _) = run_with(&format!("keepawake-file {sum}"), "", program.as_bytes());
+    assert_eq!((code, said.as_str()), (Some(0), format!("homecloud-link written {root}/home/root/.homecloud/rmkeepawake.new").as_str()));
+    let (code, said, log) = run("keepawake-setup install", "");
+    assert_eq!(code, Some(0), "{said} {log}");
+    assert!(said.contains("writing its service") && said.ends_with("homecloud-link keepawake install done"), "its own output, then the dispatcher's line: {said}");
+    assert!(at("home/root/rmkeepawake/rmkeepawake").exists() && !at("home/root/.homecloud/rmkeepawake.new").exists(), "the sent program goes once installed");
+    assert!(!log.contains("xochitl"), "the interface is left alone: {log}");
+    // on and off beside anything: no lock, and the line the program says after
+    let (code, said, log) = run("keepawake on", "");
+    assert_eq!((code, said.as_str()), (Some(0), "rmkeepawake status version=0.1.0 installed=yes repair=no switch=on holding=no reasons=none until=0 poked=0"), "{log}");
+    assert!(!at("run/homecloud-link.lock").exists());
+    assert!(run("keepawake status", "").1.contains(" switch=on "));
+    assert!(run("pieces", "").1.contains(" keepawake=0.1.0"), "its version in pieces");
+    assert_eq!(run("keepawake-setup repair", "").1.lines().last(), Some("homecloud-link keepawake repair done"));
+    assert_eq!(run("keepawake-setup uninstall", "").1.lines().last(), Some("homecloud-link keepawake uninstall done"));
+    assert!(!at("home/root/rmkeepawake").exists());
+    assert!(run("pieces", "").1.contains(" keepawake=none"));
+    // a program that says no last line failed, whatever its code
+    std::fs::create_dir_all(at("home/root/rmkeepawake")).unwrap();
+    script("home/root/rmkeepawake/rmkeepawake", "echo 'could not write its service'");
+    assert_eq!(run("keepawake-setup repair", "").0, Some(1));
+    std::fs::remove_dir_all(at("home/root/rmkeepawake")).unwrap();
+    script("bin/uname", "echo armv7l");
+    assert!(run("pieces", "").1.contains(" keepawake=nobuild"), "no build for rM1 and rM2");
     std::fs::remove_file(at("bin/uname")).unwrap();
-    let _ = std::fs::remove_dir_all(at("sys/class/input"));
     let _ = std::fs::remove_dir_all(at("home/root/.homecloud/backup"));
     std::fs::remove_file(&conf).unwrap();
     // automatic updates: one line of xochitl.conf, a copy kept first, the service stopped or started, and read back
@@ -3637,7 +3687,8 @@ const ACTION_WORDS: &[(&str, u8, u8, &str)] = &[
     ("vellum-del", 1, 1, "demo"), ("vellum-upgrade", 1, 2, "demo"), ("vellum-log", 0, 0, ""), ("clients", 0, 0, ""), ("guard", 0, 0, ""),
     ("steady", 0, 0, ""), ("trial", 1, 1, "begin"), ("restart", 0, 0, ""), ("unlink", 0, 0, ""),
     ("stock", 0, 0, ""), ("hashtab-rebuild", 0, 0, ""), ("xovi-debug", 0, 0, ""), ("vellum-reenable", 0, 0, ""),
-    ("vellum-uninstall", 1, 1, "keep"), ("sleep-screen", 1, 1, "reset"), ("unpair", 0, 0, ""), ("keep-awake", 0, 0, ""), ("facts", 0, 0, ""),
+    ("vellum-uninstall", 1, 1, "keep"), ("sleep-screen", 1, 1, "reset"), ("unpair", 0, 0, ""), ("facts", 0, 0, ""),
+    ("keepawake", 1, 1, "status"), ("keepawake-file", 1, 1, "837fef38dacebf196b0ff012b59c10440f3ff23a2270d7c70b4f01aa6a608535"), ("keepawake-setup", 1, 1, "repair"),
     ("link-keys", 0, 0, ""), ("link-keys-drop", 1, 1, "old"),
 ];
 
@@ -5585,3 +5636,114 @@ fn whose_link_is_said_by_its_account_then_its_patches_then_who_made_it() {
     assert_eq!(super::account_of(&i), Some("maker"));
     assert_eq!(super::account_of(&LinkInfo::default()), None);
 }
+
+/// Forget is for a tablet that does not answer. While it answers with its own host key, or an action holds it, Forget
+/// is refused before anything and nothing runs on it. Once it does not answer, the account's part runs first, then the
+/// link goes here with nothing sent; the backups and the timeline stay, with the forget in it.
+#[tokio::test]
+async fn forget_is_refused_while_the_tablet_answers_and_sends_it_nothing() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(3), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    std::fs::create_dir_all(links.folder(DEVICE).join("backups")).unwrap();
+    std::fs::write(links.folder(DEVICE).join("backups/a-backup"), b"kept").unwrap();
+    let ran = state.lock().unwrap().ran.len();
+    let mut asked = false;
+    assert_eq!(links.forget_away(DEVICE, || { asked = true; Ok(()) }).await.unwrap_err(), LinkError::Answers);
+    assert!(!asked && links.info(DEVICE).is_some_and(|i| i.linked), "refused before the account's part: the link stays");
+    assert_eq!(state.lock().unwrap().ran.len(), ran, "nothing ran on the tablet");
+    // the tablet goes away: nothing answers at its address any more
+    let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().to_string();
+    let mut info = links.info(DEVICE).unwrap();
+    info.address = gone;
+    links.save(DEVICE, &info).unwrap();
+    // an action that holds it comes first
+    let held = links.hold_as(DEVICE, "a backup").unwrap();
+    assert_eq!(links.forget_away(DEVICE, || Ok(())).await.unwrap_err(), LinkError::HeldBy("a backup".into()));
+    drop(held);
+    // the account's part failing forgets nothing
+    assert_eq!(links.forget_away(DEVICE, || Err::<(), _>("the disk is full".into())).await.unwrap_err(), LinkError::Failed("the disk is full".into()));
+    assert!(links.info(DEVICE).is_some_and(|i| i.linked), "the link stays when the account's part fails");
+    assert_eq!(links.forget_away(DEVICE, || Ok(7)).await.unwrap(), 7);
+    assert!(links.info(DEVICE).is_none() && !links.folder(DEVICE).join("id_ed25519").exists(), "the link and its key are gone here");
+    assert!(links.folder(DEVICE).join("backups").is_dir(), "its backups stay");
+    let last = links.timeline(DEVICE).pop().unwrap();
+    assert!(last.kind == "forget" && last.mood == "warn" && last.cause.contains("stay on the tablet"), "{last:?}");
+    assert_eq!(state.lock().unwrap().ran.len(), ran, "nothing was sent to the tablet");
+    // a link already gone is not linked
+    assert_eq!(links.forget_away(DEVICE, || Ok(())).await.unwrap_err(), LinkError::NotLinked);
+}
+
+/// rmKeepAwake: installed from the pinned release on the owner's press, its switch and state read from the tablet's
+/// own status line, repaired and removed by its own program; nothing restarts the interface, and an older dispatcher
+/// is told to update.
+#[tokio::test]
+async fn keep_awake_is_the_tablet_s_own_mod_installed_switched_and_removed_as_it_says() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    // not installed: an answer, not a failure
+    let none = links.keep_awake(DEVICE, None).await.unwrap();
+    assert_eq!(none, super::keepawake::Status::none());
+    // before the release is pinned, nothing is fetched and nothing reaches the tablet
+    if !super::keepawake::pinned() {
+        let err = links.run(DEVICE, Action::InstallKeepawake, &Input::default()).await.unwrap_err();
+        assert_eq!(err, LinkError::Refused("Keep awake is not released yet".into()));
+        let st = state.lock().unwrap();
+        assert!(!st.keepawake_sent && st.keepawake.is_empty(), "an empty pin sends nothing to the tablet");
+    }
+    super::keepawake::preload(b"made up program");
+    let restarted = state.lock().unwrap().restarted;
+    let done = links.run(DEVICE, Action::InstallKeepawake, &Input::default()).await.unwrap();
+    assert_eq!((done["keepAwake"]["installed"].as_bool(), done["keepAwake"]["version"].as_str(), done["keepAwake"]["switch"].as_str()), (Some(true), Some("0.1.0"), Some("off")), "{done}");
+    assert_eq!(state.lock().unwrap().restarted, restarted, "the interface is not restarted");
+    // the switch: what the tablet says after it, never what was asked
+    let on = links.keep_awake(DEVICE, Some(true)).await.unwrap();
+    assert_eq!((on.switch, on.holding, on.reasons.clone()), ("on", true, vec!["switch".to_string()]));
+    assert!(state.lock().unwrap().keepawake_on);
+    assert_eq!(links.keep_awake(DEVICE, None).await.unwrap(), on);
+    // its piece, by the version its status line says, with its repair
+    state.lock().unwrap().keepawake_repair = true;
+    let installed = links.check(DEVICE).await.unwrap().installed;
+    let piece = super::pieces::states(&installed, CURRENT_DISPATCHER)["keepawake"].clone();
+    assert_eq!((piece.state, piece.installed.as_str(), piece.repair), ("current", "0.1.0", true));
+    assert!(links.keep_awake(DEVICE, None).await.unwrap().repair);
+    let repaired = links.run(DEVICE, Action::RepairKeepawake, &Input::default()).await.unwrap();
+    assert_eq!(repaired["keepAwake"]["repair"].as_bool(), Some(false));
+    // removed by its own uninstall; then there is nothing to repair or remove
+    let removed = links.run(DEVICE, Action::RemoveKeepawake, &Input::default()).await.unwrap();
+    assert_eq!(removed["keepAwake"]["installed"].as_bool(), Some(false));
+    assert_eq!(links.run(DEVICE, Action::RepairKeepawake, &Input::default()).await.unwrap_err(), LinkError::Refused("Keep awake is not installed".into()));
+    assert_eq!(state.lock().unwrap().restarted, restarted, "nothing restarted the interface");
+    // the plans write only its own places, and none restarts the interface; the queue counts none as a restart
+    for a in [Action::InstallKeepawake, Action::RepairKeepawake, Action::RemoveKeepawake] {
+        let plan = a.plan();
+        assert!(plan.check().is_ok() && Action::from_name(a.name()) == Some(a) && a.needs() == KEEPAWAKE_DISPATCHER, "{plan:?}");
+        assert!(!plan.steps.iter().any(|s| matches!(s, Step::Restart { .. })), "{plan:?}");
+        assert!(!super::api::restarts_interface(a.name()));
+    }
+    // a dispatcher from before 77 is told to update, and nothing runs
+    let older = tempfile::tempdir().unwrap();
+    let links = Links::new(older.path());
+    let (address, _) = tablet_with(host_key(2), "SSH-2.0-dropbear_2025.89", false, KEEPAWAKE_DISPATCHER - 1).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(links.keep_awake(DEVICE, None).await.unwrap_err(), LinkError::Outdated);
+}
+
+#[test]
+fn keep_awake_s_piece_is_unavailable_without_a_build_and_offers_an_update_only_to_a_newer_pin() {
+    let said = |v: &str| [("keepawake".to_string(), v.to_string())].into_iter().collect::<std::collections::BTreeMap<_, _>>();
+    let state = |v: &str| super::pieces::states(&said(v), CURRENT_DISPATCHER)["keepawake"].clone();
+    assert_eq!(state("nobuild").state, "unavailable");
+    assert_eq!(state("none").state, if super::keepawake::pinned() { "none" } else { "unavailable" });
+    let installed = state("0.1.0");
+    assert!(matches!(installed.state, "current" | "update") && installed.installed == "0.1.0" && !installed.repair);
+    assert!(state("9.9.9").state == "current", "a newer one than the pin is never an update");
+    assert!(state("0.1.0+repair").repair);
+}
+

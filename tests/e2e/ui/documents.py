@@ -195,6 +195,12 @@ shot("trash")
 page.set_viewport_size({"width": 375, "height": 800})
 check(page.evaluate("document.documentElement.scrollWidth") <= 375 and page.get_by_role("button", name="Empty trash").is_visible(),
       "at 375 px the trash fits the width and Empty trash shows")
+page.goto(base + "/documents")
+page.get_by_role("button", name="New folder").wait_for(timeout=15000)
+check(page.get_by_role("button", name="New folder").inner_text().strip() == "New folder" and page.evaluate("document.documentElement.scrollWidth") <= 375 and page.locator(".crumbs").count() == 0 and page.get_by_role("heading", name="My files").count() == 1,
+      "at 375 px My files says New folder in words, and the top folder shows no path under its own tab")
+page.goto(base + "/trash")
+page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
 page.set_viewport_size({"width": 1280, "height": 720})
 row_action("renamed in the browser", "Put back")
 page.locator("dialog[open]").get_by_role("button", name="Put back").click()

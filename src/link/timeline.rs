@@ -29,7 +29,7 @@ const SYNC_TOGETHER: i64 = 30 * 60;
 #[serde(rename_all = "camelCase")]
 pub struct Event {
     pub at: String,
-    /// sync, backup, putBack, restart, reboot, install, update, remove, software, link, unlink, error
+    /// sync, backup, putBack, restart, reboot, install, update, remove, software, link, unlink, forget, error
     pub kind: String,
     pub title: String,
     /// Why, in plain words.

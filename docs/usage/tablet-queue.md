@@ -40,8 +40,8 @@ uninstalling Vellum and the package manager's actions wait only once confirmed, 
 comes due it is checked against this list again, so one kept from an older version of the server runs only as a new
 request could.
 
-These never wait, and run only on a press of their own: Unlink, Unpair, Put back, installing a software version,
-switching the software slot, and restarting the tablet.
+These never wait, and run only on a press of their own: Unlink, Forget this tablet, Unpair, Put back, installing a
+software version, switching the software slot, and restarting the tablet.
 
 ## Update everything
 

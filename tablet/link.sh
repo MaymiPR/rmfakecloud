@@ -34,6 +34,10 @@ proxy_rs=/home/root/rmfakecloud/rmfakecloud-proxy
 proxy_yml=/home/root/rmfakecloud/proxy.yml
 tripletap_rs=/home/root/xovi-tripletap/xovi-tripletap
 appload=/home/root/xovi/exthome/appload
+# rmKeepAwake, the optional mod that keeps the tablet awake: its program, which is its own installer, and the program
+# the server sends for an install, kept apart until its own install has run (docs/INTERFACE.md in its repository)
+keepawake_bin=/home/root/rmkeepawake/rmkeepawake
+keepawake_new=/home/root/.homecloud/rmkeepawake.new
 # Vellum, the package manager: its program and its apk database
 vellum=/home/root/.vellum
 # a Vellum action runs whole in its own transient unit, this script in it: Vellum's runs, the check, the take back
@@ -64,7 +68,7 @@ etc_units=/etc/systemd/system
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=76
+dispatcher=77
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -567,8 +571,9 @@ case $action in
     status | proof | templates | program | token | installed | tripletap-version | converter-remove | os-state | \
         os-done | files-list | files-get | files-mkdir | files-rename | files-delete | backup-size | backup | \
         replaced-list | swap-finish | conf-read | system | pieces | configs | vellum-state | vellum-log | clients | guard | \
-        steady | restart | unlink | stock | hashtab-rebuild | xovi-debug | vellum-reenable | unpair | keep-awake | facts | \
+        steady | restart | unlink | stock | hashtab-rebuild | xovi-debug | vellum-reenable | unpair | facts | \
         link-keys) least=0 most=0 ;;
+    keepawake | keepawake-file | keepawake-setup) least=1 most=1 ;;
     code | installer | proxy | tripletap | client-remove | updates | tailnet-ssh | os-check | replaced-restore | \
         conf-restore | vellum-del | trial | dispatcher-put | vellum-uninstall | sleep-screen | link-keys-drop) least=1 most=1 ;;
     patch | client-file | os-install | os-switch | files-put | vellum-add | vellum-upgrade | rs-proxy) least=1 most=2 ;;
@@ -648,6 +653,9 @@ case $action in
         esac
         ;;
     tripletap) [ "$arg" = v1.1.1 ] || nope ;;
+    keepawake) case $arg in on | off | status) ;; *) nope ;; esac ;;
+    keepawake-file) sum_word "$arg" || nope ;;
+    keepawake-setup) case $arg in install | repair | uninstall) ;; *) nope ;; esac ;;
     tripletap-file)
         # a pinned file of triple-tap, with its own sum
         case "$arg $want" in
@@ -736,7 +744,7 @@ case "$action $arg" in
     "status "* | "proof "* | "templates "* | "program "* | "token "* | "installed "* | "tripletap-version "* | "os-state "* | \
         "files-list "* | "files-get "* | "backup-size "* | "conf-read "* | "system "* | "pieces "* | "configs "* | \
         "vellum-state "* | "vellum-log "* | "clients "* | "guard "* | "steady "* | "tailnet-ssh state" | "replaced-list "* | \
-        "keep-awake "* | "facts " | "link-keys "*) ;;
+        "facts " | "link-keys "* | "keepawake "*) ;;
     *)
         if [ -n "$worker" ]; then take_over "${HOMECLOUD_PARENT:-}"; else take_lock; fi
         # a trial the tablet's restart cut off (a patch can power the tablet off) is put back by the first action
@@ -1014,6 +1022,54 @@ case $action in
             *) echo "homecloud-link: not a file the link removes" >&2; exit 2 ;;
         esac
         echo "homecloud-link removed $arg"
+        ;;
+    keepawake)
+        # rmKeepAwake's own on, off or status: its one status line, read from the tablet and never kept here. Beside
+        # anything: on and off write only its switch file, and the service takes the change. Without the program the
+        # line says so, with its exit code 3, as the program itself does.
+        if [ ! -x "$keepawake_bin" ]; then
+            echo "rmkeepawake status installed=no switch=off holding=no reasons=none until=0 poked=0"
+            exit 3
+        fi
+        if command -v timeout >/dev/null 2>&1; then
+            timeout 20 "$keepawake_bin" "$arg" </dev/null
+        else
+            "$keepawake_bin" "$arg" </dev/null
+        fi
+        exit $?
+        ;;
+    keepawake-file)
+        # rmKeepAwake's program for an install, from the input, at most 16 MB, kept only when its sha256 is the one the
+        # server pinned; it is built for aarch64 only
+        if [ "$(uname -m)" != aarch64 ]; then
+            echo "homecloud-link: Keep awake is built for the Paper Pro family only" >&2
+            exit 5
+        fi
+        mkdir -p "${keepawake_new%/*}"
+        receive "$keepawake_new" 16777216 "$arg"
+        chmod 700 "$keepawake_new.homecloud"
+        mv "$keepawake_new.homecloud" "$keepawake_new"
+        echo "homecloud-link written $keepawake_new"
+        ;;
+    keepawake-setup)
+        # rmKeepAwake's own install (of the program just sent), repair or uninstall: it writes its folder, its service
+        # and the link that enables it, and never restarts the interface. Its last line says how it went.
+        if [ "$arg" = install ]; then prog=$keepawake_new; else prog=$keepawake_bin; fi
+        if [ ! -x "$prog" ]; then
+            if [ "$arg" = install ]; then echo "homecloud-link: Keep awake's program was not sent" >&2; exit 1; fi
+            echo "homecloud-link: Keep awake is not installed" >&2
+            exit 3
+        fi
+        out=$("$prog" "$arg" </dev/null 2>&1)
+        code=$?
+        [ "$arg" != install ] || rm -f "$keepawake_new"
+        printf '%s\n' "$out"
+        last=$(printf '%s\n' "$out" | grep '^rmkeepawake \(installed\|repaired\|uninstalled\) restart=no' | tail -n 1)
+        if [ "$code" -ne 0 ] || [ -z "$last" ]; then
+            echo "homecloud-link: Keep awake's $arg failed: $(printf '%s\n' "$out" | tail -n 1)" >&2
+            exit 1
+        fi
+        echo "homecloud-link keepawake $arg done"
         ;;
     converter-remove)
         # rm-convert taken off: the Convert entry, the start hook and the program, then its unit stopped; the
@@ -1835,7 +1891,8 @@ HOOK
             "sidebar=$(sum "$xovi/rmpaprika-sidebar-3.29.qmd") installer=$(sum "$proxy") tripletap=${v:-none}" \
             "converter=$(sum /home/root/rm-convert/rm-convert)" \
             "proxyrs=$(if rs_proxy; then rs_said "$proxy_rs" rmfakecloud-proxy; else echo none; fi)" \
-            "tripletaprs=$(if rs_tripletap; then rs_said "$tripletap_rs" xovi-tripletap; else echo none; fi)"
+            "tripletaprs=$(if rs_tripletap; then rs_said "$tripletap_rs" xovi-tripletap; else echo none; fi)" \
+            "keepawake=$(if [ -x "$keepawake_bin" ]; then rs_said "$keepawake_bin" rmkeepawake; elif [ "$(uname -m)" != aarch64 ]; then echo nobuild; else echo none; fi)"
         ;;
     configs)
         # each client's config.qml as the tablet has it, for the server to check against what it accepts: the address
@@ -2166,45 +2223,6 @@ HOOK
         [ "$n" -lt 2 ] || [ "$c" -ge 1 ] || c=1
         b=$(power | tr ' ' /)
         echo "homecloud-link facts battery=${b:-none} clock=$(date +%s) home-free=$(free_kb /home/root/) starts=$n clear-in=$c"
-        ;;
-    keep-awake)
-        # the pen comes into range and goes again, which the interface counts as use, so the tablet does not go to
-        # sleep: a few input events into the pen's own input device, no file written and nothing kept. Beside
-        # anything, as it changes nothing. The pen's device is the first whose key bitmap has BTN_TOOL_PEN (bit 320):
-        # the bitmap is in words of the kernel's long, most significant first, so bit 320 is the lowest bit of the
-        # sixth word from the end (64 bits) or the eleventh (32 bits); an input_event is its time (two longs, left 0, as
-        # the kernel stamps it), its type and code (two bytes each) and its value (four), little-endian
-        case $(uname -m) in
-            aarch64) nth=6 size=24 t='\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000' ;;
-            *) nth=11 size=16 t='\000\000\000\000\000\000\000\000' ;;
-        esac
-        pen=
-        set +f
-        for d in /sys/class/input/event*; do
-            [ -r "$d/device/capabilities/key" ] || continue
-            if awk -v nth="$nth" '{ i = NF - nth + 1; if (i < 1) exit 1; c = substr($i, length($i)); exit (index("13579bdf", c) ? 0 : 1) }' \
-                "$d/device/capabilities/key"; then
-                pen=/dev/input/${d##*/}
-                break
-            fi
-        done
-        set -f
-        [ -n "$pen" ] && [ -c "$pen" ] || { echo "homecloud-link: no pen input device" >&2; exit 4; }
-        # a pen in range or on the page sends events all the time and keeps the tablet awake by itself; a poke then
-        # would say the pen is gone in the middle of a stroke, so none is sent when the pen's device says anything
-        # within 2 seconds (a reader of its own, which takes nothing from the interface's)
-        heard=$(timeout 2 dd if="$pen" bs="$size" count=1 2>/dev/null | wc -c)
-        if [ "${heard:-0}" -gt 0 ]; then
-            echo "homecloud-link keep-awake busy ${pen##*/}"
-            exit 0
-        fi
-        # BTN_TOOL_PEN 1, ABS_DISTANCE 100, SYN_REPORT, then BTN_TOOL_PEN 0, SYN_REPORT
-        near="$t\001\000\100\001\001\000\000\000$t\003\000\031\000\144\000\000\000$t\000\000\000\000\000\000\000\000"
-        away="$t\001\000\100\001\000\000\000\000$t\000\000\000\000\000\000\000\000"
-        # the events are octal escapes of this file's own, never a word from outside
-        # shellcheck disable=SC2059
-        printf "$near$away" > "$pen" || { echo "homecloud-link: the pen input device took no events" >&2; exit 4; }
-        echo "homecloud-link keep-awake ${pen##*/}"
         ;;
     steady)
         # whether the interface runs without failing by itself, so the link may start it
