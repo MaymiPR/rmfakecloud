@@ -247,7 +247,7 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
         <Piece icon="layers" title="Home cloud patches" name={name} busy={busy} piece={link.pieces?.patches} desc="The Home cloud page and pairing." current="Reinstall"
           untested={link.tested === false && link.anyway ? link.version : undefined} tried={link.tries?.patches}
           extra={link.tested === false ? misfit(link) : ""} config={configs.homecloud}
-          repair={current ? repair("homecloud") : undefined} device={id} client="homecloud"
+          repair={current ? repair("homecloud") : undefined}
           run={current && (link.tested !== false || link.anyway) ? installPatches : undefined} />
         {link.pieces?.proxy?.tool && (
           <Row icon="link" title="Cloud proxy" sub={[link.pieces.proxy.installed && `Version ${link.pieces.proxy.installed}.`, rustTool(link.pieces.proxy, "rmfakecloud-proxy repair")].filter(Boolean).join(" ")} meta={<Mark tone={pieceMark(link.pieces.proxy)[0]}>{pieceMark(link.pieces.proxy)[1]}</Mark>} />
