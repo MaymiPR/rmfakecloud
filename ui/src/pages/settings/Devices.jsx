@@ -11,7 +11,7 @@ import { UpdateDot } from "../../ui/PieceRow";
 import TabletFrame from "../../ui/TabletSwitcher";
 import { SECTION_OF, tabletPath } from "../../routes";
 import { nameOf, status } from "../tablet/shared";
-import { AddTabletDialog, OTHER_WAYS, OtherWays, PairDialog, UnpairedPage } from "../tablet/AddTablet";
+import { ADD, AddTabletDialog, AddTabletPage, OTHER_WAYS, OtherWays, PairDialog, UnpairedPage } from "../tablet/AddTablet";
 import TabletPage from "../tablet/Overview";
 
 // One device on the list: its dot, its name and the way to its page.
@@ -83,6 +83,7 @@ export default function Devices() {
 
   function view() {
     if (deviceId === OTHER_WAYS) return <OtherWays />;
+    if (deviceId === ADD && admin) return <AddTabletPage onDone={loadLinks} />;
     if (deviceId) {
       const unpaired = waiting.find((l) => l.device === deviceId);
       if (unpaired) return <UnpairedPage link={unpaired} onLinks={loadLinks} onPair={() => setPairingId(unpaired.device)} />;
@@ -126,7 +127,7 @@ export default function Devices() {
           </Group>
         )}
         {admin && (
-          <div className="ob-actions"><button className="btn primary" onClick={() => setAdding(true)}>Add a tablet</button></div>
+          <div className="ob-actions"><button className="btn primary" onClick={() => history.push(`/settings/devices/${ADD}`)}>Add a tablet</button></div>
         )}
 
         <div className="other-ways">
