@@ -87,7 +87,7 @@ for _ in range(60):
     page.wait_for_timeout(500)
 page.get_by_label("Search all documents").fill("alphabet")
 page.wait_for_selector(".text-hits", timeout=15000)
-check("In the text of 1 document" in page.inner_text(".text-hits") and "Page 1" in page.inner_text(".text-hits"), "search lists the notebook whose text holds the word")
+check("found in the text of 1 document" in page.inner_text(".text-hits").lower() and "Page 1" in page.inner_text(".text-hits"), "search lists the notebook whose text holds the word")
 check(page.locator(".text-hits .hit-text b").first.inner_text().lower() == "alphabet", "the match is marked in its line")
 page.locator(".text-hits .hit").first.click()
 page.wait_for_selector(".reader, .page-reader, canvas", timeout=15000)
