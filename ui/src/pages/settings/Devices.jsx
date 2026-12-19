@@ -5,7 +5,7 @@ import Icon from "../../ui/Icon";
 import { useAuthState } from "../../common/useAuthContext";
 import { toast, reason } from "../../ui/toast";
 import { useLiveReload } from "../../ui/live";
-import { Group, StatusDot } from "../../ui/integration";
+import { BackLink, Empty, Group, Label, PageHead, Row, Status } from "../../ui/kit";
 import useWhileVisible from "../../ui/useWhileVisible";
 import { UpdateDot } from "../../ui/PieceRow";
 import TabletFrame from "../../ui/TabletSwitcher";
@@ -14,14 +14,29 @@ import { nameOf, status } from "../tablet/shared";
 import { AddTabletDialog, OTHER_WAYS, OtherWays, PairDialog, UnpairedPage } from "../tablet/AddTablet";
 import TabletPage from "../tablet/Overview";
 
-// One device on the list: its dot, its name and the way to its page.
-function DeviceRow({ device, updates, onOpen }) {
+// A tablet pairs as "remarkable"; an app keeps its own kind, such as desktop-windows or mobile-android.
+export const isTablet = (d) => String(d.model || "remarkable").toLowerCase() === "remarkable";
+const APP_KIND = [[/^desktop/i, "Desktop app"], [/^mobile/i, "Phone app"], [/^browser/i, "Browser extension"]];
+export const appName = (d) => (d.named ? d.description : (APP_KIND.find(([re]) => re.test(d.model || "")) || [null, d.description || d.model || "An app"])[1]);
+
+// One tablet on the list: its name, software, link and last sync, its state, and the way to its page.
+function TabletRow({ device, link, to }) {
+  const st = status(device);
+  const sub = [link?.version, link ? "linked" : "", st.title.charAt(0).toLowerCase() + st.title.slice(1)].filter(Boolean).join(" · ");
   return (
-    <button type="button" className="ob-row ob-nav device-row" onClick={onOpen}>
-      <StatusDot state={status(device)} still />
-      <span className="ob-row-text"><strong>{nameOf(device)}{updates > 0 && <UpdateDot count={updates} />}</strong></span>
-      <Icon name="right" />
-    </button>
+    <Row icon="tablet" to={to} className="device-row" title={<>{nameOf(device)}{link?.updates > 0 && <UpdateDot count={link.updates} />}</>} sub={sub}
+      meta={<Status mood={st.mood === "ok" ? "ok" : undefined}>{st.mood === "ok" ? "Connected" : "Away"}</Status>} />
+  );
+}
+
+// One app: what it is, when it was paired, and the way to its page, where it is renamed or unpaired.
+function AppRow({ device, to }) {
+  const st = status(device);
+  const since = device.pairedAt ? new Date(device.pairedAt) : null;
+  const paired = since && !Number.isNaN(since.getTime()) ? `Paired ${since.toLocaleDateString(undefined, { day: "numeric", month: "short" })}` : "";
+  return (
+    <Row icon="screen" to={to} className="device-row" title={appName(device)} sub={[paired, st.title].filter(Boolean).join(" · ")}
+      meta={<Status mood={st.mood === "ok" ? "ok" : undefined}>{st.mood === "ok" ? "Connected" : "Away"}</Status>} />
   );
 }
 
@@ -103,40 +118,37 @@ export default function Devices() {
       );
     }
 
+    const tablets = (devices || []).filter(isTablet);
+    const apps = (devices || []).filter((d) => !isTablet(d));
     return (
-      <div className="page ob">
-        <div className="page-head">
-          <div>
-            <h1>Devices</h1>
-            <p>Your paired tablets and apps.</p>
-          </div>
-        </div>
+      <div className="page read devices-page">
+        <BackLink to="/settings">Settings</BackLink>
+        <PageHead title="Devices and apps" lead="Everything paired with your account.">
+          {admin && <button type="button" className="btn primary" onClick={() => setAdding(true)}><Icon name="plus" />Add a tablet</button>}
+        </PageHead>
 
-        {devices && devices.length === 0 && waiting.length === 0 && <div className="empty"><strong>Nothing is paired yet</strong>{admin ? "Add a tablet to start." : "Pair a tablet with a code, under Other ways to connect."}</div>}
-        {devices && (devices.length > 0 || waiting.length > 0) && (
-          <Group>
-            {devices.map((d) => <DeviceRow key={d.id} device={d} updates={links[d.id]?.updates || 0} onOpen={() => history.push(tabletPath(d.id))} />)}
-            {waiting.map((l) => (
-              <button key={l.device} type="button" className="ob-row ob-nav device-row" onClick={() => history.push(tabletPath(l.device))}>
-                <StatusDot state={{ title: l.pairing ? "Waiting for the tablet" : "Not paired yet" }} still />
-                <span className="ob-row-text"><strong>{l.product}</strong><small>{l.pairing ? "Waiting for the tablet" : "Not paired yet"}</small></span>
-                <Icon name="right" />
-              </button>
-            ))}
-          </Group>
+        {devices && tablets.length === 0 && waiting.length === 0 && apps.length === 0 && (
+          <Group><Empty icon="tablet" title="Nothing is paired yet">{admin ? "Add a tablet to start." : "Pair a tablet with a code, under Pair an app or a tablet with a code."}</Empty></Group>
         )}
-        {admin && (
-          <div className="ob-actions"><button className="btn primary" onClick={() => setAdding(true)}>Add a tablet</button></div>
+        {devices && (tablets.length > 0 || waiting.length > 0) && (
+          <>
+            <Label>Tablets</Label>
+            <Group>
+              {tablets.map((d) => <TabletRow key={d.id} device={d} link={links[d.id]} to={tabletPath(d.id)} />)}
+              {waiting.map((l) => (
+                <Row key={l.device} icon="tablet" to={tabletPath(l.device)} className="device-row" title={l.product}
+                  sub={l.pairing ? "Waiting for the tablet" : "Not paired yet"} meta={<Status>{l.pairing ? "Pairing" : "Not paired"}</Status>} />
+              ))}
+            </Group>
+          </>
         )}
-
-        <div className="other-ways">
-          <Group>
-            <button type="button" className="ob-row ob-nav" onClick={() => history.push(`/settings/devices/${OTHER_WAYS}`)}>
-              <span className="ob-row-text"><strong>Other ways to connect</strong></span>
-              <Icon name="right" />
-            </button>
-          </Group>
-        </div>
+        {apps.length > 0 && (
+          <>
+            <Label>Apps</Label>
+            <Group>{apps.map((d) => <AppRow key={d.id} device={d} to={tabletPath(d.id)} />)}</Group>
+          </>
+        )}
+        <p className="devices-other"><Link to={`/settings/devices/${OTHER_WAYS}`}>Pair an app or a tablet with a code</Link></p>
       </div>
     );
   }
