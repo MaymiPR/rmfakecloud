@@ -1,0 +1,5 @@
+### Improved
+
+- Needs you and Find anything link to the web ui's new addresses: a tablet at `/tablet/<id>`, Obsidian and Paprika
+  under `/connections`, the server's settings at `/settings/server` and the mods at `/mods`, without a redirect on
+  the way. Ids in a link are percent-encoded.
