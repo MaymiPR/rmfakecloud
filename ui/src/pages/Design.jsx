@@ -2,8 +2,8 @@
 // Components). Nothing here reaches the server.
 import { useState } from "react";
 import {
-  Away, Button, Check, Chips, Empty, ErrorBox, Fold, Group, Label, Loading, Notice, PageHead, Progress, Result, Row,
-  Select, Star, Status, Switch, Tag, Tile, Tiles,
+  Away, Button, Check, Chips, Empty, ErrorBox, Facts, Fold, Group, Label, Loading, Notice, PageHead, Plan, Progress, Result,
+  Row, Select, SelectionBar, Split, Star, Status, Switch, Tag, Tile, Tiles,
 } from "../ui/kit";
 import { Action } from "../ui/action";
 import { toast } from "../ui/toast";
@@ -17,6 +17,8 @@ export default function Design() {
   const [chips, setChips] = useState(["all"]);
   const [keep, setKeep] = useState("10");
   const [away, setAway] = useState(false);
+  const [picked, setPicked] = useState(null);
+  const [chosen, setChosen] = useState([]);
   const backup = {
     title: "Back up Paper Pro Move now?",
     does: "Copies its documents and settings to this server.",
@@ -70,6 +72,22 @@ export default function Design() {
         <Row title="Check and star"><Check checked={checked} onChange={setChecked} label="Choose Bookmarks" /><Star on={star} onChange={setStar} label="Star Bookmarks" /></Row>
         <Row title="Status and tags" meta={<><Status mood="ok">Connected</Status><Status mood="busy">Syncing</Status><Status mood="warn">Check it</Status><Status mood="bad">Not syncing</Status><Status>Away</Status><Tag kind="new">New</Tag><Tag kind="accent">Update</Tag><Tag kind="warn">Needs you</Tag></>} />
       </Group>
+
+      <Label>A list with its preview</Label>
+      <div data-split>
+        <Split pane={picked && <><h3>{picked}</h3><Facts items={[["Version", "1.4.2"], ["By", "Example Keeper"], ["Fits", "3.20 to 3.30"]]} /><Plan label="Install steps" steps={[{ k: "Download", text: "Bookmarks 1.4.2" }, { k: "Install", text: "Its files on the tablet" }, { k: "Restart", text: "The interface, once" }]} /></>}
+          onClose={() => setPicked(null)}>
+          <Group>
+            {["Bookmarks", "Calendar pages"].map((n) => (
+              <Row key={n} title={n} sub="A demo mod" keep>
+                <Check checked={chosen.includes(n)} onChange={(on) => setChosen(on ? [...chosen, n] : chosen.filter((x) => x !== n))} label={`Choose ${n}`} />
+                <Button small variant="quiet" onClick={() => setPicked(n)}>Preview</Button>
+              </Row>
+            ))}
+          </Group>
+          <SelectionBar count={chosen.length} onClear={() => setChosen([])}><Button small variant="primary">Install</Button></SelectionBar>
+        </Split>
+      </div>
 
       <Label>The action pattern</Label>
       <Group>
