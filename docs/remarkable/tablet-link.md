@@ -494,9 +494,12 @@ time:
   what the tablet said and `RM_DISK_FLOOR_MB` left free, and stops once the disk is down to that floor. It is kept
   only once it reads back whole, a check that writes no second copy. A put back starts only with room for the stream
   it sends and the floor. From dispatcher 40 the tablet sends its settings without their `[wifinetworks]` section, as
-  `.homecloud/send/xochitl.conf`, so the Wi-Fi passwords stay on the tablet. A backup still holds the cloud token,
-  so it is readable by the server alone (0600, in a 0700 folder), like the link's key. **Download** gives a copy once confirmed: the confirmation says it holds the
-  tablet's cloud token, and the server sends it only with `?confirmed=token`.
+  `.homecloud/send/xochitl.conf`, so the Wi-Fi passwords stay on the tablet. The rest of `[General]` comes with it,
+  so a backup holds the tablet's cloud token (`devicetoken` and `usertoken`) and its developer password
+  (`DeveloperPassword`, the root password for SSH). Keep a backup private, as that password: the server keeps it in
+  `tablets/<device>/backups/` in its data folder, readable by the server alone (each file 0600, the folders 0700),
+  like the link's key. **Download** gives a copy once confirmed: the confirmation says it holds the tablet's cloud
+  token and its developer password, and the server sends it only with `?confirmed=token`.
 - A backup is the account's that made or loaded it: the server writes the account's key and the host key of the
   tablet linked then beside it, in `<time>Z.tar.owner`, and lists, downloads, puts back and deletes it only for that
   account, whatever tablet is linked under the id. The key is the account's own, kept in the server's database: a

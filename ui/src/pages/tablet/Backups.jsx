@@ -259,7 +259,7 @@ function BackupRow({ id, name, b, canPutBack, follow, onList, onDone }) {
   };
   const download = {
     title: `Download the backup of ${day}?`,
-    does: "It holds the tablet's cloud token: anyone with the file can sync as this tablet until you pair it again. Keep it somewhere safe.",
+    does: "It holds the tablet's cloud token and its developer password: anyone with the file can sync as this tablet until you pair it again, and sign in to it over SSH until you change that password. Keep it somewhere safe.",
     tablet: "Nothing is sent to the tablet",
     go: "Download",
     toast: false,

@@ -319,23 +319,84 @@ need_sw.wait_for(timeout=15000)
 check(need_sw.get_by_role("button").all_inner_texts() == ["Link again"] and "Version 15 on the tablet, 16 here." in need_sw.inner_text(),
       "an older link is a Needs you item with one button, Link again: %s" % need_sw.inner_text())
 # the Tools tab: the older Cloud, Interface and Tools folders open it; rows in the kit, each its title, state and buttons
-TOOLS_ROW = lambda title: page.locator(".tools-tab .k-row", has=page.locator(".t").filter(has_text=re.compile("^%s$" % re.escape(title))))
+# its groups are folders that open in place, one at a time: a row is reached by opening its folder first, each time it
+# is used, as a person would after a reload or after opening another folder
+OPEN_FOLDER_OF = """t => { for (const r of document.querySelectorAll('.tools-tab .k-foldg-rows .k-row')) {
+  const n = r.querySelector('.t');
+  if (n && n.textContent.trim() === t) {
+    const head = r.closest('.k-foldg').querySelector(':scope > .k-foldg-head');
+    if (head.getAttribute('aria-expanded') !== 'true') head.click();
+    return true;
+  } }
+  return !!document.querySelector('.tools-tab .k-row') && [...document.querySelectorAll('.tools-tab .k-row .t')].some((n) => n.textContent.trim() === t); }"""
+def open_folder(name):
+    head = page.locator(".k-foldg-head", has=page.locator(".t").filter(has_text=re.compile("^%s$" % re.escape(name))))
+    head.wait_for(timeout=15000)
+    if head.get_attribute("aria-expanded") != "true":
+        head.click()
+    return page.locator(".k-foldg", has=head)
+class ToolsRow:
+    def __init__(self, title):
+        self.title = title
+    def __getattr__(self, name):
+        try:
+            page.wait_for_function(OPEN_FOLDER_OF, arg=self.title, timeout=5000)
+        except Exception:
+            pass  # not on the page: the check that follows says so
+        return getattr(page.locator(".tools-tab .k-row", has=page.locator(".t").filter(has_text=re.compile("^%s$" % re.escape(self.title)))), name)
+TOOLS_ROW = ToolsRow
+# text on the Tools tab, whichever folder holds it: that folder is opened first, as a person would
+OPEN_FOLDER_WITH = """(t) => {
+  for (const g of document.querySelectorAll('.tools-tab .k-foldg')) if (g.textContent.includes(t)) {
+    const head = g.querySelector(':scope > .k-foldg-head');
+    if (head.getAttribute('aria-expanded') !== 'true') head.click();
+    return true;
+  }
+  return [...document.querySelectorAll('.tools-tab')].some((e) => e.textContent.includes(t)); }"""
+def tools_text(text, timeout=15000):
+    page.wait_for_function(OPEN_FOLDER_WITH, arg=text, timeout=timeout)
+    page.get_by_text(text).wait_for(timeout=timeout)
+FOLDERS = lambda: [t.strip() for t in page.locator(".k-foldg-head .t").all_inner_texts()]
 tmarks = lambda title: [t.strip() for t in TOOLS_ROW(title).locator(".k-status").all_inner_texts()]
 tbuttons = lambda title: [b.strip() for b in TOOLS_ROW(title).get_by_role("button").all_inner_texts()]
 tab = folder("Tools")
 tab.locator(".tools-tab").wait_for(timeout=15000)
+# the older link needs you: its folder opens by itself and says so, and the others stay closed
+link_heads = page.locator(".k-foldg-head")
+check(link_heads.first.get_attribute("aria-expanded") == "true" and link_heads.first.locator(".k-status").inner_text().strip() == "Needs you"
+      and set(h.get_attribute("aria-expanded") for h in link_heads.all()[1:]) == {"false"},
+      "the folder that needs you is open by itself, its head says so, and the others are closed: %s" % [h.inner_text().split("\n")[0] for h in link_heads.all()])
 check(tmarks("Home cloud patches") == ["Changed"] and tab.get_by_role("button", name="Reinstall", exact=True).count() == 0 and tab.get_by_role("button", name="Install", exact=True).count() == 0
       and tab.locator(".k-notice", has_text="link software").count() == 1, "while the link is older, the pieces show their state only, and one line says why")
 check(tab.locator("a[href*='/mods']").count() == 0 and tab.locator(".k-dot.bad").count() == 0, "Extras is a list on the Tools tab, not a way to the mods, and an extra not installed is no fault")
 check(folder("Cloud").locator(".tools-tab").count() == 1 and folder("Interface").locator(".tools-tab").count() == 1, "the older Cloud and Interface addresses open the Tools tab")
 mine.update({"current": True, "updates": 0, "pieces": {"dispatcher": {"state": "current", "installed": "16", "pinned": "16"}, "patches": {"state": "current", "installed": "66f8b58b", "pinned": "66f8b58b"}, "tripletap": {"state": "current", "installed": "v1.1.1", "pinned": "v1.1.1"}, "proxy": {"state": "current", "installed": "v0.0.11", "pinned": "v0.0.11"}}})
 tab = folder("Tools")
-page.get_by_text("Version 66f8b58b.").wait_for(timeout=15000)
+# nothing needs you now, so every folder starts closed: the one with the line opens
+tools_text("Version 66f8b58b.")
 patchrow = TOOLS_ROW("Home cloud patches")
 check(tbuttons("Home cloud patches") == ["Reinstall"] and tmarks("Home cloud patches") == ["Installed"] and patchrow.locator(".k-dot.ok").count() == 1, "installed at the pinned version: Installed in green, with a quiet Reinstall")
 check(tbuttons("Reconnect") == ["Reconnect"] and tbuttons("Syncing") == ["Sync now"] and TOOLS_ROW("Health check").get_by_role("button", name="Check now").count() == 1,
       "the Tools tab opens on the health check, then Syncing with Sync now and Reconnect for after a software update")
-check(tab.locator(".k-label").all_text_contents() == ["Link to this server", "Extras from this server", "On the tablet"], "with nothing read on the tablet, three groups: %s" % tab.locator(".k-label").all_text_contents())
+check(FOLDERS() == ["Link to this server", "Extras from this server", "On the tablet", "This tablet"], "with nothing read on the tablet, four folders, the tablet itself last: %s" % FOLDERS())
+# a folder: one line while closed, saying whether it needs you; opening one closes the others
+tab = folder("Tools")
+heads = page.locator(".k-foldg-head")
+check(all(h.locator(".k-status", has_text="Needs you").count() == 0 for h in heads.all()) and [h.get_attribute("aria-expanded") for h in heads.all()].count("true") <= 1,
+      "with nothing needing you no folder says Needs you, and only a folder you opened is open")
+check(page.locator(".k-foldg").nth(1).locator(".k-foldg-rows").is_hidden() and page.locator(".k-foldg").nth(1).locator(".k-foldg-head .s").inner_text().strip() != "",
+      "a closed folder shows one line and none of its rows")
+open_folder("On the tablet")
+check([h.get_attribute("aria-expanded") for h in heads.all()] == ["false", "false", "true", "false"] and TOOLS_ROW("Files").is_visible(), "opening one folder closes the others")
+page.locator(".k-foldg-head", has=page.locator(".t").filter(has_text=re.compile("^On the tablet$"))).click()
+check([h.get_attribute("aria-expanded") for h in heads.all()] == ["false", "false", "false", "false"], "pressing an open folder's head closes it")
+mine_folder = open_folder("This tablet")
+check([TOOLS_ROW(n).is_visible() for n in ["Name", "Unlink", "Unpair"]] == [True, True, True] and mine_folder.locator(".k-label").count() == 0 and mine_folder.locator(".k-group .k-group").count() == 0,
+      "This tablet holds the Manage rows, Rename, Unlink and Unpair, in the folder's own frame")
+mine_folder.get_by_role("button", name="Unpair", exact=True).click()
+check(page.locator("dialog[open]").count() == 1, "Unpair from Tools asks first, as on Manage")
+page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
+check(page.locator(".tablet-health").is_visible() and page.locator(".tablet-health, .k-foldg").first.evaluate("e => e.classList.contains('tablet-health')"), "the health check stays above the folders, never in one")
 # Keep awake: the tablet's own mod. Installed, a switch shows the tablet's answer and what holds it; a press sends the
 # switch and shows the line the tablet gives back. Not installed, the row says what it does and Install asks first;
 # with no release on this server it says so and offers nothing; after a software update, Repair asks first. Neither
@@ -437,10 +498,10 @@ original = dict(mine["pieces"])
 mine["pieces"].update({"proxy": {"state": "current", "installed": "1.0.0", "pinned": "1.0.0", "tool": "rmfakecloud-proxy-rs"},
                        "tripletap": {"state": "current", "installed": "1.0.0", "pinned": "1.0.0", "tool": "xovi-tripletap-rs", "repair": True}})
 tab = folder("Tools")
-page.get_by_text("By rmfakecloud-proxy-rs.").wait_for(timeout=15000)
+tools_text("By rmfakecloud-proxy-rs.")
 check(TOOLS_ROW("Cloud proxy").get_by_role("button").count() == 0 and "Version 1.0.0." in TOOLS_ROW("Cloud proxy").text_content() and TOOLS_ROW("Reconnect").get_by_role("button").count() == 0,
       "the Rust proxy shows its own version and no button that would replace it")
-page.get_by_text("run xovi-tripletap repair on the tablet").wait_for(timeout=15000)
+tools_text("run xovi-tripletap repair on the tablet")
 check(TOOLS_ROW("Triple-tap").get_by_role("button").count() == 0 and tmarks("Triple-tap") == ["Installed"],
       "the Rust triple-tap has its own row in Extras, with no button that would replace it, and says when it wants its repair")
 mine["pieces"] = original
@@ -454,14 +515,14 @@ def ready_now():
 ready_now()
 mine["pieces"].update({"obsidian": {"state": "current", "installed": "1a2b3c4d", "pinned": "1a2b3c4d"}, "paprika": {"state": "current", "installed": "0.4.0", "pinned": "0.4.0"}})
 tab = folder("Tools")
-page.get_by_text("The tablet's token no longer works.").wait_for(timeout=15000)
-check(tmarks("Home cloud patches") == ["Connected"] and tmarks("rMPaprika app") == ["Token refused"] and tmarks("Send to vault") == ["Connected"] and TOOLS_ROW("Send to vault").get_by_role("button").count() == 0,
-      "a working token says Connected with no button, a refused one Token refused: %s %s" % (tmarks("Send to vault"), tmarks("rMPaprika app")))
+tools_text("The tablet's token no longer works.")
+check(tmarks("Home cloud patches") == ["Connected"] and tmarks("rmPaprika app") == ["Token refused"] and tmarks("Send to vault") == ["Connected"] and TOOLS_ROW("Send to vault").get_by_role("button").count() == 0,
+      "a working token says Connected with no button, a refused one Token refused: %s %s" % (tmarks("Send to vault"), tmarks("rmPaprika app")))
 repaired = []
 page.route("**/actions/repair-config*", lambda r: (repaired.append(r.request.url), r.fulfill(status=200, content_type="application/json", body='{"client": "rmpaprika", "restarted": true, "mods": true}')))
-TOOLS_ROW("rMPaprika app").get_by_role("button", name="Repair").click()
+TOOLS_ROW("rmPaprika app").get_by_role("button", name="Repair").click()
 page.locator("dialog[open]").get_by_role("button", name="Repair").click()
-page.locator(".k-result", has_text="rMPaprika app repaired").wait_for(timeout=10000)
+page.locator(".k-result", has_text="rmPaprika app repaired").wait_for(timeout=10000)
 check(len(repaired) == 1 and repaired[0].endswith("client=rmpaprika"), "Repair of a refused token is on that extra's row, asked once, and names its client: %s" % repaired)
 shot("tablet-pieces")
 page.unroute("**/actions/repair-config*")
@@ -472,8 +533,8 @@ mine["pieces"].update({"obsidian": {"state": "update", "installed": "1a2b3c4d", 
                        "converter": {"state": "update", "installed": "07b208e5", "pinned": "99aa88bb"}})
 mine["system"] = {"os": "3.29.1.0", "webui": "false", "converter": "active"}
 tab = folder("Tools")
-page.get_by_text("Needs the USB web interface on").wait_for(timeout=15000)
-check(tmarks("rMPaprika app") == ["Not installed"] and TOOLS_ROW("rMPaprika app").locator(".k-dot.bad").count() == 0 and tbuttons("rMPaprika app") == ["Install"],
+tools_text("Needs the USB web interface on")
+check(tmarks("rmPaprika app") == ["Not installed"] and TOOLS_ROW("rmPaprika app").locator(".k-dot.bad").count() == 0 and tbuttons("rmPaprika app") == ["Install"],
       "an extra not installed says so without a fault, with Install on its row")
 check(tbuttons("Convert") == ["Remove", "Update"], "Convert has its Remove and its Update on its row: %s" % tbuttons("Convert"))
 # the extras show their projects' own icons
@@ -485,7 +546,7 @@ TOOLS_ROW("2 updates for extras").get_by_role("button", name="Update all").click
 asked = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Update all").click()
 page.locator(".k-result", has_text="Updated Send to vault, Convert").wait_for(timeout=15000)
-check("Send to vault 1a2b3c4d to 5e6f7a8b" in asked and "Convert 07b208e5 to 99aa88bb" in asked and "restarts its app once, after the last" in asked and "rMPaprika" not in asked,
+check("Send to vault 1a2b3c4d to 5e6f7a8b" in asked and "Convert 07b208e5 to 99aa88bb" in asked and "restarts its app once, after the last" in asked and "rmPaprika" not in asked,
       "Update all names each installed extra with an update and its versions, and none that is not installed: %s" % asked)
 check(pieces_ran == ["install-obsidian?later=true", "install-converter"], "one run: each extra but the last written without a restart, the last one restarts once: %s" % pieces_ran)
 page.unroute("**/actions/install-*")
@@ -504,14 +565,14 @@ mine.update({"version": "3.30.0.1", "fits": False, "tested": False, "patchesFor"
 mine["pieces"]["patches"] = {"state": "none", "installed": "", "pinned": "66f8b58b"}
 mine["tries"] = {"patches": {"version": "3.30.0.1", "worked": False}}
 tab = folder("Tools")
-page.get_by_text("The interface patches are tested on 3.29.").wait_for(timeout=15000)
+tools_text("The interface patches are tested on 3.29.")
 check(TOOLS_ROW("Reconnect").get_by_role("button", name="Reconnect").count() == 1, "on software not tested only the interface patches wait for Install anyway; the rest runs")
 patches = TOOLS_ROW("Home cloud patches")
 check(patches.get_by_role("button").count() == 0, "while Install anyway is off, the patches wait on software they were not tested on, with no button")
 # Install anyway, once the server offers it
 mine["anyway"] = True
 folder("Tools")
-page.get_by_text("The interface patches are tested on 3.29.").wait_for(timeout=15000)
+tools_text("The interface patches are tested on 3.29.")
 check(patches.get_by_text("Did not work on 3.30.0.1: put back.").count() == 1, "a trial that was put back is remembered in the row")
 patches.get_by_role("button", name="Install anyway").click()
 dialog = page.locator("dialog[open]")
@@ -522,7 +583,7 @@ dialog.get_by_role("button", name="Cancel").click()
 mine["tries"] = {"patches": {"version": "3.30.0.1", "worked": True}}
 mine["pieces"]["patches"] = {"state": "current", "installed": "66f8b58b", "pinned": "66f8b58b"}
 page.reload()
-page.get_by_text("Worked on this tablet on 3.30.0.1.").wait_for(timeout=15000)
+tools_text("Worked on this tablet on 3.30.0.1.")
 # safe to do now: the line under the name says it in short, with the server's sentence on hover, for each answer
 ready_base = {"reachable": True, "lastSeen": None, "battery": None, "restarts": {"count": 0, "windowMin": 10, "nextOkAt": None}, "busy": None, "goodTime": True, "reason": "Now is a good time: the tablet answers and nothing else runs on it."}
 ready_cases = [
@@ -695,7 +756,7 @@ check(page.locator("dialog[open]").count() == 0 and health_asks == ["POST", "POS
       "a health fix goes to the row that asks for it, and runs nothing: %s" % page.url)
 page.unroute("**/ui/api/tablets/*/health")
 tab = folder("Tools")
-check(tmarks("Restart its app") == ["Running"] and tmarks("Run without mods") == ["Mods: running"] and "xovi 0.3.3" in tab.inner_text() and tmarks("Mods stopped loading") == ["Matches"] and "Built for 3.29.1.0." in tab.inner_text() and "qt-resource-rebuilder 19.0.1." in tab.inner_text(),
+check(tmarks("Restart its app") == ["Running"] and tmarks("xovi") == ["Mods: running"] and "xovi 0.3.3" in tab.inner_text() and tmarks("Hash table") == ["Matches"] and "Built for 3.29.1.0." in tab.inner_text() and "qt-resource-rebuilder 19.0.1." in tab.inner_text(),
       "When something is off says the app and the mods run and their index matches the tablet's software")
 check("AppLoad" not in tab.inner_text(), "what the tablet does not have is not shown")
 # a tablet that can not take an action now: Restart's dialog says why and queues exactly the restart on the server,
@@ -717,14 +778,14 @@ check(waits[:1] == [("POST", device + "/queue", {"action": "restart", "args": {"
 TOOLS_ROW("Restart its app").get_by_role("button", name="Cancel").click()
 page.wait_for_timeout(500)
 check(waits[-1][:2] == ("DELETE", device + "/queue/q1"), "Cancel takes the waiting restart off: %s" % waits[-1:])
-TOOLS_ROW("Mod installer").get_by_role("button", name="Remove").click()
+TOOLS_ROW("Vellum").get_by_role("button", name="Remove").click()
 page.locator("dialog[open]").get_by_role("button", name="Run when it is back").click()
-TOOLS_ROW("Mod installer").get_by_role("button", name="Cancel").wait_for(timeout=10000)
+TOOLS_ROW("Vellum").get_by_role("button", name="Cancel").wait_for(timeout=10000)
 check(waits[-1] == ("POST", device + "/queue", {"action": "vellum-uninstall", "args": {"confirmed": "vellum-uninstall"}, "when": "back"}),
       "unticked, the mod installer's removal queues Vellum only: %s" % waits[-1:])
-TOOLS_ROW("Mod installer").get_by_role("button", name="Cancel").click()
-TOOLS_ROW("Mod installer").get_by_role("button", name="Remove").wait_for(timeout=10000)
-TOOLS_ROW("Mod installer").get_by_role("button", name="Remove").click()
+TOOLS_ROW("Vellum").get_by_role("button", name="Cancel").click()
+TOOLS_ROW("Vellum").get_by_role("button", name="Remove").wait_for(timeout=10000)
+TOOLS_ROW("Vellum").get_by_role("button", name="Remove").click()
 asked = page.locator("dialog[open]")
 asked.get_by_role("checkbox", name="Remove the mods too").click()
 asked.get_by_role("button", name="Run when it is back").click()
@@ -748,7 +809,7 @@ page.locator("dialog[open]").get_by_role("button", name="Restart").click()
 page.locator(".k-result", has_text="Its app restarted").wait_for(timeout=10000)
 check(restarts == ["POST"], "confirmed, Restart runs the link's restart once: %s" % restarts)
 page.unroute("**/actions/restart")
-# Run without mods, Rebuild and the sleep screen: each asked first; a tool's output shows in a dialog
+# xovi's Run without, Rebuild and the sleep screen: each asked first; a tool's output shows in a dialog
 acted = []
 def answer_act(r):
     acted.append((r.request.method, r.request.url.split("/tablets/")[1]))
@@ -758,18 +819,20 @@ page.route("**/actions/stock-start", answer_act)
 page.route("**/actions/rebuild-hashtable", answer_act)
 page.route("**/actions/sleep-screen-reset", answer_act)
 page.route("**/sleep-screen", answer_act)
-TOOLS_ROW("Run without mods").get_by_role("button", name="Run without").click()
+TOOLS_ROW("xovi").get_by_role("button", name="Run without").click()
 asked = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Run without").click()
 page.locator(".k-result", has_text="It runs without the mods").wait_for(timeout=10000)
 check("until its next restart" in asked and acted[-1] == ("POST", device + "/actions/stock-start"), "Run without asks first, then starts the app without the mods: %s" % acted)
-TOOLS_ROW("Mods stopped loading").get_by_role("button", name="Rebuild").click()
+TOOLS_ROW("Hash table").get_by_role("button", name="Rebuild").click()
 asked = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Rebuild").click()
 page.locator("dialog[open]").get_by_label("Output").wait_for(timeout=10000)
 check("passcode" in asked and "[qtrb] hashtab saved" in page.locator("dialog[open]").inner_text(), "Rebuild says the tablet asks for its passcode, then shows what the tool printed")
 page.locator("dialog[open]").get_by_role("button", name="Close").click()
 png = b"\x89PNG\r\n\x1a\n" + b"made up picture"
+# the picture is chosen in its own folder, open, as a person would see it
+open_folder("On the tablet")
 tab.get_by_label("Sleep screen picture").set_input_files(files=[{"name": "sleep.png", "mimeType": "image/png", "buffer": png}])
 asked = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Use it").click()
@@ -793,18 +856,18 @@ page.unroute("**/ui/api/devices/*")
 # Tools, When something is off: set up the mods' system files again, collect for a bug report, and remove the mod
 # installer, whose button names what goes
 tab = folder("Tools")
-check(all(TOOLS_ROW(n).count() == 1 for n in ["After a software update", "For a bug report", "Mod installer", "Before a software update"]), "When something is off has each tool where the tablet has the mods")
-check(tab.locator(".k-label").all_text_contents() == ["Link to this server", "Extras from this server", "On the tablet", "When something is off"], "the Tools tab's four groups, in order: %s" % tab.locator(".k-label").all_text_contents())
+check(all(TOOLS_ROW(n).count() == 1 for n in ["Vellum reenable", "For a bug report", "Vellum", "Before a software update"]), "When something is off has each tool where the tablet has the mods")
+check(FOLDERS() == ["Link to this server", "Extras from this server", "On the tablet", "When something is off", "This tablet"], "the Tools tab's five folders, in order: %s" % FOLDERS())
 removed = []
 page.route("**/actions/vellum-uninstall*", lambda r: (removed.append(r.request.url.split("/actions/")[1]), r.fulfill(status=200, content_type="application/json", body=json.dumps({"code": 0, "output": "removed"}))))
-TOOLS_ROW("Mod installer").get_by_role("button", name="Remove").click()
+TOOLS_ROW("Vellum").get_by_role("button", name="Remove").click()
 sheet = page.locator("dialog[open]")
 check(sheet.get_by_role("button", name="Remove Vellum", exact=True).count() == 1 and "No restart." in sheet.inner_text(), "the mods stay unless chosen, and then nothing restarts")
 sheet.get_by_role("checkbox", name="Remove the mods too").click()
 check(sheet.get_by_role("button", name="Remove Vellum and its mods").count() == 1 and "restarts its app once" in sheet.inner_text(), "with the mods, the button says they go too, and the line says the app restarts")
 sheet.get_by_role("button", name="Cancel").click()
 check(removed == [], "Cancel removes nothing")
-TOOLS_ROW("Mod installer").get_by_role("button", name="Remove").click()
+TOOLS_ROW("Vellum").get_by_role("button", name="Remove").click()
 check(page.locator("dialog[open]").get_by_role("button", name="Remove Vellum", exact=True).count() == 1, "opened again, the mods stay unless chosen again")
 page.locator("dialog[open]").get_by_role("checkbox", name="Remove the mods too").click()
 page.locator("dialog[open]").get_by_role("button", name="Remove Vellum and its mods").click()
@@ -817,20 +880,22 @@ healthy = []
 page.route("**/ui/api/tablets/*/health", lambda r: (healthy.append(r.request.method), r.fulfill(status=200, content_type="application/json", body=json.dumps({"checkedAt": "2026-12-18T10:00:00Z", "problems": [
     {"id": "hashtable-old", "title": "The hash table is for other software", "cause": "It was built for 3.28.0.1; the tablet runs 3.29.1.0.", "fix": {"action": "rebuild-hashtable", "label": "Rebuild"}}]}))))
 tab = folder("Tools")
-check(tab.locator(".tablet-health, .k-label").first.evaluate("e => e.classList.contains('tablet-health')"), "the Tools tab opens on the health check")
+check(tab.locator(".tablet-health, .k-foldg").first.evaluate("e => e.classList.contains('tablet-health')"), "the Tools tab opens on the health check")
 tab.locator(".tablet-health").get_by_role("button", name="Check now").click()
 fixes = tab.locator(".tablet-health").get_by_role("button", name="Rebuild")
 fixes.wait_for(timeout=10000)
 fixes.click()
 page.wait_for_timeout(800)
-check(page.locator("dialog[open]").count() == 0 and healthy == ["POST"] and page.locator("#tools-off").evaluate("e => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight; }"),
-      "a health fix on the Tools tab brings its row into view and runs nothing: %s" % healthy)
+check(page.locator("dialog[open]").count() == 0 and healthy == ["POST"] and page.locator("#tools-off").evaluate("e => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight; }")
+      and page.locator("#tools-off > .k-foldg-head").get_attribute("aria-expanded") == "true",
+      "a health fix on the Tools tab opens its folder, brings it into view and runs nothing: %s" % healthy)
 page.unroute("**/ui/api/tablets/*/health")
 shot("tablet-tools")
 # on a phone, 375 px: every row fits, nothing runs off the side
 page.set_viewport_size({"width": 375, "height": 812})
 tab = folder("Tools")
-TOOLS_ROW("Mod installer").wait_for(timeout=15000)
+TOOLS_ROW("Vellum").wait_for(timeout=15000)
+check(all(h.bounding_box()["height"] < 100 for h in page.locator(".k-foldg-head").all()), "at 375 px each closed folder is still one line, with its state")
 wide = page.evaluate("() => [document.documentElement.scrollWidth, ...[...document.querySelectorAll('.tools-tab .k-row')].map((r) => Math.ceil(r.getBoundingClientRect().right))].filter((w) => w > 375)")
 check(wide == [], "at 375 px the Tools tab fits the screen: %s" % wide)
 shot("tablet-tools-375")
@@ -1012,7 +1077,7 @@ check(bk_row.get_by_role("button", name="Put back").count() == 1 and bk_row.get_
 bk_row.get_by_role("button", name=re.compile("^Download ")).click()
 bk_text = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
-check("cloud token" in bk_text, "a download asks first, naming the cloud token it holds")
+check("cloud token" in bk_text and "developer password" in bk_text, "a download asks first, naming the cloud token and the developer password it holds")
 # Put back asks with what the tablet will do, Cancel first; only the dialog's press sends it
 bk_row.get_by_role("button", name="Put back").click()
 bk_dialog = page.locator("dialog[open]")
@@ -1383,7 +1448,7 @@ krow("Waiting on the tablet").get_by_text("It installs at the next restart.").wa
 check(krow("Waiting on the tablet").locator(".k-status").inner_text().strip() == "An update" and "is away" in osgroup.inner_text(),
       "an update waiting and a tablet away are said as they are: %s" % osgroup.inner_text())
 tab = folder("Tools")
-check(tmarks("Run without mods") == ["Mods: not running"] and tmarks("Mods stopped loading") == ["Rebuild"] and "Built for 3.28.0.1; the tablet runs 3.29.1.0." in tab.inner_text() and tmarks("Mod installer") == ["Upgrade"],
+check(tmarks("xovi") == ["Mods: not running"] and tmarks("Hash table") == ["Rebuild"] and "Built for 3.28.0.1; the tablet runs 3.29.1.0." in tab.inner_text() and tmarks("Vellum") == ["Upgrade"],
       "mods not running, an index built for other software and the mod installer set up on other software are said, in yellow and red")
 check(tab.locator(".k-notice", has_text="is away").count() == 1, "a tablet that does not answer: the Tools tab says it is away")
 front()
@@ -1455,7 +1520,7 @@ manage = folder("Manage")
 check(managerow("Link again").get_by_role("button", name="Link again").count() == 1, "Manage keeps Link again beside Unlink")
 page.unroute("**/relink")
 folder("Tools")
-check(tmarks("Mods stopped loading") == ["Missing"] and TOOLS_ROW("Mods stopped loading").locator(".k-dot.bad").count() == 1, "no index for the mods is Missing, in red")
+check(tmarks("Hash table") == ["Missing"] and TOOLS_ROW("Hash table").locator(".k-dot.bad").count() == 1, "no index for the mods is Missing, in red")
 mine["reach"] = "ok"
 del mine["system"]
 osgroup = folder("Software")
@@ -1464,9 +1529,16 @@ check(osgroup.locator(".sw-slot").count() == 1 and osgroup.locator(".k-row").cou
 tab = folder("Tools")
 TOOLS_ROW("Reconnect").get_by_role("button", name="Reconnect").click()
 page.locator("dialog[open]").get_by_role("button", name="Reconnect").click()
-link_buttons = "() => [...document.querySelectorAll('.tablet-section button')]"
+# a folder's head only opens and closes it, so it is not one of the buttons that wait; This tablet's rows are Manage's,
+# which stay pressable and say why they cannot run now
+link_buttons = "() => [...document.querySelectorAll('.tablet-section button:not(.k-foldg-head)')].filter((b) => !b.closest('#tools-manage'))"
 page.wait_for_function("() => (%s)().length > 0 && [...(%s)()].every((b) => b.disabled)" % (link_buttons, link_buttons), timeout=10000)
 check(len(held_action) == 1, "while an action runs on the tablet, every button of the link waits")
+TOOLS_ROW("Unlink").get_by_role("button", name="Unlink", exact=True).click()
+blocked_text = page.locator("dialog[open]").inner_text()
+page.keyboard.press("Escape")
+page.wait_for_function("() => !document.querySelector('dialog[open]')", timeout=5000)
+check("Another action runs on the tablet now." in blocked_text and len(held_action) == 1, "This tablet's Unlink, pressed meanwhile, says another action runs and does nothing: %r" % blocked_text[:200])
 held_action[0].fulfill(status=200, content_type="application/json", body='{}')
 page.wait_for_function("() => [...(%s)()].every((b) => !b.disabled)" % link_buttons, timeout=10000)
 check(True, "the buttons come back once the action ends")

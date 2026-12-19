@@ -8,6 +8,7 @@ import { useHistory } from "react-router-dom";
 import { tabletPath } from "../../routes";
 import Health from "./Health";
 import KeepAwake from "./KeepAwake";
+import { Manage } from "./Manage";
 import { Dialog } from "../../ui/Dialog";
 import { toast, reason } from "../../ui/toast";
 import TabletConfig from "../../ui/TabletConfig";
@@ -15,7 +16,7 @@ import TabletFiles from "../../ui/TabletFiles";
 import { tabletWork } from "../../ui/tabletBusy";
 import { Action } from "../../ui/action";
 import { ANYWAY_TEXT, pieceMark, triedText } from "../../ui/PieceRow";
-import { Button, Check, Group, Label, LinkButton, Notice, Row, Status } from "../../ui/kit";
+import { Button, Check, Folds, Group, Notice, Row, Status } from "../../ui/kit";
 import { CONFIG, interfaceRows, misfit, rustTool, tabletView } from "./shared";
 import "./tools.css";
 
@@ -126,7 +127,7 @@ function Piece({ icon, title, piece, desc, extra, name, busy, current, config, u
 }
 
 // The whole tab. `Cloud`, `Interface` and `Tools` below are the three older folders' addresses: each opens this tab.
-function ToolsTab({ device, link, busy, name, state, onLinks }) {
+function ToolsTab({ device, admin, link, busy, name, state, onLinks, onChanged, onUnpaired, onRelink }) {
   const id = device.id;
   const { sync, configs, pieces, offered, updatable } = tabletView(link, state);
   const current = !!link.current;
@@ -189,10 +190,13 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
   // a health fix is never run from the check: it brings the section with its row into view, or opens Overview for
   // Link again
   const history = useHistory();
+  // the open folder: the kit's own choice (the first that needs the person) until a health fix names one
+  const [chosen, setChosen] = useState(undefined);
   const goFix = (place) => {
     if (!place) { history.push(tabletPath(id)); return; }
-    const at = document.getElementById(place === "cloud" ? "tools-link" : "tools-off") || document.getElementById("tools-extras");
-    at?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const to = place === "cloud" ? "tools-link" : document.getElementById("tools-off") ? "tools-off" : "tools-extras";
+    setChosen(to);
+    setTimeout(() => document.getElementById(to)?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
   };
 
   const iface = interfaceRows(link);
@@ -202,6 +206,18 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
   const vellumRow = iface.find((r) => r.name === "Vellum");
   const unreachable = link.reach === "unreachable";
 
+  // each folder's line and whether it needs the person, from the rows inside it
+  const patchesPiece = link.pieces?.patches;
+  const linkNeeds = !!changed || patchesPiece?.state === "changed" || !!patchesPiece?.repair;
+  const linkLine = changed ? "Reconnect: the link to this server is gone"
+    : [`Syncing ${sync[1].toLowerCase()}`, patchesPiece && pieceMark(patchesPiece)[1] && `patches ${pieceMark(patchesPiece)[1].toLowerCase()}`].filter(Boolean).join(", ");
+  const added = offered.filter((p) => pieces[p.field] && pieces[p.field].state && pieces[p.field].state !== "none").length;
+  const extrasNeeds = updatable.length > 0 || offered.some((p) => pieces[p.field]?.repair);
+  const extrasLine = !offered.length ? "None offered here" : [`${added} added`, updatable.length && `${updatable.length} to update`].filter(Boolean).join(", ");
+  const offWhat = [ui?.word === "Stopped" && "its app is stopped", table && table.tone === "bad" && "the mods' index", vellumRow?.word === "Upgrade" && "the mod installer"].filter(Boolean);
+  const showOff = current && (sys.mods || sys.xovi === "yes" || sys.qrr === "yes" || vellum);
+  const needs = (yes) => (yes ? { mood: "warn", word: "Needs you" } : {});
+
   return (
     <div className="tools-tab">
       {!current && <Notice kind="warn">The link software on {name} is older than this server&apos;s. Update it on Overview; until then the actions here wait.</Notice>}
@@ -209,8 +225,8 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
 
       {current && <Health device={device} busy={busy} onGo={goFix} />}
 
-      <div id="tools-link"><Label>Link to this server</Label></div>
-      <Group>
+      <Folds open={chosen} onOpen={setChosen} items={[
+        { id: "tools-link", icon: "cloud", title: "Link to this server", sub: linkLine, ...needs(linkNeeds), children: (<>
         <Row icon="cloud" title="Syncing" sub={state.title} meta={<Mark tone={sync[0]}>{sync[1]}</Mark>}>
           <Action confirm={false} spec={{ title: "Sync now", go: "Sync now", steps: ["Asking it to sync"], run: () => apiService.syncDevice(id).then(() => ({ done: `${name} syncs now` })) }}>
             {(press) => <Button small disabled={busy} onClick={press}>Sync now</Button>}
@@ -231,10 +247,8 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
         {link.pieces?.proxy?.tool && (
           <Row icon="link" title="Cloud proxy" sub={[link.pieces.proxy.installed && `Version ${link.pieces.proxy.installed}.`, rustTool(link.pieces.proxy, "rmfakecloud-proxy repair")].filter(Boolean).join(" ")} meta={<Mark tone={pieceMark(link.pieces.proxy)[0]}>{pieceMark(link.pieces.proxy)[1]}</Mark>} />
         )}
-      </Group>
-
-      <div id="tools-extras"><Label>Extras from this server</Label></div>
-      <Group>
+        </>) },
+        { id: "tools-extras", icon: "box", title: "Extras from this server", sub: extrasLine, ...needs(extrasNeeds), children: (<>
         {offered.map((p) => {
           const piece = pieces[p.field];
           const untried = p.tried && link.tested === false;
@@ -259,10 +273,8 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
             </Action>
           </Row>
         )}
-      </Group>
-
-      <Label>On the tablet</Label>
-      <Group>
+        </>) },
+        { id: "tools-tablet", icon: "tablet", title: "On the tablet", sub: "Keep awake, sleep screen, its settings, files", children: (<>
         {current && <KeepAwake device={device} link={link} busy={busy} name={name} />}
         {current && (
           <Row icon="sleep" title="Sleep screen" sub="Your own picture while it sleeps.">
@@ -289,15 +301,8 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
         <Row icon="folder" title="Files" sub="Look inside and download.">
           <Button small disabled={busy || !current} onClick={() => setBrowsing(true)}>Open</Button>
         </Row>
-        <Row icon="screen" title="Screen share" sub="See its screen in this browser.">
-          <LinkButton small to="/screenshare">Open</LinkButton>
-        </Row>
-      </Group>
-
-      {current && (sys.mods || sys.xovi === "yes" || sys.qrr === "yes" || vellum) && (
-        <>
-          <div id="tools-off"><Label>When something is off</Label></div>
-          <Group>
+        </>) },
+        showOff && { id: "tools-off", icon: "wrench", title: "When something is off", sub: offWhat.length ? `Look at ${offWhat.join(", ")}` : "Nothing needs you", ...needs(offWhat.length > 0), children: (<>
             {ui && (
               <Row title="Restart its app" sub={ui.word === "Stopped" ? "Its app is stopped: restart it to bring it back." : "The first thing to try. About 20 seconds."} meta={<Mark tone={ui.tone}>{ui.word}</Mark>}>
                 <Action spec={{ title: `Restart ${name}'s app?`, does: "Its app starts again, with the mods.", tablet: "The screen goes blank for about 20 seconds.", restart: true, go: "Restart", run: () => then(act(id, "restart").then(() => ({ done: "Its app restarted" }))), waitOn: { device: id, action: "restart", args: {} } }}>
@@ -306,7 +311,7 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
               </Row>
             )}
             {mods && (
-              <Row title="Run without mods" sub={sys.mods === "yes" ? `When a mod misbehaves. Until the next restart. ${mods.desc}.` : mods.desc} meta={<Mark tone={mods.tone}>{`Mods: ${mods.word.toLowerCase()}`}</Mark>}>
+              <Row title="xovi" sub={sys.mods === "yes" ? `The mod loader. Run without it until the next restart, when a mod misbehaves. ${mods.desc}.` : `The mod loader. ${mods.desc}`} meta={<Mark tone={mods.tone}>{`Mods: ${mods.word.toLowerCase()}`}</Mark>}>
                 {sys.mods === "yes" && (
                   <Action spec={{ title: "Run without mods?", does: "Its app starts without them until its next restart.", tablet: "The screen goes blank for about 20 seconds.", restart: true, go: "Run without", run: () => then(act(id, "stock-start").then(() => ({ done: "It runs without the mods" }))) }}>
                     {(press) => <Button small disabled={busy} onClick={press}>Run without</Button>}
@@ -315,14 +320,14 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
               </Row>
             )}
             {table && (
-              <Row title="Mods stopped loading" sub={`Rebuild their index. ${table.desc}`.trim()} meta={<Mark tone={table.tone}>{table.word}</Mark>}>
+              <Row title="Hash table" sub={`The mods' index for this software. Rebuild it when mods stop loading. ${table.desc}`.trim()} meta={<Mark tone={table.tone}>{table.word}</Mark>}>
                 <Action spec={{ title: "Rebuild the mods' index?", does: "The patches find the app's files through it.", tablet: `${name} asks for its passcode: type it there. Then it restarts its app.`, restart: true, go: "Rebuild", run: tool("rebuild-hashtable", "Index rebuilt"), waitOn: { device: id, action: "rebuild-hashtable", args: {} } }}>
                   {(press) => <Button small variant={table.tone === "good" ? "quiet" : undefined} disabled={busy} onClick={press}>Rebuild</Button>}
                 </Action>
               </Row>
             )}
             {vellum && (
-              <Row title="After a software update" sub="Sets up the mods' system files again.">
+              <Row title="Vellum reenable" sub="Puts back the mods' system files after a software update.">
                 <Action spec={{ title: "Set up the mods' system files again?", does: "Puts back what the mods keep outside your files, such as Tailscale.", tablet: "No restart. Under a minute.", go: "Set up again", run: tool("vellum-reenable", "Mods' system files"), waitOn: { device: id, action: "vellum-reenable", args: {} } }}>
                   {(press) => <Button small disabled={busy} onClick={press}>Set up again</Button>}
                 </Action>
@@ -341,7 +346,7 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
               </Row>
             )}
             {vellumRow && (
-              <Row title="Mod installer" sub={`Vellum: where the mods come from. ${vellumRow.desc}`.trim()} meta={vellumRow.word === "Upgrade" ? <Mark tone="warn">Upgrade</Mark> : null}>
+              <Row title="Vellum" sub={`Where the mods come from. ${vellumRow.desc}`.trim()} meta={vellumRow.word === "Upgrade" ? <Mark tone="warn">Upgrade</Mark> : null}>
                 <Action spec={{
                   title: "Remove the mod installer?",
                   does: removeMods ? "Vellum and every mod it installed go, xovi and AppLoad among them." : "Only Vellum goes. The mods stay and keep working.",
@@ -355,9 +360,12 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
                 </Action>
               </Row>
             )}
-          </Group>
-        </>
-      )}
+        </>) },
+        // the tablet itself: its name, its link, its pairing, as on its own Manage page
+        { id: "tools-manage", icon: "user", title: "This tablet", sub: "Rename, unlink, unpair", children: (
+          <Manage device={device} admin={admin} link={link} busy={busy} name={name} onLinks={onLinks} onChanged={onChanged} onUnpaired={onUnpaired} onRelink={onRelink} inFolder />
+        ) },
+      ].filter(Boolean)} />
 
       {browsing && <TabletFiles device={id} name={name} onClose={() => setBrowsing(false)} />}
       {configuring && <TabletConfig device={id} name={name} onClose={() => setConfiguring(false)} onDone={onLinks} />}
