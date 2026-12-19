@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useHistory } from "react-router-dom";
 import apiService from "../../services/api.service";
 import { toast, reason } from "../../ui/toast";
@@ -16,7 +16,8 @@ const FORGET_UNPAIRS_FIRST = true;
 // address, the tablet's key), Over Tailscale, the other link keys, Unlink, Forget (for a tablet that does not answer)
 // and Unpair. Every change goes through the action pattern; Unlink, Forget and Unpair run only on a press, each with its
 // own dialog.
-export function Manage({ device, admin, link, busy, name, onLinks, onChanged, onUnpaired, onRelink }) {
+// inFolder: its rows alone, for a group of the Tools tab that already has the title and the frame
+export function Manage({ device, admin, link, busy, name, onLinks, onChanged, onUnpaired, onRelink, inFolder }) {
   const history = useHistory();
   const [renaming, setRenaming] = useState(false);
   const [renameFailed, setRenameFailed] = useState("");
@@ -153,10 +154,12 @@ export function Manage({ device, admin, link, busy, name, onLinks, onChanged, on
     linked && link.fingerprint && ["Tablet's key", <code key="k" aria-label="The tablet's key">{link.fingerprint}</code>],
   ].filter(Boolean);
 
+  const Outer = inFolder ? Fragment : "div";
+  const Frame = inFolder ? Fragment : Group;
   return (
-    <div className="manage">
-      <Label>This tablet</Label>
-      <Group>
+    <Outer {...(inFolder ? {} : { className: "manage" })}>
+      {!inFolder && <Label>This tablet</Label>}
+      <Frame>
         <Row title="Name" sub={renameFailed || (device.named ? `Shown here instead of "${device.product}".` : "Shown as its model.")}
           meta={device.named ? device.description : undefined}>
           <Button small variant="quiet" onClick={() => setRenaming(true)}>Rename</Button>
@@ -216,11 +219,11 @@ export function Manage({ device, admin, link, busy, name, onLinks, onChanged, on
             </Row>
           )}
         </Action>
-      </Group>
+      </Frame>
       {renaming && (
         <NameDialog title="Rename the tablet" label="Name" action="Save" allowEmpty initial={device.named ? device.description : ""}
           hint={`Empty shows its model, "${device.product}".`} onClose={() => setRenaming(false)} onSave={rename} />
       )}
-    </div>
+    </Outer>
   );
 }
