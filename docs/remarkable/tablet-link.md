@@ -29,6 +29,10 @@ for the tablet** while the code works (5 minutes), and **Steps** opens the dialo
 only writes a new code and restarts nothing. A code that runs out first leaves **Not paired yet**, with **Pair** for
 a new code and **Remove**.
 
+A tablet linked here before and added again gets a new key; once it pairs, the new link takes the old link's line
+out of `authorized_keys` at its next check, through the dispatcher and by the old line's tag. A line goes only when
+its last word is that tag; the new key's own line and every line that is not a link key's stay.
+
 ## Link a tablet
 
 In the web ui, open **Devices**, choose the tablet, then **Link**. The dialog offers three ways side by side, and a
@@ -186,6 +190,7 @@ Each action first says what it reads and writes, and runs only once that is conf
 | **Unpair** (Manage) | Not only a link action: the server revokes the device's token and every user token made from it, so the tablet's next request is refused and no sync brings the device back; only pairing again does. For a tablet linked here it then keeps a copy of `/home/root/.config/remarkable/xochitl.conf` (the five newest stay) and, when the file holds a `devicetoken` or `usertoken` line, stops the interface under the guard, takes those two lines away without reading their values and starts the interface again, so the tablet shows itself as not paired. A tablet that is not linked, or not reached, shows as disconnected at its next sync. The link and the tablet's backups stay |
 | **Keep awake** (Tools, a switch) | Keeps the tablet from going to sleep while it is on (see [Keep awake](#keep-awake)) |
 | **Unlink** | Takes the key off the tablet (see below) |
+| **Other link keys** (Manage, **Remove**) | Shown when the tablet holds link keys (`rmfakecloud-link-<id>` lines) that no link of this server has: an old link's that was forgotten here, or another server's. **Remove**, once confirmed, takes off those the tablet names at that moment; this server's own key and every key that is not a link key's stay |
 
 The cloud proxy's installer is a release of [ddvk/rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy)
 (MIT): `installer-rmpro.sh` for the Paper Pro family, `installer-rm12.sh` for reMarkable 1 and 2. The server

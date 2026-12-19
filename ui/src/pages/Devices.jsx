@@ -899,6 +899,16 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
       .finally(onLinks);
   };
 
+  // link keys on the tablet this server does not know: an old link's, or another server's
+  const others = (link && link.otherKeys) || 0;
+  const dropOthers = async () => {
+    if (!await confirm({ title: "Remove the other link keys?", text: `Takes ${others === 1 ? "the link key" : `the ${others} link keys`} this server does not know off the tablet. This server's own key and every other key stay.`, action: "Remove", danger: true })) return;
+    apiService.dropOtherKeys(device.id)
+      .then((r) => toast.success(r.removed === 1 ? "1 link key removed" : `${r.removed} link keys removed`))
+      .catch((e) => toast.error(e.message))
+      .finally(onLinks);
+  };
+
   const sync = state.mood === "ok" ? ["good", "Active"] : ["unknown", "Idle"];
   // the header: the link's state once linked, else whether it syncs; its button reads the tablet now, or links again
   let head = sync;
@@ -1094,6 +1104,11 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
         <div className="ob-row">
           <span className="ob-row-text"><strong>Tablet's key</strong><small><code aria-label="The tablet's key">{link.fingerprint}</code></small></span>
         </div>
+      )}
+      {admin && link && others > 0 && (
+        <StateRow name="Other link keys" desc={`The tablet holds ${others === 1 ? "a link key" : `${others} link keys`} this server does not know, from an old link or another server.`}>
+          <button className="btn danger" disabled={busy} onClick={dropOthers}>Remove</button>
+        </StateRow>
       )}
       {admin && link && (
         <StateRow name="Unlink" desc="Takes this server's key off the tablet. Syncing goes on.">

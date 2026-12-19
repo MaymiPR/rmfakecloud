@@ -45,7 +45,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 72;
+pub const DISPATCHER_VERSION: u32 = 75;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -102,8 +102,14 @@ pub const DISPATCHER_VERSION: u32 = 72;
 /// interface when the masks cannot hold, and 70 takes back the Rust proxy's settings when its install fails midway,
 /// by its own install with the address it passed on to before, and 71 keeps the tablet awake with the pen's input
 /// events (see [`KEEP_AWAKE_DISPATCHER`]), and 72 restarts the tablet on the owner's press once a new slot waits for
-/// it (`os-reboot`), through the crash guard.
-pub const CURRENT_DISPATCHER: u32 = 72;
+/// it (`os-reboot`), through the crash guard, and 75 names the other link keys on the tablet and takes those named
+/// off it (see [`LINK_KEYS_DISPATCHER`]).
+pub const CURRENT_DISPATCHER: u32 = 75;
+
+/// From dispatcher 75 the link names the other link keys in the tablet's authorized_keys by their tags' ids
+/// (`link-keys`), and takes the lines of those named off it (`link-keys-drop`), never its own and never a line that
+/// is not a link key's.
+pub const LINK_KEYS_DISPATCHER: u32 = 75;
 
 /// From dispatcher 71 the link keeps a tablet awake (`keep-awake`): the pen comes into range and goes again.
 pub const KEEP_AWAKE_DISPATCHER: u32 = 71;
@@ -1558,6 +1564,13 @@ pub struct LinkInfo {
     /// before pairing keeps its first id on the tablet.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tag_id: String,
+    /// The tags' ids of the links this one replaced on the same tablet: their keys' lines are taken off the tablet at
+    /// the next check this link makes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaced: Vec<String>,
+    /// The link keys on the tablet this server does not know, by their tags' ids, as the last check found them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_keys: Vec<String>,
     /// When Pair wrote the pairing code, whether the code is typed on the tablet (no xovi) and whether the tablet still
     /// held a device token: the page waits for the tablet with them while the code works.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1788,9 +1801,18 @@ impl Links {
             return false;
         }
         let Some((id, mut info)) = self.all().into_iter().find(|(id, i)| unpaired(id) && i.pair_code == code) else { return false };
-        // a tablet linked before, added again: the new link replaces the old one, whose key on the tablet stays
-        // without its private half here and so works for no one; the tablet's backups stay
+        // a tablet linked before, added again: the new link replaces the old one, whose key's line on the tablet the
+        // new link takes off at its next check (its private half is gone here, so it works for no one meanwhile); the
+        // tablet's backups stay
         if self.folder(device).exists() {
+            if let Some(old) = self.info(device) {
+                let old_tag = self.tag_id(device);
+                for t in old.replaced.into_iter().chain([old_tag]) {
+                    if t != info.tag_id && !info.replaced.contains(&t) {
+                        info.replaced.push(t);
+                    }
+                }
+            }
             if self.clear_link(device).is_err() {
                 return false;
             }
@@ -2216,10 +2238,15 @@ impl Links {
         // what each client's config.qml holds, to check its token against this server's
         let configs = if dispatcher >= CONFIGS_DISPATCHER { read_configs(&mut conn).await } else { None };
         let other = conn.run("echo not-an-action", b"").await?;
-        conn.close().await;
         if other.code == Some(0) || other.stdout.contains("not-an-action") {
+            conn.close().await;
             return Err(LinkError::NotForced);
         }
+        // the other link keys on the tablet: the replaced links' go, the ones this server does not know are said
+        if dispatcher >= LINK_KEYS_DISPATCHER {
+            self.tend_keys(device, &mut conn, &mut info).await;
+        }
+        conn.close().await;
         if !info.linked {
             info.linked = true;
             info.linked_at = crate::util::now_rfc3339nano();
@@ -2248,6 +2275,70 @@ impl Links {
         }
         self.save(device, &info)?;
         Ok(info)
+    }
+
+    /// The other link keys on the tablet, over an open connection of this link's: the lines of the links this one
+    /// replaced are taken off, and the rest that no link here has are kept in `other_keys` for the page to say.
+    /// Nothing fails the check: a read or a removal that does not work is tried again at the next one.
+    async fn tend_keys(&self, device: &str, conn: &mut Conn, info: &mut LinkInfo) {
+        let Some(mut on) = link_keys(conn).await else { return };
+        let mine: Vec<&String> = info.replaced.iter().filter(|t| on.contains(t)).collect();
+        if !mine.is_empty() {
+            let ids = mine.iter().map(|t| t.as_str()).collect::<Vec<_>>().join(",");
+            match conn.run(&format!("link-keys-drop {ids}"), b"").await {
+                Ok(o) if o.code == Some(0) && o.stdout.trim().starts_with("homecloud-link link-keys-drop ") => {
+                    tracing::info!(target: "audit", "tablet link: device {device}: the keys of the links it replaced were taken off the tablet: {ids}");
+                    on.retain(|t| !info.replaced.contains(t));
+                    info.replaced.clear();
+                }
+                _ => tracing::info!(target: "audit", "tablet link: device {device}: the keys of the links it replaced could not be taken off yet"),
+            }
+        } else {
+            info.replaced.clear();
+        }
+        let known: Vec<String> = self.all().into_iter().map(|(id, i)| if i.tag_id.is_empty() { id } else { i.tag_id }).collect();
+        on.retain(|t| !known.contains(t) && !info.replaced.contains(t));
+        if on != info.other_keys && !on.is_empty() {
+            tracing::info!(target: "audit", "tablet link: device {device}: the tablet holds link keys this server does not know: {}", on.join(","));
+        }
+        info.other_keys = on;
+    }
+
+    /// Takes the link keys this server does not know off the tablet: those the tablet names now, not a list the page
+    /// sent. Its own key and every line that is not a link key's stay. The number taken off.
+    pub async fn drop_other_keys(&self, device: &str) -> Result<usize, LinkError> {
+        let _held = self.hold(device)?;
+        let mut info = self.info(device).ok_or(LinkError::NotLinked)?;
+        if !info.linked {
+            return Err(LinkError::NotLinked);
+        }
+        if info.dispatcher < LINK_KEYS_DISPATCHER {
+            return Err(LinkError::Outdated);
+        }
+        let key = self.key(device)?;
+        let mut conn = Self::reach(&info).await?;
+        conn.key(&key).await?;
+        let Some(on) = link_keys(&mut conn).await else {
+            conn.close().await;
+            return Err(LinkError::Failed("the tablet did not name its link keys".into()));
+        };
+        let known: Vec<String> = self.all().into_iter().map(|(id, i)| if i.tag_id.is_empty() { id } else { i.tag_id }).collect();
+        let unknown: Vec<String> = on.into_iter().filter(|t| !known.contains(t)).collect();
+        let mut gone = 0;
+        if !unknown.is_empty() {
+            let o = conn.run(&format!("link-keys-drop {}", unknown.join(",")), b"").await;
+            let said = o.as_ref().ok().filter(|o| o.code == Some(0)).and_then(|o| o.stdout.trim().strip_prefix("homecloud-link link-keys-drop ").and_then(|n| n.parse::<usize>().ok()));
+            let Some(n) = said else {
+                conn.close().await;
+                return Err(LinkError::Failed(o.map(|o| said_err(&o)).unwrap_or_else(|e| e.to_string())));
+            };
+            gone = n;
+            tracing::info!(target: "audit", "tablet link: device {device}: link keys this server does not know were taken off the tablet: {}", unknown.join(","));
+        }
+        conn.close().await;
+        info.other_keys.clear();
+        self.save(device, &info)?;
+        Ok(gone)
     }
 
     /// One Vellum action on a linked tablet, under the tablet's hold (Busy while another action runs). `action` is
@@ -2969,6 +3060,13 @@ pub(crate) async fn pieces(conn: &mut Conn) -> Result<std::collections::BTreeMap
 const SYSTEM_KEYS: &[&str] = &[
     "os", "active", "next", "pending", "autoupdate", "engine", "engineboot", "mods", "xovi", "xoviversion", "qrr", "qrrversion", "appload", "apploadversion", "hashtab", "vellum", "vellumversion", "vellumos", "hashtabhead", "converter", "webui",
 ];
+
+/// The other link keys the tablet names (`link-keys`), by their tags' ids; None when it did not say.
+async fn link_keys(conn: &mut Conn) -> Option<Vec<String>> {
+    let o = conn.run("link-keys", b"").await.ok().filter(|o| o.code == Some(0))?;
+    let rest = o.stdout.trim().strip_prefix("homecloud-link link-keys")?;
+    Some(rest.split_whitespace().filter(|t| valid_device(t)).map(str::to_string).take(16).collect())
+}
 
 pub(crate) fn system_of(said: &str) -> Option<std::collections::BTreeMap<String, String>> {
     let said = said.trim().strip_prefix("homecloud-link system")?;

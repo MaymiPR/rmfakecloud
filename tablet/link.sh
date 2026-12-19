@@ -62,7 +62,7 @@ etc_units=/etc/systemd/system
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=72
+dispatcher=75
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -519,9 +519,9 @@ for word in "$@"; do
     case $word in
         -* | *[!A-Za-z0-9._/:+,-]*) echo "homecloud-link: not a word of the link" >&2; exit 2 ;;
     esac
-    # a comma only in the names of vellum-del
+    # a comma only in the names of vellum-del and the tags of link-keys-drop
     case $word in
-        *,*) [ "$action" = vellum-del ] && [ "$word" = "$arg" ] || { echo "homecloud-link: not a word of the link" >&2; exit 2; } ;;
+        *,*) { [ "$action" = vellum-del ] || [ "$action" = link-keys-drop ]; } && [ "$word" = "$arg" ] || { echo "homecloud-link: not a word of the link" >&2; exit 2; } ;;
     esac
     [ ${#word} -le 256 ] || { echo "homecloud-link: not a word of the link" >&2; exit 2; }
 done
@@ -530,9 +530,10 @@ case $action in
     status | proof | templates | program | token | installed | tripletap-version | converter-remove | os-state | \
         os-done | files-list | files-get | files-mkdir | files-rename | files-delete | backup-size | backup | \
         replaced-list | swap-finish | conf-read | system | pieces | configs | vellum-state | vellum-log | clients | guard | \
-        steady | restart | unlink | stock | hashtab-rebuild | xovi-debug | vellum-reenable | unpair | keep-awake) least=0 most=0 ;;
+        steady | restart | unlink | stock | hashtab-rebuild | xovi-debug | vellum-reenable | unpair | keep-awake | \
+        link-keys) least=0 most=0 ;;
     code | installer | proxy | tripletap | client-remove | updates | tailnet-ssh | os-check | replaced-restore | \
-        conf-restore | vellum-del | trial | dispatcher-put | vellum-uninstall | sleep-screen) least=1 most=1 ;;
+        conf-restore | vellum-del | trial | dispatcher-put | vellum-uninstall | sleep-screen | link-keys-drop) least=1 most=1 ;;
     patch | client-file | os-install | os-switch | files-put | vellum-add | vellum-upgrade | rs-proxy) least=1 most=2 ;;
     tripletap-file | restore | conf-set | os-reboot) least=2 most=2 ;;
     *) echo "homecloud-link: not an action of the link" >&2; exit 2 ;;
@@ -683,6 +684,14 @@ case $action in
         [ -z "$want" ] || nope
         [ "$(echo "$arg" | tr ',' '\n' | awk 'length($0) > 64 || $0 == "all" { bad = 1 } END { print (bad || NR > 16) ? "no" : "ok" }')" = ok ] || nope
         ;;
+    link-keys-drop)
+        # the ids of other link keys' tags (rmfakecloud-link-<id>), up to 16 joined by commas: letters, digits and
+        # dashes, each of at most 64, never this key's own
+        case $arg in "" | ,* | *, | *,,*) nope ;; esac
+        case $arg in *[!A-Za-z0-9,-]*) nope ;; esac
+        [ -z "$want" ] || nope
+        [ "$(echo "$arg" | tr ',' '\n' | awk -v me="${tag#rmfakecloud-link-}" 'length($0) > 64 || $0 == me { bad = 1 } END { print (bad || NR > 16) ? "no" : "ok" }')" = ok ] || nope
+        ;;
 esac
 
 # what only reads runs beside anything; every other action takes the tablet's one lock first
@@ -690,7 +699,7 @@ case "$action $arg" in
     "status "* | "proof "* | "templates "* | "program "* | "token "* | "installed "* | "tripletap-version "* | "os-state "* | \
         "files-list "* | "files-get "* | "backup-size "* | "conf-read "* | "system "* | "pieces "* | "configs "* | \
         "vellum-state "* | "vellum-log "* | "clients "* | "guard "* | "steady "* | "tailnet-ssh state" | "replaced-list "* | \
-        "keep-awake "*) ;;
+        "keep-awake "* | "link-keys "*) ;;
     *)
         if [ -n "$worker" ]; then take_over "${HOMECLOUD_PARENT:-}"; else take_lock; fi
         # a trial the tablet's restart cut off (a patch can power the tablet off) is put back by the first action
@@ -2340,6 +2349,38 @@ HOOK
         rm -f /home/root/.config/homecloud/config.qml
         grep -q 'command="/home/root/.homecloud/link.sh ' "$keys" 2>/dev/null || rm -f /home/root/.homecloud/link.sh
         echo "homecloud-link unlinked"
+        ;;
+    link-keys)
+        # the other link keys in authorized_keys, by their tags' ids: each line whose last word is a link tag
+        # (rmfakecloud-link-<id>) other than this key's, at most 16. Nothing else of the file is said.
+        others=
+        if [ -f "$keys" ]; then
+            others=$(awk -v me="$tag" '{ t = $NF } t ~ /^rmfakecloud-link-[A-Za-z0-9-]+$/ && length(t) <= 81 && t != me { print substr(t, 18) }' "$keys" |
+                sort -u | head -n 16 | tr '\n' ' ')
+        fi
+        echo "homecloud-link link-keys ${others% }"
+        ;;
+    link-keys-drop)
+        # the lines of the link keys named by their tags' ids taken out of authorized_keys: a line goes only when its
+        # last word is one of those tags, never this key's own, and every other line stays as it was. The file is
+        # written whole before it takes the old one's place, or stays as it was.
+        if [ ! -f "$keys" ]; then
+            echo "homecloud-link link-keys-drop 0"
+            exit 0
+        fi
+        named() { awk -v ids=",$arg," -v me="$tag" -v want="$1" '{ t = $NF; hit = t ~ /^rmfakecloud-link-[A-Za-z0-9-]+$/ && t != me && index(ids, "," substr(t, 18) ",") > 0 }
+            want == "count" { n += hit } want == "keep" && !hit { print } END { if (want == "count") print n + 0 }' "$keys"; }
+        gone=$(named count)
+        all=$(grep -c '' "$keys")
+        named keep > "$keys.homecloud"
+        have=$(grep -c '' "$keys.homecloud" 2>/dev/null)
+        if [ "$have" != "$((all - gone))" ] || ! grep -q " $tag\$" "$keys.homecloud" || ! chmod 600 "$keys.homecloud" || ! sync; then
+            rm -f "$keys.homecloud"
+            echo "homecloud-link: the other keys could not be written whole, so authorized_keys stays as it was" >&2
+            exit 4
+        fi
+        mv "$keys.homecloud" "$keys" || exit 4
+        echo "homecloud-link link-keys-drop $gone"
         ;;
     *)
         echo "homecloud-link: not an action of the link" >&2
