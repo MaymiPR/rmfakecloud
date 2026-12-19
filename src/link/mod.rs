@@ -20,6 +20,7 @@ pub mod tailnet;
 pub mod home;
 pub mod converter;
 pub mod tripletap;
+pub mod keepawake;
 pub mod pieces;
 pub mod rstools;
 pub mod timeline;
@@ -46,7 +47,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 76;
+pub const DISPATCHER_VERSION: u32 = 77;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -109,8 +110,13 @@ pub const DISPATCHER_VERSION: u32 = 76;
 /// it charges, says the battery in `os-state`, and starts the link's SSH over Tailscale once Tailscale is up rather
 /// than failing every 15 seconds until it is, and 75 says its `facts` in one line, read only and with no lock (see
 /// [`readiness::FACTS_DISPATCHER`]), and 76 names the other link keys on the tablet and takes those named off it
-/// (see [`LINK_KEYS_DISPATCHER`]).
-pub const CURRENT_DISPATCHER: u32 = 76;
+/// (see [`LINK_KEYS_DISPATCHER`]), and 77 installs, repairs and removes rmKeepAwake and says its status line, and no
+/// longer has 71's `keep-awake` (see [`KEEPAWAKE_DISPATCHER`]).
+pub const CURRENT_DISPATCHER: u32 = 77;
+
+/// From dispatcher 77 the link runs rmKeepAwake's own install, repair and uninstall (`keepawake-file`,
+/// `keepawake-setup`) and its `on`, `off` and `status` (`keepawake`), beside anything, and says its version in `pieces`.
+pub const KEEPAWAKE_DISPATCHER: u32 = 77;
 
 /// From dispatcher 76 the link names the other link keys in the tablet's authorized_keys by their tags' ids
 /// (`link-keys`), and takes the lines of those named off it (`link-keys-drop`), never its own and never a line that
@@ -369,6 +375,8 @@ pub const ALLOW_FILES: &[&str] = &[
     "/usr/local/share/ca-certificates/ca.crt",
     tripletap::SERVICE,
     tripletap::SERVICE_LINK,
+    keepawake::UNIT,
+    keepawake::WANTS,
 ];
 /// Where the pairing patch reads a pairing code once.
 pub const PAIR_CODE: &str = "/home/root/.config/homecloud/pair-code";
@@ -517,6 +525,13 @@ pub enum Action {
     /// The tablet unpaired on this server: the devicetoken and usertoken lines taken out of xochitl.conf, so it shows
     /// itself as not paired. Only with Unpair, never on its own, so it has no name `from_name` knows.
     Unpair,
+    /// rmKeepAwake, the optional mod that keeps the tablet awake: the pinned release's program sent, and its own
+    /// install run. Also its update. Never restarts the interface.
+    InstallKeepawake,
+    /// rmKeepAwake's own repair, after an OS update took its service.
+    RepairKeepawake,
+    /// rmKeepAwake's own uninstall: its service, its folder and its patch.
+    RemoveKeepawake,
 }
 
 /// The tablet's own settings, whose AutoUpdate line the updates switch changes.
@@ -634,6 +649,9 @@ impl Action {
             "vellum-reenable" => Some(Action::VellumReenable),
             "vellum-uninstall" => Some(Action::VellumUninstall),
             "vellum-uninstall-all" => Some(Action::VellumUninstallAll),
+            "install-keepawake" => Some(Action::InstallKeepawake),
+            "repair-keepawake" => Some(Action::RepairKeepawake),
+            "remove-keepawake" => Some(Action::RemoveKeepawake),
             _ => None,
         }
     }
@@ -663,6 +681,9 @@ impl Action {
             Action::VellumUninstall => "vellum-uninstall",
             Action::VellumUninstallAll => "vellum-uninstall-all",
             Action::Unpair => "unpair",
+            Action::InstallKeepawake => "install-keepawake",
+            Action::RepairKeepawake => "repair-keepawake",
+            Action::RemoveKeepawake => "remove-keepawake",
         }
     }
 
@@ -721,6 +742,7 @@ impl Action {
             | Action::SleepScreenReset => TOOLS_DISPATCHER,
             Action::VellumReenable | Action::VellumUninstall | Action::VellumUninstallAll => VELLUM_UNIT_DISPATCHER,
             Action::Unpair => UNPAIR_DISPATCHER,
+            Action::InstallKeepawake | Action::RepairKeepawake | Action::RemoveKeepawake => KEEPAWAKE_DISPATCHER,
         }
     }
 
@@ -878,6 +900,35 @@ impl Action {
                     Step::Write { path: format!("{CONF_BACKUPS}/xochitl.conf.<time>"), what: "a copy of the tablet's settings as they are".into() },
                     Step::Restart { what: "the interface stops while the lines go, as it keeps its settings in memory, and starts again through xovi's start; only when it holds a token, and refused while it fails by itself".into() },
                     Step::Write { path: XOCHITL_CONF.into(), what: "the devicetoken and usertoken lines taken away, their values never read".into() },
+                ],
+            },
+            Action::InstallKeepawake => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Write { path: "/home/root/.homecloud/rmkeepawake.new".into(), what: format!("rmKeepAwake {} from github.com/MaymiPR, its pinned release's program, until its own install has run", if keepawake::VERSION.is_empty() { "(not released yet)" } else { keepawake::VERSION }) },
+                    Step::Run { command: "rmkeepawake install".into(), what: "its own install; nothing restarts the interface".into() },
+                    Step::Write { path: keepawake::BIN.into(), what: "its program, with its version and its switch beside it".into() },
+                    Step::Write { path: keepawake::PATCH.into(), what: "the switch in the tablet's own settings, loaded at the interface's next start".into() },
+                    Step::Write { path: keepawake::UNIT.into(), what: "its service, in the root partition's own /etc as well, so it lasts".into() },
+                    Step::Write { path: keepawake::WANTS.into(), what: "the service enabled".into() },
+                ],
+            },
+            Action::RepairKeepawake => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Run { command: "rmkeepawake repair".into(), what: "its own repair after an OS update; nothing restarts the interface".into() },
+                    Step::Write { path: keepawake::UNIT.into(), what: "its service again".into() },
+                    Step::Write { path: keepawake::WANTS.into(), what: "the service enabled again".into() },
+                ],
+            },
+            Action::RemoveKeepawake => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Run { command: "rmkeepawake uninstall".into(), what: "its own uninstall: the service stops; nothing restarts the interface".into() },
+                    Step::Remove { path: keepawake::WANTS.into(), what: "the service's link".into() },
+                    Step::Remove { path: keepawake::UNIT.into(), what: "its service".into() },
+                    Step::Remove { path: keepawake::PATCH.into(), what: "the switch in the tablet's settings".into() },
+                    Step::Remove { path: keepawake::BIN.into(), what: "its folder, its switch with it".into() },
                 ],
             },
             Action::VellumReenable => Plan {
@@ -2978,6 +3029,20 @@ impl Links {
                         _ => Err(LinkError::Failed(format!("the tablet did not run {command}: {}", said_err(&out)))),
                     }
                 }
+                Action::InstallKeepawake => {
+                    if !keepawake::for_board(&info.board) {
+                        return Err(LinkError::Refused("Keep awake is built for the Paper Pro family only".into()));
+                    }
+                    let program = keepawake::fetch().await.map_err(LinkError::Refused)?;
+                    let sum = proxy::sha256(&program);
+                    let out = conn.run(&format!("keepawake-file {sum}"), &program).await?;
+                    if out.code != Some(0) || !out.stdout.starts_with("homecloud-link written") {
+                        return Err(LinkError::Failed(format!("the tablet did not keep Keep awake's program: {}", said_err(&out))));
+                    }
+                    keepawake_setup(&mut conn, "install").await
+                }
+                Action::RepairKeepawake => keepawake_setup(&mut conn, "repair").await,
+                Action::RemoveKeepawake => keepawake_setup(&mut conn, "uninstall").await,
                 Action::Unpair => {
                     let out = conn.run("unpair", b"").await?;
                     match (out.code, out.stdout.trim().lines().last().and_then(|l| l.strip_prefix("homecloud-link unpaired"))) {
@@ -3431,6 +3496,30 @@ async fn restart(conn: &mut Conn, done: &str) -> Result<bool, LinkError> {
         },
         Some(3) => Err(LinkError::Failing),
         _ => Err(LinkError::Failed(format!("the tablet did not restart its interface: {}", out.stderr.trim()))),
+    }
+}
+
+/// rmKeepAwake's own install, repair or uninstall, and its status line after it: what the tablet says, never what
+/// was asked. Not installed (3) is refused, as there is nothing to repair or remove.
+async fn keepawake_setup(conn: &mut Conn, verb: &str) -> Result<serde_json::Value, LinkError> {
+    let out = conn.run(&format!("keepawake-setup {verb}"), b"").await?;
+    match out.code {
+        Some(0) if out.stdout.trim_end().ends_with(&format!("homecloud-link keepawake {verb} done")) => {}
+        Some(3) => return Err(LinkError::Refused("Keep awake is not installed".into())),
+        _ => return Err(LinkError::Failed(format!("Keep awake's {verb} did not finish: {}", said_err(&out)))),
+    }
+    let now = keepawake_status(conn, "status").await?;
+    Ok(serde_json::json!({ "keepAwake": now }))
+}
+
+/// rmKeepAwake's `on`, `off` or `status` on the tablet, read from its one status line; a tablet without it says so
+/// in the same line, with exit code 3, which is an answer and not a failure.
+async fn keepawake_status(conn: &mut Conn, verb: &str) -> Result<keepawake::Status, LinkError> {
+    let out = conn.run_for(&format!("keepawake {verb}"), b"", READ_LIMIT).await?;
+    let line = out.stdout.lines().rev().find(|l| l.starts_with("rmkeepawake status "));
+    match (out.code, line.and_then(keepawake::Status::parse)) {
+        (Some(0 | 3), Some(s)) => Ok(s),
+        _ => Err(LinkError::Failed(format!("Keep awake did not say its state: {}", said_err(&out)))),
     }
 }
 
