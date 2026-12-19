@@ -1077,7 +1077,7 @@ check(bk_row.get_by_role("button", name="Put back").count() == 1 and bk_row.get_
 bk_row.get_by_role("button", name=re.compile("^Download ")).click()
 bk_text = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
-check("cloud token" in bk_text, "a download asks first, naming the cloud token it holds")
+check("cloud token" in bk_text and "developer password" in bk_text, "a download asks first, naming the cloud token and the developer password it holds")
 # Put back asks with what the tablet will do, Cancel first; only the dialog's press sends it
 bk_row.get_by_role("button", name="Put back").click()
 bk_dialog = page.locator("dialog[open]")
