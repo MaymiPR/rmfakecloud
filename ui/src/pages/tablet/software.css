@@ -1,6 +1,5 @@
-/* The Software tab: a reading column; the tablet's two systems as cards side by side, stacked
+/* The Software tab, at the tablet tabs' full width: the tablet's two systems as cards side by side, stacked
    when the column is too narrow for two. Tokens only. */
-.sw-tab { max-width: var(--w-read); }
 .sw-tab > .k-notice { margin-bottom: var(--s-3); }
 .sw-slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--s-3); }
 .sw-slots + .k-group { margin-top: var(--s-3); }
