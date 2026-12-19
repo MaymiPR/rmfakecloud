@@ -235,6 +235,11 @@ check(reapply["steps"][0]["kind"] == "run" and all(s.get("path", "/etc/hosts") i
 mine = {"device": device, "reach": "ok", "linked": True, "unpaired": False, "current": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "tripletap": "", "obsidian": "", "paprika": "", "pairing": None, "pairExpired": False}
 held_action = []
 page.route("**/ui/api/tablets", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"links": [mine]})))
+# this sample tablet has no real link, so its Keep awake reads as not installed wherever Tools shows; the Keep awake
+# steps answer it their own way on top of this
+AWAKE_NONE = lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(
+    {"installed": False, "version": "", "repair": False, "switch": "off", "holding": False, "reasons": [], "until": 0}))
+page.route("**/ui/api/tablets/*/keep-awake", AWAKE_NONE)
 # this tablet is linked here only on the page, so its update plan is answered here too: nothing to update, until a step
 # says otherwise (the server answers 404 for a tablet it does not have linked)
 
@@ -385,11 +390,8 @@ check("No restart" in asked.inner_text() and [m for m, _, _ in awake_calls].coun
 asked.get_by_role("button", name="Repair").click()
 awake.get_by_role("switch", name="Keep awake").wait_for(timeout=10000)
 check([u for m, u, _ in awake_calls if m == "POST"][-1:] == [device + "/actions/repair-keepawake"], "confirmed, Repair runs repair-keepawake and the switch is back: %s" % awake_calls[-2:])
-page.unroute("**/ui/api/tablets/*/keep-awake")
+page.unroute("**/ui/api/tablets/*/keep-awake", answer_awake)
 page.unroute("**/ui/api/tablets/*/actions/*-keepawake")
-# for the rest of the run: this sample tablet has no real link, so its Keep awake reads as not installed
-page.route("**/ui/api/tablets/*/keep-awake", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(
-    {"installed": False, "version": "", "repair": False, "switch": "off", "holding": False, "reasons": [], "until": 0})))
 tab = folder("Tools")
 check("command" not in tab.inner_text().lower(), "the Tools tab never says command")
 # Sync now: the server tells the tablet to sync, with no dialog; an asleep one is said so
