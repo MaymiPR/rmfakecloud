@@ -10,6 +10,10 @@ import { copy, useTablet } from "../../ui/clientFiles";
 import { Group, Row, TabletField, TABLET_HELP, TERMINAL_WHERE } from "../../ui/integration";
 import { ANYWAY_TEXT, triedText } from "../../ui/PieceRow";
 import { misfit, nameOf } from "./shared";
+import { Action } from "../../ui/action";
+import { Button, Chips, Fold, Group as KitGroup, LinkButton, PageHead, Progress, Result, Row as KitRow } from "../../ui/kit";
+import { tabletPath } from "../../routes";
+import "./add-tablet.css";
 
 // The other ways to connect, tucked away behind one row of the Devices page: pairing with a code, and setting a
 // tablet up from a computer with the setup script. One of the two is open at a time, none at first; opening one makes
@@ -376,6 +380,170 @@ export function UnpairedPage({ link, onLinks, onPair }) {
           <button className="btn danger" disabled={busy} onClick={forget}>Remove</button>
         </Row>
       </Group>
+    </div>
+  );
+}
+
+// Add a tablet, as a page (docs/design/spec.html: Settings, Devices and apps, Add a tablet). Three steps: how this
+// server reaches it, where it is, and Add it, which links it (its password used once, never kept), sets it up through
+// the link and waits for the one step left on the tablet. `first`: the first run's welcome, with what you get.
+export const ADD = "add";
+const REACH = {
+  home: ["Same Wi-Fi", "On your home network. Needs its password once."],
+  tailscale: ["Tailscale", "Both on your tailnet. Works away from home. No password."],
+  usb: ["USB cable", "Cabled to this server. Needs its password once."],
+};
+const GET = [
+  ["files", "Your documents here", "Read, upload, move and share from any browser."],
+  ["archive", "Backups", "Every night, and put back in one step."],
+  ["disk", "Software you choose", "Install a version, with a way back."],
+  ["box", "Mods", "Find, preview and install them here."],
+  ["plug", "Connections", "Obsidian, Paprika, a NAS and more."],
+  ["pulse", "A health check", "What is wrong, and the one fix."],
+];
+const keyOf = (k) => (k || "").trim().replace(/^SHA256:/i, "");
+
+export function AddTabletPage({ first, onDone }) {
+  const [way, setWay] = useState("home");
+  const [address, setAddress] = useState("");
+  const [password, setPassword] = useState("");
+  const [expect, setExpect] = useState("");
+  // the device the server keeps for this tablet: made once, kept for a second try
+  const made = useRef(null);
+  const [added, setAdded] = useState(null);
+  const [paired, setPaired] = useState(false);
+  const busy = useTabletBusy();
+  const pick = (w) => { setWay(w); setAddress(w === "usb" ? "10.11.99.1" : ""); };
+  const ready = !!address.trim() && (way === "tailscale" || !!password);
+
+  const run = async (report) => {
+    report(0);
+    if (!made.current) made.current = (await apiService.addTablet()).device;
+    const id = made.current;
+    const at = address.trim();
+    let info;
+    try {
+      if (way === "tailscale") {
+        report(1);
+        info = await apiService.linkTabletOverTailscale(id, at);
+      } else {
+        const answer = await apiService.probeTablet(id, at);
+        if (!answer.password) throw new Error(NOT_HERE);
+        if (keyOf(expect) && keyOf(expect) !== keyOf(answer.fingerprint)) throw new Error(`Another key answered at ${at} (${answer.fingerprint}). Nothing was sent to it`);
+        report(1);
+        const pw = password;
+        setPassword("");
+        info = await apiService.linkTablet(id, pw, answer.fingerprint);
+      }
+    } catch (e) {
+      throw e.approve ? new Error(`${e.message}: approve it at ${e.approve}, then try again`) : e;
+    }
+    if (onDone) onDone();
+    // software the patches were not tested on: the tablet's own page offers Pair anyway
+    if (info.tested === false) {
+      setAdded({ id, info });
+      return { done: `Linked ${info.product || "the tablet"}`, sub: `${misfit(info)} Open it to pair anyway, or wait for a server made for its software.` };
+    }
+    report(2);
+    const r = await apiService.runTabletAction(id, "pair");
+    setAdded({ id, info, pairing: { token: r.token, code: r.typed ? r.code : "" } });
+    return { done: `${info.product || "The tablet"} is set up`, sub: "One step left on the tablet." };
+  };
+
+  // while it waits: the tablet pairs (its link becomes the device's), or the code runs out
+  const waiting = added?.pairing && !paired;
+  const id = added?.id;
+  useEffect(() => {
+    if (!waiting) return undefined;
+    const look = setInterval(() => {
+      apiService.listTabletLinks().then((r) => {
+        const l = r.links.find((x) => x.device === id);
+        if (!l) { setPaired(true); if (onDone) onDone(); } else if (!l.pairing) setAdded((a) => ({ ...a, pairing: null, expired: true }));
+      }).catch(() => {});
+    }, 3000);
+    return () => clearInterval(look);
+  }, [waiting, id, onDone]);
+
+  const name = added?.info?.product || "The tablet";
+  return (
+    <div className={`page add-tablet${first ? " first" : ""}`}>
+      {!first && <LinkButton to="/settings/devices" variant="quiet" small icon="left">Devices and apps</LinkButton>}
+      <PageHead title={first ? "Add your tablet" : "Add a tablet"} lead={first ? "Three steps, about two minutes. Then it syncs here, and you can back it up and add mods." : "About two minutes."} />
+      <ol className="add-steps">
+        <li>
+          <h2>How does this server reach it?</h2>
+          <Chips label="How this server reaches it" value={way} onChange={pick} options={Object.entries(REACH).map(([value, [label]]) => ({ value, label }))} />
+          <p className="muted">{REACH[way][1]}</p>
+        </li>
+        <li>
+          <h2>Where is it?</h2>
+          {way === "tailscale" ? (
+            <label className="field">
+              <span>Its Tailscale name</span>
+              <input type="text" value={address} placeholder="paper-pro-move" spellCheck="false" autoComplete="off" onChange={(e) => setAddress(e.target.value)} />
+              <small>As the Tailscale app lists it. Your tailnet must let this server in as root.</small>
+            </label>
+          ) : (
+            <>
+              <label className="field">
+                <span>Its address</span>
+                <input type="text" value={address} placeholder={way === "usb" ? "10.11.99.1" : "192.168.1.20"} spellCheck="false" autoComplete="off" onChange={(e) => setAddress(e.target.value)} />
+                <small>On the tablet: Settings, Help, About, Copyrights and licenses. The password is there too.</small>
+              </label>
+              <label className="field">
+                <span>Its password</span>
+                <input type="password" value={password} autoComplete="off" onChange={(e) => setPassword(e.target.value)} />
+                <small>Used once to set it up. Never kept.</small>
+              </label>
+              <KitGroup>
+                <Fold title="Check its key" sub="Optional, for the careful">
+                  <label className="field">
+                    <span>Tablet&apos;s key</span>
+                    <input type="text" className="mono" value={expect} placeholder="SHA256:..." spellCheck="false" autoComplete="off" onChange={(e) => setExpect(e.target.value)} />
+                    <small>
+                      With the tablet cabled to your computer, in a terminal there: <code>ssh-keyscan 10.11.99.1 &gt; tablet-keys.txt</code>, then <code>ssh-keygen -lf tablet-keys.txt</code>.
+                      Paste the line&apos;s SHA256 here: a tablet that answers with another key is not linked.
+                    </small>
+                  </label>
+                </Fold>
+              </KitGroup>
+            </>
+          )}
+        </li>
+        <li>
+          <h2>Add it</h2>
+          <p className="muted">It restarts its app once. About 2 minutes. Nothing on it is deleted.</p>
+          <KitGroup>
+            <KitRow title="Then it syncs here." keep>
+              <Action spec={{
+                title: "Add the tablet?",
+                does: way === "tailscale" ? `Links ${address.trim()} over Tailscale and sets its cloud to this server.` : `Links the tablet at ${address.trim()} with its password, once, and sets its cloud to this server.`,
+                tablet: "It restarts its app once. About 2 minutes. Nothing on it is deleted.", restart: true, go: "Add the tablet",
+                steps: ["Reaching it", "Linking", "Setting it up"], run,
+              }}>
+                {(press) => <Button variant="primary" disabled={!ready || busy} onClick={press}>Add the tablet</Button>}
+              </Action>
+            </KitRow>
+          </KitGroup>
+          {waiting && <div className="add-wait"><Progress step={`On ${name}: ${nextStep(added.pairing)}`} detail="This page goes on by itself once it has paired." /></div>}
+          {added?.expired && <Result failed title="The code ran out">Open its page to pair again.</Result>}
+          {added && (paired || !added.pairing) && (
+            <Result title={paired ? `${name} is paired` : `${name} is linked`} sub={paired ? "It syncs here now." : undefined}>
+              <LinkButton to={tabletPath(added.id)} small variant={paired ? "primary" : undefined}>Open its page</LinkButton>
+            </Result>
+          )}
+          {added && <PinnedKey fingerprint={added.info?.fingerprint} />}
+        </li>
+      </ol>
+      {first && (
+        <>
+          <h2>What you get</h2>
+          <div className="add-kinds">
+            {GET.map(([icon, title, sub]) => <KitRow key={title} icon={icon} title={title} sub={sub} />)}
+          </div>
+        </>
+      )}
+      <p className="add-other"><Link to={`/settings/devices/${OTHER_WAYS}`}>Other ways: a USB cable from a computer, or a pairing code for apps</Link></p>
     </div>
   );
 }
