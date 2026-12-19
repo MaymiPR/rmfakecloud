@@ -81,6 +81,10 @@ An action the tablet cannot take now (away, low battery, its app restarted too o
 when it can, with **Cancel** on the page. **Glance** is one phone screen to keep on the home screen: how the tablet is
 in one line, what needs you, **Back up now** and the last things that happened.
 
+<p align="center">
+  <img src="docs/screenshots/tablet.png" alt="A tablet's Overview tab: what needs you, four tiles, Update everything and What happened" width="100%">
+</p>
+
 ### Extras on the tablet
 
 Optional pieces this server installs, updates, repairs and removes, from **Tools** or the **Mods** tab:
