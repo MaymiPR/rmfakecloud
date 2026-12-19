@@ -159,19 +159,26 @@ page.locator("dialog").get_by_role("button", name="Remove").click()
 page.wait_for_url("**/connections", timeout=15000)
 page.wait_for_selector("text=No connections yet", timeout=15000)
 check(True, "a connection is removed")
-# a NAS share: Test says plainly why it cannot connect, and the password never comes back
+# a NAS share: Test and save says plainly why it cannot connect and saves nothing; the password never comes back
 add("NAS (SMB)")
+check("It saves only when the test works." in page.inner_text("main") and page.get_by_role("button", name="Save", exact=True).count() == 0,
+      "a NAS is tested before it is saved, with one button")
 page.locator("input[name=address]").fill("127.0.0.1:1")
 page.locator("input[name=share]").fill("books")
 page.locator("input[name=username]").fill("reader")
 page.locator("input[name=password]").fill("CHANGE_ME")
 page.locator("input[name=name]").fill("Books")
-page.get_by_role("button", name="Test", exact=True).click()
+page.get_by_role("button", name="Test and save").click()
 page.wait_for_selector(".k-result.failed", timeout=30000)
 tested = page.inner_text(".k-result.failed")
-check("Can not connect" in tested and "refuses the connection" in tested, "Test says that the NAS refuses the connection: " + tested)
-page.get_by_role("button", name="Save", exact=True).click()
-page.wait_for_url("**/connections", timeout=15000)
+check("Can not connect" in tested and "refuses the connection" in tested, "Test and save says that the NAS refuses the connection: " + tested)
+check("Books" not in page.evaluate("async () => await (await fetch('/ui/api/integrations')).text()") and "/connections/add/smb" in page.url,
+      "and saves nothing while it can not connect")
+# one saved while it worked, that can not connect now
+r = page.request.post(base + "/ui/api/integrations", headers={"Content-Type": "application/json", "X-RM-Request": "test"},
+                      data=json.dumps({"provider": "smb", "name": "Books", "address": "127.0.0.1:1", "share": "books", "username": "reader", "password": "CHANGE_ME"}))
+check(r.ok, "a NAS is saved through the server: %s %s" % (r.status, r.text()[:200]))
+page.goto(base + "/connections")
 page.wait_for_selector(".cn-list .k-row:has-text('Books')", timeout=15000)
 nas_listed = page.evaluate("async () => await (await fetch('/ui/api/integrations')).text()")
 check("CHANGE_ME" not in nas_listed and '"PasswordSet":true' in nas_listed, "a NAS's password is kept on the server and only said to be set")
@@ -190,6 +197,11 @@ check(page.locator("input[name=password]").input_value() == "" and "Saved" in (p
       "its page says the password is saved without showing it")
 page.wait_for_selector(".k-notice.bad", timeout=30000)
 check("refuses the connection" in page.inner_text(".k-notice.bad"), "its page says at the top why it can not connect")
+checks = []
+page.on("request", lambda q: checks.append(q.url) if q.url.endswith("/smb/check") else None)
+page.locator(".k-notice.bad").get_by_role("button", name="Test again").click()
+page.wait_for_timeout(1500)
+check(len(checks) == 1 and page.locator(".k-notice.bad").count() == 1, "Test again checks the NAS once more and still says why: %s" % checks)
 shot("connection-nas")
 # saved for another share with the password left empty: refused, so the saved one never goes to another place
 import json as _json
@@ -302,6 +314,27 @@ check(queued[:1] and json.loads(queued[0]) == {"action": "repair-config", "args"
 tab_now.update(tab_ready)
 page.unroute("**/ui/api/tablets/RM03B0000000000/queue**")
 linked.pop("configs")
+# not on the tablet yet: Install asks first, says the interface restarts, and runs install-obsidian on that tablet
+linked["pieces"] = {"obsidian": {"state": "none", "installed": "", "pinned": "7e2981fb"}}
+installs = []
+page.route("**/actions/install-obsidian*", lambda r: (installs.append((r.request.method, r.request.url)), r.fulfill(status=200, content_type="application/json", body="{}")))
+page.reload()
+menu.locator("summary").click()
+entries.get_by_role("button", name="Install").wait_for(timeout=15000)
+entries.get_by_role("button", name="Install").click()
+check("restarts its interface" in page.inner_text("dialog[open]"), "Install asks first and says the tablet's interface restarts")
+page.locator("dialog[open]").get_by_role("button", name="Install").click()
+page.wait_for_timeout(500)
+check(len(installs) == 1 and installs[0][0] == "POST" and "/RM03B0000000000/actions/install-obsidian" in installs[0][1],
+      "Install puts the menu entries on that tablet: %s" % installs)
+page.unroute("**/actions/install-obsidian*")
+# on software the install was not tested on, it is left to the tablet's Tools
+linked["tested"] = False
+page.reload()
+menu.locator("summary").click()
+entries.get_by_role("link", name="Open Tools").wait_for(timeout=15000)
+check(entries.get_by_role("button", name="Install").count() == 0, "on untested software Install is left to the tablet's Tools")
+linked.pop("tested")
 linked["pieces"] = {"obsidian": {"state": "update", "installed": "7e2981fb", "pinned": "0123abcd"}}
 page.goto(base + "/connections")
 conn("Obsidian").locator(".k-tag", has_text="Update").wait_for(timeout=15000)
