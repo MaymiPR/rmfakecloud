@@ -255,6 +255,9 @@ function PackageText({ device, name, kind, text }) {
   return <div className="mods-readme" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
+// A picture address of this server's own: a path under its mods API, never "//host" or "/\\host", which are other sites.
+const ownPicture = (u) => typeof u === "string" && u.startsWith("/ui/api/mods/") && !u.includes("\\");
+
 // The pictures a README shows, as this server serves them, for the top of a mod's page; none when it has none.
 function Pictures({ device, name, text }) {
   const [srcs, setSrcs] = useState([]);
@@ -263,7 +266,7 @@ function Pictures({ device, name, text }) {
     if (!text?.shown) return;
     apiService.modsPackageText(device, name, "readme").then((t) => {
       const doc = new DOMParser().parseFromString(t.html, "text/html");
-      setSrcs([...doc.querySelectorAll("img")].map((i) => i.getAttribute("src")).filter((u) => u && u.startsWith("/")).slice(0, 8));
+      setSrcs([...doc.querySelectorAll("img")].map((i) => i.getAttribute("src")).filter(ownPicture).slice(0, 8));
     }).catch(() => setSrcs([]));
   }, [device, name, text?.shown]);
   if (!srcs.length) return null;
