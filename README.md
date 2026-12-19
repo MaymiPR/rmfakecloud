@@ -57,7 +57,8 @@ they are the bottom bar. **Find anything** (`Ctrl K`) finds a tablet, a document
 ### Your tablets from the page
 
 **Settings**, **Devices and apps**, **Add a tablet** links a reMarkable over the home network, Tailscale or USB,
-writes the cloud proxy and the Home cloud patches, and pairs it: nothing is typed on the tablet. The server gets an
+installs the cloud proxy ([rmfakecloud-proxy-rs](https://github.com/MaymiPR/rmfakecloud-proxy-rs)) and writes the
+Home cloud patches, and pairs it: nothing is typed on the tablet. The server gets an
 SSH key of its own that runs only the link's fixed actions, and pins the tablet's host key
 ([remarkable/tablet-link.md](docs/remarkable/tablet-link.md)). Each linked tablet then has a page with five tabs:
 
@@ -73,7 +74,7 @@ SSH key of its own that runs only the link's fixed actions, and pins the tablet'
   version from reMarkable with one **Install**, and a **Reboot** that is always its own press.
 - **Tools:** a health check at the top, then **Link to this server** (**Sync now**, **Reconnect** after a software
   update, the Home cloud patches, the cloud proxy), **Extras from this server**, **On the tablet** (its own settings,
-  its files, the sleep screen, screen share) and **When something is off** (restart its app, run
+  its files, the sleep screen, screen share, **Keep awake**) and **When something is off** (restart its app, run
   without mods, the hash table).
 
 An action the tablet cannot take now (away, low battery, its app restarted too often) can wait on the server and run
@@ -86,12 +87,12 @@ Optional pieces this server installs, updates, repairs and removes, from **Tools
 
 - **Home cloud page:** the reMarkable's cloud settings become a page with **Sync now**, the server's state and the
   Obsidian and Paprika syncs; pairing reads its code by itself.
-- **Triple-tap:** three presses of the power button start the mods again after an update or a crash.
+- **Triple-tap** ([xovi-tripletap-rs](https://github.com/MaymiPR/xovi-tripletap-rs)): three presses of the power
+  button start the mods again after an update or a crash.
 - **Send to vault**, the **rmPaprika app**, and **Convert**, which makes a notebook of a PDF or a PDF of a notebook on
   the tablet itself, with no server and no Wi-Fi ([usage/convert.md](docs/usage/convert.md)).
-- **Keep awake** ([rmKeepAwake](https://github.com/MaymiPR/rmKeepAwake)), coming with rmKeepAwake's first release:
-  keeps the tablet from sleeping while its switch is on or a Paprika timer runs. Never chosen by default; Paper Pro
-  family only.
+- **Keep awake** ([rmKeepAwake](https://github.com/MaymiPR/rmKeepAwake)): keeps the tablet from sleeping while its
+  switch is on or a Paprika timer runs. Never chosen by default; Paper Pro family only.
 
 ### Connections
 
@@ -234,16 +235,15 @@ to S3-compatible storage are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 | Repository | What it is |
 |---|---|
-| [rmfakecloud-proxy-rs](https://github.com/MaymiPR/rmfakecloud-proxy-rs) | The cloud proxy on the tablet, in Rust: points it at this server and repairs itself after an OS update. On a tablet that runs it, the server leaves it to its own repair |
-| [xovi-tripletap-rs](https://github.com/MaymiPR/xovi-tripletap-rs) | Triple-tap in Rust: three presses of the power button start xovi again |
-| [rmKeepAwake](https://github.com/MaymiPR/rmKeepAwake) | Keep awake, the optional mod above |
+| [rmfakecloud-proxy-rs](https://github.com/MaymiPR/rmfakecloud-proxy-rs) | The cloud proxy on the tablet, in Rust: points it at this server and repairs itself after an OS update. The server installs it, and puts it in place of ddvk's Go proxy on a tablet that has that |
+| [xovi-tripletap-rs](https://github.com/MaymiPR/xovi-tripletap-rs) | Triple-tap in Rust: three presses of the power button start xovi again. The server installs it, in place of the shell triple-tap where there is one |
+| [rmKeepAwake](https://github.com/MaymiPR/rmKeepAwake) | Keep awake, the optional mod above, which the server installs |
 | [rmapi-rs](https://github.com/MaymiPR/rmapi-rs) | The reMarkable file formats and a command line for a reMarkable cloud; this server uses its library for the sync 1.5 formats and the converter |
 | [rmObsidian](https://github.com/MaymiPR/rmObsidian) | The Obsidian plug-in for the vault connection |
 | [rmPaprika](https://github.com/MaymiPR/rmPaprika) | The reMarkable app for the Paprika connection |
 
-The server itself installs ddvk's [rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy) and
-rmitchellscott's [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap), each at a pinned version
-checked against its sha256.
+The server downloads each tool from its release at a pinned version and checks it against its sha256 before the
+tablet gets it; the tablet checks it again.
 
 ## Documentation
 
@@ -290,8 +290,10 @@ GitHub Actions with a provenance attestation ([SECURITY.md](SECURITY.md) has the
 **What it does not.** An administrator's login can run every linked tablet's actions as root: that is what the
 tablet page is for. A mod installed on a tablet runs as root there and can read what the tablet holds. The logins
 of connections (Paprika, the vault's CouchDB, a NAS, WebDAV) are kept in the data folder so the server can use
-them: whoever can read the data folder, or a backup of it, has them. A tablet's backup holds that tablet's cloud
-token, so the server keeps it readable by itself alone and **Download** asks first. The server does not check a reMarkable OS
+them: whoever can read the data folder, or a backup of it, has them. A tablet's backup on the server holds that
+tablet's cloud token and its developer password, so it is as private as those logins: the server keeps it readable by
+itself alone and **Download** asks first, and a downloaded backup is yours to keep private. There is no storage limit
+per account: one account can fill the server's disk. The server does not check a reMarkable OS
 image itself; the tablet's own updater checks reMarkable's signature before it installs one.
 
 **What you do.** Set a long random `JWT_SECRET_KEY` (`openssl rand -base64 48`) and keep it, or keep the
@@ -310,11 +312,11 @@ rmfakecloud-rs is free software under the [GNU Affero General Public License v3]
 - [ddvk](https://github.com/ddvk) and the contributors of
   [ddvk/rmfakecloud](https://github.com/ddvk/rmfakecloud/graphs/contributors) (AGPL-3.0): the original server, whose Go
   code stays here as the reference; and [ddvk/rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy) (MIT), the
-  cloud proxy the server installs.
+  cloud proxy that rmfakecloud-proxy-rs rewrites in Rust.
 - [reManager](https://github.com/rmitchellscott/reManager) by rmitchellscott: the **Software** tab offers reMarkable's
   images and switches slots the way reManager does. No code of reManager is in this repository.
-  [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) (GPL-3.0) is the triple-tap the server installs,
-  downloaded from its own release.
+  [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) (GPL-3.0), by the same author, is the triple-tap
+  that xovi-tripletap-rs rewrites in Rust.
 - [xovi](https://github.com/asivery/xovi), [AppLoad](https://github.com/asivery/rm-appload) and
   [Vellum](https://github.com/vellum-dev/vellum): the mod loader, the app launcher and the mod installer the tablet
   page works with, each installed on the tablet from its own project.
