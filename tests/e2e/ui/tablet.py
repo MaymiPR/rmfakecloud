@@ -516,13 +516,13 @@ ready_now()
 mine["pieces"].update({"obsidian": {"state": "current", "installed": "1a2b3c4d", "pinned": "1a2b3c4d"}, "paprika": {"state": "current", "installed": "0.4.0", "pinned": "0.4.0"}})
 tab = folder("Tools")
 tools_text("The tablet's token no longer works.")
-check(tmarks("Home cloud patches") == ["Connected"] and tmarks("rMPaprika app") == ["Token refused"] and tmarks("Send to vault") == ["Connected"] and TOOLS_ROW("Send to vault").get_by_role("button").count() == 0,
-      "a working token says Connected with no button, a refused one Token refused: %s %s" % (tmarks("Send to vault"), tmarks("rMPaprika app")))
+check(tmarks("Home cloud patches") == ["Connected"] and tmarks("rmPaprika app") == ["Token refused"] and tmarks("Send to vault") == ["Connected"] and TOOLS_ROW("Send to vault").get_by_role("button").count() == 0,
+      "a working token says Connected with no button, a refused one Token refused: %s %s" % (tmarks("Send to vault"), tmarks("rmPaprika app")))
 repaired = []
 page.route("**/actions/repair-config*", lambda r: (repaired.append(r.request.url), r.fulfill(status=200, content_type="application/json", body='{"client": "rmpaprika", "restarted": true, "mods": true}')))
-TOOLS_ROW("rMPaprika app").get_by_role("button", name="Repair").click()
+TOOLS_ROW("rmPaprika app").get_by_role("button", name="Repair").click()
 page.locator("dialog[open]").get_by_role("button", name="Repair").click()
-page.locator(".k-result", has_text="rMPaprika app repaired").wait_for(timeout=10000)
+page.locator(".k-result", has_text="rmPaprika app repaired").wait_for(timeout=10000)
 check(len(repaired) == 1 and repaired[0].endswith("client=rmpaprika"), "Repair of a refused token is on that extra's row, asked once, and names its client: %s" % repaired)
 shot("tablet-pieces")
 page.unroute("**/actions/repair-config*")
@@ -534,7 +534,7 @@ mine["pieces"].update({"obsidian": {"state": "update", "installed": "1a2b3c4d", 
 mine["system"] = {"os": "3.29.1.0", "webui": "false", "converter": "active"}
 tab = folder("Tools")
 tools_text("Needs the USB web interface on")
-check(tmarks("rMPaprika app") == ["Not installed"] and TOOLS_ROW("rMPaprika app").locator(".k-dot.bad").count() == 0 and tbuttons("rMPaprika app") == ["Install"],
+check(tmarks("rmPaprika app") == ["Not installed"] and TOOLS_ROW("rmPaprika app").locator(".k-dot.bad").count() == 0 and tbuttons("rmPaprika app") == ["Install"],
       "an extra not installed says so without a fault, with Install on its row")
 check(tbuttons("Convert") == ["Remove", "Update"], "Convert has its Remove and its Update on its row: %s" % tbuttons("Convert"))
 # the extras show their projects' own icons
@@ -546,7 +546,7 @@ TOOLS_ROW("2 updates for extras").get_by_role("button", name="Update all").click
 asked = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Update all").click()
 page.locator(".k-result", has_text="Updated Send to vault, Convert").wait_for(timeout=15000)
-check("Send to vault 1a2b3c4d to 5e6f7a8b" in asked and "Convert 07b208e5 to 99aa88bb" in asked and "restarts its app once, after the last" in asked and "rMPaprika" not in asked,
+check("Send to vault 1a2b3c4d to 5e6f7a8b" in asked and "Convert 07b208e5 to 99aa88bb" in asked and "restarts its app once, after the last" in asked and "rmPaprika" not in asked,
       "Update all names each installed extra with an update and its versions, and none that is not installed: %s" % asked)
 check(pieces_ran == ["install-obsidian?later=true", "install-converter"], "one run: each extra but the last written without a restart, the last one restarts once: %s" % pieces_ran)
 page.unroute("**/actions/install-*")
