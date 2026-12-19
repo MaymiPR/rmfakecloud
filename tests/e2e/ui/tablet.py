@@ -1468,6 +1468,7 @@ def mods_row(name, state, installed=""):
 mods_tab = {"device": device, "model": "Paper Pro Move", "os": "3.29.1.0", "osver": "3.29.1.0", "vellum": True, "reenable": "unneeded", "readAt": "", "error": "", "busy": False,
             "rows": [mods_row("appload", "none"), mods_row("xovi", "installed", "2.0-r0"), mods_row("tailscale", "update", "1.0-r0"), mods_row("tripletap", "changed", "2.0-r0"),
                      {**mods_row("homecloud-converter", "none"), "source": "homecloud", "title": "Convert"},
+                     {**mods_row("homecloud-keepawake", "none"), "source": "homecloud", "title": "Keep awake"},
                      {**mods_row("old-mod", "none"), "fits": False, "why": "needs software before 3.29", "status": "unmaintained"}], "starred": []}
 mods_plan = {"steps": [{"verb": "add", "name": "xovi-extensions", "to": "19.0.1-r1", "why": "appload needs it"}, {"verb": "add", "name": "appload", "to": "2.0-r0"}], "problems": [], "notes": [], "restart": True}
 mods_ran, mods_offers, link_ran, mods_stars, mods_queued, mods_previews = [], [], [], [], [], []
@@ -1479,6 +1480,9 @@ def answer_mods(r):
     if u.startswith("/stars/"):
         mods_stars.append((u, json.loads(r.request.post_data)["starred"]))
         body = {"starred": ["appload"] if json.loads(r.request.post_data)["starred"] else []}
+    elif u.endswith("/selection") and "homecloud-keepawake" in r.request.post_data:
+        body = {"steps": [], "problems": [], "notes": [], "restart": False, "vellum": [], "offerTripletap": False,
+                "items": [{"name": "homecloud-keepawake", "title": "Keep awake", "install": "install-keepawake", "restarts": False, "note": "The tablet stays unlocked and uses battery while this is on."}]}
     elif u.endswith("/selection"):
         body = {**mods_plan, "vellum": ["appload"], "offerTripletap": True, "items": []}
     elif u.endswith("/offer"):
@@ -1551,12 +1555,24 @@ page.get_by_role("button", name="Developer").click()
 page.get_by_role("option", name="Any developer").click()
 # this server's own extras are a view of their own, chosen and installed in the same plan, with no preview
 page.get_by_role("button", name=re.compile("^Extras")).click()
-check(page.locator(".mods-row").all_inner_texts()[0].startswith("Convert") and page.locator(".mods-row").count() == 1
-      and page.get_by_label("Choose Convert").count() == 1 and page.get_by_role("button", name="Preview Convert").count() == 0,
+check(page.locator(".mods-row").count() == 2 and page.get_by_label("Choose Convert").count() == 1 and page.get_by_label("Choose Keep awake").count() == 1
+      and page.get_by_role("button", name="Preview Convert").count() == 0,
       "Extras lists this server's own pieces, choosable, with no preview: %s" % page.locator(".mods-row").all_inner_texts())
 page.get_by_label("Choose Convert").check()
 check(page.locator(".k-selbar").get_by_role("button", name="Install").count() == 1, "a chosen extra is installed from the selection bar")
 page.locator(".k-selbar").get_by_role("button", name="Clear").click()
+# Keep awake: offered, never chosen by default; it needs nothing of Vellum's, says what it costs, and restarts nothing
+check(not page.get_by_label("Choose Keep awake").is_checked(), "Keep awake is not chosen by default")
+page.get_by_label("Choose Keep awake").check()
+page.locator(".k-selbar").get_by_role("button", name="Install").click()
+page.wait_for_selector("dialog .k-plan", timeout=15000)
+dialog = " ".join(page.locator("dialog").inner_text().split())
+check("No restart" in dialog and "The tablet stays unlocked and uses battery while this is on." in dialog and "Vellum works" not in dialog and link_ran == [],
+      "installing Keep awake says No restart and what it costs, and nothing runs yet: %s" % dialog)
+page.locator("dialog").get_by_role("button", name="Install", exact=True).click()
+page.wait_for_selector("text=Installed Keep awake. Its app kept running.", timeout=15000)
+check(link_ran == ["install-keepawake"] and mods_ran == [], "confirmed, only its own action runs: %s %s" % (link_ran, mods_ran))
+link_ran.clear()
 page.get_by_role("button", name=re.compile("^All")).click()
 # the settings are not under the list: Settings, at its top, opens them as a page of their own
 check(page.get_by_text("Look for updates every day").count() == 0, "nothing of the settings is under the list")
