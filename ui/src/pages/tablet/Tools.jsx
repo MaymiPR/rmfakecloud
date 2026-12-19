@@ -311,7 +311,7 @@ function ToolsTab({ device, admin, link, busy, name, state, onLinks, onChanged, 
               </Row>
             )}
             {mods && (
-              <Row title="Run without mods" sub={sys.mods === "yes" ? `When a mod misbehaves. Until the next restart. ${mods.desc}.` : mods.desc} meta={<Mark tone={mods.tone}>{`Mods: ${mods.word.toLowerCase()}`}</Mark>}>
+              <Row title="xovi" sub={sys.mods === "yes" ? `The mod loader. Run without it until the next restart, when a mod misbehaves. ${mods.desc}.` : `The mod loader. ${mods.desc}`} meta={<Mark tone={mods.tone}>{`Mods: ${mods.word.toLowerCase()}`}</Mark>}>
                 {sys.mods === "yes" && (
                   <Action spec={{ title: "Run without mods?", does: "Its app starts without them until its next restart.", tablet: "The screen goes blank for about 20 seconds.", restart: true, go: "Run without", run: () => then(act(id, "stock-start").then(() => ({ done: "It runs without the mods" }))) }}>
                     {(press) => <Button small disabled={busy} onClick={press}>Run without</Button>}
@@ -320,14 +320,14 @@ function ToolsTab({ device, admin, link, busy, name, state, onLinks, onChanged, 
               </Row>
             )}
             {table && (
-              <Row title="Mods stopped loading" sub={`Rebuild their index. ${table.desc}`.trim()} meta={<Mark tone={table.tone}>{table.word}</Mark>}>
+              <Row title="Hash table" sub={`The mods' index for this software. Rebuild it when mods stop loading. ${table.desc}`.trim()} meta={<Mark tone={table.tone}>{table.word}</Mark>}>
                 <Action spec={{ title: "Rebuild the mods' index?", does: "The patches find the app's files through it.", tablet: `${name} asks for its passcode: type it there. Then it restarts its app.`, restart: true, go: "Rebuild", run: tool("rebuild-hashtable", "Index rebuilt"), waitOn: { device: id, action: "rebuild-hashtable", args: {} } }}>
                   {(press) => <Button small variant={table.tone === "good" ? "quiet" : undefined} disabled={busy} onClick={press}>Rebuild</Button>}
                 </Action>
               </Row>
             )}
             {vellum && (
-              <Row title="After a software update" sub="Sets up the mods' system files again.">
+              <Row title="Vellum reenable" sub="Puts back the mods' system files after a software update.">
                 <Action spec={{ title: "Set up the mods' system files again?", does: "Puts back what the mods keep outside your files, such as Tailscale.", tablet: "No restart. Under a minute.", go: "Set up again", run: tool("vellum-reenable", "Mods' system files"), waitOn: { device: id, action: "vellum-reenable", args: {} } }}>
                   {(press) => <Button small disabled={busy} onClick={press}>Set up again</Button>}
                 </Action>
@@ -346,7 +346,7 @@ function ToolsTab({ device, admin, link, busy, name, state, onLinks, onChanged, 
               </Row>
             )}
             {vellumRow && (
-              <Row title="Mod installer" sub={`Vellum: where the mods come from. ${vellumRow.desc}`.trim()} meta={vellumRow.word === "Upgrade" ? <Mark tone="warn">Upgrade</Mark> : null}>
+              <Row title="Vellum" sub={`Where the mods come from. ${vellumRow.desc}`.trim()} meta={vellumRow.word === "Upgrade" ? <Mark tone="warn">Upgrade</Mark> : null}>
                 <Action spec={{
                   title: "Remove the mod installer?",
                   does: removeMods ? "Vellum and every mod it installed go, xovi and AppLoad among them." : "Only Vellum goes. The mods stay and keep working.",

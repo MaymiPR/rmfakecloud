@@ -735,7 +735,7 @@ check(page.locator("dialog[open]").count() == 0 and health_asks == ["POST", "POS
       "a health fix goes to the row that asks for it, and runs nothing: %s" % page.url)
 page.unroute("**/ui/api/tablets/*/health")
 tab = folder("Tools")
-check(tmarks("Restart its app") == ["Running"] and tmarks("Run without mods") == ["Mods: running"] and "xovi 0.3.3" in tab.inner_text() and tmarks("Mods stopped loading") == ["Matches"] and "Built for 3.29.1.0." in tab.inner_text() and "qt-resource-rebuilder 19.0.1." in tab.inner_text(),
+check(tmarks("Restart its app") == ["Running"] and tmarks("xovi") == ["Mods: running"] and "xovi 0.3.3" in tab.inner_text() and tmarks("Hash table") == ["Matches"] and "Built for 3.29.1.0." in tab.inner_text() and "qt-resource-rebuilder 19.0.1." in tab.inner_text(),
       "When something is off says the app and the mods run and their index matches the tablet's software")
 check("AppLoad" not in tab.inner_text(), "what the tablet does not have is not shown")
 # a tablet that can not take an action now: Restart's dialog says why and queues exactly the restart on the server,
@@ -757,14 +757,14 @@ check(waits[:1] == [("POST", device + "/queue", {"action": "restart", "args": {"
 TOOLS_ROW("Restart its app").get_by_role("button", name="Cancel").click()
 page.wait_for_timeout(500)
 check(waits[-1][:2] == ("DELETE", device + "/queue/q1"), "Cancel takes the waiting restart off: %s" % waits[-1:])
-TOOLS_ROW("Mod installer").get_by_role("button", name="Remove").click()
+TOOLS_ROW("Vellum").get_by_role("button", name="Remove").click()
 page.locator("dialog[open]").get_by_role("button", name="Run when it is back").click()
-TOOLS_ROW("Mod installer").get_by_role("button", name="Cancel").wait_for(timeout=10000)
+TOOLS_ROW("Vellum").get_by_role("button", name="Cancel").wait_for(timeout=10000)
 check(waits[-1] == ("POST", device + "/queue", {"action": "vellum-uninstall", "args": {"confirmed": "vellum-uninstall"}, "when": "back"}),
       "unticked, the mod installer's removal queues Vellum only: %s" % waits[-1:])
-TOOLS_ROW("Mod installer").get_by_role("button", name="Cancel").click()
-TOOLS_ROW("Mod installer").get_by_role("button", name="Remove").wait_for(timeout=10000)
-TOOLS_ROW("Mod installer").get_by_role("button", name="Remove").click()
+TOOLS_ROW("Vellum").get_by_role("button", name="Cancel").click()
+TOOLS_ROW("Vellum").get_by_role("button", name="Remove").wait_for(timeout=10000)
+TOOLS_ROW("Vellum").get_by_role("button", name="Remove").click()
 asked = page.locator("dialog[open]")
 asked.get_by_role("checkbox", name="Remove the mods too").click()
 asked.get_by_role("button", name="Run when it is back").click()
@@ -788,7 +788,7 @@ page.locator("dialog[open]").get_by_role("button", name="Restart").click()
 page.locator(".k-result", has_text="Its app restarted").wait_for(timeout=10000)
 check(restarts == ["POST"], "confirmed, Restart runs the link's restart once: %s" % restarts)
 page.unroute("**/actions/restart")
-# Run without mods, Rebuild and the sleep screen: each asked first; a tool's output shows in a dialog
+# xovi's Run without, Rebuild and the sleep screen: each asked first; a tool's output shows in a dialog
 acted = []
 def answer_act(r):
     acted.append((r.request.method, r.request.url.split("/tablets/")[1]))
@@ -798,12 +798,12 @@ page.route("**/actions/stock-start", answer_act)
 page.route("**/actions/rebuild-hashtable", answer_act)
 page.route("**/actions/sleep-screen-reset", answer_act)
 page.route("**/sleep-screen", answer_act)
-TOOLS_ROW("Run without mods").get_by_role("button", name="Run without").click()
+TOOLS_ROW("xovi").get_by_role("button", name="Run without").click()
 asked = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Run without").click()
 page.locator(".k-result", has_text="It runs without the mods").wait_for(timeout=10000)
 check("until its next restart" in asked and acted[-1] == ("POST", device + "/actions/stock-start"), "Run without asks first, then starts the app without the mods: %s" % acted)
-TOOLS_ROW("Mods stopped loading").get_by_role("button", name="Rebuild").click()
+TOOLS_ROW("Hash table").get_by_role("button", name="Rebuild").click()
 asked = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Rebuild").click()
 page.locator("dialog[open]").get_by_label("Output").wait_for(timeout=10000)
@@ -833,18 +833,18 @@ page.unroute("**/ui/api/devices/*")
 # Tools, When something is off: set up the mods' system files again, collect for a bug report, and remove the mod
 # installer, whose button names what goes
 tab = folder("Tools")
-check(all(TOOLS_ROW(n).count() == 1 for n in ["After a software update", "For a bug report", "Mod installer", "Before a software update"]), "When something is off has each tool where the tablet has the mods")
+check(all(TOOLS_ROW(n).count() == 1 for n in ["Vellum reenable", "For a bug report", "Vellum", "Before a software update"]), "When something is off has each tool where the tablet has the mods")
 check(FOLDERS() == ["Link to this server", "Extras from this server", "On the tablet", "When something is off", "This tablet"], "the Tools tab's five folders, in order: %s" % FOLDERS())
 removed = []
 page.route("**/actions/vellum-uninstall*", lambda r: (removed.append(r.request.url.split("/actions/")[1]), r.fulfill(status=200, content_type="application/json", body=json.dumps({"code": 0, "output": "removed"}))))
-TOOLS_ROW("Mod installer").get_by_role("button", name="Remove").click()
+TOOLS_ROW("Vellum").get_by_role("button", name="Remove").click()
 sheet = page.locator("dialog[open]")
 check(sheet.get_by_role("button", name="Remove Vellum", exact=True).count() == 1 and "No restart." in sheet.inner_text(), "the mods stay unless chosen, and then nothing restarts")
 sheet.get_by_role("checkbox", name="Remove the mods too").click()
 check(sheet.get_by_role("button", name="Remove Vellum and its mods").count() == 1 and "restarts its app once" in sheet.inner_text(), "with the mods, the button says they go too, and the line says the app restarts")
 sheet.get_by_role("button", name="Cancel").click()
 check(removed == [], "Cancel removes nothing")
-TOOLS_ROW("Mod installer").get_by_role("button", name="Remove").click()
+TOOLS_ROW("Vellum").get_by_role("button", name="Remove").click()
 check(page.locator("dialog[open]").get_by_role("button", name="Remove Vellum", exact=True).count() == 1, "opened again, the mods stay unless chosen again")
 page.locator("dialog[open]").get_by_role("checkbox", name="Remove the mods too").click()
 page.locator("dialog[open]").get_by_role("button", name="Remove Vellum and its mods").click()
@@ -871,7 +871,7 @@ shot("tablet-tools")
 # on a phone, 375 px: every row fits, nothing runs off the side
 page.set_viewport_size({"width": 375, "height": 812})
 tab = folder("Tools")
-TOOLS_ROW("Mod installer").wait_for(timeout=15000)
+TOOLS_ROW("Vellum").wait_for(timeout=15000)
 check(all(h.bounding_box()["height"] < 100 for h in page.locator(".k-foldg-head").all()), "at 375 px each closed folder is still one line, with its state")
 wide = page.evaluate("() => [document.documentElement.scrollWidth, ...[...document.querySelectorAll('.tools-tab .k-row')].map((r) => Math.ceil(r.getBoundingClientRect().right))].filter((w) => w > 375)")
 check(wide == [], "at 375 px the Tools tab fits the screen: %s" % wide)
@@ -1426,7 +1426,7 @@ krow("Waiting on the tablet").get_by_text("It installs at the next restart.").wa
 check(krow("Waiting on the tablet").locator(".k-status").inner_text().strip() == "An update" and "is away" in osgroup.inner_text(),
       "an update waiting and a tablet away are said as they are: %s" % osgroup.inner_text())
 tab = folder("Tools")
-check(tmarks("Run without mods") == ["Mods: not running"] and tmarks("Mods stopped loading") == ["Rebuild"] and "Built for 3.28.0.1; the tablet runs 3.29.1.0." in tab.inner_text() and tmarks("Mod installer") == ["Upgrade"],
+check(tmarks("xovi") == ["Mods: not running"] and tmarks("Hash table") == ["Rebuild"] and "Built for 3.28.0.1; the tablet runs 3.29.1.0." in tab.inner_text() and tmarks("Vellum") == ["Upgrade"],
       "mods not running, an index built for other software and the mod installer set up on other software are said, in yellow and red")
 check(tab.locator(".k-notice", has_text="is away").count() == 1, "a tablet that does not answer: the Tools tab says it is away")
 front()
@@ -1498,7 +1498,7 @@ manage = folder("Manage")
 check(managerow("Link again").get_by_role("button", name="Link again").count() == 1, "Manage keeps Link again beside Unlink")
 page.unroute("**/relink")
 folder("Tools")
-check(tmarks("Mods stopped loading") == ["Missing"] and TOOLS_ROW("Mods stopped loading").locator(".k-dot.bad").count() == 1, "no index for the mods is Missing, in red")
+check(tmarks("Hash table") == ["Missing"] and TOOLS_ROW("Hash table").locator(".k-dot.bad").count() == 1, "no index for the mods is Missing, in red")
 mine["reach"] = "ok"
 del mine["system"]
 osgroup = folder("Software")
