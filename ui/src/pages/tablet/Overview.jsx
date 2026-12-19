@@ -74,6 +74,8 @@ export default function TabletPage({ device, admin, link, section, onLinks, onCh
   const shown = admin && link ? Object.keys(SECTIONS) : ["manage"];
   const open = shown.includes(section) || (section === "backups" && admin && link) ? section : null;
 
+  // the sections that are tabs of their own (Software, Tools, Backups), besides the Overview
+  const TABS = ["os", "tools", "backups"];
   const crumbs = (
     <div className="crumbs" role="heading" aria-level="1">
       <Link to="/settings/devices">Devices</Link>
@@ -93,12 +95,16 @@ export default function TabletPage({ device, admin, link, section, onLinks, onCh
 
   return (
     <div className="page ob">
-      <div className="page-head">
-        <div>
-          {crumbs}
-          {open && <button type="button" className="btn quiet ob-back" onClick={() => go(null)}><Icon name="left" />Back</button>}
+      {/* under the tablet's tabs the tab itself says where you are: the trail and Back are for the folders and for a
+          device with no tabs */}
+      {admin && link && (!open || TABS.includes(open)) ? <h1 className="sr-only">{open ? `${name}: ${(SECTIONS[open] || { name: "Backups" }).name}` : name}</h1> : (
+        <div className="page-head">
+          <div>
+            {crumbs}
+            {open && <button type="button" className="btn quiet ob-back" onClick={() => go(null)}><Icon name="left" />Back</button>}
+          </div>
         </div>
-      </div>
+      )}
 
       {!open && (
         <>

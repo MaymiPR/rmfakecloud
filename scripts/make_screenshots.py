@@ -32,6 +32,8 @@ BIN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "target", "releas
 PORT = 3977
 BASE = f"http://localhost:{PORT}"
 SIZE = {"width": 1280, "height": 760}
+# the Chrome on the machine; BROWSER_CHANNEL=msedge takes Edge, which is the same engine
+CHANNEL = os.environ.get("BROWSER_CHANNEL", "chrome")
 
 
 def notebook(name, page, template):
@@ -84,6 +86,8 @@ class Api:
         req = urllib.request.Request(BASE + path, data=data, method=method)
         if self.cookie:
             req.add_header("Cookie", self.cookie)
+        # the web ui's own header: the server takes a change signed in by the cookie only with it or with JSON
+        req.add_header("X-RM-Request", "screenshots")
         if data is not None:
             req.add_header("Content-Type", ctype or "application/json")
         with urllib.request.urlopen(req) as r:
@@ -167,46 +171,23 @@ def sample_paprika(now):
 
 
 def shoot_integrations(page):
-    """The integrations with a page of their own. A vault and a Paprika account are not at hand here, so the two
+    """The connections with a page of their own. A vault and a Paprika account are not at hand here, so the two
     answers the pages read are sample ones; the pages themselves are the server's."""
     now = time.time()
     for path, body in (("obsidian", sample_obsidian(now)), ("paprika", sample_paprika(now))):
         page.route(f"**/ui/api/{path}", lambda route, *, body=body: route.fulfill(status=200, content_type="application/json", body=json.dumps(body)))
-    page.goto(BASE + "/integrations")
-    page.wait_for_selector("tr.pk-open")
-    page.wait_for_timeout(300)
+    page.goto(BASE + "/connections")
+    page.get_by_text("Obsidian").first.wait_for()
+    page.wait_for_timeout(600)
     save(page, "integrations.png")
-    page.goto(BASE + "/integrations/obsidian")
-    page.wait_for_selector(".ob-status.ok")
-    page.wait_for_timeout(300)
+    page.goto(BASE + "/connections/obsidian")
+    page.get_by_role("heading", name="Obsidian").first.wait_for()
+    page.wait_for_timeout(1200)
     save(page, "obsidian.png")
-    # the guide for the menu entries: done, so one line whose Steps open it in a dialog
-    page.set_viewport_size({"width": SIZE["width"], "height": 1180})
-    page.goto(BASE + "/integrations/obsidian/switch")
-    page.locator("section.ig-guide").get_by_role("button", name="Steps").click()
-    page.wait_for_selector("dialog .ig-guide-dialog")
-    page.wait_for_timeout(300)
-    save(page, "obsidian-guide.png")
-    page.keyboard.press("Escape")
-    page.set_viewport_size(SIZE)
-    page.goto(BASE + "/integrations/paprika")
-    page.wait_for_selector(".ob-status.ok")
-    page.wait_for_timeout(300)
+    page.goto(BASE + "/connections/paprika")
+    page.get_by_role("heading", name="Paprika").first.wait_for()
+    page.wait_for_timeout(1200)
     save(page, "paprika.png")
-    # the guide before the app is set up
-    fresh = sample_paprika(now)
-    fresh["token"] = False
-    fresh["status"].update(appOpen=False, appSeen=0)
-    page.unroute("**/ui/api/paprika")
-    page.route("**/ui/api/paprika", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(fresh)))
-    page.set_viewport_size({"width": SIZE["width"], "height": 1420})
-    page.reload()
-    page.wait_for_selector("section.ig-guide")
-    page.locator("section.ig-guide").scroll_into_view_if_needed()
-    page.evaluate("document.querySelector('section.ig-guide').scrollIntoView()")
-    page.wait_for_timeout(300)
-    save(page, "paprika-guide.png")
-    page.set_viewport_size(SIZE)
     for path in ("obsidian", "paprika"):
         page.unroute(f"**/ui/api/{path}")
 
@@ -243,7 +224,7 @@ def shoot(page):
 
     row("Quarterly report").locator("input[type=checkbox]").check()
     row("Reading list").locator("input[type=checkbox]").check()
-    page.locator(".selection").get_by_role("button", name="Download").click()
+    page.locator(".k-selbar").get_by_role("button", name="Download").click()
     page.wait_for_selector("dialog .choices")
     page.wait_for_timeout(300)
     save(page, "download.png")
@@ -262,9 +243,9 @@ def shoot(page):
     page.wait_for_timeout(1500)
     save(page, "reader-text.png")
 
-    page.goto(BASE + "/devices")
-    page.wait_for_selector("tr:has-text('Paper Pro Move')")
-    page.wait_for_function("() => /^[a-z]{8}$/.test(document.querySelector('output')?.innerText || '')")
+    page.goto(BASE + "/settings/devices")
+    page.wait_for_selector(".device-row:has-text('Paper Pro Move')")
+    page.wait_for_timeout(300)
     save(page, "devices.png")
 
     page.goto(BASE + "/activity")
@@ -275,7 +256,7 @@ def shoot(page):
     page.wait_for_selector("tr:has-text('Recipes')")
     save(page, "archive.png")
 
-    page.goto(BASE + "/admin")
+    page.goto(BASE + "/settings/users")
     page.wait_for_selector("tr:has-text('alex')")
     save(page, "users.png")
 
@@ -314,7 +295,7 @@ def main():
             api.login("demo", "example-pass")
             fill(api)
             with sync_playwright() as p:
-                browser = p.chromium.launch(channel="chrome", headless=True, args=["--no-sandbox"])
+                browser = p.chromium.launch(channel=CHANNEL, headless=True, args=["--no-sandbox"])
                 page = browser.new_page(viewport=SIZE)
                 page.goto(BASE + "/login")
                 page.locator("#username").fill("demo")

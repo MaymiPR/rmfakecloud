@@ -12,6 +12,7 @@ import { useReadiness } from "../../ui/readiness";
 import { lastTablet, rememberTablet, SLUG_OF, tabletPath } from "../../routes";
 import { byDay } from "./WhatHappened";
 import { nameOf, status } from "./shared";
+import { ago } from "../../ui/time";
 
 // where a fix is pressed: on the page that asks for it, with its dialog
 const FIX_PLACE = { reapply: "cloud", relink: "", "repair-config": "cloud", backup: "backups" };
@@ -92,7 +93,7 @@ export default function Glance() {
         ["Sync", sync.title],
         ["Software", link?.version || "Not read yet"],
         ["Battery", ready?.battery ? `${ready.battery.percent}%${ready.battery.charging ? ", charging" : ""}` : "Not known"],
-        ["Seen", ready?.lastSeen ? new Date(ready.lastSeen).toLocaleString() : sync.title],
+        ["Seen", ready?.lastSeen ? ago(ready.lastSeen) : sync.title],
       ]} />
       {admin && link && (
         <div className="gl-acts">
