@@ -73,6 +73,10 @@ pub struct Plan {
     pub problems: Vec<String>,
     /// what the owner should know, but does not stop it
     pub notes: Vec<String>,
+    /// the packages Vellum takes away by itself as leftover dependencies, each also said in `notes`: a change of them
+    /// as much as a step's
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
     /// a package it adds or upgrades loads into the tablet's interface (it needs xovi), so the interface has to start
     /// again to load it; a command-line tool such as jq does not
     pub restart: bool,
@@ -415,6 +419,7 @@ impl<'a> World<'a> {
         }
         for n in self.installed.keys().filter(|n| !going.contains(*n) && !kept.contains(*n) && !self.world.contains(*n)) {
             plan.notes.push(format!("Vellum also removes {n}, which nothing else needs"));
+            plan.also.push(n.clone());
         }
         plan
     }

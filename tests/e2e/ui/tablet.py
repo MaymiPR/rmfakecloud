@@ -1521,8 +1521,14 @@ mods_ran, mods_offers, link_ran, mods_stars, mods_queued, mods_previews = [], []
 mods_held = {"ok": False, "changed": [], "lines": [], "ui": "running",
              "error": "Removed xovi. The tablet's app was started 2 times in the last 10 minutes, so the tablet holds the rest back: try again in 7 minutes.",
              "held": {"verb": "remove", "names": ["tripletap"], "seconds": 401, "exact": True, "queueable": True}}
+mods_away = {"on": False}
+
+
 def answer_mods(r):
     u = r.request.url.split("/ui/api/mods")[1]
+    # an away tablet: what reads the tablet now gets no answer, the server's last read stays
+    if mods_away["on"] and r.request.method == "GET" and ("/upgrade/" in u or "/remove/" in u) or mods_away["on"] and u.endswith("/selection"):
+        return r.abort("timedout")
     if u.startswith("/stars/"):
         mods_stars.append((u, json.loads(r.request.post_data)["starred"]))
         body = {"starred": ["appload"] if json.loads(r.request.post_data)["starred"] else []}
@@ -1748,11 +1754,56 @@ away = " ".join(page.locator("dialog").inner_text().split())
 check("asleep or away" in away and "Update tailscale 1.0-r0 to 2.0-r0" in plan_text(), "an away tablet's dialog says why and still shows the plan: %s" % away)
 page.locator("dialog").get_by_role("button", name="Run when it is back").click()
 page.wait_for_selector("text=Queued: runs when it is back", timeout=15000)
-check(queue_asks == [("POST", {"action": "mods:upgrade", "args": {"names": ["all"], "confirmed": "mods:upgrade"}, "when": "back"})] and mods_ran == [],
+check(queue_asks == [("POST", {"action": "mods:upgrade", "args": {"names": ["all"], "expect": ["tailscale"], "confirmed": "mods:upgrade"}, "when": "back"})] and mods_ran == [],
       "Run when it is back queues exactly the dialog's update, confirmed, and runs nothing now: %s" % queue_asks)
 page.get_by_role("button", name="Cancel").first.click()
 page.wait_for_timeout(500)
 check(queue_asks[-1] == ("DELETE", None), "Cancel takes it off the queue: %s" % queue_asks)
+# away, the plan can not be read from the tablet: an update asks with the server's last read, says so, and queues only
+# the mod that list names; an install, whose plan needs the tablet, only says why
+mods_away["on"] = True
+errors_before_away = len(errors)
+queue_asks.clear()
+page.goto(base + "/tablet/" + device + "/mods")
+page.wait_for_selector(".mods-row", timeout=15000)
+page.wait_for_timeout(500)
+page.get_by_role("button", name="Update all").click()
+page.wait_for_selector("dialog .k-plan", timeout=15000)
+stale = " ".join(page.locator("dialog").inner_text().split())
+check("this list is from its last read" in stale and "reads the tablet again before it runs" in stale and plan_text() == "Update tailscale 1.0-r0 to 2.0-r0",
+      "an away tablet's update asks with its last read and says so: %s" % stale)
+page.locator("dialog").get_by_role("button", name="Run when it is back").click()
+page.wait_for_selector("text=Queued: runs when it is back", timeout=15000)
+check(queue_asks == [("POST", {"action": "mods:upgrade", "args": {"names": ["tailscale"], "expect": ["tailscale"], "confirmed": "mods:upgrade"}, "when": "back"})],
+      "from the last read, the queue gets only the mod that list names, never all: %s" % queue_asks)
+page.goto(base + "/tablet/" + device + "/mods")
+page.wait_for_selector(".mods-row", timeout=15000)
+# a removal from the last read is offered only when no other installed mod needs it: xovi is needed by appload's row
+# only when installed, so here tripletap, which nothing needs, asks; xovi, which an installed mod needs, does not
+page.get_by_label("Choose tripletap").check()
+page.locator(".k-selbar").get_by_role("button", name="Remove").click()
+page.wait_for_selector("dialog .k-plan", timeout=15000)
+check(plan_text() == "Remove tripletap 2.0-r0" and "from its last read" in page.locator("dialog").inner_text(), "a removal nothing needs asks from the last read: %s" % plan_text())
+page.locator("dialog").get_by_role("button", name="Cancel").click()
+page.get_by_label("Choose tripletap").uncheck()
+mods_tab["rows"][0] = mods_row("appload", "installed", "2.0-r0")
+page.goto(base + "/tablet/" + device + "/mods")
+page.wait_for_selector(".mods-row", timeout=15000)
+page.get_by_label("Choose xovi").check()
+page.locator(".k-selbar").get_by_role("button", name="Remove").click()
+page.wait_for_timeout(1500)
+check(page.locator("dialog[open]").count() == 0, "a removal another installed mod needs is not asked from an older list, which can not show what it takes")
+page.get_by_label("Choose xovi").uncheck()
+mods_tab["rows"][0] = mods_row("appload", "none")
+page.goto(base + "/tablet/" + device + "/mods")
+page.wait_for_selector(".mods-row", timeout=15000)
+page.get_by_label("Choose appload").check()
+page.locator(".k-selbar").get_by_role("button", name="Install").click()
+page.wait_for_timeout(1500)
+check(page.locator("dialog[open]").count() == 0 and queue_asks[1:] == [], "an install is not planned from an older list: no dialog, nothing queued")
+mods_away["on"] = False
+# the reads aborted above are the browser's own console lines, not the page's: only those are let go
+errors[errors_before_away:] = [e for e in errors[errors_before_away:] if e != "Failed to load resource: net::ERR_TIMED_OUT"]
 page.unroute("**/ui/api/tablets/*/queue**")
 page.unroute("**/ui/api/tablets/*/readiness")
 page.unroute("**/ui/api/mods**")
