@@ -62,7 +62,7 @@ fn list(app: &S, uid: &str, admin: bool) -> Vec<Value> {
         if let Some(version) = crate::updates::available_now() {
             out.push(json!({
                 "id": "server:update", "who": "Server", "kind": "server", "title": format!("Version {version} is out"),
-                "why": "Update it on the host when it suits you.", "fix": {"href": "/settings/server", "label": "How"},
+                "why": "Update it on the host when it suits you.", "fix": {"href": "/settings/server#updates", "label": "How"},
             }));
         }
     }
