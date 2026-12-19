@@ -1,7 +1,7 @@
 // What happened on a tablet (docs/design/spec.html, Tablet: Overview): its actions, syncs, backups, mods and software
 // changes, newest first under a label per day, each with why. Read from GET /ui/api/tablets/{id}/events, 50 at a
 // time; Show older reads the page before the oldest shown. The server keeps 90 days.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Empty, Label, Row, Timeline } from "../../ui/kit";
 import { events as readEvents } from "../../services/tablet.api";
 
@@ -39,9 +39,18 @@ export default function WhatHappened({ device }) {
   const [failed, setFailed] = useState("");
   const [reading, setReading] = useState(false);
 
+  // pages read with Show older: kept when the newest page is read again
+  const older = useRef(false);
+  useEffect(() => { older.current = false; setList(null); }, [id]);
   const load = useCallback(() => {
     readEvents(id)
-      .then((r) => { setList(r || []); setMore((r || []).length >= PAGE); setFailed(""); })
+      .then((r) => {
+        const first = r || [];
+        const oldest = first.length ? first[first.length - 1].at : "";
+        setList((l) => (older.current && l && oldest ? [...first, ...l.filter((e) => e.at < oldest)] : first));
+        if (!older.current) setMore(first.length >= PAGE);
+        setFailed("");
+      })
       .catch((e) => { setList((l) => l || []); setFailed(e.message); });
   }, [id]);
   useEffect(() => {
@@ -50,8 +59,9 @@ export default function WhatHappened({ device }) {
     return () => window.removeEventListener("rmfakecloud:changed", load);
   }, [load]);
 
-  const older = () => {
+  const showOlder = () => {
     const last = list[list.length - 1];
+    older.current = true;
     setReading(true);
     readEvents(id, last.at)
       .then((r) => { setList((l) => [...l, ...(r || [])]); setMore((r || []).length >= PAGE); })
@@ -72,7 +82,7 @@ export default function WhatHappened({ device }) {
       ) : (
         <Timeline days={byDay(list)}>
           <Row title="" sub={failed ? `Could not read more: ${failed}` : "Kept 90 days."} keep>
-            {more && <Button small variant="quiet" disabled={reading} onClick={older}>Show older</Button>}
+            {more && <Button small variant="quiet" disabled={reading} onClick={showOlder}>Show older</Button>}
           </Row>
         </Timeline>
       )}
