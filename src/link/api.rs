@@ -60,7 +60,11 @@ pub fn routes() -> Router<S> {
 }
 
 fn audit(admin: &Admin, action: &str, device: &str, result: &str) {
-    tracing::info!(target: "audit", "tablet link: {action} of device {device} by {}: {result}", admin.0.uid);
+    audit_by(&admin.0.uid, action, device, result);
+}
+
+fn audit_by(uid: &str, action: &str, device: &str, result: &str) {
+    tracing::info!(target: "audit", "tablet link: {action} of device {device} by {uid}: {result}");
 }
 
 /// How the last read of each tablet went, kept in memory: the page's own reads (`?quiet=true`) reach a tablet at
@@ -295,14 +299,31 @@ fn account_key(app: &S, admin: &Admin) -> Result<String, Response> {
     app.db.account_key(&admin.0.uid).map_err(|e| failed(&LinkError::Failed(format!("cannot read the account: {e}"))))
 }
 
+/// Whether the device is one of account `uid`'s own paired devices, or a link it made for a tablet not paired yet.
+fn owns(app: &S, uid: &str, device: &str) -> bool {
+    super::valid_device(device)
+        && if unpaired(device) {
+            app.links.info(device).is_some_and(|i| i.owner == uid)
+        } else {
+            app.db.devices(uid).is_ok_and(|list| list.iter().any(|d| d["id"].as_str() == Some(device)))
+        }
+}
+
+/// What a link over Tailscale asks once its login is let in, which may be minutes after the press: the account is
+/// still an administrator and the tablet still its own, else nothing is written.
+fn still_yours(app: &S, uid: &str, device: &str) -> Result<(), String> {
+    if !app.st.get_user(uid).is_ok_and(|u| u.is_admin) {
+        return Err("the account is no longer an administrator, so nothing was written".into());
+    }
+    if !owns(app, uid, device) {
+        return Err("the tablet is no longer one of this account's, so nothing was written".into());
+    }
+    Ok(())
+}
+
 /// The device is one of the admin's own paired devices, or a link the admin made for a tablet not paired yet.
 pub(super) fn own_device(app: &S, admin: &Admin, device: &str) -> Result<(), Response> {
-    let known = super::valid_device(device)
-        && if unpaired(device) {
-            app.links.info(device).is_some_and(|i| i.owner == admin.0.uid)
-        } else {
-            app.db.devices(&admin.0.uid).is_ok_and(|list| list.iter().any(|d| d["id"].as_str() == Some(device)))
-        };
+    let known = owns(app, &admin.0.uid, device);
     if known {
         Ok(())
     } else {
@@ -413,10 +434,21 @@ pub(super) async fn tailscale(State(app): State<S>, admin: Admin, Path(device): 
         return failed(&e);
     }
     let (said, mut approval) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let (links, uid, address, id) = (app.links.clone(), admin.0.uid.clone(), req.address.clone(), device.clone());
-    let mut task = tokio::spawn(async move { links.link_tailscale_by(&id, &address, &uid, &move |url| drop(said.send(url))).await });
+    let (to, uid, address, id) = (app.clone(), admin.0.uid.clone(), req.address.clone(), device.clone());
+    // the task writes its own audit line when it ends, whether or not the page is still there to ask
+    let mut task = tokio::spawn(async move {
+        let still = || still_yours(&to, &uid, &id);
+        let ended = to.links.link_tailscale_by(&id, &address, &uid, &move |url| drop(said.send(url)), &still).await;
+        audit_by(&uid, "link over Tailscale", &id, &match &ended {
+            Ok(info) => format!("linked, software {}", info.version),
+            Err(LinkError::TailscaleApproval(_)) => "the approval in Tailscale did not come in time".into(),
+            Err(LinkError::Refused(why)) => why.clone(),
+            Err(_) => "not linked".into(),
+        });
+        ended
+    });
     tokio::select! {
-        ended = &mut task => tailscale_ended(&app, &admin, &device, ended),
+        ended = &mut task => tailscale_ended(&app, &device, ended),
         Some(url) = approval.recv() => {
             audit(&admin, "link over Tailscale", &device, "waits for the owner's approval in Tailscale");
             APPROVALS.lock().unwrap_or_else(|p| p.into_inner()).insert(key, (url.clone(), task));
@@ -441,26 +473,19 @@ pub(super) async fn tailscale_state(State(app): State<S>, admin: Admin, Path(dev
         }
     };
     match task {
-        Some(task) => tailscale_ended(&app, &admin, &device, task.await),
+        Some(task) => tailscale_ended(&app, &device, task.await),
         None => failed(&LinkError::Failed("the link over Tailscale ended".into())),
     }
 }
 
-/// The answer of a link over Tailscale that ended.
-fn tailscale_ended(app: &S, admin: &Admin, device: &str, ended: Result<Result<LinkInfo, LinkError>, tokio::task::JoinError>) -> Response {
+/// The answer of a link over Tailscale that ended; its task wrote the audit line.
+fn tailscale_ended(app: &S, device: &str, ended: Result<Result<LinkInfo, LinkError>, tokio::task::JoinError>) -> Response {
     match ended {
-        Ok(Ok(info)) => {
-            audit(admin, "link over Tailscale", device, &format!("linked, software {}", info.version));
-            Json(info_of(app, device, &info)).into_response()
-        }
+        Ok(Ok(info)) => Json(info_of(app, device, &info)).into_response(),
         Ok(Err(e @ LinkError::TailscaleApproval(_))) => {
-            audit(admin, "link over Tailscale", device, "the approval in Tailscale did not come in time");
             (StatusCode::BAD_REQUEST, Json(json!({"error": "The approval in Tailscale did not come in time, so nothing was written: try again", "reach": reach(&e)}))).into_response()
         }
-        Ok(Err(e)) => {
-            audit(admin, "link over Tailscale", device, "not linked");
-            failed(&e)
-        }
+        Ok(Err(e)) => failed(&e),
         Err(_) => failed(&LinkError::Failed("the link over Tailscale stopped".into())),
     }
 }
@@ -1514,6 +1539,34 @@ mod tests {
     }
 
     use super::*;
+
+    /// What a link over Tailscale asks once its login is let in: the account is still an administrator and the tablet
+    /// still its own, paired or a link it made for a tablet not paired yet.
+    #[test]
+    fn a_link_over_tailscale_looks_again_whose_the_tablet_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = crate::api::App::new(std::sync::Arc::new(cfg)).unwrap();
+        for uid in ["alice", "bob"] {
+            let mut user = crate::user::User::new(uid, "CHANGE_ME").unwrap();
+            user.is_admin = true;
+            app.st.update_user(&user).unwrap();
+        }
+        app.db.device_paired("alice", "tablet1", "reMarkable").unwrap();
+        let new = app.links.create("alice").unwrap();
+        assert!(still_yours(&app, "alice", "tablet1").is_ok() && still_yours(&app, "alice", &new).is_ok());
+        assert!(still_yours(&app, "bob", "tablet1").unwrap_err().contains("no longer one of this account's"));
+        assert!(still_yours(&app, "bob", &new).is_err(), "a link another account made is not bob's");
+        // unpaired in another tab meanwhile
+        app.db.remove_device("alice", "tablet1").unwrap();
+        assert!(still_yours(&app, "alice", "tablet1").unwrap_err().contains("no longer one of this account's"));
+        // no longer an administrator
+        let mut alice = app.st.get_user("alice").unwrap();
+        alice.is_admin = false;
+        app.st.update_user(&alice).unwrap();
+        assert!(still_yours(&app, "alice", &new).unwrap_err().contains("no longer an administrator"));
+    }
 
     /// A link over Tailscale that waits for the approval: its state says so with the approval link, a second press
     /// gives the same and starts no second login, another account finds none, and once it ends by itself the answer

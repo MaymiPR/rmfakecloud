@@ -33,7 +33,25 @@ RMPAPRIKA.file = `rmpaprika-${RMPAPRIKA.version}-remarkable.zip`;
 RMPAPRIKA.page = `https://github.com/MaymiPR/rMPaprika/releases/tag/${RMPAPRIKA.tag}`;
 RMPAPRIKA.url = `https://github.com/MaymiPR/rMPaprika/releases/download/${RMPAPRIKA.tag}/${RMPAPRIKA.file}`;
 
-export const copy = (text) => navigator.clipboard.writeText(text)
+// Puts text on the clipboard. The browser's clipboard API exists only over https and on localhost, so over plain
+// http at the server's address the text is copied the older way, from a hidden text field.
+export function writeClipboard(text) {
+  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text);
+  return new Promise((resolve, reject) => {
+    const field = document.createElement("textarea");
+    field.value = text;
+    field.setAttribute("readonly", "");
+    field.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+    document.body.appendChild(field);
+    field.focus();
+    field.select();
+    const ok = document.execCommand("copy");
+    field.remove();
+    if (ok) resolve(); else reject(new Error("copy refused"));
+  });
+}
+
+export const copy = (text) => writeClipboard(text)
   .then(() => toast.success("Copied"))
   .catch(() => toast.error("The browser did not allow copying. Select the text and copy it instead."));
 

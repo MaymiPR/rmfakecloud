@@ -7,6 +7,7 @@ import apiService from "../../services/api.service";
 import { useHistory } from "react-router-dom";
 import { tabletPath } from "../../routes";
 import Health from "./Health";
+import KeepAwake from "./KeepAwake";
 import { Dialog } from "../../ui/Dialog";
 import { toast, reason } from "../../ui/toast";
 import TabletConfig from "../../ui/TabletConfig";
@@ -262,6 +263,7 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
 
       <Label>On the tablet</Label>
       <Group>
+        {current && <KeepAwake device={device} link={link} busy={busy} name={name} />}
         {current && (
           <Row icon="sleep" title="Sleep screen" sub="Your own picture while it sleeps.">
             <Action spec={{ title: "Use its own sleep screen?", does: "Your picture goes; the tablet's own comes back.", tablet: restarts(name), restart: true, go: "Use its own", run: () => then(act(id, "sleep-screen-reset").then(() => ({ done: "Its own sleep screen again" }))), waitOn: { device: id, action: "sleep-screen-reset", args: {} } }}>

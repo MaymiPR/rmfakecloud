@@ -56,15 +56,18 @@ page.locator(".tablet-head .tablet-name", has_text="desktop").wait_for(timeout=1
 check(page.locator(".tablet-tabs a.on").inner_text() == "Overview", "a tablet's page has its name over its tabs")
 check(page.locator("a.k-back", has_text="Devices and apps").count() == 1 and page.locator(".crumbs").count() == 0 and page.get_by_role("heading", name="desktop", level=1).count() == 1,
       "a device opens its own page, with a way back to Devices and apps and no trail")
-firsts = [t.strip() for t in page.locator(".ob-row .ob-row-text strong").all_inner_texts()[:2]]
-check(firsts[0].startswith("desktop") and firsts[1] == "Tablet link" and page.get_by_text("Paired", exact=True).count() == 0, "the device page opens with a header line and its link state: %s" % firsts)
-check(page.locator(".tablet-page .state-row").first.locator(".mark.good").inner_text().strip() == "Active", "a device that synced just now says Active in its header, in green")
-page.locator("button.ob-nav", has_text="Manage").click()
+need_link = page.locator("[data-need=link]")
+check(need_link.locator(".t").inner_text() == "Not linked to this server" and need_link.get_by_role("button", name="Link", exact=True).count() == 1 and page.get_by_text("Paired", exact=True).count() == 0,
+      "an unlinked device's page offers Link in Needs you, with its one button")
+check(page.locator(".tablet-line .k-dot.ok").count() == 1 and page.locator(".tablet-line").inner_text().strip().startswith(("Active", "Connected")) and page.locator(".tablet-page .state-row").count() == 0,
+      "a device that synced just now says so in green under its name, with no header card: %s" % page.locator(".tablet-line").inner_text())
+MANAGE_ROW = lambda: page.locator(".tablet-more a.k-row", has=page.locator(".t").filter(has_text=re.compile("^Manage$")))
+MANAGE_ROW().click()
 page.get_by_role("button", name="Unpair", exact=True).wait_for(timeout=5000)
 page.locator("details.k-fold summary", has_text="Details").click()
 facts = [t.strip() for t in page.locator("details.k-fold .k-facts dt").all_inner_texts()]
 check(facts[:1] == ["Model"] and "Device id" in facts and page.get_by_role("button", name="Rename", exact=True).count() == 1, "Manage opens to the name, its Details folded (Model and Device id), and Unpair: %s" % facts)
-check([t.split("\n")[0] for t in page.locator("button.ob-nav").all_inner_texts()] == [] and page.get_by_role("heading", name="Manage", level=1).count() == 1 and page.locator("a.k-back", has_text="desktop").count() == 1, "an unlinked tablet's Manage is a page of its own, with a way back to the tablet")
+check(page.locator(".tablet-more").count() == 0 and page.get_by_role("heading", name="Manage", level=1).count() == 1 and page.locator("a.k-back", has_text="desktop").count() == 1, "an unlinked tablet's Manage is a page of its own, with a way back to the tablet")
 # Unpair: an unlinked tablet shows it at its next sync; a failure stays on the row, a success takes the row away
 manage = page.url
 gone = manage.split("/tablet/")[1].split("/")[0]
@@ -93,8 +96,8 @@ page.unroute("**/ui/api/devices")
 page.goto(manage)
 page.get_by_role("button", name="Unpair", exact=True).wait_for(timeout=10000)
 page.locator("a.k-back").click()
-check([t.split("\n")[0] for t in page.locator(".tablet-page button.ob-nav").all_inner_texts()] == ["Manage"], "an unlinked tablet has Manage only")
-check(page.get_by_role("button", name="Link", exact=True).count() == 1 and "unlink" not in page.locator("button.ob-nav", has_text="Manage").inner_text() and page.get_by_role("button", name="Fetch templates").count() == 0, "an unlinked tablet offers Link only")
+check(page.locator(".tablet-more a.k-row").count() == 1 and MANAGE_ROW().count() == 1 and page.locator(".tablet-tabs a").all_inner_texts() == ["Overview"], "an unlinked tablet has its Overview tab and a Manage row only")
+check(page.get_by_role("button", name="Link", exact=True).count() == 1 and "unlink" not in MANAGE_ROW().inner_text().lower() and page.get_by_role("button", name="Fetch templates").count() == 0, "an unlinked tablet offers Link only")
 shot("device")
 # a tablet unlinked keeps its backups here: listed to download or delete, put back only once it is linked again
 page.route("**/ui/api/tablets/*/backups", lambda r: r.fulfill(status=200, content_type="application/json",
@@ -255,6 +258,11 @@ check(reapply["steps"][0]["kind"] == "run" and all(s.get("path", "/etc/hosts") i
 mine = {"device": device, "reach": "ok", "linked": True, "unpaired": False, "current": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "tripletap": "", "obsidian": "", "paprika": "", "pairing": None, "pairExpired": False}
 held_action = []
 page.route("**/ui/api/tablets", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"links": [mine]})))
+# this sample tablet has no real link, so its Keep awake reads as not installed wherever Tools shows; the Keep awake
+# steps answer it their own way on top of this
+AWAKE_NONE = lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(
+    {"installed": False, "version": "", "repair": False, "switch": "off", "holding": False, "reasons": [], "until": 0}))
+page.route("**/ui/api/tablets/*/keep-awake", AWAKE_NONE)
 # this tablet is linked here only on the page, so its update plan is answered here too: nothing to update, until a step
 # says otherwise (the server answers 404 for a tablet it does not have linked)
 
@@ -277,12 +285,11 @@ page.locator(".device-row").first.wait_for(timeout=15000)
 page.wait_for_timeout(500)
 check(page.locator(".device-row .update-dot").count() == 0 and page.locator(".device-row .s").count() == 0, "the list shows only each row's status mark, not its updates: they are on the tablet's page")
 page.goto(base + "/devices/" + device)
-page.get_by_text("15 to 16.").wait_for(timeout=15000)
+page.locator("[data-need=link-software]").wait_for(timeout=15000)
 page.wait_for_timeout(500)
 check(len(reads) == 1 and page.locator("[role=status], .toast").filter(has_text="The link works").count() == 0, "opening the tablet's page reads the tablet once, with no toast: %d" % len(reads))
-# the page: a header line, then one row per folder, each with the state of its worst row and a page of its own
-marks = lambda row: page.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^%s$" % re.escape(row)))).locator(".mark").all_inner_texts()
-head = lambda: page.locator(".tablet-page .state-row").first.locator(".mark").all_inner_texts()
+# the page as the prototype has it: the name and its line over the tabs, then Needs you, the tiles, Update everything and
+# What happened; no header card and no folder rows, since the tabs open everything (the older folder addresses still work)
 SLUG = {"Cloud": "cloud", "Interface": "interface", "Software": "software", "Tools": "tools", "Backups": "backups", "Manage": "manage"}
 def folder(name):
     page.goto(base + "/tablet/" + device + "/" + SLUG[name])
@@ -290,28 +297,27 @@ def folder(name):
     return page.locator(".tablet-section")
 def front():
     page.goto(base + "/tablet/" + device)
-    page.locator("button.ob-nav").first.wait_for(timeout=15000)
-summary = lambda: [" ".join(t.split()) for t in page.locator(".tablet-page button.ob-nav").all_inner_texts()]
-check(summary() == ["Cloud Sync, patches, repairs Patches: changed", "Interface The reMarkable UI and its mods", "Software Updates and your way back 3.29.1.0", "Tools Settings, files", "Manage Rename, unlink, unpair"],
-      "each folder is one row that says its worst row in a few words: %s" % summary())
-check(page.locator("button.ob-nav", has_text="Interface").locator(".mark.bad").count() == 0 and page.locator("button.ob-nav", has_text="Cloud").locator(".mark.warn").count() == 1, "a folder's dot is its worst row's colour; an optional piece not installed is none")
-columns = page.evaluate("() => [...new Set([...document.querySelectorAll('.tablet-page button.ob-nav .state-st')].map((e) => Math.round(e.getBoundingClientRect().left)))]")
-check(len(columns) == 1, "every folder's state starts in one column: %s" % columns)
+    page.locator(".tablet-overview").wait_for(timeout=15000)
+order = page.evaluate("() => [...document.querySelectorAll('.tablet-overview, .update-everything, .tablet-more, .k-label')].map((e) => e.className.includes('update-everything') ? 'updates' : e.className.includes('k-label') ? e.innerText.trim().toLowerCase() : '')").__str__()
+check(order.index("updates") < order.index("what happened"), "Updates sits above What happened, after Needs you and the tiles: %s" % order)
+check(page.locator("button.ob-nav").count() == 0 and page.locator(".tablet-page .state-row").count() == 0 and page.locator(".tablet-more a.k-row .t").all_inner_texts() == ["Manage"],
+      "a linked tablet's Overview has no header card and no folder rows: Manage, which has no tab, is its one row: %s" % page.locator(".tablet-more a.k-row .t").all_inner_texts())
 page.locator(".tablet-overview .k-tile").first.wait_for(timeout=15000)
 check([t.get_attribute("aria-label") for t in page.locator(".tablet-overview .k-tile").all()] == ["Sync", "Backup", "Software", "Mods"],
       "a linked tablet's Overview has the four tiles: Sync, Backup, Software and Mods")
 check(page.locator(".tablet-overview .k-tile[aria-label=Software] .v").inner_text() == "3.29.1.0", "the Software tile says the version that runs")
 shot("tablet-closed")
-page.locator("button.ob-nav", has_text="Cloud").click()
-page.wait_for_url("**/cloud", timeout=15000)
+page.goto(base + "/tablet/" + device + "/cloud")
 page.locator(".tools-tab .k-status").first.wait_for(timeout=15000)
 check(page.locator(".tools-tab .k-row", has=page.locator(".t").filter(has_text=re.compile("^Home cloud patches$"))).locator(".k-status").all_inner_texts() == ["Changed"] and page.get_by_role("heading", name="Cloud", level=1).count() == 1 and page.locator("a.k-back").count() == 1 and page.locator(".crumbs").count() == 0, "a folder opens as a page of its own, with a way back to the tablet and no trail")
 page.reload()
 page.locator(".tools-tab .k-status").first.wait_for(timeout=15000)
 check(page.locator(".tools-tab .k-row", has=page.locator(".t").filter(has_text=re.compile("^Home cloud patches$"))).locator(".k-status").all_inner_texts() == ["Changed"], "a folder's page has its own address: a reload stays on it")
 page.locator("a.k-back").click()
-page.get_by_text("15 to 16.").wait_for(timeout=15000)
-check(page.locator(".ob-row", has_text="Link software").get_by_role("button", name="Update").count() == 1, "an older dispatcher is an update of the link's software, with one Update button")
+need_sw = page.locator("[data-need=link-software]")
+need_sw.wait_for(timeout=15000)
+check(need_sw.get_by_role("button").all_inner_texts() == ["Link again"] and "Version 15 on the tablet, 16 here." in need_sw.inner_text(),
+      "an older link is a Needs you item with one button, Link again: %s" % need_sw.inner_text())
 # the Tools tab: the older Cloud, Interface and Tools folders open it; rows in the kit, each its title, state and buttons
 TOOLS_ROW = lambda title: page.locator(".tools-tab .k-row", has=page.locator(".t").filter(has_text=re.compile("^%s$" % re.escape(title))))
 tmarks = lambda title: [t.strip() for t in TOOLS_ROW(title).locator(".k-status").all_inner_texts()]
@@ -330,6 +336,85 @@ check(tbuttons("Home cloud patches") == ["Reinstall"] and tmarks("Home cloud pat
 check(tbuttons("Reconnect") == ["Reconnect"] and tbuttons("Syncing") == ["Sync now"] and TOOLS_ROW("Health check").get_by_role("button", name="Check now").count() == 1,
       "the Tools tab opens on the health check, then Syncing with Sync now and Reconnect for after a software update")
 check(tab.locator(".k-label").all_text_contents() == ["Link to this server", "Extras from this server", "On the tablet"], "with nothing read on the tablet, three groups: %s" % tab.locator(".k-label").all_text_contents())
+# Keep awake: the tablet's own mod. Installed, a switch shows the tablet's answer and what holds it; a press sends the
+# switch and shows the line the tablet gives back. Not installed, the row says what it does and Install asks first;
+# with no release on this server it says so and offers nothing; after a software update, Repair asks first. Neither
+# restarts anything
+awake_now = {"installed": True, "version": "0.1.0", "repair": False, "switch": "off", "holding": True, "reasons": ["paprika"], "until": 1766150000}
+awake_calls = []
+def answer_awake(r):
+    sent = r.request.post_data_json if r.request.method == "PUT" else None
+    awake_calls.append((r.request.method, r.request.url.split("/ui/api/tablets/")[1], sent))
+    if r.request.method == "PUT":
+        awake_now.update({"switch": "on" if sent["on"] else "off", "reasons": ["switch", "paprika"] if sent["on"] else ["paprika"]})
+    if r.request.method == "POST":
+        gone = r.request.url.endswith("/remove-keepawake")
+        awake_now.update({"repair": False, "installed": not gone, "version": "" if gone else "0.1.0", "switch": "off" if gone else awake_now["switch"], "holding": False if gone else awake_now["holding"]})
+        r.fulfill(status=200, content_type="application/json", body="{}")
+        return
+    r.fulfill(status=200, content_type="application/json", body=json.dumps(awake_now))
+page.route("**/ui/api/tablets/*/keep-awake", answer_awake)
+page.route("**/ui/api/tablets/*/actions/*-keepawake", answer_awake)
+tab = folder("Tools")
+awake = TOOLS_ROW("Keep awake")
+awake.get_by_role("switch", name="Keep awake").wait_for(timeout=15000)
+check("Held by a Paprika timer until " in awake.inner_text() and "stays unlocked and uses battery while this is on" in awake.inner_text() and not awake.get_by_role("switch").is_checked(),
+      "Keep awake shows the tablet's own state: off, held by a Paprika timer, with the battery line: %s" % awake.inner_text())
+awake.get_by_role("switch", name="Keep awake").click()
+page.wait_for_function("() => { const s = document.querySelector('.tools-tab input[role=switch][aria-label=\"Keep awake\"]'); return s && s.checked && !s.disabled; }", timeout=10000)
+check(awake_calls[-1] == ("PUT", device + "/keep-awake", {"on": True}) and "On." in awake.inner_text(), "the switch sends on, and shows the tablet's answer: %s" % awake_calls[-1:])
+awake_now.update({"installed": False, "version": "", "switch": "off", "holding": False, "reasons": [], "until": 0})
+tab = folder("Tools")
+awake.get_by_role("button", name="Install").wait_for(timeout=15000)
+check("Install Keep awake to use this" in awake.inner_text() and awake.get_by_role("switch").count() == 0, "without the mod, Keep awake says what it does and offers Install")
+awake.get_by_role("button", name="Install").click()
+asked = page.locator("dialog[open]")
+check("No restart" in asked.inner_text() and "stays unlocked and uses battery" in asked.inner_text() and "Settings, Battery" in asked.inner_text() and not any(m == "POST" for m, _, _ in awake_calls),
+      "Install asks first, says it restarts nothing and that the tablet stays unlocked while on, and sends nothing yet")
+asked.get_by_role("button", name="Install").click()
+awake.get_by_role("switch", name="Keep awake").wait_for(timeout=10000)
+check([u for m, u, _ in awake_calls if m == "POST"] == [device + "/actions/install-keepawake"], "confirmed, Install runs install-keepawake once and the switch shows: %s" % awake_calls[-2:])
+awake_now.update({"installed": False, "version": ""})
+mine.setdefault("pieces", {})["keepawake"] = {"state": "unavailable", "installed": "", "pinned": ""}
+tab = folder("Tools")
+awake.get_by_text("Keep awake is not released yet.").wait_for(timeout=15000)
+check(awake.get_by_role("button").count() == 0, "with no release on this server, Keep awake says so and offers nothing")
+mine["pieces"]["keepawake"]["pinned"] = "0.1.0"
+tab = folder("Tools")
+awake.get_by_text("Keep awake is for the Paper Pro family.").wait_for(timeout=15000)
+check(awake.get_by_role("button").count() == 0, "on a tablet that can not run it, Keep awake says it is for the Paper Pro family and offers nothing")
+mine["pieces"]["keepawake"]["pinned"] = ""
+# installed by the mod's own installer while this server has no release yet: the tablet's line comes first, so the
+# switch works
+awake_now.update({"installed": True, "version": "0.1.0", "switch": "off", "holding": False, "reasons": [], "until": 0})
+tab = folder("Tools")
+awake.get_by_role("switch", name="Keep awake").wait_for(timeout=15000)
+check(awake.get_by_text("not released").count() == 0 and "Off." in awake.inner_text(), "installed on a tablet while the piece is unavailable here, Keep awake still shows its working switch")
+awake.get_by_role("switch", name="Keep awake").click()
+page.wait_for_function("() => { const s = document.querySelector('.tools-tab input[role=switch][aria-label=\"Keep awake\"]'); return s && s.checked && !s.disabled; }", timeout=10000)
+check(awake_calls[-1] == ("PUT", device + "/keep-awake", {"on": True}), "and its switch sends on: %s" % awake_calls[-1:])
+# Remove: dangerous, asked first with Cancel focused, then remove-keepawake once
+awake.get_by_role("button", name="Remove").click()
+asked = page.locator("dialog[open]")
+check("No restart" in asked.inner_text() and asked.evaluate("d => document.activeElement && document.activeElement.textContent.trim()") == "Cancel" and [m for m, _, _ in awake_calls].count("POST") == 1,
+      "Remove asks first with Cancel focused, says it restarts nothing, and sends nothing yet")
+asked.get_by_role("button", name="Remove").click()
+awake.get_by_text("Keep awake is not released yet.").wait_for(timeout=10000)
+check([u for m, u, _ in awake_calls if m == "POST"][-1:] == [device + "/actions/remove-keepawake"], "confirmed, Remove runs remove-keepawake and the row reads the tablet again: %s" % awake_calls[-2:])
+awake_now.update({"installed": False, "version": "", "switch": "off", "holding": False, "reasons": []})
+mine["pieces"].pop("keepawake")
+awake_now.update({"installed": True, "version": "0.1.0", "repair": True})
+tab = folder("Tools")
+posts = [m for m, _, _ in awake_calls].count("POST")
+awake.get_by_role("button", name="Repair").click()
+asked = page.locator("dialog[open]")
+check("No restart" in asked.inner_text() and [m for m, _, _ in awake_calls].count("POST") == posts, "Repair asks first, says it restarts nothing, and sends nothing yet")
+asked.get_by_role("button", name="Repair").click()
+awake.get_by_role("switch", name="Keep awake").wait_for(timeout=10000)
+check([u for m, u, _ in awake_calls if m == "POST"][-1:] == [device + "/actions/repair-keepawake"], "confirmed, Repair runs repair-keepawake and the switch is back: %s" % awake_calls[-2:])
+page.unroute("**/ui/api/tablets/*/keep-awake", answer_awake)
+page.unroute("**/ui/api/tablets/*/actions/*-keepawake")
+tab = folder("Tools")
 check("command" not in tab.inner_text().lower(), "the Tools tab never says command")
 # Sync now: the server tells the tablet to sync, with no dialog; an asleep one is said so
 synced = []
@@ -463,9 +548,8 @@ mine.pop("tries")
 # the tablet's system, read by Check link, shown read only but for its buttons
 mine["system"] = {"os": "3.29.1.0", "active": "/dev/mmcblk0p3", "next": "/dev/mmcblk0p3", "pending": "0", "autoupdate": "on", "engine": "active", "mods": "yes", "xovi": "yes", "xoviversion": "0.3.3-r3", "qrr": "yes", "qrrversion": "19.0.1-r1", "appload": "no", "hashtab": "yes", "vellum": "yes", "vellumversion": "0.3.3-r0", "vellumos": "3.29.1.0", "hashtabos": "3.29.1.0"}
 front()
-names = [t.split("\n")[0].strip() for t in page.locator(".tablet-page button.ob-nav").all_inner_texts()]
-check(names == ["Cloud", "Interface", "Software", "Tools", "Manage"], "the tablet's page is a header and five folders; fonts and templates are under Settings, Drawing pages: %s" % names)
-check(head() == ["Linked"] and page.get_by_role("button", name="Check link").count() == 0 and page.get_by_role("button", name="Read the tablet now").count() == 1, "the link is a state, Linked, with a small button to read the tablet now")
+check(page.locator("button.ob-nav").count() == 0 and page.locator("[data-need]").count() == 0 and page.locator(".tablet-head").get_by_role("button", name="Read the tablet now").count() == 1
+      and page.get_by_role("button", name="Check link").count() == 0, "a current link needs nothing; the head has a small button to read the tablet now")
 shot("tablet")
 # what happened: the server's own record of the link, newest first under a day; Show older reads the page before the
 # oldest shown, with its `at` as `before`
@@ -565,6 +649,10 @@ page.set_viewport_size({"width": 375, "height": 812})
 page.wait_for_timeout(300)
 tab_edge = page.evaluate("() => Math.max(...[...document.querySelectorAll('.tablet-tabs a')].map((a) => a.getBoundingClientRect().right))")
 check(tab_edge <= 375, "at 375 px the five tabs fit the screen: the last ends at %s px" % tab_edge)
+page.set_viewport_size({"width": 320, "height": 700})
+page.wait_for_timeout(300)
+tab_edge_320 = page.evaluate("() => Math.max(...[...document.querySelectorAll('.tablet-tabs a')].map((a) => a.getBoundingClientRect().right))")
+check(tab_edge_320 <= 320, "at 320 px, the smallest phones, the five tabs still fit: the last ends at %s px" % tab_edge_320)
 page.set_viewport_size({"width": 1280, "height": 800})
 # in a list every state sits in one column at the right edge and every row's buttons end at one line left of it, on the
 # row's middle
@@ -606,8 +694,6 @@ page.wait_for_timeout(800)
 check(page.locator("dialog[open]").count() == 0 and health_asks == ["POST", "POST"] and page.locator("#tools-link").count() == 1 and page.url.endswith("/tools"),
       "a health fix goes to the row that asks for it, and runs nothing: %s" % page.url)
 page.unroute("**/ui/api/tablets/*/health")
-front()
-page.locator("button.ob-nav", has_text="Cloud").wait_for(timeout=15000)
 tab = folder("Tools")
 check(tmarks("Restart its app") == ["Running"] and tmarks("Run without mods") == ["Mods: running"] and "xovi 0.3.3" in tab.inner_text() and tmarks("Mods stopped loading") == ["Matches"] and "Built for 3.29.1.0." in tab.inner_text() and "qt-resource-rebuilder 19.0.1." in tab.inner_text(),
       "When something is off says the app and the mods run and their index matches the tablet's software")
@@ -1302,7 +1388,7 @@ check(tmarks("Run without mods") == ["Mods: not running"] and tmarks("Mods stopp
       "mods not running, an index built for other software and the mod installer set up on other software are said, in yellow and red")
 check(tab.locator(".k-notice", has_text="is away").count() == 1, "a tablet that does not answer: the Tools tab says it is away")
 front()
-check(head() == ["Not reachable"] and page.locator(".tablet-page .state-row").first.locator(".mark.unknown").count() == 1, "a tablet that does not answer is Not reachable, in grey")
+check(page.locator(".tablet-page .state-row").count() == 0 and page.locator("[data-need]").count() == 0, "a tablet that does not answer has no header card and nothing of the link to fix on its Overview")
 # Forget this tablet, for one that does not answer: a dangerous press-only action whose dialog says nothing is sent,
 # what stays on the tablet and what to do if it comes back; Unpair it too is its own tick, ticked each time, with what
 # leaving it unticked allows next to it
@@ -1338,18 +1424,23 @@ page.unroute("**/ui/api/tablets/*/forget")
 front()
 mine["system"].pop("hashtabos")
 mine["system"]["hashtab"] = "no"
-# another host key answered: the page says so and offers only the deliberate Forget this tablet
+# another host key answered: the page says so and offers only the deliberate Forget its key, named apart from Manage's
+# Forget this tablet
 mine["reach"] = "changed"
 page.reload()
-page.locator(".tablet-page .state-row").first.get_by_role("button", name="Forget this tablet").wait_for(timeout=15000)
-check(head() == ["Host key changed"] and page.locator(".tablet-page .state-row").first.get_by_role("button", name="Link again").count() == 0, "a changed host key is said in red, with Forget this tablet and no Link again")
+need_key = page.locator("[data-need=key-changed]")
+need_key.get_by_role("button", name="Forget its key").wait_for(timeout=15000)
+check(need_key.get_by_role("button").all_inner_texts() == ["Forget its key"] and page.get_by_role("button", name="Link again").count() == 0 and page.locator(".tablet-head").get_by_role("button", name="Read the tablet now").count() == 0,
+      "a changed host key is a Needs you item with Forget its key only: no Link again and no read")
 mine["reach"] = "relink"
 page.reload()
-page.locator(".tablet-page .state-row").first.get_by_role("button", name="Link again").wait_for(timeout=15000)
+relink_need = page.locator("[data-need=relink]")
+relink_need.get_by_role("button", name="Link again").wait_for(timeout=15000)
+check(page.locator(".tablet-overview .k-row", has_text="Another device answers at its address").count() == 1, "a reset tablet's Link again is one Needs you item, never two")
 # Link again uses the link's own key, never the password; link software too old for that gets the command once
 relinks = []
 page.route("**/relink", lambda r: (relinks.append(r.request.post_data), r.fulfill(status=400, content_type="application/json", body=json.dumps({"error": "the link on the tablet is older than this server: link it again", "reach": "relink"}))))
-page.locator(".tablet-page .state-row").first.get_by_role("button", name="Link again").click()
+relink_need.get_by_role("button", name="Link again").click()
 again = page.locator("dialog[open]")
 again.locator(".link-ways").wait_for(timeout=10000)
 check(len(relinks) == 1 and not relinks[0] and "command" not in again.inner_text().lower(),
@@ -1357,9 +1448,12 @@ check(len(relinks) == 1 and not relinks[0] and "command" not in again.inner_text
 again.get_by_role("button", name="Cancel").click()
 page.unroute("**/relink")
 page.route("**/relink", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(dict(mine, reach="ok"))))
-page.locator(".tablet-page .state-row").first.get_by_role("button", name="Link again").click()
+relink_need.get_by_role("button", name="Link again").click()
 page.get_by_text("Linked, software 3.29.1.0").wait_for(timeout=10000)
 check(page.locator("dialog[open]").count() == 0, "Link again over the key needs no dialog at all")
+# Link again also stays in Manage
+manage = folder("Manage")
+check(managerow("Link again").get_by_role("button", name="Link again").count() == 1, "Manage keeps Link again beside Unlink")
 page.unroute("**/relink")
 folder("Tools")
 check(tmarks("Mods stopped loading") == ["Missing"] and TOOLS_ROW("Mods stopped loading").locator(".k-dot.bad").count() == 1, "no index for the mods is Missing, in red")

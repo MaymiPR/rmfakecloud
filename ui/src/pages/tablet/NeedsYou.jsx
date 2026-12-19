@@ -30,7 +30,8 @@ function fromLink(device, link) {
   return out;
 }
 
-export default function NeedsYou({ device, link, admin, sync, onGo }) {
+// `own`: items the page adds, each { id, title, why, button }; `onRelink` presses Link again for the server's item.
+export default function NeedsYou({ device, link, admin, sync, onGo, own = [], onRelink }) {
   const id = device.id;
   const [items, setItems] = useState(null);
   const [backups, setBackups] = useState(null);
@@ -55,6 +56,7 @@ export default function NeedsYou({ device, link, admin, sync, onGo }) {
 
   const fix = (n) => {
     const f = n.fix || {};
+    if (f.action === "relink" && onRelink) return <button type="button" className="btn small" onClick={onRelink}>{f.label}</button>;
     if (f.href && sitePath(f.href)) return <Link className="btn small" to={f.href}>{f.label}</Link>;
     if (f.action && Object.hasOwn(FIX_PLACE, f.action)) return <button type="button" className="btn small" onClick={() => onGo(FIX_PLACE[f.action])}>{f.label}</button>;
     return null;
@@ -75,11 +77,12 @@ export default function NeedsYou({ device, link, admin, sync, onGo }) {
 
   return (
     <div className="tablet-overview">
-      {items && items.length > 0 && (
+      {(own.length > 0 || (items && items.length > 0)) && (
         <>
           <Label>Needs you</Label>
           <Group>
-            {items.map((n) => (
+            {own.map((n) => <Row key={n.id} icon="alert" title={n.title} sub={n.why} keep data-need={n.id}>{n.button}</Row>)}
+            {(items || []).filter((n) => !own.some((o) => o.id === n.kind)).map((n) => (
               <Row key={n.id} icon="alert" title={n.title} sub={n.why} keep>{fix(n)}</Row>
             ))}
           </Group>
