@@ -2553,69 +2553,12 @@ h1 .ig-dot {
   font-size: 1rem;
 }
 
-/* the package manager: its search box, Update all, and an action's plan */
+/* the search box of the drawing pages, a link-like name, and a mod's README (the Mods tab's own rules are in
+   pages/tablet/mods.css) */
 .mods-search {
   width: 100%;
   max-width: 360px;
   margin: 0 0 12px;
-}
-.mods-all {
-  margin: 0 0 12px;
-}
-.mods-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 0 0 12px;
-}
-.mods-filters .chip {
-  font: inherit;
-  font-size: 0.875rem;
-  padding: 4px 10px;
-  border: 1px solid var(--rule);
-  border-radius: 999px;
-  background: var(--paper);
-  color: var(--ink);
-  cursor: pointer;
-}
-.mods-filters .chip:hover {
-  background: var(--hover);
-}
-.mods-filters .chip.on {
-  background: var(--pen);
-  border-color: var(--pen);
-  color: var(--on-pen);
-}
-.mods-filters .chip.on .muted {
-  color: inherit;
-  opacity: 0.8;
-}
-.mods-tools {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-  margin: 0 0 12px;
-  font-size: 0.875rem;
-}
-.mods-tools select {
-  margin-left: 6px;
-}
-.mods-tools .check {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-/* a package's preview: its facts, then a table of its versions */
-dialog.sheet.wide {
-  width: min(40rem, calc(100vw - 2rem));
-}
-.state-lead {
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-  flex: none;
-  min-width: 3.5rem;
 }
 .mods-open {
   font: inherit;
@@ -2630,16 +2573,6 @@ dialog.sheet.wide {
 .mods-open:hover,
 .mods-open:focus-visible {
   text-decoration: underline;
-}
-.mods-preview table {
-  width: 100%;
-  margin-bottom: 0.9rem;
-}
-.mods-preview th {
-  width: 10rem;
-  text-align: left;
-  font-weight: normal;
-  color: var(--ink-soft);
 }
 .mods-readme {
   max-height: 55vh;
@@ -2661,84 +2594,6 @@ dialog.sheet.wide {
 .mods-readme h4,
 .mods-readme h5 {
   margin: 1rem 0 0.4rem;
-}
-.mods-preview .tabs {
-  margin-bottom: 0.9rem;
-}
-.mods-preview .links {
-  display: flex;
-  gap: 1rem;
-}
-.mods-pick.remove {
-  accent-color: var(--danger);
-}
-.mods-queued {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.mods-queued span {
-  flex: 1;
-}
-.mods-star {
-  font: inherit;
-  font-size: 1.1rem;
-  line-height: 1;
-  padding: 4px 6px;
-  border: 0;
-  background: none;
-  color: var(--ink-soft);
-  cursor: pointer;
-}
-.mods-star.on {
-  color: var(--warn);
-}
-.mods-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin: 16px 0 6px;
-}
-.mods-section-head h3 {
-  margin: 0;
-  font-size: 1rem;
-}
-.mods-pick {
-  width: 20px;
-  height: 20px;
-  accent-color: var(--pen);
-}
-.mods-apply {
-  position: sticky;
-  bottom: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 12px;
-  padding: 10px 12px;
-  background: var(--paper);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius);
-  box-shadow: var(--sheet-shadow);
-}
-.mods-apply span {
-  flex: 1;
-}
-.mods-offer {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-  margin: 12px 0;
-}
-.mods-offer .muted {
-  display: block;
-}
-.mods-plan {
-  margin: 0 0 12px;
-  padding-left: 18px;
-}
-.mods-plan li {
-  margin: 4px 0;
 }
 
 /* The NAS dialog's last test: a dot, a word, and the reason. */
