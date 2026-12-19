@@ -6,11 +6,13 @@ export const PRESS_ONLY = ["unlink", "unpair", "putBack", "softwareInstall", "sl
 
 export const pressOnly = (spec) => PRESS_ONLY.includes(spec.kind);
 
-// What is wrong with a spec, or "" when nothing is. An action that restarts the tablet, is dangerous or runs only on
+// What is wrong with a spec, or "" when nothing is. A required tick (`requires`, its words) needs its dialog. An action that restarts the tablet, is dangerous or runs only on
 // a press must say what the tablet will do: there is no default line for it, least of all "No restart".
 export function specProblem(spec, confirm = true) {
   const careful = spec.restart || spec.danger || pressOnly(spec);
   if (careful && !(typeof spec.tablet === "string" && spec.tablet.trim())) return `"${spec.title || spec.kind}" restarts or is dangerous, so it must say what the tablet will do`;
+  if (spec.requires !== undefined && !(typeof spec.requires === "string" && spec.requires.trim())) return `"${spec.title || spec.kind}" has a required tick with no words`;
+  if (confirm === false && spec.requires) return `"${spec.title || spec.kind}" has a required tick, so it always asks first`;
   if (confirm === false && careful) return `"${spec.title || spec.kind}" restarts, is dangerous or runs only on a press, so it always asks first`;
   return "";
 }

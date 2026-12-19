@@ -142,6 +142,9 @@ textarea.k-input { height: auto; min-height: 80px; padding: 10px 12px; resize: v
 .k-setup-steps > li::after { content: ""; position: absolute; left: 14px; top: 30px; bottom: 4px; width: 1px; background: var(--c-line); }
 .k-setup-steps > li:last-child::after { display: none; }
 .k-setup-steps > li h3 { margin: 2px 0 var(--s-2); font-size: var(--fs-md); }
+/* A required tick in an action's dialog: its main button waits for it */
+.k-require { display: flex; align-items: flex-start; gap: var(--s-2); margin-top: var(--s-4); font-size: var(--fs-sm); cursor: pointer; }
+.k-require .k-check { margin-top: 2px; flex: none; }
 
 /* Split and pane: a list with its preview beside it; below 1100 px the pane is a sheet over the list */
 .k-split.has-pane { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: var(--s-5); align-items: start; }
