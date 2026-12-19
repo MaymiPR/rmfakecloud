@@ -201,7 +201,8 @@ page.context.grant_permissions(["clipboard-read", "clipboard-write"])
 page.get_by_role("button", name="Copy all").click()
 page.wait_for_selector("text=/Copied \\d+ lines/", timeout=15000)
 copied = page.evaluate("() => navigator.clipboard.readText()")
-check(copied.strip() == page.inner_text("pre").strip(), "Copy all puts the whole log on the clipboard")
+# the clipboard on Windows ends lines with \r\n
+check(copied.replace("\r\n", "\n").strip() == page.inner_text("pre").strip(), "Copy all puts the whole log on the clipboard")
 # over plain http at the server's address the browser has no clipboard API: Copy all still copies, the older way
 page.evaluate("() => { window.__copied = null; Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true }); document.execCommand = (c) => { window.__copied = c === 'copy' ? document.activeElement.value : null; return c === 'copy'; }; }")
 page.get_by_role("button", name="Copy all").click()

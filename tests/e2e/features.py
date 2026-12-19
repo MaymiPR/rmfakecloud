@@ -87,7 +87,8 @@ events = []
 
 
 def listen():
-    c = http.client.HTTPConnection(base.hostname, base.port, timeout=20)
+    # longer than the stream's keep-alive (20 seconds), so a slow stretch between events does not end the listening
+    c = http.client.HTTPConnection(base.hostname, base.port, timeout=60)
     c.request("GET", "/ui/api/events/stream", headers={"Authorization": "Bearer " + admin, "Accept": "text/event-stream"})
     r = c.getresponse()
     events.append(("content-type", r.getheader("content-type")))
