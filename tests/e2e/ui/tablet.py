@@ -371,6 +371,9 @@ page.get_by_text("Needs the USB web interface on").wait_for(timeout=15000)
 check(tmarks("rMPaprika app") == ["Not installed"] and TOOLS_ROW("rMPaprika app").locator(".k-dot.bad").count() == 0 and tbuttons("rMPaprika app") == ["Install"],
       "an extra not installed says so without a fault, with Install on its row")
 check(tbuttons("Convert") == ["Remove", "Update"], "Convert has its Remove and its Update on its row: %s" % tbuttons("Convert"))
+# the extras show their projects' own icons
+check(tab.locator(".k-row .ri.brand svg[data-brand=rmobsidian]").count() == 1 and tab.locator(".k-row .ri.brand svg[data-brand=rmpaprika]").count() == 1,
+      "Send to vault and the rmPaprika app show their projects' own icons")
 pieces_ran = []
 page.route("**/actions/install-*", lambda r: (pieces_ran.append(r.request.url.rsplit("/", 1)[1]), r.fulfill(status=200, content_type="application/json", body="{}")))
 TOOLS_ROW("2 updates for extras").get_by_role("button", name="Update all").click()
@@ -542,7 +545,7 @@ tab_edge = page.evaluate("() => Math.max(...[...document.querySelectorAll('.tabl
 check(tab_edge <= 375, "at 375 px the five tabs fit the screen: the last ends at %s px" % tab_edge)
 page.set_viewport_size({"width": 1280, "height": 800})
 # in a list every state sits in one column at the right edge and every row's buttons end at one line left of it, on the
-# row's middle; the extras show their projects' own icons
+# row's middle
 page.wait_for_timeout(300)
 lines = page.evaluate("""() => [...document.querySelectorAll('.tools-tab .k-group')].map((g) => {
   const at = (sel) => [...g.querySelectorAll(':scope > .k-row > ' + sel)].map((e) => e.getBoundingClientRect());
@@ -552,8 +555,6 @@ lines = page.evaluate("""() => [...document.querySelectorAll('.tools-tab .k-grou
 })""")
 check(all(len(g["st"]) <= 1 and len(g["x"]) <= 1 and g["off"] <= 2 for g in lines) and any(g["st"] for g in lines),
       "Tools' states line up at one right edge per list, its buttons at one line left of them, all centred: %s" % lines)
-check(page.locator(".tools-tab .k-row .ri.brand svg[data-brand=rmobsidian]").count() == 1 and page.locator(".tools-tab .k-row .ri.brand svg[data-brand=rmpaprika]").count() == 1,
-      "Send to vault and the rMPaprika app show their projects' own icons")
 # the health check: one press reads the tablet and changes nothing on it; a tablet busy with another action says so and
 # is not asked again by itself; each problem's fix opens the folder whose row asks for it, and runs nothing
 health_asks = []
