@@ -1259,6 +1259,7 @@ page.locator("dialog[open]").get_by_role("button", name="Forget").click()
 manage.get_by_text("Forgotten here").wait_for(timeout=15000)
 check(forgets[-1] == {"unpair": False} and "It still syncs if it comes back" in manage.inner_text(), "forgotten without the tick: it still syncs if it comes back: %s" % forgets)
 page.unroute("**/ui/api/tablets/*/forget")
+front()
 mine["system"].pop("hashtabos")
 mine["system"]["hashtab"] = "no"
 # another host key answered: the page says so and offers only the deliberate Forget this tablet
