@@ -12,6 +12,7 @@ import PieceRow from "../../ui/PieceRow";
 import { SLUG_OF, tabletPath } from "../../routes";
 import { folderMarks, linkMark, nameOf, SECTIONS, status, tabletView } from "./shared";
 import { LinkDialog } from "./AddTablet";
+import NeedsYou from "./NeedsYou";
 import { Backups } from "./Backups";
 import { Manage } from "./Manage";
 import { Software } from "./Software";
@@ -115,6 +116,8 @@ export default function TabletPage({ device, admin, link, section, onLinks, onCh
               )}
             </div>
           </div>
+          <NeedsYou device={device} link={link} admin={admin} sync={state}
+            onGo={(s) => (s === "mods" ? history.push(tabletPath(device.id, "mods")) : s ? go(s) : window.scrollTo(0, 0))} />
           <div className="ob-group tablet-page">
             <div className="ob-group-rows">
               {shown.map((s) => (
