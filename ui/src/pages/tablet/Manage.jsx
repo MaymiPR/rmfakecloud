@@ -7,9 +7,10 @@ import { tabletWork } from "../../ui/tabletBusy";
 import { Action } from "../../ui/action";
 import { Button, Facts, Fold, Group, Label, Row, What } from "../../ui/kit";
 
-// Forget's Unpair it too: whether the tick starts ticked each time its dialog opens. Unticked, a forgotten tablet keeps
-// a device token that works, so whoever has it can still read and change the account's documents; the dialog says so.
-const FORGET_UNPAIRS_FIRST = false;
+// Forget's Unpair it too: whether the tick starts ticked each time its dialog opens (the owner's choice: ticked).
+// Unticked, a forgotten tablet keeps a device token that works, so whoever has it can still read and change the
+// account's documents; the dialog says so next to the tick.
+const FORGET_UNPAIRS_FIRST = true;
 
 // The Manage tab, as docs/design/spec.html draws "This tablet": the name, its details folded (model, software, id,
 // address, the tablet's key), Over Tailscale, the other link keys, Unlink, Forget (for a tablet that does not answer)
@@ -21,7 +22,7 @@ export function Manage({ device, admin, link, busy, name, onLinks, onChanged, on
   const [renameFailed, setRenameFailed] = useState("");
   // Unlink takes the link away, and with it the row: the result line stays until the page is left
   const [unlinked, setUnlinked] = useState(null);
-  // Forget does the same, and its own tick, Unpair it too, is unticked each time its dialog opens
+  // Forget does the same, and its own tick, Unpair it too, starts as FORGET_UNPAIRS_FIRST each time its dialog opens
   const [forgotten, setForgotten] = useState(null);
   const [alsoUnpair, setAlsoUnpair] = useState(FORGET_UNPAIRS_FIRST);
   const rename = (n) => apiService.renameDevice(device.id, n)
@@ -103,7 +104,7 @@ export function Manage({ device, admin, link, busy, name, onLinks, onChanged, on
           <input type="checkbox" className="k-check" checked={alsoUnpair} onChange={(e) => setAlsoUnpair(e.target.checked)} />
           <span>Unpair it too: its sync with this cloud stops, and it shows as disconnected if it comes back</span>
         </label>
-        {!alsoUnpair && <What icon="alert" warn>Without this, whoever has the tablet can still read and change your documents here.</What>}
+        <What icon="alert" warn={!alsoUnpair}>Without this, whoever has the tablet can still read and change your documents here.</What>
         <p className="sheet-text muted">If it comes back: link it again from Add a tablet, then remove its old key under Other link keys. A factory reset takes this server's key and the patches off it.</p>
       </>
     ),

@@ -133,7 +133,8 @@ that changed, links from the start.
 
 **Forget this tablet** is for a linked tablet that does not answer: lost, sold or wiped. **Manage** shows it while
 the last read did not reach the tablet. `POST /ui/api/tablets/<device>/forget`, with `{"unpair": true}` when the
-dialog's **Unpair it too** is ticked, takes it off this server without sending it anything:
+dialog's **Unpair it too** is ticked (it starts ticked each time the dialog opens), takes it off this server without
+sending it anything:
 
 - **Who:** only the administrator whose tablet it is (the account the link belongs to); for another account the
   tablet is not found.
