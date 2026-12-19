@@ -84,7 +84,7 @@ async fn start(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::So
     }
     let nonce = cloud::new_nonce();
     let state = cloud::State {
-        uid: web.uid.clone(),
+        uid: web.uid,
         provider: kind.provider().into(),
         name: req.name.trim().to_string(),
         origin: origin.clone(),

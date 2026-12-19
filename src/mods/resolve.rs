@@ -201,7 +201,7 @@ impl<'a> World<'a> {
             return;
         }
         // held while its dependencies are added, so a loop ends
-        chosen.push((p, why.clone()));
+        chosen.push((p, why));
         let at = chosen.len() - 1;
         for d in p.depends.iter().filter(|d| !d.not && !system_name(&d.name)) {
             if chosen.iter().any(|(c, _)| Self::meets(c, d)) || self.installed_meeting(d).is_some() {
