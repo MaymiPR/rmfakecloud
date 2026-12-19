@@ -28,7 +28,7 @@ trash. The reMarkable's normal sync carries both changes to the cloud afterwards
 ## With an Obsidian vault
 
 Some documents are the server's to convert: a note sent from the vault, whose convert changes the note itself, and a
-document the server converted before and keeps the other form of. With rMObsidian's menu patch set up, the
+document the server converted before and keeps the other form of. With rmObsidian's menu patch set up, the
 **Convert** entry asks the server which documents those are (`GET /obsidian/api/converts`), sends them to the
 server as before, and gives the others to the program. The program keeps the list it was told last, so with no
 Wi-Fi the last list counts; a note sent since then is the one case to convert with Wi-Fi on. A server from before
@@ -70,4 +70,4 @@ only when none of them is wanted back.
 | **Converted; the replaced documents stay in My files** | the selection changed while the convert ran, so nothing was moved to the trash | move the replaced documents to the trash by hand |
 
 `journalctl -u rm-convert` on the reMarkable shows one line for each document, and how long a convert took.
-With rMObsidian's menu patch installed too, a convert goes to the server when the program does not answer.
+With rmObsidian's menu patch installed too, a convert goes to the server when the program does not answer.

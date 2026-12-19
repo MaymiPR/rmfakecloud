@@ -373,8 +373,8 @@ check("Link a tablet in Devices" in page.inner_text(".page"), "with no linked ta
 fold = page.locator("details.k-fold", has_text="Without a linked tablet")
 check(fold.get_attribute("open") is not None, "with no linked tablet and no key yet, the way by hand is open")
 check([h.strip() for h in fold.locator(".k-setup-steps > li > h3").all_inner_texts()] == ["Download the app", "Download config.qml", "Copy both to the tablet", "Open it"], "the app is put on by hand in four steps")
-app = fold.get_by_role("link", name="Download rMPaprika")
-check("/MaymiPR/rMPaprika/releases/download/" in app.get_attribute("href") and app.get_attribute("href").endswith("-remarkable.zip"), "the app is offered from the release this server is made for")
+app = fold.get_by_role("link", name="Download rmPaprika")
+check("/MaymiPR/rmPaprika/releases/download/" in app.get_attribute("href") and app.get_attribute("href").endswith("-remarkable.zip"), "the app is offered from the release this server is made for")
 with page.expect_download() as saved:
     fold.get_by_role("button", name="Download config.qml").click()
 qml = open(saved.value.path(), encoding="utf-8").read()

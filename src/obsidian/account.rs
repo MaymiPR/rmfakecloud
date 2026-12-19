@@ -1,5 +1,5 @@
 //! The reMarkable side: the user's documents as this server stores them, read and changed in place. This is what
-//! rMObsidian did through rmapi and its rmpatch helper; here no client is needed, and the tablets are told to sync
+//! rmObsidian did through rmapi and its rmpatch helper; here no client is needed, and the tablets are told to sync
 //! after every change.
 
 pub use rmconvert::doc::{next_idx, next_idx_n, notebook_content, page_order, pdf_pages};
@@ -236,7 +236,7 @@ impl Account {
         Ok(serde_json::from_slice(c)?)
     }
 
-    /// Replaces or adds files inside one document (keeping its id), the way rMObsidian's rmpatch did.
+    /// Replaces or adds files inside one document (keeping its id), the way rmObsidian's rmpatch did.
     pub fn put_files(&mut self, id: &str, files: &[(String, Vec<u8>)]) -> Result<()> {
         self.change_files(id, files, &[])
     }

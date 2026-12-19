@@ -1,8 +1,8 @@
 # Contributing to rmfakecloud-rs
 
 How to build, test, change and release. The repository follows the layout, naming and document rules of the
-maintainer's other repositories, described in rMObsidian's
-[STANDARDS.md](https://github.com/MaymiPR/rMObsidian/blob/main/STANDARDS.md); the differences are at the end.
+maintainer's other repositories, described in rmObsidian's
+[STANDARDS.md](https://github.com/MaymiPR/rmObsidian/blob/main/STANDARDS.md); the differences are at the end.
 [CLAUDE.md](CLAUDE.md) is the short form for a session.
 
 ## The one rule
@@ -44,7 +44,7 @@ A change to what the server does comes with a test. A change to the web ui comes
 
 ## Security fixes
 
-The same flow serves all six repositories of the project (this one, rmapi-rs, rMObsidian, rMPaprika,
+The same flow serves all six repositories of the project (this one, rmapi-rs, rmObsidian, rmPaprika,
 rmfakecloud-proxy-rs and xovi-tripletap-rs):
 
 1. A report arrives through **Report a vulnerability**. Answer within 7 days and open a draft security advisory for

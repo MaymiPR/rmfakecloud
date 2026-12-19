@@ -1,7 +1,7 @@
 # Obsidian
 
 The server keeps a reMarkable and an [Obsidian](https://obsidian.md/) vault in step, the way
-[rMObsidian](https://github.com/MaymiPR/rmobsidian) does, without a server of its own:
+[rmObsidian](https://github.com/MaymiPR/rmobsidian) does, without a server of its own:
 
 - **Notes to the reMarkable.** The notes of the vault folders you choose arrive on the reMarkable as PDFs the size of
   its screen, in its folder **Obsidian**, with the same folders below it. An edit in Obsidian redraws the PDF.
@@ -172,7 +172,7 @@ While the note is a notebook, its **Handwriting** section shows those pages as t
 a PDF page, and a page file the server cannot read as strokes, do not go into the notebook: they stay on the PDF
 and return with it.
 
-The reMarkable folders **Obsidian** and **Kitchen** (rMPaprika's recipes) are never brought into the vault. A notebook
+The reMarkable folders **Obsidian** and **Kitchen** (rmPaprika's recipes) are never brought into the vault. A notebook
 whose note starts with the front matter `remarkable: frozen` is left as it is.
 
 ## Notes as PDFs
@@ -216,7 +216,7 @@ for the PDF.
 
 ### The switch in the reMarkable's menu
 
-rMObsidian's patch for reMarkable software 3.29.1 (it needs [xovi](https://github.com/asivery/xovi) with
+rmObsidian's patch for reMarkable software 3.29.1 (it needs [xovi](https://github.com/asivery/xovi) with
 qt-resource-rebuilder) adds **Convert to notebook** and **Convert to PDF** under **More** for a held document, with
 **Send to vault as PDF** and **Send to vault as PNG**; **Archive to server** is this server's Home cloud patch's, which
 the menu entry needs (**Tablet**, its **Tools** tab, **Link to this server**, **Home cloud patches**). It asks this server, at your address
@@ -232,7 +232,7 @@ linked tablet, the same fold puts them on by hand:
 1. In the Obsidian settings, open **Menu entries on the tablet** and choose **Download the files**. Two files
    arrive: `config.qml`, which holds this server's address, a token made for it and the vault address its
    **Send to vault as PDF** and **Send to vault as PNG** send to; and `rmobsidian-3.29.qmd`, the menu entry itself.
-   The entry is fetched from rMObsidian's repository at the commit this server is made for, so the two cannot drift
+   The entry is fetched from rmObsidian's repository at the commit this server is made for, so the two cannot drift
    apart; the step names that commit and links the file.
 2. Give the reMarkable's address (`10.11.99.1` over the USB cable), open a terminal in the folder the two files are
    in, and run the commands shown. They use [ssh](https://man.openbsd.org/ssh) and [scp](https://man.openbsd.org/scp)
@@ -302,11 +302,11 @@ everything** does not hold these switches, as they are not kept in step with the
 A document can go to this server's archive (the web app's **Archive**, where **Restore** brings it back), off the
 reMarkable:
 
-- in Obsidian with the rMObsidian plugin, **Archive on the server** in a note's right-click menu or the command
+- in Obsidian with the rmObsidian plugin, **Archive on the server** in a note's right-click menu or the command
   palette, for a sent note or a note made from a notebook;
 - on the reMarkable, **Archive to server** under **More**, for the held document or every selected one: it is
   this server's Home cloud patch's ([below](#the-home-cloud-panel-on-the-remarkable)), and asks this server at
-  `/api/v1/archive` with the tablet's token. A menu entry of rMObsidian's from before has its own, which asks at
+  `/api/v1/archive` with the tablet's token. A menu entry of rmObsidian's from before has its own, which asks at
   `/obsidian/api/archive` with the switch's token; the Home cloud patch then hides its own.
 
 The note it came from or went to stays in the vault and no longer syncs; it is listed under **Kept for you**, **No longer
@@ -329,7 +329,7 @@ token of the Home cloud patch, or the switch's token, as `Authorization: Bearer 
 Two ways put what the reMarkable draws itself into the vault, under `Inbox/reMarkable/`, with no setup on this
 page. A file of the same name already there is never written over: the new one gets a number.
 
-- **Send to vault:** rMObsidian's **Send to vault as PDF** and **Send to vault as PNG** under **More**
+- **Send to vault:** rmObsidian's **Send to vault as PDF** and **Send to vault as PNG** under **More**
   ([the switch in the reMarkable's menu](#the-switch-in-the-remarkables-menu)).
 - **Send by email:** on the reMarkable, **Share**, **Send by email** to the vault address, `obsidian@vault.invalid`
   unless the server sets another ([CONFIGURATION.md](../CONFIGURATION.md#sending-to-the-obsidian-vault)). The PDF,
@@ -380,7 +380,7 @@ server** under **More** for held documents. It needs no Obsidian piece on the ta
 
 The page and **Archive to server** read the address and the tablet's token from
 `/home/root/.config/homecloud/config.qml`, which the [tablet link](../remarkable/tablet-link.md) writes with the
-patches; a tablet set up before reads rMObsidian's `config.qml` instead. Without either the panel keeps the
+patches; a tablet set up before reads rmObsidian's `config.qml` instead. Without either the panel keeps the
 reMarkable's own description. **Obsidian sync** shows only when the server answers with the account's Obsidian
 state, which only an account with a linked vault has. **Paprika sync** shows only for an account that also has
 Paprika connected; the server says only which state it is in, never anything of the Paprika account.
@@ -420,9 +420,9 @@ obsidian (alice) [menu 3f9a1c]: answered: document 0f3a9c1e-... is switched to n
 The lines hold the names of notes, documents and folders. They never hold a token, the address called after a sync,
 the vault's keys or what a note says. `LOGLEVEL=error` leaves them out.
 
-## Moving from the rMObsidian Server
+## Moving from the rmObsidian Server
 
-The rMObsidian Server and this integration must not run at the same time on one vault: stop the rMObsidian Server
+The rmObsidian Server and this integration must not run at the same time on one vault: stop the rmObsidian Server
 before you connect the vault here. Its state is not brought over: this integration keeps its own from the first
 sync. The tablet patch keeps working with a token made here.
 

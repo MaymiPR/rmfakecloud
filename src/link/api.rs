@@ -256,7 +256,7 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
         "current": i.dispatcher >= CURRENT_DISPATCHER,
         // xovi-tripletap's version on the tablet, or empty
         "tripletap": i.tripletap,
-        // rMObsidian's menu entry and rMPaprika's app on the tablet: a version, "another version", or empty
+        // rmObsidian's menu entry and rmPaprika's app on the tablet: a version, "another version", or empty
         "obsidian": i.obsidian,
         "paprika": i.paprika,
         // what the tablet's system is doing, read at the last check
@@ -1343,7 +1343,7 @@ pub async fn run_action(app: &S, device: &str, action: &str, ask: &Ask) -> Resul
         templates: crate::pages::templates_dir(),
         fonts: crate::pages::fonts_dir().to_path_buf(),
         upstream: ask.upstream.clone(),
-        // the cloud patches' config.qml: the address the tablet's menu entries reach this server at, as rMObsidian's
+        // the cloud patches' config.qml: the address the tablet's menu entries reach this server at, as rmObsidian's
         cloud_url: app.cfg.storage_url.clone(),
         uid: ask.uid.clone(),
         replace: ask.replace,
@@ -1392,8 +1392,8 @@ pub async fn run_action(app: &S, device: &str, action: &str, ask: &Ask) -> Resul
                 Action::InstallConverter => format!("done: rm-convert {}", result["converter"].as_str().unwrap_or("")),
                 Action::RemoveConverter => "done: rm-convert removed".to_string(),
                 Action::InstallTripletap => format!("done: triple-tap {}", super::tripletap::VERSION),
-                Action::InstallObsidian => format!("done: rMObsidian's menu entry {}", result["obsidian"].as_str().unwrap_or("")),
-                Action::InstallPaprika => format!("done: rMPaprika {}", result["paprika"].as_str().unwrap_or("")),
+                Action::InstallObsidian => format!("done: rmObsidian's menu entry {}", result["obsidian"].as_str().unwrap_or("")),
+                Action::InstallPaprika => format!("done: rmPaprika {}", result["paprika"].as_str().unwrap_or("")),
                 Action::RepairConfig => format!("done: {}'s config.qml written again with a new token, the interface restarted", result["client"].as_str().unwrap_or("")),
                 Action::UpdatesOff | Action::UpdatesOn => format!("done: automatic updates {}, the update service {}", result["autoupdate"].as_str().unwrap_or(""), result["engine"].as_str().unwrap_or("")),
                 Action::StockStart => "done: the interface runs without the mods".to_string(),

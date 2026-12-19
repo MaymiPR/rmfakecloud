@@ -1387,7 +1387,7 @@ async fn the_integrations_clients_are_installed_with_a_new_token_kept_once_the_t
     let cloud = Input { cloud_url: "https://cloud.example.com".into(), uid: "admin".into(), ..Input::default() };
     links.run(DEVICE, Action::InstallPatches, &cloud).await.unwrap();
     state.lock().unwrap().clients.clear();
-    // rMObsidian's menu entry and config.qml, the icons it no longer uses removed, then a restart through xovi's start
+    // rmObsidian's menu entry and config.qml, the icons it no longer uses removed, then a restart through xovi's start
     let done = links.run(DEVICE, Action::InstallObsidian, &input).await.unwrap();
     assert_eq!((done["obsidian"].as_str(), done["mods"].as_bool()), (Some("25641b3d"), Some(true)));
     {
@@ -1410,7 +1410,7 @@ async fn the_integrations_clients_are_installed_with_a_new_token_kept_once_the_t
     let reinstall = Input { replace: true, ..input.clone() };
     links.run(DEVICE, Action::InstallObsidian, &reinstall).await.unwrap();
     state.lock().unwrap().hand.clear();
-    // rMPaprika before 3.29.1: the app for AppLoad, the sidebar entry and config.qml
+    // rmPaprika before 3.29.1: the app for AppLoad, the sidebar entry and config.qml
     state.lock().unwrap().version = Some("3.29.0.85".into());
     let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
     assert_eq!((done["appload"].as_bool(), done["sidebar"].as_bool(), done["paprika"].as_str()), (Some(true), Some(true), Some(crate::tablet::RMPAPRIKA_VERSION)));
@@ -1903,13 +1903,13 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!(keys, ["homecloud", "pairing", "rmobsidian", "rmpaprika", "sidebar", "installer", "tripletap", "converter", "proxyrs", "tripletaprs", "keepawake"], "{said}");
     let rmobsidian = super::proxy::sha256(entry);
     assert!(pieces.contains(&("homecloud", "none")) && pieces.contains(&("rmobsidian", rmobsidian.as_str())) && pieces.contains(&("rmpaprika", "none")), "{said}");
-    // the icons rMObsidian's entry no longer uses go, and nothing else can be removed
+    // the icons rmObsidian's entry no longer uses go, and nothing else can be removed
     std::fs::create_dir_all(at("home/root/.config/rmobsidian")).unwrap();
     std::fs::write(at("home/root/.config/rmobsidian/archive-cloud.svg"), "old").unwrap();
     assert_eq!(run("client-remove rmobsidian/archive-cloud.svg", "").1, "homecloud-link removed rmobsidian/archive-cloud.svg");
     assert!(!at("home/root/.config/rmobsidian/archive-cloud.svg").exists());
     assert_eq!(run("client-remove rmobsidian/archive-server.svg", "").0, Some(0), "one that is not there is no error");
-    // rMPaprika's AppLoad copy is moved aside into the backup folder, the one before it replaced; none is no error
+    // rmPaprika's AppLoad copy is moved aside into the backup folder, the one before it replaced; none is no error
     std::fs::create_dir_all(at("home/root/xovi/exthome/appload/rmpaprika")).unwrap();
     std::fs::write(at("home/root/xovi/exthome/appload/rmpaprika/manifest.json"), "new").unwrap();
     std::fs::create_dir_all(at("home/root/.homecloud/backup/appload-rmpaprika")).unwrap();

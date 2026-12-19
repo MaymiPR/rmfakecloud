@@ -286,15 +286,15 @@ the tablet**; a page whose user has no linked tablet says to link one in **Setti
 
 | Action | What it does |
 |---|---|
-| **Send to vault** (Obsidian, **Menu entries on the tablet**) | Writes [rMObsidian](https://github.com/MaymiPR/rMObsidian)'s menu entry at its pinned commit into `/home/root/xovi/exthome/qt-resource-rebuilder/rmobsidian-3.29.qmd`, and its `config.qml` (this server's address and a new token) into `/home/root/.config/rmobsidian/`, removes the two icons its older version used there, then restarts the interface through xovi's start. It needs this server's Home cloud patch, whose **Archive to server** it leaves to it: without it the action asks for **Install patches** first |
-| **rMPaprika app** (Paprika, **The app on the reMarkable**) | Writes [rMPaprika](https://github.com/MaymiPR/rMPaprika)'s sidebar entry when its release has one, its app from its pinned release into `/home/root/xovi/exthome/appload/rmpaprika/` where AppLoad is installed, and its `config.qml` with a new token into `/home/root/.config/rmpaprika/`, then restarts the interface through xovi's start. From software 3.29.1 on, where the sidebar entry opens the app, the AppLoad copy is not written, and one already there is moved into `/home/root/.homecloud/backup/appload-rmpaprika/` (dispatcher 58), so the tablet shows the app once |
+| **Send to vault** (Obsidian, **Menu entries on the tablet**) | Writes [rmObsidian](https://github.com/MaymiPR/rmObsidian)'s menu entry at its pinned commit into `/home/root/xovi/exthome/qt-resource-rebuilder/rmobsidian-3.29.qmd`, and its `config.qml` (this server's address and a new token) into `/home/root/.config/rmobsidian/`, removes the two icons its older version used there, then restarts the interface through xovi's start. It needs this server's Home cloud patch, whose **Archive to server** it leaves to it: without it the action asks for **Install patches** first |
+| **rmPaprika app** (Paprika, **The app on the reMarkable**) | Writes [rmPaprika](https://github.com/MaymiPR/rmPaprika)'s sidebar entry when its release has one, its app from its pinned release into `/home/root/xovi/exthome/appload/rmpaprika/` where AppLoad is installed, and its `config.qml` with a new token into `/home/root/.config/rmpaprika/`, then restarts the interface through xovi's start. From software 3.29.1 on, where the sidebar entry opens the app, the AppLoad copy is not written, and one already there is moved into `/home/root/.homecloud/backup/appload-rmpaprika/` (dispatcher 58), so the tablet shows the app once |
 
 Their files are downloaded when they are installed, from the owner's own repositories at the pins in
 [`src/link/clients.rs`](../../src/link/clients.rs), and checked against their sha256; the dispatcher keeps each one
 only at its one place under `/home/root/`. The new token works once the tablet has its `config.qml`, and the one
 before stops working then.
 
-Every read also checks each client's `config.qml` (the Home cloud page's, **Send to vault**'s and the **rMPaprika
+Every read also checks each client's `config.qml` (the Home cloud page's, **Send to vault**'s and the **rmPaprika
 app**'s): the tablet says the address in it and the sha256 of its token, never the token, and the server compares them
 with the token it keeps. The row then says **Connected** in green, or **Token refused** (or **Old address**) in red
 with **Repair**. **Repair** writes that `config.qml` again with a new token, restarts the interface so the client
@@ -303,7 +303,7 @@ refused** when the client's requests were refused three times in ten minutes. A 
 Paprika page refuses the tablet's file at once, so its row asks for **Repair**; **Disconnect** keeps the token's
 sha256, so connecting again does not. An installed client keeps a quiet **Reinstall**.
 
-Each piece the link installs (the patches, the cloud proxy, triple-tap, **Send to vault**, the **rMPaprika app** and
+Each piece the link installs (the patches, the cloud proxy, triple-tap, **Send to vault**, the **rmPaprika app** and
 the link's software itself) has one row, which every read and every action bring up to date. The server compares
 the sha256 of the piece's main file on the tablet (triple-tap's version, the dispatcher's number) with its own pin:
 
@@ -334,7 +334,7 @@ While an update waits, a small dot marks the tablet's row in **Devices and apps*
 
 The link goes by the tablet's software version, not its model. The **Software** row says **Tested** on the versions
 the interface patches were built and checked on (3.29 today) and **Not tested** on any other. Only the pieces that
-change the interface depend on it: **Install patches**, **Pair**, **Send to vault**, the rMPaprika app and
+change the interface depend on it: **Install patches**, **Pair**, **Send to vault**, the rmPaprika app and
 **Convert**. On software they were not tested on, they wait with no button, and the server refuses them. The cloud
 proxy, templates, fonts, triple-tap, the system read and the updates switch run on any version.
 
@@ -366,10 +366,10 @@ says **Update**, and **Update** links the tablet again, which updates its dispat
 ## Extras
 
 **Extras from this server** (on **Tools**) lists the pieces this server puts on the tablet itself, by the names the
-Connections pages give them: **Triple-tap**, **Send to vault** (Obsidian), the **rMPaprika app** and **Convert**. Each
+Connections pages give them: **Triple-tap**, **Send to vault** (Obsidian), the **rmPaprika app** and **Convert**. Each
 row has its state and its own button: **Install** when it is not there (grey, no fault), **Update** when this server
 pins a newer one, **Reinstall** when it was changed on the tablet, **Repair** when its token is refused (Send to vault
-and the rMPaprika app; it writes the token again and restarts the interface) and **Remove** where the link can take
+and the rmPaprika app; it writes the token again and restarts the interface) and **Remove** where the link can take
 it off (Convert). Each asks first, as each restarts the interface. A piece that needs a Vellum package the tablet does
 not have (xovi, qt-resource-rebuilder, AppLoad) is refused with the reason; the package manager installs Vellum's
 packages and lists nothing of this server's.
@@ -794,7 +794,7 @@ a fix. It looks at:
 - the patches (changed on the tablet, an update, software they were not tested on), the cloud proxy (changed, an
   update, or the system files rmfakecloud-proxy-rs repairs itself), and the software changed since they were set up;
 - each client's settings: a token this server refuses, or another address;
-- each extra the link installs (triple-tap, rMObsidian, rMPaprika, rm-convert): changed or with an update; a Rust
+- each extra the link installs (triple-tap, rmObsidian, rmPaprika, rm-convert): changed or with an update; a Rust
   tool in a piece's place is left to its own repair;
 - the interface and the mods: stopped, running without the mods, or a hash table missing or built for other software.
 
