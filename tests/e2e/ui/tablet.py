@@ -45,7 +45,7 @@ check(first_row.locator(".k-status").count() == 1 and first_row.locator(".k-chev
 check(page.get_by_role("button", name="Unpair").count() == 0 and page.get_by_role("button", name="Link").count() == 0, "the list itself has no actions")
 check(page.locator("[title]").count() == 0, "no browser tooltips on Devices")
 labels = [t.strip() for t in page.locator(".devices-page .k-label").all_inner_texts()]
-check("Apps" in labels and page.locator(".device-row", has_text="desktop").count() == 1, "an app is listed under Apps: %s" % labels)
+check("APPS" in [l.upper() for l in labels] and page.locator(".device-row", has_text="desktop").count() == 1, "an app is listed under Apps: %s" % labels)
 check(page.locator(".device-row", has_text="desktop").locator(".k-status", has_text="Connected").locator(".k-dot.ok").count() == 1, "a device that synced just now is Connected, in green")
 shot("devices")
 page.locator(".device-row", has_text="desktop").click()
@@ -452,7 +452,9 @@ check(any("before=2026-01-01T12%3A00%3A49Z" in q for q in older_asks) and happen
       and "2020" in happened.locator(".k-tl li.day").last.inner_text(),
       "Show older asks for the events before the oldest shown, labels their day with its year, and goes once none are left: %s" % older_asks)
 page.unroute("**/ui/api/tablets/*/events*")
-page.reload()
+# the health check is under Tools, not on the Overview
+check(page.locator(".tablet-overview .tablet-health").count() == 0, "the Overview does not repeat the health check")
+folder("Tools")
 page.locator(".tablet-health").wait_for(timeout=15000)
 # the health check: one press reads the tablet and changes nothing on it; a tablet busy with another action says so and
 # is not asked again by itself; each problem's fix opens the folder whose row asks for it, and runs nothing
@@ -479,10 +481,11 @@ health.get_by_role("button", name="Check now").click()
 health.get_by_role("button", name="Reconnect").wait_for(timeout=10000)
 check(health.locator(".k-row").count() == 3 and health.get_by_role("button").count() == 2, "the health check lists each problem, with a button only where there is a fix")
 health.get_by_role("button", name="Reconnect").click()
-page.wait_for_url("**/cloud", timeout=15000)
-check(page.locator("dialog[open]").count() == 0 and health_asks == ["POST", "POST"], "a health fix opens the folder that asks for it, and runs nothing")
+page.wait_for_timeout(800)
+check(page.locator("dialog[open]").count() == 0 and health_asks == ["POST", "POST"] and page.locator("#tools-link").count() == 1 and page.url.endswith("/tools"),
+      "a health fix goes to the row that asks for it, and runs nothing: %s" % page.url)
 page.unroute("**/ui/api/tablets/*/health")
-page.go_back()
+front()
 page.locator("button.ob-nav", has_text="Cloud").wait_for(timeout=15000)
 tab = folder("Tools")
 check(tmarks("Restart its app") == ["Running"] and tmarks("Run without mods") == ["Mods: running"] and "xovi 0.3.3" in tab.inner_text() and tmarks("Mods stopped loading") == ["Matches"] and "Built for 3.29.1.0." in tab.inner_text() and "qt-resource-rebuilder 19.0.1." in tab.inner_text(),
