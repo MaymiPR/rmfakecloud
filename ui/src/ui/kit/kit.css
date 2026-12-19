@@ -253,3 +253,5 @@ textarea.k-input { height: auto; min-height: 80px; padding: 10px 12px; resize: v
 .k-foldg-head .k-chev { transform: rotate(90deg); transition: transform var(--t-med) var(--ease); }
 .k-foldg.open > .k-foldg-head .k-chev { transform: rotate(-90deg); }
 .k-foldg-rows > * + * { border-top: 1px solid var(--c-line); }
+/* the one section gap before Folds, after whatever stands above it (the health check on Tools) */
+* + .k-folds { margin-top: var(--s-6); }
