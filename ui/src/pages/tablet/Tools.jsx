@@ -74,9 +74,13 @@ function CheckSoftware({ device, now, onClose }) {
   );
 }
 
+// The link actions the server's queue runs (docs/usage/tablet-queue.md), as their press sends them
+const QUEUED = new Set(["restart", "install-tripletap", "install-obsidian", "install-paprika", "install-converter", "remove-converter",
+  "repair-config", "rebuild-hashtable", "sleep-screen-reset", "vellum-reenable", "vellum-uninstall", "vellum-uninstall-all"]);
+
 // One piece this server puts on the tablet (the patches, an extra): its state, and the one action that state needs.
 // `run(replace, anyway)` installs it; `remove` takes it off; `repair` writes its config.qml again.
-function Piece({ icon, title, piece, desc, extra, name, busy, current, config, untested, tried, optional, run, remove, repair, removeDoes }) {
+function Piece({ icon, title, piece, desc, extra, name, busy, current, config, untested, tried, optional, run, remove, repair, removeDoes, device, queueAs, removeAs, client }) {
   const cfg = piece?.state === "current" || piece?.state === "changed" ? CONFIG[config?.state] : null;
   const broken = cfg && cfg[0] === "bad";
   const [tone, word] = broken ? cfg : piece?.state === "current" && cfg ? cfg : optional && piece?.state === "none" ? ["unknown", "Not installed"] : pieceMark(piece);
@@ -90,15 +94,18 @@ function Piece({ icon, title, piece, desc, extra, name, busy, current, config, u
   const anyway = !!untested && piece?.state !== "current";
   const label = anyway ? `${verb} anyway` : verb;
   const replace = piece?.state === "changed" || piece?.state === "current";
+  // what the server's queue runs for a press, when the tablet can not take it now: the press's own action and args,
+  // never Install anyway, which the queue does not run
+  const waitOn = (action, args) => (device && QUEUED.has(action) ? { device, action, args } : undefined);
   return (
     <Row icon={icon} title={title} sub={[line, triedText(tried), extra].filter(Boolean).join(" ")} meta={<Mark tone={tone}>{word}</Mark>}>
       {remove && piece && piece.state !== "none" && (
-        <Action spec={{ title: `Remove ${title}?`, does: removeDoes || "Takes its files off the tablet.", tablet: restarts(name), restart: true, danger: true, go: "Remove", steps: [`Removing ${title}`], run: remove, done: `${title} removed` }}>
+        <Action spec={{ title: `Remove ${title}?`, does: removeDoes || "Takes its files off the tablet.", tablet: restarts(name), restart: true, danger: true, go: "Remove", steps: [`Removing ${title}`], run: remove, done: `${title} removed`, waitOn: waitOn(removeAs, {}) }}>
           {(press) => <Button small variant="quiet" disabled={busy} onClick={press}>Remove</Button>}
         </Action>
       )}
       {broken && repair && (
-        <Action spec={{ title: `Repair ${title}?`, does: "Writes its settings again with a new token.", tablet: restarts(name), restart: true, go: "Repair", steps: [`Repairing ${title}`], run: repair, done: `${title} repaired` }}>
+        <Action spec={{ title: `Repair ${title}?`, does: "Writes its settings again with a new token.", tablet: restarts(name), restart: true, go: "Repair", steps: [`Repairing ${title}`], run: repair, done: `${title} repaired`, waitOn: client ? waitOn("repair-config", { client }) : undefined }}>
           {(press) => <Button small disabled={busy} onClick={press}>Repair</Button>}
         </Action>
       )}
@@ -108,6 +115,7 @@ function Piece({ icon, title, piece, desc, extra, name, busy, current, config, u
           does: anyway ? ANYWAY_TEXT(untested) : piece?.state === "changed" ? "Replaces what was changed on the tablet." : "Writes its files on the tablet.",
           tablet: restarts(name), restart: true, go: label, steps: [`${verb === "Update" ? "Updating" : "Installing"} ${title}`],
           run: () => run(replace, anyway), done: `${title} ${verb === "Update" ? "updated" : "installed"}`,
+          waitOn: anyway ? undefined : waitOn(queueAs, replace ? { replace: true } : {}),
         }}>
           {(press) => <Button small variant={piece?.state === "current" ? "quiet" : undefined} disabled={busy} onClick={press}>{label}</Button>}
         </Action>
@@ -260,7 +268,7 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
             <Piece key={p.field} icon={{ tripletap: "power", obsidian: "vault", paprika: "recipe", converter: "refresh" }[p.field]} title={p.name} name={name} busy={busy}
               piece={piece} desc={p.desc} extra={extra} optional config={p.client ? configs[p.client] : undefined}
               untested={untried && link.anyway ? link.version : undefined} tried={link.tries?.[p.field]}
-              repair={current && p.client ? repair(p.client) : undefined}
+              repair={current && p.client ? repair(p.client) : undefined} device={id} client={p.client} queueAs={p.action} removeAs={p.remove}
               remove={current && p.remove ? () => then(act(id, p.remove).then(() => ({}))) : undefined}
               run={current && !piece?.tool && !(untried && !link.anyway) ? installPiece(p) : undefined} />
           );
@@ -284,7 +292,7 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
         )}
         {current && (
           <Row icon="sleep" title="Sleep screen" sub="Your own picture while it sleeps.">
-            <Action spec={{ title: "Use its own sleep screen?", does: "Your picture goes; the tablet's own comes back.", tablet: restarts(name), restart: true, go: "Use its own", run: () => then(act(id, "sleep-screen-reset").then(() => ({ done: "Its own sleep screen again" }))) }}>
+            <Action spec={{ title: "Use its own sleep screen?", does: "Your picture goes; the tablet's own comes back.", tablet: restarts(name), restart: true, go: "Use its own", run: () => then(act(id, "sleep-screen-reset").then(() => ({ done: "Its own sleep screen again" }))), waitOn: { device: id, action: "sleep-screen-reset", args: {} } }}>
               {(press) => <Button small variant="quiet" disabled={busy} onClick={press}>Use its own</Button>}
             </Action>
             <Action spec={{ title: "Use this sleep screen?", does: sleepFile ? `${sleepFile.name} shows while it sleeps.` : "", tablet: restarts(name), restart: true, go: "Use it", run: () => then(tabletWork(apiService.setSleepScreen(id, sleepFile)).then(() => ({ done: "Sleep screen set" }))) }}>
@@ -318,7 +326,7 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
           <Group>
             {ui && (
               <Row title="Restart its app" sub={ui.word === "Stopped" ? "Its app is stopped: restart it to bring it back." : "The first thing to try. About 20 seconds."} meta={<Mark tone={ui.tone}>{ui.word}</Mark>}>
-                <Action spec={{ title: `Restart ${name}'s app?`, does: "Its app starts again, with the mods.", tablet: "The screen goes blank for about 20 seconds.", restart: true, go: "Restart", run: () => then(act(id, "restart").then(() => ({ done: "Its app restarted" }))) }}>
+                <Action spec={{ title: `Restart ${name}'s app?`, does: "Its app starts again, with the mods.", tablet: "The screen goes blank for about 20 seconds.", restart: true, go: "Restart", run: () => then(act(id, "restart").then(() => ({ done: "Its app restarted" }))), waitOn: { device: id, action: "restart", args: {} } }}>
                   {(press) => <Button small disabled={busy} onClick={press}>Restart</Button>}
                 </Action>
               </Row>
@@ -334,14 +342,14 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
             )}
             {table && (
               <Row title="Mods stopped loading" sub={`Rebuild their index. ${table.desc}`.trim()} meta={<Mark tone={table.tone}>{table.word}</Mark>}>
-                <Action spec={{ title: "Rebuild the mods' index?", does: "The patches find the app's files through it.", tablet: `${name} asks for its passcode: type it there. Then it restarts its app.`, restart: true, go: "Rebuild", run: tool("rebuild-hashtable", "Index rebuilt") }}>
+                <Action spec={{ title: "Rebuild the mods' index?", does: "The patches find the app's files through it.", tablet: `${name} asks for its passcode: type it there. Then it restarts its app.`, restart: true, go: "Rebuild", run: tool("rebuild-hashtable", "Index rebuilt"), waitOn: { device: id, action: "rebuild-hashtable", args: {} } }}>
                   {(press) => <Button small variant={table.tone === "good" ? "quiet" : undefined} disabled={busy} onClick={press}>Rebuild</Button>}
                 </Action>
               </Row>
             )}
             {vellum && (
               <Row title="After a software update" sub="Sets up the mods' system files again.">
-                <Action spec={{ title: "Set up the mods' system files again?", does: "Puts back what the mods keep outside your files, such as Tailscale.", tablet: "No restart. Under a minute.", go: "Set up again", run: tool("vellum-reenable", "Mods' system files") }}>
+                <Action spec={{ title: "Set up the mods' system files again?", does: "Puts back what the mods keep outside your files, such as Tailscale.", tablet: "No restart. Under a minute.", go: "Set up again", run: tool("vellum-reenable", "Mods' system files"), waitOn: { device: id, action: "vellum-reenable", args: {} } }}>
                   {(press) => <Button small disabled={busy} onClick={press}>Set up again</Button>}
                 </Action>
               </Row>
@@ -366,6 +374,8 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
                   tablet: removeMods ? restarts(name) : "No restart.", restart: removeMods, danger: true, go: removeMods ? "Remove Vellum and its mods" : "Remove Vellum",
                   extra: <label className="tools-also"><Check checked={removeMods} onChange={setRemoveMods} label="Remove the mods too" /> Remove the mods too</label>,
                   run: tool(removeMods ? "vellum-uninstall-all" : "vellum-uninstall", removeMods ? "Vellum and its mods removed" : "Vellum removed", true),
+                  // queued as the tick says when the dialog's button is pressed; the kit names it as confirmed
+                  waitOn: { device: id, action: removeMods ? "vellum-uninstall-all" : "vellum-uninstall", args: {} },
                 }}>
                   {(press) => <Button small variant="quiet" disabled={busy} onClick={() => { setRemoveMods(false); press(); }}>Remove</Button>}
                 </Action>

@@ -343,6 +343,11 @@ mine["pieces"] = original
 # each extra's settings on the tablet, checked against the token the server keeps: Repair is on that extra's own row,
 # offered only when its token is refused
 mine["configs"] = {"homecloud": {"state": "ok"}, "rmobsidian": {"state": "ok"}, "rmpaprika": {"state": "refused"}}
+# from here on the tablet can take a change now, unless a step says otherwise: an action that the server's queue could
+# run then runs on the press, as these steps test (the real server finds no tablet to ask)
+def ready_now():
+    page.route("**/ui/api/tablets/*/readiness", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"reachable": True, "lastSeen": None, "battery": None, "restarts": {"count": 0, "windowMin": 10, "nextOkAt": None}, "busy": None, "goodTime": True, "reason": "Now is a good time."})))
+ready_now()
 mine["pieces"].update({"obsidian": {"state": "current", "installed": "1a2b3c4d", "pinned": "1a2b3c4d"}, "paprika": {"state": "current", "installed": "0.4.0", "pinned": "0.4.0"}})
 tab = folder("Tools")
 page.get_by_text("The tablet's token no longer works.").wait_for(timeout=15000)
@@ -427,6 +432,7 @@ for extra, mood, words in ready_cases:
     check(hint_line.get_attribute("data-mood") == mood and all(w in said for w in words) and hint_line.get_attribute("title") == {**ready_base, **extra}["reason"],
           "the tablet's head says whether now is a good time (%s): %s" % (mood, said))
     page.unroute("**/ui/api/tablets/*/readiness")
+    ready_now()
 page.reload()
 mine.update({"version": "3.29.1.0", "fits": True, "tested": True, "anyway": False, "templatesStale": False, "templatesFetched": True})
 mine.pop("tries")
@@ -557,6 +563,44 @@ tab = folder("Tools")
 check(tmarks("Restart its app") == ["Running"] and tmarks("Run without mods") == ["Mods: running"] and "xovi 0.3.3" in tab.inner_text() and tmarks("Mods stopped loading") == ["Matches"] and "Built for 3.29.1.0." in tab.inner_text() and "qt-resource-rebuilder 19.0.1." in tab.inner_text(),
       "When something is off says the app and the mods run and their index matches the tablet's software")
 check("AppLoad" not in tab.inner_text(), "what the tablet does not have is not shown")
+# a tablet that can not take an action now: Restart's dialog says why and queues exactly the restart on the server,
+# confirmed by its dialog, with Cancel after; the mod installer's removal queues what its tick says
+waits = []
+def answer_queue(r):
+    waits.append((r.request.method, r.request.url.split("/ui/api/tablets/")[1], r.request.post_data_json if r.request.method == "POST" else None))
+    r.fulfill(status=200, content_type="application/json", body=json.dumps({"id": "q1"} if r.request.method == "POST" else {}))
+page.route("**/ui/api/tablets/*/readiness", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({**ready_base, "reachable": False, "goodTime": False, "reason": "Not now: the tablet is asleep or off the network. Wake it, then try again."})))
+page.route("**/ui/api/tablets/*/queue**", answer_queue)
+page.reload()
+tab = folder("Tools")
+TOOLS_ROW("Restart its app").get_by_role("button", name="Restart").click()
+asked = page.locator("dialog[open]")
+asked.get_by_role("button", name="Run when it is back").click()
+TOOLS_ROW("Restart its app").get_by_role("button", name="Cancel").wait_for(timeout=10000)
+check(waits[:1] == [("POST", device + "/queue", {"action": "restart", "args": {"confirmed": "restart"}, "when": "back"})],
+      "with the tablet away, Restart's dialog queues exactly the restart, confirmed by the dialog: %s" % waits)
+TOOLS_ROW("Restart its app").get_by_role("button", name="Cancel").click()
+page.wait_for_timeout(500)
+check(waits[-1][:2] == ("DELETE", device + "/queue/q1"), "Cancel takes the waiting restart off: %s" % waits[-1:])
+TOOLS_ROW("Mod installer").get_by_role("button", name="Remove").click()
+page.locator("dialog[open]").get_by_role("button", name="Run when it is back").click()
+TOOLS_ROW("Mod installer").get_by_role("button", name="Cancel").wait_for(timeout=10000)
+check(waits[-1] == ("POST", device + "/queue", {"action": "vellum-uninstall", "args": {"confirmed": "vellum-uninstall"}, "when": "back"}),
+      "unticked, the mod installer's removal queues Vellum only: %s" % waits[-1:])
+TOOLS_ROW("Mod installer").get_by_role("button", name="Cancel").click()
+TOOLS_ROW("Mod installer").get_by_role("button", name="Remove").wait_for(timeout=10000)
+TOOLS_ROW("Mod installer").get_by_role("button", name="Remove").click()
+asked = page.locator("dialog[open]")
+asked.get_by_role("checkbox", name="Remove the mods too").click()
+asked.get_by_role("button", name="Run when it is back").click()
+page.wait_for_timeout(800)
+check(waits[-1] == ("POST", device + "/queue", {"action": "vellum-uninstall-all", "args": {"confirmed": "vellum-uninstall-all"}, "when": "back"}),
+      "ticked, it queues Vellum and its mods: %s" % waits[-1:])
+page.unroute("**/ui/api/tablets/*/queue**")
+page.unroute("**/ui/api/tablets/*/readiness")
+ready_now()
+page.reload()
+tab = folder("Tools")
 # Restart its app: asked first, since every start counts against the tablet's limit
 restarts = []
 page.route("**/actions/restart", lambda r: (restarts.append(r.request.method), r.fulfill(status=200, content_type="application/json", body='{"mods": true}')))
