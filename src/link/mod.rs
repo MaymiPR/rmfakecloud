@@ -2131,12 +2131,14 @@ impl Links {
     /// answers, and every later connection uses the key alone.
     #[cfg_attr(not(test), allow(dead_code))]
     pub async fn link_tailscale(&self, device: &str, address: &str) -> Result<LinkInfo, LinkError> {
-        self.link_tailscale_by(device, address, "", &|_| {}).await
+        self.link_tailscale_by(device, address, "", &|_| {}, &|| Ok(())).await
     }
 
     /// [`Links::link_tailscale`] made by an account: the link it makes is that account's.
     /// `seen` gets Tailscale's approval link as soon as Tailscale asks for one; the link then waits for the approval.
-    pub async fn link_tailscale_by(&self, device: &str, address: &str, uid: &str, seen: &(dyn Fn(String) + Send + Sync)) -> Result<LinkInfo, LinkError> {
+    /// `still` is asked once the login is let in, before anything is read or written: the approval may come minutes
+    /// after the press, so the tablet may no longer be the account's, or the account no longer an administrator.
+    pub async fn link_tailscale_by(&self, device: &str, address: &str, uid: &str, seen: &(dyn Fn(String) + Send + Sync), still: &(dyn Fn() -> Result<(), String> + Send + Sync)) -> Result<LinkInfo, LinkError> {
         let (host, port) = parse_address(address)?;
         // the tests' stand-ins answer on ports of their own
         if port != 22 && !cfg!(test) {
@@ -2177,6 +2179,7 @@ impl Links {
         })?;
         let ran = async {
             conn.none(seen).await?;
+            still().map_err(LinkError::Refused)?;
             // read-only, before anything is written as root: the node is a reMarkable
             let looked = conn.run(NODE_CHECK, b"").await?;
             if !remarkable_node(&looked.stdout) {

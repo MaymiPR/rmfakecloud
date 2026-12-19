@@ -5780,3 +5780,25 @@ async fn a_login_tailscale_holds_waits_for_the_approval() {
     let e = super::approved(async { false }, &banner, &|_| {}).await.unwrap_err();
     assert_eq!(e, LinkError::TailscaleApproval("https://login.tailscale.com/a/CHANGE_ME".into()));
 }
+
+/// A link over Tailscale asks, once its login is let in and before anything is read or written, whether the tablet is
+/// still the account's: when not, nothing is written.
+#[tokio::test]
+async fn a_link_over_tailscale_writes_nothing_once_the_tablet_is_no_longer_the_account_s() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let state = Arc::new(Mutex::new(State::default()));
+    let (tailscale, _) = tablet_on(host_key(9), "SSH-2.0-Tailscale", false, DISPATCHER_VERSION, state.clone()).await;
+    state.lock().unwrap().none = true;
+    let asked = Arc::new(Mutex::new(0));
+    let counted = asked.clone();
+    let still = move || {
+        *counted.lock().unwrap() += 1;
+        Err("the tablet is no longer one of this account's, so nothing was written".to_string())
+    };
+    let e = links.link_tailscale_by(DEVICE, &tailscale, "alice", &|_| {}, &still).await.unwrap_err();
+    assert_eq!(e, LinkError::Refused("the tablet is no longer one of this account's, so nothing was written".into()));
+    assert_eq!(*asked.lock().unwrap(), 1, "asked once, after the login");
+    assert!(state.lock().unwrap().ran.is_empty(), "nothing was read or written on the tablet");
+    assert!(links.info(DEVICE).is_none_or(|i| !i.linked), "and nothing is linked here");
+}
