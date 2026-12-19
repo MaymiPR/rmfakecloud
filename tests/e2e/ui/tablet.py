@@ -1374,11 +1374,13 @@ folder("Tools")
 page.wait_for_timeout(300)
 check(TOOLS_ROW("Reconnect").locator(".k-status").count() == 0 and TOOLS_ROW("Reconnect").locator("button.primary").count() == 0, "once nothing waits, Reconnect is a plain row again")
 page.unroute(re.compile(r".*/actions/(install-patches|reapply|restart|vellum-reenable)(\?.*)?$"))
+# leave the tablet's page before its stubs go: its page reads the tablet every 15 seconds
+page.goto(base + "/settings/devices")
+page.locator(".device-row").first.wait_for(timeout=15000)
 page.unroute("**/ui/api/tablets/*/check*")
 page.unroute("**/ui/api/tablets")
 # Add a tablet: a page of three steps. Nothing is made on the server until Add, which asks once and says what the
 # tablet will do, links with the key that answered, sets it up and waits for the one step left on the tablet
-page.get_by_role("link", name="Devices").first.click()
 added = []
 note_add = lambda r: added.append(r.url) if r.method == "POST" and r.url.endswith("/ui/api/tablets") else None
 page.on("request", note_add)
