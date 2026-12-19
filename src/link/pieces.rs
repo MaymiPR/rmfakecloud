@@ -4,7 +4,7 @@
 //! The dispatcher reads the tablet's side at Check link and after each action (`pieces`); the states are worked out
 //! when they are shown, so a server with newer pins shows the update without a new check.
 
-use super::{clients, proxy, tripletap, CURRENT_DISPATCHER};
+use super::{clients, keepawake, proxy, tripletap, CURRENT_DISPATCHER};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -37,7 +37,7 @@ pub fn rust_tool(installed: &BTreeMap<String, String>, piece: &str) -> Option<&'
 /// One piece on one tablet.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Piece {
-    /// "none", "current", "update" or "changed".
+    /// "none", "current", "update" or "changed"; "unavailable" for a piece this server has nothing to install of.
     pub state: &'static str,
     /// The version on the tablet, when it is one this server knows.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -148,6 +148,22 @@ pub fn states(installed: &BTreeMap<String, String>, dispatcher: u32) -> BTreeMap
     }
     // rm-convert: the program's sum against the one in this server's image; any other is an update, since only
     // this server's image ever installs it
+    // rmKeepAwake, by its own status line's version: unavailable where it has no build (rM1, rM2) or this server has no
+    // pinned release yet and it is not there; an update only to a newer pin; its repair as the line says it
+    if let Some(said) = get("keepawake") {
+        let pin = keepawake::VERSION;
+        let piece = match said {
+            "nobuild" => Piece::new("unavailable", "", pin),
+            "none" | "" if !keepawake::pinned() => Piece::new("unavailable", "", pin),
+            "none" | "" => Piece::new("none", "", pin),
+            v => {
+                let (version, repair) = v.strip_suffix("+repair").map_or((v, false), |v| (v, true));
+                let state = if keepawake::pinned() && keepawake::older(version, pin) { "update" } else { "current" };
+                Piece { repair, ..Piece::new(state, version, if keepawake::pinned() { pin } else { version }) }
+            }
+        };
+        out.insert("keepawake", piece);
+    }
     if let Some(sum) = get("converter") {
         match (sum, super::converter::sum()) {
             ("none", Some(ours)) => {
