@@ -470,7 +470,7 @@ def answer_plan(r):
     if r.request.method == "POST":
         return r.fulfill(status=202, content_type="application/json", body=json.dumps({"run": None}))
     run = None
-    if any(m == "POST" for m, _ in plan_asks):
+    if any(m == "POST" for m, _ in plan_asks) and not plan_run.get("lost"):
         last = "failed" if plan_run["fail"] else "done"
         run = {"planId": plan["id"], "ended": True, "steps": [["Back up the tablet", "done", "Backed up."], ["Update 1 package", "done", "Updated."],
                ["Update Patches", last, "the tablet does not answer" if plan_run["fail"] else "Updated."], [plan["steps"][3]["title"], "pressed", ""]]}
@@ -487,7 +487,7 @@ dialog = page.locator("dialog[open]")
 lines = dialog.locator(".k-plan li").evaluate_all("els => els.map(e => Array.from(e.children).map(c => c.textContent).join(' '))")
 check(lines == ["Back up The tablet's documents and settings, first", "Update appload 0.5 → 0.6", "Update Patches 1 → 2",
                 "Not here Install software 3.30.0.1 (512 MB): its own press on the Software tab"]
-      and "Restarts its app once at the end" in dialog.inner_text() and dialog.get_by_role("link", name="Software").count() == 1
+      and "Its app may stop and start again while Vellum works, and restarts once at the end" in dialog.inner_text() and dialog.get_by_role("link", name="Software").count() == 1
       and dialog.locator("input[type=checkbox]").count() == 0,
       "its dialog lists each step read-only, says the restart and leaves the software to its own tab: %s" % lines)
 dialog.get_by_role("button", name="Update everything").click()
@@ -503,6 +503,14 @@ page.locator("dialog[open]").get_by_role("button", name="Update everything").cli
 updates.locator(".k-result.failed").wait_for(timeout=15000)
 check("Update Patches: the tablet does not answer" in updates.inner_text() and updates.get_by_role("button", name="Try again").count() == 1,
       "a run that stopped says which step failed and why: %s" % updates.inner_text())
+# a run the server lost (it restarted mid-run) ends the wait and says so, instead of showing its step for good
+plan_asks.clear()
+plan_run["lost"] = True
+page.reload()
+updates.get_by_role("button", name="Update everything").click()
+page.locator("dialog[open]").get_by_role("button", name="Update everything").click()
+updates.locator(".k-result.failed").wait_for(timeout=45000)
+check("the server lost the run" in updates.inner_text(), "a run the server lost says so: %s" % updates.inner_text())
 page.unroute("**/ui/api/tablets/*/update-plan**")
 page.reload()
 page.locator(".tablet-health").wait_for(timeout=15000)

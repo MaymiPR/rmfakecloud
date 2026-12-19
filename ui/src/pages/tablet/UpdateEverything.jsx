@@ -15,6 +15,18 @@ export const readPlan = (device) => apiService.tabletLink("GET", plansOf(device)
 const runPlan = (device, id) => apiService.tabletLink("POST", `${plansOf(device)}/${encodeURIComponent(id)}/run`, undefined, true);
 
 const runs = (p) => p.steps.filter((s) => !s.ownPress);
+const POLL_MS = 2000;
+// how long without a run of this plan before the page says the server lost it
+const LOST_MS = 30000;
+
+// What the tablet will do, in the grey line. Vellum may stop the app while it works and start it again (a package's
+// hook), and a package that loads into the app needs a restart to load its change; an extra restarts the app once, at
+// the end of the run.
+export function tabletLine(packages, extras) {
+  if (packages && extras) return "Its app may stop and start again while Vellum works, and restarts once at the end · a few minutes";
+  if (packages) return "Its app may stop and start again while Vellum works: if a change does not show, restart it from Tools · a few minutes";
+  return "Restarts its app once at the end · a few minutes";
+}
 const versions = (from, to) => (from && to ? `${from} → ${to}` : to || "");
 
 // the plan as the kit's Plan, grouped in the order it runs: the backup, each package, each extra, then the software
@@ -71,14 +83,13 @@ export default function UpdateEverything({ device, name }) {
   }
   const steps = runs(plan);
   const extras = plan.steps.some((s) => s.kind === "extra");
+  const packages = plan.steps.some((s) => s.kind === "mods");
   const software = plan.steps.find((s) => s.kind === "software");
   const spec = {
     title: `Update everything on ${name}?`,
     does: "Backs it up first, then runs each step below in this order. It stops at the first step that fails.",
-    tablet: extras
-      ? "Restarts its app once at the end · a few minutes"
-      : "Its app keeps running: restart it from Tools afterwards to load the change · a few minutes",
-    restart: extras,
+    tablet: tabletLine(packages, extras),
+    restart: packages || extras,
     go: "Update everything",
     steps: steps.map((s) => s.title),
     extra: (
@@ -96,12 +107,21 @@ export default function UpdateEverything({ device, name }) {
         load(); // the plan changed or another run is on: show what the tablet has now
         throw e;
       }
-      // the run goes on on the server; its steps are read until it ends
+      // the run goes on on the server; its steps are read until it ends. The server keeps a run in memory only, so
+      // when no run of this plan is there for a while, the server lost it.
+      let missing = 0;
       for (;;) {
-        await new Promise((r) => setTimeout(r, 2000));
+        await new Promise((r) => setTimeout(r, POLL_MS));
         const r = await readPlan(id).catch(() => null);
         const run = r && r.run;
-        if (!run || run.planId !== plan.id) continue;
+        if (!run || run.planId !== plan.id) {
+          if (++missing * POLL_MS >= LOST_MS) {
+            load();
+            throw new Error("the server lost the run, as it restarted: look at the tablet before you update again");
+          }
+          continue;
+        }
+        missing = 0;
         const at = run.steps.findIndex(([, state]) => state === "running");
         if (at >= 0) report(steps.findIndex((s) => s.title === run.steps[at][0]));
         if (run.ended) {
