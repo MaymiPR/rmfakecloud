@@ -1403,13 +1403,13 @@ with sync_playwright() as p:
     slots.update({"pending": False, "next": 3, "install": "none", "job": None, "battery": {"percent": 39, "charging": False}, "heldBy": "a backup"})
     page.reload()
     slotrow("Waiting for the tablet").wait_for(timeout=15000)
-    check("A backup runs on this tablet now" in slotrow("Waiting for the tablet").inner_text() and slotrow("OS versions").get_by_role("button", name="From a file").is_disabled()
-          and "Battery 39%: plug in the charger, or wait until 50%, to install." in slotrow("OS versions").inner_text(),
-          "a held tablet is named, Install waits, and the battery is said: %s" % slotrow("OS versions").inner_text())
+    check("A backup runs on this tablet now" in slotrow("Waiting for the tablet").inner_text() and slotrow("Software versions").get_by_role("button", name="From a file").is_disabled()
+          and "Battery 39%: plug in the charger, or wait until 50%, to install." in slotrow("Software versions").inner_text(),
+          "a held tablet is named, Install waits, and the battery is said: %s" % slotrow("Software versions").inner_text())
     # a read holding it is not shown: Install waits for it by itself
     slots.update({"battery": {"percent": 76, "charging": True}, "heldBy": "a read of the slots"})
     page.reload()
-    slotrow("OS versions").get_by_text("Battery 76%, charging.").wait_for(timeout=15000)
+    slotrow("Software versions").get_by_text("Battery 76%, charging.").wait_for(timeout=15000)
     check(slotrow("Waiting for the tablet").count() == 0, "a read of the tablet is not shown as holding it")
     del slots["heldBy"], slots["battery"]
     # From a file: the same steps from the send on
