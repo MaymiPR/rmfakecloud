@@ -503,7 +503,7 @@ developer mode, and with the tablet's own host key. So the server's key and its 
 The server reaches the tablet there with its key and the pinned host key before it keeps the address, and from then
 on tries it whenever the tablet's own address does not answer. A Tailscale address is taken on port 2222 only.
 Until Tailscale is up, as on a slot whose Vellum packages wait for Re-enable, the unit waits for it without failing
-(dispatcher 73). `tailnet-ssh off` removes the hook and stops the unit, and the server forgets the address.
+(dispatcher 74). `tailnet-ssh off` removes the hook and stops the unit, and the server forgets the address.
 
 Over Tailscale has not yet run on a real tablet, only on a stand-in.
 
@@ -516,7 +516,7 @@ does not boot next asks to switch to it. Below them are reMarkable's versions fo
 press, and once a new slot waits, **Reboot** restarts the tablet as a press of its own. Nothing else restarts it.
 
 - `os-state` reads the software, the running slot, the slot the next restart boots, whether an installed update
-  waits (`swu_status`), an install's state, and the tablet's battery and whether it charges (dispatcher 73), which
+  waits (`swu_status`), an install's state, and the tablet's battery and whether it charges (dispatcher 74), which
   the OS tab shows next to Install.
 - `os-check N` checks the slot that is not running: `e2fsck -fn` and a read-only mount (`ro,noload`, so no journal
   is replayed) under `/run` that reads the version it holds. A slot that is mounted, or that `fuser` finds held,
@@ -673,6 +673,9 @@ of the web ui:
   every package's version are put back, checked against what was kept, and the interface starts without the mods
   (`ui=restored`, or `ui=down` when it does not settle either). A take back that fails says `back=failed`, and every
   next Vellum action tries it again first and runs nothing else while it fails.
+- An interface that ran without the mods before the action (a stock interface, or the first install of xovi's
+  extensions) and was not started again is judged alone: it only has to keep running, as what Vellum added loads at
+  its next start (dispatcher 73).
 - The unit does not reset the interface's start counter while it runs. It counts the starts of the last 10 minutes
   as the larger of two counts: those it notes in `/run/homecloud-link.starts` (its own, systemd's restarts while
   Vellum runs, a recipe's hook's, and the one start the link's other actions make after they reset the counter), and

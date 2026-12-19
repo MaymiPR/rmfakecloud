@@ -309,7 +309,7 @@ impl Links {
             "versions": known.iter().filter_map(|(s, how)| Some((s.clone(), how.split(' ').nth(1)?.to_string()))).collect::<std::collections::BTreeMap<_, _>>(),
             // what holds the tablet while this was read, in a few words: the page shows it instead of a refusal
             "heldBy": holder,
-            // the tablet's own battery, as an install and a restart into the other slot check it (dispatcher 73)
+            // the tablet's own battery, as an install and a restart into the other slot check it (dispatcher 74)
             "battery": f.get("battery").and_then(|b| b.split_once('/')).and_then(|(p, c)| Some(json!({"percent": p.parse::<u8>().ok()?, "charging": c == "1"}))),
             "job": self.jobs.lock().unwrap().get(device).filter(|j| j.kind == "os-install").cloned().map(|mut j| {
                 j.done = j.bytes.load(Ordering::Relaxed);
