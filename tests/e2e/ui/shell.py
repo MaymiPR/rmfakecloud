@@ -6,6 +6,12 @@
 page.goto(base + "/design")
 page.wait_for_selector("h1:has-text('Components')", timeout=15000)
 check(page.locator(".k-tile").count() == 4, "the component page shows the four tiles")
+# on a phone the shell's own rules stay on the shell: no class of the page around it reaches inside a kit row
+page.set_viewport_size({"width": 375, "height": 812})
+leaks = page.evaluate("""() => [...document.querySelectorAll('.k-row .main, .k-result .main, .k-notice .main')].map((e) => getComputedStyle(e))
+    .filter((c) => c.paddingBottom !== '0px' || c.overflowY !== 'visible').length""")
+check(leaks == 0 and page.locator(".k-row .main").count() > 0, "at 375 px no shell rule reaches inside the kit's rows: %d leak" % leaks)
+page.set_viewport_size({"width": 1280, "height": 800})
 # a list with its preview: the pane shows the chosen item's facts and plan; the selection bar shows only while
 # something is chosen, and Clear empties it
 split = page.locator("[data-split]")
