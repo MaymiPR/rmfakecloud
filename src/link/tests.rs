@@ -379,6 +379,7 @@ impl Tablet {
                     self.state.lock().unwrap().removed.push("rm-convert".into());
                     (0, "homecloud-link removed rm-convert\n".into(), String::new())
                 }
+                "facts" => (0, "homecloud-link facts battery=76/1 clock=1800000000 home-free=2048000 starts=2 clear-in=90\n".into(), String::new()),
                 "vellum-state" => (0, "homecloud-link vellum-state present=yes os=3.29.1.0 osver=3.29.1.0 arch=aarch64 machine=x reenable=ok\ninstalled demo 1.0.0-r1\n".into(), String::new()),
                 "vellum-log" => (0, "vellum says add demo\nhomecloud-link vellum-log running=no code=0\n".into(), String::new()),
                 c if c.starts_with("vellum-") => {
@@ -3623,7 +3624,7 @@ const ACTION_WORDS: &[(&str, u8, u8, &str)] = &[
     ("vellum-del", 1, 1, "demo"), ("vellum-upgrade", 1, 2, "demo"), ("vellum-log", 0, 0, ""), ("clients", 0, 0, ""), ("guard", 0, 0, ""),
     ("steady", 0, 0, ""), ("trial", 1, 1, "begin"), ("restart", 0, 0, ""), ("unlink", 0, 0, ""),
     ("stock", 0, 0, ""), ("hashtab-rebuild", 0, 0, ""), ("xovi-debug", 0, 0, ""), ("vellum-reenable", 0, 0, ""),
-    ("vellum-uninstall", 1, 1, "keep"), ("sleep-screen", 1, 1, "reset"), ("unpair", 0, 0, ""), ("keep-awake", 0, 0, ""),
+    ("vellum-uninstall", 1, 1, "keep"), ("sleep-screen", 1, 1, "reset"), ("unpair", 0, 0, ""), ("keep-awake", 0, 0, ""), ("facts", 0, 0, ""),
 ];
 
 /// Words no action takes: each must be refused before anything runs or changes.
@@ -5558,10 +5559,68 @@ fn a_changed_software_waits_for_the_owner_until_the_patches_and_proxy_are_set_up
 }
 
 #[tokio::test]
+async fn readiness_reads_the_tablet_quietly_and_says_what_holds_it() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    // held by another action: the holder is named, and the read runs beside it all the same
+    let ran = state.lock().unwrap().ran.len();
+    let held = links.hold_as(DEVICE, "a backup").unwrap();
+    assert_eq!(links.running(DEVICE).as_deref(), Some("a backup"));
+    let r = links.ready_kept(DEVICE).await;
+    drop(held);
+    // a read of the tablet is not what runs on it
+    let read = links.hold_as(DEVICE, "a read of the tablet").unwrap();
+    assert_eq!(links.running(DEVICE), None);
+    drop(read);
+    // the read: the tablet answers its status and facts only, which write nothing
+    assert_eq!((r.reach, r.battery, r.starts), ("ok", Some((76, true)), Some((2, 90))));
+    assert_eq!(r.facts.as_ref().and_then(|f| f.home_free_kb), Some(2_048_000));
+    assert!(r.next_ok_at().is_some(), "two starts in this boot's window: the next good time is said");
+    assert_eq!(state.lock().unwrap().ran.len(), ran, "nothing written on the tablet");
+    // kept a while: a second ask does not reach the tablet
+    let n = state.lock().unwrap().ran.len();
+    assert_eq!(links.ready_kept(DEVICE).await, r);
+    assert_eq!(state.lock().unwrap().ran.len(), n);
+    // a job that runs is named
+    links.jobs.lock().unwrap().insert(DEVICE.to_string(), super::backup::Job::new("backup"));
+    assert_eq!(links.running(DEVICE).as_deref(), Some("a backup"));
+}
+
+#[tokio::test]
 async fn a_read_that_hangs_is_let_go_within_its_limit() {
     let started = std::time::Instant::now();
     let said = super::read_within(DEVICE, "os-state", Duration::from_millis(200), std::future::pending::<Result<(), LinkError>>()).await;
     assert!(started.elapsed() < Duration::from_secs(2), "let go at its limit");
     assert!(matches!(said, Err(LinkError::Failed(e)) if e.starts_with("the tablet did not answer within")));
     assert_eq!(super::read_within(DEVICE, "os-state", Duration::from_millis(200), async { Ok(7) }).await, Ok(7));
+}
+
+/// `facts`: one line, beside anything and with no lock: the tablet's own battery, its clock, the room under /home/root
+/// and the interface's starts counted over this boot's journal only.
+#[test]
+fn facts_reads_one_line_and_counts_this_boot_s_starts() {
+    if std::process::Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
+        eprintln!("no sh here: skipped");
+        return;
+    }
+    let t = VellumTablet::new();
+    t.script("bin/df", "echo 'Filesystem 1K-blocks Used Available Use% Mounted on'\necho '/dev/root 30000000 1000000 2048000 4% /home'");
+    let (code, said, log) = t.run("facts");
+    assert_eq!(code, Some(0), "{log}");
+    let line = said.lines().last().unwrap();
+    assert!(line.starts_with("homecloud-link facts battery=") && line.contains(" home-free=2048000 starts=0 clear-in=0"), "{line}");
+    let f = super::readiness::facts_line(&said).unwrap();
+    assert!(f.clock.is_some_and(|c| c > 1_700_000_000), "{line}");
+    assert!(log.contains("journalctl") && log.lines().filter(|l| l.starts_with("journalctl")).all(|l| l.contains(" -b ")), "this boot only: {log}");
+    assert!(!log.contains("systemctl stop") && !t.at("run/homecloud-link.lock").exists(), "no lock, nothing stopped: {log}");
+    // two starts in the window: the count and when the next one is let through
+    std::fs::write(t.at("journal"), "Started\nStarted\n").unwrap();
+    let f = super::readiness::facts_line(&t.run("facts").1).unwrap();
+    assert_eq!(f.starts.map(|s| s.0), Some(2));
+    assert!(f.starts.is_some_and(|s| s.1 >= 1));
+    // only the one word
+    assert_eq!(t.run("facts more").0, Some(2));
 }
