@@ -398,6 +398,25 @@ mine["tries"] = {"patches": {"version": "3.30.0.1", "worked": True}}
 mine["pieces"]["patches"] = {"state": "current", "installed": "66f8b58b", "pinned": "66f8b58b"}
 page.reload()
 page.get_by_text("Worked on this tablet on 3.30.0.1.").wait_for(timeout=15000)
+# safe to do now: the line under the name says it in short, with the server's sentence on hover, for each answer
+ready_base = {"reachable": True, "lastSeen": None, "battery": None, "restarts": {"count": 0, "windowMin": 10, "nextOkAt": None}, "busy": None, "goodTime": True, "reason": "Now is a good time: the tablet answers and nothing else runs on it."}
+ready_cases = [
+    ({"battery": {"percent": 82, "charging": False}}, "ok", ["A good time for changes", "battery 82%"]),
+    ({"busy": {"what": "a backup"}, "goodTime": False, "reason": "Not now: a backup runs on the tablet. Changes wait until it ends."}, "busy", ["A backup runs", "changes wait until it ends"]),
+    ({"reachable": False, "goodTime": False, "reason": "Not now: the tablet is asleep or off the network. Wake it, then try again."}, "away", ["Asleep or away", "changes wait until it is back"]),
+    ({"restarts": {"count": 3, "windowMin": 10, "nextOkAt": "2030-01-01T14:32:00Z"}, "goodTime": False, "reason": "Not now for anything that restarts the interface: it was started 3 times in the last 10 minutes. It is free again in 4 minutes."}, "warn", ["Restarted 3 times in 10 minutes", "restarts wait until"]),
+]
+for extra, mood, words in ready_cases:
+    ready_body = json.dumps({**ready_base, **extra})
+    page.route("**/ui/api/tablets/*/readiness", lambda r: r.fulfill(status=200, content_type="application/json", body=ready_body))
+    page.reload()
+    hint_line = page.locator(".tablet-hint")
+    hint_line.wait_for(timeout=15000)
+    said = hint_line.inner_text()
+    check(hint_line.get_attribute("data-mood") == mood and all(w in said for w in words) and hint_line.get_attribute("title") == {**ready_base, **extra}["reason"],
+          "the tablet's head says whether now is a good time (%s): %s" % (mood, said))
+    page.unroute("**/ui/api/tablets/*/readiness")
+page.reload()
 mine.update({"version": "3.29.1.0", "fits": True, "tested": True, "anyway": False, "templatesStale": False, "templatesFetched": True})
 mine.pop("tries")
 # the tablet's system, read by Check link, shown read only but for its buttons
