@@ -2,6 +2,8 @@
 
 mod device;
 mod features;
+// Forget this tablet unpairs as Unpair does, without telling the tablet
+pub(crate) use features::unpair_here;
 mod oauth;
 pub(crate) mod ui;
 

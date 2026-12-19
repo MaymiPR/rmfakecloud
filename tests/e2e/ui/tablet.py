@@ -1201,6 +1201,7 @@ focused = page.evaluate("() => document.activeElement.innerText.trim()")
 page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
 check("Syncing goes on" in asked and "this server's key comes off the tablet" in asked and unlinks == [], "Unlink asks first, saying what the tablet will do, and Cancel unlinks nothing: %s" % asked)
 check(focused == "Cancel", "Unlink is dangerous: its dialog opens with Cancel focused, so Enter runs nothing: %s" % focused)
+check(managerow("Forget this tablet").count() == 0, "a tablet that answers has no Forget: Unlink and Unpair reach it")
 page.unroute("**/ui/api/tablets/*")
 # Manage at 375 px: nothing runs off the side
 page.set_viewport_size({"width": 375, "height": 800})
@@ -1229,6 +1230,35 @@ check(tmarks("Run without mods") == ["Mods: not running"] and tmarks("Mods stopp
 check(tab.locator(".k-notice", has_text="is away").count() == 1, "a tablet that does not answer: the Tools tab says it is away")
 front()
 check(head() == ["Not reachable"] and page.locator(".tablet-page .state-row").first.locator(".mark.unknown").count() == 1, "a tablet that does not answer is Not reachable, in grey")
+# Forget this tablet, for one that does not answer: a dangerous press-only action whose dialog says nothing is sent,
+# what stays on the tablet and what to do if it comes back; Unpair it too is its own tick, unticked each time
+forgets = []
+answers = {"status": 409, "body": {"error": "the tablet answers now, so it is not forgotten: Unlink and Unpair take this server's key and its pairing off the tablet itself", "reach": "error"}}
+page.route("**/ui/api/tablets/*/forget", lambda r: (forgets.append(r.request.post_data_json), r.fulfill(status=answers["status"], content_type="application/json", body=json.dumps(answers["body"]))))
+manage = folder("Manage")
+managerow("Forget this tablet").get_by_role("button", name="Forget").click()
+forgetting = page.locator("dialog[open]")
+asked = forgetting.inner_text()
+page.wait_for_function("() => document.activeElement && document.activeElement.closest('dialog[open]')", timeout=5000)
+focused = page.evaluate("() => document.activeElement.innerText.trim()")
+check(focused == "Cancel", "Forget is dangerous: its dialog opens with Cancel focused: %s" % focused)
+check("Nothing is sent to the tablet" in asked and "keeps this server's key and the cloud patches" in asked and "If it comes back" in asked and "backups and its timeline stay" in asked,
+      "Forget says nothing is sent, what the tablet keeps, what stays here and what to do if it comes back: %s" % asked)
+check(not forgetting.locator("input[type=checkbox]").is_checked(), "Unpair it too starts unticked")
+forgetting.get_by_role("button", name="Cancel").click()
+check(forgets == [], "Cancel forgets nothing")
+managerow("Forget this tablet").get_by_role("button", name="Forget").click()
+page.locator("dialog[open] input[type=checkbox]").check()
+page.locator("dialog[open]").get_by_role("button", name="Forget").click()
+manage.get_by_text("Could not forget it: the tablet answers now").wait_for(timeout=15000)
+check(forgets == [{"unpair": True}], "Forget sends the Unpair tick, and a tablet that answers is refused: %s" % forgets)
+answers.update(status=200, body={"forgotten": True, "unpaired": False, "queuedDropped": 0})
+manage.get_by_role("button", name="Try again").click()
+check(not page.locator("dialog[open] input[type=checkbox]").is_checked(), "Try again asks for the Unpair tick again")
+page.locator("dialog[open]").get_by_role("button", name="Forget").click()
+manage.get_by_text("Forgotten here").wait_for(timeout=15000)
+check(forgets[-1] == {"unpair": False} and "It still syncs if it comes back" in manage.inner_text(), "forgotten without the tick: it still syncs if it comes back: %s" % forgets)
+page.unroute("**/ui/api/tablets/*/forget")
 mine["system"].pop("hashtabos")
 mine["system"]["hashtab"] = "no"
 # another host key answered: the page says so and offers only the deliberate Forget this tablet
