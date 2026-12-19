@@ -15,26 +15,9 @@ import TabletFiles from "../../ui/TabletFiles";
 import { tabletWork } from "../../ui/tabletBusy";
 import { Action } from "../../ui/action";
 import { ANYWAY_TEXT, pieceMark, triedText } from "../../ui/PieceRow";
-import Icon from "../../ui/Icon";
-import { Button, Check, Group, LinkButton, Notice, Row, Status } from "../../ui/kit";
+import { Button, Check, Folds, Group, LinkButton, Notice, Row, Status } from "../../ui/kit";
 import { CONFIG, interfaceRows, misfit, rustTool, tabletView } from "./shared";
 import "./tools.css";
-
-// One group of Tools as a folder that opens in place, one open at a time. Closed, it says in one line what is in it
-// and whether it needs the person. Its rows stay mounted while it is closed, so a dialog or a read keeps its state.
-function Folder({ id, icon, title, line, needs, open, onToggle, children }) {
-  return (
-    <section id={id} className={open ? "tools-folder open" : "tools-folder"}>
-      <button type="button" className="k-row tools-folder-head" aria-expanded={open} aria-controls={`${id}-rows`} onClick={onToggle}>
-        <span className="ri"><Icon name={icon} /></span>
-        <div className="main"><div className="t">{title}</div><div className="s">{line}</div></div>
-        {needs && <div className="m"><Status mood="warn">Needs you</Status></div>}
-        <span className="k-chev"><Icon name="chev" /></span>
-      </button>
-      <div id={`${id}-rows`} className="tools-folder-rows" hidden={!open}><Group>{children}</Group></div>
-    </section>
-  );
-}
 
 // a row's tone as the kit's mood
 const MOOD = { good: "ok", warn: "warn", bad: "bad", unknown: "none" };
@@ -206,7 +189,7 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
   // a health fix is never run from the check: it brings the section with its row into view, or opens Overview for
   // Link again
   const history = useHistory();
-  // one folder open at a time; until the person opens or closes one, the first that needs them is open
+  // the open folder: the kit's own choice (the first that needs the person) until a health fix names one
   const [chosen, setChosen] = useState(undefined);
   const goFix = (place) => {
     if (!place) { history.push(tabletPath(id)); return; }
@@ -232,9 +215,7 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
   const extrasLine = !offered.length ? "None offered here" : [`${added} added`, updatable.length && `${updatable.length} to update`].filter(Boolean).join(", ");
   const offWhat = [ui?.word === "Stopped" && "its app is stopped", table && table.tone === "bad" && "the mods' index", vellumRow?.word === "Upgrade" && "the mod installer"].filter(Boolean);
   const showOff = current && (sys.mods || sys.xovi === "yes" || sys.qrr === "yes" || vellum);
-  const folders = [["tools-link", linkNeeds], ["tools-extras", extrasNeeds], ["tools-tablet", false], ["tools-off", showOff && offWhat.length > 0]];
-  const opened = chosen !== undefined ? chosen : (folders.find(([, needs]) => needs) || [null])[0];
-  const fold = (fid) => ({ id: fid, open: opened === fid, onToggle: () => setChosen(opened === fid ? null : fid) });
+  const needs = (yes) => (yes ? { mood: "warn", word: "Needs you" } : {});
 
   return (
     <div className="tools-tab">
@@ -243,7 +224,8 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
 
       {current && <Health device={device} busy={busy} onGo={goFix} />}
 
-      <Folder {...fold("tools-link")} icon="cloud" title="Link to this server" line={linkLine} needs={linkNeeds}>
+      <Folds open={chosen} onOpen={setChosen} items={[
+        { id: "tools-link", icon: "cloud", title: "Link to this server", sub: linkLine, ...needs(linkNeeds), children: (<>
         <Row icon="cloud" title="Syncing" sub={state.title} meta={<Mark tone={sync[0]}>{sync[1]}</Mark>}>
           <Action confirm={false} spec={{ title: "Sync now", go: "Sync now", steps: ["Asking it to sync"], run: () => apiService.syncDevice(id).then(() => ({ done: `${name} syncs now` })) }}>
             {(press) => <Button small disabled={busy} onClick={press}>Sync now</Button>}
@@ -264,9 +246,8 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
         {link.pieces?.proxy?.tool && (
           <Row icon="link" title="Cloud proxy" sub={[link.pieces.proxy.installed && `Version ${link.pieces.proxy.installed}.`, rustTool(link.pieces.proxy, "rmfakecloud-proxy repair")].filter(Boolean).join(" ")} meta={<Mark tone={pieceMark(link.pieces.proxy)[0]}>{pieceMark(link.pieces.proxy)[1]}</Mark>} />
         )}
-      </Folder>
-
-      <Folder {...fold("tools-extras")} icon="box" title="Extras from this server" line={extrasLine} needs={extrasNeeds}>
+        </>) },
+        { id: "tools-extras", icon: "box", title: "Extras from this server", sub: extrasLine, ...needs(extrasNeeds), children: (<>
         {offered.map((p) => {
           const piece = pieces[p.field];
           const untried = p.tried && link.tested === false;
@@ -291,9 +272,8 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
             </Action>
           </Row>
         )}
-      </Folder>
-
-      <Folder {...fold("tools-tablet")} icon="tablet" title="On the tablet" line="Keep awake, sleep screen, its settings, files, screen share">
+        </>) },
+        { id: "tools-tablet", icon: "tablet", title: "On the tablet", sub: "Keep awake, sleep screen, its settings, files, screen share", children: (<>
         {current && <KeepAwake device={device} link={link} busy={busy} name={name} />}
         {current && (
           <Row icon="sleep" title="Sleep screen" sub="Your own picture while it sleeps.">
@@ -323,11 +303,8 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
         <Row icon="screen" title="Screen share" sub="See its screen in this browser.">
           <LinkButton small to="/screenshare">Open</LinkButton>
         </Row>
-      </Folder>
-
-      {showOff && (
-        <>
-          <Folder {...fold("tools-off")} icon="wrench" title="When something is off" line={offWhat.length ? `Look at ${offWhat.join(", ")}` : "Nothing needs you"} needs={offWhat.length > 0}>
+        </>) },
+        showOff && { id: "tools-off", icon: "wrench", title: "When something is off", sub: offWhat.length ? `Look at ${offWhat.join(", ")}` : "Nothing needs you", ...needs(offWhat.length > 0), children: (<>
             {ui && (
               <Row title="Restart its app" sub={ui.word === "Stopped" ? "Its app is stopped: restart it to bring it back." : "The first thing to try. About 20 seconds."} meta={<Mark tone={ui.tone}>{ui.word}</Mark>}>
                 <Action spec={{ title: `Restart ${name}'s app?`, does: "Its app starts again, with the mods.", tablet: "The screen goes blank for about 20 seconds.", restart: true, go: "Restart", run: () => then(act(id, "restart").then(() => ({ done: "Its app restarted" }))), waitOn: { device: id, action: "restart", args: {} } }}>
@@ -385,9 +362,8 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
                 </Action>
               </Row>
             )}
-          </Folder>
-        </>
-      )}
+        </>) },
+      ].filter(Boolean)} />
 
       {browsing && <TabletFiles device={id} name={name} onClose={() => setBrowsing(false)} />}
       {configuring && <TabletConfig device={id} name={name} onClose={() => setConfiguring(false)} onDone={onLinks} />}
