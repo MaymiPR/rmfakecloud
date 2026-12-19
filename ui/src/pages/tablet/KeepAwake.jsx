@@ -46,9 +46,10 @@ export default function KeepAwake({ device, link, busy, name }) {
     }
   };
 
-  // the link's piece: unavailable while this server has no release of it, or the tablet has no build of it
-  const unavailable = link?.pieces?.keepawake?.state === "unavailable" || NOT_RELEASED.test(failed);
-  if (unavailable && !s?.installed) return <Row icon="sun" title="Keep awake" sub={`${WHAT} Keep awake is not released for this tablet yet.`} />;
+  // the tablet's own line comes first: installed, the switch works whatever this server's pin says. Only a tablet
+  // that says it has none, with the link's piece unavailable (no release here, or no build for it), hears so
+  const unavailable = link?.pieces?.keepawake?.state === "unavailable";
+  if ((s && !s.installed && unavailable) || NOT_RELEASED.test(failed)) return <Row icon="sun" title="Keep awake" sub={`${WHAT} Keep awake is not released for this tablet yet.`} />;
   if (failed) {
     return (
       <Row icon="sun" title="Keep awake" sub={`Could not read it: ${failed}`}>

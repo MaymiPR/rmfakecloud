@@ -351,6 +351,16 @@ mine.setdefault("pieces", {})["keepawake"] = {"state": "unavailable", "installed
 tab = folder("Tools")
 awake.get_by_text("Keep awake is not released for this tablet yet.").wait_for(timeout=15000)
 check(awake.get_by_role("button").count() == 0, "with no release on this server, Keep awake says so and offers nothing")
+# installed by the mod's own installer while this server has no release yet: the tablet's line comes first, so the
+# switch works
+awake_now.update({"installed": True, "version": "0.1.0", "switch": "off", "holding": False, "reasons": [], "until": 0})
+tab = folder("Tools")
+awake.get_by_role("switch", name="Keep awake").wait_for(timeout=15000)
+check(awake.get_by_text("not released").count() == 0 and "Off." in awake.inner_text(), "installed on a tablet while the piece is unavailable here, Keep awake still shows its working switch")
+awake.get_by_role("switch", name="Keep awake").click()
+page.wait_for_function("() => { const s = document.querySelector('.tools-tab input[role=switch][aria-label=\"Keep awake\"]'); return s && s.checked && !s.disabled; }", timeout=10000)
+check(awake_calls[-1] == ("PUT", device + "/keep-awake", {"on": True}), "and its switch sends on: %s" % awake_calls[-1:])
+awake_now.update({"installed": False, "version": "", "switch": "off", "holding": False, "reasons": []})
 mine["pieces"].pop("keepawake")
 awake_now.update({"installed": True, "version": "0.1.0", "repair": True})
 tab = folder("Tools")
