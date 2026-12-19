@@ -540,8 +540,8 @@ impl Engine {
         let rev = self.index.get(from).map(|e| e.rev.clone()).ok_or_else(|| anyhow!("{from} is not in the vault"))?;
         let mtime = chrono::Utc::now().timestamp_millis();
         self.vault.write_over(to, data, mtime, super::vault::Over::Rev(&rev)).await?;
-        let now = self.vault.find(to).await?.filter(|e| !e.deleted && e.path == to).ok_or_else(|| anyhow!("{to} is not in the vault under its new name after the write"))?;
-        if self.vault.read(&now).await? != data {
+        let (now, back) = self.vault.read_back(to).await?.filter(|(e, _)| e.path == to).ok_or_else(|| anyhow!("{to} is not in the vault under its new name after the write"))?;
+        if back != data {
             anyhow::bail!("{to} does not read back as written");
         }
         self.index.remove(from);
@@ -560,6 +560,11 @@ impl Engine {
     /// is not settings always loses to one that is) is the settings and the other is kept once as `SETTINGS_KEPT`. A
     /// move cut off after the write leaves both equal, which the next pass finishes. One that can not be read, or is
     /// not settings while there is no other, is left as it is.
+    /// True when the vault, read again without what this server remembers of it, holds `data` at `path`.
+    async fn reads_back(&self, path: &str, data: &[u8]) -> Result<bool> {
+        Ok(self.vault.read_back(path).await?.is_some_and(|(e, back)| e.path == path && back == data))
+    }
+
     pub async fn settle_settings_name(&mut self) -> Result<()> {
         let Some(other) = self.other_spelling(SETTINGS_FILE) else { return Ok(()) };
         if self.one_document(&other, SETTINGS_FILE) {
@@ -581,7 +586,7 @@ impl Engine {
                 return Ok(());
             }
             self.write(SETTINGS_FILE, &old).await?;
-            if self.read(SETTINGS_FILE).await? != old {
+            if !self.reads_back(SETTINGS_FILE, &old).await? {
                 anyhow::bail!("{SETTINGS_FILE} does not read back as {other}; both stay");
             }
             self.delete(&other).await?;
@@ -596,21 +601,23 @@ impl Engine {
         }
         let old_newer = old_ok && (!is_settings(&new) || self.age(&other) < self.age(SETTINGS_FILE));
         let (kept, winner) = if old_newer { (new, Some(old)) } else { (old, None) };
-        self.write(SETTINGS_KEPT, &kept).await?;
-        if self.read(SETTINGS_KEPT).await? != kept {
-            anyhow::bail!("{SETTINGS_KEPT} does not read back as written; both settings files stay");
+        // a name no file has: an earlier kept copy is never written over
+        let keep = (1..).map(|n| if n == 1 { SETTINGS_KEPT.to_string() } else { format!("{SETTINGS_KEPT}.{n}") }).find(|p| self.spelling_of(p).is_none()).unwrap_or_default();
+        self.write(&keep, &kept).await?;
+        if !self.reads_back(&keep, &kept).await? {
+            anyhow::bail!("{keep} does not read back as written; both settings files stay");
         }
         if let Some(winner) = winner {
             self.write(SETTINGS_FILE, &winner).await?;
-            if self.read(SETTINGS_FILE).await? != winner {
+            if !self.reads_back(SETTINGS_FILE, &winner).await? {
                 anyhow::bail!("{SETTINGS_FILE} does not read back as {other}; both stay");
             }
         }
         self.delete(&other).await?;
         self.say(if old_newer {
-            format!("Settings: {other} was newer and is now {SETTINGS_FILE}; the one it replaced is kept as {SETTINGS_KEPT}")
+            format!("Settings: {other} was newer and is now {SETTINGS_FILE}; the one it replaced is kept as {keep}")
         } else {
-            format!("Settings: {SETTINGS_FILE} was newer; {other} is kept as {SETTINGS_KEPT}")
+            format!("Settings: {SETTINGS_FILE} was newer; {other} is kept as {keep}")
         });
         Ok(())
     }
@@ -739,15 +746,31 @@ impl Engine {
         let mut data = serde_json::to_vec_pretty(&body).unwrap_or_default();
         data.push(b'\n');
         // the status is the server's own file: one under another spelling ("rMObsidian status.json") gets the new
-        // name with this write when it is the same document, and is removed after it when it is another file
+        // name with this write when it is the same document, and is removed after it when it is another file. That
+        // happens once (`status_respelled`)
         let written = match self.other_spelling(STATUS_FILE) {
-            Some(other) if self.one_document(&other, STATUS_FILE) => self.respell(&other, STATUS_FILE, &data).await,
-            other => {
-                let w = self.write(STATUS_FILE, &data).await.map(|_| ());
-                if let (Ok(()), Some(other)) = (&w, other) {
-                    if let Err(e) = self.delete(&other).await {
-                        tracing::warn!("obsidian ({}): {other} cannot be removed: {e}", self.uid);
+            None => self.write(STATUS_FILE, &data).await.map(|_| ()),
+            // renamed once already, and a device brought the other spelling back: written where it is, not renamed
+            // again, so the server and a device never rename it back and forth
+            Some(other) if self.state.status_respelled => {
+                let to = if self.one_document(&other, STATUS_FILE) { other } else { STATUS_FILE.to_string() };
+                self.write(&to, &data).await.map(|_| ())
+            }
+            Some(other) => {
+                let w = if self.one_document(&other, STATUS_FILE) {
+                    self.respell(&other, STATUS_FILE, &data).await
+                } else {
+                    let w = self.write(STATUS_FILE, &data).await.map(|_| ());
+                    if w.is_ok() {
+                        if let Err(e) = self.delete(&other).await {
+                            tracing::warn!("obsidian ({}): {other} cannot be removed: {e}", self.uid);
+                        }
                     }
+                    w
+                };
+                if w.is_ok() {
+                    self.state.status_respelled = true;
+                    self.save_state();
                 }
                 w
             }

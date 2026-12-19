@@ -2318,8 +2318,18 @@ async fn the_settings_file_gets_its_new_spelling_in_place_where_case_is_ignored(
     e.vault.write(OLD_STATUS, b"{}", OLD).await.unwrap();
     e.refresh_index().await.unwrap();
     e.write_status().await;
-    assert!(e.exists(STATUS_FILE) && !e.exists(OLD_STATUS));
+    assert!(e.exists(STATUS_FILE) && !e.exists(OLD_STATUS) && e.state.status_respelled);
     assert_eq!(e.vault.find(OLD_STATUS).await.unwrap().unwrap().path, STATUS_FILE);
+    // a device uploads its copy under the old spelling again: the next status goes there, not renamed back, so the
+    // server and the device never rename it back and forth
+    e.vault.write(OLD_STATUS, b"{}", OLD + 1).await.unwrap();
+    e.refresh_index().await.unwrap();
+    e.settings.paused = !e.settings.paused;
+    e.write_status().await;
+    assert!(e.exists(OLD_STATUS) && !e.exists(STATUS_FILE), "{:?}", e.index.keys().collect::<Vec<_>>());
+    let there = e.vault.find(STATUS_FILE).await.unwrap().unwrap();
+    assert_eq!(there.path, OLD_STATUS);
+    assert_ne!(e.vault.read(&there).await.unwrap(), b"{}", "the status was written");
 }
 
 #[tokio::test]
@@ -2374,6 +2384,17 @@ async fn the_settings_file_moves_to_its_new_spelling_where_case_is_kept() {
     e.read_settings().await;
     assert!(!e.exists(OLD_SETTINGS));
     assert_eq!((e.read_text(SETTINGS_FILE).await.unwrap(), e.read_text(SETTINGS_KEPT).await.unwrap()), (a.clone(), b.clone()));
+    // a second differing pair: kept under the next name, the first kept copy is not written over
+    let c = serde_json::json!({"send": {"Other": true}}).to_string();
+    e.vault.write(OLD_SETTINGS, c.as_bytes(), OLD).await.unwrap();
+    e.refresh_index().await.unwrap();
+    e.read_settings().await;
+    let second = format!("{SETTINGS_KEPT}.2");
+    assert!(!e.exists(OLD_SETTINGS));
+    assert_eq!((e.read_text(SETTINGS_KEPT).await.unwrap(), e.read_text(&second).await.unwrap()), (b.clone(), c.clone()));
+    if e.exists(&second) {
+        e.delete(&second).await.unwrap();
+    }
 
     // an old file that is not settings, alone: left as it is
     clear(&mut e).await;

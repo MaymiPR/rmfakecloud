@@ -276,6 +276,9 @@ pub struct State {
     /// the file is found whatever its case
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub settings_respelled: bool,
+    /// the same for the status file: after one rename it is written under the spelling that is there
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub status_respelled: bool,
     /// documents that are not sent notes, switched between a PDF and a notebook from the reMarkable's menu: their
     /// own name -> their record
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]

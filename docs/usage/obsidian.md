@@ -64,7 +64,7 @@ settings from inside Obsidian. The plugin is not needed. Both files are found wh
 still named `rMObsidian`, from before the project's rename, gets the new name once. A vault that ignores case (LiveSync's
 default) renames that file in place. A vault that keeps case gets a copy under the new name, and the old file is removed
 once the copy reads back. When that vault holds both files with different settings, the newer one is used and the other
-is kept as `reMarkable/rmObsidian settings.json.bak`.
+is kept as `reMarkable/rmObsidian settings.json.bak` (`.bak.2` and on when one is there already).
 
 A pass runs when a reMarkable syncs, a few seconds after the vault changes, and every two minutes. A note is sent once
 it has been still for 10 seconds, an edited page note after 3 seconds.
