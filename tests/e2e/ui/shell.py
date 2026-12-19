@@ -161,8 +161,8 @@ page.goto(base + "/documents")
 page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
 check(True, "the new name signs in and the documents are there; the old name does not")
 page.goto(base + "/devices")
-page.locator("button.device-row").first.wait_for(timeout=15000)
-check(page.locator("button.device-row", has_text="Work laptop").count() == 1, "paired devices follow the renamed account")
+page.locator(".device-row").first.wait_for(timeout=15000)
+check(page.locator(".device-row", has_text="Work laptop").count() == 1, "paired devices follow the renamed account")
 # Find anything: Ctrl K opens it; the server's answer and the pages are listed, and only a path of this site is kept;
 # the arrows move and Enter opens; Escape closes
 finds = []
