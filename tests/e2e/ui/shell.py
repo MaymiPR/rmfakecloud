@@ -14,6 +14,12 @@ check(leaks == 0 and page.locator(".k-row .main").count() > 0, "at 375 px no she
 narrow = page.evaluate("() => [...document.querySelectorAll('.k-row:not(.keep) > .main')].filter((e) => e.offsetParent && e.getBoundingClientRect().width < 200).length")
 check(narrow == 0, "at 375 px a row's text keeps the row's width, and its value or buttons go below it: %d squeezed" % narrow)
 page.set_viewport_size({"width": 1280, "height": 800})
+# the timeline: a label per day, then each event's time, its dot on the rail and what happened with why
+tl = page.locator("[data-timeline]")
+check(tl.locator("li.day").all_inner_texts() == ["TODAY", "YESTERDAY"] or [t.lower() for t in tl.locator("li.day").all_inner_texts()] == ["today", "yesterday"],
+      "the timeline labels each day once")
+check(tl.locator("li.ev").count() == 4 and tl.locator("li.ev .rail .k-dot.bad").count() == 1 and "Because Bookmarks was updated." in tl.inner_text(),
+      "each event has its time, its dot and why")
 # a field: its label names the input, its help is read with it, and an error takes the help's place in red
 fields = page.locator("[data-fields]")
 check(fields.get_by_label("Address").input_value() == "couchdb" and fields.get_by_label("Address").get_attribute("aria-describedby") is not None, "a field's label names its input and its help is read with it")
@@ -108,7 +114,7 @@ for path, ctype in (("/favicon.ico", "image/"), ("/robots.txt", "text/plain")):
     check(r.status == 200 and ctype in r.headers.get("content-type", ""), "%s is served as %s" % (path, ctype))
 
 # renaming your own account: signed out, the new name signs in, the paired device followed
-page.goto(base + "/admin")
+page.goto(base + "/settings/users")
 page.wait_for_selector("tr:has-text('test')", timeout=15000)
 row_action("test", "Edit")
 page.locator("dialog input[name=userid]").fill("owner")
@@ -131,3 +137,36 @@ check(True, "the new name signs in and the documents are there; the old name doe
 page.goto(base + "/devices")
 page.locator("button.device-row").first.wait_for(timeout=15000)
 check(page.locator("button.device-row", has_text="Work laptop").count() == 1, "paired devices follow the renamed account")
+# Find anything: Ctrl K opens it; the server's answer and the pages are listed, and only a path of this site is kept;
+# the arrows move and Enter opens; Escape closes
+finds = []
+def answer_find(r):
+    finds.append(r.request.url)
+    r.fulfill(status=200, content_type="application/json", body=json.dumps([
+        {"kind": "document", "title": "Account notes", "sub": "My files", "href": "/documents/CHANGE_ME"},
+        {"kind": "document", "title": "Account elsewhere", "sub": "", "href": "//example.com/documents"},
+        {"kind": "connection", "title": "Account link", "sub": "", "href": "https://example.com/"},
+    ]))
+page.route("**/ui/api/find?*", answer_find)
+page.goto(base + "/tablet")
+page.keyboard.press("Control+k")
+finder = page.locator("dialog.find-box[open]")
+finder.wait_for(timeout=10000)
+finder.get_by_role("combobox").fill("account")
+finder.get_by_role("option", name="Account notes").wait_for(timeout=10000)
+titles = [t.split("\n")[0] for t in finder.get_by_role("option").all_inner_texts()]
+check(titles[:1] == ["Account notes"] and "Account elsewhere" not in titles and "Account link" not in titles and "Your account" in titles
+      and any("q=account" in u for u in finds),
+      "Find anything lists the server's answer and the pages, and drops an address of another site: %s" % titles)
+finder.get_by_role("combobox").press("ArrowDown")
+check(finder.locator("li.on").inner_text().startswith(titles[1]), "the arrows move the choice")
+for _ in range(titles.index("Your account") - 1):
+    finder.get_by_role("combobox").press("ArrowDown")
+finder.get_by_role("combobox").press("Enter")
+page.wait_for_url("**/settings/account", timeout=10000)
+check(page.locator("dialog.find-box[open]").count() == 0, "Enter opens the choice and closes the box")
+page.keyboard.press("Control+k")
+finder.wait_for(timeout=10000)
+page.keyboard.press("Escape")
+check(page.locator("dialog.find-box[open]").count() == 0, "Escape closes Find anything")
+page.unroute("**/ui/api/find?*")

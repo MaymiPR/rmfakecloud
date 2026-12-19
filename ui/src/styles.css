@@ -2464,7 +2464,7 @@ h1 .ig-dot {
   vertical-align: 0.15em;
 }
 
-/* a newer server version, under the version in the sidebar: one quiet line that opens Users and server */
+/* a newer server version, under the version in the sidebar: one quiet line that opens Settings, Server */
 .server-update {
   display: block;
   overflow: hidden;
@@ -2939,4 +2939,106 @@ button.ob-nav.nav-state .state-st {
   text-align: left;
   cursor: pointer;
   padding: 0;
+}
+
+/* Find anything: the box in the top bar, and the dialog it opens */
+.find-open {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: 32px;
+  min-width: 220px;
+  padding: 0 10px;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-md);
+  background: var(--c-bg);
+  color: var(--c-faint);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.find-open kbd {
+  margin-left: auto;
+  padding: 0 5px;
+  border: 1px solid var(--c-line);
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 11px;
+}
+
+dialog.find-box {
+  width: min(560px, calc(100vw - 2 * var(--s-4)));
+  margin: 10vh auto auto;
+  padding: 0;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-lg);
+  background: var(--c-surface);
+  color: var(--c-text);
+  box-shadow: var(--shadow-2);
+  overflow: hidden;
+}
+
+dialog.find-box::backdrop {
+  background: var(--c-scrim);
+}
+
+dialog.find-box input {
+  width: 100%;
+  height: 52px;
+  padding: 0 var(--s-4);
+  border: 0;
+  border-bottom: 1px solid var(--c-line);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--fs-lg);
+  outline: none;
+}
+
+dialog.find-box ul {
+  max-height: 50vh;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+dialog.find-box li {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-height: 48px;
+  padding: 6px var(--s-4);
+  cursor: pointer;
+}
+
+dialog.find-box li.on {
+  background: var(--c-hover);
+}
+
+dialog.find-box li .main {
+  min-width: 0;
+}
+
+dialog.find-box li .s,
+.find-none {
+  color: var(--c-muted);
+  font-size: var(--fs-sm);
+}
+
+.find-none {
+  margin: 0;
+  padding: var(--s-3) var(--s-4);
+}
+
+@media (max-width: 900px) {
+  .find-open {
+    min-width: 0;
+  }
+
+  .find-open span,
+  .find-open kbd {
+    display: none;
+  }
 }
