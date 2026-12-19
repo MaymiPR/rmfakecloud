@@ -6,7 +6,7 @@ import { toast, reason } from "../../ui/toast";
 import { ago, size } from "../../ui/time";
 import { useTabletBusy } from "../../ui/tabletBusy";
 import { Action } from "../../ui/action";
-import { Button, Chips, Check, Empty, ErrorBox, Group, LinkButton, Loading, Notice, Row, Select, Star, Status, Switch, Tag, What } from "../../ui/kit";
+import { Button, Chips, Check, Empty, ErrorBox, Facts, Group, LinkButton, Loading, Notice, Plan, Row, Select, SelectionBar, Split, Star, Status, Switch, Tag, What } from "../../ui/kit";
 import "./mods.css";
 
 // A tablet's Mods tab (docs/design/spec.html, Mods): Vellum's mods for this tablet in one clean list, each with its
@@ -37,7 +37,6 @@ const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", min
 const named = (names) => (names.length <= 3 ? names.join(", ") : `${names.length} mods`);
 const web = (u) => /^https?:\/\//i.test(u || "");
 const day = (t) => (t ? new Date(t).toLocaleDateString() : "");
-const wide = () => window.matchMedia("(min-width: 900px)").matches;
 
 // What the tablet will do, in the grey line: an extra restarts its app; a mod that loads into the app needs a restart
 // the person starts.
@@ -54,21 +53,12 @@ function after(r) {
   return "Its app kept running.";
 }
 
-// One line of a plan.
-const PLAN_WORDS = { add: "Installs", upgrade: "Updates", remove: "Removes", auto: "Adds" };
-function PlanList({ steps, items }) {
-  return (
-    <ul className="mods-plan">
-      {steps.map((s) => (
-        <li key={s.verb + s.name}>
-          <span className="k">{PLAN_WORDS[s.verb]}</span>{" "}
-          <span className="mods-body">{s.name} {s.verb === "upgrade" ? `${s.from} to ${s.to}` : s.to || s.from}{s.why && <span className="muted"> · {s.why}</span>}</span>
-        </li>
-      ))}
-      {(items || []).map((i) => <li key={i.name}><span className="k">Installs</span>{" "}<span className="mods-body">{i.title} <span className="muted">· from this server</span></span></li>)}
-    </ul>
-  );
-}
+// A plan's steps for the kit's Plan: a word, then the mod, its versions and why.
+const PLAN_WORDS = { add: "Install", upgrade: "Update", remove: "Remove", auto: "Add" };
+const planSteps = (steps, items = []) => [
+  ...steps.map((s) => ({ k: PLAN_WORDS[s.verb], text: <>{s.name} {s.verb === "upgrade" ? `${s.from} to ${s.to}` : s.to || s.from}{s.why && <span className="muted"> · {s.why}</span>}</> })),
+  ...items.map((i) => ({ k: "Install", text: <>{i.title} <span className="muted">· from this server</span></> })),
+];
 
 // The rest of an action the tablet held back, run when the tablet lets Vellum through: its own press.
 function RunLater({ device, held, onDone }) {
@@ -157,7 +147,7 @@ function ModsAction({ device, verb, names, label, variant, small, clearAt, onDon
     extra: plan && (
       <>
         {held && <What icon="clock" warn>Its app was started several times in the last 10 minutes, so the tablet holds Vellum back until {clock(clearAt)}. What it holds back can run then.</What>}
-        <PlanList steps={plan.steps} items={verb === "add" ? extras : []} />
+        <Plan label="What it does, in order" steps={planSteps(plan.steps, verb === "add" ? extras : [])} />
         {plan.notes.map((n) => <p key={n} className="sheet-text muted">{n}</p>)}
         {verb === "add" && plan.offerTripletap && (
           <label className="mods-offer"><Check checked={tripletap} onChange={setTripletap} label="Also install triple-tap" />
@@ -175,7 +165,7 @@ function ModsAction({ device, verb, names, label, variant, small, clearAt, onDon
       {problem && (
         <Dialog title={title} onClose={() => setProblem(null)} footer={<Button onClick={() => setProblem(null)}>Close</Button>}>
           {problem.problems.map((p) => <What key={p} icon="alert" warn>{p}</What>)}
-          {problem.steps.length > 0 && <PlanList steps={problem.steps} />}
+          {problem.steps.length > 0 && <Plan label="What it would do" steps={planSteps(problem.steps)} />}
         </Dialog>
       )}
     </>
@@ -235,42 +225,42 @@ function Preview({ r, tablet, starred, onStar, onDeveloper, onDone }) {
       {p && tab !== "about" && <PackageText key={tab} device={tablet.device} name={r.name} kind={tab} text={p[tab]} />}
       {error && <What icon="alert" warn>{error}</What>}
       {tab === "about" && (
-        <dl className="mods-facts">
-          <dt>On yours</dt><dd>{r.fits ? <Status mood="ok">{`Works on ${tablet.os}${fit && fit.version !== r.installed && fit.version !== r.version ? `, as ${fit.version}` : ""}`}</Status> : <Status mood="bad">{`Does not fit: ${r.why}`}</Status>}</dd>
-          <dt>Version</dt><dd>{r.installed || r.version}{r.state === "update" ? ` · ${r.version} is out` : ""}</dd>
-          {(r.downloads || r.downloadsAll) ? <><dt>Used by</dt><dd>{(r.downloads || 0).toLocaleString()} downloads in 30 days</dd></> : null}
-          <dt>Needs</dt><dd>{r.needs.length ? `${r.needs.join(", ")}, installed with it` : "Nothing else"}</dd>
-          {r.notWith.length > 0 && <><dt>Clashes with</dt><dd>{r.notWith.join(", ")}</dd></>}
-          {r.released && <><dt>Updated</dt><dd>{day(r.released)}</dd></>}
-          {r.size ? <><dt>Size</dt><dd>{size(r.size)}</dd></> : null}
-          {r.license && <><dt>Licence</dt><dd>{r.license}</dd></>}
-          {p?.maintainer && <><dt>Kept in Vellum by</dt><dd>{p.maintainer}</dd></>}
-          {(web(r.url) || p?.donate) && <><dt>More</dt><dd className="mods-more">
+        <Facts items={[
+          ["On yours", r.fits ? <Status mood="ok">{`Works on ${tablet.os}${fit && fit.version !== r.installed && fit.version !== r.version ? `, as ${fit.version}` : ""}`}</Status> : <Status mood="bad">{`Does not fit: ${r.why}`}</Status>],
+          ["Version", `${r.installed || r.version}${r.state === "update" ? ` · ${r.version} is out` : ""}`],
+          (r.downloads || r.downloadsAll) && ["Used by", `${(r.downloads || 0).toLocaleString()} downloads in 30 days`],
+          ["Needs", r.needs.length ? `${r.needs.join(", ")}, installed with it` : "Nothing else"],
+          r.notWith.length > 0 && ["Clashes with", r.notWith.join(", ")],
+          r.released && ["Updated", day(r.released)],
+          r.size && ["Size", size(r.size)],
+          r.license && ["Licence", r.license],
+          p?.maintainer && ["Kept in Vellum by", p.maintainer],
+          (web(r.url) || p?.donate) && ["More", <span key="more" className="mods-more">
             {web(r.url) && <a href={r.url} target="_blank" rel="noopener noreferrer">Project page</a>}
             {p?.donate && <a href={p.donate} target="_blank" rel="noopener noreferrer">Support the developer</a>}
-          </dd></>}
-        </dl>
+          </span>],
+        ].filter(Boolean)} />
       )}
     </div>
   );
 }
 
-// One mod in the list: its box and star on the left, its name and one line, and its tags.
+// One mod in the list: its box and star on the left, then the kit's Row with its name (which opens the preview), one
+// line and its tags.
 function ModRow({ r, chosen, onChoose, starred, onStar, open, onOpen }) {
   const can = installable(r) || removable(r);
   return (
-    <div className={`mods-row${chosen ? " sel" : ""}${open ? " open" : ""}`} role="button" tabIndex={0} aria-label={`${shown(r)}, open its preview`}
-      onClick={() => onOpen(r)} onKeyDown={(e) => { if (e.key === "Enter") onOpen(r); }}>
-      <span className="lead" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} role="presentation">
+    <div className={`mods-row${chosen ? " sel" : ""}${open ? " open" : ""}`}>
+      <span className="mods-lead">
         {can ? <Check checked={chosen} onChange={() => onChoose(r.name)} label={`Choose ${shown(r)}`} /> : <span className="mods-nobox" />}
         <Star on={starred} onChange={(on) => onStar(r.name, on)} label={`Star ${shown(r)}`} />
       </span>
-      <span className="mods-body"><span className="n">{shown(r)}</span><span className="l">{r.description}</span></span>
-      <span className="tags">
-        {r.state === "update" ? <Tag kind="accent">Update</Tag> : onTablet(r) ? <Tag>Installed</Tag> : null}
-        {isOld(r) && <Tag kind="warn">Not kept up</Tag>}
-        {!r.fits && !onTablet(r) && <Tag kind="bad">Does not fit</Tag>}
-      </span>
+      <Row keep className="mods-item" title={<button type="button" className="mods-name" aria-label={`Preview ${shown(r)}`} onClick={() => onOpen(r)}>{shown(r)}</button>} sub={r.description}
+        meta={<>
+          {r.state === "update" ? <Tag kind="accent">Update</Tag> : onTablet(r) ? <Tag>Installed</Tag> : null}
+          {isOld(r) && <Tag kind="warn">Not kept up</Tag>}
+          {!r.fits && !onTablet(r) && <Tag kind="bad">Does not fit</Tag>}
+        </>} />
     </div>
   );
 }
@@ -398,7 +388,7 @@ export default function Mods() {
   const counts = { all: all.length, installed: all.filter(onTablet).length, updates: updates.length, starred: all.filter((r) => starred.includes(r.name)).length };
   // the open mod as the tablet was read last
   const fresh = open && (all.find((r) => r.name === open.name) || open);
-  const preview = fresh && tablet && <Preview r={fresh} tablet={tablet} starred={starred.includes(fresh.name)} onStar={star} onDeveloper={(d) => { setDeveloper(d); if (!wide()) setOpen(null); }} onDone={done} />;
+  const preview = fresh && tablet && <Preview r={fresh} tablet={tablet} starred={starred.includes(fresh.name)} onStar={star} onDeveloper={setDeveloper} onDone={done} />;
   const cancelQueued = () => apiService.modsUnqueue(device)
     .then((r) => { toast.info(r.running ? "Cancelled: the try that runs now finishes, and nothing runs after it" : "Cancelled"); readTablet(false); })
     .catch((e) => toast.error(reason(e)));
@@ -434,38 +424,21 @@ export default function Mods() {
               </Row>
             </Group>
           )}
-          <div className="mods-split">
-            <div>
-              {rows.length === 0 ? (
-                <Group><Empty icon="search" title="No mod matches" action={<Button onClick={() => { setView("all"); setSearch(""); setDeveloper(""); setFitOnly(true); }}>Clear the filters</Button>}>
-                  {view === "starred" ? "Star a mod with its star to find it here." : view === "updates" ? "Everything is up to date." : "Try another word, or All."}
-                </Empty></Group>
-              ) : (
-                <div className="k-group mods-list" aria-label="Mods">
-                  {rows.map((r) => <ModRow key={r.name} r={r} chosen={chosen.includes(r.name)} onChoose={choose} starred={starred.includes(r.name)} onStar={star} open={open?.name === r.name} onOpen={openRow} />)}
-                </div>
-              )}
-              {chosen.length > 0 && (
-                <div className="mods-selbar" role="region" aria-label="Chosen mods">
-                  <b>{chosen.length === 1 ? "1 chosen" : `${chosen.length} chosen`}</b>
-                  <span className="spacer" />
-                  <Button small variant="quiet" onClick={() => setChosen([])}>Clear</Button>
-                  {toRemove.length > 0 && <ModsAction device={device} verb="remove" names={toRemove} label={toInstall.length ? `Remove ${toRemove.length}` : "Remove"} small clearAt={tablet.startsClearAt} onDone={(keep) => { if (!keep) setChosen([]); done(); }} />}
-                  {toInstall.length > 0 && <ModsAction device={device} verb="add" names={toInstall} label={toRemove.length ? `Install ${toInstall.length}` : "Install"} variant="primary" small clearAt={tablet.startsClearAt} onDone={(keep) => { if (!keep) setChosen([]); done(); }} />}
-                </div>
-              )}
-            </div>
-            <aside className="mods-pane" aria-label="Mod details">
-              {preview || <Empty icon="box" title="Choose a mod">What it does, its pictures and changes, and whether it works on yours.</Empty>}
-            </aside>
-          </div>
-          {open && !wide() && (
-            // a sheet of its own, not a dialog: the preview's actions open their own dialogs
-            <div className="mods-sheet" role="dialog" aria-modal="true" aria-label={shown(open)}>
-              <div className="mods-sheet-head"><Button small onClick={() => setOpen(null)}>Close</Button></div>
-              {preview}
-            </div>
-          )}
+          <Split pane={preview || null} paneLabel="Preview" onClose={() => setOpen(null)}>
+            {rows.length === 0 ? (
+              <Group><Empty icon="search" title="No mod matches" action={<Button onClick={() => { setView("all"); setSearch(""); setDeveloper(""); setFitOnly(true); }}>Clear the filters</Button>}>
+                {view === "starred" ? "Star a mod with its star to find it here." : view === "updates" ? "Everything is up to date." : "Try another word, or All."}
+              </Empty></Group>
+            ) : (
+              <Group className="mods-list">
+                {rows.map((r) => <ModRow key={r.name} r={r} chosen={chosen.includes(r.name)} onChoose={choose} starred={starred.includes(r.name)} onStar={star} open={open?.name === r.name} onOpen={openRow} />)}
+              </Group>
+            )}
+            <SelectionBar count={chosen.length} onClear={() => setChosen([])}>
+              {toRemove.length > 0 && <ModsAction device={device} verb="remove" names={toRemove} label={toInstall.length ? `Remove ${toRemove.length}` : "Remove"} small clearAt={tablet.startsClearAt} onDone={(keep) => { if (!keep) setChosen([]); done(); }} />}
+              {toInstall.length > 0 && <ModsAction device={device} verb="add" names={toInstall} label={toRemove.length ? `Install ${toInstall.length}` : "Install"} variant="primary" small clearAt={tablet.startsClearAt} onDone={(keep) => { if (!keep) setChosen([]); done(); }} />}
+            </SelectionBar>
+          </Split>
         </>
       )}
       {settings}
