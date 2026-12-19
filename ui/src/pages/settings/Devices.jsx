@@ -97,7 +97,7 @@ export default function Devices() {
       }
       return (
         <>
-          <TabletFrame device={device.id} section={section} tabs={admin && links[device.id] ? undefined : [""]} />
+          <TabletFrame device={device.id} section={section} tabs={admin && links[device.id] ? undefined : [""]} hint={admin && !!links[device.id]} />
           <TabletPage device={device} admin={admin} link={links[device.id]} section={section} onLinks={loadLinks} onChanged={load} onUnpaired={dropDevice} />
         </>
       );
