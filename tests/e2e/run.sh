@@ -4,23 +4,31 @@
 #   - the embedded web ui in headless Chrome (needs python playwright)
 #
 #   tests/e2e/run.sh path/to/rmapi [server binary]
+#
+# E2E_PORT (3931) moves the server to another port when that one is taken; Paprika's stand-in takes the next one
+# and the MQTT broker E2E_PORT + 15000. On Windows it runs in Git Bash.
 set -eu
 RMAPI=${1:?usage: run.sh <rmapi binary> [server binary]}
 BIN=${2:-target/release/rmfakecloud}
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=$(mktemp -d)
-trap 'kill $PID $FAKE 2>/dev/null || true; rm -rf "$WORK"' EXIT
-PORT=3931
+# waits for the server to end before its data folder goes: Windows keeps an open database file
+trap 'kill $PID $FAKE 2>/dev/null || true; wait 2>/dev/null || true; rm -rf "$WORK"' EXIT
+PORT=${E2E_PORT:-3931}
+MQTT_PORT=$((PORT + 15000))
+FAKE_PORT=$((PORT + 1))
 PID='' FAKE=''
 URL=http://localhost:$PORT
-export JWT_SECRET_KEY=e2e-only-key-of-at-least-thirty-two-bytes LISTEN_ADDRESS=127.0.0.1 DATADIR="$WORK/data" PORT MQTT_PORT=18931 STORAGE_URL=$URL
+export JWT_SECRET_KEY=e2e-only-key-of-at-least-thirty-two-bytes LISTEN_ADDRESS=127.0.0.1 DATADIR="$WORK/data" PORT MQTT_PORT STORAGE_URL=$URL
+# another server on the port would answer the checks in place of this one
+curl -fs -m 2 $URL/health >/dev/null 2>&1 && { echo "FAIL: port $PORT is taken; set E2E_PORT to a free one"; exit 1; }
 # a Dropbox app that does not exist: the sign-in round trip is checked up to the provider
 export RM_DROPBOX_APP_KEY=e2e-dropbox-key RM_DROPBOX_APP_SECRET=CHANGE_ME
 # a Paprika of our own, for the Paprika integration's page (ui.py)
 if command -v python3 >/dev/null; then
-    python3 "$HERE/fake_paprika.py" 3932 &
+    python3 "$HERE/fake_paprika.py" "$FAKE_PORT" &
     FAKE=$!
-    export RM_PAPRIKA_API=http://127.0.0.1:3932/api
+    export RM_PAPRIKA_API=http://127.0.0.1:$FAKE_PORT/api
 fi
 "$BIN" >"$WORK/server.log" 2>&1 &
 PID=$!
@@ -51,7 +59,9 @@ CODE=$(curl -fs $URL/ui/api/newcode -H "$AUTH" | tr -d '"')
 export RMAPI_HOST=$URL RMAPI_CONFIG="$WORK/rmapi.conf"
 cd "$WORK"
 printf '%%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>endobj\ntrailer<</Root 1 0 R>>\n%%%%EOF\n' >paper.pdf
-r() { timeout 60 "$RMAPI" "$@" 2>&1; }
+# Git Bash rewrites an argument that starts with / into a Windows path (/Books becomes C:/Program Files/Git/Books);
+# rmapi's arguments are paths in the cloud, which must stay as they are
+r() { MSYS_NO_PATHCONV=1 timeout 60 "$RMAPI" "$@" 2>&1; }
 
 echo "$CODE" | r ls >/dev/null || fail "rmapi pairing"
 say "rmapi pairs with a one-time code"
@@ -74,7 +84,8 @@ echo "$LS" | grep -q "from-ui" || fail "rmapi does not see the ui rename"
 echo "$LS" | grep -q "paper" || fail "rmapi does not see the ui upload"
 say "rmapi sees ui rename, move and upload"
 r get /from-ui >/dev/null || fail "rmapi get"
-unzip -p from-ui.rmdoc '*.pdf' | cmp -s - paper.pdf || fail "downloaded payload differs"
+# the archive's PDF read with python, which the run needs anyway; Git Bash has no unzip
+python3 -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); sys.exit(0 if any(n.endswith(".pdf") and z.read(n) == open(sys.argv[2], "rb").read() for n in z.namelist()) else 1)' from-ui.rmdoc paper.pdf || fail "downloaded payload differs"
 say "rmapi downloads the document, payload intact"
 r rm /from-ui >/dev/null || fail "rmapi rm"
 r ls / | grep -q "from-ui" && fail "document still listed after rm"
