@@ -76,9 +76,6 @@ export function Row({ lead, icon, thumb, title, sub, who, meta, children, to, on
   return <div className={cls} {...rest}>{inner}</div>;
 }
 
-// A folder row: a row that opens a page of its own.
-export const FolderRow = (props) => <Row {...props} />;
-
 // A row that opens in place, for what most people never need. Never fold what needs the person.
 export function Fold({ icon, title, sub, meta, open, children }) {
   return (
@@ -127,7 +124,7 @@ function FoldGroup({ item: i, open, onPick }) {
   const word = shownRun === "busy" ? "Working" : shownRun === "failed" ? "Failed" : shownRun === "done" ? "Done" : i.word;
   const mood = shownRun === "busy" ? "busy" : shownRun === "failed" ? "bad" : shownRun === "done" ? "ok" : i.mood;
   return (
-    <section id={i.id} className={cx("k-group k-foldg", open && "open")} data-run={shownRun || undefined}>
+    <section id={i.id} className={cx("k-group k-foldg", open && "open")}>
       <button type="button" className="k-row k-foldg-head" aria-expanded={open} aria-controls={`${i.id}-rows`} onClick={onPick}>
         {i.icon && <RowIcon name={i.icon} />}
         <div className="main"><div className="t">{i.title}</div>{i.sub && <div className="s">{i.sub}</div>}</div>

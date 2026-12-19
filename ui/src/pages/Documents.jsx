@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useHistory, useLocation, useParams } from "react-router-dom";
 import apiService from "../services/api.service";
 import Tip from "../ui/Tip";
@@ -8,7 +8,8 @@ import { Action } from "../ui/action";
 import { toast, reason } from "../ui/toast";
 import { useLiveReload } from "../ui/live";
 import { ago, fullDate, size } from "../ui/time";
-import Reader from "./documents/Reader";
+// the reader brings pdf.js, the largest part of the web ui: it loads when a document is first opened
+const Reader = lazy(() => import("./documents/Reader"));
 import HeldLibrary from "./documents/HeldLibrary";
 import { DownloadDialog, MoveDialog, NameDialog, ShareDialog } from "./documents/dialogs";
 import { guardTouch, pressRow } from "./documents/drag";
@@ -350,6 +351,7 @@ export default function Documents() {
     const leave = (run) => () => run([doc], () => history.push(parentPath(doc)));
     return (
       <>
+        <Suspense fallback={<div className="reader"><div className="desk"><span className="spinner" aria-label="Loading" /></div></div>}>
         <Reader doc={doc} version={version} startPage={startPage} backTo={parentPath(doc)} actions={[
           { label: "Rename", onClick: () => act.rename(doc) },
           { label: "Move", onClick: () => act.move([doc]) },
@@ -358,6 +360,7 @@ export default function Documents() {
           "-",
           { label: "Move to trash", danger: true, onClick: leave(act.trash) },
         ]} />
+        </Suspense>
         {pendingAction}
         {dialogs}
       </>

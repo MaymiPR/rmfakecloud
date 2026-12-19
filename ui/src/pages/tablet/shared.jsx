@@ -1,7 +1,6 @@
 // What the tablet's tabs share: the link's rows read as words, the device's state and name, and the folders of the
 // tablet's page.
 import { pieceMark } from "../../ui/PieceRow";
-import { summarize } from "../../ui/integration";
 import { ago } from "../../ui/time";
 
 // The optional pieces this server puts on a tablet itself, by the names the Integrations pages give them: each with
@@ -10,7 +9,7 @@ import { ago } from "../../ui/time";
 export const OPTIONAL = [
   { field: "tripletap", name: "Triple-tap", action: "install-tripletap", remove: "remove-tripletap", desc: "Brings the mods back after a restart: press the power button three times.", rust: true },
   { field: "obsidian", name: "Send to vault", action: "install-obsidian", client: "rmobsidian", desc: "The Obsidian entry in a document's menu. Needs the Obsidian connection.", tried: true },
-  { field: "paprika", name: "rMPaprika app", action: "install-paprika", client: "rmpaprika", desc: "Recipes, pantry and groceries from Paprika. Needs the Paprika connection.", tried: true },
+  { field: "paprika", name: "rmPaprika app", action: "install-paprika", client: "rmpaprika", desc: "Recipes, pantry and groceries from Paprika. Needs the Paprika connection.", tried: true },
   { field: "converter", name: "Convert", action: "install-converter", remove: "remove-converter", desc: "Turns a PDF into a notebook, and back, from a document's More menu.", tried: true },
 ];
 
@@ -93,16 +92,6 @@ export function updatesOf(link) {
   return { off, stillRuns: sys.autoupdate === "off" && sys.engine === "active" };
 }
 
-// The link as the last read found it, a word with its colour: linked, not reachable (asleep or away), or to be linked
-// again.
-export const linkMark = (link) => ({
-  ok: ["good", "Linked", ""],
-  unreachable: ["unknown", "Not reachable", "Asleep or away; read again once it answers."],
-  relink: ["warn", "Link again", "The tablet no longer takes this server's key."],
-  changed: ["bad", "Host key changed", "Another device answers at its address, or the tablet was reset. Nothing was sent."],
-  error: ["bad", "Error", ""],
-}[link.reach] || ["unknown", "Reading", ""]);
-
 // A piece the owner's Rust tool does on the tablet: shown at its own version, never replaced with the original from
 // here. Its Update runs the tool's own repair after an OS update took its system files, or installs the pinned build.
 export const rustTool = (piece) => !piece?.tool ? "" : `By ${piece.tool}.`;
@@ -155,16 +144,4 @@ export function tabletView(link, state) {
   const updatable = offered.filter((p) => pieces[p.field]?.state === "update");
   const ifaceRows = [...asSummary(iface), ...optionalMarks];
   return { sync, configs, patchesBroken, cloud, iface, ifaceFine, os, updates, pieces, offered, optionalMarks, updatable, ifaceRows };
-}
-
-// each folder's state in a few words, from its worst row
-export function folderMarks(link, v, shownOff) {
-  const { cloud, ifaceRows, ifaceFine, os, updates } = v;
-  return !link ? {} : {
-    cloud: summarize(cloud, "All set"),
-    interface: summarize(ifaceRows, ifaceFine),
-    os: summarize(asSummary(os), updates ? (shownOff ? "Updates off" : "Updates on") : link.version),
-    tools: ["", ""],
-    manage: ["", ""],
-  };
 }

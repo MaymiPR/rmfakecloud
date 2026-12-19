@@ -1,7 +1,7 @@
 // Paprika (docs/design/spec.html; the prototype's #paprika): how the sync with Paprika is doing, the app on each
 // linked tablet, the app without a linked tablet, how often Paprika is asked, and the account. One page; the old
 // addresses of its sub-pages open it too.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useHistory } from "react-router-dom";
 import apiService from "../../services/api.service";
 import { Action } from "../../ui/action";
@@ -142,13 +142,9 @@ export default function Paprika() {
   const load = useCallback(() => {
     apiService.paprika().then((r) => { setO(r); setFailed(""); }).catch((e) => setFailed(reason(e)));
   }, []);
-  useEffect(load, [load]);
   useLiveReload(load);
   // the status moves by itself: when Paprika was asked, whether the app is open
-  useEffect(() => {
-    const t = setInterval(load, 10000);
-    return () => clearInterval(t);
-  }, [load]);
+  useWhileVisible(load, 10000);
   const loadLinks = useCallback(() => {
     apiService.listTabletLinks().then((r) => setLinks(r.links.filter((l) => l.linked && !l.unpaired))).catch(() => setLinks([]));
   }, []);

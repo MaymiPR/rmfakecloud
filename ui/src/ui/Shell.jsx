@@ -13,6 +13,7 @@ import { ago } from "./time";
 import { confirm } from "./Dialog";
 import { toast, reason } from "./toast";
 import { THEMES, useTheme } from "./theme";
+import useWhileVisible from "./useWhileVisible";
 
 // the look as it is now: a sun or a moon, or the plain word while it follows the device
 const themeIcon = { light: "sun", dark: "moon" };
@@ -24,11 +25,7 @@ function PasscodeResets() {
   const load = useCallback(() => {
     apiService.listPasscodeResets().then((l) => setResets(l || [])).catch(() => {});
   }, []);
-  useEffect(() => {
-    load();
-    const id = setInterval(load, 5000);
-    return () => clearInterval(id);
-  }, [load]);
+  useWhileVisible(load, 5000);
   const answer = (call, id) => call.call(apiService, id).then(load).catch((e) => toast.error(reason(e)));
   return resets.map((r) => (
     <div className="banner" key={r.RequestID}>
@@ -43,7 +40,7 @@ function PasscodeResets() {
 }
 
 // Whether the server answers, as a dot before the version: green while it does, red when it stopped answering. Asked
-// again every 30 seconds.
+// again every 30 seconds while the page is in view.
 function ServerDot({ up, at }) {
   if (up === null) return null;
   const label = up ? `The server is up, checked ${at.toLocaleTimeString()}` : `The server does not answer, checked ${at.toLocaleTimeString()}`;
@@ -65,14 +62,9 @@ function ServerVersion({ admin }) {
     return () => { clearInterval(id); window.removeEventListener("rm-updates", ask); };
   }, [admin]);
   const [up, setUp] = useState({ up: null, at: null });
-  useEffect(() => {
-    const ask = () => apiService.version()
-      .then((r) => { setV(r); setUp({ up: true, at: new Date() }); })
-      .catch(() => setUp({ up: false, at: new Date() }));
-    ask();
-    const id = setInterval(ask, 30000);
-    return () => clearInterval(id);
-  }, []);
+  useWhileVisible(useCallback(() => apiService.version()
+    .then((r) => { setV(r); setUp({ up: true, at: new Date() }); })
+    .catch(() => setUp({ up: false, at: new Date() })), []), 30000);
   if (!v) return <div className="server-line"><div className="server-top"><ServerDot {...up} /></div></div>;
   const built = v.built && !Number.isNaN(Date.parse(v.built)) ? new Date(v.built) : null;
   const release = `https://github.com/MaymiPR/rmfakecloud-rs/releases/tag/${v.version}`;
