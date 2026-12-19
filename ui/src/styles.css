@@ -505,6 +505,21 @@ input[type="radio"] {
   margin-left: auto;
 }
 
+/* whether now is a good time for changes: a dot, then a grey line */
+.tablet-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--s-2);
+  margin: calc(-1 * var(--s-2)) 0 var(--s-3);
+  color: var(--c-muted);
+  font-size: var(--fs-sm);
+}
+
+.tablet-hint > span:nth-child(2) {
+  color: var(--c-text);
+}
+
 /* the server's version, with a dot before it while the server answers */
 .server-top {
   display: flex;
@@ -539,7 +554,7 @@ input[type="radio"] {
   gap: var(--s-3);
 }
 
-.main {
+main.main {
   min-width: 0;
   height: 100%;
   overflow-y: auto;
@@ -1386,7 +1401,7 @@ dialog.sheet .sheet-text {
     display: none;
   }
 
-  .main {
+  main.main {
     padding-bottom: 72px;
   }
 

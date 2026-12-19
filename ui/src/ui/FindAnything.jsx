@@ -46,13 +46,16 @@ export default function FindAnything({ admin }) {
   const [found, setFound] = useState([]);
   const [on, setOn] = useState(0);
   const [failed, setFailed] = useState("");
+  // the box is in the page only while it is open
+  const [shown, setShown] = useState(false);
 
-  const open = () => {
-    setQ(""); setFound([]); setOn(0); setFailed("");
+  const open = () => { setQ(""); setFound([]); setOn(0); setFailed(""); setShown(true); };
+  const close = () => setShown(false);
+  useEffect(() => {
+    if (!shown || !box.current) return;
     if (!box.current.open) box.current.showModal();
     input.current.focus();
-  };
-  const close = () => box.current?.open && box.current.close();
+  }, [shown]);
   useEffect(() => {
     const key = (e) => {
       const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "") || document.activeElement?.isContentEditable;
@@ -94,7 +97,7 @@ export default function FindAnything({ admin }) {
       <button type="button" className="find-open" onClick={open} aria-label="Find anything" aria-keyshortcuts="Control+K">
         <Icon name="search" /><span>Find anything</span><kbd>Ctrl K</kbd>
       </button>
-      <dialog ref={box} className="find-box" aria-label="Find anything" onClick={(e) => { if (e.target === box.current) close(); }}>
+      {shown && <dialog ref={box} className="find-box" aria-label="Find anything" onClose={close} onCancel={close} onClick={(e) => { if (e.target === box.current) close(); }}>
         <input ref={input} value={q} onChange={(e) => { setQ(e.target.value); setOn(0); }} onKeyDown={keys} maxLength={100}
           placeholder="Find a tablet, mod, document, setting or page" aria-label="Find anything" role="combobox"
           aria-expanded={rows.length > 0} aria-controls={list} aria-activedescendant={rows[on] ? `${list}-${on}` : undefined} autoComplete="off" />
@@ -108,7 +111,7 @@ export default function FindAnything({ admin }) {
           ))}
         </ul>
         {q.trim() && !rows.length && <p className="find-none">{failed ? `Could not search: ${failed}` : `Nothing called "${q.trim()}"`}</p>}
-      </dialog>
+      </dialog>}
     </>
   );
 }

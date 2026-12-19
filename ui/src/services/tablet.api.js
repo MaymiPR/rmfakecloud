@@ -15,3 +15,7 @@ export const health = (device) => apiService.tabletLink("POST", `/${encodeURICom
 // Find anything by name, GET /ui/api/find?q=&limit=: [{ kind, title, sub, href }], best match first; the caller's own
 // tablets, connections and documents, and for an administrator the mods. An empty query finds nothing.
 export const find = (q, limit = 20) => apiService.getJson(`find?q=${encodeURIComponent(q)}&limit=${limit}`);
+// Whether now is a good time for changes on a tablet, GET /ui/api/tablets/{id}/readiness: { reachable, lastSeen,
+// battery: { percent, charging } | null, restarts: { count, windowMin, nextOkAt }, busy: { what } | null, goodTime,
+// reason }. The server reads the tablet at most every 20 seconds and changes nothing on it.
+export const readiness = (device) => apiService.tabletLink("GET", `/${encodeURIComponent(device)}/readiness`, undefined, true);
