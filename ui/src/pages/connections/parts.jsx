@@ -44,7 +44,7 @@ export function TabletPiece({ l, count, field, client, what, onDone }) {
           title: `Repair it on ${name}?`, go: "Repair", restart: true, steps: ["Writing its settings", "Restarting the interface"],
           waitOn: { device: l.device, action: "repair-config", args: { client } },
           does: "Writes its config.qml again with a new key.",
-          tablet: `${name} restarts its interface once, about a minute. Open documents stay open.`,
+          tablet: `${name} restarts its interface once, about a minute. The open document closes; nothing is lost.`,
           failed: (e) => `Could not repair it: ${reason(e)}`,
           run: async (report) => { report(0); await apiService.repairTabletConfig(l.device, client); onDone(); return { done: "Repaired: it works again" }; },
         }} />
@@ -53,7 +53,7 @@ export function TabletPiece({ l, count, field, client, what, onDone }) {
           title: `${go} it on ${name}?`, go, restart: true, steps: [go === "Update" ? "Updating it" : "Installing it", "Restarting the interface"],
           waitOn: { device: l.device, action, args: {} },
           does: go === "Update" ? `Puts version ${piece.pinned} on the tablet, with this server's address and a key.` : "Puts it on the tablet, with this server's address and a key.",
-          tablet: `${name} restarts its interface once, about a minute. Open documents stay open.`,
+          tablet: `${name} restarts its interface once, about a minute. The open document closes; nothing is lost.`,
           failed: (e) => `Could not ${go.toLowerCase()} it: ${reason(e)}`,
           run: async (report) => { report(0); await apiService.runTabletAction(l.device, action); onDone(); return { done: go === "Update" ? "Updated" : "Installed" }; },
         }} />
