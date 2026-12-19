@@ -79,8 +79,8 @@ export default function Design() {
           onClose={() => setPicked(null)}>
           <Group>
             {["Bookmarks", "Calendar pages"].map((n) => (
-              <Row key={n} title={n} sub="A demo mod" keep>
-                <Check checked={chosen.includes(n)} onChange={(on) => setChosen(on ? [...chosen, n] : chosen.filter((x) => x !== n))} label={`Choose ${n}`} />
+              <Row key={n} title={n} sub="A demo mod" keep
+                lead={<Check checked={chosen.includes(n)} onChange={(on) => setChosen(on ? [...chosen, n] : chosen.filter((x) => x !== n))} label={`Choose ${n}`} />}>
                 <Button small variant="quiet" onClick={() => setPicked(n)}>Preview</Button>
               </Row>
             ))}

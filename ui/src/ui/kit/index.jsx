@@ -41,9 +41,12 @@ export function PageHead({ title, lead, children }) {
 
 // A row: icon, title, one second line, then a value (`meta`) or actions (children) on the right. With `to` it is a
 // folder row: the whole row opens a page and ends in a chevron. With `onClick` and no `to` the whole row is a button.
-export function Row({ icon, title, sub, who, meta, children, to, onClick, keep, className, ...rest }) {
+// `lead`: controls before the icon and title (the check box and star of a list to choose from), only on a row that is
+// neither a link nor a button, since a control can not sit inside one.
+export function Row({ lead, icon, title, sub, who, meta, children, to, onClick, keep, className, ...rest }) {
   const inner = (
     <>
+      {lead && <span className="lead">{lead}</span>}
       {icon && <span className="ri"><Icon name={icon} /></span>}
       <div className="main">
         {who && <div className="who">{who}</div>}
