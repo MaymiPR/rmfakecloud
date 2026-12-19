@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { useHistory, useParams } from "react-router-dom";
-import apiService from "../services/api.service";
-import Icon from "../ui/Icon";
-import { Dialog, confirm } from "../ui/Dialog";
-import { toast, reason } from "../ui/toast";
-import { ago } from "../ui/time";
-import { useLiveReload } from "../ui/live";
-import { Choice, Commands, Group, Guide, IntegrationPage, Monitor, NavRow, NotConnected, Row, StatusCard, Step, TabletField, TABLET_HELP } from "../ui/integration";
-import { RMPAPRIKA, copy, download, useTablet } from "../ui/clientFiles";
-import TabletInstall from "../ui/TabletInstall";
+import apiService from "../../services/api.service";
+import Icon from "../../ui/Icon";
+import { Dialog, confirm } from "../../ui/Dialog";
+import { toast, reason } from "../../ui/toast";
+import { ago } from "../../ui/time";
+import { useLiveReload } from "../../ui/live";
+import { Choice, Commands, Group, Guide, IntegrationPage, Monitor, NavRow, NotConnected, Row, StatusCard, Step, TabletField, TABLET_HELP } from "../../ui/integration";
+import { RMPAPRIKA, copy, download, useTablet } from "../../ui/clientFiles";
+import TabletInstall from "../../ui/TabletInstall";
 import { paprikaState } from "./integrationStates";
 
 // The Paprika integration, opened from its row in Integrations. The page says how the sync with Paprika is doing and
@@ -192,7 +192,7 @@ export default function Paprika() {
   const go = (p) => { history.push(p ? `/connections/paprika/${p}` : "/connections/paprika"); window.scrollTo(0, 0); };
 
   if (o === null) return <div className="page"><span className="spinner" /></div>;
-  if (!o.connected) return <NotConnected title="Paprika" heading="No Paprika account connected" text="Connect it in Integrations: Add integration, then Paprika." />;
+  if (!o.connected) return <NotConnected title="Paprika" heading="No Paprika account connected" text="Connect it in Connections: Add a connection, then Paprika." />;
   const change = (patch, done) => apiService.paprikaSettings(patch).then(() => { toast.success(done); load(); }).catch((e) => { toast.error(reason(e)); load(); });
   const check = () => apiService.paprikaCheck().then(() => { toast.success("Paprika was asked just now"); load(); }).catch((e) => { toast.error(reason(e)); load(); });
   const disconnect = async () => {

@@ -104,7 +104,7 @@ async fn start(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::So
 /// Back to the integrations page, saying how it went.
 fn back(query: &str) -> Response {
     let clear = format!("{COOKIE}=; Path={COOKIE_PATH}; Max-Age=0; HttpOnly; SameSite=Lax");
-    (StatusCode::SEE_OTHER, [(header::LOCATION, format!("/integrations?{query}")), (header::SET_COOKIE, clear)]).into_response()
+    (StatusCode::SEE_OTHER, [(header::LOCATION, format!("/connections?{query}")), (header::SET_COOKIE, clear)]).into_response()
 }
 
 fn failed(why: &str) -> Response {

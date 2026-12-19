@@ -25,6 +25,7 @@ pub mod rstools;
 pub mod awake;
 pub mod timeline;
 pub mod health;
+pub mod readiness;
 pub mod qrc;
 mod tar;
 #[cfg(test)]
@@ -46,7 +47,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 74;
+pub const DISPATCHER_VERSION: u32 = 75;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -107,8 +108,9 @@ pub const DISPATCHER_VERSION: u32 = 74;
 /// without the mods before and was not started again: what Vellum added loads at its next start, and 74 reads the
 /// tablet's own battery for an install or a restart into another slot (not the pen's), lets either run from 20% while
 /// it charges, says the battery in `os-state`, and starts the link's SSH over Tailscale once Tailscale is up rather
-/// than failing every 15 seconds until it is.
-pub const CURRENT_DISPATCHER: u32 = 74;
+/// than failing every 15 seconds until it is, and 75 says its `facts` in one line, read only and with no lock (see
+/// [`readiness::FACTS_DISPATCHER`]).
+pub const CURRENT_DISPATCHER: u32 = 75;
 
 /// From dispatcher 71 the link keeps a tablet awake (`keep-awake`): the pen comes into range and goes again.
 pub const KEEP_AWAKE_DISPATCHER: u32 = 71;

@@ -54,6 +54,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/replaced/{name}/restore", post(replaced_restore))
         .merge(super::timeline::routes())
         .merge(super::health::routes())
+        .merge(super::readiness::routes())
 }
 
 fn audit(admin: &Admin, action: &str, device: &str, result: &str) {
@@ -1188,44 +1189,92 @@ async fn conf_restore(State(app): State<S>, admin: Admin, Path(device): Path<Str
     }
 }
 
+/// What a press of an action asks, as the page or a queued run sends it.
+#[derive(Debug, Clone, Default)]
+pub struct Ask {
+    /// The account the press is made for: its pairing code, its integrations' tokens, the cloud patches' account.
+    pub uid: String,
+    /// The address the tablet reaches this server at, for the cloud proxy.
+    pub upstream: String,
+    /// Reinstall: a file changed on the tablet by hand is replaced.
+    pub replace: bool,
+    /// The action's name again, as the owner confirmed it, for an action that changes the tablet's own system.
+    pub confirmed: String,
+    /// Repair: the client whose config.qml is written again.
+    pub client: String,
+    /// Install anyway, as the owner confirmed it for this action.
+    pub anyway: bool,
+    /// Update all: an optional piece's files are written and the interface is not restarted.
+    pub later: bool,
+}
+
+/// Whether an action of the link stops or restarts the interface, so the start guard's room counts for it; an
+/// unknown name counts. The package manager's queue asks it before it runs an action at its time.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn restarts_interface(action: &str) -> bool {
+    !matches!(Action::from_name(action), Some(Action::FetchTemplates | Action::FetchFonts | Action::InstallConverter | Action::RemoveConverter))
+}
+
+/// POST: one action of the link on one of the caller's tablets, on the owner's press.
 async fn act(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, admin: Admin, headers: HeaderMap, Path((device, action)): Path<(String, String)>, Query(q): Query<ActQuery>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
     }
-    let Some(a) = Action::from_name(&action) else {
-        return (StatusCode::NOT_FOUND, Json(json!({"error": "not an action of the link"}))).into_response();
+    let ask = Ask {
+        uid: admin.0.uid.clone(),
+        upstream: crate::tablet::upstream(&app, &headers, addr.ip()),
+        replace: q.replace,
+        confirmed: q.confirmed.clone(),
+        client: q.client.clone(),
+        anyway: !q.anyway.is_empty() && q.anyway == action,
+        later: q.later,
     };
-    if needs_confirming(a) && q.confirmed != a.name() {
-        return failed(&LinkError::Refused("this changes the tablet's own system and runs only once confirmed on its page".into()));
+    match run_action(&app, &device, &action, &ask).await {
+        Ok(result) => Json(result).into_response(),
+        Err(LinkError::Refused(e)) if e == NOT_AN_ACTION => (StatusCode::NOT_FOUND, Json(json!({"error": NOT_AN_ACTION}))).into_response(),
+        Err(e) => failed(&e),
+    }
+}
+
+const NOT_AN_ACTION: &str = "not an action of the link";
+
+/// Runs one action of the link on a tablet for `ask.uid`, as a press on the page does: checked, run, audited, and on
+/// a dropped link the tablet checked again once it is back. The caller has checked the device is that account's.
+pub async fn run_action(app: &S, device: &str, action: &str, ask: &Ask) -> Result<Value, LinkError> {
+    let Some(a) = Action::from_name(action) else {
+        return Err(LinkError::Refused(NOT_AN_ACTION.into()));
+    };
+    if needs_confirming(a) && ask.confirmed != a.name() {
+        return Err(LinkError::Refused("this changes the tablet's own system and runs only once confirmed on its page".into()));
     }
     let mut input = Input {
         templates: crate::pages::templates_dir(),
         fonts: crate::pages::fonts_dir().to_path_buf(),
-        upstream: crate::tablet::upstream(&app, &headers, addr.ip()),
+        upstream: ask.upstream.clone(),
         // the cloud patches' config.qml: the address the tablet's menu entries reach this server at, as rMObsidian's
         cloud_url: app.cfg.storage_url.clone(),
-        uid: admin.0.uid.clone(),
-        replace: q.replace,
-        client: q.client.clone(),
-        anyway: !q.anyway.is_empty() && q.anyway == a.name(),
-        later: q.later,
+        uid: ask.uid.clone(),
+        replace: ask.replace,
+        client: ask.client.clone(),
+        anyway: ask.anyway,
+        later: ask.later,
         ..Input::default()
     };
     if a == Action::Pair {
-        // the code the tablet pairs with, for the admin's own account
-        input.code = match app.st.get_user(&admin.0.uid) {
+        // the code the tablet pairs with, for the account's own
+        input.code = match app.st.get_user(&ask.uid) {
             Ok(user) => app.codes.new_code(&user.id),
-            Err(e) => return failed(&LinkError::Failed(e.to_string())),
+            Err(e) => return Err(LinkError::Failed(e.to_string())),
         };
     }
     // an integration's client gets a config.qml with a new token, which works once the client is installed
-    let repairs = |c: &str| a == Action::RepairConfig && q.client == c;
+    let repairs = |c: &str| a == Action::RepairConfig && ask.client == c;
     if matches!(a, Action::InstallObsidian | Action::InstallPaprika) || repairs("rmobsidian") || repairs("rmpaprika") {
         let obsidian = a == Action::InstallObsidian || repairs("rmobsidian");
-        let uid = admin.0.uid.clone();
-        let made = if obsidian { crate::obsidian::make_token(&app, &uid) } else { crate::paprika::make_token(&app, &uid) };
+        let uid = ask.uid.clone();
+        let made = if obsidian { crate::obsidian::make_token(app, &uid) } else { crate::paprika::make_token(app, &uid) };
         let Some((token, config)) = made else {
-            return failed(&LinkError::Refused(format!("{} is not set up", if obsidian { "Obsidian" } else { "Paprika" })));
+            return Err(LinkError::Refused(format!("{} is not set up", if obsidian { "Obsidian" } else { "Paprika" })));
         };
         input.config = config;
         let app = app.clone();
@@ -1234,7 +1283,8 @@ async fn act(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::Sock
             kept.map_err(|e| e.to_string())
         })));
     }
-    match app.links.run(&device, a, &input).await {
+    let by = |result: &str| tracing::info!(target: "audit", "tablet link: {} of device {device} by {}: {result}", a.name(), ask.uid);
+    match app.links.run(device, a, &input).await {
         Ok(result) => {
             let said = match a {
                 Action::FetchTemplates => {
@@ -1262,21 +1312,21 @@ async fn act(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::Sock
             };
             // what Vellum has changed: the package manager reads it again
             if matches!(a, Action::VellumReenable | Action::VellumUninstall | Action::VellumUninstallAll) {
-                let (mods, device) = (app.mods.clone(), device.clone());
+                let (mods, device) = (app.mods.clone(), device.to_string());
                 tokio::spawn(async move {
                     let _ = mods.read(&device).await;
                 });
             }
 
-            audit(&admin, a.name(), &device, &said);
-            Json(result).into_response()
+            by(&said);
+            Ok(result)
         }
         Err(e) => {
-            audit(&admin, a.name(), &device, &e.to_string());
+            by(&e.to_string());
             if e == LinkError::Dropped {
-                recheck(app, device);
+                recheck(app.clone(), device.to_string());
             }
-            failed(&e)
+            Err(e)
         }
     }
 }
@@ -1318,6 +1368,12 @@ async fn unlink(State(app): State<S>, admin: Admin, Path(device): Path<String>) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_restarts_the_interface_is_said_and_an_unknown_action_counts() {
+        assert!(super::restarts_interface("restart") && super::restarts_interface("install-patches") && super::restarts_interface("no-such-action"));
+        assert!(!super::restarts_interface("fetch-templates") && !super::restarts_interface("install-converter"));
+    }
+
     use super::*;
 
     /// Each upload route to a tablet holds its own cap, and refuses at once a body whose stated length is over it: a

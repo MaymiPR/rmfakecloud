@@ -1,0 +1,170 @@
+// What the tablet's tabs share: the link's rows read as words, the device's state and name, and the folders of the
+// tablet's page.
+import { pieceMark } from "../../ui/PieceRow";
+import { summarize } from "../../ui/integration";
+import { ago } from "../../ui/time";
+
+// The optional pieces this server puts on a tablet itself, by the names the Integrations pages give them: each with
+// its state and its own Install, Update, Repair or Remove, on the tablet's page. Vellum's packages are the package
+// manager's. `client`: the piece's config.qml, which Repair writes again; `remove`: the action that takes it off.
+export const OPTIONAL = [
+  { field: "tripletap", name: "Triple-tap", action: "install-tripletap", desc: "Brings the mods back after a restart: press the power button three times.", rust: "xovi-tripletap repair" },
+  { field: "obsidian", name: "Send to vault", action: "install-obsidian", client: "rmobsidian", desc: "The Obsidian entry in a document's menu. Needs the Obsidian connection.", tried: true },
+  { field: "paprika", name: "rMPaprika app", action: "install-paprika", client: "rmpaprika", desc: "Recipes, pantry and groceries from Paprika. Needs the Paprika connection.", tried: true },
+  { field: "converter", name: "Convert", action: "install-converter", remove: "remove-converter", desc: "Turns a PDF into a notebook, and back, from a document's More menu.", tried: true },
+];
+
+// A client's config.qml, checked by the server against the token it accepts.
+export const CONFIG = {
+  ok: ["good", "Connected", ""],
+  refused: ["bad", "Token refused", "The tablet's token no longer works."],
+  address: ["bad", "Old address", "The tablet calls another address."],
+  lately: ["bad", "Token refused", "The tablet still sends an older token."],
+};
+
+// What the tablet's interface runs, as the last read found it: the mods and what they need, each a word with its
+// colour. A row shows only what the tablet has.
+export function interfaceRows(link) {
+  const sys = link.system || {};
+  const v = (name) => (sys[`${name}version`] || "").replace(/-r\d+$/, "");
+  const ver = (name) => (v(name) ? `Version ${v(name)}.` : "");
+  const table = () => {
+    if (sys.hashtab !== "yes") return ["bad", "Missing", "Rebuild it."];
+    if (!sys.hashtabos) return ["unknown", "Present", ""];
+    if (sys.os && sys.hashtabos !== sys.os) return ["warn", "Rebuild", `Built for ${sys.hashtabos}; the tablet runs ${sys.os}.`];
+    return ["good", "Matches", `Built for ${sys.hashtabos}.`];
+  };
+  const vellumBehind = sys.vellumos && sys.os && sys.vellumos !== sys.os;
+  const rows = [];
+  if (sys.mods) {
+    rows.push(sys.mods === "none"
+      ? { name: "reMarkable UI", desc: "Restart it to bring it back.", tone: "bad", word: "Stopped", brief: "Interface stopped" }
+      : { name: "reMarkable UI", desc: "", tone: "good", word: "Running" });
+  }
+  if (sys.xovi === "yes") {
+    rows.push({
+      name: "Mods",
+      desc: sys.mods === "yes" ? `xovi ${v("xovi")}`.trim() : "Restart to load them.",
+      ...(sys.mods === "yes" ? { tone: "good", word: "Running" } : sys.mods === "no" ? { tone: "bad", word: "Not running", brief: "Mods not running" } : { tone: "unknown", word: "Interface stopped" }),
+    });
+  }
+  if (sys.qrr === "yes") {
+    const [tone, word, why] = table();
+    rows.push({ name: "Hash table", desc: [why, v("qrr") && `qt-resource-rebuilder ${v("qrr")}.`].filter(Boolean).join(" "), tone, word });
+  }
+  if (sys.appload === "yes") rows.push({ name: "AppLoad", desc: ver("appload"), tone: "good", word: "Installed" });
+  if (sys.vellum === "yes") {
+    rows.push(vellumBehind
+      ? { name: "Vellum", desc: `Set up on ${sys.vellumos}: run vellum upgrade on the tablet.`, tone: "warn", word: "Upgrade" }
+      : { name: "Vellum", desc: ver("vellum"), tone: "good", word: "Installed" });
+  }
+  return rows;
+}
+
+// The tablet's system, read only but for the switch: the software, an update waiting, the boot slot. Shown once it
+// is read.
+export function osRows(link) {
+  const sys = link.system || {};
+  const rows = [{
+    name: "Software",
+    desc: [link.version, link.tested === false && misfit(link)].filter(Boolean).join(". "),
+    tone: link.tested === false ? "warn" : "good",
+    word: link.tested === false ? "Not tested" : "Tested",
+  }];
+  if (!sys.os) return rows;
+  const part = (p) => (p || "").replace(/^\/dev\//, "");
+  if (sys.pending) {
+    rows.push(sys.pending === "1"
+      ? { name: "Update", desc: "Installs at the next restart.", tone: "warn", word: "Waiting", brief: "Update waiting" }
+      : { name: "Update", desc: "", tone: "good", word: "None waiting" });
+  }
+  if (sys.active) {
+    rows.push({ name: "Boot slot", desc: sys.next && sys.next !== sys.active ? `The next start uses ${part(sys.next)}.` : "The next start uses the same.", tone: "unknown", word: part(sys.active) });
+  }
+  return rows;
+}
+
+// Automatic updates as the tablet has them: its own switch stops or starts the update service at once, and writes its
+// settings file later, so a service that does not run says off before the file does.
+export function updatesOf(link) {
+  const sys = link.system || {};
+  if (!sys.os) return null;
+  const off = sys.autoupdate === "off" || (!!sys.engine && sys.engine !== "active");
+  return { off, stillRuns: sys.autoupdate === "off" && sys.engine === "active" };
+}
+
+// The link as the last read found it, a word with its colour: linked, not reachable (asleep or away), or to be linked
+// again.
+export const linkMark = (link) => ({
+  ok: ["good", "Linked", ""],
+  unreachable: ["unknown", "Not reachable", "Asleep or away; read again once it answers."],
+  relink: ["warn", "Link again", "The tablet no longer takes this server's key."],
+  changed: ["bad", "Host key changed", "Another device answers at its address, or the tablet was reset. Nothing was sent."],
+  error: ["bad", "Error", ""],
+}[link.reach] || ["unknown", "Reading", ""]);
+
+// A piece the owner's Rust tool does on the tablet: shown at its own version, never replaced with the original from
+// here; after an OS update its own repair command puts its system files back.
+export const rustTool = (piece, repair) => !piece?.tool ? "" : `By ${piece.tool}.${piece.repair ? ` A software update took its system files: run ${repair} on the tablet.` : ""}`;
+
+export const asSummary = (rows) => rows.map((r) => [r.tone, r.word, r.name, r.brief]);
+
+// After a software update the patches may not fit: the link's actions wait for a server made for that software.
+export const misfit = (link) => `The interface patches are tested on ${link.patchesFor}.`;
+
+// A device is shown green while it is connected (its notification socket is open, as the tablet keeps it while
+// awake), or when it used the sync api in the last 15 minutes (an app without the socket).
+const FRESH = 15 * 60 * 1000;
+export const status = (d) => {
+  const recent = !!d.lastSeen && Date.now() - new Date(d.lastSeen).getTime() < FRESH;
+  const said = d.connected ? "Connected now" : d.lastSeen ? `Active ${ago(d.lastSeen)}` : "Not active yet";
+  return { mood: d.connected || recent ? "ok" : "off", title: said };
+};
+// the owner's name for it, or else its product ("reMarkable Paper Pro Move") or an app's own description
+export const nameOf = (d) => (d.named ? d.description : d.product || d.description || d.id);
+
+// The folders of a tablet's page, each a page of its own, as the integrations' settings are.
+export const SECTIONS = {
+  cloud: { name: "Cloud", icon: "sync", desc: "Sync, patches, repairs" },
+  interface: { name: "Interface", icon: "screen", desc: "The reMarkable UI and its mods" },
+  os: { name: "Software", icon: "tablet", desc: "Updates and your way back" },
+  tools: { name: "Tools", icon: "gear", desc: "Settings, files" },
+  manage: { name: "Manage", icon: "user", desc: "Rename, unlink, unpair" },
+};
+
+// The rows of each folder and their states, read from the link as the last read found it.
+export function tabletView(link, state) {
+  const sync = state.mood === "ok" ? ["good", "Active"] : ["unknown", "Idle"];
+  // each client's config.qml, in the group it belongs to; the Home cloud page's is the patches' own
+  const configs = link?.configs || {};
+  const patchesBroken = configs.homecloud && configs.homecloud.state !== "ok";
+  const cloud = link ? [[...sync, "Sync"], patchesBroken ? ["bad", "token refused", "Patches"] : [...pieceMark(link.pieces?.patches), "Patches"], [...pieceMark(link.pieces?.proxy), "Cloud proxy"]] : [];
+  const iface = link ? interfaceRows(link) : [];
+  const ifaceFine = iface.some((r) => r.name === "Mods" && r.word === "Running") ? "Running" : "All set";
+  const os = link ? osRows(link) : [];
+  const updates = link ? updatesOf(link) : null;
+  // the optional pieces: the ones this server has for the tablet (all, before the link's first read); an installed
+  // one counts in Interface's state, a refused token as red
+  const pieces = link?.pieces || {};
+  const offered = OPTIONAL.filter((p) => !Object.keys(pieces).length || pieces[p.field]);
+  const optionalMarks = offered.filter((p) => pieces[p.field] && pieces[p.field].state !== "none").map((p) => {
+    const cfg = p.client && CONFIG[configs[p.client]?.state];
+    return cfg && cfg[0] === "bad" ? [cfg[0], cfg[1], p.name] : [...pieceMark(pieces[p.field]), p.name];
+  });
+  // Update all: the installed pieces with an update, never one that is not installed
+  const updatable = offered.filter((p) => pieces[p.field]?.state === "update" && !pieces[p.field].tool);
+  const ifaceRows = [...asSummary(iface), ...optionalMarks];
+  return { sync, configs, patchesBroken, cloud, iface, ifaceFine, os, updates, pieces, offered, optionalMarks, updatable, ifaceRows };
+}
+
+// each folder's state in a few words, from its worst row
+export function folderMarks(link, v, shownOff) {
+  const { cloud, ifaceRows, ifaceFine, os, updates } = v;
+  return !link ? {} : {
+    cloud: summarize(cloud, "All set"),
+    interface: summarize(ifaceRows, ifaceFine),
+    os: summarize(asSummary(os), updates ? (shownOff ? "Updates off" : "Updates on") : link.version),
+    tools: ["", ""],
+    manage: ["", ""],
+  };
+}

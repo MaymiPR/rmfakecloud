@@ -21,7 +21,7 @@ its CouchDB database, so the vault must sync with LiveSync. End-to-end encryptio
 
 1. In Obsidian, open **Settings**, **Self-hosted LiveSync**, **Setup**, and choose **Copy current settings as a new
    setup URI**. Pick a passphrase for the URI.
-2. In the web app, **Integrations**, **Add integration**, kind **Obsidian vault**. Paste the URI and the passphrase
+2. In the web app, **Connections**, **Add a connection**, kind **Obsidian vault**. Paste the URI and the passphrase
    picked in step 1 (not the vault's encryption passphrase), then **Connect the vault**.
 
 LiveSync offers a time-limited URI and a compatible one, and the server opens both. A time-limited URI opens until the
@@ -34,7 +34,7 @@ reach it by its own address there: open **The database is reached another way fr
 The server opens the database before it keeps anything, and says what is wrong when it cannot: a database LiveSync has
 not set up yet, a wrong passphrase, or an address the server cannot reach. The vault's address and keys are kept on the
 server for your account only, in `users/<name>/obsidian/config.json` (readable by the server alone). The vault's
-settings open; later, the **Obsidian** row in **Integrations** opens them again.
+settings open; later, the **Obsidian** row in **Connections** opens them again.
 
 Nothing syncs until you choose folders there.
 
@@ -217,7 +217,7 @@ for the PDF.
 rMObsidian's patch for reMarkable software 3.29.1 (it needs [xovi](https://github.com/asivery/xovi) with
 qt-resource-rebuilder) adds **Convert to notebook** and **Convert to PDF** under **More** for a held document, with
 **Send to vault as PDF** and **Send to vault as PNG**; **Archive to server** is this server's Home cloud patch's, which
-the menu entry needs (**Devices**, the tablet, **Install patches**). It asks this server, at your address
+the menu entry needs (**Tablet**, its **Tools** tab, **Cloud**, **Install patches**). It asks this server, at your address
 followed by `/obsidian`. With several documents selected, the entries take all of them: the server is asked for one
 document after the other, and one notice at the end counts them and gives the reason for any that did not go. The
 convert entries show when every selected document is of one kind.

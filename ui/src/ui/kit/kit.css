@@ -116,6 +116,68 @@ a.k-row:hover, button.k-row:hover, summary.k-row:hover { background: var(--c-hov
 .k-tile .act .k-bar { flex: 1 1 100%; }
 .k-tile .act .k-progress, .k-tile .act .k-result { padding: 0; min-height: 0; width: 100%; }
 .k-tile .act .k-steps { display: none; }
+
+/* Field: label above, help below in faint, an error in red in its place */
+.k-field { display: block; margin-bottom: var(--s-4); }
+.k-field > label { display: block; font-size: var(--fs-sm); font-weight: var(--fw-strong); margin-bottom: 6px; }
+.k-field small { display: block; color: var(--c-muted); font-size: var(--fs-sm); margin-top: 6px; }
+.k-field.error small { color: var(--c-bad); }
+.k-input { width: 100%; height: var(--h-control); padding: 0 12px; border-radius: var(--r-md); border: 1px solid var(--c-line-strong); background: var(--c-bg); color: var(--c-text); font: inherit; }
+textarea.k-input { height: auto; min-height: 80px; padding: 10px 12px; resize: vertical; }
+.k-input.mono { font-family: var(--font-mono); }
+.k-input:focus { outline: 2px solid var(--c-accent-soft); border-color: var(--c-accent); }
+.k-field.error .k-input { border-color: var(--c-bad); }
+
+/* Kinds: tiles to pick the kind of a thing to add */
+.k-kinds { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-3); }
+.k-kind { height: 100%; background: var(--c-surface); border: 1px solid var(--c-line); border-radius: var(--r-lg); padding: var(--s-4); color: var(--c-text); text-decoration: none; display: flex; flex-direction: column; gap: 6px; }
+.k-kind:hover { border-color: var(--c-accent); text-decoration: none; }
+.k-kind .ri { width: 32px; height: 32px; border-radius: var(--r-md); background: var(--c-raised); display: grid; place-items: center; color: var(--c-muted); }
+.k-kind .s { color: var(--c-muted); font-size: var(--fs-sm); }
+
+/* Setup steps: numbered, each a heading and what to do, joined by a line */
+.k-setup-steps { counter-reset: n; list-style: none; padding: 0; margin: 0; }
+.k-setup-steps > li { counter-increment: n; position: relative; padding: 0 0 var(--s-6) 44px; }
+.k-setup-steps > li::before { content: counter(n); position: absolute; left: 0; top: -2px; width: 28px; height: 28px; border-radius: 50%; background: var(--c-raised); border: 1px solid var(--c-line); display: grid; place-items: center; font-size: var(--fs-sm); font-weight: var(--fw-strong); color: var(--c-muted); }
+.k-setup-steps > li::after { content: ""; position: absolute; left: 14px; top: 30px; bottom: 4px; width: 1px; background: var(--c-line); }
+.k-setup-steps > li:last-child::after { display: none; }
+.k-setup-steps > li h3 { margin: 2px 0 var(--s-2); font-size: var(--fs-md); }
+
+/* Split and pane: a list with its preview beside it; below 1100 px the pane is a sheet over the list */
+.k-split.has-pane { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: var(--s-5); align-items: start; }
+.k-pane { position: sticky; top: 72px; background: var(--c-surface); border: 1px solid var(--c-line); border-radius: var(--r-lg); max-height: calc(100vh - 96px); overflow-y: auto; padding: var(--s-4); }
+.k-pane-close { float: right; display: none; }
+
+/* Selection bar: what is chosen, and what can be done to all of it */
+.k-selbar { position: sticky; bottom: var(--s-3); display: flex; align-items: center; gap: var(--s-2); padding: 10px var(--s-4); border-radius: var(--r-md); background: var(--c-text); color: var(--c-bg); margin-top: var(--s-3); flex-wrap: wrap; z-index: 5; box-shadow: var(--shadow-2); }
+.k-selbar .k-spacer { flex: 1; }
+.k-selbar .btn.quiet { color: var(--c-bg); }
+.k-selbar .btn.quiet:hover { background: rgba(127, 127, 127, 0.2); }
+
+/* Plan: the steps an action will run */
+.k-plan { list-style: none; padding: 0; margin: var(--s-3) 0 0; font-size: var(--fs-sm); border: 1px solid var(--c-line); border-radius: var(--r-md); }
+.k-plan li { display: flex; gap: var(--s-3); padding: 8px var(--s-3); align-items: center; }
+.k-plan li + li { border-top: 1px solid var(--c-line); }
+.k-plan .main { flex: 1; }
+.k-plan .k { width: 64px; flex: none; font-size: var(--fs-xs); color: var(--c-faint); font-weight: var(--fw-strong); text-transform: uppercase; letter-spacing: 0.05em; }
+
+/* Facts: name and value pairs about one thing */
+.k-facts { display: grid; grid-template-columns: auto 1fr; gap: 6px var(--s-4); font-size: var(--fs-sm); margin: var(--s-4) 0 0; }
+.k-facts dt { color: var(--c-muted); }
+.k-facts dd { margin: 0; }
+
+@media (max-width: 900px) {
+  .k-kinds { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 1100px) {
+  .k-split.has-pane { display: block; }
+  .k-pane { position: fixed; left: 0; right: 0; bottom: 0; top: auto; max-height: 80vh; z-index: 40; border-radius: var(--r-lg) var(--r-lg) 0 0; box-shadow: var(--shadow-2); }
+  .k-pane-close { display: inline-flex; }
+}
+@media (max-width: 760px) {
+  .k-selbar { bottom: 74px; }
+  .k-kinds { grid-template-columns: 1fr; }
+}
 .k-tile.need { border-color: color-mix(in srgb, var(--c-warn) 55%, var(--c-line)); }
 .k-tile.bad { border-color: color-mix(in srgb, var(--c-bad) 55%, var(--c-line)); }
 .k-tile.away .v, .k-tile.away .s { color: var(--c-muted); }
@@ -131,3 +193,10 @@ a.k-row:hover, button.k-row:hover, summary.k-row:hover { background: var(--c-hov
   .k-row.keep .x, .k-row.keep .m { flex-basis: auto; }
   .k-inside { padding-left: var(--s-3); padding-right: var(--s-3); }
 }
+
+/* the count of Needs you on the Tablet place, in the top bar and the bottom bar */
+.needs-count { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; margin-left: 6px; border-radius: 9px; background: var(--c-warn-soft); color: var(--c-warn); box-shadow: inset 0 0 0 1px var(--c-warn); font-size: 11.5px; font-weight: var(--fw-strong); line-height: 1; }
+.bottom-places .needs-count { position: absolute; margin: 0; transform: translate(14px, -4px); }
+.bottom-places a { position: relative; }
+.tablet-overview { margin-top: var(--s-5); }
+.tablet-overview .k-tiles { margin: var(--s-4) 0 var(--s-5); }

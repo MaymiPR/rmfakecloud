@@ -1,7 +1,7 @@
 import { useState } from "react";
-import apiService from "../services/api.service";
-import { useAuthState } from "../common/useAuthContext";
-import { logout } from "../common/actions";
+import apiService from "../../services/api.service";
+import { useAuthState } from "../../common/useAuthContext";
+import { logout } from "../../common/actions";
 
 export default function Account() {
   const { state: { user }, dispatch } = useAuthState();

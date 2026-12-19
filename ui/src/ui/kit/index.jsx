@@ -1,5 +1,6 @@
 // The component set of docs/design/spec.html (Components): one of each, with its states. Pages build from these
 // instead of their own markup, so every page looks and behaves alike. The rules for when to use each are in the spec.
+import { Fragment, useId } from "react";
 import { Link } from "react-router-dom";
 import Icon from "../Icon";
 import Select from "../Select";
@@ -91,6 +92,80 @@ export function Tile({ name, icon, mood, state, value, sub, children }) {
   );
 }
 export const Tiles = ({ children }) => <div className="k-tiles">{children}</div>;
+
+// A text field: the label above, help below in faint, and an error below in red in place of the help. The rest of the
+// props go to the input (`type`, `value`, `onChange`, `placeholder`, `autoComplete`); `multiline` makes it a textarea.
+export function Field({ label, help, error, multiline, mono, id, className, ...input }) {
+  const auto = useId();
+  const fid = id || auto;
+  const note = error || help;
+  const Box = multiline ? "textarea" : "input";
+  return (
+    <div className={cx("k-field", error && "error", className)}>
+      <label htmlFor={fid}>{label}</label>
+      <Box id={fid} className={cx("k-input", mono && "mono")} aria-invalid={error ? true : undefined} aria-describedby={note ? `${fid}-note` : undefined} {...input} />
+      {note && <small id={`${fid}-note`} role={error ? "alert" : undefined}>{note}</small>}
+    </div>
+  );
+}
+
+// The kinds of a thing to add, as tiles to pick one from: an icon, a name and one line, each a link to its own setup
+// page. `items` is [{ to, icon, name, sub }].
+export const Kinds = ({ items, label }) => (
+  <ul className="k-kinds" aria-label={label}>
+    {items.map((k) => (
+      <li key={k.to}><Link className="k-kind" to={k.to}><span className="ri"><Icon name={k.icon} /></span><b>{k.name}</b><span className="s">{k.sub}</span></Link></li>
+    ))}
+  </ul>
+);
+
+// The numbered steps of a setup page, each a heading and what to do. `steps` is [{ title, body }].
+export const SetupSteps = ({ steps }) => (
+  <ol className="k-setup-steps">{steps.map((s, i) => <li key={i}><h3>{s.title}</h3>{s.body}</li>)}</ol>
+);
+
+// A list with the chosen item's preview beside it. `pane` is the preview, or nothing while none is chosen. Below
+// 1100 px the pane opens as a sheet over the list, with Close (`onClose`).
+export function Split({ children, pane, paneLabel = "Preview", onClose }) {
+  return (
+    <div className={cx("k-split", pane && "has-pane")}>
+      <div className="k-split-main">{children}</div>
+      {pane && (
+        <aside className="k-pane" aria-label={paneLabel}>
+          {onClose && <Button variant="quiet" small icon="x" label="Close" className="k-pane-close" onClick={onClose} />}
+          {pane}
+        </aside>
+      )}
+    </div>
+  );
+}
+
+// What is chosen in a list, and what can be done to all of it: "N chosen", Clear, then the actions. Shown only while
+// something is chosen; it stays at the bottom of the view.
+export function SelectionBar({ count, onClear, children }) {
+  if (!count) return null;
+  return (
+    <div className="k-selbar" role="region" aria-label="Chosen">
+      <b>{count} chosen</b>
+      <span className="k-spacer" />
+      <Button variant="quiet" small onClick={onClear}>Clear</Button>
+      {children}
+    </div>
+  );
+}
+
+// The steps an action will run, in order, before it is confirmed: each a short kind (`k`: Download, Install, Restart)
+// and what it does.
+export const Plan = ({ steps, label = "Steps" }) => (
+  <ul className="k-plan" aria-label={label}>
+    {steps.map((s, i) => <li key={i}>{s.k && <span className="k">{s.k}</span>}<span className="main">{s.text}</span></li>)}
+  </ul>
+);
+
+// A few facts about one thing, as name and value pairs: `items` is [[name, value], ...].
+export const Facts = ({ items }) => (
+  <dl className="k-facts">{items.map(([name, value]) => <Fragment key={name}><dt>{name}</dt><dd>{value}</dd></Fragment>)}</dl>
+);
 
 // Chips: filters that can be on together (`multi`, value is an array) or one of a few views.
 export function Chips({ options, value, onChange, multi, label }) {
