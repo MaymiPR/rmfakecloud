@@ -506,7 +506,8 @@ check(sorted(tbuttons("Triple-tap")) == ["Remove", "Update"] and "By xovi-triple
       "the Rust triple-tap that wants its repair shows Update and Remove: %s" % tbuttons("Triple-tap"))
 TOOLS_ROW("Triple-tap").get_by_role("button", name="Remove").click()
 asked = page.locator("dialog[open]").inner_text()
-page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
+# the page's tablet waits for Link again, so the dialog holds it with Close instead of Cancel
+page.locator("dialog[open]").get_by_role("button", name=re.compile("^(Cancel|Close)$")).first.click()
 check("Remove Triple-tap?" in asked and "No restart." in asked and "Its own uninstall" in asked, "Remove says the tool's own uninstall takes it off and nothing restarts: %s" % asked)
 mine["pieces"] = original
 # each extra's settings on the tablet, checked against the token the server keeps: Repair is on that extra's own row,
