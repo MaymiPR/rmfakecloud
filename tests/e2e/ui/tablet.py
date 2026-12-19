@@ -404,7 +404,8 @@ ready_cases = [
     ({"restarts": {"count": 3, "windowMin": 10, "nextOkAt": "2030-01-01T14:32:00Z"}, "goodTime": False, "reason": "Not now for anything that restarts the interface: it was started 3 times in the last 10 minutes. It is free again in 4 minutes."}, "warn", ["Restarted 3 times in 10 minutes", "restarts wait until"]),
 ]
 for extra, mood, words in ready_cases:
-    page.route("**/ui/api/tablets/*/readiness", lambda r, a={**ready_base, **extra}: r.fulfill(status=200, content_type="application/json", body=json.dumps(a)))
+    ready_body = json.dumps({**ready_base, **extra})
+    page.route("**/ui/api/tablets/*/readiness", lambda r: r.fulfill(status=200, content_type="application/json", body=ready_body))
     page.reload()
     hint_line = page.locator(".tablet-hint")
     hint_line.wait_for(timeout=15000)
