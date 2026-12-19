@@ -512,6 +512,9 @@ export default function Documents() {
               <span>{pickedItems.length ? `${pickedItems.length} of ${rows.length}` : `${rows.length} ${rows.length === 1 ? "item" : "items"}`}</span>
             </label>
             <Select label="Sort by" value={sort.by} options={ORDERS} onChange={(by) => setSort({ by, down: by !== "name" })} />
+            {/* the other way round, as a second press on a column header did; a new Sort by starts its own way again */}
+            <Button variant="quiet" icon={sort.down ? "down" : "up"} label="Reverse the order"
+              aria-pressed={sort.down !== (sort.by !== "name")} onClick={() => setSort({ ...sort, down: !sort.down })} />
           </div>
           <div className="k-group docs-list" ref={table}>
             {rows.map((r) => (
