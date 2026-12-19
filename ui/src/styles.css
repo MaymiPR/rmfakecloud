@@ -732,15 +732,6 @@ dialog pre {
   white-space: nowrap;
 }
 
-.ruled .row-actions {
-  text-align: right;
-  white-space: nowrap;
-}
-
-.ruled .row-actions .btn + .btn {
-  margin-left: 0.4rem;
-}
-
 .ruled td:has(> .name-cell) {
   max-width: 0;
   width: 100%;
@@ -2060,18 +2051,6 @@ button.ob-nav > svg {
   color: var(--ink-soft);
 }
 
-tr.ob-open {
-  cursor: pointer;
-}
-
-tr.ob-open:hover {
-  background: var(--hover);
-}
-
-tr.ob-open .row-actions svg {
-  color: var(--ink-soft);
-}
-
 .crumbs {
   display: flex;
   align-items: center;
@@ -2129,15 +2108,6 @@ tr.ob-open .row-actions svg {
 
 .ob-row-text label {
   cursor: pointer;
-}
-
-.ig-crumb {
-  display: inline-flex;
-  align-items: center;
-}
-
-.ig-empty-action {
-  margin-top: 1rem;
 }
 
 /* a setup guide: its heading says how it stands, with a mark once it is done */
@@ -2308,18 +2278,6 @@ h1 .ig-dot {
 .ig-inline-field .ob-tablet {
   flex: none;
   width: 11rem;
-}
-
-.ig-inline-form {
-  display: flex;
-  gap: 0.5rem;
-  margin-top: 0.6rem;
-  max-width: 40rem;
-}
-
-.ig-inline-form input {
-  flex: 1;
-  min-width: 0;
 }
 
 /* a command stays on its line: a wrapped line reads as two commands */

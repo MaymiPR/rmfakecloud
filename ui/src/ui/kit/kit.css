@@ -114,7 +114,7 @@ a.k-row:hover, button.k-row:hover, summary.k-row:hover { background: var(--c-hov
 .k-empty h3 { color: var(--c-text); font-size: var(--fs-lg); }
 .k-empty .btn { margin-top: var(--s-3); }
 .k-sk { display: block; height: 12px; border-radius: 6px; background: var(--c-raised); animation: k-pulse 1.4s ease-in-out infinite; }
-.k-sk.w40 { width: 40%; } .k-sk.w60 { width: 60%; } .k-sk.w80 { width: 80%; } .k-sk.big { height: 20px; width: 50%; margin: 6px 0; }
+.k-sk.w40 { width: 40%; } .k-sk.w60 { width: 60%; } .k-sk.big { height: 20px; width: 50%; margin: 6px 0; }
 
 /* what the tablet will do */
 .k-what { display: flex; gap: var(--s-3); align-items: flex-start; padding: 10px var(--s-3); border-radius: var(--r-md); background: var(--c-raised); font-size: var(--fs-sm); margin-top: var(--s-3); }
