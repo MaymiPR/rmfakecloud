@@ -1,5 +1,6 @@
 //! Health check: one pass over a tablet, the same read as Check link (which also clears masks a killed run left
-//! behind, and keeps the link record), and what it found wrong in plain words, each with the one existing action that fixes it. It never runs that action:
+//! behind, once after a link replaced another takes the replaced links' key lines off under the tablet's lock, which
+//! finishes a cut off trial or put back first, and keeps the link record), and what it found wrong in plain words, each with the one existing action that fixes it. It never runs that action:
 //! the owner does, from the page.
 
 use super::LinkError;

@@ -11,6 +11,8 @@
 //   tablet: "No restart · about 2 minutes", restart: false, go: "Back up",
 //   kind: "backup",  // unlink, unpair, putBack, softwareInstall, slotSwitch and reboot run only on a press
 //   danger: false,   // a dangerous action's dialog opens with Cancel focused
+//   requires: "The documents on the tablet are replaced", // a tick the dialog's main button waits for; unticked
+//                    // each time the dialog opens
 //   blocked: { why: "It is away. This runs by itself when it is back.", go: "Run when it is back", queue: () => api... },
 //   steps: ["Reading the tablet", "Copying documents"],
 //   run: async (report) => { report(0); ...; report(1, 40); ...; return { done: "Backed up", sub: "1,280 documents" }; },
@@ -25,6 +27,9 @@ export function Action({ spec, label, variant, small, icon, confirm = true, chil
   const [phase, setPhase] = useState("idle"); // idle, asking, running, done, failed, queued
   const [step, setStep] = useState({ at: 0, pct: undefined });
   const [out, setOut] = useState(null);
+  // the required tick, given again every time the dialog opens
+  const [ticked, setTicked] = useState(false);
+  const waits = !!spec.requires && !ticked;
   const steps = spec.steps || [spec.going || "Working"];
   const problem = specProblem(spec, confirm);
   // a spec that breaks a safety rule stops the page in development; built, it still always asks
@@ -70,7 +75,11 @@ export function Action({ spec, label, variant, small, icon, confirm = true, chil
       toast.error(reason(e));
     }
   };
-  const press = () => (!asks && !spec.blocked ? start() : setPhase("asking"));
+  const press = () => {
+    setTicked(false);
+    if (!asks && !spec.blocked && !spec.requires) start();
+    else setPhase("asking");
+  };
 
   if (phase === "running") return <Progress step={steps[step.at] || steps[0]} pct={step.pct} steps={steps} at={step.at} detail={spec.detail} />;
   if (phase === "done") return <Result title={out.title} sub={out.sub}>{out.next}</Result>;
@@ -81,19 +90,26 @@ export function Action({ spec, label, variant, small, icon, confirm = true, chil
     <>
       {children ? children(press) : <Button variant={variant} small={small} icon={icon} onClick={press}>{label}</Button>}
       {phase === "asking" && (
-        <Dialog title={spec.title} onClose={() => setPhase("idle")} onSubmit={() => (held ? setPhase("idle") : b ? queue() : start())}
+        <Dialog title={spec.title} onClose={() => setPhase("idle")} onSubmit={() => (held ? setPhase("idle") : waits ? undefined : b ? queue() : start())}
           footer={<>
             {/* on a dangerous action Cancel has the focus, so Enter on a dialog just opened runs nothing */}
             <Button onClick={() => setPhase("idle")} data-autofocus={spec.danger || held ? "" : undefined}>{held ? "Close" : "Cancel"}</Button>
             {held ? null : b
-              ? <Button type="submit" variant="primary" data-autofocus={spec.danger ? undefined : ""}>{b.go}</Button>
-              : <Button type="submit" variant={spec.danger ? "danger" : "primary"} solid={spec.danger} data-autofocus={spec.danger ? undefined : ""}>{spec.go || label}</Button>}
+              ? <Button type="submit" variant="primary" disabled={waits} data-autofocus={spec.danger || spec.requires ? undefined : ""}>{b.go}</Button>
+              : <Button type="submit" variant={spec.danger ? "danger" : "primary"} solid={spec.danger} disabled={waits} data-autofocus={spec.danger || spec.requires ? undefined : ""}>{spec.go || label}</Button>}
           </>}>
           {spec.does && <p className="sheet-text">{spec.does}</p>}
           {spec.tablet && <What icon={spec.restart ? "power" : "tablet"}>{spec.tablet}</What>}
           {b && <What icon="clock" warn>{b.why}</What>}
           {held && <What icon="clock" warn>{held.why} This one runs only on a press, so it waits for you.</What>}
           {spec.extra}
+          {spec.requires && !held && (
+            <label className="k-require">
+              <input type="checkbox" className="k-check" checked={ticked} onChange={(e) => setTicked(e.target.checked)}
+                data-autofocus={spec.danger ? undefined : ""} />
+              <span>{spec.requires}</span>
+            </label>
+          )}
         </Dialog>
       )}
     </>

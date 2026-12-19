@@ -297,7 +297,7 @@ impl Storage {
     }
 
     /// The rows of the root index `hash`: (document id, its index's hash).
-    fn root_rows(&self, uid: &str, hash: &str) -> Result<Vec<(String, String)>> {
+    pub(crate) fn root_rows(&self, uid: &str, hash: &str) -> Result<Vec<(String, String)>> {
         let data = self.read_blob(uid, hash)?;
         let index = rmapi::sync::Index::parse(&data).map_err(|e| anyhow!("the root index {hash} can not be read: {e}"))?;
         Ok(index.entries.into_iter().map(|e| (e.id, e.hash)).collect())

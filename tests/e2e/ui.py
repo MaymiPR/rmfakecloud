@@ -53,13 +53,14 @@ with sync_playwright() as p:
     # password (a 400, so nothing links), an action on a tablet that is not
     # linked and an action the link does not have, Sync now on a tablet that is asleep, the updates switch on a
     # tablet that does not answer, an upload over a document of that name (409), the replace whose copy is made to
-    # fail (500) and the Unpair made to fail (500)
+    # fail (500), the Unpair made to fail (500) and a health check on a tablet busy with another action (409)
     linked = "/ui/api/tablets/"
     upload = base + "/ui/api/documents/upload"
     unexpected = [b for b in bad if b not in ("409 " + upload, "500 " + upload) and "/ui/api/screenshare" not in b and "/ui/api/login" not in b and "403 " + base + "/ui/api/integrations" not in b and "400 " + base + "/ui/api/obsidian/connect" not in b and "400 " + base + "/ui/api/paprika/connect" not in b
                   and not (b.startswith(("400 ", "502 ")) and linked in b and b.endswith(("/probe", "/relink", "/tailscale", "/link")))
                   and not (b.startswith("404 ") and linked in b and "/actions/" in b)
                   and not (b.startswith("409 ") and "/ui/api/devices/" in b and b.endswith("/sync"))
+                  and not (b.startswith("409 ") and linked in b and b.endswith("/health"))
                   and not (b.startswith("500 ") and "/ui/api/devices/" in b and b.count("/") == base.count("/") + 4)
                   and not (b.startswith("502 ") and linked in b and "/actions/updates-" in b)]
     check(not unexpected, "no failed requests: %s" % unexpected[:5])

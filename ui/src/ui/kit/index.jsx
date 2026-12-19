@@ -1,6 +1,6 @@
 // The component set of docs/design/spec.html (Components): one of each, with its states. Pages build from these
 // instead of their own markup, so every page looks and behaves alike. The rules for when to use each are in the spec.
-import { Fragment } from "react";
+import { Fragment, useId } from "react";
 import { Link } from "react-router-dom";
 import Icon from "../Icon";
 import Select from "../Select";
@@ -41,9 +41,12 @@ export function PageHead({ title, lead, children }) {
 
 // A row: icon, title, one second line, then a value (`meta`) or actions (children) on the right. With `to` it is a
 // folder row: the whole row opens a page and ends in a chevron. With `onClick` and no `to` the whole row is a button.
-export function Row({ icon, title, sub, who, meta, children, to, onClick, keep, className, ...rest }) {
+// `lead`: controls before the icon and title (the check box and star of a list to choose from), only on a row that is
+// neither a link nor a button, since a control can not sit inside one.
+export function Row({ lead, icon, title, sub, who, meta, children, to, onClick, keep, className, ...rest }) {
   const inner = (
     <>
+      {lead && <span className="lead">{lead}</span>}
       {icon && <span className="ri"><Icon name={icon} /></span>}
       <div className="main">
         {who && <div className="who">{who}</div>}
@@ -92,6 +95,37 @@ export function Tile({ name, icon, mood, state, value, sub, children }) {
   );
 }
 export const Tiles = ({ children }) => <div className="k-tiles">{children}</div>;
+
+// A text field: the label above, help below in faint, and an error below in red in place of the help. The rest of the
+// props go to the input (`type`, `value`, `onChange`, `placeholder`, `autoComplete`); `multiline` makes it a textarea.
+export function Field({ label, help, error, multiline, mono, id, className, ...input }) {
+  const auto = useId();
+  const fid = id || auto;
+  const note = error || help;
+  const Box = multiline ? "textarea" : "input";
+  return (
+    <div className={cx("k-field", error && "error", className)}>
+      <label htmlFor={fid}>{label}</label>
+      <Box id={fid} className={cx("k-input", mono && "mono")} aria-invalid={error ? true : undefined} aria-describedby={note ? `${fid}-note` : undefined} {...input} />
+      {note && <small id={`${fid}-note`} role={error ? "alert" : undefined}>{note}</small>}
+    </div>
+  );
+}
+
+// The kinds of a thing to add, as tiles to pick one from: an icon, a name and one line, each a link to its own setup
+// page. `items` is [{ to, icon, name, sub }].
+export const Kinds = ({ items, label }) => (
+  <ul className="k-kinds" aria-label={label}>
+    {items.map((k) => (
+      <li key={k.to}><Link className="k-kind" to={k.to}><span className="ri"><Icon name={k.icon} /></span><b>{k.name}</b><span className="s">{k.sub}</span></Link></li>
+    ))}
+  </ul>
+);
+
+// The numbered steps of a setup page, each a heading and what to do. `steps` is [{ title, body }].
+export const SetupSteps = ({ steps }) => (
+  <ol className="k-setup-steps">{steps.map((s, i) => <li key={i}><h3>{s.title}</h3>{s.body}</li>)}</ol>
+);
 
 // A list with the chosen item's preview beside it. `pane` is the preview, or nothing while none is chosen. Below
 // 1100 px the pane opens as a sheet over the list, with Close (`onClose`).

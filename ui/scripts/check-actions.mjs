@@ -1,6 +1,7 @@
 // `pnpm test`: the safety rules of the action pattern (docs/design/spec.html, The action pattern).
 //  1. specProblem refuses an action that restarts, is dangerous or runs only on a press without its line on what the
 //     tablet will do, or with confirm={false}.
+//     A required tick has words and always gets its dialog.
 //  2. No <Action> in the source sets confirm={false} on Unlink, Unpair, Put back, a software install, a slot switch
 //     or a reboot.
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -24,6 +25,9 @@ for (const kind of PRESS_ONLY) {
   check(specProblem({ kind, tablet: "Restarts the tablet" }, false) !== "", `${kind} always asks first`);
 }
 check(specProblem({ title: "Restart its app?", restart: true, tablet: "Restarts its app" }, false) !== "", "an action that restarts always asks first");
+check(specProblem({ title: "Put it back?", requires: "Replaces the documents" }, false) !== "", "an action with a required tick always asks first");
+check(specProblem({ title: "Put it back?", requires: " " }) !== "", "a required tick has words");
+check(specProblem({ title: "Put it back?", requires: "Replaces the documents" }) === "", "a required tick with words passes");
 
 const WORDS = new RegExp(`kind:\\s*["'](${PRESS_ONLY.join("|")})["']|unlink|unpair|put back|install|slot|reboot`, "i");
 const src = join(fileURLToPath(new URL(".", import.meta.url)), "..", "src");

@@ -53,6 +53,8 @@ vtotal=7200
 # the starts of the interface since the link last reset its start counter, one time in seconds a line: the
 # interface's unit allows 4 starts in 10 minutes
 starts=/run/homecloud-link.starts
+# the journal's starts of the interface counted over this boot only ("-b"), or over the last 10 minutes whatever boot
+boot_only=
 # the units the interface's OnFailure= starts, which reboot the tablet, and the service emergency.target requires: a
 # runtime mask does not reach a unit whose own file is in /etc/systemd/system, as emergency.target's is on the Paper
 # Pro, so that target is held off by masking what it requires
@@ -62,7 +64,7 @@ etc_units=/etc/systemd/system
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=74
+dispatcher=76
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -122,7 +124,8 @@ enough_power() {
 }
 recent() {
     a=$(awk -v t=$(($(date +%s) - 600)) '$1 > t' "$starts" 2>/dev/null | wc -l)
-    b=$(journalctl -q -o cat MESSAGE_ID=39f53479d3a045ac8e11786248231fbf UNIT=xochitl.service --since=-600s 2>/dev/null | wc -l)
+    # shellcheck disable=SC2086 # $boot_only is empty, or the one word -b
+    b=$(journalctl -q -o cat $boot_only MESSAGE_ID=39f53479d3a045ac8e11786248231fbf UNIT=xochitl.service --since=-600s 2>/dev/null | wc -l)
     if [ "$a" -gt "$b" ]; then echo "$a"; else echo "$b"; fi
 }
 noted() { date +%s >>"$starts"; }
@@ -132,7 +135,8 @@ clear_in() {
     now=$(date +%s)
     second() { sort -n | awk -v now="$now" '{ p = q; q = $1; n++ } END { s = n >= 2 ? p + 600 - now : 0; if (s < 0) s = 0; print s }'; }
     a=$(awk -v t=$((now - 600)) '$1 > t { print int($1) }' "$starts" 2>/dev/null | second)
-    b=$(journalctl -q -o short-unix MESSAGE_ID=39f53479d3a045ac8e11786248231fbf UNIT=xochitl.service --since=-600s 2>/dev/null |
+    # shellcheck disable=SC2086 # $boot_only is empty, or the one word -b
+    b=$(journalctl -q -o short-unix $boot_only MESSAGE_ID=39f53479d3a045ac8e11786248231fbf UNIT=xochitl.service --since=-600s 2>/dev/null |
         awk '{ print int($1) }' | second)
     if [ "${a:-0}" -gt "${b:-0}" ]; then echo "${a:-0}"; else echo "${b:-0}"; fi
 }
@@ -552,9 +556,9 @@ for word in "$@"; do
     case $word in
         -* | *[!A-Za-z0-9._/:+,-]*) echo "homecloud-link: not a word of the link" >&2; exit 2 ;;
     esac
-    # a comma only in the names of vellum-del
+    # a comma only in the names of vellum-del and the tags of link-keys-drop
     case $word in
-        *,*) [ "$action" = vellum-del ] && [ "$word" = "$arg" ] || { echo "homecloud-link: not a word of the link" >&2; exit 2; } ;;
+        *,*) { [ "$action" = vellum-del ] || [ "$action" = link-keys-drop ]; } && [ "$word" = "$arg" ] || { echo "homecloud-link: not a word of the link" >&2; exit 2; } ;;
     esac
     [ ${#word} -le 256 ] || { echo "homecloud-link: not a word of the link" >&2; exit 2; }
 done
@@ -563,9 +567,10 @@ case $action in
     status | proof | templates | program | token | installed | tripletap-version | converter-remove | os-state | \
         os-done | files-list | files-get | files-mkdir | files-rename | files-delete | backup-size | backup | \
         replaced-list | swap-finish | conf-read | system | pieces | configs | vellum-state | vellum-log | clients | guard | \
-        steady | restart | unlink | stock | hashtab-rebuild | xovi-debug | vellum-reenable | unpair | keep-awake) least=0 most=0 ;;
+        steady | restart | unlink | stock | hashtab-rebuild | xovi-debug | vellum-reenable | unpair | keep-awake | facts | \
+        link-keys) least=0 most=0 ;;
     code | installer | proxy | tripletap | client-remove | updates | tailnet-ssh | os-check | replaced-restore | \
-        conf-restore | vellum-del | trial | dispatcher-put | vellum-uninstall | sleep-screen) least=1 most=1 ;;
+        conf-restore | vellum-del | trial | dispatcher-put | vellum-uninstall | sleep-screen | link-keys-drop) least=1 most=1 ;;
     patch | client-file | os-install | os-switch | files-put | vellum-add | vellum-upgrade | rs-proxy) least=1 most=2 ;;
     tripletap-file | restore | conf-set | os-reboot) least=2 most=2 ;;
     *) echo "homecloud-link: not an action of the link" >&2; exit 2 ;;
@@ -716,6 +721,14 @@ case $action in
         [ -z "$want" ] || nope
         [ "$(echo "$arg" | tr ',' '\n' | awk 'length($0) > 64 || $0 == "all" { bad = 1 } END { print (bad || NR > 16) ? "no" : "ok" }')" = ok ] || nope
         ;;
+    link-keys-drop)
+        # the ids of other link keys' tags (rmfakecloud-link-<id>), up to 16 joined by commas: letters, digits and
+        # dashes, each of at most 64, never this key's own
+        case $arg in "" | ,* | *, | *,,*) nope ;; esac
+        case $arg in *[!A-Za-z0-9,-]*) nope ;; esac
+        [ -z "$want" ] || nope
+        [ "$(echo "$arg" | tr ',' '\n' | awk -v me="${tag#rmfakecloud-link-}" 'length($0) > 64 || $0 == me { bad = 1 } END { print (bad || NR > 16) ? "no" : "ok" }')" = ok ] || nope
+        ;;
 esac
 
 # what only reads runs beside anything; every other action takes the tablet's one lock first
@@ -723,7 +736,7 @@ case "$action $arg" in
     "status "* | "proof "* | "templates "* | "program "* | "token "* | "installed "* | "tripletap-version "* | "os-state "* | \
         "files-list "* | "files-get "* | "backup-size "* | "conf-read "* | "system "* | "pieces "* | "configs "* | \
         "vellum-state "* | "vellum-log "* | "clients "* | "guard "* | "steady "* | "tailnet-ssh state" | "replaced-list "* | \
-        "keep-awake "*) ;;
+        "keep-awake "* | "facts " | "link-keys "*) ;;
     *)
         if [ -n "$worker" ]; then take_over "${HOMECLOUD_PARENT:-}"; else take_lock; fi
         # a trial the tablet's restart cut off (a patch can power the tablet off) is put back by the first action
@@ -2142,6 +2155,18 @@ HOOK
         fi
         echo "homecloud-link guard $left"
         ;;
+    facts)
+        # what the server's readiness and health check read, in one line, beside anything and with no lock: the
+        # tablet's own battery and whether it charges, its clock, the room under /home/root in KB, and the
+        # interface's starts in this boot's last 10 minutes (a restart starts the count again, as systemd's does)
+        boot_only=-b
+        n=$(recent)
+        c=0
+        [ "$n" -lt 2 ] || c=$(clear_in)
+        [ "$n" -lt 2 ] || [ "$c" -ge 1 ] || c=1
+        b=$(power | tr ' ' /)
+        echo "homecloud-link facts battery=${b:-none} clock=$(date +%s) home-free=$(free_kb /home/root/) starts=$n clear-in=$c"
+        ;;
     keep-awake)
         # the pen comes into range and goes again, which the interface counts as use, so the tablet does not go to
         # sleep: a few input events into the pen's own input device, no file written and nothing kept. Beside
@@ -2375,6 +2400,38 @@ HOOK
         rm -f /home/root/.config/homecloud/config.qml
         grep -q 'command="/home/root/.homecloud/link.sh ' "$keys" 2>/dev/null || rm -f /home/root/.homecloud/link.sh
         echo "homecloud-link unlinked"
+        ;;
+    link-keys)
+        # the other link keys in authorized_keys, by their tags' ids: each line whose last word is a link tag
+        # (rmfakecloud-link-<id>) other than this key's, at most 16. Nothing else of the file is said.
+        others=
+        if [ -f "$keys" ]; then
+            others=$(awk -v me="$tag" '{ t = $NF } t ~ /^rmfakecloud-link-[A-Za-z0-9-]+$/ && length(t) <= 81 && t != me { print substr(t, 18) }' "$keys" |
+                sort -u | head -n 16 | tr '\n' ' ')
+        fi
+        echo "homecloud-link link-keys ${others% }"
+        ;;
+    link-keys-drop)
+        # the lines of the link keys named by their tags' ids taken out of authorized_keys: a line goes only when its
+        # last word is one of those tags, never this key's own, and every other line stays as it was. The file is
+        # written whole before it takes the old one's place, or stays as it was.
+        if [ ! -f "$keys" ]; then
+            echo "homecloud-link link-keys-drop 0"
+            exit 0
+        fi
+        named() { awk -v ids=",$arg," -v me="$tag" -v want="$1" '{ t = $NF; hit = t ~ /^rmfakecloud-link-[A-Za-z0-9-]+$/ && t != me && index(ids, "," substr(t, 18) ",") > 0 }
+            want == "count" { n += hit } want == "keep" && !hit { print } END { if (want == "count") print n + 0 }' "$keys"; }
+        gone=$(named count)
+        all=$(grep -c '' "$keys")
+        named keep > "$keys.homecloud"
+        have=$(grep -c '' "$keys.homecloud" 2>/dev/null)
+        if [ "$have" != "$((all - gone))" ] || ! grep -q " $tag\$" "$keys.homecloud" || ! chmod 600 "$keys.homecloud" || ! sync; then
+            rm -f "$keys.homecloud"
+            echo "homecloud-link: the other keys could not be written whole, so authorized_keys stays as it was" >&2
+            exit 4
+        fi
+        mv "$keys.homecloud" "$keys" || exit 4
+        echo "homecloud-link link-keys-drop $gone"
         ;;
     *)
         echo "homecloud-link: not an action of the link" >&2
