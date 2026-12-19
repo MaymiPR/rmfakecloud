@@ -826,6 +826,8 @@ page.locator("dialog[open]").get_by_label("Output").wait_for(timeout=10000)
 check("passcode" in asked and "[qtrb] hashtab saved" in page.locator("dialog[open]").inner_text(), "Rebuild says the tablet asks for its passcode, then shows what the tool printed")
 page.locator("dialog[open]").get_by_role("button", name="Close").click()
 png = b"\x89PNG\r\n\x1a\n" + b"made up picture"
+# the picture is chosen in its own folder, open, as a person would see it
+open_folder("On the tablet")
 tab.get_by_label("Sleep screen picture").set_input_files(files=[{"name": "sleep.png", "mimeType": "image/png", "buffer": png}])
 asked = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Use it").click()
