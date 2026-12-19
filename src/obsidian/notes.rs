@@ -1,4 +1,4 @@
-//! Notes onto the reMarkable (rMObsidian's flow 2): the notes of the vault folders chosen for sending arrive as
+//! Notes onto the reMarkable (rmObsidian's flow 2): the notes of the vault folders chosen for sending arrive as
 //! PDFs in the reMarkable's folder "Obsidian/<same folders>". An edit replaces the PDF's pages in place, unless it was
 //! written on: then the annotated copy is renamed "<name> (ink <date>)" and the new version goes next to it.
 //!

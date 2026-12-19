@@ -53,7 +53,7 @@ pub const DISPATCHER_VERSION: u32 = 77;
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
 /// the integrations' clients, 13 keeps a crash of the interface on its way out from rebooting the tablet, 14 clears
 /// the masks of a run that was killed before it could, 15 writes the cloud patches' own config.qml, and 16 says what
-/// of each piece is installed and removes the icons rMObsidian's menu entry no longer uses, and 17 says what the
+/// of each piece is installed and removes the icons rmObsidian's menu entry no longer uses, and 17 says what the
 /// tablet's system is doing (read only) for the tablet's page, and 18 adds the hash table's head and whether the
 /// update service starts at boot, 19 switches automatic updates on and off, and 20 does it while the interface is
 /// stopped, so the interface reads the new setting as it starts again, and 21 says what each client's config.qml
@@ -84,7 +84,7 @@ pub const DISPATCHER_VERSION: u32 = 77;
 /// anything runs, and 49 says the Rust proxy and triple-tap by their own files and status lines, and never runs the
 /// Go proxy's installer or the shell triple-tap over them, and 51 reads the room left in df's POSIX form from the
 /// right (BusyBox wraps a long device name, which made every put back refuse with 0 MB free) and takes a size of at
-/// most 12 digits, so its arithmetic cannot overflow, and 58 moves rMPaprika's AppLoad copy aside into the backup
+/// most 12 digits, so its arithmetic cannot overflow, and 58 moves rmPaprika's AppLoad copy aside into the backup
 /// folder where its sidebar entry opens it, and 59 starts the interface without the mods, builds the hash table again,
 /// runs xovi's debug start, sets the sleep screen, runs Vellum's reenable and uninstall, and says whether Tailscale
 /// SSH is on, and 60 names the sleep screen's copy of the settings as the other copies are, keeps the five newest,
@@ -126,9 +126,9 @@ pub const LINK_KEYS_DISPATCHER: u32 = 76;
 /// From dispatcher 67 Unpair tells a linked tablet (`unpair`): it takes its tokens out of xochitl.conf.
 pub const UNPAIR_DISPATCHER: u32 = 67;
 
-/// From dispatcher 58 the link moves rMPaprika's AppLoad copy aside (`client-remove rmpaprika/appload`).
+/// From dispatcher 58 the link moves rmPaprika's AppLoad copy aside (`client-remove rmpaprika/appload`).
 pub const SIDEBAR_ONLY_DISPATCHER: u32 = 58;
-/// The first software on which rMPaprika's own sidebar entry opens it, so the AppLoad copy is left out.
+/// The first software on which rmPaprika's own sidebar entry opens it, so the AppLoad copy is left out.
 pub const SIDEBAR_FROM: &str = "3.29.1";
 /// From dispatcher 59 the tablet page's own actions (see [`CURRENT_DISPATCHER`]).
 pub const TOOLS_DISPATCHER: u32 = 59;
@@ -489,9 +489,9 @@ pub enum Action {
     Reapply,
     /// xovi-tripletap: pressing the power button three times starts xovi again, so the mods come back.
     InstallTripletap,
-    /// rMObsidian's menu entry with its config.qml (a new token) and icons: Send to vault and Convert in the More menu.
+    /// rmObsidian's menu entry with its config.qml (a new token) and icons: Send to vault and Convert in the More menu.
     InstallObsidian,
-    /// rMPaprika's app for AppLoad, and its sidebar entry when the release has one, with its config.qml (a new token).
+    /// rmPaprika's app for AppLoad, and its sidebar entry when the release has one, with its config.qml (a new token).
     InstallPaprika,
     /// Automatic updates off: `AutoUpdate=false` under `[General]` of xochitl.conf, a copy of the file kept first,
     /// and the update service stopped until the next start. Only on the owner's own press.
@@ -561,7 +561,7 @@ pub struct Input {
     pub anyway: bool,
     /// The sleep screen's PNG.
     pub picture: Vec<u8>,
-    /// Update all: the Send to vault entry, rMPaprika and the converter are written without the restart that loads
+    /// Update all: the Send to vault entry, rmPaprika and the converter are written without the restart that loads
     /// them, which a later action of the same run makes once. Not for a trial, which needs its own restart.
     pub later: bool,
 }
@@ -604,7 +604,7 @@ async fn client_config(conn: &mut Conn, name: &str, input: &Input) -> Result<(),
     }
 }
 
-/// rMPaprika's AppLoad copy moved aside into the tablet's backup folder, where the sidebar entry opens the app.
+/// rmPaprika's AppLoad copy moved aside into the tablet's backup folder, where the sidebar entry opens the app.
 async fn appload_aside(conn: &mut Conn) -> Result<(), LinkError> {
     let out = conn.run("client-remove rmpaprika/appload", b"").await?;
     if out.code != Some(0) {
@@ -728,7 +728,7 @@ impl Action {
             // interface needs it
             Action::FetchFonts => 8,
             Action::Restart | Action::Reapply | Action::InstallTripletap | Action::InstallPaprika => 14,
-            // 16 says which Home cloud patch the tablet has, which rMObsidian's menu entry needs, and removes its old icons
+            // 16 says which Home cloud patch the tablet has, which rmObsidian's menu entry needs, and removes its old icons
             Action::InstallObsidian => 16,
             // 15 writes the cloud patches' own config.qml, which both write with the patches
             Action::InstallPatches | Action::Pair => 15,
@@ -837,7 +837,7 @@ impl Action {
             Action::InstallObsidian => Plan {
                 action: self.name(),
                 steps: vec![
-                    Step::Write { path: format!("{XOVI_PATCHES}/{}", clients::RMOBSIDIAN_FILE), what: format!("rMObsidian's menu entry from github.com/MaymiPR, at commit {}", &clients::RMOBSIDIAN_REF[..8]) },
+                    Step::Write { path: format!("{XOVI_PATCHES}/{}", clients::RMOBSIDIAN_FILE), what: format!("rmObsidian's menu entry from github.com/MaymiPR, at commit {}", &clients::RMOBSIDIAN_REF[..8]) },
                     Step::Write { path: format!("{}/config.qml", clients::RMOBSIDIAN_DIR), what: "this server's address and a new token; the token before stops working".into() },
                     Step::Remove { path: format!("{}/archive-cloud.svg", clients::RMOBSIDIAN_DIR), what: "an icon the menu entry no longer uses".into() },
                     Step::Remove { path: format!("{}/archive-server.svg", clients::RMOBSIDIAN_DIR), what: "an icon the menu entry no longer uses".into() },
@@ -950,9 +950,9 @@ impl Action {
                 action: self.name(),
                 steps: clients::RMPAPRIKA_APP
                     .iter()
-                    .map(|(name, _)| Step::Write { path: format!("{}/{name}", clients::APPLOAD_DIR), what: format!("rMPaprika {} from github.com/MaymiPR, for AppLoad, when the tablet has it and runs software before {SIDEBAR_FROM}", crate::tablet::RMPAPRIKA_VERSION) })
+                    .map(|(name, _)| Step::Write { path: format!("{}/{name}", clients::APPLOAD_DIR), what: format!("rmPaprika {} from github.com/MaymiPR, for AppLoad, when the tablet has it and runs software before {SIDEBAR_FROM}", crate::tablet::RMPAPRIKA_VERSION) })
                     .chain([
-                        Step::Write { path: format!("{XOVI_PATCHES}/rmpaprika-sidebar-3.29.qmd"), what: "rMPaprika's sidebar entry, when its release has one".into() },
+                        Step::Write { path: format!("{XOVI_PATCHES}/rmpaprika-sidebar-3.29.qmd"), what: "rmPaprika's sidebar entry, when its release has one".into() },
                         Step::Remove { path: clients::APPLOAD_DIR.into(), what: format!("the AppLoad copy, from {SIDEBAR_FROM} on where the sidebar entry opens the app: moved aside into /home/root/.homecloud/backup") },
                         Step::Write { path: clients::SIDEBAR_QML.into(), what: "the app the sidebar entry opens, when its release has one".into() },
                         Step::Write { path: format!("{}/config.qml", clients::RMPAPRIKA_DIR), what: "this server's address and a new token; the token before stops working".into() },
@@ -1671,7 +1671,7 @@ pub struct LinkInfo {
     /// xovi-tripletap's version on the tablet, when its service is enabled; empty when it is not, or not known.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tripletap: String,
-    /// rMObsidian's menu entry and rMPaprika's app on the tablet: the version this server pins, "another version", or
+    /// rmObsidian's menu entry and rmPaprika's app on the tablet: the version this server pins, "another version", or
     /// empty when it is not there or not known.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub obsidian: String,
@@ -2918,7 +2918,7 @@ impl Links {
                             }
                         },
                         None if input.later => true,
-                        None => restart(&mut conn, "rMPaprika is installed").await?,
+                        None => restart(&mut conn, "rmPaprika is installed").await?,
                     };
                     if set_aside && trying.is_some() {
                         appload_aside(&mut conn).await?;

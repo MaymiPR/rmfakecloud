@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Checks the two client files the web ui offers (ui/src/ui/clientFiles.js) at their pins: rMObsidian's menu entry at
-# its commit, and rMPaprika's release zip. A pin that names a commit or a release that does not exist would leave the
+# Checks the two client files the web ui offers (ui/src/ui/clientFiles.js) at their pins: rmObsidian's menu entry at
+# its commit, and rmPaprika's release zip. A pin that names a commit or a release that does not exist would leave the
 # integration's guide with a broken download. The menu entry must also have the sha256 written beside its pin and
 # read every property of the config.qml this server writes (src/obsidian/mod.rs, config_qml), so a server that writes
-# a new setting cannot offer an entry that ignores it. The rMPaprika release is also the one src/tablet.rs fetches the
+# a new setting cannot offer an entry that ignores it. The rmPaprika release is also the one src/tablet.rs fetches the
 # sidebar entry of, so the two pins must agree. Needs curl, sha256sum and the network.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -12,7 +12,7 @@ value() { # object, key
     sed -n "/^export const $1 = {/,/^};/s/^ *$2: \"\\([^\"]*\\)\",\$/\\1/p" "$js"
 }
 ref=$(value RMOBSIDIAN ref)
-# the tablet link fetches rMObsidian's menu entry at the same pin (src/link/clients.rs)
+# the tablet link fetches rmObsidian's menu entry at the same pin (src/link/clients.rs)
 for pin in "$(value RMOBSIDIAN ref)" "$(value RMOBSIDIAN sha256)"; do
     grep -q "\"$pin\"" src/link/clients.rs || { echo "FAIL: src/link/clients.rs does not pin $pin as $js does"; exit 1; }
 done
@@ -32,19 +32,19 @@ if [ -z "$props" ]; then
 fi
 rust=$(sed -n 's/^pub const RMPAPRIKA_VERSION: &str = "\([^"]*\)";$/\1/p' src/tablet.rs)
 if [ "$rust" != "$version" ]; then
-    echo "FAIL: src/tablet.rs offers rMPaprika ${rust:-of no version}, $js offers $version"
+    echo "FAIL: src/tablet.rs offers rmPaprika ${rust:-of no version}, $js offers $version"
     exit 1
 fi
 # the release's tag: the version, with a leading v after 1.0.0-rc.1, and the same in both places
 rusttag=$(sed -n 's/^pub const RMPAPRIKA_TAG: &str = "\([^"]*\)";$/\1/p' src/tablet.rs)
 if [ -z "$tag" ] || [ "$rusttag" != "$tag" ] || [ "${tag#v}" != "$version" ]; then
-    echo "FAIL: rMPaprika $version has the tag ${tag:-(none)} in $js and ${rusttag:-(none)} in src/tablet.rs"
+    echo "FAIL: rmPaprika $version has the tag ${tag:-(none)} in $js and ${rusttag:-(none)} in src/tablet.rs"
     exit 1
 fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 rc=0
-entry="https://raw.githubusercontent.com/MaymiPR/rMObsidian/$ref/remarkable/$file"
+entry="https://raw.githubusercontent.com/MaymiPR/rmObsidian/$ref/remarkable/$file"
 if curl -fsSL --retry 3 --retry-all-errors -o "$tmp/entry" "$entry"; then
     echo "ok   $entry"
     got=$(sha256sum "$tmp/entry" | cut -d' ' -f1)
@@ -65,16 +65,16 @@ fi
 # the release has a sidebar package exactly when src/tablet.rs says it has (RMPAPRIKA_SIDEBAR): the server fetches it
 # only then, and a missing one would be a warning at every start
 sidebar=$(sed -n 's/^pub const RMPAPRIKA_SIDEBAR: bool = \(true\|false\);$/\1/p' src/tablet.rs)
-surl="https://github.com/MaymiPR/rMPaprika/releases/download/$tag/rmpaprika-$version-sidebar.zip"
+surl="https://github.com/MaymiPR/rmPaprika/releases/download/$tag/rmpaprika-$version-sidebar.zip"
 scode=$(curl -sSL -o /dev/null -w '%{http_code}' --retry 3 "$surl" || true)
 case "$sidebar:$scode" in
     true:200) echo "ok   $surl" ;;
-    false:404) echo "ok   rMPaprika $version has no sidebar package, as src/tablet.rs says" ;;
+    false:404) echo "ok   rmPaprika $version has no sidebar package, as src/tablet.rs says" ;;
     true:*) echo "FAIL $surl answers $scode, src/tablet.rs says the release has it"; rc=1 ;;
-    false:200) echo "FAIL rMPaprika $version has a sidebar package: set RMPAPRIKA_SIDEBAR in src/tablet.rs"; rc=1 ;;
+    false:200) echo "FAIL rmPaprika $version has a sidebar package: set RMPAPRIKA_SIDEBAR in src/tablet.rs"; rc=1 ;;
     *) echo "FAIL $surl answers $scode, and src/tablet.rs says ${sidebar:-nothing}"; rc=1 ;;
 esac
-zip="https://github.com/MaymiPR/rMPaprika/releases/download/$tag/rmpaprika-$version-remarkable.zip"
+zip="https://github.com/MaymiPR/rmPaprika/releases/download/$tag/rmpaprika-$version-remarkable.zip"
 # the tablet link installs the same zip (src/link/clients.rs), pinned by its sha256
 zsum=$(sed -n 's/^pub const RMPAPRIKA_ZIP_SHA256: &str = "\([0-9a-f]\{64\}\)";$/\1/p' src/link/clients.rs)
 if curl -fsSL --retry 3 --retry-all-errors -o "$tmp/app.zip" "$zip"; then

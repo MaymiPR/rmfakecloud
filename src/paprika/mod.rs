@@ -1,5 +1,5 @@
 //! The Paprika integration: the pantry and grocery lists of a Paprika 4 account on the reMarkable, the way the
-//! rMPaprika Server does it, inside this server. The rMPaprika app on the reMarkable (an AppLoad app) draws what
+//! rmPaprika Server does it, inside this server. The rmPaprika app on the reMarkable (an AppLoad app) draws what
 //! `GET /paprika/api/state` sends and posts every change back; the server keeps Paprika's cloud in step.
 //!
 //! It is set up in the web ui (Integrations, then Paprika) with the account's e-mail address and password. What is
@@ -718,7 +718,7 @@ impl Runner {
                 Ok(self.act(&mut core, &[], &[(list, name)]))
             }
             // what the app up to 1.0.0-rc.1 still asks for
-            "write" | "review" => Err(refuse(StatusCode::GONE, "Adding with the pen was removed. Type the item, and install the current rMPaprika app")),
+            "write" | "review" => Err(refuse(StatusCode::GONE, "Adding with the pen was removed. Type the item, and install the current rmPaprika app")),
             "refresh" => self.refresh().await,
             _ => Err(refuse(StatusCode::NOT_FOUND, "no such address")),
         }
@@ -946,7 +946,7 @@ async fn overview(State(app): State<S>, web: Web) -> Response {
     let mut out = json!({
         "connected": true, "email": cfg.email, "token": !cfg.token_sha256.is_empty(), "url": app_url(&app),
         "interval": pace(cfg.interval, 15), "idle": pace(cfg.idle, 60), "heartbeat": cfg.heartbeat,
-        // whether the tablet's setup script offers rMPaprika's sidebar entry (false until the package was fetched)
+        // whether the tablet's setup script offers rmPaprika's sidebar entry (false until the package was fetched)
         "sidebarEntry": crate::tablet::rmpaprika_sidebar(false).await.is_some(),
     });
     if let Some(r) = app.paprika.runner(&web.uid) {

@@ -29,7 +29,7 @@ built from this commit.
 - [ ] The reMarkable's Home cloud page shows the server online with this version
 - [ ] Obsidian: a note changed in the vault reaches the reMarkable, a notebook comes back as a note, and **Send to
       vault** lands in `Inbox/reMarkable/`
-- [ ] Paprika: a tick in the rMPaprika app reaches Paprika and one made in Paprika comes back; a recipe opens
+- [ ] Paprika: a tick in the rmPaprika app reaches Paprika and one made in Paprika comes back; a recipe opens
 - [ ] The server log has no `level=error` line
 
 ## Publishing

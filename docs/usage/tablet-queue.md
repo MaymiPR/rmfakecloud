@@ -33,7 +33,7 @@ own: look at the tablet before asking again. An action that ended stays listed f
 ## What can wait
 
 The actions of the tablet's page that change files or settings: restart the interface, apply the settings again,
-install or update a piece (patches, triple-tap, rMObsidian, rMPaprika, the converter), repair a client's settings,
+install or update a piece (patches, triple-tap, rmObsidian, rmPaprika, the converter), repair a client's settings,
 rebuild the hash table, fetch templates and fonts, reset the sleep screen, turn the tablet's updates off or on,
 Re-enable and uninstall Vellum, and the package manager's install, remove and upgrade. Turning updates off or on,
 uninstalling Vellum and the package manager's actions wait only once confirmed, as their press asks. When an action

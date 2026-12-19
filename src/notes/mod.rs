@@ -537,7 +537,7 @@ impl Notes {
     }
 
     /// Replaces this client's records with what an older state held: `sent` (note -> record, in the layout the
-    /// Obsidian integration and rMObsidian kept) and `edit_base` (note -> text). Returns how many came over.
+    /// Obsidian integration and rmObsidian kept) and `edit_base` (note -> text). Returns how many came over.
     pub fn take_old(&mut self, sent: Option<&Value>, edit_base: Option<&Value>) -> anyhow::Result<usize> {
         let records: BTreeMap<String, Record> = match sent {
             Some(s) => serde_json::from_value(s.clone())?,

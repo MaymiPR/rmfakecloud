@@ -1,5 +1,5 @@
 //! An Obsidian note as a PDF sized for a reMarkable Paper Pro Move: the page is the size of its screen
-//! (91.8 x 163.2 mm), so the PDF opens at 100% with nothing to zoom. A port of rMObsidian's md_pdf.py: the same
+//! (91.8 x 163.2 mm), so the PDF opens at 100% with nothing to zoom. A port of rmObsidian's md_pdf.py: the same
 //! Obsidian syntax is understood and the same layout is drawn, here directly as PDF.
 //!
 //! - front matter and `%% comments %%` are dropped; a single line break is a line break, as Obsidian shows it
