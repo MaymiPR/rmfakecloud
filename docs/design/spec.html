@@ -62,6 +62,7 @@
   </ol>
   <p class="rule"><b>Skip the dialog</b> only when the action is undone by pressing it again and touches nothing on the tablet (Sync now, Look now, Test).</p>
   <p class="rule"><b>Never skip it, never queue it:</b> Unlink, Unpair, Put back, a software install, a slot switch and a reboot run only on a press, each with its own dialog. No page sets <code>confirm={false}</code> on them, and <code>pnpm test</code> scans for it. When the tablet can not do one now, the dialog says why and offers no "Run when it is back".</p>
+  <p class="rule"><b>A required tick</b> (<code>requires</code>) is for a change that replaces or loses something the person must know about (Put back replaces the documents on the tablet). The dialog's main button stays disabled until it is ticked, and it starts unticked every time the dialog opens. An action with one always asks.</p>
   <p class="rule"><b>Say what the tablet will do.</b> An action that restarts something or is dangerous gives its grey line itself: there is no default. A dangerous action's dialog opens with Cancel focused, so Enter on a dialog just opened runs nothing.</p>
 
   <h2 id="states">States every page has</h2>
