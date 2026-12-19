@@ -61,25 +61,29 @@ check(firsts[0].startswith("desktop") and firsts[1] == "Tablet link" and page.ge
 check(page.locator(".tablet-page .state-row").first.locator(".mark.good").inner_text().strip() == "Active", "a device that synced just now says Active in its header, in green")
 page.locator("button.ob-nav", has_text="Manage").click()
 page.get_by_role("button", name="Unpair", exact=True).wait_for(timeout=5000)
-check(page.locator(".ob-row-pair .ob-row-text").count() == 2 and page.get_by_role("button", name="Rename", exact=True).count() == 1, "Manage opens to the name, Model and Device id side by side, and Unpair: %d %d" % (page.locator(".ob-row-pair .ob-row-text").count(), page.get_by_role("button", name="Rename", exact=True).count()))
+page.locator("details.k-fold summary", has_text="Details").click()
+facts = [t.strip() for t in page.locator("details.k-fold .k-facts dt").all_inner_texts()]
+check(facts[:1] == ["Model"] and "Device id" in facts and page.get_by_role("button", name="Rename", exact=True).count() == 1, "Manage opens to the name, its Details folded (Model and Device id), and Unpair: %s" % facts)
 check([t.split("\n")[0] for t in page.locator("button.ob-nav").all_inner_texts()] == [] and page.locator(".crumbs", has_text="Manage").count() == 1, "an unlinked tablet's Manage is a page of its own")
 # Unpair: an unlinked tablet shows it at its next sync; a failure stays on the row, a success takes the row away
 manage = page.url
 gone = manage.split("/tablet/")[1].split("/")[0]
-unpair_row = page.locator(".state-row", has_text="Unpair")
-check("On the tablet it will show as disconnected at its next sync." in unpair_row.inner_text(), "an unlinked tablet's Unpair says the tablet shows it at its next sync")
+unpair_row = page.locator(".k-row", has=page.locator(".t", has_text=re.compile("^Unpair$")))
 page.route("**/ui/api/devices/*", lambda r: r.fulfill(status=500, content_type="application/json", body='{"error": "the disk is full"}') if r.request.method == "DELETE" else r.fallback())
 unpair_row.get_by_role("button", name="Unpair").click()
+asked = page.locator("dialog[open]").inner_text()
+check("On the tablet it will show as disconnected at its next sync." in asked and "Nothing is sent to the tablet" in asked, "an unlinked tablet's Unpair says the tablet shows it at its next sync, and that nothing is sent to it: %s" % asked)
 page.locator("dialog[open]").get_by_role("button", name="Unpair").click()
-unpair_row.get_by_role("alert").wait_for(timeout=5000)
-check("Could not unpair: the disk is full" in unpair_row.get_by_role("alert").inner_text() and unpair_row.get_by_role("button", name="Unpair").is_enabled(), "a failed Unpair says why on its row, and can be pressed again")
+failed = page.locator(".tablet-section .k-result.failed")
+failed.wait_for(timeout=5000)
+check("Could not unpair: the disk is full" in failed.inner_text() and failed.get_by_role("button", name="Try again").is_enabled(), "a failed Unpair says why where it was pressed, and can be tried again")
 page.unroute("**/ui/api/devices/*")
 # the device as the server lists it once unpaired: gone, and the tablet's next sync can not bring it back
 # read straight from the server: a response the page fetched can lose its body to the next reload
 kept = json.dumps([d for d in page.request.get(base + "/ui/api/devices").json() if d["id"] != gone])
 page.route("**/ui/api/devices/*", lambda r: r.fulfill(status=200, content_type="application/json", body='{"tablet": "next-sync"}') if r.request.method == "DELETE" else r.fallback())
 page.route("**/ui/api/devices", lambda r: r.fulfill(status=200, content_type="application/json", body=kept))
-unpair_row.get_by_role("button", name="Unpair").click()
+failed.get_by_role("button", name="Try again").click()
 page.locator("dialog[open]").get_by_role("button", name="Unpair").click()
 page.wait_for_url("**/devices", timeout=10000)
 page.get_by_text("Unpaired desktop").first.wait_for(timeout=5000)
@@ -398,6 +402,25 @@ mine["tries"] = {"patches": {"version": "3.30.0.1", "worked": True}}
 mine["pieces"]["patches"] = {"state": "current", "installed": "66f8b58b", "pinned": "66f8b58b"}
 page.reload()
 page.get_by_text("Worked on this tablet on 3.30.0.1.").wait_for(timeout=15000)
+# safe to do now: the line under the name says it in short, with the server's sentence on hover, for each answer
+ready_base = {"reachable": True, "lastSeen": None, "battery": None, "restarts": {"count": 0, "windowMin": 10, "nextOkAt": None}, "busy": None, "goodTime": True, "reason": "Now is a good time: the tablet answers and nothing else runs on it."}
+ready_cases = [
+    ({"battery": {"percent": 82, "charging": False}}, "ok", ["A good time for changes", "battery 82%"]),
+    ({"busy": {"what": "a backup"}, "goodTime": False, "reason": "Not now: a backup runs on the tablet. Changes wait until it ends."}, "busy", ["A backup runs", "changes wait until it ends"]),
+    ({"reachable": False, "goodTime": False, "reason": "Not now: the tablet is asleep or off the network. Wake it, then try again."}, "away", ["Asleep or away", "changes wait until it is back"]),
+    ({"restarts": {"count": 3, "windowMin": 10, "nextOkAt": "2030-01-01T14:32:00Z"}, "goodTime": False, "reason": "Not now for anything that restarts the interface: it was started 3 times in the last 10 minutes. It is free again in 4 minutes."}, "warn", ["Restarted 3 times in 10 minutes", "restarts wait until"]),
+]
+for extra, mood, words in ready_cases:
+    ready_body = json.dumps({**ready_base, **extra})
+    page.route("**/ui/api/tablets/*/readiness", lambda r: r.fulfill(status=200, content_type="application/json", body=ready_body))
+    page.reload()
+    hint_line = page.locator(".tablet-hint")
+    hint_line.wait_for(timeout=15000)
+    said = hint_line.inner_text()
+    check(hint_line.get_attribute("data-mood") == mood and all(w in said for w in words) and hint_line.get_attribute("title") == {**ready_base, **extra}["reason"],
+          "the tablet's head says whether now is a good time (%s): %s" % (mood, said))
+    page.unroute("**/ui/api/tablets/*/readiness")
+page.reload()
 mine.update({"version": "3.29.1.0", "fits": True, "tested": True, "anyway": False, "templatesStale": False, "templatesFetched": True})
 mine.pop("tries")
 # the tablet's system, read by Check link, shown read only but for its buttons
@@ -407,6 +430,32 @@ names = [t.split("\n")[0].strip() for t in page.locator(".tablet-page button.ob-
 check(names == ["Cloud", "Interface", "Software", "Tools", "Manage"], "the tablet's page is a header and five folders; fonts and templates are under Settings, Drawing pages: %s" % names)
 check(head() == ["Linked"] and page.get_by_role("button", name="Check link").count() == 0 and page.get_by_role("button", name="Read the tablet now").count() == 1, "the link is a state, Linked, with a small button to read the tablet now")
 shot("tablet")
+# what happened: the server's own record of the link, newest first under a day; Show older reads the page before the
+# oldest shown, with its `at` as `before`
+happened = page.locator(".what-happened")
+happened.wait_for(timeout=15000)
+check(happened.locator(".k-tl li.ev").count() > 0 or "Nothing yet" in happened.inner_text(),
+      "What happened shows the server's events, or that there are none yet: %s" % happened.inner_text()[:200])
+older_asks = []
+def answer_events(r):
+    q = r.request.url
+    older_asks.append(q)
+    if "before=" in q:
+        return r.fulfill(status=200, content_type="application/json", body='[{"at": "2020-01-02T09:14:00Z", "kind": "sync", "title": "Synced 3 documents", "cause": "They changed on the tablet.", "mood": "ok"}]')
+    first = [{"at": "2026-01-01T12:00:%02dZ" % (i % 60), "kind": "sync", "title": "Synced %d documents" % i, "cause": "A test.", "mood": "ok"} for i in range(50)]
+    r.fulfill(status=200, content_type="application/json", body=json.dumps(first))
+page.route("**/ui/api/tablets/*/events*", answer_events)
+page.reload()
+happened.locator(".k-tl li.ev").first.wait_for(timeout=15000)
+check(happened.locator(".k-tl li.ev").count() == 50 and "Synced 49 documents" in happened.inner_text(), "What happened lists a page of 50 events")
+happened.get_by_role("button", name="Show older").click()
+happened.get_by_text("Synced 3 documents").wait_for(timeout=10000)
+check(any("before=2026-01-01T12%3A00%3A49Z" in q for q in older_asks) and happened.get_by_role("button", name="Show older").count() == 0
+      and "2020" in happened.locator(".k-tl li.day").last.inner_text(),
+      "Show older asks for the events before the oldest shown, labels their day with its year, and goes once none are left: %s" % older_asks)
+page.unroute("**/ui/api/tablets/*/events*")
+page.reload()
+page.locator(".tablet-health").wait_for(timeout=15000)
 # the health check: one press reads the tablet and changes nothing on it; a tablet busy with another action says so and
 # is not asked again by itself; each problem's fix opens the folder whose row asks for it, and runs nothing
 health_asks = []
@@ -521,10 +570,10 @@ del mine["keepAwake"]
 # Manage, Unpair of a linked tablet: its confirmation says the tablet is told and its interface restarts once
 unpairs = []
 page.route("**/ui/api/devices/*", lambda r: (unpairs.append(r.request.url), r.fulfill(status=500, body="{}")) if r.request.method == "DELETE" else r.fallback())
-folder("Manage").locator(".state-row", has_text="Unpair").get_by_role("button", name="Unpair").click()
+folder("Manage").locator(".k-row", has=page.locator(".t", has_text=re.compile("^Unpair$"))).get_by_role("button", name="Unpair").click()
 asked = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
-check("The tablet is told now" in asked and "Its interface restarts once." in asked and unpairs == [], "a linked tablet's Unpair says its interface restarts once, and Cancel unpairs nothing: %s" % asked)
+check("The tablet is told now" in asked and "Its interface restarts once" in asked and unpairs == [], "a linked tablet's Unpair says its interface restarts once, and Cancel unpairs nothing: %s" % asked)
 page.unroute("**/ui/api/devices/*")
 # Tools: the system partition mods' Re-enable, xovi's Debug, and Uninstall Vellum, whose button names what goes
 tools = folder("Tools")
@@ -1015,12 +1064,13 @@ def answer_tailnet(r):
     r.fulfill(status=200, content_type="application/json", body=json.dumps({"on": mine["tailnet"], "running": True, "address": "100.100.1.2:2222", "reached": True}))
 page.route("**/ui/api/tablets/*/tailnet/*", answer_tailnet)
 manage = folder("Manage")
-managerow = lambda name: manage.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^%s$" % name)))
-check(managerow("Tablet's key").count() == 0, "no key row before a key is pinned")
+managerow = lambda name: manage.locator(".k-row", has=page.locator(".t").filter(has_text=re.compile("^%s$" % name)))
+check(manage.get_by_label("The tablet's key").count() == 0, "no key in Details before a key is pinned")
 mine["fingerprint"] = "SHA256:CHANGE_ME"
 manage = folder("Manage")
-managerow("Tablet's key").wait_for(timeout=15000)
-check(manage.get_by_label("The tablet's key").inner_text().strip() == "SHA256:CHANGE_ME", "Manage shows the pinned key's fingerprint to compare")
+manage.locator("details.k-fold summary", has_text="Details").click()
+manage.get_by_label("The tablet's key").wait_for(timeout=15000)
+check(manage.get_by_label("The tablet's key").inner_text().strip() == "SHA256:CHANGE_ME" and "Copyrights and licenses" in manage.locator("details.k-fold").inner_text(), "Manage's Details show the pinned key's fingerprint, and where to compare it on the tablet")
 # link keys on the tablet this server does not know: one row, Remove asks first and names what stays
 check(managerow("Other link keys").count() == 0, "no row while the tablet holds no other link key")
 drops = []
@@ -1037,20 +1087,39 @@ managerow("Other link keys").get_by_role("button", name="Remove").click()
 asked = page.locator("dialog[open]").inner_text()
 check(drops == [] and "own key and every other key stay" in asked and "must link it again" in asked, "Remove asks first, saying what stays and what another server loses: %s" % asked)
 page.locator("dialog[open]").get_by_role("button", name="Remove").click()
-page.get_by_text("2 link keys removed").wait_for(timeout=15000)
+page.get_by_text("2 link keys removed").first.wait_for(timeout=15000)
 check(drops == ["POST"], "Remove runs once confirmed: %s" % drops)
 managerow("Other link keys").wait_for(state="detached", timeout=15000)
 page.unroute("**/ui/api/tablets/*/other-keys/drop")
 managerow("Over Tailscale").get_by_role("button", name="Turn on").click()
 confirm_text = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Turn on").click()
-page.get_by_text("Reached at 100.100.1.2:2222").wait_for(timeout=15000)
+page.get_by_text("Reached at 100.100.1.2:2222").first.wait_for(timeout=15000)
 check("port 2222" in confirm_text and "no passwords" in confirm_text and "away from home" not in manage.inner_text() and tailnet_calls[-1].endswith("/tailnet/on"), "Over Tailscale asks first, naming the port and that it takes no passwords; it works at home too")
 managerow("Over Tailscale").get_by_role("button", name="Turn off").wait_for(timeout=15000)
 managerow("Over Tailscale").get_by_role("button", name="Turn off").click()
-page.get_by_text("Not reached over Tailscale any more").wait_for(timeout=15000)
+page.get_by_text("Not reached over Tailscale any more").first.wait_for(timeout=15000)
 check(tailnet_calls[-1].endswith("/tailnet/off"), "Turn off runs at once")
 page.unroute("**/ui/api/tablets/*/tailnet/*")
+# Unlink runs only on a press, with its own dialog that says what the tablet will do; Cancel sends nothing
+unlinks = []
+page.route("**/ui/api/tablets/*", lambda r: (unlinks.append(r.request.url), r.fulfill(status=500, body="{}")) if r.request.method == "DELETE" else r.fallback())
+manage = folder("Manage")
+managerow("Unlink").get_by_role("button", name="Unlink").click()
+asked = page.locator("dialog[open]").inner_text()
+page.wait_for_function("() => document.activeElement && document.activeElement.closest('dialog[open]')", timeout=5000)
+focused = page.evaluate("() => document.activeElement.innerText.trim()")
+page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
+check("Syncing goes on" in asked and "this server's key comes off the tablet" in asked and unlinks == [], "Unlink asks first, saying what the tablet will do, and Cancel unlinks nothing: %s" % asked)
+check(focused == "Cancel", "Unlink is dangerous: its dialog opens with Cancel focused, so Enter runs nothing: %s" % focused)
+page.unroute("**/ui/api/tablets/*")
+# Manage at 375 px: nothing runs off the side
+page.set_viewport_size({"width": 375, "height": 800})
+manage = folder("Manage")
+manage.locator("details.k-fold summary", has_text="Details").click()
+wide = page.evaluate("() => document.documentElement.scrollWidth")
+check(wide <= 375, "Manage fits 375 px with its Details open: %s px" % wide)
+page.set_viewport_size({"width": 1280, "height": 800})
 # switched on the tablet itself: its switch stops the update service at once and writes its settings later; the
 # live read shows Off from the service, with no refresh
 osgroup = folder("Software")
@@ -1221,7 +1290,7 @@ page.goto(base + "/devices/" + device + "/manage")
 page.get_by_role("button", name="Rename", exact=True).wait_for(timeout=15000)
 page.get_by_role("button", name="Rename", exact=True).click()
 page.locator("dialog input[type=text]").fill("Work laptop")
-page.get_by_role("button", name="Save name").click()
+page.locator("dialog[open]").get_by_role("button", name="Save").click()
 page.wait_for_selector(".crumbs:has-text('Work laptop')", timeout=15000)
 check(True, "a device is renamed")
 page.get_by_role("link", name="Devices").first.click()

@@ -1,107 +1,165 @@
 import { useState } from "react";
 import { useHistory } from "react-router-dom";
 import apiService from "../../services/api.service";
-import { confirm } from "../../ui/Dialog";
 import { toast, reason } from "../../ui/toast";
 import { NameDialog } from "../documents/dialogs";
 import { tabletWork } from "../../ui/tabletBusy";
-import { Group, StateRow } from "../../ui/integration";
+import { Action } from "../../ui/action";
+import { Button, Facts, Fold, Group, Label, Row } from "../../ui/kit";
 
-// The Manage folder: the name, the model and id, Tailscale, the tablet's key, Unlink and Unpair.
+// The Manage tab, as docs/design/spec.html draws "This tablet": the name, its details folded (model, software, id,
+// address, the tablet's key), Over Tailscale, the other link keys, Unlink and Unpair. Every change goes through the
+// action pattern; Unlink and Unpair run only on a press, each with its own dialog.
 export function Manage({ device, admin, link, busy, name, onLinks, onChanged, onUnpaired }) {
   const history = useHistory();
   const [renaming, setRenaming] = useState(false);
+  const [renameFailed, setRenameFailed] = useState("");
+  // Unlink takes the link away, and with it the row: the result line stays until the page is left
+  const [unlinked, setUnlinked] = useState(null);
   const rename = (n) => apiService.renameDevice(device.id, n)
-    .then(() => toast.success(n ? `Renamed to "${n}"` : `Name removed, it shows as "${device.product}" again`))
-    .catch((e) => toast.error(`Could not rename: ${reason(e)}`))
+    .then(() => { setRenameFailed(""); toast.success(n ? `Renamed to "${n}"` : `Name removed, it shows as "${device.product}" again`); })
+    .catch((e) => setRenameFailed(`Could not rename: ${reason(e)}`))
     .finally(() => { setRenaming(false); onChanged(); });
-  // the link's own SSH port on the tablet's Tailscale address, keys only
-  const switchTailnet = async (on) => {
-    if (on && !await confirm({ title: "Reach it over Tailscale?", text: "Starts a second SSH server on the tablet's Tailscale address, port 2222, that takes this server's key and no passwords. Tailscale must run on the tablet. Your own SSH to the tablet stays as it is.", action: "Turn on" })) return;
-    tabletWork(apiService.switchTabletTailnet(device.id, on ? "on" : "off"))
-      .then((r) => {
-        toast.success(on ? `Reached at ${r.address}` : "Not reached over Tailscale any more");
-        if (on && r.tssh === "no") toast.info("For your own SSH at its Tailscale address, turn Tailscale SSH on, on the tablet.");
-      })
-      .catch((e) => toast.error(reason(e)))
-      .finally(onLinks);
-  };
-  // Unpair: its tokens stop working at once; a tablet linked here is told through the link, any other shows it at
-  // its next sync. The row goes from the list; a failure stays on the row.
-  const [unpairing, setUnpairing] = useState(false);
-  const [unpairFailed, setUnpairFailed] = useState("");
+
+  const linked = admin && !!link;
+  // Unpair of a tablet linked here tells the tablet through the link; any other shows it at its next sync
   const tells = admin && !!link?.linked;
-  const unpairDesc = tells ? "It stops syncing until it is paired again. The tablet is told now; its link and backups stay."
-    : "It stops syncing until it is paired again. On the tablet it will show as disconnected at its next sync.";
-  const unpair = async () => {
-    const text = tells ? `${unpairDesc} Its interface restarts once.` : unpairDesc;
-    if (!await confirm({ title: `Unpair ${name}?`, text, action: "Unpair", danger: true })) return;
-    setUnpairing(true);
-    setUnpairFailed("");
-    apiService.removeDevice(device.id)
-      .then((r) => {
-        if (r?.tablet === "not-told") toast.info(`Unpaired ${name}. The tablet was not reached (${r.reason}), so it shows as disconnected at its next sync.`);
-        else toast.success(`Unpaired ${name}`);
-        onUnpaired(device.id);
-        history.push("/settings/devices");
-      })
-      .catch((e) => { setUnpairFailed(`Could not unpair: ${reason(e)}`); setUnpairing(false); });
-  };
-  const unlink = async () => {
-    if (!await confirm({ title: `Unlink ${name}?`, text: "Takes this server's key off the tablet. Syncing goes on, and its backups stay here.", action: "Unlink", danger: true })) return;
-    apiService.unlinkTablet(device.id)
-      .then((r) => (r.removedFromTablet ? toast.success("Unlinked") : toast.error("Unlinked here; the tablet was not reachable, so its key stays on it")))
-      .catch((e) => toast.error(e.message))
-      .finally(onLinks);
-  };
-  // link keys on the tablet this server does not know: an old link's, or another server's
   const others = (link && link.otherKeys) || 0;
-  const dropOthers = async () => {
-    if (!await confirm({ title: "Remove the other link keys?", text: `Takes ${others === 1 ? "the link key" : `the ${others} link keys`} this server does not know off the tablet. A server still linked to this tablet with one loses its link and must link it again. This server's own key and every other key stay.`, action: "Remove", danger: true })) return;
-    apiService.dropOtherKeys(device.id)
-      .then((r) => toast.success(r.removed === 1 ? "1 link key removed" : `${r.removed} link keys removed`))
-      .catch((e) => toast.error(reason(e)))
-      .finally(onLinks);
+  const busyNow = { why: "Another action runs on the tablet now." };
+
+  const tailnet = !!link?.tailnet;
+  const switchTailnet = {
+    title: "Reach it over Tailscale?",
+    does: "Starts a second SSH server on the tablet's Tailscale address, port 2222, that takes this server's key and no passwords. Tailscale must run on the tablet. Your own SSH to the tablet stays as it is.",
+    tablet: "No restart · a second SSH server on port 2222",
+    go: "Turn on",
+    steps: [tailnet ? "Stopping it" : "Starting it on the tablet"],
+    run: async () => {
+      const r = await tabletWork(apiService.switchTabletTailnet(device.id, tailnet ? "off" : "on"));
+      onLinks();
+      if (tailnet) return { done: "Not reached over Tailscale any more" };
+      return { done: `Reached at ${r.address}`, sub: r.tssh === "no" ? "For your own SSH at its Tailscale address, turn Tailscale SSH on, on the tablet." : undefined };
+    },
   };
 
+  const dropOthers = {
+    title: "Remove the other link keys?",
+    does: `Takes ${others === 1 ? "the link key" : `the ${others} link keys`} this server does not know off the tablet. This server's own key and every other key stay.`,
+    tablet: "No restart · a server still linked to this tablet with one loses its link and must link it again",
+    danger: true,
+    go: "Remove",
+    blocked: busy ? busyNow : undefined,
+    steps: ["Taking the keys off the tablet"],
+    run: async () => {
+      const r = await apiService.dropOtherKeys(device.id);
+      onLinks();
+      return { done: r.removed === 1 ? "1 link key removed" : `${r.removed} link keys removed` };
+    },
+  };
+
+  const unlink = {
+    kind: "unlink",
+    title: `Unlink ${name}?`,
+    does: "This server stops setting it up. Syncing goes on, and its backups stay here.",
+    tablet: "No restart · this server's key comes off the tablet",
+    danger: true,
+    go: "Unlink",
+    blocked: busy ? busyNow : undefined,
+    steps: ["Taking this server's key off the tablet"],
+    run: async () => {
+      const r = await apiService.unlinkTablet(device.id);
+      const out = r.removedFromTablet
+        ? { done: "Unlinked", sub: "Syncing goes on. Link it again to set it up from here." }
+        : { done: "Unlinked here", sub: "The tablet was not reached, so its key stays on it." };
+      setUnlinked(out);
+      onLinks();
+      return out;
+    },
+  };
+
+  const unpair = {
+    kind: "unpair",
+    title: `Unpair ${name}?`,
+    does: tells ? "It stops syncing until it is paired again. The tablet is told now; its link and backups stay."
+      : "It stops syncing until it is paired again. On the tablet it will show as disconnected at its next sync.",
+    tablet: tells ? "Its interface restarts once · it signs out of this cloud" : "Nothing is sent to the tablet",
+    danger: true,
+    go: "Unpair",
+    blocked: tells && busy ? busyNow : undefined,
+    steps: ["Unpairing"],
+    failed: (e) => `Could not unpair: ${reason(e)}`,
+    run: async () => {
+      const r = await apiService.removeDevice(device.id);
+      const sub = r?.tablet === "not-told" ? `The tablet was not reached (${r.reason}), so it shows as disconnected at its next sync.` : undefined;
+      if (sub) toast.info(sub);
+      onUnpaired(device.id);
+      history.push("/settings/devices");
+      return { done: `Unpaired ${name}`, sub };
+    },
+  };
+
+  const details = [
+    ["Model", device.product || "reMarkable"],
+    linked && link.version && ["Software", link.version],
+    ["Device id", <code key="id">{device.id}</code>],
+    linked && link.address && ["Address", <code key="a">{link.address}</code>],
+    linked && link.fingerprint && ["Tablet's key", <code key="k" aria-label="The tablet's key">{link.fingerprint}</code>],
+  ].filter(Boolean);
+
   return (
-    <>
-    <Group>
-      <StateRow name="Name" desc={device.named ? `Shown here instead of "${device.product}"` : "Shown as its model"}>
-        <button className="btn" onClick={() => setRenaming(true)}>Rename</button>
-      </StateRow>
-      <div className="ob-row ob-row-pair">
-        <span className="ob-row-text"><strong>Model</strong><small>{device.product || "reMarkable"}</small></span>
-        <span className="ob-row-text"><strong>Device id</strong><small><code>{device.id}</code></small></span>
-      </div>
-      {admin && link && link.current && (
-        <StateRow name="Over Tailscale" desc={link.tailnet ? "Also reached at its Tailscale address, at home or away." : "Reach the tablet at its Tailscale address too, at home or away."}>
-          <button className="btn" disabled={busy} onClick={() => switchTailnet(!link.tailnet)}>{link.tailnet ? "Turn off" : "Turn on"}</button>
-        </StateRow>
-      )}
-      {admin && link && link.fingerprint && (
-        <div className="ob-row">
-          <span className="ob-row-text"><strong>Tablet's key</strong><small><code aria-label="The tablet's key">{link.fingerprint}</code></small></span>
-        </div>
-      )}
-      {admin && link && others > 0 && (
-        <StateRow name="Other link keys" desc={`The tablet holds ${others === 1 ? "a link key" : `${others} link keys`} this server does not know, from an old link or another server.`}>
-          <button className="btn danger" disabled={busy} onClick={dropOthers}>Remove</button>
-        </StateRow>
-      )}
-      {admin && link && (
-        <StateRow name="Unlink" desc="Takes this server's key off the tablet. Syncing goes on.">
-          <button className="btn danger" disabled={busy} onClick={unlink}>Unlink</button>
-        </StateRow>
-      )}
-      <StateRow name="Unpair" desc={unpairFailed ? <span className="field-error" role="alert">{unpairFailed}</span> : unpairDesc}>
-        <button className="btn danger" disabled={unpairing || (tells && busy)} onClick={unpair}>{unpairing ? "Unpairing" : "Unpair"}</button>
-      </StateRow>
-    </Group>
+    <div className="manage">
+      <Label>This tablet</Label>
+      <Group>
+        <Row title="Name" sub={renameFailed || (device.named ? `Shown here instead of "${device.product}".` : "Shown as its model.")}
+          meta={device.named ? device.description : undefined}>
+          <Button small variant="quiet" onClick={() => setRenaming(true)}>Rename</Button>
+        </Row>
+        <Fold title="Details" sub={linked && link.fingerprint ? "Model, id, address, key" : "Model and id"}>
+          <Facts items={details} />
+          {linked && link.fingerprint && (
+            <p className="muted">To check the key on the tablet: Settings, Help, About, Copyrights and licenses.</p>
+          )}
+        </Fold>
+        {linked && link.current && (
+          // a new switch state, read back from the server, gives the row its other button again
+          <Action key={tailnet ? "tailnet-on" : "tailnet-off"} spec={switchTailnet} label={tailnet ? "Turn off" : "Turn on"} confirm={!tailnet}>
+            {(press) => (
+              <Row icon="link" title="Over Tailscale" sub={tailnet ? "Also reached at its Tailscale address, at home or away." : "Reach the tablet at its Tailscale address too, at home or away."}>
+                <Button small disabled={busy} onClick={press}>{tailnet ? "Turn off" : "Turn on"}</Button>
+              </Row>
+            )}
+          </Action>
+        )}
+        {linked && others > 0 && (
+          <Action spec={dropOthers} label="Remove">
+            {(press) => (
+              <Row icon="alert" title="Other link keys" sub={`The tablet holds ${others === 1 ? "a link key" : `${others} link keys`} this server does not know, from an old link or another server.`}>
+                <Button small variant="danger" onClick={press}>Remove</Button>
+              </Row>
+            )}
+          </Action>
+        )}
+        {(linked || unlinked) && (
+          <Action spec={unlink} label="Unlink">
+            {(press) => (
+              <Row title="Unlink" sub="Stop setting it up from here. Syncing goes on.">
+                <Button small onClick={press}>Unlink</Button>
+              </Row>
+            )}
+          </Action>
+        )}
+        <Action spec={unpair} label="Unpair">
+          {(press) => (
+            <Row title="Unpair" sub="Stop syncing. Its documents and backups stay here.">
+              <Button small variant="danger" onClick={press}>Unpair</Button>
+            </Row>
+          )}
+        </Action>
+      </Group>
       {renaming && (
-        <NameDialog title="Rename device" label="Name" action="Save name" allowEmpty initial={device.named ? device.description : ""}
-          hint={`Leave empty to show "${device.product}".`} onClose={() => setRenaming(false)} onSave={rename} />
+        <NameDialog title="Rename the tablet" label="Name" action="Save" allowEmpty initial={device.named ? device.description : ""}
+          hint={`Empty shows its model, "${device.product}".`} onClose={() => setRenaming(false)} onSave={rename} />
       )}
-    </>
+    </div>
   );
 }

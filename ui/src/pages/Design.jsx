@@ -3,7 +3,7 @@
 import { useState } from "react";
 import {
   Away, Button, Check, Chips, Empty, ErrorBox, Facts, Field, Fold, Group, Kinds, Label, Loading, Notice, PageHead, Plan, Progress, Result,
-  Row, Select, SelectionBar, SetupSteps, Split, Star, Status, Switch, Tag, Tile, Tiles,
+  Row, Select, SelectionBar, SetupSteps, Split, Star, Status, Switch, Tag, Tile, Tiles, Timeline,
 } from "../ui/kit";
 import { Action } from "../ui/action";
 import { toast } from "../ui/toast";
@@ -88,6 +88,22 @@ export default function Design() {
           </Group>
           <SelectionBar count={chosen.length} onClear={() => setChosen([])}><Button small variant="primary">Install</Button></SelectionBar>
         </Split>
+      </div>
+
+      <Label>Timeline</Label>
+      <div data-timeline>
+        <Timeline days={[
+          { day: "Today", items: [
+            { key: "a", when: "09:14", mood: "ok", title: "Synced 14 documents", sub: "Meeting notes changed on the tablet." },
+            { key: "b", when: "08:02", title: "Woke up", sub: "You opened its cover." },
+          ] },
+          { day: "Yesterday", items: [
+            { key: "c", when: "18:31", mood: "warn", title: "Restarted its app", sub: "Because Bookmarks was updated." },
+            { key: "d", when: "12:05", mood: "bad", title: "Paprika stopped", sub: "The server made a new key; the app on the tablet has the old one." },
+          ] },
+        ]}>
+          <Row title="" sub="Kept 90 days." keep><Button small variant="quiet">Show older</Button></Row>
+        </Timeline>
       </div>
 
       <Label>Fields</Label>

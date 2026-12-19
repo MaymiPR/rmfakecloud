@@ -8,6 +8,7 @@ import Icon from "./Icon";
 import Logo from "./Logo";
 import Menu from "./Menu";
 import Tip from "./Tip";
+import FindAnything from "./FindAnything";
 import { ago } from "./time";
 import { confirm } from "./Dialog";
 import { toast, reason } from "./toast";
@@ -146,6 +147,7 @@ export default function Shell({ children }) {
         <Link className="brand" to="/tablet"><Logo />rmfakecloud</Link>
         <nav className="places" aria-label="Main">{place(false)}</nav>
         <span className="top-space" />
+        <FindAnything admin={admin} />
         <ServerVersion admin={admin} />
         <div className="who">
           <Tip text={themeLabel[theme]}><button className="btn quiet icon" onClick={cycleTheme} aria-label={themeLabel[theme]}><Icon name={themeIcon[theme]} /></button></Tip>
