@@ -15,6 +15,8 @@ original Go server are at the end.
 The machines are named `[server]` (the machine that runs Docker), `[computer]` (where you sit, with a browser) and
 `[reMarkable]` (a shell on the reMarkable, over SSH).
 
+On Kubernetes, the chart in `helm/` installs the server instead of Steps 1 and 2 ([install/helm.md](install/helm.md)).
+
 ## Step 1 `[server]` The folder and its settings
 
 ```sh
@@ -85,7 +87,8 @@ rmfakecloud.example.com {
 
 Caddy passes the live connections the server uses (WebSocket and server-sent events) as they are. Examples for
 [nginx](install/reverse-proxy/nginx.md) and [Apache](install/reverse-proxy/apache.md) are in this folder, and
-[external-access.md](install/external-access.md) shows a way to reach the server from outside your home network.
+[external-access.md](install/external-access.md) shows a way to reach the server from outside your home network;
+[fail2ban.md](install/fail2ban.md) blocks an address after repeated failed sign-ins.
 
 **Check:** `https://rmfakecloud.example.com` opens the sign-in page in a browser on the `[computer]`.
 

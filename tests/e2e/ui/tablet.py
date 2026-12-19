@@ -878,7 +878,6 @@ def answer_conf(r):
     r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
 page.route("**/ui/api/tablets/*/config**", answer_conf)
 tools = folder("Tools")
-toolrow = lambda name: tools.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^%s$" % name)))
 TOOLS_ROW("Its settings").get_by_role("button", name="Open").click()
 sheet = page.locator("dialog[open]")
 sheet.get_by_label("Find a setting").wait_for(timeout=15000)

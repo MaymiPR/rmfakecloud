@@ -163,17 +163,18 @@ sending it anything:
 
 ## Actions
 
-A linked tablet's page (**Tablet**, its **Overview** tab) is a header line (its name, model and software, and the link's state) and five
-folders, each a page of its own with its own address, as the integrations' settings are: **Cloud** (**Sync now**,
-the patches with **Reinstall patches**, the cloud proxy, then each integration's token on the tablet with
-**Repair**, grouped as **Cloud connection**, **Obsidian** and **Paprika**), **Interface** (the reMarkable UI and the
-mods, each with **Restart**, the mods with **Stop**, the hash table with **Rebuild**, AppLoad, Vellum, the sleep
-screen with **Choose**, and the **Extras** with **Choose**), **Software**
-(what runs now and **Your way back**, a newer version with **Install**, **Install updates by itself** with
-**Turn off** or **Turn on**, a waiting update, and **Other versions** in a fold), **Tools** (**Settings**,
-**Files**, **Check software**, the system partition mods with **Re-enable**, xovi-extensions with **Debug**,
-Vellum with **Uninstall**) and **Manage** (name, model and id, **Over Tailscale**, **Unlink**, **Forget this
-tablet** while it does not answer, **Unpair**). Each folder's row says its worst row's state (red over yellow over green) in a few words. Every row is
+A linked tablet's page (**Tablet**) has a header line (its name, model and software, and the link's state) and five
+tabs, each with its own address: **Overview** (what needs you, what happened, and **This tablet**, which opens
+**Manage**: name, details, **Over Tailscale**, **Other link keys**, **Link again**, **Unlink**, **Forget this tablet**
+while it does not answer, **Unpair**), **Mods** (the mods of Vellum and this server's own pieces, see
+[integrations.md](../usage/integrations.md#mods)), **Backups**, **Software** (what runs now and **Your way back**, a
+newer version with **Install**, **Other versions** in a fold, and **Updates from reMarkable**) and **Tools**. **Tools**
+has four groups: **Link to this server** (**Syncing** with **Sync now**, **Reconnect**, the **Home cloud patches** and
+the **Cloud proxy**), **Extras from this server** (each optional piece with its own button, and **Update all**), **On
+the tablet** (**Keep awake** when rmKeepAwake is installed, **Sleep screen**, **Its settings**, **Files**, **Screen
+share**) and **When something is off** (**Restart its app**, **Run without mods**, **Mods stopped loading** with
+**Rebuild**, **After a software update** with **Set up again**, **Before a software update** with **Check**, **For a
+bug report** with **Collect**, and the **Mod installer**, Vellum, with **Remove**). Every row is
 its name with at most one line, then its action, then its state in one column at the right, so the states line
 up. Each state is a word with its
 colour, the same on every page: green when it is there and right, yellow for an update or something to do, red
@@ -364,7 +365,7 @@ says **Update**, and **Update** links the tablet again, which updates its dispat
 
 ## Extras
 
-**Extras** (in **Interface**) lists the pieces this server puts on the tablet itself, by the names the
+**Extras from this server** (on **Tools**) lists the pieces this server puts on the tablet itself, by the names the
 Connections pages give them: **Triple-tap**, **Send to vault** (Obsidian), the **rMPaprika app** and **Convert**. Each
 row has its state and its own button: **Install** when it is not there (grey, no fault), **Update** when this server
 pins a newer one, **Reinstall** when it was changed on the tablet, **Repair** when its token is refused (Send to vault
@@ -378,20 +379,20 @@ installed and new version, then runs one action per piece with `?later=true`, wh
 restarting the interface, and the last one without it, which restarts it once. A piece that is not installed is never
 installed by it. Triple-tap restarts the interface itself, so it goes last.
 
-The patches stay under **Cloud**: **Reinstall patches** reapplies the Home cloud patches only, the Home cloud page and
+The patches stay under **Link to this server**: **Reinstall patches** reapplies the Home cloud patches only, the Home cloud page and
 pairing, with the page's `config.qml` and a new token. It never installs, repairs or updates an optional piece; the
 cloud proxy (hosts, service, certificate) is its own **Reconnect**.
 
 When a read finds the tablet on another software version than the last read did, and it has the patches or the cloud
-proxy, **Cloud** shows one line: **Software changed to** the new version, from the one before, with one **Reconnect**
+proxy, **Link to this server** shows one line: **Software changed to** the new version, from the one before, with one **Reconnect**
 button. Nothing runs by itself. Its press, once confirmed, reinstalls the patches, then re-applies the cloud proxy,
 whose installer restarts the interface and so loads them; without the proxy, the interface restarts on its own step.
 The line stays until both are set up again, by it or by their own buttons, and goes when the tablet is back on the
 version it came from. A proxy that rmfakecloud-proxy-rs runs is left to its own repair.
 
 A restart into the other slot is the same on the same software: that slot's system has none of the cloud connection.
-Check link reads the running slot (`os-state`), and **Reboot** on the OS tab notes the slot it restarts into at once.
-**Cloud** then shows **Restarted into slot A** (or B), and **Software** a notice that it started from its way back, each
+Check link reads the running slot (`os-state`), and **Reboot** on the **Software** tab notes the slot it restarts into at once.
+**Link to this server** then shows **Restarted into slot A** (or B), and **Software** a notice that it started from its way back, each
 with one **Reconnect** button: it reinstalls the patches, then
 re-enables the system partition mods when the tablet has Vellum (Tailscale is one of them), then re-applies the cloud
 proxy. **Restart** alone brings the mods back, not the hosts entries, the proxy and its certificate. The line goes
@@ -399,7 +400,7 @@ once they are set up again, or when the tablet runs from the slot it came from.
 
 ## Convert
 
-**Convert** (in **Interface**, **Extras**) installs [rm-convert](../usage/convert.md), the converter that runs on the tablet
+**Convert** (on **Tools**, **Extras from this server**) installs [rm-convert](../usage/convert.md), the converter that runs on the tablet
 itself, from this server's image: its program into `/home/root/rm-convert/rm-convert`, xovi's start hook into
 `/home/root/xovi/scripts/post-start/rm-convert.sh`, which runs it as a unit that is gone at the next boot, and the
 Convert entry into the qt-resource-rebuilder folder. The interface then restarts through xovi's start, which starts it.

@@ -77,10 +77,10 @@ NAS's name says how its last test or use went.
 
 ## Mods
 
-**Mods (for the tablet)**, for administrators, installs, upgrades and removes the mods of
-[Vellum](https://github.com/vellum-dev/vellum), the tablet's package manager, on a tablet linked under **Settings**, **Devices and apps**.
-Its page has three folders, **Discover**, **Installed** and **Upgrades**, with **Search**; each package says
-**Not installed**, **Installed**, **Update available** or **Changed on the tablet**. **Install**, **Upgrade**,
+**Mods**, for administrators, installs, upgrades and removes the mods of
+[Vellum](https://github.com/vellum-dev/vellum), the tablet's mod installer, on a linked tablet. It is turned on here,
+under **Connections**, and lives on the tablet's own **Mods** tab, which lists the tablet's mods in one list; each
+says **Installed**, **Update** or nothing when it is not installed. **Install**, **Update**,
 **Remove** and **Update all** first show what they bring or take with them: dependencies, the newest version for the
 tablet's software and model, and packages that exclude each other. Several packages chosen with their boxes install,
 or are removed, after one confirmation that names them all. Its **Home cloud** view lists the pieces this server
