@@ -14,7 +14,7 @@ import TabletFiles from "../../ui/TabletFiles";
 import { tabletWork } from "../../ui/tabletBusy";
 import { Action } from "../../ui/action";
 import { ANYWAY_TEXT, pieceMark, triedText } from "../../ui/PieceRow";
-import { Button, Check, Group, Label, LinkButton, Notice, Row, Status, Switch } from "../../ui/kit";
+import { Button, Check, Group, Label, LinkButton, Notice, Row, Status } from "../../ui/kit";
 import { CONFIG, interfaceRows, misfit, rustTool, tabletView } from "./shared";
 import "./tools.css";
 
