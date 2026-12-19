@@ -29,8 +29,8 @@ fn act(action: &str, label: &str) -> Option<Value> {
 /// The extras the link installs: the piece's name in the read, its name for the owner, and the action that installs it.
 const EXTRAS: &[(&str, &str, &str)] = &[
     ("tripletap", "Triple-tap", "install-tripletap"),
-    ("obsidian", "rMObsidian", "install-obsidian"),
-    ("paprika", "rMPaprika", "install-paprika"),
+    ("obsidian", "rmObsidian", "install-obsidian"),
+    ("paprika", "rmPaprika", "install-paprika"),
     ("converter", "rm-convert", "install-converter"),
 ];
 
@@ -73,8 +73,8 @@ pub fn findings(link: &Value) -> Vec<Value> {
         for (client, c) in configs {
             let name = match client.as_str() {
                 "homecloud" => "The Home cloud page",
-                "rmobsidian" => "rMObsidian",
-                "rmpaprika" => "rMPaprika",
+                "rmobsidian" => "rmObsidian",
+                "rmpaprika" => "rmPaprika",
                 _ => continue,
             };
             let cause = match c["state"].as_str() {

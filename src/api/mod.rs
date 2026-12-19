@@ -648,7 +648,7 @@ pub(crate) fn from_own_page(method: &Method, path: &str, headers: &HeaderMap, cl
 pub const UI_HEADER: &str = "x-rm-request";
 
 /// The policy of the web ui's page: its own scripts only, never framed, and the one other place it reads (the pinned
-/// rMObsidian file on GitHub).
+/// rmObsidian file on GitHub).
 const PAGE_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://raw.githubusercontent.com; worker-src 'self' blob:; frame-src 'self' blob:; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 
 /// Requests that change something come from this server's own page; every answer says not to guess its type and not

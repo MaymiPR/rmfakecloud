@@ -28,7 +28,7 @@ const LINK_ACTIONS: &[(&str, &str, bool, bool)] = &[
     ("install-patches", "Install the cloud patches", true, false),
     ("install-tripletap", "Install triple-tap", true, false),
     ("install-obsidian", "Install the Obsidian menu entry", true, false),
-    ("install-paprika", "Install rMPaprika", true, false),
+    ("install-paprika", "Install rmPaprika", true, false),
     ("repair-config", "Repair a client's settings", true, false),
     ("install-converter", "Install Convert", true, false),
     ("remove-converter", "Remove Convert", true, false),

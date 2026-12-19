@@ -1,7 +1,7 @@
 //! What a reMarkable is set up with from the web ui's "Add a tablet": `tablet/setup.sh`, served with the patches of
 //! `tablet/` appended after its end, so one download holds everything and the reMarkable fetches nothing itself.
-//! When the rMPaprika release this server is made for has a sidebar package, the server fetches it once and appends its
-//! two text files too: rMPaprika's sidebar entry, which opens the app without AppLoad.
+//! When the rmPaprika release this server is made for has a sidebar package, the server fetches it once and appends its
+//! two text files too: rmPaprika's sidebar entry, which opens the app without AppLoad.
 
 use crate::api::S;
 use axum::extract::{ConnectInfo, State};
@@ -16,21 +16,21 @@ const SCRIPT: &str = include_str!("../tablet/setup.sh");
 /// The patches the script writes, by the name it writes them under.
 pub(crate) const PATCHES: &[(&str, &str)] = &[("homecloud-3.29.qmd", include_str!("../tablet/homecloud-3.29.qmd")), ("pairing-3.29.qmd", include_str!("../tablet/pairing-3.29.qmd"))];
 
-/// The rMPaprika release whose sidebar entry the script offers: `RMPAPRIKA.version` of ui/src/ui/clientFiles.js
+/// The rmPaprika release whose sidebar entry the script offers: `RMPAPRIKA.version` of ui/src/ui/clientFiles.js
 /// (scripts/check_client_pins.sh checks that they agree).
 pub const RMPAPRIKA_VERSION: &str = "1.0.0-rc.1";
-/// That release's tag: `RMPAPRIKA.tag` of ui/src/ui/clientFiles.js. rMPaprika's tags have a leading `v` after
+/// That release's tag: `RMPAPRIKA.tag` of ui/src/ui/clientFiles.js. rmPaprika's tags have a leading `v` after
 /// 1.0.0-rc.1, whose tag is the bare version; the files of a release are named by the version either way.
 pub const RMPAPRIKA_TAG: &str = "1.0.0-rc.1";
 
-/// Where a release of rMPaprika holds one of its packages (`remarkable` or `sidebar`).
+/// Where a release of rmPaprika holds one of its packages (`remarkable` or `sidebar`).
 pub(crate) fn rmpaprika_asset(tag: &str, version: &str, package: &str) -> String {
-    format!("https://github.com/MaymiPR/rMPaprika/releases/download/{tag}/rmpaprika-{version}-{package}.zip")
+    format!("https://github.com/MaymiPR/rmPaprika/releases/download/{tag}/rmpaprika-{version}-{package}.zip")
 }
 /// Whether that release has a sidebar package (`rmpaprika-<version>-sidebar.zip`): 1.0.0-rc.1 has none, so the entry
 /// is not fetched, and the app needs AppLoad on the tablet. scripts/check_client_pins.sh checks it against the release.
 pub const RMPAPRIKA_SIDEBAR: bool = false;
-/// The files of rMPaprika's sidebar package: their path in the package and the name the script writes them under.
+/// The files of rmPaprika's sidebar package: their path in the package and the name the script writes them under.
 const SIDEBAR_FILES: [(&str, &str); 2] = [("rmpaprika-sidebar-3.29.qmd", "rmpaprika-sidebar-3.29.qmd"), ("rmpaprika/rmpaprika.qml", "rmpaprika.qml")];
 /// How long after a failed fetch of the package the server tries again.
 const SIDEBAR_RETRY: Duration = Duration::from_secs(600);
@@ -45,7 +45,7 @@ struct Sidebar {
 
 static SIDEBAR: Mutex<Sidebar> = Mutex::new(Sidebar { tried: None, parts: None, busy: false });
 
-/// rMPaprika's sidebar package, once fetched. With `wait`, a fetch that is due is waited for; without, it is started
+/// rmPaprika's sidebar package, once fetched. With `wait`, a fetch that is due is waited for; without, it is started
 /// and the answer is for now none.
 pub async fn rmpaprika_sidebar(wait: bool) -> Option<Arc<Parts>> {
     {
@@ -61,7 +61,7 @@ pub async fn rmpaprika_sidebar(wait: bool) -> Option<Arc<Parts>> {
     let job = async {
         let got = fetch_sidebar(RMPAPRIKA_VERSION).await;
         if let Err(e) = &got {
-            tracing::warn!(version = RMPAPRIKA_VERSION, "rMPaprika's sidebar package: {e:#}");
+            tracing::warn!(version = RMPAPRIKA_VERSION, "rmPaprika's sidebar package: {e:#}");
         }
         let mut s = SIDEBAR.lock().unwrap();
         s.tried = Some(Instant::now());
@@ -201,8 +201,8 @@ mod tests {
     /// and has a leading v after it.
     #[test]
     fn a_package_is_under_the_tag_and_named_by_the_version() {
-        assert_eq!(rmpaprika_asset("1.0.0-rc.1", "1.0.0-rc.1", "remarkable"), "https://github.com/MaymiPR/rMPaprika/releases/download/1.0.0-rc.1/rmpaprika-1.0.0-rc.1-remarkable.zip");
-        assert_eq!(rmpaprika_asset("v1.0.0", "1.0.0", "sidebar"), "https://github.com/MaymiPR/rMPaprika/releases/download/v1.0.0/rmpaprika-1.0.0-sidebar.zip");
+        assert_eq!(rmpaprika_asset("1.0.0-rc.1", "1.0.0-rc.1", "remarkable"), "https://github.com/MaymiPR/rmPaprika/releases/download/1.0.0-rc.1/rmpaprika-1.0.0-rc.1-remarkable.zip");
+        assert_eq!(rmpaprika_asset("v1.0.0", "1.0.0", "sidebar"), "https://github.com/MaymiPR/rmPaprika/releases/download/v1.0.0/rmpaprika-1.0.0-sidebar.zip");
         // the pinned tag is its version, with or without the v
         assert_eq!(RMPAPRIKA_TAG.trim_start_matches('v'), RMPAPRIKA_VERSION);
     }
@@ -485,7 +485,7 @@ mod tests {
         let said = run(None, "n\nn\n");
         assert!(!said.contains("sidebar entry") && !app.exists(), "{said}");
         let said = run(Some(&parts), "n\nn\nn\n");
-        assert!(said.contains("rMPaprika's sidebar entry") && !app.exists() && !entry.exists(), "{said}");
+        assert!(said.contains("rmPaprika's sidebar entry") && !app.exists() && !entry.exists(), "{said}");
         // --yes sets up the cloud only: never the sidebar entry
         let script = at("homecloud-setup.sh");
         let out = Command::new("sh").arg(unix(&script)).arg("--yes").env("HOMECLOUD_ROOT", unix(root)).output().unwrap();

@@ -76,8 +76,8 @@ function ByHand({ o, onMade }) {
   return (
     <SetupSteps steps={[
       { title: "Download the app", body: <>
-        <p className="muted">rMPaprika {RMPAPRIKA.version}, for a tablet with xovi and AppLoad. <a href={RMPAPRIKA.page} target="_blank" rel="noopener noreferrer">Release page</a></p>
-        <a className="btn small" href={RMPAPRIKA.url}>Download rMPaprika {RMPAPRIKA.version}</a>
+        <p className="muted">rmPaprika {RMPAPRIKA.version}, for a tablet with xovi and AppLoad. <a href={RMPAPRIKA.page} target="_blank" rel="noopener noreferrer">Release page</a></p>
+        <a className="btn small" href={RMPAPRIKA.url}>Download rmPaprika {RMPAPRIKA.version}</a>
       </> },
       { title: "Download config.qml", body: <>
         <p className="muted">This server's address and a key for the app.</p>

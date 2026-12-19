@@ -2045,7 +2045,7 @@ async fn the_cloud_patches_token_shows_the_cloud_and_archives_without_obsidian()
     }
     assert_eq!(ask(None, "/api/v1/status", "x".repeat(40)).await.0, 401);
     assert_eq!(ask(Some(json!({"id": doc.id})), "/api/v1/archive", token[..39].to_string()).await.0, 401);
-    // nor does it reach the sync API, or rMObsidian's switch
+    // nor does it reach the sync API, or rmObsidian's switch
     assert_eq!(ask(Some(json!({"id": doc.id, "to": "pdf"})), "/obsidian/api/switch", token.clone()).await.0, 401);
     assert!(ask(None, "/doc/v2/files", token.clone()).await.0 >= 400);
     // a tablet removed from the account: its token stops working at once, and is forgotten
