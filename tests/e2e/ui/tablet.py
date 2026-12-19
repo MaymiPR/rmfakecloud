@@ -531,6 +531,15 @@ page.locator(".update-everything").wait_for(timeout=15000)
 check(page.locator(".tablet-overview .tablet-health").count() == 0, "the Overview does not repeat the health check")
 folder("Tools")
 page.locator(".tablet-health").wait_for(timeout=15000)
+# under the tablet's tabs the tab says where you are: no trail and no Back, as in the prototype; on a phone all five tabs
+# fit the screen
+check(page.locator(".crumbs").count() == 0 and page.locator("button.ob-back").count() == 0 and page.locator("h1.sr-only", has_text="Tools").count() == 1,
+      "a tab of the tablet has no trail and no Back, and still names itself to a screen reader")
+page.set_viewport_size({"width": 375, "height": 812})
+page.wait_for_timeout(300)
+tab_edge = page.evaluate("() => Math.max(...[...document.querySelectorAll('.tablet-tabs a')].map((a) => a.getBoundingClientRect().right))")
+check(tab_edge <= 375, "at 375 px the five tabs fit the screen: the last ends at %s px" % tab_edge)
+page.set_viewport_size({"width": 1280, "height": 800})
 # the health check: one press reads the tablet and changes nothing on it; a tablet busy with another action says so and
 # is not asked again by itself; each problem's fix opens the folder whose row asks for it, and runs nothing
 health_asks = []
@@ -1371,11 +1380,13 @@ folder("Tools")
 page.wait_for_timeout(300)
 check(TOOLS_ROW("Reconnect").locator(".k-status").count() == 0 and TOOLS_ROW("Reconnect").locator("button.primary").count() == 0, "once nothing waits, Reconnect is a plain row again")
 page.unroute(re.compile(r".*/actions/(install-patches|reapply|restart|vellum-reenable)(\?.*)?$"))
+# leave the tablet's page before its stubs go: its page reads the tablet every 15 seconds
+page.goto(base + "/settings/devices")
+page.locator(".device-row").first.wait_for(timeout=15000)
 page.unroute("**/ui/api/tablets/*/check*")
 page.unroute("**/ui/api/tablets")
 # Add a tablet: a page of three steps. Nothing is made on the server until Add, which asks once and says what the
 # tablet will do, links with the key that answered, sets it up and waits for the one step left on the tablet
-page.get_by_role("link", name="Devices").first.click()
 added = []
 note_add = lambda r: added.append(r.url) if r.method == "POST" and r.url.endswith("/ui/api/tablets") else None
 page.on("request", note_add)

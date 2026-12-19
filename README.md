@@ -138,7 +138,7 @@ Software and Tools), **Documents** (your files, the archive, the trash and the h
 
 <p align="center">
   <img src="docs/screenshots/download.png" alt="Two documents ticked and the download dialog asking for PDF or reMarkable file" width="49%">
-  <img src="docs/screenshots/devices.png" alt="Devices: the pairing code with its steps, and a paired Paper Pro Move" width="49%">
+  <img src="docs/screenshots/devices.png" alt="Devices and apps: a paired Paper Pro Move, and Add a tablet" width="49%">
 </p>
 
 Accounts can also be managed from the command line, inside the container:

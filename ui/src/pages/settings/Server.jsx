@@ -18,7 +18,7 @@ export default function Server() {
     <div className="page narrow">
       <BackLink to="/settings">Settings</BackLink>
       <PageHead title="Server" lead="Its version, its updates and its log." />
-      <div className="ob" id="updates"><Updates /></div>
+      <div className="ob" id="updates"><Label>Updates</Label><Updates /></div>
       <div id="log"><Label>Log</Label><ServerLog /></div>
     </div>
   );
