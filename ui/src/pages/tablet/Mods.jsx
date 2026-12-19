@@ -58,8 +58,9 @@ export function waitOnOf(device, verb, names, plan, extras) {
     if (!listed.length || (verb === "upgrade" && listed.length !== 1)) return null;
     return { device, action: `mods:${verb}`, args: { names: listed, expect: listed } };
   }
-  // `expect`: every mod the dialog's plan shows; the server plans again before it runs and runs nothing beyond them
-  const expect = plan ? plan.steps.map((s) => s.name) : names;
+  // `expect`: every mod the dialog's plan shows, the leftovers Vellum takes away included (its notes say them); the
+  // server plans again before it runs and runs nothing beyond them
+  const expect = plan ? [...plan.steps.map((s) => s.name), ...(plan.also || [])] : names;
   if (verb !== "add") return { device, action: `mods:${verb}`, args: { names, expect } };
   if (!plan) return names.length === 1 ? { device, action: "mods:add", args: { names, expect } } : null;
   if (extras.length || plan.offerTripletap || plan.vellum.length !== 1) return null;

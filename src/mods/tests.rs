@@ -222,6 +222,7 @@ fn a_removal_takes_what_needs_it_first() {
     let plan = w.remove("appload");
     assert_eq!(steps(&plan), ["remove appload 0.6.0-r2"]);
     assert_eq!(plan.notes, ["Vellum also removes qt-resource-rebuilder, which nothing else needs", "Vellum also removes xovi-extensions, which nothing else needs"]);
+    assert_eq!(plan.also, ["qt-resource-rebuilder", "xovi-extensions"], "and named as data, for what was shown to be checked");
 }
 
 #[test]

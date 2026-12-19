@@ -87,9 +87,10 @@ fn mods_action(action: &str, args: &Value) -> Option<(&'static str, String, Vec<
 /// The most packages a queued package action's dialog may have shown.
 const EXPECT_MOST: usize = 64;
 
-/// The packages a fresh plan would change that the confirmed dialog did not show.
-fn beyond(expect: &[String], steps: &[crate::mods::resolve::Step]) -> Vec<String> {
-    steps.iter().filter(|s| !expect.contains(&s.name)).map(|s| s.name.clone()).collect()
+/// The packages a fresh plan would change that the confirmed dialog did not show: its steps, and what Vellum takes away
+/// by itself as leftover dependencies.
+fn beyond(expect: &[String], plan: &crate::mods::resolve::Plan) -> Vec<String> {
+    plan.steps.iter().map(|s| &s.name).chain(plan.also.iter()).filter(|n| !expect.contains(n)).cloned().collect()
 }
 
 impl Backend for AppBackend {
@@ -136,7 +137,7 @@ impl Backend for AppBackend {
                 match app.mods.plan(&e.device, verb, &names).await {
                     Ok((p, _)) if !p.problems.is_empty() => return Outcome::Failed(p.problems.join("; ")),
                     Ok((p, _)) => {
-                        let more = beyond(&expect, &p.steps);
+                        let more = beyond(&expect, &p);
                         if !more.is_empty() {
                             return Outcome::Failed(format!("the tablet changed since this was asked: ask again (it would also change {})", more.join(", ")));
                         }
@@ -415,12 +416,16 @@ mod link_tests {
 
     #[test]
     fn a_fresh_plan_that_changes_more_than_was_shown_does_not_run() {
-        use crate::mods::resolve::Step;
+        use crate::mods::resolve::{Plan, Step};
         let step = |verb, name: &str| Step { verb, name: name.into(), from: String::new(), to: String::new(), why: String::new() };
+        let plan = |steps: Vec<Step>, also: &[&str]| Plan { steps, also: also.iter().map(|a| a.to_string()).collect(), ..Plan::default() };
         let shown = vec!["xovi".to_string()];
-        assert!(beyond(&shown, &[step("remove", "xovi")]).is_empty(), "the same plan runs");
-        assert_eq!(beyond(&shown, &[step("remove", "xovi"), step("remove", "appload")]), ["appload"], "a mod that came to need it since is not removed unseen");
-        assert_eq!(beyond(&["tailscale".to_string()], &[step("upgrade", "tailscale"), step("auto", "xovi-extensions")]), ["xovi-extensions"], "nor a new dependency added unseen");
+        assert!(beyond(&shown, &plan(vec![step("remove", "xovi")], &[])).is_empty(), "the same plan runs");
+        assert_eq!(beyond(&shown, &plan(vec![step("remove", "xovi"), step("remove", "appload")], &[])), ["appload"], "a mod that came to need it since is not removed unseen");
+        assert_eq!(beyond(&["tailscale".to_string()], &plan(vec![step("upgrade", "tailscale"), step("auto", "xovi-extensions")], &[])), ["xovi-extensions"], "nor a new dependency added unseen");
+        let leftover = plan(vec![step("remove", "appload")], &["qt-resource-rebuilder"]);
+        assert_eq!(beyond(&["appload".to_string()], &leftover), ["qt-resource-rebuilder"], "nor a leftover dependency Vellum takes away unseen");
+        assert!(beyond(&["appload".to_string(), "qt-resource-rebuilder".to_string()], &leftover).is_empty(), "a leftover the dialog showed runs");
     }
 
     #[test]
