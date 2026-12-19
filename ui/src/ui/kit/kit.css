@@ -152,9 +152,9 @@ textarea.k-input { height: auto; min-height: 80px; padding: 10px 12px; resize: v
 
 /* Timeline: what happened, newest first, a rail of dots under a label per day */
 .k-tl { list-style: none; margin: 0; padding: 0; }
-.k-tl li.ev { display: grid; grid-template-columns: 56px 20px 1fr; gap: var(--s-2); padding: 0 var(--s-4); }
+.k-tl li.ev { display: grid; grid-template-columns: 64px 20px 1fr; gap: var(--s-2); padding: 0 var(--s-4); }
 .k-tl li.day { padding: 10px var(--s-4) 4px; font-size: var(--fs-xs); color: var(--c-faint); font-weight: var(--fw-strong); text-transform: uppercase; letter-spacing: 0.06em; }
-.k-tl .when { font-size: var(--fs-xs); color: var(--c-faint); padding-top: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+.k-tl .when { font-size: var(--fs-xs); color: var(--c-faint); padding-top: 13px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .k-tl .rail { position: relative; display: flex; justify-content: center; }
 .k-tl .rail::before { content: ""; position: absolute; top: 0; bottom: 0; width: 1px; background: var(--c-line); }
 .k-tl li.day + li.ev .rail::before { top: 16px; }
@@ -216,6 +216,10 @@ textarea.k-input { height: auto; min-height: 80px; padding: 10px 12px; resize: v
   .k-row.keep { flex-wrap: nowrap; }
   .k-row.keep > .main { flex: 1 1 auto; }
   .k-row.keep .x, .k-row.keep .m { flex-basis: auto; }
+  /* a row that opens a page keeps its state and its chevron on its line, as the prototype's phone rows do */
+  .k-row:has(> .k-chev) { flex-wrap: nowrap; }
+  .k-row:has(> .k-chev) > .main { flex: 1 1 auto; }
+  .k-row:has(> .k-chev) .m { flex-basis: auto; flex-shrink: 0; }
   .k-inside { padding-left: var(--s-3); padding-right: var(--s-3); }
 }
 
@@ -225,3 +229,6 @@ textarea.k-input { height: auto; min-height: 80px; padding: 10px 12px; resize: v
 .bottom-places a { position: relative; }
 .tablet-overview { margin-top: var(--s-5); }
 .tablet-overview .k-tiles { margin: var(--s-4) 0 var(--s-5); }
+
+/* read aloud, not shown: a heading the page says with its tabs */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
