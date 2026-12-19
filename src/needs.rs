@@ -47,7 +47,7 @@ fn list(app: &S, uid: &str, admin: bool) -> Vec<Value> {
         out.push(json!({
             "id": "obsidian:conflicts", "who": "Obsidian", "kind": "conflict", "title": title,
             "why": format!("{}: choose which to keep.", note_name(first)),
-            "fix": {"href": "/integrations/obsidian", "label": "Choose"},
+            "fix": {"href": "/connections/obsidian", "label": "Choose"},
         }));
     }
     if waiting > 0 {
@@ -55,14 +55,14 @@ fn list(app: &S, uid: &str, admin: bool) -> Vec<Value> {
             "id": "obsidian:removals", "who": "Obsidian", "kind": "removals",
             "title": if waiting == 1 { "One removal waits for your OK".to_string() } else { format!("{waiting} removals wait for your OK") },
             "why": "Many notes went at once. Nothing is removed until you look.",
-            "fix": {"href": "/integrations/obsidian", "label": "Look"},
+            "fix": {"href": "/connections/obsidian", "label": "Look"},
         }));
     }
     if admin {
         if let Some(version) = crate::updates::available_now() {
             out.push(json!({
                 "id": "server:update", "who": "Server", "kind": "server", "title": format!("Version {version} is out"),
-                "why": "Update it on the host when it suits you.", "fix": {"href": "/admin", "label": "How"},
+                "why": "Update it on the host when it suits you.", "fix": {"href": "/settings/server#updates", "label": "How"},
             }));
         }
     }
@@ -142,7 +142,7 @@ mod tests {
         // an older dispatcher has no repair: the fix is the tablet's page
         link.dispatcher = 1;
         app.links.save("tablet1", &link).unwrap();
-        assert_eq!(list(&app, "alice", true)[1]["fix"]["href"], "/devices/tablet1");
+        assert_eq!(list(&app, "alice", true)[1]["fix"]["href"], "/tablet/tablet1");
         // a tablet not linked has none of these
         link.linked = false;
         app.links.save("tablet1", &link).unwrap();
