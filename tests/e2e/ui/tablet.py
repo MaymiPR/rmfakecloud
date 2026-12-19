@@ -1180,6 +1180,7 @@ check("disconnect, then pair" in wait.inner_text() and addp.locator("input[type=
 listed_add.clear()
 addp.locator(".k-result", has_text="is paired").wait_for(timeout=10000)
 check(addp.locator(".k-result", has_text="is paired").get_by_role("link", name="Open its page").get_attribute("href") == "/tablet/new-add", "once it pairs, the page says so and opens the tablet's page")
+check(addp.locator(".pinned-key").inner_text().strip() == "Tablet key SHA256:CHANGE_ME, pinned", "the result keeps the tablet's pinned key to compare afterwards")
 shot("add-tablet")
 page.set_viewport_size({"width": 375, "height": 812})
 page.reload()

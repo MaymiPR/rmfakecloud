@@ -532,6 +532,7 @@ export function AddTabletPage({ first, onDone }) {
               <LinkButton to={tabletPath(added.id)} small variant={paired ? "primary" : undefined}>Open its page</LinkButton>
             </Result>
           )}
+          {added && <PinnedKey fingerprint={added.info?.fingerprint} />}
         </li>
       </ol>
       {first && (
