@@ -2929,3 +2929,17 @@ button.ob-nav.nav-state .state-st {
   cursor: pointer;
   padding: 0;
 }
+
+/* Your account: the password form, in a group */
+.account-password {
+  display: grid;
+  gap: var(--s-3);
+  justify-items: start;
+  padding: var(--s-4) var(--s-5);
+  margin-bottom: var(--s-3);
+}
+
+.account-password .k-field {
+  width: 100%;
+  max-width: 360px;
+}

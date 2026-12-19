@@ -11,26 +11,10 @@ import Tip from "./Tip";
 import { ago } from "./time";
 import { confirm } from "./Dialog";
 import { toast, reason } from "./toast";
+import { THEMES, useTheme } from "./theme";
 
-const themes = ["auto", "light", "dark"];
 const themeIcon = { auto: "auto", light: "sun", dark: "moon" };
 const themeLabel = { auto: "Theme: same as this device", light: "Theme: light", dark: "Theme: dark" };
-
-function useTheme() {
-  const [theme, setTheme] = useState(() => localStorage.getItem("theme") || "auto");
-  const cycle = () => {
-    const next = themes[(themes.indexOf(theme) + 1) % themes.length];
-    setTheme(next);
-    if (next === "auto") {
-      localStorage.removeItem("theme");
-      delete document.documentElement.dataset.theme;
-    } else {
-      localStorage.setItem("theme", next);
-      document.documentElement.dataset.theme = next;
-    }
-  };
-  return [theme, cycle];
-}
 
 // Passcode resets asked for on a tablet wait here until someone approves them.
 function PasscodeResets() {
@@ -140,7 +124,8 @@ function useNeedsCount() {
 
 export default function Shell({ children }) {
   const { state: { user }, dispatch } = useAuthState();
-  const [theme, cycleTheme] = useTheme();
+  const [theme, setTheme] = useTheme();
+  const cycleTheme = () => setTheme(THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length]);
   const location = useLocation();
   const history = useHistory();
   const path = location.pathname;
