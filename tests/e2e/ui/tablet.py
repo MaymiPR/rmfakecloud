@@ -237,6 +237,15 @@ check(reapply["steps"][0]["kind"] == "run" and all(s.get("path", "/etc/hosts") i
 mine = {"device": device, "reach": "ok", "linked": True, "unpaired": False, "current": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "tripletap": "", "obsidian": "", "paprika": "", "pairing": None, "pairExpired": False}
 held_action = []
 page.route("**/ui/api/tablets", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"links": [mine]})))
+# this tablet is linked here only on the page, so its update plan is answered here too: nothing to update, until a step
+# says otherwise (the server answers 404 for a tablet it does not have linked)
+
+
+def plan_none(r):
+    r.fulfill(status=200, content_type="application/json", body=json.dumps({"plan": {"id": "none", "steps": [], "breaks": [], "notes": []}, "run": None}))
+
+
+page.route("**/ui/api/tablets/*/update-plan**", plan_none)
 page.route("**/actions/reapply", lambda r: held_action.append(r) if r.request.method == "POST" else r.continue_())
 # the tablet's page reads the tablet as it opens, quietly: what changed on the tablet shows without Check link
 reads = []
@@ -511,7 +520,7 @@ updates.get_by_role("button", name="Update everything").click()
 page.locator("dialog[open]").get_by_role("button", name="Update everything").click()
 updates.locator(".k-result.failed").wait_for(timeout=45000)
 check("the server lost the run" in updates.inner_text(), "a run the server lost says so: %s" % updates.inner_text())
-page.unroute("**/ui/api/tablets/*/update-plan**")
+page.unroute("**/ui/api/tablets/*/update-plan**", answer_plan)
 page.reload()
 page.locator(".tablet-health").wait_for(timeout=15000)
 # the health check: one press reads the tablet and changes nothing on it; a tablet busy with another action says so and
@@ -1364,3 +1373,4 @@ check(True, "New code replaces the pairing code")
 page.goto(base + "/connect")
 page.wait_for_url("**/devices", timeout=15000)
 check(True, "the old /connect address still works")
+page.unroute("**/ui/api/tablets/*/update-plan**", plan_none)
