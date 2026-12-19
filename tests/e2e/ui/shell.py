@@ -6,6 +6,8 @@
 page.goto(base + "/design")
 page.wait_for_selector("h1:has-text('Components')", timeout=15000)
 check(page.locator(".k-tile").count() == 4, "the component page shows the four tiles")
+thumbs = page.evaluate("() => [...document.querySelectorAll('[data-thumbs] .ri.thumb')].map((e) => [e.classList.contains('paper') ? 'paper' : 'folder', Math.round(e.getBoundingClientRect().width), Math.round(e.getBoundingClientRect().height)])")
+check(thumbs == [["folder", 36, 36], ["paper", 36, 44]], "a document's row has its tile: a folder 36 square, a page 36 by 44: %s" % thumbs)
 # groups that open one at a time: the one that needs you is open, a press opens another and closes it, a second press
 # closes that one; a closed group's state stays on its one line; the projects' own icons stand in a row's tile
 folds = page.locator("[data-folds]")
