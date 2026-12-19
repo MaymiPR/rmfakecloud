@@ -21,7 +21,7 @@ export function Updates() {
   };
   const checked = u.checkedAt ? `Checked ${ago(new Date(u.checkedAt * 1000).toISOString())}.` : "Not checked yet.";
   return (
-    <Group heading="Updates">
+    <Group>
       <Row name={u.available ? <>Update available: {u.available}<UpdateDot /></> : `Version ${u.running}`} desc={u.available ? `Running ${u.running}. ${checked}` : checked}>
         <button type="button" className="btn" disabled={busy} onClick={checkNow}>Check for updates</button>
       </Row>

@@ -49,6 +49,17 @@ page.locator("dialog input[name=email]").fill("guest@example.com")
 page.locator("dialog input[name=newPassword]").fill("guestpass")
 page.locator("dialog").get_by_role("button", name="Add user").click()
 page.wait_for_selector("tr:has-text('guest')", timeout=15000)
+# on a phone a row that opens a page keeps its chevron on its own line, beside its words
+page.set_viewport_size({"width": 375, "height": 812})
+page.goto(base + "/settings")
+nav_row = page.locator("a.k-row", has_text="Your account")
+nav_row.wait_for(timeout=15000)
+row_box, chev_box = nav_row.bounding_box(), nav_row.locator(".k-chev").bounding_box()
+check(chev_box["y"] < row_box["y"] + row_box["height"] / 2 and chev_box["x"] > row_box["x"] + row_box["width"] - 60,
+      "on a phone a row's chevron stays on its line, at its end: %s in %s" % (chev_box, row_box))
+page.set_viewport_size({"width": 1280, "height": 800})
+page.goto(base + "/settings/users")
+page.wait_for_selector("tr:has-text('guest')", timeout=15000)
 # a page for admins, opened by someone who is not one: it says so, and they stay signed in
 guest_ctx = browser.new_context(viewport={"width": 1280, "height": 800})
 guest_page = guest_ctx.new_page()
