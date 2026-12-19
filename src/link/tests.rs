@@ -67,6 +67,8 @@ struct State {
     proxyrs_restarts: bool,
     /// its install fails midway, and the dispatcher puts its settings before back
     proxyrs_fails: bool,
+    /// the other link keys in authorized_keys, by their tags' ids
+    link_keys: Vec<String>,
     /// the sha256 of the proxy's installer on the tablet, and whether one was written
     installer: String,
     installer_written: bool,
@@ -434,6 +436,14 @@ impl Tablet {
                     }
                     self.state.lock().unwrap().patches.push((name.to_string(), String::from_utf8_lossy(input).into_owned()));
                     (0, format!("homecloud-link written {XOVI_PATCHES}/{name}\n"), String::new())
+                }
+                "link-keys" => (0, format!("homecloud-link link-keys {}\n", self.state.lock().unwrap().link_keys.join(" ")), String::new()),
+                c if c.starts_with("link-keys-drop ") => {
+                    let mut st = self.state.lock().unwrap();
+                    let named: Vec<&str> = c[15..].split(',').collect();
+                    let before = st.link_keys.len();
+                    st.link_keys.retain(|t| !named.contains(&t.as_str()));
+                    (0, format!("homecloud-link link-keys-drop {}\n", before - st.link_keys.len()), String::new())
                 }
                 _ => (2, String::new(), "homecloud-link: not an action of the link\n".into()),
             };
@@ -1179,7 +1189,7 @@ async fn a_tablet_added_again_takes_the_place_of_its_link_before() {
     let data = tempfile::tempdir().unwrap();
     let links = Links::new(data.path());
     // the tablet's link before, made on its device page
-    let (address, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     links.probe(DEVICE, &address).await.unwrap();
     confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let before = links.key_line(DEVICE).unwrap();
@@ -1192,7 +1202,24 @@ async fn a_tablet_added_again_takes_the_place_of_its_link_before() {
     links.save(&id, &info).unwrap();
     assert!(links.paired("abcdefgh", DEVICE, ACCOUNT));
     assert!(links.info(&id).is_none() && links.key_line(DEVICE).unwrap() != before);
-    assert!(links.check(DEVICE).await.unwrap().linked, "the new key works");
+    // the old link's key is still on the tablet, beside one this server never made
+    assert_eq!(links.info(DEVICE).unwrap().replaced, vec![DEVICE.to_string()]);
+    state.lock().unwrap().link_keys = vec![DEVICE.into(), "new-ffffffffffff".into()];
+    let checked = links.check(DEVICE).await.unwrap();
+    assert!(checked.linked, "the new key works");
+    // the check takes the replaced link's line off, and says the unknown one without touching it
+    assert_eq!(state.lock().unwrap().link_keys, vec!["new-ffffffffffff".to_string()]);
+    assert!(checked.replaced.is_empty());
+    assert_eq!(checked.other_keys, vec!["new-ffffffffffff".to_string()]);
+    // a link this server has, waiting for its tablet, is not unknown
+    let waiting = links.create("admin").unwrap();
+    state.lock().unwrap().link_keys.push(waiting.clone());
+    assert_eq!(links.check(DEVICE).await.unwrap().other_keys, vec!["new-ffffffffffff".to_string()]);
+    // Remove takes off what the tablet names now that no link here has, and nothing else
+    assert_eq!(links.drop_other_keys(DEVICE).await.unwrap(), 1);
+    assert_eq!(state.lock().unwrap().link_keys, vec![waiting.clone()]);
+    assert!(links.info(DEVICE).unwrap().other_keys.is_empty());
+    assert_eq!(links.drop_other_keys(DEVICE).await.unwrap(), 0, "nothing left to remove");
 }
 
 #[tokio::test]
@@ -3628,6 +3655,7 @@ const ACTION_WORDS: &[(&str, u8, u8, &str)] = &[
     ("steady", 0, 0, ""), ("trial", 1, 1, "begin"), ("restart", 0, 0, ""), ("unlink", 0, 0, ""),
     ("stock", 0, 0, ""), ("hashtab-rebuild", 0, 0, ""), ("xovi-debug", 0, 0, ""), ("vellum-reenable", 0, 0, ""),
     ("vellum-uninstall", 1, 1, "keep"), ("sleep-screen", 1, 1, "reset"), ("unpair", 0, 0, ""), ("keep-awake", 0, 0, ""), ("facts", 0, 0, ""),
+    ("link-keys", 0, 0, ""), ("link-keys-drop", 1, 1, "old"),
 ];
 
 /// Words no action takes: each must be refused before anything runs or changes.
@@ -5653,4 +5681,64 @@ fn facts_reads_one_line_and_counts_this_boot_s_starts() {
     assert!(f.starts.is_some_and(|s| s.1 >= 1));
     // only the one word
     assert_eq!(t.run("facts more").0, Some(2));
+}
+
+/// The tablet holds three link keys and one key of the owner's: the dispatcher names the two other link keys, takes the
+/// lines of those named off, refuses its own and any other word, and leaves every line that is not a link key's as it
+/// was. Run with the shell the tests run under, BusyBox's on the BusyBox job.
+#[test]
+fn the_dispatcher_takes_only_named_other_link_keys_off() {
+    if std::process::Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
+        eprintln!("no sh here: skipped");
+        return;
+    }
+    let tablet = FakeTablet::new();
+    let ssh = tablet.dir.path().join("home/root/.ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    let line = |tag: &str| format!("no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty,command=\"/home/root/.homecloud/link.sh rmfakecloud-link-{tag}\" ssh-ed25519 CHANGE_ME rmfakecloud-link-{tag}\n");
+    let foreign = "ssh-ed25519 CHANGE_ME owner@example.com\n";
+    let before = format!("{}{foreign}{}{}", line("RM03A0000000000"), line("test"), line("new-0123456789ab"));
+    let keys = ssh.join("authorized_keys");
+    std::fs::write(&keys, &before).unwrap();
+    // the other link keys, by their ids: never this key's own, never the owner's key
+    let (code, said, _) = tablet.run("rmfakecloud-link-test", "link-keys");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link link-keys RM03A0000000000 new-0123456789ab"));
+    // its own id, a word of another form, and too many ids are refused, and nothing changes
+    let many = (0..17).map(|i| format!("k{i}")).collect::<Vec<_>>().join(",");
+    for bad in ["link-keys-drop test", "link-keys-drop RM03A0000000000,test", "link-keys-drop a;b", "link-keys-drop ,a", "link-keys-drop a b", "link-keys-drop owner@example.com", &format!("link-keys-drop {many}")] {
+        let (code, said, _) = tablet.run("rmfakecloud-link-test", bad);
+        assert_eq!(code, Some(2), "{bad}: {said}");
+        assert_eq!(std::fs::read_to_string(&keys).unwrap(), before, "{bad}");
+    }
+    // one named: that line goes, every other stays in its place
+    let (code, said, _) = tablet.run("rmfakecloud-link-test", "link-keys-drop new-0123456789ab,absent");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link link-keys-drop 1"));
+    assert_eq!(std::fs::read_to_string(&keys).unwrap(), format!("{}{foreign}{}", line("RM03A0000000000"), line("test")));
+    // the last one: the owner's key and this key's stay
+    let (code, said, _) = tablet.run("rmfakecloud-link-test", "link-keys-drop RM03A0000000000");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link link-keys-drop 1"));
+    assert_eq!(std::fs::read_to_string(&keys).unwrap(), format!("{foreign}{}", line("test")));
+    let (code, said, _) = tablet.run("rmfakecloud-link-test", "link-keys");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link link-keys"));
+}
+
+/// More link keys of replaced links than the tablet names at once: they go 16 at a time, the rest at the next check.
+#[tokio::test]
+async fn replaced_link_keys_go_sixteen_at_a_time() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let old: Vec<String> = (0..18).map(|i| format!("new-{i:012x}")).collect();
+    let mut info = links.info(DEVICE).unwrap();
+    info.replaced = old.clone();
+    links.save(DEVICE, &info).unwrap();
+    state.lock().unwrap().link_keys = old.clone();
+    let first = links.check(DEVICE).await.unwrap();
+    assert_eq!(state.lock().unwrap().link_keys, old[16..].to_vec(), "the first 16 named go");
+    assert_eq!(first.replaced, old[16..].to_vec(), "the rest stay to go later");
+    assert!(first.other_keys.is_empty(), "keys still to go are not unknown");
+    let second = links.check(DEVICE).await.unwrap();
+    assert!(state.lock().unwrap().link_keys.is_empty() && second.replaced.is_empty() && second.other_keys.is_empty());
 }

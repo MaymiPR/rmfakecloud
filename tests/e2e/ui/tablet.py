@@ -1006,6 +1006,26 @@ mine["fingerprint"] = "SHA256:CHANGE_ME"
 manage = folder("Manage")
 managerow("Tablet's key").wait_for(timeout=15000)
 check(manage.get_by_label("The tablet's key").inner_text().strip() == "SHA256:CHANGE_ME", "Manage shows the pinned key's fingerprint to compare")
+# link keys on the tablet this server does not know: one row, Remove asks first and names what stays
+check(managerow("Other link keys").count() == 0, "no row while the tablet holds no other link key")
+drops = []
+def answer_drop(r):
+    drops.append(r.request.method)
+    mine["otherKeys"] = 0
+    r.fulfill(status=200, content_type="application/json", body=json.dumps({"removed": 2}))
+page.route("**/ui/api/tablets/*/other-keys/drop", answer_drop)
+mine["otherKeys"] = 2
+manage = folder("Manage")
+managerow("Other link keys").wait_for(timeout=15000)
+check("2 link keys this server does not know" in managerow("Other link keys").inner_text(), "Manage says how many link keys the server does not know")
+managerow("Other link keys").get_by_role("button", name="Remove").click()
+asked = page.locator("dialog[open]").inner_text()
+check(drops == [] and "own key and every other key stay" in asked and "must link it again" in asked, "Remove asks first, saying what stays and what another server loses: %s" % asked)
+page.locator("dialog[open]").get_by_role("button", name="Remove").click()
+page.get_by_text("2 link keys removed").wait_for(timeout=15000)
+check(drops == ["POST"], "Remove runs once confirmed: %s" % drops)
+managerow("Other link keys").wait_for(state="detached", timeout=15000)
+page.unroute("**/ui/api/tablets/*/other-keys/drop")
 managerow("Over Tailscale").get_by_role("button", name="Turn on").click()
 confirm_text = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Turn on").click()
